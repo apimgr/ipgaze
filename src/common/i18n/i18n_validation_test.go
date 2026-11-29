@@ -1,6 +1,75 @@
 package i18n
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+var (
+	templateTranslationKeyPattern = regexp.MustCompile(`\{\{\s*t(?:f|p)?\s+[^\n]*?"([a-z0-9_]+(?:\.[a-z0-9_]+)+)"`)
+	goTranslationKeyPattern       = regexp.MustCompile(`i18n\.Translate(?:Format|Plural)?\([^,]+,\s*"([a-z0-9_]+(?:\.[a-z0-9_]+)+)"`)
+	jsTranslationKeyPattern       = regexp.MustCompile(`(?:i18n\.)?(?:translate|t)\(\s*["']([a-z0-9_]+(?:\.[a-z0-9_]+)+)["']`)
+)
+
+func TestReferencedTranslationKeysExistInEnglish(t *testing.T) {
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("locate translation validation test")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(source), "..", "..", ".."))
+	data, err := localeFS.ReadFile("locales/en.json")
+	if err != nil {
+		t.Fatalf("read embedded English locale: %v", err)
+	}
+	var nested map[string]any
+	if err := json.Unmarshal(data, &nested); err != nil {
+		t.Fatalf("decode embedded English locale: %v", err)
+	}
+	english := flattenJSON("", nested)
+	patterns := map[string]*regexp.Regexp{
+		".tmpl": templateTranslationKeyPattern,
+		".go":   goTranslationKeyPattern,
+		".js":   jsTranslationKeyPattern,
+	}
+	var missing []string
+	err = filepath.WalkDir(filepath.Join(root, "src"), func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if entry.Name() == "vendor" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		pattern := patterns[filepath.Ext(path)]
+		if pattern == nil || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, match := range pattern.FindAllSubmatch(content, -1) {
+			key := string(match[1])
+			if _, ok := english[key]; !ok {
+				missing = append(missing, filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))+": "+key)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("scan source translation references: %v", err)
+	}
+	if len(missing) > 0 {
+		t.Errorf("English locale is missing referenced translation keys:\n%s", strings.Join(missing, "\n"))
+	}
+}
 
 func TestValidatePluralCategoryKeys(t *testing.T) {
 	validCategories := map[string]struct{}{

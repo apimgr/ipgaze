@@ -1530,6 +1530,23 @@ func TestNewPageData_HTTP(t *testing.T) {
 	}
 }
 
+func TestPageCSSClass(t *testing.T) {
+	for _, test := range []struct {
+		path string
+		want string
+	}{
+		{path: "/", want: "page-home"},
+		{path: "/server/preferences/tokens", want: "page-preferences-tokens"},
+		{path: "/server/about", want: "page-about"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			if got := pageCSSClass(test.path); got != test.want {
+				t.Fatalf("pageCSSClass(%q) = %q, want %q", test.path, got, test.want)
+			}
+		})
+	}
+}
+
 func TestNewPageData_UsesConfiguredToastSettings(t *testing.T) {
 	h := newTestPagesHandler()
 	cfg := config.DefaultConfig()

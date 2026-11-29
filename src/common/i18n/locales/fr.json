@@ -551,8 +551,9 @@
     "tokens_rotate_confirm": "Confirmer le renouvellement du jeton",
     "tokens_revoke_confirm": "Confirmer la révocation du jeton",
     "tokens_revoke_primary": "Révoquer le jeton principal",
-    "tokens_revoke_primary_warning": "Cela supprime définitivement votre identité, vos {tokens} jetons et vos {resources} ressources.",
-    "tokens_revoke_primary_confirm": "Saisissez les quatre derniers caractères de votre jeton principal pour confirmer la suppression.",
+    "tokens_revoke_primary_warning": "Cela supprime définitivement votre identité, vos {tokens} jetons liés et vos {resources} ressources, y compris celles créées avec un jeton lié.",
+    "tokens_revoke_primary_confirm": "Saisissez les 4 derniers caractères de votre jeton principal ({last4}) pour confirmer la suppression.",
+    "tokens_revoke_primary_action": "Révoquer le jeton principal et tout supprimer",
     "tokens_revoke_primary_invalid": "La confirmation ne correspond pas. Rien n’a été supprimé.",
     "tokens_revoke_primary_success": "Le propriétaire et ses jetons ont été supprimés."
   },

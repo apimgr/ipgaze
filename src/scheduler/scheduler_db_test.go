@@ -1,6 +1,8 @@
 package scheduler
 
 import (
+	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +32,9 @@ func openTestDB(t *testing.T) *db.Store {
 			last_status TEXT,
 			last_error  TEXT,
 			run_count   INTEGER NOT NULL DEFAULT 0,
-			fail_count  INTEGER NOT NULL DEFAULT 0
+			fail_count  INTEGER NOT NULL DEFAULT 0,
+			locked_by   TEXT,
+			locked_at   INTEGER
 		)`,
 		`CREATE TABLE IF NOT EXISTS scheduler_history (
 			id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,6 +69,143 @@ func newDBScheduler(t *testing.T) *Scheduler {
 	return s
 }
 
+func TestRunTaskPanicIsRecordedAndDoesNotPreventLaterTask(t *testing.T) {
+	s := newDBScheduler(t)
+	panicking := &Task{ID: "panic", Name: "Panic", Schedule: "@daily", Enabled: true, Fn: func() error { panic("test panic") }}
+	if err := s.AddTask(panicking); err != nil {
+		t.Fatalf("AddTask(panic): %v", err)
+	}
+	s.runTask(panicking)
+
+	var status, lastError string
+	var failures int
+	if err := s.db.QueryRow(`SELECT last_status, last_error, fail_count FROM scheduler_tasks WHERE id = 'panic'`).Scan(&status, &lastError, &failures); err != nil {
+		t.Fatalf("read panic task state: %v", err)
+	}
+	if status != string(TaskStatusFailed) || failures != 1 || lastError == "" {
+		t.Fatalf("panic task state = (%q, %q, %d), want failed, error, 1", status, lastError, failures)
+	}
+
+	ran := false
+	later := &Task{ID: "later", Name: "Later", Schedule: "@daily", Enabled: true, Fn: func() error { ran = true; return nil }}
+	if err := s.AddTask(later); err != nil {
+		t.Fatalf("AddTask(later): %v", err)
+	}
+	s.runTask(later)
+	if !ran {
+		t.Fatal("later task did not run after panic was recovered")
+	}
+}
+
+func TestRunTaskLockPreventsConcurrentRuns(t *testing.T) {
+	first := newDBScheduler(t)
+	second, err := NewScheduler(first.db, SchedulerRunConfig{Timezone: "UTC"})
+	if err != nil {
+		t.Fatalf("NewScheduler(second): %v", err)
+	}
+	t.Cleanup(second.Stop)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	runs := make(chan struct{}, 2)
+	fn := func() error {
+		runs <- struct{}{}
+		close(started)
+		<-release
+		return nil
+	}
+	task := &Task{ID: "locked", Name: "Locked", Schedule: "@daily", Enabled: true, Fn: fn}
+	if err := first.AddTask(task); err != nil {
+		t.Fatalf("AddTask(first): %v", err)
+	}
+	if err := second.AddTask(task); err != nil {
+		t.Fatalf("AddTask(second): %v", err)
+	}
+	go first.runTask(task)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first task did not start")
+	}
+	second.runTask(task)
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var lock sql.NullString
+		if err := first.db.QueryRow(`SELECT locked_by FROM scheduler_tasks WHERE id = 'locked'`).Scan(&lock); err != nil {
+			t.Fatal(err)
+		}
+		if !lock.Valid {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := len(runs); got != 1 {
+		t.Fatalf("task ran %d times while lock was held, want 1", got)
+	}
+}
+
+func TestRunTaskTimeoutRecordsFailure(t *testing.T) {
+	s := newDBScheduler(t)
+	blocked := make(chan struct{})
+	task := &Task{ID: "timeout", Name: "Timeout", Schedule: "@daily", Enabled: true, Timeout: 20 * time.Millisecond, Fn: func() error { <-blocked; return nil }}
+	if err := s.AddTask(task); err != nil {
+		t.Fatal(err)
+	}
+	s.runTask(task)
+	var lock sql.NullString
+	if err := s.db.QueryRow(`SELECT locked_by FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&lock); err != nil {
+		t.Fatal(err)
+	}
+	if !lock.Valid || lock.String != s.nodeID {
+		t.Fatalf("timed-out task lock = %v, want it retained until function exits", lock)
+	}
+	close(blocked)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if err := s.db.QueryRow(`SELECT locked_by FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&lock); err != nil {
+			t.Fatal(err)
+		}
+		if !lock.Valid {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if lock.Valid {
+		t.Fatal("timed-out task lock was not released after the task function exited")
+	}
+	var status, lastError string
+	if err := s.db.QueryRow(`SELECT last_status,last_error FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&status, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if status != string(TaskStatusFailed) || !strings.Contains(lastError, "timeout") {
+		t.Fatalf("timeout state = (%q, %q), want failed timeout", status, lastError)
+	}
+}
+
+func TestRunTaskTakesOverExpiredLock(t *testing.T) {
+	s := newDBScheduler(t)
+	ran := false
+	task := &Task{ID: "stale", Name: "Stale", Schedule: "@daily", Enabled: true, Fn: func() error { ran = true; return nil }}
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if _, err := s.db.Exec(`UPDATE scheduler_tasks SET locked_by = 'dead-node', locked_at = ? WHERE id = 'stale'`, time.Now().Add(-3*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	s.runTask(task)
+	if !ran {
+		t.Fatal("task did not run after stale lock takeover")
+	}
+	var lock sql.NullString
+	if err := s.db.QueryRow(`SELECT locked_by FROM scheduler_tasks WHERE id = 'stale'`).Scan(&lock); err != nil {
+		t.Fatal(err)
+	}
+	if lock.Valid {
+		t.Fatalf("lock remains held after task completion by %q", lock.String)
+	}
+}
+
 // --- saveTaskState ---
 
 func TestSaveTaskState_InsertsRow(t *testing.T) {
@@ -81,6 +222,24 @@ func TestSaveTaskState_InsertsRow(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("expected 1 row, got %d", count)
+	}
+}
+
+func TestScheduleTaskPersistsNextRun(t *testing.T) {
+	s := newDBScheduler(t)
+	task := runningTask("next-run", "Next Run", "@every 1h", func() error { return nil })
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	var nextRun sql.NullInt64
+	if err := s.db.QueryRow(`SELECT next_run FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&nextRun); err != nil {
+		t.Fatal(err)
+	}
+	if !nextRun.Valid || nextRun.Int64 <= time.Now().Unix() {
+		t.Fatalf("next_run = %v, want a future scheduled time", nextRun)
 	}
 }
 
@@ -199,7 +358,10 @@ func TestUpdateTaskRun_UpdatesRow(t *testing.T) {
 		t.Fatalf("saveTaskState: %v", err)
 	}
 
-	s.updateTaskRun("upd1", TaskStatusSuccess, "")
+	if _, err := s.db.Exec(`UPDATE scheduler_tasks SET locked_by=? WHERE id='upd1'`, s.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	s.updateTaskRun("upd1", s.nodeID, TaskStatusSuccess, "", true)
 
 	var lastStatus string
 	if err := s.db.QueryRow("SELECT COALESCE(last_status,'') FROM scheduler_tasks WHERE id = 'upd1'").Scan(&lastStatus); err != nil {
@@ -218,7 +380,10 @@ func TestUpdateTaskRun_Failed(t *testing.T) {
 		t.Fatalf("saveTaskState: %v", err)
 	}
 
-	s.updateTaskRun("upd2", TaskStatusFailed, "task error")
+	if _, err := s.db.Exec(`UPDATE scheduler_tasks SET locked_by=? WHERE id='upd2'`, s.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	s.updateTaskRun("upd2", s.nodeID, TaskStatusFailed, "task error", true)
 
 	var failCount int64
 	if err := s.db.QueryRow("SELECT fail_count FROM scheduler_tasks WHERE id = 'upd2'").Scan(&failCount); err != nil {
@@ -274,7 +439,10 @@ func TestGetTaskStates_PopulatesLastRunAndStatus(t *testing.T) {
 	if err := s.saveTaskState(task); err != nil {
 		t.Fatalf("saveTaskState: %v", err)
 	}
-	s.updateTaskRun("gs3", TaskStatusSuccess, "")
+	if _, err := s.db.Exec(`UPDATE scheduler_tasks SET locked_by=? WHERE id='gs3'`, s.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	s.updateTaskRun("gs3", s.nodeID, TaskStatusSuccess, "", true)
 
 	states, err := s.GetTaskStates()
 	if err != nil {
@@ -300,11 +468,11 @@ func TestCheckMissedTasks_RunsMissedTask(t *testing.T) {
 	}
 	s.tasks[task.ID] = task
 
-	// Insert a row with last_run far in the past (beyond catch-up window).
-	past := time.Now().Add(-2 * s.CatchUpWindow).Unix()
+	// The next scheduled time is overdue but still inside the catch-up window.
+	due := time.Now().Add(-30 * time.Minute).Unix()
 	if _, err := s.db.Exec(
-		`INSERT INTO scheduler_tasks (id, name, schedule, enabled, last_run) VALUES (?, ?, ?, ?, ?)`,
-		"missed1", "Missed Task", "@daily", 1, past,
+		`INSERT INTO scheduler_tasks (id, name, schedule, enabled, next_run) VALUES (?, ?, ?, ?, ?)`,
+		"missed1", "Missed Task", "@daily", 1, due,
 	); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -318,6 +486,61 @@ func TestCheckMissedTasks_RunsMissedTask(t *testing.T) {
 	}
 	if !ran {
 		t.Error("expected missed task to run, but it did not")
+	}
+}
+
+func TestCheckMissedTasks_IgnoresTasksOutsideCatchUpWindow(t *testing.T) {
+	s := newDBScheduler(t)
+	ran := make(chan struct{}, 1)
+	task := &Task{ID: "old-missed", Name: "Old Missed", Schedule: "@daily", Enabled: true, Fn: func() error { ran <- struct{}{}; return nil }}
+	s.tasks[task.ID] = task
+	oldDue := time.Now().Add(-2 * s.CatchUpWindow).Unix()
+	if _, err := s.db.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, enabled, next_run) VALUES(?, ?, ?, 1, ?)`, task.ID, task.Name, task.Schedule, oldDue); err != nil {
+		t.Fatal(err)
+	}
+	s.checkMissedTasks()
+	select {
+	case <-ran:
+		t.Fatal("task outside the catch-up window ran")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestRecoverInterruptedTasksMarksStaleRunWithoutFailure(t *testing.T) {
+	s := newDBScheduler(t)
+	task := runningTask("interrupted", "Interrupted", "@daily", func() error { return nil })
+	s.tasks[task.ID] = task
+	if _, err := s.db.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, last_status, fail_count, locked_by, locked_at) VALUES(?, ?, ?, 'running', 2, 'dead-node', ?)`, task.ID, task.Name, task.Schedule, time.Now().Add(-3*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	s.recoverInterruptedTasks()
+	var status string
+	var failCount int
+	var lockedBy sql.NullString
+	if err := s.db.QueryRow(`SELECT last_status, fail_count, locked_by FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&status, &failCount, &lockedBy); err != nil {
+		t.Fatal(err)
+	}
+	if status != string(TaskStatusInterrupted) || failCount != 2 || lockedBy.Valid {
+		t.Fatalf("recovered state = (%q, %d, %v), want interrupted, 2, unlocked", status, failCount, lockedBy)
+	}
+}
+
+func TestRecoverInterruptedTasksMarksDeadCLIRun(t *testing.T) {
+	s := newDBScheduler(t)
+	task := runningTask("dead-cli", "Dead CLI", "@daily", func() error { return nil })
+	s.tasks[task.ID] = task
+	if _, err := s.db.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, last_status, fail_count, locked_by, locked_at) VALUES(?, ?, ?, 'running', 3, 'cli:2147483647', ?)`, task.ID, task.Name, task.Schedule, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	s.recoverInterruptedTasks()
+	var status string
+	var failCount int
+	var lockedBy sql.NullString
+	if err := s.db.QueryRow(`SELECT last_status, fail_count, locked_by FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&status, &failCount, &lockedBy); err != nil {
+		t.Fatal(err)
+	}
+	if status != string(TaskStatusInterrupted) || failCount != 3 || lockedBy.Valid {
+		t.Fatalf("dead CLI state = (%q, %d, %v), want interrupted, 3, unlocked", status, failCount, lockedBy)
 	}
 }
 

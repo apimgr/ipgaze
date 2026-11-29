@@ -701,15 +701,15 @@ if cacheSize > 1024*1024*1024 {
 | **VERSION precedence** | CI release = pushed tag with `v` stripped; CI devel = short commit id; CI beta = `YYYYMMDDHHMMSS-beta`; CI never reads `release.txt`; local Makefile builds = `VERSION` env (user override, AI never sets it) > non-empty `release.txt` > devel rule (short commit id, `devel` outside git) |
 | **Generated text is fully expanded** | Release notes, release names and descriptions, asset names and links, labels and any other text a workflow generates MUST contain real values, never a literal `${VAR}`, `${{ … }}` or a spec placeholder such as `{project_name}`. Shell: build a file with an unquoted heredoc or `printf` (a quoted heredoc is only for text that must stay literal). GitHub/Gitea/Forgejo YAML values use `${{ env.X }}`; shell `${X}` is not expanded there. GitLab keywords outside `script:` (`release:` name, description and assets, `artifacts:paths`) expand only `$VAR` / `${VAR}`, never `${VAR:0:7}` or `${VAR#v}`: compute the value in an upstream job and pass it with a dotenv report. Jenkins: Groovy `"…"` strings interpolate, `'…'` strings do not. Any workflow that builds its own notes or description file runs the guard step below before publishing |
 | **LDFLAGS** | `-s -w -X 'main.Version=...' -X 'main.CommitID=...' -X 'main.BuildEpoch=...' -X 'main.OfficialSite=...'` (BuildDate is derived from BuildEpoch at runtime, not embedded) |
-| **Docker builds on every push to `main`** | A push to `main` builds the Docker image; version tags and `*-beta` tags build it too. No other branch is ever pushed (branches are local and temporary) |
-| **Docker tags** | Any push to `main` → `{commit_id}`; a `*-beta` tag → adds `beta`; tag → `{version}`, `latest`, `{yymm}`, `{commit_id}` |
-| **Devel image is a job in docker.yml** | `:devel` is built from `docker/Dockerfile.dev` by the `build-devel` job inside `docker.yml` (daily schedule `0 4 * * *` + push to `main` + `workflow_dispatch` on `main`) — never a separate workflow file, and never by the `build-standard` job |
+| **Docker builds on every non-documentation push to `main`** | A non-documentation push to `main` builds the Docker image; version tags and `*-beta` tags build it too. No other branch is ever pushed (branches are local and temporary) |
+| **Docker tags** | Any non-documentation push to `main` → `{commit_id}`; a `*-beta` tag → adds `beta`; tag → `{version}`, `latest`, `{yymm}`, `{commit_id}` |
+| **The `:devel` image is built only by the Docker pipeline** | GitHub/Gitea/Forgejo `docker.yml` `build-devel`, GitLab `docker:devel`, and Jenkins `Docker: Devel` build from `docker/Dockerfile.dev` on non-documentation pushes to `main` and the daily 4am UTC schedule; the standalone `devel.yml` workflows and Jenkins 3am stage publish rolling platform-binary release artifacts only, never this container image |
 | **Workflow permissions** | Default to read-only / least privilege; grant write only to the specific release/publish job that needs it |
 | **Third-party action pinning** | External actions MUST be pinned to a full commit SHA — never float on `@main`, `@master`, or broad tags; verify runtime and maintenance status on every SHA update |
 | **Unsafe PR triggers forbidden by default** | Do NOT use `pull_request_target` for untrusted code execution, build, test, or artifact upload paths |
 | **Secrets never exposed to forks** | Fork PR workflows run without repo secrets, write tokens, publish steps, or deployment credentials |
 | **Dependency updates are automated** | Public repos include dependency update automation for every ecosystem in use |
-| **Secret scanning is mandatory** | Public repos run `truffleHog` (`trufflesecurity/trufflehog`, Apache-2.0, no license key) on push/PR via `ci.yml`; blocking statuses: `verified` always; `unknown` (verification could not complete) only in push/PR range scans, never in a full-history scan (scheduled runs and new-branch pushes), where unverified noise is reported but does not fail the run. Every `unknown` finding is reviewed and true false positives are allowlisted in place with truffleHog's inline `trufflehog:ignore` comment on that line (no root config file exists for it). Documentation examples never hold a credential-shaped string: connection strings use `{user}:{password}` placeholders, and a flagged example is rewritten, not allowlisted ("Secret Scan Job (truffleHog)"). Never use `gitleaks` — requires a commercial license for org repos |
+| **Secret scanning is mandatory** | Public repos run `truffleHog` (`trufflesecurity/trufflehog`, Apache-2.0, no license key) on code-changing push/PR runs via `ci.yml`; markdown-only/documentation-only branch events are filtered, while the weekly full-history scan remains enabled; blocking statuses: `verified` always; `unknown` (verification could not complete) only in push/PR range scans, never in a full-history scan (scheduled runs and new-branch pushes), where unverified noise is reported but does not fail the run. Every `unknown` finding is reviewed and true false positives are allowlisted in place with truffleHog's inline `trufflehog:ignore` comment on that line (no root config file exists for it). Documentation examples never hold a credential-shaped string: connection strings use `{user}:{password}` placeholders, and a flagged example is rewritten, not allowlisted ("Secret Scan Job (truffleHog)"). Never use `gitleaks` — requires a commercial license for org repos |
 | **Release outputs are verifiable** | Releases publish checksums, SBOM, release notes, and provenance/attestation when the host platform supports it |
 
 ### Workflow Permissions
@@ -790,15 +790,15 @@ Renovate covers `github-actions` SHA updates automatically via `pinDigests: true
 
 - The default branch (`main`) is the ONLY long-lived branch and everything lives on it. Branches are local and temporary: created locally, merged into `main`, deleted, and never pushed to the remote
 - The default branch MUST be protected against force-push and deletion
-- Changes reach it through `gitcommit` pushes; the build, test and security checks run on every push, and a red run is fixed at once
+- Changes reach it through `gitcommit` pushes; code-changing pushes run the build, test and security checks, while markdown-only/documentation-only pushes are filtered from branch workflows; a red run is fixed at once
 - Bot branches (dependabot, renovate) are the only other remote branches, and they are merged or closed, never left open
 - Pull requests come only from forks (external contributors, whose branch lives in the fork) and from those bot branches; maintainers and AI push to `main` and open no pull request
 
 ### Post-Push CI Verification
 
-`act --list` and a local `make test` pass only prove the workflow's syntax/job graph is valid and the code works in the local environment — they are not the real CI build. Every push to `main` triggers a real CI run on the provider's infrastructure with real secrets, real matrix jobs, and the real `casjaysdev/go:latest` toolchain image; any of those can fail even when every local check passed. Treating "local checks passed" as equivalent to "the build is green" is itself a bug.
+`act --list` and a local `make test` pass only prove the workflow's syntax/job graph is valid and the code works in the local environment — they are not the real CI build. Every code-changing push to `main` triggers a real CI run on the provider's infrastructure with real secrets, real matrix jobs, and the real `casjaysdev/go:latest` toolchain image; any of those can fail even when every local check passed. Treating "local checks passed" as equivalent to "the build is green" is itself a bug.
 
-After every push, check the triggered run's status:
+After every push that starts a CI run, check the triggered run's status. Markdown-only/documentation-only pushes start no branch workflow, so there is no run to check; scheduled and tag-triggered runs remain in scope:
 - **GitHub**: `gh run list --branch {branch} --commit {sha} --limit 1` then `gh run watch {run-id}` (or `gh run view {run-id} --json status,conclusion`)
 - **GitLab**: `curl -qsSf -H "PRIVATE-TOKEN: $GITLAB_TOKEN" ".../repository/commits/{sha}/statuses"`
 - **Gitea / Forgejo**: `curl -qsSf -H "Authorization: token $TOKEN" ".../commits/{sha}/status"`
@@ -848,17 +848,17 @@ CI workflows reference the image directly: `container: image: casjaysdev/go:late
 | Jenkins | `Jenkinsfile` | Declarative Pipeline |
 
 **`security` job conditionality (applies to all providers):**
-- Secret scan (truffleHog) — always runs: a range scan of the pushed commits (or the PR range) on branch pushes and pull requests, and the full git history on new-branch, scheduled and manual runs (see the CI/CD secret-scan contract)
-- Workflow policy (SHA/digest pinning check) — always runs
+- Secret scan (truffleHog) — runs on branch pushes and pull requests that are not filtered as markdown-only/documentation-only, scanning the pushed commits or PR range; new-branch, scheduled and manual runs scan full history (see the CI/CD secret-scan contract)
+- Workflow policy (SHA/digest pinning check) — runs on every eligible CI event; markdown-only/documentation-only events are filtered at the workflow trigger
 - `vuln-scan` (govulncheck) — conditional on `go.sum` present
-- `image-scan` (Trivy) — conditional on Dockerfile present; builds its own image first (host-runner job, no `needs`)
+- `image-scan` (Trivy) — conditional on Dockerfile present; scans an image built in the same pipeline. GitHub Actions, Gitea, Forgejo and Jenkins use a host-runner scan job that builds its own image and has no `needs`; GitLab may use `image-build` plus `image-scan` with `needs` to pass the matching short-lived image artifact.
 
 **GitHub Actions job ordering (`needs:`):**
 - `ci.yml`: `lint`, `test`, `secret-scan`, `workflow-policy`, `vuln-scan` in parallel → `build` (needs lint + test); coverage collection and the 60% enforcement are steps of the `test` job, never a separate job; `image-scan` has no `needs` (it builds its own image, so the weekly schedule still runs it); every job except `secret-scan` and `image-scan` runs inside `container: image: casjaysdev/go:latest` (those two are host-runner jobs: they need the host Docker daemon); security jobs also run on weekly schedule via `if:` conditions
 - `release.yml`: `build` → `release` (needs: build); all build jobs run inside `container: image: casjaysdev/go:latest`
 - Cross-workflow ordering via branch protection; never `workflow_run`
 
-**GitLab CI**: security jobs run in the `security` stage (parallel by default in the same stage). Release stage has `rules: - if: $CI_COMMIT_TAG`.
+**GitLab CI**: security jobs run in the `security` stage. `image-build` and `image-scan` are the intentional dependency: `image-build` saves the Dockerfile-built image as a short-lived artifact, and `image-scan` uses `needs: [image-build]` to download and scan that exact artifact. Other security jobs run in parallel. Release stage has `rules: - if: $CI_COMMIT_TAG`.
 
 **Jenkins**: `Security` stage uses `parallel {}` block. `Release` stage uses `when { tag 'v*' }`.
 
@@ -927,6 +927,7 @@ The `release` job already has `contents: write` to push assets — this covers t
 ### Release Integrity
 
 - Tagged releases MUST publish a machine-readable checksum file for all release artifacts (SHA-256)
+- The `sha256.txt` and `sha512.txt` manifests cover every other published asset, including binaries, packages, version metadata, source archives and SBOMs; neither checksum manifest is included in either list. Generate both manifests from the same pre-captured asset list after all other assets are staged.
 - Tagged releases MUST publish release notes that describe the actual change set and call out breaking changes explicitly
 - Public releases MUST include a release-level SBOM (`CycloneDX` or `SPDX JSON`)
 - Where the platform supports it, releases MUST include build provenance / artifact attestation
@@ -1287,8 +1288,8 @@ Quick reference: Accept `yes/no`, `true/false`, `1/0`, `on/off`, `enable/disable
 | `.cursor/settings.json` | ✓ | Cursor personal settings — gitignored |
 | `.windsurf/rules/` | — | Windsurf team config — **committed** |
 | `.windsurf/settings.json` | ✓ | Windsurf personal settings — gitignored |
-| `.aider/` | ✓ | Aider AI configuration — committed (regenerated whenever AI.md changes) |
-| `.ai/` | ✓ | Generic AI configuration — committed (regenerated whenever AI.md changes) |
+| `.aider/` | — | Aider team configuration — committed (regenerated whenever AI.md changes) |
+| `.ai/` | — | Generic team configuration — committed (regenerated whenever AI.md changes) |
 
 **Rule:** team config (rules, agents, hooks, shared settings) is committed; personal overrides, credentials, cache, and lock files are gitignored.
 
@@ -1473,8 +1474,10 @@ Apply to: IPv6, API tokens, hashes, UUIDs, Base64 — values with no adjacent co
 | Target | CSS |
 |--------|-----|
 | Mobile (base) | No media query |
+| Small+ | `@media (min-width: 640px)` |
 | Tablet+ | `@media (min-width: 768px)` |
 | Desktop+ | `@media (min-width: 1024px)` |
+| Large desktop+ | `@media (min-width: 1280px)` |
 
 ---
 For complete details, see AI.md PART 16
@@ -2270,7 +2273,7 @@ server:
 |--------|-------------------------|------------------------------|
 | **Endpoints** | `/server/healthz`, optional `/healthz`, `/api/{api_version}/server/healthz` | `/server/metrics[/{service}]` + root alias `/metrics[/{service}]` + API aliases |
 | **Visibility** | Public internet | Internal network only |
-| **Authentication** | None | Mandatory per-service bearer tokens (`prometheus`, `grafana`, `loki`) |
+| **Authentication** | None | Per-service bearer tokens by default; explicit firewalled `allow_unauthenticated` escape hatch |
 | **Data** | Public-safe status/info only | Everything (all telemetry) |
 | **Format** | HTML, JSON, text | Prometheus text exposition |
 | **Use case** | "Is the server running? What version?" | "How is it performing? Alert on this." |
@@ -2291,7 +2294,7 @@ server:
 | Goroutines, GC stats | ✗ | ✓ | Runtime internals |
 
 **NEVER:**
-- Serve metrics without their per-service bearer token — token auth is mandatory; firewalling `/server/metrics` and `/metrics` is additional defense in depth
+- Expose metrics without bearer-token authentication unless `server.metrics.auth.allow_unauthenticated: true` is explicitly set for a firewalled internal network; this flag is the only exception, and firewalling remains mandatory defense in depth
 - Include metrics status in public healthz response
 - Use healthz stats for alerting (use Prometheus for that)
 - Duplicate detailed metrics in healthz (keep it simple)
@@ -5833,7 +5836,18 @@ Full license: https://spdx.org/licenses/BSD-3-Clause.html
 # .github/workflows/licenses.yml
 name: License Check
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
+  workflow_dispatch:
 
 jobs:
   check-licenses:
@@ -6148,13 +6162,13 @@ PROJECT_ORG=$(git remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+
 │   └── workflows/
 │       ├── release.yml     # Stable releases
 │       ├── beta.yml        # Beta releases
-│       ├── devel.yml       # Devel builds
+│       ├── devel.yml       # Rolling devel platform-binary release artifacts only; never the :devel container image
 │       └── docker.yml      # Docker images
 ├── .gitea/                 # Gitea Actions (if using Gitea)
 │   └── workflows/
 │       ├── release.yml     # Stable releases
 │       ├── beta.yml        # Beta releases
-│       ├── devel.yml       # Devel builds
+│       ├── devel.yml       # Rolling devel platform-binary release artifacts only; never the :devel container image
 │       └── docker.yml      # Docker images
 ├── CLAUDE.md               # Short loader that points to AI.md (REQUIRED, primary location)
 ├── AGENTS.md               # identical copy of the CLAUDE.md loader, for non-Claude agents
@@ -7800,6 +7814,7 @@ server:
 | `scheduler_tasks` / `srv_scheduler_tasks` | Scheduled task definitions |
 | `scheduler_history` / `srv_scheduler_history` | Task execution history |
 | `backups` / `srv_backups` | Backup metadata |
+| `server_state` / `srv_server_state` | Persistent non-secret server state, including bounded owner-cookie name migration deadlines |
 
 ## Boolean Handling
 
@@ -8102,7 +8117,7 @@ func (req *CreateResourceRequest) Parse() (*Resource, error) {
 | `yaml.d/notifications.yml` | `server.notifications` |
 | `yaml.d/tor.yml` | `server.tor` (the runtime `tor.onion_address` is state, never configuration) |
 | `yaml.d/i2p.yml` | `server.i2p` |
-| `yaml.d/maintenance.yml` | `server.maintenance`, `server.scheduler`, `server.update`, `server.auto_update`, `server.backup`, `server.restore`, `server.import` and the top-level `cli` |
+| `yaml.d/maintenance.yml` | `server.maintenance`, `server.scheduler`, `server.update`, `server.backup`, `server.restore`, `server.import` and the top-level `cli` |
 | `yaml.d/app.yml` | Every other section, which is project-defined (the product's own settings) |
 | `secrets.yml` | Credentials only ("Secrets File") |
 
@@ -9082,7 +9097,7 @@ server:
       # Maintenance tasks
       log_rotation:
         enabled: true
-        # Daily: midnight
+        # Daily at 00:00 UTC; this task always runs in UTC regardless of server.scheduler.timezone
         schedule: "0 0 * * *"
         # Size/age limits come from each log's rotate/keep policy (server.logs)
       token_cleanup:
@@ -10650,7 +10665,7 @@ The client binary applies the same pre-scan to its own command flags (PART 32). 
 | **Errors go to stderr** | `Error: ...`, `ERROR: ...`, `FAILED: ...`, `SKIP: ...` and `Warning: ...` are written to stderr, never stdout. A shell script writes them with `>&2` |
 | **Clean machine output** | With `--output json` (or any non-text format) stdout holds ONLY the document; errors stay on stderr, so `command \| jq` never reads a diagnostic |
 | **A non-zero exit has a reason** | Every non-zero exit is preceded by one line on stderr saying what failed (`Error: {what failed}` for the CLI, `{program}: {what failed}` for the server binary, `ERROR: {what failed}` for a script). User-facing binaries localize it (i18n); a script prints English |
-| **Help and usage** | `--help` and `--version` asked for explicitly: stdout, exit `0`. A usage error (bad flag, missing argument, unknown subcommand; where bare arguments are a search term, the first word is a subcommand only when it names one, otherwise all arguments are the term) prints the one-line problem and a usage hint to stderr and exits `2` |
+| **Help and usage** | `--help` and `--version` asked for explicitly: stdout, exit `0`. A usage error (bad flag, missing argument, or unknown child command after a recognized parent command) prints the one-line problem and a usage hint to stderr and exits `2`. In a CLI that supports bare search terms, a recognized command takes precedence; an unmatched first word is search input, and `-- <term>` explicitly searches for a term that matches a command name |
 | **Color only on a terminal** | ANSI color and emoji are written to a stream only when that stream is a terminal and `NO_COLOR` is unset (see "NO_COLOR Support"); an explicit `output.emoji` governs emojis here too (`true` writes them even with `NO_COLOR`, `false` never) and `TERM=dumb` always wins; a pipe or a file always receives plain text |
 | **Logging is separate** | Log files, console log lines and their levels follow the logging PART; this section governs what a command prints as its own output. A fatal startup failure is printed to stderr before the process exits AND logged |
 | **`--status`** | Healthy: the result on stdout, exit `0`. Unhealthy: the reason on stderr, exit `1` |
@@ -10663,7 +10678,7 @@ One table for every binary and script of every project. Codes `65`-`78` are the 
 |------|------|---------|----------|
 | `0` | success | The command did what was asked, including `--help`, `--version`, "no update available", a healthy `--status`, and a graceful shutdown on `SIGTERM`, `SIGINT` or `SIGRTMIN+3` | |
 | `1` | general error | Any runtime failure not covered below: a failed check or test, an unhealthy `--status`, a recovered panic | |
-| `2` | usage | Bad flag, missing argument, unknown subcommand (the code Go's `flag`, Rust's `clap` and Python's `argparse` use on their own) | `--port abc`, unknown `--maintenance` verb |
+| `2` | usage | Bad flag, missing argument, or unknown child command after a recognized parent command (the code Go's `flag`, Rust's `clap` and Python's `argparse` use on their own) | `--port abc`, unknown `--maintenance` verb |
 | `65` | `EX_DATAERR` | Input data is malformed or fails validation | invalid JSON or YAML import, `VALIDATION_FAILED` |
 | `66` | `EX_NOINPUT` | A requested input or resource does not exist or cannot be read | CLI `get` of a missing id, a missing input file |
 | `69` | `EX_UNAVAILABLE` | A service or capability the command needs is unavailable | server unreachable, a port that cannot be bound, a required tool or hypervisor that is missing |
@@ -12236,6 +12251,7 @@ Every project supports two database modes, one at a time: local SQLite (the defa
 | `server.db` | `rate_limits` | Sliding window rate limit counters |
 | `server.db` | `audit_log` | Config changes, security events, request log |
 | `server.db` | `app_secrets` | Generated secrets and their rotation rows (see "`app_secrets` schema") |
+| `server.db` | `server_state` | Non-secret persistent server state, including owner-cookie name migration deadlines |
 | `server.db` | `scheduler_tasks` | Background task definitions |
 | `server.db` | `scheduler_history` | Task run history |
 | `server.db` | `backups` | Backup metadata and history |
@@ -12363,14 +12379,22 @@ func OpenDatabase(cfg *Config) (*Database, error) {
 
 -- There is NO config table in the fresh schema: configuration lives only in the config files (PART 5). A legacy `config` or `config_meta` table left by an older version is inert: it is never read, never created, never dropped (schema updates never `DROP TABLE`) and its values are never migrated into the files
 
+-- Persistent non-secret state (not configuration and not a schema-version table)
+CREATE TABLE IF NOT EXISTS server_state (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- ----------------------------------------------------------------------------
--- Rate Limiting (sliding window counter: the current and the previous fixed window)
--- the request is counted first, then allowed while prev_count * (1 - elapsed / window) + count (this request included) is AT MOST the limit,
--- so a limit of 120 allows exactly 120 requests per window and the 121st gets 429; elapsed is the seconds since window_start;
--- when now passes window_start + window, count becomes prev_count and a new window starts
+-- Rate Limiting (weighted sliding-window counter over the current and previous fixed windows)
+-- This is an approximation, not an exact per-request sliding log. The request is counted first,
+-- then allowed while prev_count * (1 - elapsed / window) + count (including this request) is AT MOST the limit.
+-- At a limit of 120, the 121st request in a fresh aligned window gets 429; prior-window traffic is weighted
+-- by its remaining fraction. When now passes window_start + window, count becomes prev_count and a new window starts.
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS rate_limits (
-    -- "ip:1.2.3.4:login" or "key:abc12345:global" (prefix, not hash)
+    -- HMAC-SHA-256 of canonical identity + endpoint class; never raw IPs, tokens or token prefixes
     key         TEXT PRIMARY KEY,
     count       INTEGER NOT NULL DEFAULT 1,
     prev_count  INTEGER NOT NULL DEFAULT 0,
@@ -12381,7 +12405,7 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start);
 
 -- Cleanup old rate limit entries (run periodically)
--- DELETE FROM rate_limits WHERE window_start < strftime('%s', 'now') - 3600;
+-- DELETE FROM rate_limits WHERE window_start < strftime('%s', 'now') - 172800;
 
 -- ----------------------------------------------------------------------------
 -- Audit Log (config changes, request log, security events)
@@ -12432,7 +12456,11 @@ CREATE TABLE IF NOT EXISTS scheduler_tasks (
     -- Error message if failed
     last_error  TEXT,
     run_count   INTEGER NOT NULL DEFAULT 0,
-    fail_count  INTEGER NOT NULL DEFAULT 0
+    fail_count  INTEGER NOT NULL DEFAULT 0,
+    -- Lock holder: node id or cli:{pid}; NULL when free
+    locked_by   TEXT,
+    -- Unix seconds when the lock was acquired; NULL when free
+    locked_at   INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS scheduler_history (
@@ -12637,6 +12665,9 @@ POST /pastes                       (Authorization: Bearer own_...)
 The server creates the owner and its primary token (hash + encrypted copy), stores the resource with `owner_id`, and returns the raw token in the creation response so API clients can save it. Browsers get **dual delivery**: the web-form create `POST` sets the owner cookie AND the one-use view cookie (naming `primary`) and answers `303` to the page that shows the resource, where the token appears once with its copy button (the same mechanism as every Reveal), so web management works with JS disabled; JS may additionally save a convenience copy to `localStorage` — never load-bearing. The token is not a "shown once" secret: the server keeps an encrypted copy, so the owner can reveal it again on `/server/preferences/tokens`. What is one-time is each DISPLAY: the page loaded after the creation `303` shows it once, and every later view (a Reveal `POST`) renders the raw value for ONE page load through the one-use view cookie; a reload or a later visit shows it masked until the next explicit Reveal (see "Token Management").
 
 **Naming:** the JSON response field `owner_token` is fixed across all projects — never rename it. Browser storage names are project-unique: both the cookie and the localStorage key are `{project_name}_owner_token_XXXXXXXX`, where `XXXXXXXX` is 8 random LOWERCASE letters (a-z only: no digits, no capitals) generated once at project creation and recorded verbatim in IDEA.md (e.g. `owner_token: pastebin_owner_token_qwhzkfta`) — fixed for the project's lifetime so the server always knows which cookie to read, and unique so apps, forks, or sibling deployments on one domain never collide. The suffix is not a secret (cookie names are visible); it is lowercase letters only so that credential and entropy scanners never read it as one, which makes it the ONE random-looking identifier IDEA.md may contain (the "credential-shaped string" ban of the secret-scanning rule does not apply to it); HttpOnly protects the value. Spec text uses `owner_token` as shorthand for that cookie. **Grandfathering:** a project whose recorded suffix already breaks the format (an older template allowed digits and capitals) KEEPS it verbatim: the recorded value is the name, because renaming strands persistent cookies and `localStorage` copies. The format rule applies only to a suffix generated now. If the project wants a compliant name anyway, it records the new name in IDEA.md plus the old one as `owner_token_legacy`; the server then reads the new cookie first and the legacy one second, rewrites a legacy value under the new name on first use, and drops the legacy name after `server.tokens.cookie_max_age` has passed.
+**Legacy-name migration window:** when a project configures `owner_token_legacy`, the first startup with that mapping atomically creates `server_state.owner_cookie_legacy_window` with `started_at` and `expires_at = started_at + server.tokens.cookie_max_age` (UTC). The deadline is persistent and is not extended by restarts or later config changes. Until that deadline, a valid legacy cookie is accepted, copied to the new cookie name, and the legacy cookie is expired on that response. At or after the deadline, the server no longer accepts the legacy name; if one is sent, it is cleared and the user must restore access through the existing primary-token flow. A project without a legacy name creates no state row.
+
+The `server_state.owner_cookie_legacy_window` row stores `value` as JSON: `{"started_at":"<RFC3339 UTC>","expires_at":"<RFC3339 UTC>"}`. Create it with an atomic insert-if-absent so concurrent startup cannot reset or extend the deadline.
 
 **Ownership check (every read-of-private / write / delete on a resource):**
 1. Extract `Authorization: Bearer own_...` (API routes), or fall back to the owner cookie (web forms only, see below)
@@ -14461,7 +14492,7 @@ func (p *Paste) SetSlug(slug string) {
 
 ### Canonical Column Renames (names this specification defines)
 
-**When this specification renames one of its own columns to the canonical name (for example the scheduler tables: in `scheduler_tasks`, `task_id` becomes `id` and `task_name` becomes `name`; in `scheduler_history`, `ran_at` becomes `started_at` while its `task_id` stays, being the logical foreign key to `scheduler_tasks.id`), a database created with the old name is upgraded in place by the schema step.** The step runs `ALTER TABLE ... RENAME COLUMN old TO new` only when the table's column list shows the old name and not the new one, so it is idempotent. SQLite and libSQL both support `RENAME COLUMN`, and the column list comes from `PRAGMA table_info`. Data is kept, nothing is dropped and no alias or duplicate column remains, so "Canonical Terms Only" (PART 0) and "Never destructive" both hold. A column that is missing after the rename (for example `finished_at` on an old history table) is added with the plain `ADD COLUMN` rule. This exception covers only columns whose canonical name this specification defines; a project's own columns follow "Handling Column Renames".
+**When this specification renames one of its own columns to the canonical name (for example the scheduler tables: in `scheduler_tasks`, `task_id` becomes `id` and `task_name` becomes `name`; in `scheduler_history`, `ran_at` becomes `started_at` while its `task_id` stays, being the logical foreign key to `scheduler_tasks.id`), a database created with the old name is upgraded in place by the schema step.** The step runs `ALTER TABLE ... RENAME COLUMN old TO new` only when the table's column list shows the old name and not the new one, so it is idempotent. SQLite and libSQL both support `RENAME COLUMN`, and the column list comes from `PRAGMA table_info`. Data is kept, nothing is dropped and no alias or duplicate column remains, so "Canonical Terms Only" (PART 0) and "Never destructive" both hold. A column that is missing after the rename (for example `finished_at` on an old history table) is added with the plain `ADD COLUMN` rule. Specifically, an existing `scheduler_tasks` table missing `locked_by` or `locked_at` gains each column through idempotent `ALTER TABLE ... ADD COLUMN` with a NULL default; no table rebuild or data rewrite is permitted. This exception covers only columns whose canonical name this specification defines; a project's own columns follow "Handling Column Renames".
 
 **A primary key is never converted by the schema step.** `admins.id` is `INTEGER PRIMARY KEY AUTOINCREMENT` from the first release of a project built on this template, so there is no type to migrate; the schema step never rebuilds a table, which keeps "Never destructive" true. An existing table keeps its key, and code treats `admins.id` as an opaque value it only compares. The ONLY exception to "No migration files" is a one-time adoption step for an installation that predates this template: the adopting project writes it in its own code (never in this template), the maintainer runs it ONCE, by hand, before the first start on the new binary (it is not part of startup, not versioned and never repeated), and it adopts the canonical key like this: a backup first, then one transaction that creates the new table, copies every row with its references remapped, swaps the tables and re-checks the foreign keys (`PRAGMA foreign_key_check`).
 
@@ -14969,7 +15000,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 
 | Threat | Layer 1 (input) | Layer 2 (data access) | Layer 3 (output) | Layer 4 (transport) |
 |--------|-----------------|------------------------|-------------------|----------------------|
-| SQL injection | Strict input validation by type/format | Parameterized queries ONLY — never `fmt.Sprintf` SQL with user input | ORM/query-builder layer rejects suspicious patterns | Database user has minimum privileges (no DROP, no DDL in app role) |
+| SQL injection | Strict input validation by type/format | Parameterized queries ONLY — never `fmt.Sprintf` SQL with user input | Never execute request-supplied SQL; dynamic identifiers must come from code-defined allowlists. Parameter values are data even when they contain SQL-looking text, so do not use keyword scanning as an injection defense | Database user has minimum privileges (no DROP, no DDL in app role) |
 | XSS | Reject control chars / null bytes at input | n/a | HTML-escape on render (templates auto-escape; raw output requires explicit `template.HTML` cast and review) | CSP script-src `'self'` blocks injected scripts — inline and cross-origin (PART 11 → CSP) |
 | Enumeration (account existence, valid IDs, valid tokens) | Rate limit per IP + per identifier + global | Constant-time comparison for tokens / passwords | Identical response shape and timing for "not found" vs "no access" | n/a |
 | Timing oracles | n/a | `subtle.ConstantTimeCompare` for all secret comparisons | Identical response time for success/fail by adding artificial sleep when faster than threshold | n/a |
@@ -15103,7 +15134,7 @@ The root secret all other derived material hangs off. Without it, in-flight HMAC
 | Secret | Length | Storage | Purpose | Rotation |
 |--------|--------|---------|---------|----------|
 | `cookie_signing_key` | 32 bytes (HMAC-SHA256) | `server.db` row `app_secrets.cookie_signing_key` | Signs the short-lived values the server gives a browser so tampering is detected (the one-use token view cookie; the contact-form token is keyed with `installation_secret`, see the contact antispam rules). There is no session cookie: the product has no sessions. | Auto-rotated every 90 days; previous key valid for 7 days. |
-| `csrf_token_secret` | 32 bytes | `server.db` row `app_secrets.csrf_token_secret` | HMAC base for CSRF tokens (double-submit pattern, PART 16 → CSRF). | Auto-rotated when `server.token` is regenerated + every 180 days (automatic only: `--maintenance secret rotate` rejects this name). |
+| `csrf_token_secret` | 32 bytes | `server.db` row `app_secrets.csrf_token_secret` | HMAC key for the signed double-submit CSRF token (PART 16 → CSRF); its MAC binds the nonce to the current owner-token cookie value. | Auto-rotated when `server.token` is regenerated + every 180 days (automatic only: `--maintenance secret rotate` rejects this name). |
 
 **Pre-existing key (auto-generated in `secrets.yml` on first run):**
 
@@ -15220,9 +15251,10 @@ web:
 
   reports:
     # Public reports endpoints (PART 11 → "Reporting API (Modern + Legacy)").
-    # max reports/min/IP across all report types
+    # Maximum reports per IP in the 60-second weighted sliding window
     rate_limit_per_minute: 60
-    # short-burst allowance
+    # Short-window ceiling: max reports/IP in any 10 seconds.
+    # Both limits apply at once; this is not extra quota above the minute cap.
     rate_limit_per_ip_burst: 10
 
   # CSRF config lives under server.csrf — see PART 16 → "CSRF Protection" for full schema.
@@ -15327,6 +15359,8 @@ NEL: {"report_to":"nel","max_age":2592000,"include_subdomains":true}
 **Network Error Logging (NEL — RFC draft, Chrome/Edge):** browser POSTs `application/reports+json` to `/api/{api_version}/server/reports/nel` for TLS handshake failures, DNS failures, TCP resets, HTTP errors. Sample rate `1.0` by default — drop to `0.1` on busy sites via `web.headers.nel.sample_rate`.
 
 **All report endpoints share the same public reports rules** — same rate limits, same Output Sanitization Pipeline (PART 11), same Tier 2 visibility (no PII echoed back).
+
+**Report rate limits use both configured limits at once:** `rate_limit_per_minute` caps reports per IP at 60 in a 60-second weighted sliding window; `rate_limit_per_ip_burst` caps them at 10 in a 10-second weighted sliding window. These are simultaneous ceilings, not additive quotas: every accepted or rejected report attempt counts against both counters across all report types, and a request is rejected with `429` when either ceiling is reached. Store them as separate `reports_minute` and `reports_burst` endpoint-class counters for the same HMAC-derived IP identity, using the shared backend and weighted-window algorithm described in PART 12. Check these limits before parsing the body. For a recognized route and its supported media type, every non-rate-limited request returns `204 No Content` with an empty body: valid reports are processed, while malformed JSON or report shapes are silently discarded and never reflected. If either limit is exceeded, return `429 Too Many Requests` with `Retry-After` and an empty body. Unsupported media types return `415`; unknown names and methods keep their normal `404` and `405` responses.
 
 ## Server-Timing (Debug Mode Only)
 
@@ -15469,13 +15503,14 @@ Sends `Content-Security-Policy-Report-Only` instead of the enforcing header. Vio
 
 ### Reports Endpoint
 
-**See PART 11 → "Reporting API (Modern + Legacy)" for the canonical reports endpoint pattern (`/api/{api_version}/server/reports/{name}`). All browser-emitted reports — CSP, NEL, deprecation, intervention, crash, default — share the same scope and shape.**
+**See PART 11 → "Reporting API (Modern + Legacy)" for the canonical reports endpoint pattern (`/api/{api_version}/server/reports/{name}`). The accepted names are `csp` (legacy CSP `application/csp-report`), `nel` (NEL `application/reports+json`), and `default` (modern default-group reports, including CSP, deprecation, intervention, crash, and other report types sent to that group). `deprecation`, `intervention`, and `crash` are report types, not route names.**
 
 Server-side handling:
-- Accept `application/csp-report` (legacy) and `application/reports+json` (Reporting API)
-- Log to `security.log` as `security.csp_violation` (see PART 11 → security log events)
-- Rate-limit per-IP to prevent flooding
-- Respond `204 No Content` to keep the browser happy
+- `/reports/csp` accepts legacy `application/csp-report`; `/reports/nel` and `/reports/default` accept `application/reports+json`. The route name identifies the configured destination, while the report object's `type` identifies its report kind; deprecation, intervention, crash and other default-group reports use `/reports/default`.
+- Log CSP violations as `security.csp_violation`; log other accepted reports as `security.browser_report` with the route name, media type, report count and client IP only. Never log or echo the raw report body or its URLs (see PART 11 → security log events).
+- Check the per-IP rate limits before parsing. If either limit is exceeded, return `429 Too Many Requests` with `Retry-After` and an empty body.
+- For a recognized route with its supported media type and no rate-limit rejection, return `204 No Content` with an empty body whether the report is valid or malformed; process valid reports and silently discard malformed JSON or report shapes.
+- Unsupported media types return `415` with the canonical JSON error envelope; unknown names and methods return `404` and `405` with that same envelope. Malformed payloads using a supported media type remain `204` with an empty body.
 - NEVER return user-controlled fields back in the response body
 
 ### Tightening to nonce-based CSP
@@ -15506,7 +15541,7 @@ The middleware substitutes `{request_nonce}` per response and adds the same nonc
 
 ## Route Context
 
-**Context is determined from URL path. The public REST API and the web pages need no token; a route whose Auth column names a Bearer token (the MCP endpoint, the metrics routes, owner-token management, operator-only operations) requires it.**
+**Context is determined from URL path. The public REST API and the web pages need no token; a route whose Auth column names a Bearer token (the MCP endpoint, metrics routes by default, owner-token management, operator-only operations) requires it. Metrics skip token checks only when `server.metrics.auth.allow_unauthenticated: true` is explicitly set for a firewalled internal network.**
 
 **Context Types:**
 
@@ -15555,13 +15590,13 @@ func extractContextFromPath(path string) (*Context, error) {
 }
 ```
 
-**Error responses:**
+**Error responses (standard REST routes; browser Reporting API uses its PART 11 wire contract):**
 
 | Scenario | HTTP Status | Error |
 |----------|-------------|-------|
 | Invalid path format | 400 | `{"ok": false, "error": "BAD_REQUEST", "message": "invalid API path"}` |
 | Resource not found | 404 | `{"ok": false, "error": "NOT_FOUND", "message": "resource not found"}` |
-| Rate limit exceeded | 429 | `{"ok": false, "error": "RATE_LIMITED", "message": "rate limit exceeded", "details": {"retry_after": 60}}` |
+| Rate limit exceeded on a standard REST route | 429 | Canonical `RATE_LIMITED` JSON error body with `Retry-After`; browser Reporting API intake uses its explicit empty-body 429 contract (PART 11) |
 
 ## Well-Known Files
 
@@ -16011,6 +16046,8 @@ CREATE TABLE IF NOT EXISTS security_thanks (
 );
 ```
 
+**Legacy schema upgrade:** if an existing `security_reports` table lacks `id_window`, add it as a nullable `BIGINT` and backfill each row in the same schema-upgrade transaction with `floor(unix_seconds(created_at) / 172800)`, interpreting the stored `created_at` timestamp as UTC. The report's creation time is the successful submission time, so it identifies the validated 48-hour window. Never attempt to reverse the truncated HMAC in a legacy `security_id_used` value. If an existing row has no parseable `created_at`, do not guess its window: leave the migration incomplete, log the schema error, and start in degraded (`maintenance`) mode per PART 10. Fresh rows always write a non-null `id_window`; no table rebuild or data deletion is permitted.
+
 | Field | Rule |
 |-------|------|
 | `tracking_id` | `sec_` + 16 random hex chars (Submission Flow step 2) |
@@ -16084,7 +16121,7 @@ CREATE TABLE IF NOT EXISTS security_thanks (
 | **Import private key** | `--maintenance pgp import <file>` | Import an existing `pgp.priv.asc` from a local file (e.g., restoring from backup, migrating from another instance). Same sensitive-operation gate. Validates the key's identity matches the project's expected identity (warns on mismatch — operator can override). |
 | **Delete** | `--maintenance pgp delete` | Sensitive-operation flow with typed confirmation (the operator types the exact phrase `DELETE PGP KEY`). Deletes both keys, removes `Encryption:` line from security.txt. Stored and in-flight PGP-encrypted report bodies become un-decryptable (retention still purges them on schedule) — operator warned and must type confirmation. |
 
-**Keypair properties stored in DB (the key files are on disk; in cluster mode the primary also keeps the encrypted private key and the public key in `app_secrets`, see Cluster Mode):**
+**Keypair metadata is stored in the database; key material stays only in the files listed below. This template supports one server instance and has no cluster key distribution or PGP key bytes in `app_secrets`.**
 
 | Field | Description |
 |-------|-------------|
@@ -16147,7 +16184,7 @@ Successful health-check requests are excluded from EVERY request log output (`ac
 
 **Debug and development mode do NOT lift the suppression:** a successful health request is never logged, in any mode.
 
-**`--status` stays silent server-side:** it reports via exit code (0 healthy, 1 unhealthy) and its own stdout; a successful poll writes no server log entry.
+**`--status` stays silent server-side:** it reports via exit code (0 healthy, 1 degraded or unhealthy) and its own stdout; a successful poll writes no server log entry.
 
 ### Log Format Details
 
@@ -16349,7 +16386,8 @@ server:
 
 | Event | Description | Logged Data |
 |-------|-------------|-------------|
-| `config.updated` | Configuration changed | Changed keys (NOT sensitive values), IP |
+| `config.file_changed` | A watched configuration file changed and passed validation/reload | Changed keys (NOT values), source `config_file`; actor is system because the process cannot identify the local editor |
+| `config.reload_rejected` | A watched configuration edit failed parsing or schema validation | Rejected keys (NOT values), source `config_file`; actor is system, no ID/IP; last-known-good in-memory settings remain active and the file is not overwritten |
 | `config.smtp_updated` | SMTP settings changed | IP (NOT credentials) |
 | `config.ssl_updated` | SSL certificate changed | Subject, expiry |
 | `config.ssl_expired` | SSL certificate expired | Domain |
@@ -16370,6 +16408,7 @@ server:
 | `security.installation_secret_rotated` | Installation secret rotated | IP, operator reason |
 | `security.encryption_key_rotated` | At-rest encryption key rotated | IP, operator reason |
 | `security.csp_violation` | CSP violation report received | IP, blocked-uri, violated-directive |
+| `security.browser_report` | Non-CSP browser report received | IP, route name, media type, report count; no raw body or report URL |
 | `security.security_id_invalid` | Invalid/expired security.txt id used | IP, user-agent, SHA-256 prefix of the supplied id (never the raw id) |
 | `security.report_received` | Security vulnerability report received | tracking_id, severity, sanitized affected-component |
 | `security.private_key_exported` | PGP private key exported | Operator IP, reason |
@@ -16409,14 +16448,13 @@ server:
 {
   "id": "01JHZQ8M3K5N7P9R2T4V6W8X0Y",
   "time": "2025-01-15T10:30:00.123Z",
-  "event": "config.updated",
+  "event": "config.file_changed",
   "category": "config",
   "severity": "info",
   "actor": {
-    "type": "operator",
-    "id": "01JHZQ7C2D4F6H8J0K2M4N6P8R",
-    "ip": "192.168.1.100"
+    "type": "system"
   },
+  "source": "config_file",
   "target": {
     "type": "config",
     "id": "server.port"
@@ -16449,7 +16487,7 @@ server:
 | `target` | Object | What was acted upon |
 | `details` | Object | Event-specific details |
 | `reason` | String | Reason for action (if provided) |
-| `source` | String | Where the action came in: `web`, `api`, `mcp`, `cli` or `scheduler`. MCP traffic always carries `mcp` |
+| `source` | String | Where the action came in: `web`, `api`, `mcp`, `cli`, `scheduler` or `config_file`. A file-watcher event uses `config_file`, `actor.type: system`, omits actor ID/IP, and records changed keys only; the process cannot identify the local editor |
 
 ## Severity Levels
 
@@ -16547,7 +16585,7 @@ server:
 **Filtering examples (operator, on the server):**
 - By category: `jq 'select(.category == "security")' audit.log`
 - By severity: `jq 'select(.severity == "error")' audit.log`
-- By actor or IP: `jq 'select(.actor == "admin" or .ip == "203.0.113.7")' audit.log`
+- By actor ID or IP: `jq 'select(.actor.id == "01JHZQ7C2D4F6H8J0K2M4N6P8R" or .actor.ip == "203.0.113.7")' audit.log`
 - By result: `jq 'select(.result == "failure")' audit.log`
 
 **Masking note:** entries are written with the masking rules above already applied, so exports and copies never expose raw tokens or emails.
@@ -16563,7 +16601,7 @@ server:
 | Rotation only | Only log rotation can remove old entries |
 | Hash chain | REQUIRED. Every entry has a `prev` field: the lowercase hex SHA-256 of the previous entry's exact line (without the newline). The first entry ever uses 64 zeros; the first entry of a rotated file carries the hash of the last line of the file it follows. One writer appends entries in order under a lock, so the chain never forks |
 | Anchor | `{log_dir}/audit.anchor` (mode `0600`) holds the hash of the last line of the file that was just closed. It is written at every rotation BEFORE the old file is deleted and is kept whatever `keep` says, so `keep: none` never breaks the chain. At start the first `prev` of the current file must equal the anchor; no anchor and a first `prev` of 64 zeros is a new log. A mismatch, or a missing anchor with a non-zero first `prev`, is reported once as `security.audit_chain_broken` with `reason: anchor_mismatch` or `anchor_missing`. Deleting the anchor together with every audit file leaves no marker, so it is indistinguishable from a first install: the chain restarts at 64 zeros silently, with no separate reset message |
-| Verification | The server re-computes the chain of the current file at start and of the closed file at every rotation. A mismatch (an edited, removed or reordered entry) is reported once as `security.audit_chain_broken` (severity `critical`; file name and line number, never entry content); the server keeps running and keeps appending. The guarantee covers every entry that has a successor: an edit to the LAST entry of the active file leaves every stored `prev` valid and is detected only when the next entry is appended (its `prev` no longer matches) or at rotation, so no active-tail checkpoint is kept |
+| Verification | The server re-computes the chain of the current file at start and of the closed file at every rotation. A mismatch (an edited, removed or reordered entry) is reported once as `security.audit_chain_broken` (severity `critical`; file name and line number, never entry content); the server keeps running and keeps appending. The guarantee covers every entry that has a successor. If the final entry of the active file is edited, every stored `prev` remains valid; because there is no active-tail checkpoint, the edit is undetectable until a later append creates a successor with a mismatching `prev`. Rotation alone does not detect an edit to the active file's final entry |
 | Limit | Tamper-evident, not tamper-proof: someone who can rewrite the whole file can recompute every hash. Forward the log to another host if that case matters |
 
 **File Permissions:**
@@ -16902,10 +16940,10 @@ The application does **not** implement database-level encryption. This is intent
 
 | Detection Type | Trigger | Severity | Auto-Action |
 |----------------|---------|----------|-------------|
-| **Request Flood** | 10x rate limit in short burst from same IP | Medium | Block IP, alert via email |
-| **API Abuse** | API rate exceeded 10x normal | Medium | Throttle, alert |
-| **Database Anomaly** | Unusual query patterns (injection attempts) | Critical | Block request |
-| **Config Tampering** | Unauthorized config file modification | Critical | Rollback |
+| **Request Flood** | Requests from one IP exceed 10x the configured endpoint-class limit within the configured window, counting even responses already rejected with 429 | Medium | Temporarily block the IP for `block_duration`, alert |
+| **API Abuse** | Requests associated with one valid token exceed 10x that token's configured endpoint-class limit within 60 seconds, counting rejected requests; this is token-scoped and can trigger behind a shared IP without triggering Request Flood | Medium | Throttle that token, alert; never block the shared IP solely for this signal |
+| **Database Anomaly** | The active database driver's scheduled integrity/foreign-key check fails, or a required database invariant fails during a transaction | Critical | Reject the affected write and enter maintenance for the affected database; do not classify SQL-looking parameter values as query anomalies |
+| **Invalid Config Change** | A watched config edit fails parsing or schema validation during hot reload; file-only config has no authenticated editor identity, so valid edits are not classified as tampering | Critical | Keep the active last-known-good in-memory configuration, reject the reload, leave the operator's file untouched, log `config.reload_rejected` and alert |
 
 **Detection Configuration:**
 
@@ -16913,7 +16951,7 @@ The application does **not** implement database-level encryption. This is intent
 server:
   security:
     abuse_detection:
-      # Request flood: too many requests from same IP
+      # Request flood: per-IP requests exceed 10x their endpoint-class limit
       request_flood:
         # 10x the class rate limit triggers flood detection
         multiplier: 10
@@ -17404,9 +17442,9 @@ Expires: {expiry_date}
 
 ## Rate Limiting
 
-Rate limiting is the primary abuse defense. It is always on: there is no `enabled` setting, and the numbers below are its tunables. Anonymous requests are limited per IP; requests carrying a valid Bearer token (REST and MCP alike) are limited per token, so clients that share an egress IP (hosted assistants, NAT) never throttle one another, and failed authentication is always counted per IP. Counters use a sliding window stored in `server.db` by default; when an external cache (Valkey/Redis) is configured, the counters live in the cache instead (see the cache usage table in PART 12).
+Rate limiting is the primary abuse defense. It is always on: there is no `enabled` setting, and the numbers below are its tunables. Anonymous requests are limited per IP; requests carrying a valid Bearer token (REST and MCP alike) are limited per token, so clients that share an egress IP (hosted assistants, NAT) never throttle one another, and failed authentication is always counted per IP. The limiter uses a weighted sliding-window counter over the current and previous fixed windows, an approximation rather than a per-request exact sliding log. Every configured `window` is an integer from 1 through 86400 seconds (24 hours); validation rejects values outside that range. Counter cleanup retains at least 48 hours of history, covering both the current and previous fixed windows at the 24-hour maximum, so it cannot delete counters still needed by the weighted-window calculation. Its storage key is HMAC-SHA-256 of the canonical identity and endpoint class using `installation_secret`; raw IP addresses, tokens and token prefixes are never stored in the counter key. Counters use `server.db` by default and an external cache (Valkey/Redis) when configured (see the cache usage table in PART 12); both backends use the same HMAC key format and weighted-window algorithm.
 
-**Counter backend unavailable.** Rate limiting never fails open. When the external cache is unreachable the counters fall back to the in-process memory counter (per instance, loaded from the last `server.db` flush, enforcing the same limits), one `warn` is logged, the cache health check stays `ok` (the service works) and `features.cache.fallback` is `true`; core checks are never `degraded`. The failed-authentication lockout and the strict token actions keep their limits through the fallback, so an unavailable cache never lifts a lockout; the in-memory counters, seeded from the last `server.db` flush, take over while the cache is unreachable, and the counters never reset on a process restart.
+**Counter backend unavailable.** Rate limiting never fails open. When the external cache is unreachable the counters fall back to the in-process memory counter, seeded from the most recent `server.db` flush and enforcing the same limits and weighted-window algorithm; one `warn` is logged, the cache health check stays `ok` (the service works) and `features.cache.fallback` is `true`; core checks are never `degraded`. Counters continue to flush to `server.db` every 30 seconds and on shutdown, so a process restart restores the latest persisted snapshot; at most the interval since the last successful flush can be lost. The failed-authentication lockout and strict token actions use this same fallback and do not fail open.
 
 ```yaml
 server:
@@ -17444,7 +17482,7 @@ server:
 | Strict (token issue, reveal, rotate, primary revoke, restore) | 10 / 15 min | 900s | Per IP (anonymous restore) or per owner (authenticated issue, reveal, rotate and revoke). Every attempt, valid or not, consumes it |
 | Failed authentication | 5 failures / 15 min | 900s | Per IP, sliding window. At the limit every request from that IP, even one with a valid token, gets `429` until the sliding-window count falls below the limit; a success never resets the count |
 
-**Response when limited:** `429 Too Many Requests` with `Retry-After` header set to seconds until the window resets. Body: `{"ok":false,"error":"RATE_LIMITED","message":"Too many requests"}` — the wait time is conveyed via the `Retry-After` header only, never as a top-level body field (see PART 14 error-response rules).
+**Response when limited on standard API endpoints:** `429 Too Many Requests` with `Retry-After` set to seconds until the window resets and the canonical `RATE_LIMITED` error body from PART 14. The wait time is conveyed via the `Retry-After` header only, never as a top-level body field. Browser Reporting API endpoints are the explicit exception: their rate-limited response is `429` with `Retry-After` and an empty body, as specified in PART 11 → "Reporting API (Modern + Legacy)".
 
 **Note:** All limits are configurable under `server.rate_limit.*` in `server.yml`.
 
@@ -18099,8 +18137,8 @@ server:
     # CONSENT BANNER
     # ============================================================
     consent:
-      # Show banner on ALL frontend pages until user acknowledges
-      # Fixed: the banner always appears while the cookie_consent cookie is absent; false is an invalid value and is reset to true
+      # Show on public frontend pages until user acknowledges; /server/preferences has its own consent controls
+      # The banner renders while cookie_consent is absent except on /server/preferences; false is invalid and resets to true
       show_until_acknowledged: true
 
       # Non-essential cookies and tracking are OPT-IN: nothing non-essential runs until the visitor accepts
@@ -18551,7 +18589,7 @@ server:
     # Type: none (disabled), memory (default), valkey, redis
     type: memory
 
-    # Connection: Use EITHER url OR host/port/password; setting both is a configuration error that stops startup
+    # Connection: url takes precedence; host/port/username/password/db are ignored when url is non-empty and used only when it is empty
     # Format: redis://{user}:{password}@host:port/db or valkey://...
     url: ""
 
@@ -19632,7 +19670,7 @@ Plain text, no color. The first line is always `{project_name} {project_version}
 | **Lowercase** | All routes MUST be lowercase | `/api/{api_version}/Items` | `/api/{api_version}/items` |
 | **Hyphens** | Multi-word routes use hyphens | `/api/{api_version}/saved_searches` | `/api/{api_version}/saved-searches` |
 | **No trailing slash** | Routes MUST NOT end with `/` (see PART 16 URL Normalization); the API root is `/api/{api_version}`, and `/api/{api_version}/` is not a route: it redirects `301` to it | `/api/{api_version}/items/` | `/api/{api_version}/items` |
-| **No verbs** | Routes are nouns, not actions | `/api/{api_version}/getItems` | `GET /api/{api_version}/items` |
+| **Nouns by default** | Resource routes use nouns; POST command endpoints may use an action suffix only for a one-off operation that is not a resource representation (for example token `reveal` or `rotate`) | `/api/{api_version}/getItems` | `GET /api/{api_version}/items`; `POST /api/{api_version}/tokens/{id}/rotate` |
 
 ### Unversioned API Exceptions (Exhaustive)
 
@@ -19877,7 +19915,7 @@ GET /api/{api_version}/items?status=active            ✓ Filtering
 | **Indentation** | 2 spaces — never tabs, never 4 spaces |
 | **Trailing newline** | Every JSON response ends with exactly one `\n` |
 | **No bare arrays at root** | Never emit a top-level JSON array — always wrap: `{ "data": [...] }`. Bare arrays cannot grow new sibling fields (pagination, metadata) without a breaking change, and some older clients reject them as JSON. |
-| **Success shape** | `{ "ok": true, "data": { ... } }` — `ok` is the discriminator; `data` carries the payload (object or array); list responses add a sibling `pagination` object (see "Standard Response Formats"). Exceptions: health endpoints return the bare health object (see PART 13); compatibility-layer routes return the target service's native body (see PART 14 → "External API Compatibility"); a route declared `Binary` returns its own bytes and `Content-Type`; the MCP endpoints answer with JSON-RPC 2.0 objects (canonical error body only for a request that cannot be parsed); the GraphQL endpoint (`/api/{api_version}/server/graphql` and its alias) answers with the standard GraphQL response map, never the envelope: success is `{"data": {...}}`; an execution error is `{"data": null or partial, "errors": [{"message": ..., "extensions": {"code": ...}}]}` with HTTP `200`; a request that fails before execution (`401`, `429`, malformed JSON body) keeps the canonical error body and its HTTP status. |
+| **Success shape** | `{ "ok": true, "data": { ... } }` — `ok` is the discriminator; `data` carries the payload (object or array); list responses add a sibling `pagination` object (see "Standard Response Formats"). Exceptions: health endpoints return the bare health object (see PART 13); compatibility-layer routes return the target service's native body (see PART 14 → "External API Compatibility"); a route declared `Binary` returns its own bytes and `Content-Type`; the MCP endpoints answer with JSON-RPC 2.0 objects (canonical error body only for a request that cannot be parsed); the GraphQL endpoint (`/api/{api_version}/server/graphql` and its alias) answers with the standard GraphQL response map, never the envelope: success is `{"data": {...}}`; an execution error is `{"data": null or partial, "errors": [{"message": ..., "extensions": {"code": ...}}]}` with HTTP `200`; authorization and rate-limit failures (`401`, `429`) keep the canonical error body; malformed GraphQL-over-HTTP requests keep the GraphQL response map and the appropriate HTTP error status. |
 | **Error shape** | `{ "ok": false, "error": "CODE", "message": "...", "details": {} }` — see PART 14 |
 
 ```go
@@ -21207,8 +21245,8 @@ Need additional compatible endpoints?"
 | `/healthz` | GET | None | Optional direct alias to `/server/healthz` when `server.healthz.root.enabled` is `true` |
 | `/server/docs/swagger` | GET | None | Swagger UI (interactive REST explorer; fetches the spec from `/api/{api_version}/server/swagger`) |
 | `/server/docs/graphql` | GET | None | GraphiQL UI (interactive GraphQL explorer; POSTs to `/api/{api_version}/server/graphql`) |
-| `/server/metrics[/{service}]` | GET | Bearer token (per service) | Metrics — `prometheus`, `grafana`, `loki` services (PART 20); mounted only while metrics are enabled (`server.metrics.enabled`, default on) |
-| `/metrics[/{service}]` | GET | Bearer token (per service) | Root alias when `server.metrics.root.enabled: true` (default true); same handler, NEVER a redirect |
+| `/server/metrics[/{service}]` | GET | Bearer token (per service by default; firewalled exception in PART 20) | Metrics — `prometheus`, `grafana`, `loki` services (PART 20); mounted only while metrics are enabled (`server.metrics.enabled`, default on) |
+| `/metrics[/{service}]` | GET | Bearer token (per service by default; firewalled exception in PART 20) | Root alias when `server.metrics.root.enabled: true` (default true); same handler, NEVER a redirect |
 | `/api/{api_version}` | GET | None | API root (no trailing slash; `/api/{api_version}/` redirects `301` to it): returns the same envelope document as `/api/autodiscover` |
 | `/api/autodiscover` | GET | None | Discovery document for clients and the CLI (non-versioned): `name`, `version`, `api`, `urls`, `onion` and `i2p` (only when exposed), `cli_versions`, `cli_min_version` (see "CLI Auto-Update"); on a Tor request `urls` is empty and `onion` is set only when `server.tor.expose` is `true`; `i2p` follows `server.i2p.expose` the same way; with exposure off the response carries no overlay address, on any request |
 | `/api/swagger` | GET | None | OpenAPI JSON spec — direct alias for current `{api_version}` |
@@ -21216,10 +21254,10 @@ Need additional compatible endpoints?"
 | `/api/mcp` | POST | Bearer (required) | MCP endpoint — direct alias for current `{api_version}`; same auth as the API |
 | `/mcp` | POST | Bearer (required) | MCP endpoint — root alias for current `{api_version}`; same handler, never a redirect |
 | `/api/healthz` | GET | None | Health check JSON — direct alias for current `{api_version}` |
-| `/api/metrics[/{service}]` | GET | Bearer token (per service) | Metrics — direct alias for current `{api_version}` (PART 20) |
+| `/api/metrics[/{service}]` | GET | Bearer token (per service by default; firewalled exception in PART 20) | Metrics — direct alias for current `{api_version}` (PART 20) |
 | `/api/{api_version}/server/swagger` | GET | None | OpenAPI JSON spec (versioned) |
 | `/api/{api_version}/server/graphql` | POST | None | GraphQL queries (versioned; schema may differ across versions) |
-| `/api/{api_version}/server/graphql` | GET | None | The same queries over GET (`query`, optional `variables` and `operationName` parameters; the API is query-only, so a GET can never mutate). This is the link target of the no-JavaScript docs card; a request with no `query` answers a short usage message |
+| `/api/{api_version}/server/graphql` | GET | None | The same queries over GET (`query`, optional `variables` and `operationName` parameters; the API is query-only, so a GET can never mutate). This is the link target of the no-JavaScript docs card; a request with no `query` returns `422 Unprocessable Content`, `Content-Type: application/graphql-response+json`, and `{"errors":[{"message":"Missing required query parameter: query"}]}` with no `data` field; the versioned route and its alias use the same handler and contract |
 | `/api/{api_version}/server/mcp` | POST | Bearer (required) | MCP endpoint (versioned; Streamable HTTP, same tokens as the API) |
 | `/api/{api_version}/server/healthz` | GET | None | Health check (JSON default; text via API rules) |
 | `/server/preferences` | GET, POST | None (POST: CSRF) | Guest preferences hub and save form; links every registered preferences page; `POST` sets cookies, `303` |
@@ -21228,7 +21266,7 @@ Need additional compatible endpoints?"
 | `/api/{api_version}/server/preferences` | GET, POST | None | Current preferences / partial update (JSON) |
 | `/api/{api_version}/server/preferences/sync` | GET | None | Preferences plus `url` and `code` (JSON) |
 | `/api/{api_version}/server/preferences/sync/import` | GET | None | Import; JSON with `applied` and `ignored` |
-| `/api/{api_version}/server/metrics[/{service}]` | GET | Bearer token (per service) | Metrics — versioned API path, same handlers (PART 20); mounted only while metrics are enabled (`server.metrics.enabled`, default on) |
+| `/api/{api_version}/server/metrics[/{service}]` | GET | Bearer token (per service by default; firewalled exception in PART 20) | Metrics — versioned API path, same handlers (PART 20); mounted only while metrics are enabled (`server.metrics.enabled`, default on) |
 | `/api/{api_version}/server/*` | ALL | Mixed | Server API — info endpoints public; operator endpoints require an operator token (see PART 11); every concrete route has its own row in "/server/ API Endpoints" and in the feature parts |
 
 **NOTE:** OpenAPI is JSON only — no `.yaml` endpoint, no `.json` suffix on the path. The `/api/{api_version}/server/swagger` and `/api/swagger` paths return `Content-Type: application/json`.
@@ -21330,9 +21368,9 @@ Need additional compatible endpoints?"
 
 #### Error Response
 
-**Canonical error shape — same shape everywhere (PART 9, PART 11, PART 14, PART 16). The HTTP status code carries the status; do not duplicate it in the body.**
+**Canonical default error shape — used by API routes unless a route defines a protocol-specific response contract (PART 9, PART 11, PART 14, PART 16).** The HTTP status code carries the status; do not duplicate it in the body.
 
-**All 4xx/5xx responses MUST use this envelope** (RFC 7807-inspired — `ok` + `error` code + human `message` + structured `details`). No endpoint may invent its own error shape — except compatibility-layer routes, which return the emulated service's native error shape; this is the single source of truth for every other error response in the service.
+**All 4xx/5xx responses MUST use this envelope** (RFC 7807-inspired — `ok` + `error` code + human `message` + structured `details`), except routes with an explicit protocol-specific response contract. Compatibility-layer routes return the emulated service's native error shape; browser Reporting API intake uses the empty-body `429` contract defined in PART 11 → "Reporting API (Modern + Legacy)". No other route may invent its own error shape.
 
 ```json
 {
@@ -23567,8 +23605,7 @@ document.addEventListener('click', function(e) {
   background: var(--color-bg-card);
 }
 
-.section-card h2,
-.section-card h3 {
+.section-card-title {
   margin-top: 0;
   margin-bottom: 0.75rem;
   padding-bottom: 0.5rem;
@@ -23582,8 +23619,7 @@ document.addEventListener('click', function(e) {
     padding: 1rem;
   }
 
-  .section-card h2,
-  .section-card h3 {
+  .section-card-title {
     font-size: 1.25rem;
   }
 }
@@ -23723,10 +23759,10 @@ document.addEventListener('click', function(e) {
 |------|-------|----------|--------|
 | `common.css` | `reset`, `tokens`, `base`, `utilities` | The `@layer` order statement (first line of the first file read), the reset, every `:root` token, bare element styles, the utilities | First, on every page |
 | `components.css` | `components` | Every shared component and layout primitive (the catalog below) | Second, on every page |
-| `public.css` | `pages` | Placement and spacing of the public pages and the public header and footer | Third, on public pages |
+| `public.css` | `pages` | Placement and spacing of public page content only; shared header and footer component styles live in `components.css` | Third, on public pages |
 | `admin.css` | `pages` | The same for the admin panel (only where the admin panel exists) | Third, on admin pages instead of `public.css` |
 
-No other stylesheet is written by hand: a project never adds a file per page. The server also GENERATES stylesheets from its configuration and the tokens, each served as `/static/css/{name}.css` with an `ETag` from its inputs and never stored in the repository: `runtime.css` (layer `tokens`, linked right after `common.css`; the configurable runtime values such as `--toast-duration` and `--toast-duration-warning`, rendered from `server.notifications.webui`) and, only where the Swagger and GraphQL pages exist, `swagger-theme.css` and `graphql-theme.css` (built by `src/swagger/theme.go` and `src/graphql/theme.go` from the same tokens and linked only on those pages). The HTML links the files in this order and the service worker precaches the hand-written files (`PRECACHE_ASSETS`); the generated stylesheets are never precached because their content follows the configuration: they are fetched network-first and cached at runtime under their `?v=` stamp (for `runtime.css` the stamp includes the configuration hash); the layer order, not the file order, decides the cascade.
+No other stylesheet is written by hand: a project never adds a file per page. The server also GENERATES stylesheets from its configuration and the tokens, each served as `/static/css/{name}.css` with an `ETag` from its inputs and never stored in the repository: `runtime.css` (layer `tokens`, linked right after `common.css`; generated when a valid `web.ui.accent` is set or either `server.notifications.webui` toast duration differs from its default, and contains only the runtime tokens required by those settings) and, only where the Swagger and GraphQL pages exist, `swagger-theme.css` and `graphql-theme.css` (built by `src/swagger/theme.go` and `src/graphql/theme.go` from the same tokens and linked only on those pages). The HTML links the files in this order and the service worker precaches the hand-written files (`PRECACHE_ASSETS`); the generated stylesheets are never precached because their content follows the configuration: they are fetched network-first and cached at runtime under their `?v=` stamp (for `runtime.css` the stamp includes the configuration hash); the layer order, not the file order, decides the cascade.
 
 ### Additional tokens
 
@@ -23807,7 +23843,7 @@ No other stylesheet is written by hand: a project never adds a file per page. Th
 
 ### Utilities
 
-**Single-purpose, one declaration each, in the `utilities` layer. This list is complete: a project adds no other utility.**
+**Single-purpose utilities in the `utilities` layer use the minimum declarations needed for their specified effect. This list is complete: a project adds no other utility.**
 
 | Utility | Effect |
 |---------|--------|
@@ -23928,7 +23964,7 @@ Use CSS custom properties for repeated or long strings. Never hardcode them inli
 
 ## CSS Variable Reference
 
-**All components use these CSS variables for consistent theming** — the block below is the literal source of the web colors, the `:root {}` of `static/css/common.css`. The palette types (`theme.ThemePaletteDark` and `theme.ThemePaletteLight`, "Unified Color Palette") hold the semantic roles the CLI and TUI also use, and for every role they share (`primary`, `secondary`, `accent`, `success`, `warning`, `error`, `info`, `muted`, `border`, and `foreground` / `background` as `--color-text` / `--color-bg`) the two MUST be equal: a test compares them. The page-only roles (hover, active, code and tint backgrounds, `on-error`, the elevated surfaces) exist only here and are not palette fields:
+**CSS variable ownership:** The Go unified palette is authoritative for shared semantic role values used by the web, CLI and TUI. `common.css` declares the browser-facing variables for those roles and mirrors the palette values; a test compares every shared role. CSS alone owns page-only web roles (hover, active, code and tint backgrounds, `on-error`, and elevated surfaces), which are not palette fields:
 
 ```css
 :root {
@@ -24101,7 +24137,7 @@ html.theme-light {
 | `base` | Bare element selectors (`body`, `a`, `h1`..`h6`, `label`, `input`) | Typography, color and spacing of plain elements, plus the one page-shell rule (`body` as a column flex container with `min-height: 100dvh`, `main { flex: 1 }`); never the layout or internals of a component |
 | `components` | Every shared component (`.btn`, `.section-card`, `.form-group`, `.toggle`, `.hub-list`, `.badge`, `.table-wrapper`) | Class selectors only, specificity at most `(0,4,1)` (a state selector such as `.toggle input:checked + .toggle-track` is allowed), self-contained: a component sets its own `display`, size and alignment and never relies on its parent for them. A descendant selector is allowed only when its parent is the component's OWN block class and its subject is an element that component owns (`.info-list dt`, `.data-table th`, `.toggle input`); one whose parent is a generic or foreign component (`.form-group label`, `.section-card h2`) is forbidden: write `.form-group-label` or `label:not(.toggle)` |
 | `pages` | Page-specific placement | Grid placement and spacing of shared components through their documented custom properties (`--toggle-size`); a page never restyles a component's internals and never invents a styled class (see "Classes" in the page shell rules) |
-| `utilities` | Single-purpose helpers (`.visually-hidden`, `.text-start`, `.stack-4`) | Win over every other layer; one declaration each |
+| `utilities` | Single-purpose helpers (`.visually-hidden`, `.text-start`, `.stack-4`) | Win over every other layer; use the minimum declarations needed for each specified effect |
 
 | Rule | Detail |
 |------|--------|
@@ -25792,7 +25828,7 @@ Preferences aren't tied to identity — any two guests who set the same `theme`/
 |-----|------|----------------|
 | 1 | **Exportable set** | `theme`, `lang`, and every `{project_name}_pref_{key}` cookie. Nothing else, ever: not `cookie_consent`, `ccpa_opt_out`, `{project_name}_build`, session/CSRF cookies, or any credential cookie. A request parameter outside the set is **ignored** (reported in `ignored`), never applied. Control fields (the CSRF token, `code`, `redirect`, `action`, `consent_form`, `consent_preferences`, `consent_analytics`, `ccpa_opt_out`) are not preferences and never appear in `ignored`; the consent and CCPA fields are writable only through rule 17 and are never exported or imported |
 | 2 | **Canonical query** | `theme` and `lang` always present (effective value: the cookie, else the default), then each app preference only when its cookie is set and valid. Keys sorted ascending (bytewise); encoded as `application/x-www-form-urlencoded`. Example: `lang=fr&{project_name}_pref_sort=name&theme=dark`. The same preferences always produce the same string |
-| 3 | **Full URL** | `{origin}/server/preferences/sync/import?{canonical query}`; `{origin}` is resolved per request by the URL-resolution rules (PART 8 → "Resolution Order"), never a cached value |
+| 3 | **Full URL** | `{origin}/server/preferences/sync/import?{canonical query}`; `{origin}` is resolved per request by the URL-resolution rules (PART 8 → "Resolution Order"), never a cached value. If no origin resolves, the full URL is empty; never substitute an origin-relative path for an absolute URL |
 | 4 | **Short code** | `base64url` (RFC 4648 §5 URL-safe alphabet) of the UTF-8 canonical query, **no padding**. Decoders MUST accept padded and unpadded input |
 | 5 | **Import input** | The request's own query parameters AND an optional `code` parameter. Resolve `code` as: trim whitespace → if it contains `?`, discard everything up to and including the FIRST `?` (a pasted full URL) → if the rest, after removing any trailing `=` padding characters, still contains `=`, it is a plain query string (`theme=dark&lang=fr`) → otherwise base64url-decode it (padded or unpadded) → parse as a query string. Any decode/parse failure yields an empty set, never an error. **Direct request parameters win over `code` values, key by key** |
 | 6 | **Limits** | `code` longer than 2048 characters is discarded whole before decoding, exactly like a decode failure (rule 5: empty set, no error, `303`/`200` as usual); because `code` is a control field (rule 1) it is NEVER reported in `ignored`, and the visitor's other submitted values still apply. At most 32 parameters are considered (extras dropped); each value at most 64 characters |
@@ -25861,7 +25897,7 @@ Sync page (`/server/preferences/sync`), one form, one Import button:
 | Endpoint | `data` |
 |----------|--------|
 | `GET /api/{api_version}/server/preferences` | `{ "theme": "dark", "lang": "en", "prefs": { "sort": "name" } }` |
-| `GET /api/{api_version}/server/preferences/sync` | the object above plus `"url": "https://host/server/preferences/sync/import?..."` and `"code": "..."`; `url` is absolute from the resolved `{fqdn}`, and when none resolves it is the origin-relative path (`/server/preferences/sync/import?...`) while `code` is always present |
+| `GET /api/{api_version}/server/preferences/sync` | the object above plus `"url": "https://host/server/preferences/sync/import?..."` and `"code": "..."`; `url` is the absolute URL from the resolved request origin, or the empty string when no origin resolves; it is never origin-relative, while `code` is always present |
 | `GET /api/{api_version}/server/preferences/sync/import` and `POST /api/{api_version}/server/preferences` | `{ "theme": "dark", "lang": "fr", "prefs": {}, "applied": ["lang"], "ignored": ["cookie_consent"] }` |
 
 `consent_required` is `true` only when rule 18 blocked every write and is absent otherwise. `prefs` is keyed by the bare `{key}` (without the `{project_name}_pref_` prefix) and is `{}` when none are set. `theme`, `lang` and `prefs` are the resulting effective state. `applied` and `ignored` list request parameter names (`theme`, `lang`, `{project_name}_pref_{key}`, or the unrecognized name) and are always arrays. The names `url` and `code` are fixed — never `full_url`, `short_code`, `export_url` or `export_code`.
@@ -26300,7 +26336,7 @@ async function requestPersistentStorage() {
 
 ## Unified Response Format
 
-**Every JSON response for an API route (`/api/**`), and every JSON response to an `Accept: application/json` request on a frontend route, uses this exact format. Simple to parse everywhere.** The only exceptions: health endpoints return the bare health object (PART 13); compatibility-layer routes return the target service's native body and error shape (PART 14 -> "External API Compatibility"); a route declared `Binary` returns its own bytes and `Content-Type`; the MCP endpoints (PART 14 -> "MCP") answer with JSON-RPC 2.0 objects, keeping the canonical error body only for a request that cannot be parsed as JSON-RPC; the GraphQL endpoint (`/api/{api_version}/server/graphql` and its alias) answers with the standard GraphQL response map, never the envelope: success is `{"data": {...}}`; an execution error is `{"data": null or partial, "errors": [{"message": ..., "extensions": {"code": ...}}]}` with HTTP `200`; a request that fails before execution (`401`, `429`, malformed JSON body) keeps the canonical error body and its HTTP status; and HTML pages, plain text, CLI output and webhook bodies follow their own sections and are never enveloped.
+**Every JSON response for an API route (`/api/**`), and every JSON response to an `Accept: application/json` request on a frontend route, uses this exact format. Simple to parse everywhere.** The only exceptions: health endpoints return the bare health object (PART 13); compatibility-layer routes return the target service's native body and error shape (PART 14 -> "External API Compatibility"); a route declared `Binary` returns its own bytes and `Content-Type`; the MCP endpoints (PART 14 -> "MCP") answer with JSON-RPC 2.0 objects, keeping the canonical error body only for a request that cannot be parsed as JSON-RPC; the GraphQL endpoint (`/api/{api_version}/server/graphql` and its alias) answers with the standard GraphQL response map, never the envelope: success is `{"data": {...}}`; an execution error is `{"data": null or partial, "errors": [{"message": ..., "extensions": {"code": ...}}]}` with HTTP `200`; authorization and rate-limit failures (`401`, `429`) keep the canonical error body; malformed GraphQL-over-HTTP requests keep the GraphQL response map and the appropriate HTTP error status; and HTML pages, plain text, CLI output and webhook bodies follow their own sections and are never enveloped.
 
 **Canonical envelope — see PART 14 → "Error Response" for the authoritative definition.** All API endpoints return the same JSON shape; absent fields are omitted entirely, never emitted as `null`, and no endpoint may invent its own shape or add ad-hoc top-level fields.
 
@@ -26511,8 +26547,10 @@ A route opts into bare-value output only by declaring a primary value; there is 
 type Route struct {
     // GET, POST, PUT, PATCH, DELETE
     Method string
-    // The versioned path, for example /api/{api_version}/jokes/{id}
+    // The versioned path, for example /api/{api_version}/jokes/{id}; each {name} placeholder is a required path parameter
     Path string
+    // Schema for every path placeholder, with field names exactly matching placeholder names; never folded into the query or body model
+    PathParams any
     // Unique, camelCase: listJokes
     OperationID string
     // One line; feeds Swagger and llms.txt
@@ -26539,7 +26577,7 @@ type Route struct {
 }
 ```
 
-`registry.Add(Route{...})` is the only way to mount a route; Swagger builds its request and response schemas from `Request` and `Response`, llms.txt lists the `Listed` routes by `Summary`, and the text serializer reads `Response`, `Primary` and `Message`.
+`registry.Add(Route{...})` is the only way to mount a route; Swagger builds required OpenAPI `in: path` parameters from `PathParams` (each placeholder must have exactly one matching, non-optional schema field), request-body/query schemas from `Request`, and responses from `Response`. The router binds placeholder values to those same named fields. llms.txt lists the `Listed` routes by `Summary`, and the text serializer reads `Response`, `Primary` and `Message`.
 
 **Where the pieces come from:** `{message}` is the response's `message` when the handler set one; otherwise the default for the operation: `Retrieved successfully` (GET), `Created successfully` (POST that creates), `Updated successfully` (PUT, PATCH), `Deleted successfully` (DELETE), `OK` (anything else). `message` is optional in a JSON success body, so these defaults exist only for the text output. A route declares its primary value (`Primary`: the JSON field name, empty when there is none) once, in the same route definition that feeds Swagger and `llms.txt`. Field order is the order of the fields in the Go response struct (the order `encoding/json` writes); a `map` is written with its keys sorted alphabetically, so a response whose order matters is a struct, never a map.
 
@@ -26960,7 +26998,7 @@ func renderFallbackError(w http.ResponseWriter, r *http.Request, status int) {
 | Rule | Description |
 |------|-------------|
 | **Theme classes** | Exactly one of `theme-dark`, `theme-light` or `theme-auto` on `<html>`. A visitor with a theme cookie gets that value; a visitor without one gets `web.ui.theme` (shipped default `dark`); `theme-auto` is rendered only when the cookie or `web.ui.theme` says `auto` |
-| **CSS variables** | Theme colors defined once in `common.css`, used everywhere |
+| **CSS variables** | `static/css/common.css` declares browser-facing variables; shared semantic values mirror the authoritative Go palette, and page-only web roles are owned here |
 | **Surfaces** | A card, panel or popover surface is `--color-bg-card` or `--color-bg-secondary`; `--color-border`, `--color-bg-hover` and `--color-bg-active` are never a card surface. A conformance test computes the contrast of every text token against every surface it can appear on: text at least 4.5:1, UI components (borders, track outlines, icons) at least 3:1 |
 | **Color schemes** | The dark and light token sets live in `common.css` (`html.theme-dark`, `html.theme-light`); there is no `dark.css` or `light.css` file |
 | **No layout-specific themes** | Do NOT create layout-scoped CSS theme files |
@@ -27855,7 +27893,7 @@ var staticFS embed.FS
 - ReadTheDocs documentation (if possible)
 - All interactive elements
 
-**Scope split:** Web, Swagger, and GraphiQL consume the literal hex palette below directly. CLI and TUI map the same semantic roles to ANSI-safe colors instead of literal hex — see "CLI/TUI Color Mapping" below. Native GUI follows platform light/dark theming rather than painting widgets with the literal hex palette — see "GUI Theming" below.
+**Scope split:** Web, Swagger, and GraphiQL consume browser-facing CSS variables. Shared role values mirror the authoritative Go palette, while page-only web roles are owned by `common.css`; none defines an independent shared palette. CLI and TUI map the same semantic roles to ANSI-safe colors instead of literal hex — see "CLI/TUI Color Mapping" below. Native GUI follows platform light/dark theming rather than painting widgets with the literal hex palette — see "GUI Theming" below.
 
 **Three Required Themes:**
 
@@ -27885,14 +27923,14 @@ var staticFS embed.FS
 | Swagger theming | `src/swagger/theme.go` | Swagger UI theme application |
 | GraphQL theming | `src/graphql/theme.go` | GraphiQL theme application |
 | WebUI theming | `src/server/template/` | HTML template theme classes |
-| CSS variables | `static/css/common.css`, in its `:root {}` block (embedded in the binary with the other static assets) | Theme-specific CSS custom properties: the one canonical location, never copied into templates; there is no separate `variables.css` |
+| CSS variables | `static/css/common.css`, in its `:root {}` block (embedded in the binary with the other static assets) | Runtime CSS variable declarations: shared role values mirror the authoritative Go palette; page-only web role values are owned here. Never copy variables into templates; there is no separate `variables.css` |
 | **TUI theming** | `src/client/tui/styles.go` | Lipgloss styles from palette |
 | **CLI colors** | `src/client/cli/output.go` | ANSI colors from palette |
 | **GUI theming** | `src/client/gui/theme_*.go` | Native widget theming |
 
 ### Unified Color Palette
 
-**Colors are defined ONCE in Go, as the source of truth for the palette roles: `common.css` mirrors them (checked by a unit test) and the Swagger and GraphiQL themes are generated from them.** CLI, TUI, and GUI derive their theming from the same semantic roles but resolve them differently (see below) rather than consuming the hex values directly.
+**The Go unified palette is the sole value authority for shared semantic color roles.** `common.css` declares the browser-facing CSS variables and mirrors those palette values (checked by a unit test); page-only web color roles are defined in `common.css`. Swagger and GraphiQL themes are generated from the shared palette. CLI, TUI, and GUI derive their theming from the same semantic roles but resolve them differently (see below) rather than consuming the hex values directly.
 
 ```go
 // src/common/theme/colors.go
@@ -28124,7 +28162,7 @@ web:
 | **Writes** | Only the operator writes it (API projects have no admin panel); the file watcher applies a change |
 | **Images** | `logo`, `favicon` and `seo.og_image` take an `https://` URL, a `data:` URI or a file name in `{config_dir}/assets/` ("Image Files"); empty means the embedded default |
 | **SEO tags** | `{canonical_url}` is `seo.canonical` (when set) plus the request path, otherwise the request origin plus the path; sitemap, feeds and `robots.txt` always use `BuildURL(r, path)`. `seo.noindex: true` forces `{robots}` to `noindex,nofollow` on every route and adds `X-Robots-Tag: noindex, nofollow`. `opengraph.enabled: false` or `twitter.enabled: false` omits that whole tag group. `meta_tags` names are limited to `[a-z0-9:_.-]`, contents are HTML-escaped, and a name this specification already generates (`description`, `keywords`, `author`, `robots`, `viewport`) is ignored. `title_separator` is at most 8 characters. An invalid value is replaced by its default (PART 5 → "Invalid → default") |
-| **Accent** | `web.ui.accent` is a 6-digit hex color (`#RRGGBB`), the base of `--color-primary` (links, buttons, focus ring) and of its `--color-primary-bg` tint. No single color reaches 4.5:1 against both a dark and a light background, so the server derives one color per theme: the base itself when it already reaches 4.5:1 against that theme's `--color-bg` (`#282a36` dark, `#ffffff` light), otherwise the same hue and saturation with the lightness moved (up on dark, down on light) in 1% steps until it does. `--color-primary-bg` is that color at 15% alpha (dark) or 12% (light). A value that is not valid hex is ignored, the built-in color is used, and one warning names the key. The server emits the result in `/static/css/runtime.css`, linked after the app stylesheet (never an inline style, CSP), setting the variables for the dark default (`:root`), for `html.theme-light` and, inside `@media (prefers-color-scheme: light)`, for `html.theme-auto`; no valid key, no file |
+| **Accent** | `web.ui.accent` is a 6-digit hex color (`#RRGGBB`), the base of `--color-primary` (links, buttons, focus ring) and of its `--color-primary-bg` tint. No single color reaches 4.5:1 against both a dark and a light background, so the server derives one color per theme: the base itself when it already reaches 4.5:1 against that theme's `--color-bg` (`#282a36` dark, `#ffffff` light), otherwise the same hue and saturation with the lightness moved (up on dark, down on light) in 1% steps until it does. `--color-primary-bg` is that color at 15% alpha (dark) or 12% (light). A value that is not valid hex is ignored, the built-in color is used, and one warning names the key. A valid accent causes the server to include its derived variables in `/static/css/runtime.css`; the file is also generated when either toast duration differs from its default, even with no valid accent. If neither condition applies, no `runtime.css` is emitted. The file is linked after the app stylesheet, never inline, and includes dark default (`:root`), `html.theme-light` and `html.theme-auto` variables for the accent when present. |
 
 ### Page Content (`server.branding.content`)
 
@@ -28854,7 +28892,7 @@ Credentials (`Access-Control-Allow-Credentials: true`) are sent only when the re
 
 ## CSRF Protection
 
-**Use the stateless double-submit cookie pattern — there are no sessions, so the token is never stored server-side. The server sets a `csrf_token` cookie (`SameSite=Strict`, `Secure`, NOT `HttpOnly` — JavaScript must read it) and every mutating frontend (HTML form/page) request must echo the same value in the `X-CSRF-Token` header or a `csrf_token` form field. The middleware compares the two in constant time.**
+**Use the stateless signed double-submit cookie pattern — there are no sessions, so the token is never stored server-side. The server sets a `csrf_token` cookie (`SameSite=Strict`, `Secure`, NOT `HttpOnly` — JavaScript must read it) and every mutating frontend (HTML form/page) request must echo the same value in the `X-CSRF-Token` header or a `csrf_token` form field. The token is exactly 64 bytes before encoding: a 32-byte cryptographically random nonce followed by a 32-byte HMAC-SHA-256. Encode the bytes as unpadded base64url (exactly 86 characters). Compute the HMAC with `csrf_token_secret` over the ASCII domain separator `csrf-v1`, a NUL byte, then the current `owner_token` cookie value (empty when absent) and the nonce, each prefixed by its unsigned 32-bit big-endian byte length. On a protected request, require canonical base64url and exact length, compare cookie and submitted token in constant time, recompute the MAC using the current owner-cookie binding, then compare the MAC in constant time. Reject any malformed or invalid token. The owner-cookie binding prevents a valid token from one owner context being replayed in another; unauthenticated forms bind to the empty value and do not gain owner authority.**
 
 ### Scope — Frontend Only (Never Backend)
 
@@ -28914,7 +28952,7 @@ server:
   csrf:
     # default: true. Set false ONLY for API-only deployments (no browser forms at all).
     enabled: true
-    # token size, cookie name and header name are fixed and not configurable
+    # Token format/size, cookie name and header name are fixed; see signed double-submit rules above.
     # auto | true | false. "auto" sets Secure when proto is https.
     secure: auto
     # Frontend (non-/api) endpoints exempt from CSRF (operator-declared). Glob patterns supported.
@@ -28943,7 +28981,7 @@ server:
 | Attacker steals a CSRF token via XSS and submits a forged request | ✗ No (XSS bypasses CSRF — the attacker is now running in our origin). XSS defense is CSP + escaping. |
 | Attacker submits a request with a stolen Bearer token | ✗ No (Bearer auth bypasses CSRF by design). Defense is token rotation, scoping, and rate limiting. |
 | Public BACKEND endpoint (`/api/**`, no auth) POST'd to from anywhere | n/a (backend is outside CSRF scope, nothing to abuse). A public FRONTEND form (contact, guest preferences) is NOT exempt: it carries the token and a missing or invalid one is `403` |
-| Browser-issued report to `/api/{api_version}/server/reports/{type}` | n/a (PART 14 reports are deliberately public; rate-limited per-IP) |
+| Browser-issued report to `/api/{api_version}/server/reports/{name}` | n/a (PART 14 reports are deliberately public; rate-limited per-IP) |
 
 ## Footer Customization
 
@@ -30645,7 +30683,7 @@ server:
 | `/api/{api_version}/server/contact` | GET | Contact form description (JSON, no auth): `fields` (list of `{name, type, required, max_length, required_when, max_length_when}`, see "Length limits"), `captcha` (`{provider: "simple", captcha_id, question}` for `simple`; `{provider, site_key, fallback}` for `recaptcha` and `hcaptcha`, where `fallback` is the same `{provider: "simple", captcha_id, question}` object; a new challenge on every call), `security_url`, `abuse_email`. Nothing else about recipients |
 | `/api/{api_version}/server/contact` | POST | Submit the report form in two calls (the first returns the `review` and a `review_token` and delivers nothing; the second repeats every field with `review_token` and `confirmed: true` and delivers): the fields above (including `type` and the fields that type requires), the `form_token` from the `GET`, no `website`, plus ONE captcha proof (`captcha_response`, or `captcha_id` + `captcha_answer`; see "No-JavaScript fallback and the simple challenge") |
 | `/api/{api_version}/server/auth/check` | GET | Token check (machine-only, no page; `Authorization: Bearer` required): `200` with `{kind}` when the token is valid (`kind` is `operator`, `owner` or, where the project has accounts, `user`), `401` otherwise. Side-effect free, rate-limited like other auth endpoints, never echoes the token |
-| `/api/{api_version}/server/reports/{name}` | POST | Browser report intake (machine-only, no page, no auth): `{name}` is `csp`, `nel` or `default`; accepts `application/csp-report` and `application/reports+json`, answers `204 No Content`, rate-limited per IP (PART 11, "Reporting API") |
+| `/api/{api_version}/server/reports/{name}` | POST | Browser report intake (machine-only, no page, no auth): `{name}` is `csp`, `nel` or `default`; `csp` accepts `application/csp-report`, `nel` and `default` accept `application/reports+json`; returns `204 No Content` with an empty body for valid or malformed payloads using the route’s supported media type; returns `429 Too Many Requests` with `Retry-After` and an empty body when per-IP limited; unsupported media types return `415`, and unknown names or methods return `404`/`405`, all with the canonical JSON error envelope (PART 11, "Reporting API"). OpenAPI exposes one POST operation at this parameterized path with required path parameter `name` enumerated as `csp`, `nel`, `default` |
 | `/api/{api_version}/server/help` | GET | Help page (JSON, no auth): `title`, `content` (Markdown source of `server.pages.help.content` in the resolved request language, falling back as above), `format` (always `markdown`) and `pages` (the registered help pages, each `{title, path}`, in hub order) |
 | `/api/{api_version}/server/help/mcp` | GET | MCP help (JSON, no auth; the same content as the help page): `enabled`, `url`, `aliases`, `auth`, `tools` and `project` — field names are fixed, see "/server/help/mcp" |
 | `/api/{api_version}/server/terms` | GET | Terms of service (JSON, no auth): `title`, `content` (the source of `server.branding.content.terms` for the request's language, or the built-in terms in Markdown when there is no entry) and `format` (`markdown`, `html` or `text`) |
@@ -30884,6 +30922,7 @@ server:
 | Template | Purpose | Account Email? |
 |----------|---------|:--------------:|
 | `security_alert` | Security event (rate limit, IP block, abuse) | ✗ |
+| `security_report_status` | Researcher status notice (tracking id and status only; never report content) | ✓ |
 | `backup_complete` | Backup finished successfully | ✗ |
 | `backup_failed` | Backup error | ✗ |
 | `ssl_expiring` | Certificate expiration warning | ✗ |
@@ -30907,6 +30946,7 @@ server:
 | Template | Default Subject | Default Behavior |
 |----------|-----------------|------------------|
 | `security_alert` | `Security Alert - {app_name}` | Generic alert for security events (rate limit exceeded, IP blocked) |
+| `security_report_status` | `Security Report Status - {app_name}` | Send only the report tracking id and status word to the researcher; never include report content |
 | `backup_complete` | `Backup Complete - {app_name}` | Includes filename and size |
 | `backup_failed` | `Backup Failed - {app_name}` | Includes error message |
 | `ssl_expiring` | `SSL Certificate Expiring - {app_name}` | Sent 7, 3, 1 days before expiry (30/14-day warnings are log-only — see Operator Notifications matrix) |
@@ -31527,7 +31567,7 @@ Every project MUST include these scheduled tasks:
 | `update_check` | Daily at 06:00 | Check release channel for a newer version — notify-only unless `update.auto_install: true` (default false); honors `update.defer_days` | Yes |
 | `token_cleanup` | Every 15 minutes | Delete used or expired simple-captcha challenges and apply the owner idle purge (`server.tokens.idle_purge_days`, PART 8). Expired linked tokens are NOT deleted: they stay listed as expired until the owner revokes them or changes their expiry | No |
 | `ip_block_cleanup` | Every minute | Lift IP blocks whose duration has expired ("IP Block Management") | No |
-| `log_rotation` | Daily at 00:00 | Rotate and compress old logs | No |
+| `log_rotation` | Daily at 00:00 UTC | Rotate and compress old logs; this task's cron is always evaluated in UTC, independent of `server.scheduler.timezone` (PART 11 → "Rotation Schedule") | No |
 | `backup_daily` | Daily at 02:00 | Full backup + daily incremental (2 files per run and 3 on disk; the first run has no previous full, so it creates only the full backup, "Incremental Backup Contract") | Yes |
 | `backup_hourly` | Hourly | Hourly incremental (disabled by default) | Yes |
 | `disk_check` | Every 5 minutes | Disk space low check (PART 17 → "Disk Space Low") | Yes |
@@ -31542,7 +31582,7 @@ Every project MUST include these scheduled tasks:
 |------|----------|
 | **Mode-bound tasks** | Any task for a feature that is off (`tor_health` without Tor, `i2p_health` without I2P) is NOT registered: it never runs and never logs. |
 | **Run logging** | A successful run is logged at DEBUG; a failed run at WARN (ERROR when its retries are exhausted). A task that runs more often than every 5 minutes (`notification_queue`, project pollers) never logs success above DEBUG. Startup logs ONE INFO line listing the registered tasks |
-| **Timezone** | `server.scheduler.timezone` is an IANA name. The binary embeds the zone database (Go: `import _ "time/tzdata"` or the `timetzdata` build tag; Rust: `chrono-tz`), so a scratch or minimal image works without tzdata files. An unknown name logs ONE warning that names the key and the default, and the default is used; if the default itself cannot load, the scheduler uses `UTC` and the warning says so. A message such as `invalid scheduler.timezone "X", using default "X"` is a bug |
+| **Timezone** | `server.scheduler.timezone` is an IANA name for cron tasks, except `log_rotation`, whose schedule is always evaluated in UTC to match PART 11's log-rotation trigger and archive-date rules. The binary embeds the zone database (Go: `import _ "time/tzdata"` or the `timetzdata` build tag; Rust: `chrono-tz`), so a scratch or minimal image works without tzdata files. An unknown configured name logs ONE warning that names the key and the default, and the default is used; if the default itself cannot load, the scheduler uses `UTC` and the warning says so. A message such as `invalid scheduler.timezone "X", using default "X"` is a bug |
 
 ### Task Configuration
 
@@ -31599,7 +31639,7 @@ server:
         schedule: "@every 15m"
         enabled: true
 
-      # Daily at midnight
+      # Daily at 00:00 UTC; always evaluated in UTC regardless of server.scheduler.timezone
       log_rotation:
         schedule: "0 0 * * *"
         enabled: true
@@ -32030,7 +32070,7 @@ it in a compliance-sensitive form.
 |---------|-------------|
 | Format | Prometheus text exposition format |
 | Endpoint | `/server/metrics` (+ per-service sub-endpoints and aliases below) |
-| Authentication | Mandatory per-service bearer tokens |
+| Authentication | Per-service bearer tokens by default; the explicit `allow_unauthenticated` exception is only for a firewalled internal network |
 | Library | `github.com/prometheus/client_golang` |
 
 ## Endpoints
@@ -32039,13 +32079,13 @@ it in a compliance-sensitive form.
 
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
-| `/server/metrics` | GET | Bearer token (`prometheus`) | Prometheus text exposition (same handler as `/server/metrics/prometheus`) |
-| `/server/metrics/prometheus` | GET | Bearer token (`prometheus`) | Complete Prometheus text exposition — every exported metric |
-| `/server/metrics/grafana` | GET | Bearer token (`grafana`) | Complete importable Grafana dashboard JSON covering every exported metric |
-| `/server/metrics/loki` | GET | Bearer token (`loki`) | Recent structured log entries in Loki-compatible JSON streams |
-| `/api/{api_version}/server/metrics[/{service}]` | GET | Same per-service token | Versioned API path — same handlers; mounted only while metrics are enabled (`server.metrics.enabled`, default on) |
-| `/api/metrics[/{service}]` | GET | Same per-service token | Unversioned machine-friendly alias for current `{api_version}` — same handlers |
-| `/metrics[/{service}]` | GET | Same per-service token | Root alias, gated on `server.metrics.root.enabled: true` (default **true** — Prometheus scrapers default to `/metrics`); same handler, NEVER a redirect |
+| `/server/metrics` | GET | Bearer token (`prometheus`) by default; firewalled exception in PART 20 | Prometheus text exposition (same handler as `/server/metrics/prometheus`) |
+| `/server/metrics/prometheus` | GET | Bearer token (`prometheus`) by default; firewalled exception in PART 20 | Complete Prometheus text exposition — every exported metric |
+| `/server/metrics/grafana` | GET | Bearer token (`grafana`) by default; firewalled exception in PART 20 | Complete importable Grafana dashboard JSON covering every exported metric |
+| `/server/metrics/loki` | GET | Bearer token (`loki`) by default; firewalled exception in PART 20 | Recent structured log entries in Loki-compatible JSON streams |
+| `/api/{api_version}/server/metrics[/{service}]` | GET | Same per-service token by default; firewalled exception in PART 20 | Versioned API path — same handlers; mounted only while metrics are enabled (`server.metrics.enabled`, default on) |
+| `/api/metrics[/{service}]` | GET | Same per-service token by default; firewalled exception in PART 20 | Unversioned machine-friendly alias for current `{api_version}` — same handlers |
+| `/metrics[/{service}]` | GET | Same per-service token by default; firewalled exception in PART 20 | Root alias, gated on `server.metrics.root.enabled: true` (default **true** — Prometheus scrapers default to `/metrics`); same handler, NEVER a redirect |
 
 - All alias routes invoke the SAME handler — never redirect (redirects break scrapers), same rule as the healthz root alias.
 - The correct product spelling is **Grafana** — endpoint and config key are `grafana`.
@@ -32071,7 +32111,7 @@ it in a compliance-sensitive form.
 
 ## Authentication
 
-**Every metrics route requires a bearer token. There is no unauthenticated default.**
+**By default every metrics route requires its per-service bearer token. The only exception is the explicit `server.metrics.auth.allow_unauthenticated: true` setting, which skips tokens for all services and is permitted only when a firewall restricts access to a trusted internal network; the default is `false`.**
 
 | Rule | Detail |
 |------|--------|
@@ -32080,7 +32120,7 @@ it in a compliance-sensitive form.
 | **Constant-time compare** | Token comparison uses constant-time equality |
 | **Tokens are generated** | A service token that is empty at start is generated and written to `secrets.yml` ("Secrets File"), so a missing token never disables a service; the operator reads the value from `secrets.yml` |
 | **Never logged, always redacted** | Tokens never appear in logs, error messages, `/server/healthz`, or any config dump — display as `xxxxx` |
-| **Firewalled escape hatch** | `auth.allow_unauthenticated: true` (default `false`) skips token checks for ALL metrics services — for firewalled internal networks only; setting it while the server is reachable publicly is a deployment bug |
+| **Firewalled escape hatch** | `auth.allow_unauthenticated: true` (default `false`) is the sole exception to the default per-service bearer-token requirement and skips token checks for ALL metrics services — only for firewalled internal networks; setting it while the server is reachable publicly is a deployment bug |
 | **Still INTERNAL** | Metrics remain internal/operational endpoints — never advertised, never in FeaturesInfo, firewall/proxy rules still apply as defense in depth |
 
 **Token authentication header:**
@@ -33252,7 +33292,7 @@ import (
     "github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// metricsAuth wraps a service handler with mandatory per-service bearer-token auth.
+// metricsAuth wraps a service handler with per-service bearer-token auth by default; the explicitly configured firewalled exception is handled first.
 // Defensive only: a token is never empty after startup (it is generated, see "Tokens are generated"); if it is, fail closed with 403 and an empty body
 // Header only - query-string tokens are FORBIDDEN (they leak into access logs).
 func metricsAuth(cfg *config.MetricsConfig, token string, h http.Handler) http.Handler {
@@ -33574,7 +33614,7 @@ groups:
 |---------|------------|-------------|
 | Enable metrics | `server.metrics.enabled` | Turn metrics on/off (default: on); off unmounts every metrics route (`404`), so the route inventory marks them as mounted when this key is `true` |
 | Root aliases | `server.metrics.root.enabled` | Mount `/metrics[/{service}]` root aliases (default: true) |
-| Skip auth (firewalled only) | `server.metrics.auth.allow_unauthenticated` | Skip token checks for ALL metrics services (default: false) |
+| Skip auth (firewalled only) | `server.metrics.auth.allow_unauthenticated` | The sole exception to default bearer-token auth: skip all service tokens only on a firewalled internal network (default: false) |
 | Prometheus token | `server.metrics.auth.tokens.prometheus` | Bearer token (generated into secrets.yml when unset) |
 | Grafana token | `server.metrics.auth.tokens.grafana` | Bearer token (generated into secrets.yml when unset) |
 | Loki token | `server.metrics.auth.tokens.loki` | Bearer token (generated into secrets.yml when unset) |
@@ -33763,7 +33803,7 @@ Shown on:
 | `keep_weekly` | 0 | ≥0 | Weekly backups (Sunday) - 0 = disabled |
 | `keep_monthly` | 0 | ≥0 | Monthly backups (1st) - 0 = disabled |
 | `keep_yearly` | 0 | ≥0 | Yearly backups (Jan 1st) - 0 = disabled |
-| `max_total_size` | `"10%"` | % or bytes | Hard size cap (e.g. `"10%"`, `"50G"`); `0` = disabled; overrides count limits |
+| `max_total_size` | `"10%"` | % or bytes | Total backup size target; `0` = disabled; prunes unprotected archives after count retention while preserving rolling restore sets |
 
 **Falsey Values (disable an optional retention field):** `0`, `false`, `no`, `none`, `disable`, `disabled`, `off`. They apply to `keep_weekly`, `keep_monthly`, `keep_yearly` and `max_total_size` only. `max_backups` cannot be disabled: its valid range is ≥1, and `0` or a falsey word is invalid (warn and use the default `1`, see the validation table).
 
@@ -33781,7 +33821,7 @@ server:
       keep_monthly: 0
       # 0-10: January 1st (0 = disabled)
       keep_yearly: 0
-      # Hard size cap: percent of backup volume or absolute size; 0 = disabled
+      # Size target: percent of backup volume or absolute size; 0 = disabled
       max_total_size: "10%"
 ```
 
@@ -33884,7 +33924,7 @@ Every backup is verified **immediately after creation** - backups must be 100% w
 │  Weekly backups (keep_weekly):        [0    ] ← 0 = disabled        │
 │  Monthly backups (keep_monthly):      [0    ] ← 0 = disabled        │
 │  Yearly backups (keep_yearly):        [0    ] ← 0 = disabled        │
-│  Hard size cap (max_total_size):      [10%  ] ← % or abs; 0=off     │
+│  Size target (max_total_size):        [10%  ] ← % or abs; 0=off     │
 │                                                                      │
 │  [✓] Auto-delete old backups after successful backup                │
 │                                                                      │
@@ -33969,15 +34009,16 @@ WARN: keep_monthly: 24 exceeds recommended 12 (2 years of monthly backups)
 
 **Default archive selection (restore and "Test Backup").** When no archive is named, the newest full is the one with the latest date in its file name (restore uses that full and an incremental only when it is named; "Test Backup" uses the same newest full and also tests the present incrementals with their bases) (`{project_name}_backup_YYYY-MM-DD`, UTC; a tie goes to the later file modification time). The manifest and its `snapshot_at` are never read to choose, because an encrypted archive keeps the manifest inside the ciphertext and the cleartext `BKUP1` header carries no timestamp.
 
-**Reading the examples:** each example shows the state right after a run on a day that follows an earlier run. The incremental's base, the previous full (`myapp_backup_{previous run date}.tar.gz.enc`), is exempt from pruning until the next run, so it is one extra file beyond the counts shown. On the very first run there is no previous full, so the run makes only the full backup: no incremental and no extra file.
+**Reading the examples:** each example shows the state right after a run on a day that follows an earlier run. Each existing daily or hourly incremental protects its own base full; those bases can differ, and both count toward the total size target. On the very first run there is no previous full, so the run makes only the full backup: no incremental and no extra file.
 
 **Example: Default settings (max=1, weekly=0, monthly=0, yearly=0)**
 ```
 Backups on disk:
   myapp_backup_2025-01-15.tar.gz.enc    ← Today's run (full at T0)
+  myapp_backup_2025-01-14.tar.gz.enc    ← Base of today's daily incremental
   myapp-daily.tar.gz.enc                 ← Today (incremental)
 
-Total: 2 files
+Total: 3 files
 ```
 
 **Example: Keep 1 weekly + 1 monthly + 1 yearly**
@@ -34030,32 +34071,47 @@ The algorithm matches EVERY backup file the app creates:
 - `{project_name}-hourly.tar.gz[.enc]` — hourly incremental
 
 Timestamped manual backups count toward `max_backups` alongside daily fulls
-(sorted by date, oldest deleted first). Any file matching the
-`{project_name}_backup_*` or `{project_name}-*.tar.gz*` prefix that is not
-otherwise classified is treated as a daily backup for retention purposes —
-nothing in the backup dir matching the app's naming is ever exempt from pruning.
+(sorted by date, oldest deleted first). Unclassified files matching
+`{project_name}_backup_*` are treated as daily full backups for retention
+purposes. Incrementals do not occupy count-retention slots.
 
 ```
 1. Collect all backup files in the cached backup dir matching the app's
    naming patterns above; sort by date (oldest first)
-2. Classify every backup into exactly ONE category, the first that applies: "yearly" (January 1st),
+2. Classify each full/manual backup into exactly ONE category, the first that applies: "yearly" (January 1st),
    "monthly" (1st of a month), "weekly" (Sunday), otherwise "daily" (daily full + manual/timestamped).
    The categories are exclusive: a January 1st backup fills only a yearly slot
 3. Keep the newest keep_yearly yearly, keep_monthly monthly and keep_weekly weekly backups
 4. Keep the newest max_backups daily backups (oldest deleted first)
-5. Every backup not kept by steps 3 and 4 is unmarked (nothing is counted twice)
-6. Delete unmarked backups, oldest first
-7. Daily incremental ({project_name}-daily.tar.gz[.enc]) is always replaced
-   (only 1 exists); hourly incremental likewise
-8. If max_total_size > 0: after all count-based pruning, if total size of
-   all backup files still exceeds the cap, delete oldest files first until
-   total is under the cap (the size cap overrides all count limits, with ONE exception: a full that is the `base_backup` of the retained incremental is never deleted by the cap. If the cap is still exceeded after every other file is pruned, the run logs a WARN `backup.cap_exceeded_protected_base` and keeps the pair; the next run replaces the incremental, which frees the base and lets the cap apply)
+5. Every full/manual backup not kept by steps 3 and 4 is unmarked (nothing is counted twice)
+6. Delete unmarked full/manual backups unless either rolling incremental names
+   that full as its `base_backup`; daily/hourly incrementals never occupy count
+   slots and are never deleted by retention
+7. Daily and hourly incrementals each occupy one fixed-name rolling slot and
+   are replaced by their own task
+8. If max_total_size > 0, count every backup file's bytes, including both
+   rolling incrementals and their bases. After count-based pruning, while
+   over the target, delete the oldest unprotected full/manual archive first.
+   Never delete either rolling incremental or a full named by either
+   incremental's `base_backup`. If the protected restore sets alone exceed
+   the target, keep them and log WARN `backup.cap_exceeded_protected_restore_set`.
+   Once a rolling incremental is replaced and no longer names its former base,
+   that full is eligible for normal retention and size pruning.
 
 Note: the categories never overlap (e.g., Jan 1st 2025 on a Sunday is a yearly
 backup only: highest priority wins, and it consumes no monthly, weekly or daily slot)
 ```
 
-**Daily incremental is NOT counted** in retention - it's always exactly 1 file that gets replaced. A full backup that is the `base_backup` of a retained incremental is exempt from pruning until that incremental is replaced (at most one extra full on disk). Lifetime: the next run replaces the incremental with one based on the newest full; from then on the former base is a plain full, restorable alone at its own snapshot, and it ages out by the normal retention rules. Only the newest incremental and its base form a point-in-time pair, there is never a second incremental on disk, and the fixed file name `{project_name}-daily.tar.gz[.enc]` names no pair (its manifest's `base_backup` does).
+Daily and hourly incrementals are not count-retention slots; each has one
+fixed-name rolling file that its task replaces. Both files count toward
+`max_total_size`. Retention and size pruning protect each existing incremental
+and the full named by its manifest's `base_backup`, so the two rolling restore
+sets may protect different fulls. If those protected files alone exceed the
+size target, retain them and emit `backup.cap_exceeded_protected_restore_set`.
+After replacement, a former base no longer named by either incremental is
+eligible for ordinary count and size pruning. The daily and hourly files are
+the only incremental slots; each is cumulative from its own full base, never
+part of a chain.
 
 ## Incremental Backup Contract
 
@@ -34170,7 +34226,7 @@ Restoring...
 |---------|-------------|
 | `yes` (default) | Check and perform in-place update with restart |
 | `check` | Check for updates without installing (no privileges required) |
-| `branch {stable\|beta\|devel}` | Set update branch |
+| `branch {stable\|beta\|devel}` | Server-binary command: set this server's self-update channel and the CLI release channel it serves |
 
 ### Exit Codes
 
@@ -34190,7 +34246,7 @@ Restoring...
 | `beta` | Pre-release | `*-beta` | `202512051430-beta` |
 | `devel` | Pre-release | Rolling `devel` tag (deleted and recreated nightly) | `devel` |
 
-**Channel names:** `devel` is the canonical name of the rolling channel. `daily`, `rolling`, `dev`, and `development` are accepted anywhere a channel is read (`--update branch`, `update.branch`, `cli.yml`) and normalized to `devel` before it is stored or compared, so a stored value is always `stable`, `beta`, or `devel`. `stable` follows the stable `v*` release tags (`v1.0.1`); versions are compared without the `v` prefix (`1.0.1`); `beta` follows the `*-beta` tags.
+**Channel names:** `devel` is the canonical name of the rolling channel. `daily`, `rolling`, `dev`, and `development` are accepted by the server-binary `--update branch` command and in `server.update.branch`, then normalized to `devel` before storage or comparison, so the stored value is always `stable`, `beta`, or `devel`. The CLI has no channel setting in `cli.yml`; it follows the channel served by its configured server. `stable` follows stable `v*` release tags (`v1.0.1`); versions are compared without the `v` prefix (`1.0.1`); `beta` follows `*-beta` tags.
 
 ### Examples
 
@@ -34230,7 +34286,7 @@ server:
     cli_min_version: ""
 ```
 
-**`--update branch {name}` writes `update.branch` to the config file — the config is the single source of truth; there is no separate CLI-side state.**
+**`{project_name} --update branch {name}` is a server-binary operation. It writes the canonical `server.update.branch` setting to `yaml.d/maintenance.yml`; that setting selects the server's own update channel and the CLI release channel published by `/api/autodiscover`. It does not write `cli.yml` or change the client CLI's update behavior, which always follows its configured server.**
 
 ### Channel Semantics
 
@@ -34812,12 +34868,12 @@ Application user creation **REQUIRES** privilege escalation. If the user cannot 
 
 **IMPORTANT: See PART 5 "Privileged Port Binding (<1024)" → "Binary Implementation" (item 3, "Smart escalation flow") for the complete escalation flow:**
 - Binary first checks if already root/admin → skips escalation prompt entirely
-- Only prompts if user CAN actually escalate: `sudo -n` works or the user is in the sudo/wheel/admin group, `doas` permits the user, or `pkexec` can show its prompt ("Detection (normative)" below); `su` is never a prompt criterion
+- On Unix, prompts only when a listed platform method is detectable; `su` is never a detection criterion. On Windows, an explicit privileged operation may use UAC only in an interactive desktop, or the `runas` fallback only in an interactive console after the user chooses it ("Detection (normative)" below)
 - Never prompts if user cannot escalate → `--service --install` installs a user service; an action that has no user-service path (managing an installed system service, binding a privileged port) shows an informative error instead
 
 ## Escalation Detection by OS
 
-**Detection (normative).** `canEscalate()` is true when `sudo -n true` succeeds or the user is in the `sudo`, `wheel` or `admin` group, or `doas` is installed and permits the user (`doas -n true` or `doas -C /etc/doas.conf true` succeeds), or `pkexec` is installed and a graphical session can show its prompt. `su` is never DETECTED (whether the user knows the root password cannot be probed): it is only the last-resort method, tried in a terminal after the user accepted the prompt (which exists only when a detected method does) and every detected method failed. The lists below give the order in which the available methods are tried.
+**Detection (normative).** On Linux, `canEscalate()` is true when `sudo -n true` succeeds or the user is in the `sudo`, `wheel` or `admin` group, or `doas` is installed and permits the user (`doas -n true` or `doas -C /etc/doas.conf true` succeeds), or `pkexec` is installed and a graphical session can show its prompt. On macOS, it is true for an administrator-group member or when a graphical session can show the native administrator prompt. On BSD, only permitted `doas` or `sudo` counts; `pkexec` is Linux-only here. `su` is never detected on any Unix platform because the root password cannot be probed: it is only a final fallback in an interactive terminal, after the user accepted the operation's existing prompt and all detected methods failed; it does not independently cause a prompt. On Windows, first check whether the process token is already elevated. For an explicitly requested operation, UAC elevation may be invoked with the Shell `runas` verb only when an interactive desktop is available. Without a desktop, the `runas` command-line fallback may be offered only in an interactive console after the user explicitly chooses it; never request elevation from a background/non-interactive process, and never pass or store a password in arguments, environment variables or application input. A failed or unavailable prompt is a normal failure, not evidence of escalation capability. The lists below give the order in which methods may be attempted; the OS-specific rules here take precedence.
 
 ### Linux
 ```
@@ -34843,15 +34899,15 @@ Escalation Methods (in order):
 1. Already root (EUID == 0)
 2. doas (OpenBSD default, others if configured)
 3. sudo (if installed and configured)
-4. su (if user knows root password)
+4. su (only as the interactive, post-consent fallback described above; never detected and never an independent reason to prompt)
 ```
 
 ### Windows
 ```
 Escalation Methods (in order):
 1. Already Administrator (elevated token)
-2. UAC prompt (requires GUI)
-3. runas (command line, requires admin password)
+2. UAC prompt using the Shell `runas` verb (explicit operation and interactive desktop only; Windows presents its consent or credential prompt)
+3. `runas` command-line fallback (only after explicit user choice in an interactive console; password input remains with Windows and is never captured by the application)
 ```
 
 ## Service Installation Logic
@@ -36254,7 +36310,7 @@ test:
 #   - Override upward in IDEA.md (## Project variables -> coverage_minimum: 80)
 #     when higher coverage is appropriate. Never override downward.
 #   - CLI tools and libraries: same 60% floor.
-# Coverage runs in CI on every push and in `make test` locally.
+# Coverage runs in CI on every eligible code-changing push and in `make test` locally.
 # Never skip with -short or -count=0. No //go:coverage ignore workarounds.
 # =============================================================================
 
@@ -36362,7 +36418,7 @@ All Docker builds use persistent Go module caching to avoid re-downloading depen
 2. Builds the PRODUCTION binaries for every platform into `releases/{project_name}-{os}-{arch}` (8 platforms; the CLI and agent binaries too when they exist)
 3. Production build: `-s -w` (symbols stripped), `-trimpath`, optimized, `CGO_ENABLED=0` static binaries, Version, CommitID, BuildEpoch and OfficialSite embedded via `-ldflags`
 4. Writes `releases/version.txt` with the current version (unprefixed)
-5. Creates the source archive (excludes `.git`, `.github`, `.gitea`, `binaries/`, `releases/`) and `sha256.txt` / `sha512.txt` for every file
+5. Creates the source archive (excludes `.git`, `.github`, `.gitea`, `binaries/`, `releases/`) and generates `sha256.txt` / `sha512.txt` for every other staged release asset; neither manifest includes itself or the other manifest
 6. **Builds only: it never tags, pushes or creates a release.** CI/CD tags, builds and publishes (`v{version}` for a stable release), so `releases/` is for checking the production artifacts locally
 7. All builds via Docker (`casjaysdev/go:latest`), in ONE container
 
@@ -36381,11 +36437,11 @@ All Docker builds use persistent Go module caching to avoid re-downloading depen
 1. Downloads Go modules (cached)
 2. Runs tests inside Docker container (`casjaysdev/go:latest`)
 3. Mounts project directory to `/app`
-4. Runs every gate CI runs, first: `go vet`, `staticcheck`, `govulncheck`, and `shellcheck` plus `shfmt -d -i 2 -ci` on `tests/*.sh`; then `go test` with coverage
+4. Runs the local toolchain gates: `go vet`, `staticcheck`, `govulncheck`, and `shellcheck` plus `shfmt -d -i 2 -ci` on `tests/*.sh`; then `go test` with coverage. CI also runs provider and security jobs such as secret scanning, workflow-policy, and conditional image scanning, which are not part of `make test`
 5. Tests all packages (`./...`)
 6. Container removed after completion (`--rm`)
 7. Then runs `./tests/run_tests.sh` (the basic tier of Phase 2): it builds the host-platform debug binaries and checks that the server starts without errors and that `--help`, `--version` and the CLI work
-8. A green `make test` means CI's quality gates pass for the same commit: every gate CI runs is run here too (`make test` adds the binary checks of the basic tier), and the pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
+8. A green `make test` means the local toolchain gates and basic binary tier pass for the same commit; it does not assert that provider-specific CI jobs such as secret scanning, workflow-policy, or conditional image scanning passed. The pre-commit gate tests the tree being committed (uncommitted changes outside the commit are stashed, or a clean checkout of the commit is used), never a working tree that CI cannot see
 
 **When to use (Local Development - NOT CI/CD):**
 
@@ -36541,8 +36597,8 @@ The **only** times binaries are copied are the CI/CD release process, the `make 
 |------|-------------|-----------------|
 | `version.txt` | Version string only | `1.2.3`, `20251218060432-beta`, `a1b2c3d` |
 | `{project_name}-{version}-source.tar.gz` | Source code archive | Excludes `.git`, `.github`, `binaries/`, `releases/` |
-| `sha256.txt` | SHA256 checksums for every uploaded server and CLI binary | `sha256sum` output, `{hash}  {filename}` per line |
-| `sha512.txt` | SHA512 checksums for every uploaded server and CLI binary | `sha512sum` output, `{hash}  {filename}` per line |
+| `sha256.txt` | SHA-256 checksums for every uploaded release asset except the two checksum manifests | `sha256sum` output, `{hash}  {filename}` per line |
+| `sha512.txt` | SHA-512 checksums for every uploaded release asset except the two checksum manifests | `sha512sum` output, `{hash}  {filename}` per line |
 
 ### version.txt Content
 
@@ -36587,7 +36643,7 @@ The **only** times binaries are copied are the CI/CD release process, the `make 
 
 | Property | Value |
 |----------|-------|
-| Trigger | Daily schedule (3am UTC) + push to main |
+| Trigger | Daily schedule (3am UTC) + non-documentation push to main |
 | Version format | Short commit id (`git rev-parse --short=7 HEAD`) of the built commit - NO `v` prefix |
 | Tag name | `devel` (single rolling tag — never a timestamp) |
 | Release name | `Devel Build {version}` |
@@ -37667,20 +37723,20 @@ rm -rf "$TEMP_DIR"
 
 | File | Trigger | Purpose |
 |------|---------|---------|
-| `ci.yml` | Push, PR to default branch; security jobs also run on weekly cron | Build + test + lint + coverage + secret scanning + image scanning + workflow-policy |
+| `ci.yml` | Code push, PR to default branch; markdown-only/documentation-only branch events are filtered; security jobs also run on weekly cron | Build + test + lint + coverage + secret scanning + image scanning + workflow-policy |
 | `release.yml` | Tag push (`v*`) | Production releases |
 | `beta.yml` | Push of a `*-beta` tag | Beta releases |
-| `devel.yml` | Daily at 3am UTC + push to main | Devel builds |
-| `docker.yml` | Push to `main`, version tags, `*-beta` tags and the daily schedule | Docker images (standard, beta, devel) |
-> **Note:** `ci.yml` and `release.yml` are required on every project. Go projects never have `build-toolchain.yml` — `casjaysdev/go:latest` is maintained externally. `beta.yml`, `devel.yml` and `docker.yml` are required on every project as well (all five providers ship the same set, PART 27): the table above is the one place that states each trigger: `beta.yml` runs only on the push of a `*-beta` tag, `devel.yml` only on the daily schedule and pushes to `main`, and every workflow may also carry `workflow_dispatch` for a manual run, which changes none of its other triggers.
+| `devel.yml` | Daily at 3am UTC + non-documentation push to main | Rolling devel platform-binary release artifacts only; never a container image |
+| `docker.yml` | Non-documentation push to `main`, version tags, `*-beta` tags and the daily schedule | Docker images; the `:devel` image is built only by its `build-devel` job |
+> **Note:** `ci.yml` and `release.yml` are required on every project. Go projects never have `build-toolchain.yml` — `casjaysdev/go:latest` is maintained externally. `beta.yml`, `devel.yml` and `docker.yml` are required on every project as well (all five providers ship the same set, PART 27): the table above is the one place that states each trigger: `beta.yml` runs only on the push of a `*-beta` tag, `devel.yml` only on the daily schedule and non-documentation pushes to `main` for rolling platform-binary release artifacts (not the `:devel` container image), and every workflow may also carry `workflow_dispatch` for a manual run, which changes none of its other triggers.
 
 **Branch push auto-cancel policy:** Any workflow triggered by pushes to `main` MUST use workflow concurrency to cancel older in-progress runs for the same ref. This applies to branch-based CI (for example `devel.yml`, `docker.yml`, and any project-specific branch-push workflow; `release.yml` and `beta.yml` run on tags and need none).
 
 **Tag release auto-cancel policy:** Tag-only release workflows like `release.yml` MUST also use workflow concurrency, but only per exact tag ref. A newer run for `refs/tags/v1.2.3` should cancel the older `refs/tags/v1.2.3` run. A run for `v1.2.4` must NOT cancel `v1.2.3`.
 
-**Pull requests and merges:** a pull request (from a fork or a bot branch, the only kind there is) runs `ci.yml` only (build, test, lint, coverage, secret scan, workflow policy) — it never publishes an image or a release, and a fork PR receives no secrets. Merging into `main` is simply a push to that branch, so the merge triggers `ci.yml`, `devel.yml` (the rolling `devel` release) and `docker.yml` (the `{commit_id}` image and the `:devel` image). A beta is a pushed tag `YYYYMMDDHHMMSS-beta` (created by the maintainer), a stable release is a pushed `v*` tag, and neither is ever a merge. A PR and its target branch have different refs, so their concurrency groups never cancel each other.
+**Pull requests and merges:** a pull request (from a fork or a bot branch, the only kind there is) with code or non-documentation changes runs `ci.yml` only (build, test, lint, coverage, secret scan, workflow policy); markdown-only/documentation-only PRs are filtered and start no workflow — it never publishes an image or a release, and a fork PR receives no secrets. Merging into `main` is simply a push to that branch, so the merge triggers `ci.yml`, `devel.yml` (the rolling platform-binary release) and `docker.yml` (the `{commit_id}` image and the `:devel` container image; `docker.yml` is the only workflow that builds or publishes that image). A beta is a pushed tag `YYYYMMDDHHMMSS-beta` (created by the maintainer), a stable release is a pushed `v*` tag, and neither is ever a merge. A PR and its target branch have different refs, so their concurrency groups never cancel each other.
 
-**Markdown-only changes never build.** The branch triggers of `ci.yml`, `devel.yml`, `docker.yml` and `docker-aio.yml` carry `paths-ignore` for `**.md`, `docs/**` and `.claude/**`, so a spec, TODO or README commit starts no run; tag pushes, `workflow_dispatch` and the schedule are never filtered, and a commit that also changes code still builds. GitLab CI and Jenkins have no negated path filter, so the message of a markdown-only commit ends with `[skip ci]`, which GitHub, Gitea, Forgejo and GitLab honor natively and Jenkins honors through the SCM Skip plugin. A project that syncs its spec from a template therefore adds no CI load.
+**Markdown-only changes start no branch workflow.** The branch triggers of `ci.yml`, `devel.yml` and `docker.yml` carry `paths-ignore` for `**.md`, `docs/**` and `.claude/**`; therefore markdown-only/documentation-only pushes and pull requests skip the entire workflow, including build, test, workflow-policy and secret-scan jobs. Tag pushes, `workflow_dispatch` and scheduled runs are not filtered, so the weekly full-history secret scan remains the backstop; a commit that also changes code still runs CI. GitLab CI and Jenkins have no negated path filter, so markdown-only commit messages end with `[skip ci]`, which GitHub, Gitea, Forgejo and GitLab honor natively and Jenkins honors through the SCM Skip plugin. A project that syncs its spec from a template therefore adds no CI load.
 
 ## Build Info Variables
 
@@ -37857,7 +37913,7 @@ jobs:
           severity: CRITICAL,HIGH
 ```
 
-> **Note:** Security jobs (`secret-scan`, `workflow-policy`, `vuln-scan`, `image-scan`) are defined within `ci.yml`. They run on push, PR, and weekly schedule (`cron: '0 6 * * 1'`). Add `if: github.event_name != 'schedule'` to build/test/artifact jobs to skip non-security work on scheduled runs. Secret scanning is mandatory on every public repo via truffleHog (Apache-2.0). Derive the scan range in a dedicated step: `github.event.before`/`github.sha` on push (empty when `before` is all-zeros, i.e. a new branch), PR base/head on pull requests, and empty (full-history scan) on schedule — never `default_branch`, which after a push resolves to the same commit as HEAD and silently skips the scan.
+> **Note:** Security jobs (`secret-scan`, `workflow-policy`, `vuln-scan`, `image-scan`) are defined within `ci.yml`. They run on eligible push/PR events and on the weekly schedule (`cron: '0 6 * * 1'`); markdown-only/documentation-only branch events are filtered before any job starts. Add `if: github.event_name != 'schedule'` to build/test/artifact jobs to skip non-security work on scheduled runs. Secret scanning is mandatory on every public repo via truffleHog (Apache-2.0). Derive the scan range in a dedicated step: `github.event.before`/`github.sha` on push (empty when `before` is all-zeros, i.e. a new branch), PR base/head on pull requests, and empty (full-history scan) on schedule — never `default_branch`, which after a push resolves to the same commit as HEAD and silently skips the scan.
 
 ### Secret Scan Job (truffleHog)
 
@@ -38271,6 +38327,8 @@ jobs:
 
 **File:** `.github/workflows/devel.yml`
 
+This workflow publishes the rolling platform-binary release artifacts from the current commit. It does not build or publish the `:devel` container image; that image is built only by `docker.yml`'s `build-devel` job.
+
 ```yaml
 name: Devel Build
 
@@ -38489,7 +38547,7 @@ jobs:
 
 | Trigger | Tags |
 |---------|------|
-| **Any push to main** | `{commit_id}` |
+| **Any non-documentation push to main** | `{commit_id}` |
 | Push of a `*-beta` tag | `beta`, `{commit_id}` |
 | Version tag (`v*`) | `{version}`, `latest`, `{yymm}` |
 
@@ -38498,7 +38556,7 @@ jobs:
 - `{yymm}` = year/month (e.g., `2512`)
 - Built for `linux/amd64` and `linux/arm64` using `docker buildx`
 - Registry: `ghcr.io`
-- `:devel` is built by the `build-devel` job in this same workflow, from `docker/Dockerfile.dev`, on a daily schedule and on every push to `main` — see the job in the YAML above.
+- `:devel` is built by the `build-devel` job in this same workflow, from `docker/Dockerfile.dev`, on a daily schedule and on every non-documentation push to `main` — see the job in the YAML above.
 
 **File:** `.github/workflows/docker.yml`
 
@@ -38793,11 +38851,11 @@ For self-hosted runners, change `runs-on: ubuntu-26.04` to your runner label.
 
 | File | Trigger | Purpose |
 |------|---------|---------|
-| `ci.yml` | Push and pull requests; weekly schedule for security jobs | Build, test, lint, coverage, security jobs |
+| `ci.yml` | Code pushes and pull requests; markdown-only/documentation-only branch events are filtered; weekly schedule for security jobs | Build, test, lint, coverage, security jobs |
 | `release.yml` | Tag push (`v*`) | Production releases |
 | `beta.yml` | Push of a `*-beta` tag | Beta releases |
-| `devel.yml` | Daily at 3am UTC + push to main | Devel builds |
-| `docker.yml` | Push to `main`, version tags, `*-beta` tags and the daily schedule | Docker images (standard, beta, devel) |
+| `devel.yml` | Daily at 3am UTC + non-documentation push to main | Rolling devel platform-binary release artifacts only; never a container image |
+| `docker.yml` | Non-documentation push to `main`, version tags, `*-beta` tags and the daily schedule | Docker images; the `:devel` image is built only by its `build-devel` job |
 
 ## CI Workflow (Gitea/Forgejo Actions)
 
@@ -39329,6 +39387,8 @@ jobs:
 
 **File:** `.gitea/workflows/devel.yml`
 
+This workflow publishes the rolling platform-binary release artifacts from the current commit. It does not build or publish the `:devel` container image; that image is built only by `docker.yml`'s `build-devel` job.
+
 ```yaml
 name: Devel Build
 
@@ -39847,7 +39907,7 @@ All `$CI_*` variables are auto-populated by GitLab (works with self-hosted).
 
 ```yaml
 # GitLab CI/CD Pipeline for {project_name}
-# Equivalent to GitHub Actions: release.yml, beta.yml, devel.yml, docker.yml and the jobs of ci.yml (lint, coverage, secret-scan, workflow-policy, vuln-scan, image-scan)
+# Equivalent to GitHub Actions: release.yml, beta.yml, devel.yml (rolling platform-binary release only), docker.yml (including the sole :devel image job), and the jobs of ci.yml (lint, coverage, secret-scan, workflow-policy, vuln-scan, image-scan)
 
 variables:
   PROJECT_NAME: "{project_name}"
@@ -40283,7 +40343,7 @@ build:beta:
     - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
 
 # =============================================================================
-# DEVEL BUILDS (Scheduled + main push) - All 8 platforms
+# DEVEL PLATFORM-BINARY RELEASE (Scheduled + main push) - All 8 platforms; not the :devel container image
 # =============================================================================
 
 build:devel:
@@ -40606,10 +40666,10 @@ docker:build:
     - if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/
 
 # =============================================================================
-# DEVEL IMAGE BUILD (own job — push to main + daily schedule)
+# DEVEL IMAGE BUILD (own job — non-documentation push to main + daily schedule)
 # =============================================================================
-# :devel is never built by docker:build above — Dockerfile.dev is built here,
-# on every push to main and once daily via a scheduled pipeline on main, so a
+# This `docker:devel` job is the only GitLab builder/publisher of the :devel image; it is never built by docker:build above — Dockerfile.dev is built here,
+# on every non-documentation push to main and once daily via a scheduled pipeline on main, so a
 # broken Dockerfile.dev can never block the release docker:build job. MODE=development
 # is baked into Dockerfile.dev via ENV — no extra build-arg needed here.
 
@@ -40743,8 +40803,8 @@ Jenkins provides equivalent functionality to GitHub Actions, Gitea Actions, and 
 |---------|----------------|---------------|
 | Tag push | `when { buildingTag() }` | `release.yml` |
 | Beta tag | `when { tag '*-beta' }` | `beta.yml` |
-| Main | `when { branch 'main' }` | `devel.yml` |
-| Scheduled | `triggers { cron('0 3 * * *') }` | `devel.yml` schedule |
+| Main | `when { branch 'main' }` | `devel.yml` rolling platform-binary release (not the container image) |
+| Scheduled | `triggers { cron('0 3 * * *') }` | `devel.yml` rolling platform-binary release schedule (not the container image) |
 | Docker stages | `when { anyOf { branch 'main'; buildingTag() } }` | `docker.yml` (main pushes and version/beta tags; never other branches) |
 | Main + devel image | `when { branch 'main' }` + `triggers { cron('0 4 * * *') }` | `docker.yml` `build-devel` job |
 
@@ -40757,8 +40817,8 @@ pipeline {
     agent none
 
     triggers {
-        // Devel build at 3am UTC (matches GitHub Actions devel.yml) and
-        // devel devel image rebuild at 4am UTC (matches docker.yml build-devel job)
+        // Rolling devel platform-binary release at 3am UTC (matches GitHub Actions devel.yml); this is not a container image build. The image runs at 4am and
+        // the :devel container image rebuild at 4am UTC (matches docker.yml build-devel job)
         cron('0 3 * * *\n0 4 * * *')
     }
 
@@ -40816,7 +40876,7 @@ pipeline {
                         env.BUILD_TYPE = 'release'
                         env.VERSION = env.TAG_NAME.replaceFirst('^v', '')
                     } else if (env.BRANCH_NAME == 'main') {
-                        // Devel build - matches devel.yml
+                        // Devel platform-binary release only - matches devel.yml; Docker images are built separately by the Docker pipeline
                         // Devel identity is the commit being built, not a timestamp
                         env.BUILD_TYPE = 'devel'
                         env.VERSION = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
@@ -41335,7 +41395,7 @@ pipeline {
             }
         }
 
-        // Devel Release - matches devel.yml (main + scheduled)
+        // Devel platform-binary release - matches devel.yml (main + scheduled), not the :devel container image
         stage('Release: Devel') {
             agent { label 'amd64' }
             when {
@@ -41459,7 +41519,7 @@ pipeline {
             }
             steps {
                 script {
-                    // Runs on every push to main (this pipeline's global cron trigger above
+                    // Runs on every non-documentation push to main (this pipeline's global cron trigger above
                     // also fires it devel) and always builds Dockerfile.dev with a
                     // single static :devel tag - MODE=development is baked into
                     // Dockerfile.dev via ENV, no extra build-arg needed here.
@@ -41575,9 +41635,9 @@ REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}"
 |--------------|----------------|---------|
 | Stable | `release.yml` (tag push) | `BUILD_TYPE == 'release'` (tag) |
 | Beta | `beta.yml` (`*-beta` tag) | `BUILD_TYPE == 'beta'` (`*-beta` tag) |
-| Devel | `devel.yml` (schedule + main) | `BUILD_TYPE == 'devel'` (cron + main) |
+| Devel platform-binary release | `devel.yml` (schedule + main) | `BUILD_TYPE == 'devel'` (cron + main); no container image |
 | Docker | `docker.yml` (main, version and beta tags) | Docker stage (main and tags) |
-| Docker devel | `docker.yml` `build-devel` job (`main` + daily schedule) | "Docker: Devel" stage (`main` only) + 4am cron |
+| Docker `:devel` image | `docker.yml` `build-devel` job (`main` + daily schedule) | "Docker: Devel" stage (`main` + 4am cron) |
 
 ---
 
@@ -41596,9 +41656,9 @@ Before proceeding, confirm you understand:
 |---------|----------------|---------------|-----------|---------|
 | Stable release | `release.yml` | `release.yml` | `rules: tag` | `BUILD_TYPE == 'release'` |
 | Beta release | `beta.yml` | `beta.yml` | `rules: if: $CI_COMMIT_TAG =~ /^\d{14}-beta$/` | `BUILD_TYPE == 'beta'` |
-| Devel release | `devel.yml` | `devel.yml` | `rules: schedule` | `BUILD_TYPE == 'devel'` |
+| Devel platform-binary release | `devel.yml` | `devel.yml` | `rules: schedule` | `BUILD_TYPE == 'devel'` (no container image) |
 | Docker images | `docker.yml` | `docker.yml` | `docker:build` | Docker stage |
-| Docker devel image | `docker.yml` `build-devel` job | `docker.yml` `build-devel` job | `docker:devel` | "Docker: Devel" stage |
+| Docker `:devel` image | `docker.yml` `build-devel` job | `docker.yml` `build-devel` job | `docker:devel` | "Docker: Devel" stage |
 | Self-hosted | No | Yes | Yes | Yes |
 
 ---
@@ -43518,7 +43578,7 @@ In addition to the committed suite, AI-driven exploratory testing with a real br
 
 ## Testing Open API Routes
 
-**The public REST API and the web pages need no token. Tests verify their responses, not access control. The routes whose Auth column names a Bearer token (the MCP endpoint, the metrics routes, owner-token management, operator-only operations) get one extra check each: a missing token is rejected (`401`) and a valid token succeeds.**
+**The public REST API and the web pages need no token. Tests verify their responses, not access control. The routes whose Auth column names a Bearer token (the MCP endpoint, the metrics routes, owner-token management, operator-only operations) get one extra check each: with default settings, a missing token is rejected (`401`) and a valid token succeeds. Metrics tests also set `server.metrics.auth.allow_unauthenticated: true` in an isolated firewalled test instance and verify that each metrics service succeeds without a token; restore the default and verify missing-token rejection again.**
 
 ### Proper Open API Testing Approach
 
@@ -45858,7 +45918,7 @@ separate Makefile target is needed.
 
 ### Date/Time/Number Formatting
 
-**Use Go's `golang.org/x/text` packages (`message`, `number`, `currency`) for locale-aware numbers, percentages and currency. `x/text` has no date or time formatter (`message` does not format a `time.Time`), so dates and times use the locale file instead:** each language provides `format.date`, `format.time` and `format.datetime` as Go reference-time layouts (en `01/02/2006` and `3:04 PM`; de `02.01.2006` and `15:04`), optional `format.am` and `format.pm` for the day-period words, and optional `format.digits` (the ten digits of the language's numeral system, for example Arabic-Indic). `FormatTime(t, lang)` applies `t.In(zone).Format(layout)`, then substitutes the day-period words and the digits.
+**Use Go's `golang.org/x/text` packages (`message`, `number`, `currency`) for locale-aware numbers, percentages and currency. `x/text` has no date or time formatter (`message` does not format a `time.Time`), so dates and times use the locale file instead:** each language provides `format.date`, `format.time` and `format.datetime` as Go reference-time layouts (en `01/02/2006` and `3:04 PM`; de `02.01.2006` and `15:04`), optional `format.am` and `format.pm` for the day-period words, and optional `format.digits` (the ten digits of the language's numeral system, for example Arabic-Indic). Request-aware `FormatTime(r, t, lang)` selects UTC for Tor requests and the configured server timezone (`TZ`, default `America/New_York`) otherwise, then applies the locale layout and substitutes day-period words and digits. Code without a request uses `FormatTimeInZone(t, lang, zone)` with an explicit IANA zone; it never reads the host's implicit local timezone.
 
 | Format Type | Example (en-US) | Example (de-DE) | Example (ar-SA) | Example (it-IT) |
 |-------------|-----------------|-----------------|-----------------|-----------------|
@@ -51901,7 +51961,7 @@ Server: https://{project_name}.example.com
 Server Version: {project_version} (compatible)
 ```
 
-**Version compatibility check:** CLI reads the `version` field of the server's `/api/autodiscover` response and warns if versions differ significantly.
+**Version compatibility check:** CLI reads the `version` field of the server's `/api/autodiscover` response and warns when the CLI and server major versions differ. Minor and patch differences do not trigger a warning.
 
 ## Determining If Project Needs CLI
 
@@ -52662,7 +52722,7 @@ make docker
 - [ ] Backup: 02:00 daily (configurable)
 - [ ] SSL renewal: 03:00 daily
 - [ ] GeoIP update: 03:00 Sunday
-- [ ] Session cleanup: hourly
+- [ ] Session cleanup: hourly, when the project defines expiring session state; otherwise mark N/A (projects without sessions have nothing to clean)
 - [ ] Scheduler status in the CLI (read-only); there is no status API route for it
 - [ ] Manual task trigger via CLI
 
@@ -52679,7 +52739,7 @@ make docker
 - [ ] Request count, latency, errors
 - [ ] System metrics (memory, goroutines)
 - [ ] Custom business metrics
-- [ ] Per-service bearer-token authentication (mandatory)
+- [ ] Per-service bearer-token authentication by default; unauthenticated access is allowed only with `server.metrics.auth.allow_unauthenticated: true` on a firewalled internal network
 
 **PART 21: Backup & Restore**
 - [ ] Automatic daily backups (backup_daily task at 02:00)
@@ -52745,7 +52805,7 @@ make docker
 **PART 27: CI/CD Workflows**
 - [ ] release.yml - Stable releases
 - [ ] beta.yml - Beta releases
-- [ ] devel.yml - Nightly builds
+- [ ] devel.yml - Nightly rolling platform-binary release (not the :devel container image)
 - [ ] docker.yml - Docker image builds
 - [ ] All 8 platform builds
 - [ ] Automated testing in CI
@@ -53198,7 +53258,7 @@ make docker
 
 - [ ] `release.yml` - Stable releases (tag trigger)
 - [ ] `beta.yml` - Beta releases (`*-beta` tag trigger)
-- [ ] `devel.yml` - Nightly builds (cron + push)
+- [ ] `devel.yml` - Nightly rolling platform-binary release (cron + push; not the :devel container image)
 - [ ] `docker.yml` - Docker image builds
 
 ### Build Requirements
@@ -53355,7 +53415,7 @@ make docker
 
 - [ ] Startup banner: Pretty (icons, colors, box drawing) - respects NO_COLOR
 - [ ] Log output: ALWAYS plain text (no icons, no colors, no box drawing)
-- [ ] `--status` output: Pretty to console, exit code for scripts (0=healthy, 1=unhealthy)
+- [ ] `--status` output: Pretty to console, exit code for scripts (0=healthy, 1=degraded or unhealthy)
 - [ ] `--help` output: Plain text, no colors (works in all terminals)
 - [ ] `--version` output: Plain text, no color; the first line is `{project_name} {project_version} ({short_commit})`, followed by the build metadata lines (see PART 8 → "--version Output")
 

@@ -153,6 +153,9 @@ The basic integration runner is Docker-only. Incus systemd and OpenRC lifecycle
 coverage is a separate opt-in check via `tests/incus.sh`; pass `systemd` or
 `openrc` to run only one mode.
 
+`make test` already runs the basic Docker integration tier. Use the standalone
+runner below when you want to rerun that tier without the full commit gate.
+
 ```bash
 ./tests/run_tests.sh
 ```
@@ -273,17 +276,10 @@ release and tag. Go commands run in `casjaysdev/go:latest` containers.
 
 ## Dependencies
 
-### Required
-
-- `github.com/go-chi/chi/v5` - HTTP router
-- `github.com/robfig/cron/v3` - Internal scheduler
-- `github.com/oschwald/maxminddb-golang` - MMDB reader for ip-location-db databases (no API key required)
-- `github.com/cretz/bine` - Tor hidden service (pure Go)
-
-### Optional
-
-- `github.com/graphql-go/graphql` - GraphQL API
-- `github.com/prometheus/client_golang` - Prometheus metrics
+The direct and indirect Go dependency set is maintained in `go.mod` and
+`go.sum`. The scheduled task runner is implemented in `src/scheduler/` and
+does not use an external cron library. License and attribution details are
+listed in the root `LICENSE.md`.
 
 ## Troubleshooting
 

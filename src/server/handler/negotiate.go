@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"log"
 	"net/http"
 	"strings"
@@ -176,20 +175,14 @@ func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, ms
 	WriteErrorHTML(w, r, status, msg)
 }
 
-// WriteErrorHTML serves the final hardcoded fallback after the themed error
+// WriteErrorHTML serves the minimal last-resort page after a themed error
 // template cannot be rendered. Normal browser errors use error_page.tmpl.
-func WriteErrorHTML(w http.ResponseWriter, _ *http.Request, status int, msg string) {
+func WriteErrorHTML(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	title := html.EscapeString(fmt.Sprintf("%d %s", status, http.StatusText(status)))
-	message := html.EscapeString(msg)
-	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>%s — ipgaze</title><link rel="stylesheet" href="/static/css/main.css"></head><body>
-<a href="#main-content" class="skip-link">Skip to content</a><a href="#navigation" class="skip-link">Skip to navigation</a>
-<input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-expanded="false" aria-controls="nav-panel">
-<header id="navigation" class="header" role="banner"><a href="/" class="site-brand" aria-label="ipgaze home">ipgaze</a><nav class="nav-links" role="navigation" aria-label="Main navigation"><a href="/server/about">About</a><a href="/server/help">Help</a></nav><label for="nav-toggle" class="nav-burger" aria-label="Toggle navigation" title="Toggle navigation">Menu</label><div class="header-actions"><a href="/server/preferences" class="header-link" aria-label="Preferences" title="Preferences">Preferences</a><form action="/" method="get" class="theme-toggle-form"><button type="submit" class="btn btn-icon theme-button" title="Return home" aria-label="Return home">Home</button></form></div></header>
-<main id="main-content" role="main"><div class="container"><header class="page-header"><h1 class="page-title">%s</h1><p class="page-lead">%s</p></header><p><a href="/">Return home</a></p></div></main>
-</body></html>`, title, title, message)
+	title := fmt.Sprintf("%d %s", status, http.StatusText(status))
+	_, _ = fmt.Fprintf(w, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%s</title></head><body><main><h1>%s</h1><p><a href=\"/\">Home</a></p></main></body></html>", title, title)
 }
 
 // ErrorCodeForStatus maps an HTTP status to the UPPERCASE_SNAKE_CASE error code

@@ -13,17 +13,14 @@ cd ipgaze
 # Build both server and client binaries for all 8 platforms
 make build
 
-# Start development server (hot rebuild)
-make dev
-
-# Run unit tests inside Docker
+# Run lint, vulnerability, unit, coverage, and basic binary checks
 make test
 
-# Run integration tests (auto-detects Incus or Docker)
-./tests/run_tests.sh
+# Run full service lifecycle checks in Incus when needed
+./tests/incus.sh
 
 # Build and serve documentation
-pip install mkdocs-material
+python -m pip install -r docs/requirements.txt
 mkdocs serve
 ```
 

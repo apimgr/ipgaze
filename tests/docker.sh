@@ -15,8 +15,9 @@ DOCKER_TEST_PROJECT_NAME="$(__idea_value project_name)"
 DOCKER_TEST_PROJECT_ORG="$(__idea_value project_org)"
 DOCKER_TEST_INTERNAL_NAME="$(__idea_value internal_name)"
 DOCKER_TEST_BIN_DIR=""
-DOCKER_TEST_REL_DIR=""
 DOCKER_TEST_BIN_ABS=""
+DOCKER_TEST_GO_CACHE="${GO_CACHE:-$HOME/go/pkg/mod}"
+DOCKER_TEST_GO_BUILD="${GO_BUILD:-$HOME/.cache/go-build/${DOCKER_TEST_PROJECT_NAME}}"
 DOCKER_TEST_TIMEOUT="${DOCKER_TIMEOUT:-3600}"
 DOCKER_TEST_MEM="${DOCKER_MEM:-2g}"
 DOCKER_TEST_CPUS="${DOCKER_CPUS:-2}"
@@ -35,7 +36,7 @@ __cleanup() {
 	fi
 	if [ -n "$DOCKER_TEST_TEMP" ] && [ -d "$DOCKER_TEST_TEMP" ] && [ ! -L "$DOCKER_TEST_TEMP" ]; then
 		case "$DOCKER_TEST_TEMP" in
-			"${TMPDIR:-/tmp}/${DOCKER_TEST_PROJECT_ORG}/${DOCKER_TEST_INTERNAL_NAME}-"*) rm -rf -- "$DOCKER_TEST_TEMP" ;;
+		"${TMPDIR:-/tmp}/${DOCKER_TEST_PROJECT_ORG}/${DOCKER_TEST_INTERNAL_NAME}-"*) rm -rf -- "$DOCKER_TEST_TEMP" ;;
 		esac
 	fi
 	exit "$status"
@@ -60,22 +61,41 @@ if ! command -v docker >/dev/null 2>&1; then
 	exit 69
 fi
 
-if [ ! -f Makefile ]; then
-	printf 'ERROR: Makefile is required to build the project test binaries\n' >&2
-	exit 69
-fi
-
 DOCKER_TEST_TEMP_BASE="${TMPDIR:-/tmp}/${DOCKER_TEST_PROJECT_ORG}"
 mkdir -p "$DOCKER_TEST_TEMP_BASE"
 DOCKER_TEST_TEMP="$(mktemp -d "$DOCKER_TEST_TEMP_BASE/${DOCKER_TEST_INTERNAL_NAME}-XXXXXX")"
 chmod 0700 "$DOCKER_TEST_TEMP"
-DOCKER_TEST_BIN_DIR="$DOCKER_TEST_TEMP/binaries"
-DOCKER_TEST_REL_DIR="$DOCKER_TEST_TEMP/releases"
+DOCKER_TEST_BIN_DIR="${BINDIR:-binaries}"
+case "$DOCKER_TEST_BIN_DIR" in
+/*) ;;
+*) DOCKER_TEST_BIN_DIR="$DOCKER_TEST_ROOT/$DOCKER_TEST_BIN_DIR" ;;
+esac
 DOCKER_TEST_BIN_ABS="$DOCKER_TEST_BIN_DIR"
 DOCKER_TEST_CONTAINER="${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
-echo "Building server and client with make local..."
-make local BINDIR="$DOCKER_TEST_BIN_DIR" RELDIR="$DOCKER_TEST_REL_DIR"
+mkdir -p "$DOCKER_TEST_GO_CACHE" "$DOCKER_TEST_GO_BUILD" "$DOCKER_TEST_BIN_DIR"
+echo "Building host-platform server and client in casjaysdev/go:latest..."
+# The single-quoted script runs inside the toolchain container.
+# shellcheck disable=SC2016
+timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm --no-healthcheck \
+	--name "$DOCKER_TEST_CONTAINER" \
+	--memory="$DOCKER_TEST_MEM" --cpus="$DOCKER_TEST_CPUS" --cpu-shares="$DOCKER_TEST_CPU_SHARES" \
+	-v "$DOCKER_TEST_ROOT:/app" \
+	-v "$DOCKER_TEST_BIN_DIR:$DOCKER_TEST_BIN_DIR" \
+	-v "$DOCKER_TEST_GO_CACHE:/usr/local/share/go/pkg/mod" \
+	-v "$DOCKER_TEST_GO_BUILD:/usr/local/share/go/cache" \
+	-w /app \
+	-e CGO_ENABLED=0 \
+	-e GOFLAGS=-buildvcs=false \
+	-e "DOCKER_TEST_PROJECT_NAME=$DOCKER_TEST_PROJECT_NAME" \
+	-e "DOCKER_TEST_BIN_DIR=$DOCKER_TEST_BIN_DIR" \
+	casjaysdev/go:latest sh -ec '
+		mkdir -p "$DOCKER_TEST_BIN_DIR"
+		GOOS="$(go env GOOS)" GOARCH="$(go env GOARCH)" go build -buildvcs=false -gcflags "all=-N -l" -o "$DOCKER_TEST_BIN_DIR/$DOCKER_TEST_PROJECT_NAME" ./src
+		if [ -d src/client ]; then
+			GOOS="$(go env GOOS)" GOARCH="$(go env GOARCH)" go build -buildvcs=false -gcflags "all=-N -l" -o "$DOCKER_TEST_BIN_DIR/$DOCKER_TEST_PROJECT_NAME-cli" ./src/client
+		fi
+	'
 
 if [ ! -x "$DOCKER_TEST_BIN_DIR/$DOCKER_TEST_PROJECT_NAME" ]; then
 	printf 'ERROR: build did not produce the server binary\n' >&2
@@ -106,7 +126,7 @@ timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm -i --no-healthcheck \
 	-e "DOCKER_TEST_INTERNAL_NAME=$DOCKER_TEST_INTERNAL_NAME" \
 	-e "DOCKER_TEST_TOR_WAIT=$DOCKER_TEST_TOR_WAIT" \
 	-e "DOCKER_TEST_I2P_WAIT=$DOCKER_TEST_I2P_WAIT" \
-    -e "DOCKER_TEST_REQUIRE_OVERLAY=$DOCKER_TEST_REQUIRE_OVERLAY" \
+	-e "DOCKER_TEST_REQUIRE_OVERLAY=$DOCKER_TEST_REQUIRE_OVERLAY" \
 	alpine:latest sh -s <<'CONTAINER_SCRIPT'
 set -e
 umask 077
@@ -387,6 +407,8 @@ if [ -n "$DOCKER_TEST_OPERATOR_TOKEN" ]; then
 		__check 'operator route accepts server.token' __expect_status 200 -H "Authorization: Bearer $DOCKER_TEST_OPERATOR_TOKEN" "$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
 		__check 'operator route ignores query-string token' __expect_status 401 -G --data-urlencode "token=$DOCKER_TEST_OPERATOR_TOKEN" "$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
 		__check 'auth check identifies operator token' __auth_kind_is operator "$DOCKER_TEST_OPERATOR_TOKEN"
+		__check 'scheduler CLI lists persisted tasks' sh -c '"$1" --config "$2" --data "$3" --log "$4" --maintenance scheduler list >"$5" 2>&1 && grep -q ip_block_cleanup "$5"' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" "$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
+		__check 'scheduler CLI runs a registered task with the server online' sh -c 'if "$1" --config "$2" --data "$3" --log "$4" --port 64580 --maintenance scheduler run ip_block_cleanup >"$5" 2>&1 && grep -q "finished with status success" "$5"; then return 0; else cat "$5" >&2; return 1; fi' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" "$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
 		if [ -n "$DOCKER_TEST_OWNER_TOKEN" ]; then
 			__check 'owner token is accepted as owner identity' __auth_kind_is owner "$DOCKER_TEST_OWNER_TOKEN"
 		fi
@@ -478,6 +500,9 @@ else
 fi
 
 __stop_server
+if [ -n "$DOCKER_TEST_OPERATOR_TOKEN" ]; then
+	__check 'scheduler CLI runs a registered task with the server stopped' sh -c 'if "$1" --config "$2" --data "$3" --log "$4" --port 64580 --maintenance scheduler run ip_block_cleanup >"$5" 2>&1 && grep -q "finished with status success" "$5"; then return 0; else cat "$5" >&2; return 1; fi' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" "$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
+fi
 if [ "$DOCKER_TEST_FAILURES" -gt 0 ]; then
 	printf 'ERROR: %s check(s) failed\n' "$DOCKER_TEST_FAILURES" >&2
 	grep -Ei 'failed to open .* database|owner token issuance failed|I2P eepsite unavailable' "$DOCKER_TEST_ROOT/server.log" | tail -n 30 >&2 || true

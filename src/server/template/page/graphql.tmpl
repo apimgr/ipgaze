@@ -9,7 +9,6 @@
 {{define "extra_head"}}
   <link rel="stylesheet" href="{{asset "/static/vendor/graphiql/graphiql-3.9.0.min.css"}}">
   <link rel="stylesheet" href="{{asset (printf "/server/docs/graphql/theme.css?theme=%s" .Theme)}}">
-  <link rel="stylesheet" href="{{asset "/static/css/graphql.css"}}">
 {{end}}
 {{define "content"}}
 <header class="page-header">
@@ -19,7 +18,7 @@
 <section class="section-card" aria-labelledby="graphql-explorer-heading">
   <h2 id="graphql-explorer-heading">{{t .Lang "graphql.ui.endpoint_link"}}</h2>
   <p><a href="{{.GraphQLEndpoint}}">{{t .Lang "graphql.ui.endpoint_link"}}</a></p>
-  <div id="graphiql" data-endpoint="{{.GraphQLEndpoint}}" aria-label="{{t .Lang "graphql.ui.title"}}">
+  <div id="graphiql" class="graphiql" data-endpoint="{{.GraphQLEndpoint}}" aria-label="{{t .Lang "graphql.ui.title"}}">
     <p role="status">{{t .Lang "common.loading"}}</p>
   </div>
 </section>

@@ -487,9 +487,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return nil
 	}
 
+	// A manual scheduler run builds the same task registry as the server, then
+	// executes its task in this process under the persisted task lock.
+	maintenanceArgs := flag.Args()
+	schedulerRunInCLI := *maintenanceCmd == "scheduler" && len(maintenanceArgs) == 2 && strings.EqualFold(maintenanceArgs[0], "run")
+	if schedulerRunInCLI && !requireOperatorAuth(cfg, "Scheduler maintenance requires authorization. Enter operator token to confirm: ") {
+		return &ExitCodeError{Code: exNoPerm, Err: errors.New("authorization required: run as root/administrator, or provide a valid operator token")}
+	}
+	schedulerServerAlreadyRunning := schedulerRunInCLI && maintenanceServerRunning(resolvePIDFilePath(*pidFileFlag, dirs.PID), cfg, *port)
 	// Handle maintenance commands
-	if *maintenanceCmd != "" {
-		handleMaintenanceCommand(*maintenanceCmd, configDir, dataDirPath, dirs.Logs, configPath, cfg, *includeSSLFlag, *includeDataFlag, lang, resolvePIDFilePath(*pidFileFlag, dirs.PID))
+	if *maintenanceCmd != "" && !schedulerRunInCLI {
+		handleMaintenanceCommand(*maintenanceCmd, configDir, dataDirPath, dirs.Logs, configPath, cfg, *includeSSLFlag, *includeDataFlag, lang, resolvePIDFilePath(*pidFileFlag, dirs.PID), *port)
 		return nil
 	}
 
@@ -505,7 +513,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return nil
 	}
 
-	if len(flag.Args()) != 0 {
+	if len(flag.Args()) != 0 && !schedulerRunInCLI {
 		flag.Usage()
 		return nil
 	}
@@ -646,9 +654,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	serverPort := resolveServerPort(*port, cfg)
 	portWasConfigured := serverPort != ""
 	if serverPort == "" {
-		// Per AI.md PART 12, first run selects and persists an unused port in
-		// 64000-64999. Container images seed their explicit PORT separately.
-		serverPort = randomAvailablePort()
+		if schedulerRunInCLI {
+			serverPort = "0"
+		} else {
+			// Per AI.md PART 12, first run selects and persists an unused port in
+			// 64000-64999. Container images seed their explicit PORT separately.
+			serverPort = randomAvailablePort()
+		}
 	}
 
 	// Determine address (flag > config). LISTEN is an Init-Only env var
@@ -670,7 +682,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// AI.md PART 12: once selected, the port persists in server.yml. Only the
 	// first run picks one at random; every later start reuses the saved value.
-	if !portWasConfigured {
+	if !portWasConfigured && !schedulerRunInCLI {
 		cfg.Server.Port = serverPort
 		if saveErr := config.SaveConfigToFile(); saveErr != nil {
 			log.Printf("Warning: Failed to persist selected port %s: %v", serverPort, saveErr)
@@ -707,7 +719,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	httpListener := runtimeCfg.Listener
 	var listenErr error
-	if httpListener == nil {
+	if httpListener == nil && !schedulerRunInCLI {
 		httpListener, listenErr = net.Listen("tcp", httpListenAddr)
 	}
 	if listenErr != nil {
@@ -715,7 +727,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return fmt.Errorf("bind HTTP listener on %s: %w", httpListenAddr, listenErr)
 	}
 	var httpsListener net.Listener
-	if httpsListenAddr != "" {
+	if httpsListenAddr != "" && !schedulerRunInCLI {
 		httpsListener, listenErr = net.Listen("tcp", httpsListenAddr)
 		if listenErr != nil {
 			httpListener.Close() //nolint:errcheck
@@ -727,7 +739,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Phase 7: PID file — atomically check + write per AI.md PART 7.
 	// Resolve PID file path: --pid flag > PID_FILE env > OS default (dirs.PID).
 	pidFile := ""
-	if !paths.IsRunningInContainer() {
+	if !paths.IsRunningInContainer() && !schedulerRunInCLI {
 		pidFile = resolvePIDFilePath(*pidFileFlag, dirs.PID)
 		writePIDFile(pidFile)
 	}
@@ -786,10 +798,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		log.Printf("Dropped privileges to user %s", projectName)
 	}
-	if torAvailable {
+	if torAvailable && !schedulerServerAlreadyRunning {
 		torMgr.StartAsync()
 		log.Println("Tor hidden service starting (bootstrap runs in the background)")
-	} else {
+	} else if !torAvailable {
 		log.Println("Tor binary not found, hidden service disabled")
 	}
 
@@ -991,7 +1003,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	var updateRestartRequested atomic.Bool
 	restartRequests := make(chan struct{}, 1)
 	// Initialize the built-in scheduler (AI.md PART 18: always-running, persistent state, catch-up).
-	// Backed by go-co-op/gocron/v2 per AI.md PART 3 and PART 18.
+	// Uses Go's standard-library ticker per AI.md PART 18.
 	var blLookup *blocklist.Lookup
 	var srv *server.Server
 	var sched *scheduler.Scheduler
@@ -999,7 +1011,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if serverDB != nil && serverDB.OfflineReadOnly() {
 		log.Printf("Scheduler paused while the remote database is unavailable; serving fresh cached reads only")
 	} else {
-		sched, schedulerErr = scheduler.NewScheduler(serverDB, scheduler.DefaultConfig())
+		sched, schedulerErr = scheduler.NewScheduler(serverDB, schedulerConfigFromConfig(cfg.Server.Schedule))
 	}
 	if schedulerErr != nil {
 		log.Printf("Warning: Failed to initialize scheduler: %v", schedulerErr)
@@ -1036,10 +1048,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 		// geoip_update: weekly Sunday 03:00 (configurable via server.scheduler.tasks.geoip_update)
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "geoip_update",
-			Name:     "GeoIP Database Update",
-			Schedule: scheduleFor("0 3 * * 0", cfg.Server.Schedule.Tasks.GeoIPUpdate),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.GeoIPUpdate),
+			ID:          "geoip_update",
+			Name:        "GeoIP Database Update",
+			Schedule:    scheduleFor("0 3 * * 0", cfg.Server.Schedule.Tasks.GeoIPUpdate),
+			Enabled:     enabledFor(true, cfg.Server.Schedule.Tasks.GeoIPUpdate),
+			Skippable:   true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.GeoIPUpdate),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.GeoIPUpdate),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.GeoIPUpdate),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running geoip_update")
 				err := geoMgr.Update()
@@ -1052,10 +1068,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Warning: Failed to add geoip_update task: %v", err)
 		}
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "ssl_renewal",
-			Name:     "SSL Certificate Renewal",
-			Schedule: scheduleFor("0 3 * * *", cfg.Server.Schedule.Tasks.SSLRenewal),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.SSLRenewal),
+			ID:          "ssl_renewal",
+			Name:        "SSL Certificate Renewal",
+			Schedule:    scheduleFor("0 3 * * *", cfg.Server.Schedule.Tasks.SSLRenewal),
+			Enabled:     true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.SSLRenewal),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.SSLRenewal),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.SSLRenewal),
 			Fn: func() error {
 				if len(sslDomains) == 0 {
 					return nil
@@ -1110,10 +1129,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 		// blocklist_update: daily 04:00 (configurable)
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "blocklist_update",
-			Name:     "IP Blocklist Update",
-			Schedule: scheduleFor("0 4 * * *", cfg.Server.Schedule.Tasks.BlocklistUpdate),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.BlocklistUpdate),
+			ID:          "blocklist_update",
+			Name:        "IP Blocklist Update",
+			Schedule:    scheduleFor("0 4 * * *", cfg.Server.Schedule.Tasks.BlocklistUpdate),
+			Enabled:     enabledFor(true, cfg.Server.Schedule.Tasks.BlocklistUpdate),
+			RetryOnFail: retryEnabled(true, cfg.Server.Schedule.Tasks.BlocklistUpdate),
+			RetryDelay:  retryDelay(time.Hour, cfg.Server.Schedule.Tasks.BlocklistUpdate),
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.BlocklistUpdate),
+			Skippable:   true,
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running blocklist_update")
 				currentCfg := config.Get()
@@ -1139,10 +1162,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "security_cleanup",
-			Name:     "Security Data Cleanup",
-			Schedule: "30 3 * * *",
-			Enabled:  true,
+			ID:          "security_cleanup",
+			Name:        "Security Data Cleanup",
+			Schedule:    scheduleFor("30 3 * * *", cfg.Server.Schedule.Tasks.SecurityCleanup),
+			Enabled:     true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.SecurityCleanup),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.SecurityCleanup),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.SecurityCleanup),
 			Fn: func() error {
 				currentCfg := config.Get()
 				if currentCfg == nil {
@@ -1156,10 +1182,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 		// threat_update: daily 04:30 — VPN/proxy/Tor exit-node list refresh
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "threat_update",
-			Name:     "Threat Intelligence Update",
-			Schedule: scheduleFor("30 4 * * *", cfg.Server.Schedule.Tasks.ThreatUpdate),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.ThreatUpdate),
+			ID:          "threat_update",
+			Name:        "Threat Intelligence Update",
+			Schedule:    scheduleFor("30 4 * * *", cfg.Server.Schedule.Tasks.ThreatUpdate),
+			Enabled:     enabledFor(true, cfg.Server.Schedule.Tasks.ThreatUpdate),
+			Skippable:   true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.ThreatUpdate),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.ThreatUpdate),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.ThreatUpdate),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running threat_update")
 				return threatMgr.Update(threatLookup)
@@ -1171,10 +1201,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		// cve_update: daily 05:00 (configurable)
 		cveMgr := cve.NewCVEManager(filepath.Join(*dataDir, "security", "cve"), cfg.Data.CVE.Source)
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "cve_update",
-			Name:     "CVE Database Update",
-			Schedule: scheduleFor("0 5 * * *", cfg.Server.Schedule.Tasks.CVEUpdate),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.CVEUpdate),
+			ID:          "cve_update",
+			Name:        "CVE Database Update",
+			Schedule:    scheduleFor("0 5 * * *", cfg.Server.Schedule.Tasks.CVEUpdate),
+			Enabled:     enabledFor(true, cfg.Server.Schedule.Tasks.CVEUpdate),
+			RetryOnFail: retryEnabled(true, cfg.Server.Schedule.Tasks.CVEUpdate),
+			RetryDelay:  retryDelay(time.Hour, cfg.Server.Schedule.Tasks.CVEUpdate),
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.CVEUpdate),
+			Skippable:   true,
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running cve_update")
 				return cveMgr.Update()
@@ -1186,10 +1220,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		// update_check: daily 06:00 — check for newer version (configurable)
 		// Per AI.md PART 18 / PART 22: notify-only unless update.auto_install is true.
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "update_check",
-			Name:     "Update Check",
-			Schedule: scheduleFor("0 6 * * *", cfg.Server.Schedule.Tasks.UpdateCheck),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.UpdateCheck),
+			ID:          "update_check",
+			Name:        "Update Check",
+			Schedule:    scheduleFor("0 6 * * *", cfg.Server.Schedule.Tasks.UpdateCheck),
+			Enabled:     enabledFor(true, cfg.Server.Schedule.Tasks.UpdateCheck),
+			Skippable:   true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.UpdateCheck),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.UpdateCheck),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.UpdateCheck),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running update_check")
 				updateNotifiedPath := filepath.Join(dataDirPath, "update_notified_version")
@@ -1283,10 +1321,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		// open file descriptors. Rotating behind its back (renaming or removing
 		// the files directly) leaves every writer pointed at an unlinked inode.
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "log_rotation",
-			Name:     "Log Rotation",
-			Schedule: scheduleFor("0 0 * * *", cfg.Server.Schedule.Tasks.LogRotation),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.LogRotation),
+			ID:          "log_rotation",
+			Name:        "Log Rotation",
+			Schedule:    scheduleFor("0 0 * * *", cfg.Server.Schedule.Tasks.LogRotation),
+			Enabled:     true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.LogRotation),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.LogRotation),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.LogRotation),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running log_rotation")
 				return logMgr.Rotate()
@@ -1297,10 +1338,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 		// backup_daily: daily 02:00 (configurable)
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "backup_daily",
-			Name:     "Daily Backup",
-			Schedule: scheduleFor("0 2 * * *", cfg.Server.Schedule.Tasks.BackupDaily),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.BackupDaily),
+			ID:          "backup_daily",
+			Name:        "Daily Backup",
+			Schedule:    scheduleFor("0 2 * * *", cfg.Server.Schedule.Tasks.BackupDaily),
+			Enabled:     enabledFor(true, cfg.Server.Schedule.Tasks.BackupDaily),
+			Skippable:   true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.BackupDaily),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.BackupDaily),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.BackupDaily),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running backup_daily")
 
@@ -1397,10 +1442,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 		// backup_hourly: every hour — disabled by default (configurable)
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "backup_hourly",
-			Name:     "Hourly Backup",
-			Schedule: scheduleFor("@hourly", cfg.Server.Schedule.Tasks.BackupHourly),
-			Enabled:  enabledFor(false, cfg.Server.Schedule.Tasks.BackupHourly),
+			ID:          "backup_hourly",
+			Name:        "Hourly Backup",
+			Schedule:    scheduleFor("@hourly", cfg.Server.Schedule.Tasks.BackupHourly),
+			Enabled:     enabledFor(false, cfg.Server.Schedule.Tasks.BackupHourly),
+			Skippable:   true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.BackupHourly),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.BackupHourly),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.BackupHourly),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running backup_hourly")
 
@@ -1446,9 +1495,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Warning: Failed to add backup_hourly task: %v", err)
 		}
 
-		if err := sched.Start(); err != nil {
-			log.Printf("Warning: start scheduler: %v", err)
-		}
 	}
 
 	// tor_health probes Tor without allowing an overlay failure to block,
@@ -1457,11 +1503,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// created after the drop.
 	if torAvailable && sched != nil {
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "tor_health",
-			Name:     "Tor Health Check",
-			Schedule: scheduleFor("@every 10m", cfg.Server.Schedule.Tasks.TorHealth),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.TorHealth),
+			ID:          "tor_health",
+			Name:        "Tor Health Check",
+			Schedule:    scheduleFor("@every 10m", cfg.Server.Schedule.Tasks.TorHealth),
+			Enabled:     true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.TorHealth),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.TorHealth),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.TorHealth),
 			Fn: func() error {
+				if schedulerServerAlreadyRunning {
+					return checkSchedulerFeatureHealth(*port, cfg, "tor")
+				}
 				_ = torMgr.HealthCheck()
 				return nil
 			},
@@ -1491,17 +1543,23 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		SignatureType:    cfg.Server.I2P.SignatureType,
 		BootstrapTimeout: cfg.Server.I2P.BootstrapTimeout,
 	})
-	if cfg.Server.I2P.Enabled {
+	if cfg.Server.I2P.Enabled && !schedulerServerAlreadyRunning {
 		i2pMgr.StartAsync()
 		log.Println("I2P eepsite starting (provider detection and tunnels run in the background)")
 
 		if sched != nil {
 			if err := sched.AddTask(&scheduler.Task{
-				ID:       "i2p_health",
-				Name:     "I2P Health Check",
-				Schedule: "@every 10m",
-				Enabled:  true,
+				ID:          "i2p_health",
+				Name:        "I2P Health Check",
+				Schedule:    scheduleFor("@every 10m", cfg.Server.Schedule.Tasks.I2PHealth),
+				Enabled:     true,
+				Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.I2PHealth),
+				RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.I2PHealth),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.I2PHealth),
 				Fn: func() error {
+					if schedulerServerAlreadyRunning {
+						return checkSchedulerFeatureHealth(*port, cfg, "i2p")
+					}
 					i2pMgr.HealthCheck()
 					return nil
 				},
@@ -1633,10 +1691,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if sched != nil {
 		// healthcheck_self: every 5 minutes (configurable)
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "healthcheck_self",
-			Name:     "Self Health Check",
-			Schedule: scheduleFor("@every 5m", cfg.Server.Schedule.Tasks.HealthcheckSelf),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.HealthcheckSelf),
+			ID:          "healthcheck_self",
+			Name:        "Self Health Check",
+			Schedule:    scheduleFor("@every 5m", cfg.Server.Schedule.Tasks.HealthcheckSelf),
+			Enabled:     true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.HealthcheckSelf),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.HealthcheckSelf),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.HealthcheckSelf),
 			Fn: func() error {
 				// Use the canonical /server/healthz path, not the /healthz root
 				// alias — that alias is optional and disabled by default (AI.md
@@ -1662,10 +1723,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 		// token_cleanup: every 15 minutes — purge idle owners only when configured.
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "token_cleanup",
-			Name:     "Token Cleanup",
-			Schedule: scheduleFor("@every 15m", cfg.Server.Schedule.Tasks.TokenCleanup),
-			Enabled:  enabledFor(true, cfg.Server.Schedule.Tasks.TokenCleanup),
+			ID:          "token_cleanup",
+			Name:        "Token Cleanup",
+			Schedule:    scheduleFor("@every 15m", cfg.Server.Schedule.Tasks.TokenCleanup),
+			Enabled:     true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.TokenCleanup),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.TokenCleanup),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.TokenCleanup),
 			Fn: func() error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil {
@@ -1687,11 +1751,33 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Warning: Failed to add token_cleanup task: %v", err)
 		}
 
+		// ip_block_cleanup: lift expired temporary abuse blocks every minute.
+		if err := sched.AddTask(&scheduler.Task{
+			ID:          "ip_block_cleanup",
+			Name:        "Expired IP Block Cleanup",
+			Schedule:    scheduleFor("@every 1m", cfg.Server.Schedule.Tasks.IPBlockCleanup),
+			Enabled:     true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.IPBlockCleanup),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.IPBlockCleanup),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.IPBlockCleanup),
+			Fn: func() error {
+				dbConn := activeServerDB.Load()
+				if dbConn == nil {
+					return nil
+				}
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				return deleteInBatches(cleanupCtx, dbConn, `DELETE FROM ip_blocks WHERE ip IN (SELECT ip FROM ip_blocks WHERE expires_at <= ? LIMIT 500)`, time.Now().Unix())
+			},
+		}); err != nil {
+			log.Printf("Warning: Failed to add ip_block_cleanup task: %v", err)
+		}
+
 		var databaseNoticeMu sync.Mutex
 		databaseFailures := 0
 		var databaseSince, databaseLastNotice time.Time
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "database_check", Name: "Database Connection Check", Schedule: "@every 1m", Enabled: true,
+			ID: "database_check", Name: "Database Connection Check", Schedule: scheduleFor("@every 1m", cfg.Server.Schedule.Tasks.DatabaseCheck), Enabled: enabledFor(true, cfg.Server.Schedule.Tasks.DatabaseCheck), Skippable: true, Timeout: taskTimeout(cfg.Server.Schedule.Tasks.DatabaseCheck), RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.DatabaseCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.DatabaseCheck),
 			Fn: func() error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil {
@@ -1747,7 +1833,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		diskLastNotice := make(map[string]time.Time)
 		diskAboveThreshold := make(map[string]bool)
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "disk_check", Name: "Disk Space Check", Schedule: "@every 5m", Enabled: true,
+			ID: "disk_check", Name: "Disk Space Check", Schedule: scheduleFor("@every 5m", cfg.Server.Schedule.Tasks.DiskCheck), Enabled: enabledFor(true, cfg.Server.Schedule.Tasks.DiskCheck), Skippable: true, Timeout: taskTimeout(cfg.Server.Schedule.Tasks.DiskCheck), RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.DiskCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.DiskCheck),
 			Fn: func() error {
 				pathsToCheck := []string{*dataDir, dirs.Logs, resolvedBackupDir}
 				seen := make(map[string]bool, len(pathsToCheck))
@@ -1799,7 +1885,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "keyserver_retry", Name: "PGP Keyserver Retry", Schedule: "@every 15m", Enabled: true,
+			ID: "keyserver_retry", Name: "PGP Keyserver Retry", Schedule: scheduleFor("@every 15m", cfg.Server.Schedule.Tasks.KeyserverRetry), Enabled: true, Timeout: taskTimeout(cfg.Server.Schedule.Tasks.KeyserverRetry), RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.KeyserverRetry), RetryDelay: retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.KeyserverRetry),
 			Fn: func() error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil || len(cfg.Web.Security.Keyservers) == 0 {
@@ -1870,10 +1956,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		// public_ip_refresh: every 12h — fetch this server's own external public IP.
 		// Per AI.md PART 18: registered after srv is created so the closure can call srv.RefreshPublicIP().
 		if err := sched.AddTask(&scheduler.Task{
-			ID:       "public_ip_refresh",
-			Name:     "Public IP Refresh",
-			Schedule: "@every 12h",
-			Enabled:  true,
+			ID:          "public_ip_refresh",
+			Name:        "Public IP Refresh",
+			Schedule:    scheduleFor("@every 12h", cfg.Server.Schedule.Tasks.PublicIPRefresh),
+			Enabled:     true,
+			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.PublicIPRefresh),
+			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.PublicIPRefresh),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.PublicIPRefresh),
 			Fn: func() error {
 				if err := srv.RefreshPublicIP(); err != nil {
 					log.Printf("scheduler: public_ip_refresh failed: %v", err)
@@ -2003,7 +2092,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if sched != nil {
 		srv.SetScheduler(sched)
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "health_dataset_refresh", Name: "Health Dataset Refresh", Schedule: "@every 1m", Enabled: true,
+			ID: "health_dataset_refresh", Name: "Health Dataset Refresh", Schedule: scheduleFor("@every 1m", cfg.Server.Schedule.Tasks.HealthDatasetRefresh), Enabled: true, Timeout: taskTimeout(cfg.Server.Schedule.Tasks.HealthDatasetRefresh), RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.HealthDatasetRefresh), RetryDelay: retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.HealthDatasetRefresh),
 			Fn: func() error { srv.HealthHandler.RefreshHealthChecks(); return nil },
 		}); err != nil {
 			log.Printf("Warning: Failed to add health_dataset_refresh task: %v", err)
@@ -2071,6 +2160,22 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		closeOnError = false
 		return recovered, nil
 	})
+	if schedulerRunInCLI {
+		handleSchedulerMaintenanceWithScheduler(maintenanceArgs, configDir, dirs.Logs, pidFile, cfg, sched, *port, true)
+		if sched != nil {
+			sched.Stop()
+		}
+		if !schedulerServerAlreadyRunning {
+			if err := torMgr.Stop(); err != nil {
+				log.Printf("Warning: stop Tor after scheduler CLI run: %v", err)
+			}
+			if err := i2pMgr.Stop(); err != nil {
+				log.Printf("Warning: stop I2P after scheduler CLI run: %v", err)
+			}
+		}
+		srv.StopRateLimiter()
+		return nil
+	}
 	if startupDatabaseErr != nil {
 		srv.EnterMaintenance(
 			"database_connection",
@@ -2481,6 +2586,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		errChan:          errChan,
 		restartRequested: restartRequests,
 		onReady: func() {
+			if sched != nil {
+				if err := sched.Start(); err != nil {
+					log.Printf("Warning: start scheduler: %v", err)
+				}
+			}
 			// The banner follows successful Serve startup; overlay lookup never
 			// delays binding or accepting normal HTTP traffic.
 			bannerProto := "http"
@@ -4295,7 +4405,7 @@ func showSecurityReport(conn *db.Store, out io.Writer, trackingID string) error 
 	return err
 }
 
-func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath string, cfg *config.AppConfig, includeSSL, includeData bool, lang, pidFile string) {
+func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath string, cfg *config.AppConfig, includeSSL, includeData bool, lang, pidFile, portFlag string) {
 	args := flag.Args()
 	dirs := paths.GetDirectories()
 
@@ -4428,6 +4538,8 @@ Email:
 		}
 		defer func() { _ = conn.Close() }()
 		maintenanceCompliance(args, cfg, logsDir, conn)
+	case "scheduler":
+		handleSchedulerMaintenance(args, configDir, logsDir, pidFile, cfg, portFlag)
 	case "email":
 		handleEmailMaintenance(args, configDir, logsDir, cfg, lang)
 	case "tor":
@@ -5242,6 +5354,52 @@ func enabledFor(defaultEnabled bool, taskCfg config.TaskScheduleConfig) bool {
 		return *taskCfg.Enabled
 	}
 	return defaultEnabled
+}
+
+func retryEnabled(defaultEnabled bool, taskCfg config.TaskScheduleConfig) bool {
+	if taskCfg.RetryOnFail != nil {
+		return *taskCfg.RetryOnFail
+	}
+	return defaultEnabled
+}
+
+func retryDelay(defaultDelay time.Duration, taskCfg config.TaskScheduleConfig) time.Duration {
+	if taskCfg.RetryDelay == "" {
+		return defaultDelay
+	}
+	delay, err := time.ParseDuration(taskCfg.RetryDelay)
+	if err != nil || delay <= 0 {
+		log.Printf("WARN config: invalid scheduler task retry_delay %q; using default %s", taskCfg.RetryDelay, defaultDelay)
+		return defaultDelay
+	}
+	return delay
+}
+
+func taskTimeout(taskCfg config.TaskScheduleConfig) time.Duration {
+	if taskCfg.Timeout == "" {
+		return time.Hour
+	}
+	timeout, err := time.ParseDuration(taskCfg.Timeout)
+	if err != nil || timeout <= 0 {
+		log.Printf("WARN config: invalid scheduler task timeout %q; using default 1h", taskCfg.Timeout)
+		return time.Hour
+	}
+	return timeout
+}
+
+func schedulerConfigFromConfig(cfg config.ScheduleConfig) scheduler.SchedulerRunConfig {
+	runConfig := scheduler.DefaultConfig()
+	if cfg.Timezone != "" {
+		runConfig.Timezone = cfg.Timezone
+	}
+	if cfg.CatchUpWindow != "" {
+		if catchUpWindow, err := time.ParseDuration(cfg.CatchUpWindow); err != nil || catchUpWindow <= 0 {
+			log.Printf("WARN config: invalid server.scheduler.catch_up_window %q; using default %s", cfg.CatchUpWindow, runConfig.CatchUpWindow)
+		} else {
+			runConfig.CatchUpWindow = catchUpWindow
+		}
+	}
+	return runConfig
 }
 
 // Maintenance functions

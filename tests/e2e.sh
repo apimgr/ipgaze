@@ -36,16 +36,16 @@ IPGAZE_E2E_ARTIFACTS=""
 IPGAZE_E2E_BROWSER_HOST_PORT=""
 
 __log() {
-  echo "==> $*"
+	echo "==> $*"
 }
 
 __die() {
-  echo "ERROR: $*" >&2
-  exit 1
+	echo "ERROR: $*" >&2
+	exit 1
 }
 
 __usage() {
-  cat <<EOF
+	cat <<EOF
 Usage: tests/e2e.sh [options]
 
 Runs the three-tier browser E2E suite (AI.md PART 28) inside Docker.
@@ -66,57 +66,57 @@ EOF
 # __cleanup removes every container this script started. It runs on success,
 # on failure and on interrupt, so nothing is ever left behind.
 __cleanup() {
-  local status=$?
-  set +e
-  docker rm -f "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1
-  docker rm -f "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1
-  if docker inspect "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1; then
-    if [ -n "$IPGAZE_E2E_ARTIFACTS" ]; then
-      docker logs "$IPGAZE_E2E_BROWSER_CONTAINER" >"${IPGAZE_E2E_ARTIFACTS}/chromium.log" 2>&1
-    fi
-    docker rm -f "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1
-    __log "Removed Chromium sidecar ${IPGAZE_E2E_BROWSER_CONTAINER}"
-  fi
-  if [ -n "$IPGAZE_E2E_ARTIFACTS" ]; then
-    __log "Artifacts and server log: ${IPGAZE_E2E_ARTIFACTS}"
-  fi
-  exit "$status"
+	local status=$?
+	set +e
+	docker rm -f "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1
+	docker rm -f "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1
+	if docker inspect "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1; then
+		if [ -n "$IPGAZE_E2E_ARTIFACTS" ]; then
+			docker logs "$IPGAZE_E2E_BROWSER_CONTAINER" >"${IPGAZE_E2E_ARTIFACTS}/chromium.log" 2>&1
+		fi
+		docker rm -f "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1
+		__log "Removed Chromium sidecar ${IPGAZE_E2E_BROWSER_CONTAINER}"
+	fi
+	if [ -n "$IPGAZE_E2E_ARTIFACTS" ]; then
+		__log "Artifacts and server log: ${IPGAZE_E2E_ARTIFACTS}"
+	fi
+	exit "$status"
 }
 
 # __wait_for_port polls a TCP port on the host until it accepts a connection.
 __wait_for_port() {
-  local port="$1" attempt=0
-  while [ "$attempt" -lt 60 ]; do
-    if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
-      exec 3>&- 2>/dev/null
-      return 0
-    fi
-    attempt=$((attempt + 1))
-    sleep 1
-  done
-  return 1
+	local port="$1" attempt=0
+	while [ "$attempt" -lt 60 ]; do
+		if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
+			exec 3>&- 2>/dev/null
+			return 0
+		fi
+		attempt=$((attempt + 1))
+		sleep 1
+	done
+	return 1
 }
 
 # __build compiles the server the suite drives. The E2E harness launches this
 # binary itself so the tests exercise the real application, not a test double.
 __build() {
-  if [ "$IPGAZE_E2E_SKIP_BUILD" = "true" ] && [ -x "$IPGAZE_E2E_BINARY" ]; then
-    __log "Reusing existing ${IPGAZE_E2E_BINARY}"
-    return 0
-  fi
-  __log "Building ${IPGAZE_E2E_BINARY_NAME} in casjaysdev/go:latest"
-  timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker run --rm --no-healthcheck \
-    --name "$IPGAZE_E2E_BUILD_CONTAINER" \
-    --memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
-    -v "${IPGAZE_E2E_ROOT}:/app" \
-    -v "${IPGAZE_E2E_BINARY_DIR}:/e2e-binary" \
-    -v "${IPGAZE_E2E_GO_CACHE}:/usr/local/share/go/pkg/mod" \
-    -v "${IPGAZE_E2E_GO_BUILD}:/usr/local/share/go/cache" \
-    -w /app \
-    -e CGO_ENABLED=0 \
-    -e GOFLAGS=-buildvcs=false \
-    casjaysdev/go:latest \
-    go build -buildvcs=false -trimpath -o "/e2e-binary/${IPGAZE_E2E_BINARY_NAME}" ./src
+	if [ "$IPGAZE_E2E_SKIP_BUILD" = "true" ] && [ -x "$IPGAZE_E2E_BINARY" ]; then
+		__log "Reusing existing ${IPGAZE_E2E_BINARY}"
+		return 0
+	fi
+	__log "Building ${IPGAZE_E2E_BINARY_NAME} in casjaysdev/go:latest"
+	timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker run --rm --no-healthcheck \
+		--name "$IPGAZE_E2E_BUILD_CONTAINER" \
+		--memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
+		-v "${IPGAZE_E2E_ROOT}:/app" \
+		-v "${IPGAZE_E2E_BINARY_DIR}:/e2e-binary" \
+		-v "${IPGAZE_E2E_GO_CACHE}:/usr/local/share/go/pkg/mod" \
+		-v "${IPGAZE_E2E_GO_BUILD}:/usr/local/share/go/cache" \
+		-w /app \
+		-e CGO_ENABLED=0 \
+		-e GOFLAGS=-buildvcs=false \
+		casjaysdev/go:latest \
+		go build -buildvcs=false -trimpath -o "/e2e-binary/${IPGAZE_E2E_BINARY_NAME}" ./src
 }
 
 # __start_browser launches the Chromium sidecar and waits for its DevTools
@@ -126,88 +126,88 @@ __build() {
 # Chromium on 9223 behind a socat proxy on 9222, and overriding the port flags
 # breaks that proxy.
 __start_browser() {
-  __log "Starting Chromium sidecar ${IPGAZE_E2E_BROWSER_CONTAINER}"
-  timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker run -d --rm --no-healthcheck \
-    --name "$IPGAZE_E2E_BROWSER_CONTAINER" \
-    --memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
-    --shm-size=1g \
-    -p 127.0.0.1::9222 \
-    "$IPGAZE_E2E_BROWSER_IMAGE" >/dev/null
+	__log "Starting Chromium sidecar ${IPGAZE_E2E_BROWSER_CONTAINER}"
+	timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker run -d --rm --no-healthcheck \
+		--name "$IPGAZE_E2E_BROWSER_CONTAINER" \
+		--memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
+		--shm-size=1g \
+		-p 127.0.0.1::9222 \
+		"$IPGAZE_E2E_BROWSER_IMAGE" >/dev/null
 
-  IPGAZE_E2E_BROWSER_HOST_PORT="$(timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker port "$IPGAZE_E2E_BROWSER_CONTAINER" 9222/tcp | head -n1)"
-  IPGAZE_E2E_BROWSER_HOST_PORT="${IPGAZE_E2E_BROWSER_HOST_PORT##*:}"
-  [ -n "$IPGAZE_E2E_BROWSER_HOST_PORT" ] || __die "Chromium sidecar published no DevTools port"
+	IPGAZE_E2E_BROWSER_HOST_PORT="$(timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker port "$IPGAZE_E2E_BROWSER_CONTAINER" 9222/tcp | head -n1)"
+	IPGAZE_E2E_BROWSER_HOST_PORT="${IPGAZE_E2E_BROWSER_HOST_PORT##*:}"
+	[ -n "$IPGAZE_E2E_BROWSER_HOST_PORT" ] || __die "Chromium sidecar published no DevTools port"
 
-  if __wait_for_port "$IPGAZE_E2E_BROWSER_HOST_PORT"; then
-    __log "Chromium DevTools endpoint is up on host port ${IPGAZE_E2E_BROWSER_HOST_PORT}"
-    return 0
-  fi
-  __die "Chromium sidecar never opened its DevTools port"
+	if __wait_for_port "$IPGAZE_E2E_BROWSER_HOST_PORT"; then
+		__log "Chromium DevTools endpoint is up on host port ${IPGAZE_E2E_BROWSER_HOST_PORT}"
+		return 0
+	fi
+	__die "Chromium sidecar never opened its DevTools port"
 }
 
 # __run_tests executes the tagged suite in the Go image, joined to the
 # browser's network namespace so both see the same 127.0.0.1.
 __run_tests() {
-  local args=(go test -tags e2e -count=1 -timeout "$IPGAZE_E2E_TIMEOUT")
-  if [ "$IPGAZE_E2E_VERBOSE" = "true" ]; then
-    args+=(-v)
-  fi
-  if [ -n "$IPGAZE_E2E_RUN" ]; then
-    args+=(-run "$IPGAZE_E2E_RUN")
-  fi
-  args+=(./tests/e2e/...)
+	local args=(go test -tags e2e -count=1 -timeout "$IPGAZE_E2E_TIMEOUT")
+	if [ "$IPGAZE_E2E_VERBOSE" = "true" ]; then
+		args+=(-v)
+	fi
+	if [ -n "$IPGAZE_E2E_RUN" ]; then
+		args+=(-run "$IPGAZE_E2E_RUN")
+	fi
+	args+=(./tests/e2e/...)
 
-  __log "Running the three-tier suite"
-  timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker run --rm --no-healthcheck \
-    --name "$IPGAZE_E2E_TEST_CONTAINER" \
-    --memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
-    --network "container:${IPGAZE_E2E_BROWSER_CONTAINER}" \
-    -v "${IPGAZE_E2E_ROOT}:/app" \
-    -v "${IPGAZE_E2E_BINARY_DIR}:/e2e-binary:ro" \
-    -v "${IPGAZE_E2E_GO_CACHE}:/usr/local/share/go/pkg/mod" \
-    -v "${IPGAZE_E2E_GO_BUILD}:/usr/local/share/go/cache" \
-    -v "${IPGAZE_E2E_ARTIFACTS}:/e2e-tmp" \
-    -v "${IPGAZE_E2E_ARTIFACTS}/data:/data/ipgaze" \
-    -w /app \
-    -e CGO_ENABLED=0 \
-    -e GOFLAGS=-buildvcs=false \
-    -e NO_COLOR=1 \
-    -e "IPGAZE_E2E_BINARY=/e2e-binary/${IPGAZE_E2E_BINARY_NAME}" \
-    -e "IPGAZE_E2E_BROWSER=http://127.0.0.1:9222" \
-    -e IPGAZE_E2E_TMPDIR=/e2e-tmp \
-    casjaysdev/go:latest \
-    sh -c 'umask 077; exec "$@"' sh "${args[@]}"
+	__log "Running the three-tier suite"
+	timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker run --rm --no-healthcheck \
+		--name "$IPGAZE_E2E_TEST_CONTAINER" \
+		--memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
+		--network "container:${IPGAZE_E2E_BROWSER_CONTAINER}" \
+		-v "${IPGAZE_E2E_ROOT}:/app" \
+		-v "${IPGAZE_E2E_BINARY_DIR}:/e2e-binary:ro" \
+		-v "${IPGAZE_E2E_GO_CACHE}:/usr/local/share/go/pkg/mod" \
+		-v "${IPGAZE_E2E_GO_BUILD}:/usr/local/share/go/cache" \
+		-v "${IPGAZE_E2E_ARTIFACTS}:/e2e-tmp" \
+		-v "${IPGAZE_E2E_ARTIFACTS}/data:/data/ipgaze" \
+		-w /app \
+		-e CGO_ENABLED=0 \
+		-e GOFLAGS=-buildvcs=false \
+		-e NO_COLOR=1 \
+		-e "IPGAZE_E2E_BINARY=/e2e-binary/${IPGAZE_E2E_BINARY_NAME}" \
+		-e "IPGAZE_E2E_BROWSER=http://127.0.0.1:9222" \
+		-e IPGAZE_E2E_TMPDIR=/e2e-tmp \
+		casjaysdev/go:latest \
+		sh -c 'umask 077; exec "$@"' sh "${args[@]}"
 }
 
 while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -h | --help)
-      __usage
-      exit 0
-      ;;
-    -s | --skip-build)
-      IPGAZE_E2E_SKIP_BUILD=true
-      shift
-      ;;
-    -q | --quiet)
-      IPGAZE_E2E_VERBOSE=false
-      shift
-      ;;
-    -r | --run)
-      [ -n "$2" ] || __die "--run needs a regex"
-      IPGAZE_E2E_RUN="$2"
-      shift 2
-      ;;
-    *)
-      __usage >&2
-      __die "unknown option: $1"
-      ;;
-  esac
+	case "$1" in
+	-h | --help)
+		__usage
+		exit 0
+		;;
+	-s | --skip-build)
+		IPGAZE_E2E_SKIP_BUILD=true
+		shift
+		;;
+	-q | --quiet)
+		IPGAZE_E2E_VERBOSE=false
+		shift
+		;;
+	-r | --run)
+		[ -n "$2" ] || __die "--run needs a regex"
+		IPGAZE_E2E_RUN="$2"
+		shift 2
+		;;
+	*)
+		__usage >&2
+		__die "unknown option: $1"
+		;;
+	esac
 done
 
 if ! command -v docker >/dev/null 2>&1; then
-  echo "ERROR: docker is required — every test runs in a container" >&2
-  exit 69
+	echo "ERROR: docker is required — every test runs in a container" >&2
+	exit 69
 fi
 [ -d "${IPGAZE_E2E_ROOT}/tests/e2e" ] || __die "tests/e2e is missing from ${IPGAZE_E2E_ROOT}"
 
@@ -215,9 +215,9 @@ mkdir -p "$IPGAZE_E2E_GO_CACHE" "$IPGAZE_E2E_GO_BUILD" "${TMPDIR:-/tmp}/${IPGAZE
 IPGAZE_E2E_ARTIFACTS="$(mktemp -d "${TMPDIR:-/tmp}/${IPGAZE_E2E_ORG}/${IPGAZE_E2E_INTERNAL}-XXXXXX")"
 chmod 0700 "$IPGAZE_E2E_ARTIFACTS"
 if [ -z "$IPGAZE_E2E_BINARY" ]; then
-  IPGAZE_E2E_BINARY="$IPGAZE_E2E_ARTIFACTS/$IPGAZE_E2E_PROJECT"
+	IPGAZE_E2E_BINARY="$IPGAZE_E2E_ARTIFACTS/$IPGAZE_E2E_PROJECT"
 elif [ "${IPGAZE_E2E_BINARY#/}" = "$IPGAZE_E2E_BINARY" ]; then
-  IPGAZE_E2E_BINARY="$IPGAZE_E2E_ROOT/$IPGAZE_E2E_BINARY"
+	IPGAZE_E2E_BINARY="$IPGAZE_E2E_ROOT/$IPGAZE_E2E_BINARY"
 fi
 IPGAZE_E2E_BINARY_DIR="${IPGAZE_E2E_BINARY%/*}"
 IPGAZE_E2E_BINARY_NAME="${IPGAZE_E2E_BINARY##*/}"

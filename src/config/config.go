@@ -1524,18 +1524,26 @@ type ScheduleConfig struct {
 
 // ScheduleTasksConfig holds per-task schedule overrides.
 type ScheduleTasksConfig struct {
-	SSLRenewal      TaskScheduleConfig `yaml:"ssl_renewal"`
-	GeoIPUpdate     TaskScheduleConfig `yaml:"geoip_update"`
-	BlocklistUpdate TaskScheduleConfig `yaml:"blocklist_update"`
-	ThreatUpdate    TaskScheduleConfig `yaml:"threat_update"`
-	CVEUpdate       TaskScheduleConfig `yaml:"cve_update"`
-	UpdateCheck     TaskScheduleConfig `yaml:"update_check"`
-	TokenCleanup    TaskScheduleConfig `yaml:"token_cleanup"`
-	LogRotation     TaskScheduleConfig `yaml:"log_rotation"`
-	BackupDaily     TaskScheduleConfig `yaml:"backup_daily"`
-	BackupHourly    TaskScheduleConfig `yaml:"backup_hourly"`
-	HealthcheckSelf TaskScheduleConfig `yaml:"healthcheck_self"`
-	TorHealth       TaskScheduleConfig `yaml:"tor_health"`
+	SSLRenewal           TaskScheduleConfig `yaml:"ssl_renewal"`
+	GeoIPUpdate          TaskScheduleConfig `yaml:"geoip_update"`
+	BlocklistUpdate      TaskScheduleConfig `yaml:"blocklist_update"`
+	SecurityCleanup      TaskScheduleConfig `yaml:"security_cleanup"`
+	KeyserverRetry       TaskScheduleConfig `yaml:"keyserver_retry"`
+	TokenCleanup         TaskScheduleConfig `yaml:"token_cleanup"`
+	IPBlockCleanup       TaskScheduleConfig `yaml:"ip_block_cleanup"`
+	ThreatUpdate         TaskScheduleConfig `yaml:"threat_update"`
+	CVEUpdate            TaskScheduleConfig `yaml:"cve_update"`
+	UpdateCheck          TaskScheduleConfig `yaml:"update_check"`
+	LogRotation          TaskScheduleConfig `yaml:"log_rotation"`
+	BackupDaily          TaskScheduleConfig `yaml:"backup_daily"`
+	BackupHourly         TaskScheduleConfig `yaml:"backup_hourly"`
+	DiskCheck            TaskScheduleConfig `yaml:"disk_check"`
+	DatabaseCheck        TaskScheduleConfig `yaml:"database_check"`
+	HealthcheckSelf      TaskScheduleConfig `yaml:"healthcheck_self"`
+	TorHealth            TaskScheduleConfig `yaml:"tor_health"`
+	I2PHealth            TaskScheduleConfig `yaml:"i2p_health"`
+	PublicIPRefresh      TaskScheduleConfig `yaml:"public_ip_refresh"`
+	HealthDatasetRefresh TaskScheduleConfig `yaml:"health_dataset_refresh"`
 }
 
 // TaskScheduleConfig holds per-task scheduling overrides.
@@ -1543,7 +1551,10 @@ type TaskScheduleConfig struct {
 	// Schedule is a cron expression or @every interval; empty means use the default.
 	Schedule string `yaml:"schedule"`
 	// Enabled controls whether the task runs (nil means use the built-in default).
-	Enabled *bool `yaml:"enabled"`
+	Enabled     *bool  `yaml:"enabled"`
+	RetryOnFail *bool  `yaml:"retry_on_fail"`
+	RetryDelay  string `yaml:"retry_delay"`
+	Timeout     string `yaml:"timeout"`
 }
 
 // MetricsRootConfig gates the root aliases /metrics and /metrics/{service}
@@ -2080,12 +2091,6 @@ func (c AIBotsConfig) DeniedAIBots() []string {
 type CSRFConfig struct {
 	// Enabled controls whether CSRF protection is active. Default: true.
 	Enabled bool `yaml:"enabled"`
-	// TokenLength is the number of random bytes in the token. Default: 32.
-	TokenLength int `yaml:"token_length"`
-	// CookieName is the name of the CSRF cookie. Default: "csrf_token".
-	CookieName string `yaml:"cookie_name"`
-	// HeaderName is the header used for AJAX requests. Default: "X-CSRF-Token".
-	HeaderName string `yaml:"header_name"`
 	// Secure sets the Secure flag on the cookie. "auto" (default) sets true when proto is https.
 	Secure string `yaml:"secure"`
 	// ExemptPaths is a list of path patterns exempt from CSRF validation.
@@ -2223,7 +2228,7 @@ func DefaultConfig() *AppConfig {
 		Server: ServerConfig{
 			Port: "",
 			CSRF: CSRFConfig{
-				Enabled: true, TokenLength: 32, CookieName: "csrf_token", HeaderName: "X-CSRF-Token",
+				Enabled: true,
 				Secure: "auto", ExemptPaths: []string{"/api/v1/webhooks/*"},
 			},
 			Restore: RestoreConfig{
@@ -4108,6 +4113,15 @@ func formatTaskOverride(name string, t TaskScheduleConfig) string {
 	if t.Enabled != nil {
 		fmt.Fprintf(&b, "        enabled: %t\n", *t.Enabled)
 	}
+	if t.RetryOnFail != nil {
+		fmt.Fprintf(&b, "        retry_on_fail: %t\n", *t.RetryOnFail)
+	}
+	if t.RetryDelay != "" {
+		fmt.Fprintf(&b, "        retry_delay: %q\n", t.RetryDelay)
+	}
+	if t.Timeout != "" {
+		fmt.Fprintf(&b, "        timeout: %q\n", t.Timeout)
+	}
 	return b.String()
 }
 
@@ -4117,15 +4131,23 @@ func formatScheduleTasks(t ScheduleTasksConfig) string {
 	b.WriteString(formatTaskOverride("ssl_renewal", t.SSLRenewal))
 	b.WriteString(formatTaskOverride("geoip_update", t.GeoIPUpdate))
 	b.WriteString(formatTaskOverride("blocklist_update", t.BlocklistUpdate))
+	b.WriteString(formatTaskOverride("security_cleanup", t.SecurityCleanup))
+	b.WriteString(formatTaskOverride("keyserver_retry", t.KeyserverRetry))
+	b.WriteString(formatTaskOverride("token_cleanup", t.TokenCleanup))
+	b.WriteString(formatTaskOverride("ip_block_cleanup", t.IPBlockCleanup))
 	b.WriteString(formatTaskOverride("threat_update", t.ThreatUpdate))
 	b.WriteString(formatTaskOverride("cve_update", t.CVEUpdate))
 	b.WriteString(formatTaskOverride("update_check", t.UpdateCheck))
-	b.WriteString(formatTaskOverride("token_cleanup", t.TokenCleanup))
 	b.WriteString(formatTaskOverride("log_rotation", t.LogRotation))
 	b.WriteString(formatTaskOverride("backup_daily", t.BackupDaily))
 	b.WriteString(formatTaskOverride("backup_hourly", t.BackupHourly))
+	b.WriteString(formatTaskOverride("disk_check", t.DiskCheck))
+	b.WriteString(formatTaskOverride("database_check", t.DatabaseCheck))
 	b.WriteString(formatTaskOverride("healthcheck_self", t.HealthcheckSelf))
 	b.WriteString(formatTaskOverride("tor_health", t.TorHealth))
+	b.WriteString(formatTaskOverride("i2p_health", t.I2PHealth))
+	b.WriteString(formatTaskOverride("public_ip_refresh", t.PublicIPRefresh))
+	b.WriteString(formatTaskOverride("health_dataset_refresh", t.HealthDatasetRefresh))
 	return strings.TrimRight(b.String(), "\n")
 }
 

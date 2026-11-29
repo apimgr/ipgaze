@@ -1,7 +1,6 @@
 package swagger
 
 import (
-	"net/http"
 	"reflect"
 	"strings"
 
@@ -69,6 +68,7 @@ var swaggerDefaults = map[string]string{
 	"swagger.params.lang_path":                   "BCP 47 locale code, for example en, fr or ja",
 	"swagger.params.asset_path":                  "Path of the asset below /static/",
 	"swagger.params.filename_path":               "Command-line client file name, for example ipgaze-linux-amd64",
+	"swagger.params.report_name":                 "Browser reporting group: csp, nel, deprecation, intervention, crash or default",
 	"swagger.params.theme_query":                 "Theme to apply: dark, light or auto",
 	"swagger.params.ipgaze_pref_widget_query":    "Default lookup example: ip, country, country-iso, city, asn, json or port",
 	"swagger.params.lang_query":                  "Locale to apply, as a BCP 47 code",
@@ -198,6 +198,8 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.autodiscover.description":       "Returns the server identity, the published command-line client versions and the minimum client version this server accepts.",
 	"swagger.paths.cli_binary.summary":             "Download a command-line client binary",
 	"swagger.paths.cli_binary.description":         "Streams the command-line client binary for the requested operating system and architecture.",
+	"swagger.paths.cli_binary_v1.summary":          "Download a command-line client binary (API v1)",
+	"swagger.paths.cli_binary_v1.description":      "Streams the published command-line client binary for the requested operating system and architecture.",
 
 	"swagger.paths.server_index.summary":                       "Server information index",
 	"swagger.paths.server_index.description":                   "Redirects to the server about page.",
@@ -309,6 +311,8 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.report_crash.summary":        "Crash report",
 	"swagger.paths.report_error.summary":        "Error report",
 	"swagger.paths.report_default.summary":      "Default reporting endpoint",
+	"swagger.paths.report_browser.summary":      "Browser report intake",
+	"swagger.paths.report_browser.description":  "Accepts browser-generated CSP, NEL, deprecation, intervention, crash and default reports, logs the sanitized report, and returns 204 without a response body.",
 }
 
 // tr returns the localized string for key, falling back to the English default
@@ -576,6 +580,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/static/{path}", runtimePath: "/static/*", method: "get", id: "static", tagSlug: "assets", params: []Parameter{param(lang, "path", "path", "asset_path", true, stringSchema())}, okSlug: "asset", content: assetContent(), errs: []apiErr{{"404", "not_found"}}, Handler: h.Static},
 		{path: "/theme.css", method: "get", id: "theme_css", tagSlug: "assets", okSlug: "asset", content: textPlain(""), Handler: h.ThemeCSS, listedSet: true},
 		{path: "/branding/logo", method: "get", id: "branding_logo", tagSlug: "assets", okSlug: "asset", content: assetContent(), Handler: h.BrandingLogo},
+		{path: "/api/v1/cli/binaries/{filename}", method: "get", id: "cli_binary_v1", tagSlug: "assets", params: []Parameter{param(lang, "filename", "path", "filename_path", true, stringSchema())}, okSlug: "binary", content: binaryStream(), errs: []apiErr{{"404", "not_found"}}, Binary: "application/octet-stream", Handler: h.CLIBinary},
 		{path: "/cli/binaries/{filename}", method: "get", id: "cli_binary", tagSlug: "assets", params: []Parameter{param(lang, "filename", "path", "filename_path", true, stringSchema())}, okSlug: "binary", content: binaryStream(), errs: []apiErr{{"404", "not_found"}}, Binary: "application/octet-stream", Handler: h.CLIBinary},
 
 		{path: "/robots.txt", method: "get", id: "robots_txt", tagSlug: "well_known", okSlug: "text_value", content: textPlain("User-agent: *"), Handler: h.Robots},
@@ -682,32 +687,19 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/api/v1/server/graphql", method: "post", id: "v1_graphql_post", descKey: "swagger.paths.docs_graphql_post.description", tagSlug: "api_v1", okSlug: "graphql", content: jsonRef("GraphQLResponse"), bodySlug: "graphql", bodySchema: &Schema{Ref: "#/components/schemas/GraphQLRequest"}, errs: []apiErr{{"400", "bad_request"}}, Handler: h.GraphQLPost},
 	}
 
-	// Browser reporting endpoints — identical shape, one per report type.
-	reports := []struct {
-		suffix  string
-		id      string
-		handler http.HandlerFunc
-	}{
-		{"csp", "report_csp", h.ReportCSP},
-		{"nel", "report_nel", h.ReportNEL},
-		{"deprecation", "report_deprecation", h.ReportDeprecation},
-		{"intervention", "report_intervention", h.ReportIntervention},
-		{"crash", "report_crash", h.ReportCrash},
-		{"default", "report_default", h.ReportDefault},
-	}
-	for _, rep := range reports {
-		docs = append(docs, routeDoc{
-			path:       "/api/v1/server/reports/" + rep.suffix,
-			method:     "post",
-			id:         rep.id,
-			descKey:    reportIntroKey,
-			tagSlug:    "reports",
-			okSlug:     "accepted",
-			statusOK:   "204",
-			bodySlug:   "report",
-			bodySchema: &Schema{Type: "object"}, Handler: rep.handler,
-		})
-	}
+	// Browser reporting uses one canonical route with a validated report name.
+	docs = append(docs, routeDoc{
+		path:       "/api/v1/server/reports/{name}",
+		method:     "post",
+		id:         "report_browser",
+		descKey:    reportIntroKey,
+		tagSlug:    "reports",
+		params:     []Parameter{param(lang, "name", "path", "report_name", true, stringSchema())},
+		okSlug:     "accepted",
+		statusOK:   "204",
+		bodySlug:   "report",
+		bodySchema: &Schema{Type: "object"}, Handler: h.Report,
+	})
 
 	var registry Registry
 	for _, route := range docs {
@@ -755,7 +747,7 @@ func buildOperation(lang string, d routeDoc) *Operation {
 		Summary:     tr(lang, "swagger.paths."+summaryKey+".summary"),
 		Description: tr(lang, descKey),
 		Tags:        []string{tr(lang, "swagger.tags."+d.tagSlug)},
-		Parameters:  d.params,
+		Parameters:  append(routePathParameters(d), routeQueryParameters(d)...),
 		Responses:   responses,
 	}
 	if d.requiresAuth {

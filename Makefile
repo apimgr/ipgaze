@@ -88,7 +88,8 @@ GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthchec
 GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 # CGO_ENABLED=0 and GOFLAGS=-buildvcs=false are casjaysdev/go:latest defaults; set explicitly for clarity
 
-.PHONY: build local release release-check docker test dev clean
+.DEFAULT_GOAL := help
+.PHONY: build test release docker clean help
 
 # =============================================================================
 # BUILD - Build all platforms + local binary (via Docker with cached modules)
@@ -101,19 +102,19 @@ build: clean
 		go mod tidy; \
 		go mod download; \
 		echo "Building $(PROJECT_NAME) (local platform)..."; \
-		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME) ./src; \
+		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags="all=-N -l" -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME) ./src; \
 		if [ -d src/client ]; then \
 			echo "Building $(PROJECT_NAME)-cli (local platform)..."; \
-			GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME)-cli ./src/client; \
+			GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags="all=-N -l" -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME)-cli ./src/client; \
 		fi; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
 			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = "windows" ]; then EXT=".exe"; fi; \
 			echo "Building server $$OS/$$ARCH..."; \
-			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
+			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags="all=-N -l" -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
 			if [ -d src/client ]; then \
 				echo "Building CLI $$OS/$$ARCH..."; \
-				GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; \
+				GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -gcflags="all=-N -l" -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; \
 			fi; \
 		done'
 
@@ -127,85 +128,23 @@ build: clean
 	@echo "Build complete: $(BINDIR)/"
 
 # =============================================================================
-# LOCAL - Build local binaries only (fast development builds with version info)
+# RELEASE - Build production artifacts without publishing
 # =============================================================================
-local: clean
-	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
-	@echo "Building local binaries version $(VERSION)..."
-	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" casjaysdev/go:latest sh -c ' \
+release:
+	@mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD)
+	@rm -rf $(RELDIR)/*
+	@echo "Building production artifacts for $(VERSION)..."
+	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="-s -w $(LDFLAGS)" casjaysdev/go:latest sh -c ' \
 		set -e; go mod tidy; go mod download; \
-		echo "Building $(PROJECT_NAME)..."; \
-		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME) ./src; \
-		if [ -d src/client ]; then \
-			echo "Building $(PROJECT_NAME)-cli..."; \
-			GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME)-cli ./src/client; \
-		fi'
-
-	@test -s "$(BINDIR)/$(PROJECT_NAME)" || { echo "ERROR: missing local server binary" >&2; exit 1; }
-	@if [ -d src/client ]; then test -s "$(BINDIR)/$(PROJECT_NAME)-cli" || { echo "ERROR: missing local CLI binary" >&2; exit 1; }; fi
-	@echo "Local build complete: $(BINDIR)/"
-
-# =============================================================================
-# DEV - Quick build for local development/testing (to random temp dir)
-# =============================================================================
-# Fast: local platform only, no ldflags, random temp dir for isolation
-# Builds server + CLI (if they exist)
-dev:
-	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	@mkdir -p "$${TMPDIR:-/tmp}/$(PROJECT_ORG)" && \
-		BUILD_DIR=$$(mktemp -d "$${TMPDIR:-/tmp}/$(PROJECT_ORG)/$(INTERNAL_NAME)-XXXXXX") && \
-		echo "Quick dev build to $$BUILD_DIR..." && \
-		$(GO_DOCKER_RUN) -v $$BUILD_DIR:/build casjaysdev/go:latest sh -c ' \
-			set -e; go mod tidy; \
-			GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -o /build/$(PROJECT_NAME) ./src; \
-			if [ -d src/client ]; then GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -o /build/$(PROJECT_NAME)-cli ./src/client; fi' && \
-		echo "Built: $$BUILD_DIR/$(PROJECT_NAME)" && \
-		if [ -d "src/client" ]; then \
-			echo "Built: $$BUILD_DIR/$(PROJECT_NAME)-cli"; \
-		fi && \
-		echo "Test:  docker run --rm --name $(PROJECT_NAME)-$$(tr -dc a-z0-9 </dev/urandom | head -c8) -v $$BUILD_DIR:/app alpine:latest /app/$(PROJECT_NAME) --help"
-
-# =============================================================================
-# RELEASE - Manual local release (stable only)
-# =============================================================================
-release-check:
-	@echo "$(VERSION)" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$$' >/dev/null || { echo "ERROR: make release needs a stable SemVer X.Y.Z in release.txt (got '$(VERSION)')" >&2; exit 78; }
-
-# beta publishes an immutable timestamp tag; CI builds and publishes its release.
-beta:
-	@[ "$$(git branch --show-current)" = main ] || { echo "beta: run it on main" >&2; exit 1; }
-	@[ -z "$$(git status --porcelain)" ] || { echo "beta: the working tree is not clean" >&2; exit 1; }
-	@TAG=$$(date -u +%Y%m%d%H%M%S)-beta; git tag "$$TAG" && git push origin "refs/tags/$$TAG" && echo "Pushed $$TAG"
-
-release: release-check build
-	@mkdir -p $(RELDIR)
-	@echo "Preparing release $(VERSION)..."
-
-	# Create version.txt
-	@echo "$(VERSION)" > $(RELDIR)/version.txt
-
-	# Copy binaries to releases (strip if needed)
-	@for f in $(BINDIR)/$(PROJECT_NAME)-*; do \
-		[ -f "$$f" ] || continue; \
-		strip "$$f" 2>/dev/null || true; \
-		cp "$$f" $(RELDIR)/; \
-	done
-
-	# Create source archive (exclude VCS and build artifacts)
-	@tar --exclude='.git' --exclude='.github' --exclude='.gitea' \
-		--exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
-		-czf $(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz .
-
-	# Generate checksums
-	@cd $(RELDIR) && FILES="$$(ls)" && sha256sum $$FILES > sha256.txt && sha512sum $$FILES > sha512.txt
-
-	# Create the release without moving or deleting an existing tag.
-	@gh release create v$(VERSION) $(RELDIR)/* \
-		--title "v$(VERSION)" \
-		--notes "Release v$(VERSION)" \
-		--latest
-
-	@echo "Release complete: v$(VERSION)"
+		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
+			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; [ "$$OS" != windows ] || EXT=.exe; \
+			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
+			if [ -d src/client ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; fi; \
+		done'
+	@printf '%s\n' "$(VERSION)" > $(RELDIR)/version.txt
+	@tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='releases' -czf $(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz .
+	@cd $(RELDIR) && sha256sum * > sha256.txt && sha512sum * > sha512.txt
+	@echo "Production artifacts complete: $(RELDIR)/"
 
 # =============================================================================
 # DOCKER - Build the host-platform container locally
@@ -239,14 +178,13 @@ docker:
 	@echo "Docker build complete: $(REGISTRY):$(VERSION)"
 
 # =============================================================================
-# TEST - Run Go checks and unit tests with coverage enforcement (via Docker)
+# TEST - Run CI quality gates, Go tests, and basic binary checks
 # =============================================================================
-# Coverage gate: >= 60% required. Binary integration tests live in tests/ and
-# are run separately via tests/run_tests.sh — NOT as part of this target.
-# Never skip with -short or -count=0. Coverage output goes to a tempdir under
+# Coverage gate: >= 60% required. Never skip with -short or -count=0.
+# Coverage output goes to a project-scoped temp directory and is removed on exit.
 test:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	@echo "Running tests with coverage..."
+	@echo "Running lint, vulnerability, CSS, and Go checks..."
 	@$(GO_DOCKER) sh -c " \
 		TEST_ROOT= && \
 		TEST_BASE=\"\$${TMPDIR:-/tmp}/$(PROJECT_ORG)\" && \
@@ -260,6 +198,11 @@ test:
 		TEST_ROOT=\$$(mktemp -d \"\$$TEST_BASE/$(INTERNAL_NAME)-XXXXXX\") && \
 		export TMPDIR=\$$TEST_ROOT && \
 		go mod download && \
+		go vet ./... && \
+		staticcheck ./... && \
+		govulncheck ./... && \
+		shellcheck tests/*.sh && \
+		shfmt -d tests/*.sh && \
 		go test -v -cover -coverprofile=\$$TEST_ROOT/coverage.out ./... && \
 		COVERAGE=\$$(go tool cover -func=\$$TEST_ROOT/coverage.out | grep total | awk '{print \$$3}' | sed 's/%//') && \
 		echo \"Coverage: \$$COVERAGE%\" && \
@@ -267,6 +210,7 @@ test:
 			echo \"ERROR: Coverage is \$$COVERAGE%, must be >= 60%\"; exit 1; \
 		fi && \
 		echo \"Tests complete - Coverage: \$$COVERAGE% (>= 60% required) ✓\""
+	@./tests/run_tests.sh
 
 # =============================================================================
 # CLEAN - Remove build artifacts
@@ -274,3 +218,9 @@ test:
 clean:
 	@rm -rf $(BINDIR) $(RELDIR)
 	@rm -f coverage.out coverage.html
+
+# =============================================================================
+# HELP - List the supported targets
+# =============================================================================
+help:
+	@printf "Targets: build test release docker clean help\n"

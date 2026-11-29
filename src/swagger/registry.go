@@ -10,6 +10,9 @@ import (
 type Route struct {
 	Method       string
 	Path         string
+	// PathParams is the schema for required path placeholders. Its property
+	// names must exactly match the placeholders in Path.
+	PathParams   any
 	OperationID  string
 	Summary      string
 	Auth         string
@@ -72,6 +75,7 @@ type APIHandlers struct {
 	Healthz, HealthzText, SwaggerAlias, GraphQLGetAlias, GraphQLPostAlias, Autodiscover                               http.HandlerFunc
 	MCPAlias, MCPRootAlias                                                                                            http.HandlerFunc
 	ReportCSP, ReportNEL, ReportDeprecation, ReportIntervention, ReportCrash, ReportDefault                           http.HandlerFunc
+	Report                                                                                                            http.HandlerFunc
 	ServerIndex, ServerAbout, ServerHelp, ServerHelpMCP, ServerPrivacy, ServerDPO                                     http.HandlerFunc
 	ServerContactGet, ServerContactPost, ServerTrackingScript, ServerTerms, ServerSecurity                            http.HandlerFunc
 	ServerSecurityPolicy, ServerSecurityThanks, ServerSecurityReport, ServerConsent, ServerCCPA                       http.HandlerFunc
@@ -152,6 +156,13 @@ func (r *Registry) Add(route Route) {
 		if route.bodySchema != nil {
 			route.Request = route.bodySchema
 		}
+	}
+	if route.PathParams == nil {
+		pathSchema, pathParams := pathParameterSchema(path, route.params)
+		route.PathParams = pathSchema
+		route.params = pathParams
+	} else {
+		validatePathParams(path, route.PathParams)
 	}
 	if route.Response == nil {
 		for _, media := range route.content {

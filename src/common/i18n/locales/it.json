@@ -551,8 +551,9 @@
     "tokens_rotate_confirm": "Conferma la rotazione del token",
     "tokens_revoke_confirm": "Conferma la revoca del token",
     "tokens_revoke_primary": "Revoca token principale",
-    "tokens_revoke_primary_warning": "Questo elimina definitivamente la tua identità, tutti i {tokens} token e tutte le {resources} risorse.",
-    "tokens_revoke_primary_confirm": "Digita gli ultimi quattro caratteri del token principale per confermare l’eliminazione.",
+    "tokens_revoke_primary_warning": "Questo elimina definitivamente la tua identità, {tokens} token collegati e {resources} risorse, comprese quelle create con un token collegato.",
+    "tokens_revoke_primary_confirm": "Digita gli ultimi 4 caratteri del token principale ({last4}) per confermare l’eliminazione.",
+    "tokens_revoke_primary_action": "Revoca il token principale ed elimina tutto",
     "tokens_revoke_primary_invalid": "La conferma non corrisponde. Non è stato eliminato nulla.",
     "tokens_revoke_primary_success": "Proprietario e token eliminati."
   },

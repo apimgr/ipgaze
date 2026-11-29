@@ -132,6 +132,7 @@ func TestRegistryPublishesRuntimeRouteMetadata(t *testing.T) {
 	registry.Add(Route{
 		method:       http.MethodGet,
 		path:         "/static/{path}",
+		PathParams:   Schema{Type: "object", Properties: map[string]Schema{"path": {Type: "string"}}, Required: []string{"path"}},
 		id:           "staticAsset",
 		runtimePath:  "/static/*",
 		runtimeAlias: true,

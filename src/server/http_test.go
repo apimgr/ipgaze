@@ -147,6 +147,7 @@ func (t *testDb) IsEmpty() bool { return false }
 func testServer() *Server {
 	return &Server{
 		HealthHandler: serverhandler.NewHealthHandler("test", "", "", "development", time.Now()),
+		csrfSecret:    []byte("0123456789abcdef0123456789abcdef"),
 		cache:         NewCache(100),
 		gr:            &testDb{},
 		LookupAddr:    lookupAddr,
@@ -714,17 +715,14 @@ func TestCsrfConfigFrom_SecureEmpty_NilMeansAutoDetect(t *testing.T) {
 	}
 }
 
-func TestCsrfConfigFrom_FieldsCopiedThrough(t *testing.T) {
+func TestCsrfConfigFrom_UsesFixedTokenNames(t *testing.T) {
 	c := config.CSRFConfig{
 		Enabled:     true,
-		TokenLength: 64,
-		CookieName:  "my_csrf",
-		HeaderName:  "X-My-CSRF",
 		ExemptPaths: []string{"/api/v1/webhooks/*"},
 	}
 	got := csrfConfigFrom(c)
-	if got.Enabled != true || got.TokenLength != 64 || got.CookieName != "my_csrf" || got.HeaderName != "X-My-CSRF" {
-		t.Errorf("csrfConfigFrom did not copy fields through: %+v", got)
+	if !got.Enabled || got.CookieName != "csrf_token" || got.HeaderName != "X-CSRF-Token" || got.FormField != "csrf_token" {
+		t.Errorf("csrfConfigFrom did not use fixed token names: %+v", got)
 	}
 	found := false
 	for _, p := range got.ExemptPaths {

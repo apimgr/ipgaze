@@ -89,30 +89,55 @@ func TestLinkedTokenRevealRendersOnlyItsLinkedCard(t *testing.T) {
 	}
 }
 
-func TestOwnerTokenFlashIsConsumedAfterRedirect(t *testing.T) {
-	handler := newTestPagesHandler()
-	handler.Config = config.DefaultConfig()
-	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
-	const token = "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"
-	post := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/reveal", nil)
-	if err := handler.setOwnerTokenFlash(post, request, ownerTokenFlash{Token: token, Action: "revealed"}); err != nil {
+func TestOwnerTokenViewCookieRevealsStoredTokenOnce(t *testing.T) {
+	database, err := db.OpenSQLite(":memory:")
+	if err != nil {
 		t.Fatal(err)
 	}
-	http.Redirect(post, request, "/server/preferences/tokens#primary", http.StatusSeeOther)
-	if post.Code != http.StatusSeeOther {
-		t.Fatalf("POST status = %d, want %d", post.Code, http.StatusSeeOther)
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	_, err = database.Exec(`CREATE TABLE owners (id TEXT PRIMARY KEY, last_seen_at INTEGER);
+		CREATE TABLE api_tokens (
+			id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL,
+			scope TEXT NOT NULL, name TEXT, token_hash TEXT NOT NULL,
+			token_prefix TEXT NOT NULL, token_last4 TEXT NOT NULL,
+			token_enc TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
+			last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER
+		);`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if bytes.Contains(post.Body.Bytes(), []byte(token)) {
-		t.Fatal("POST response contains the raw token")
+	handler := newTestPagesHandler()
+	handler.DB = database
+	handler.Config = config.DefaultConfig()
+	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	_, token, err := handler.createPrimaryToken(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/reveal", nil)
+	if err := handler.setOwnerTokenViewCookie(post, request, "primary"); err != nil {
+		t.Fatal(err)
+	}
+	cookies := post.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != ownerTokenViewCookieName || cookies[0].Value != "primary" {
+		t.Fatalf("token view cookie = %#v, want card name only", cookies)
+	}
+	if bytes.Contains([]byte(cookies[0].Value), []byte(token)) {
+		t.Fatal("token view cookie contains the raw token")
 	}
 	var rendered OwnerTokensPageData
 	handler.Render = func(_ http.ResponseWriter, _ *http.Request, _ string, data interface{}) error {
 		rendered = data.(OwnerTokensPageData)
 		return nil
 	}
-	get := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
-	get.AddCookie(post.Result().Cookies()[0])
+	get := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens?status=revealed", nil)
+	get.AddCookie(&http.Cookie{Name: OwnerTokenCookieName, Value: token})
+	get.AddCookie(cookies[0])
 	response := httptest.NewRecorder()
 	handler.ServerPreferencesTokensHandler(response, get)
 	if rendered.RevealToken != token || rendered.TokenAction != "revealed" {
@@ -120,6 +145,32 @@ func TestOwnerTokenFlashIsConsumedAfterRedirect(t *testing.T) {
 	}
 	if len(response.Result().Cookies()) == 0 || response.Result().Cookies()[0].MaxAge >= 0 {
 		t.Fatal("flash cookie was not cleared after the redirected page load")
+	}
+}
+
+func TestOwnerTokenCookieMatchesIdeaAndI2PTransport(t *testing.T) {
+	if OwnerTokenCookieName != "ipgaze_owner_token_qzmtkvha" {
+		t.Fatalf("owner cookie name = %q, want IDEA.md name", OwnerTokenCookieName)
+	}
+	handler := newTestPagesHandler()
+	handler.Trust.SetI2PAddress("ipgazeexample.b32.i2p")
+	for _, test := range []struct {
+		name       string
+		host       string
+		wantSecure bool
+	}{
+		{name: "clearnet", host: "ifcfg.us", wantSecure: true},
+		{name: "I2P", host: "ipgazeexample.b32.i2p", wantSecure: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/", nil)
+			response := httptest.NewRecorder()
+			handler.setOwnerTokenCookie(response, request, "own_0123456789ABCDEFGHIJKLMNOPQRSTUV")
+			cookies := response.Result().Cookies()
+			if len(cookies) != 1 || cookies[0].Name != OwnerTokenCookieName || cookies[0].Secure != test.wantSecure {
+				t.Fatalf("owner cookie = %#v; want name %q and Secure=%v", cookies, OwnerTokenCookieName, test.wantSecure)
+			}
+		})
 	}
 }
 

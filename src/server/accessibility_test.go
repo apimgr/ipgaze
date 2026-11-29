@@ -251,11 +251,11 @@ func assertHeaderConformance(t *testing.T, page string, doc *html.Node) {
 	if children[1].Data != "nav" || !hasClass(children[1], "nav-links") {
 		t.Errorf("%s: brand must be followed by nav.nav-links", page)
 	}
-	if children[2].Data != "label" || !hasClass(children[2], "nav-burger") {
+	if children[2].Data != "label" || !hasClass(children[2], "nav-toggle") {
 		t.Errorf("%s: nav links must be followed by the hamburger label", page)
 	}
-	if children[3].Data != "div" || !hasClass(children[3], "header-actions") {
-		t.Errorf("%s: hamburger must be followed by .header-actions", page)
+	if children[3].Data != "div" || !hasClass(children[3], "site-header-actions") {
+		t.Errorf("%s: hamburger must be followed by .site-header-actions", page)
 	} else {
 		actions := directElementChildren(children[3])
 		if len(actions) != 2 || actions[0].Data != "a" || actions[1].Data != "form" || !hasClass(actions[1], "theme-toggle-form") {
@@ -488,7 +488,13 @@ func TestErrorAndHealthFallbackPagesConform(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/broken", nil)
 		rec := httptest.NewRecorder()
 		handler.WriteErrorHTML(rec, req, http.StatusInternalServerError, "Internal Server Error")
-		assertPageConformance(t, "500 fallback", rec.Body.String())
+		body := rec.Body.String()
+		if !strings.Contains(body, `<main><h1>500 Internal Server Error</h1><p><a href="/">Home</a></p></main>`) {
+			t.Fatalf("500 fallback does not match the minimal last-resort error page: %s", body)
+		}
+		if strings.Contains(body, "<header") || strings.Contains(body, "<footer") || strings.Contains(body, "theme-") {
+			t.Fatalf("500 fallback includes shared chrome or theming: %s", body)
+		}
 	})
 	t.Run("health page fallback", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
@@ -797,11 +803,12 @@ func TestAccessibility(t *testing.T) {
 				assertLayoutStructure(t, page, rec.Body.String())
 			}
 			assertPageConformance(t, page, rec.Body.String())
-			if page == "help_mcp.tmpl" {
+			switch page {
+			case "help_mcp.tmpl":
 				assertBreadcrumbConformance(t, page, rec.Body.String(), "/server/help")
-			} else if page == "preferences_tokens.tmpl" {
+			case "preferences_tokens.tmpl":
 				assertBreadcrumbConformance(t, page, rec.Body.String(), "/server/preferences")
-			} else {
+			default:
 				assertBreadcrumbConformance(t, page, rec.Body.String(), "")
 			}
 		}

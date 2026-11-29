@@ -156,7 +156,7 @@ func TestDatabaseReplicaRejectsInvalidCachePath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer primary.Close()
+	t.Cleanup(func() { _ = primary.Close() })
 	if err := EnsureSchema(primary); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestDatabaseReplicaDoesNotChangeConfiguredAbsoluteParentPermissions(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer primary.Close()
+	t.Cleanup(func() { _ = primary.Close() })
 	if err := EnsureSchema(primary); err != nil {
 		t.Fatal(err)
 	}

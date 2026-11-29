@@ -192,10 +192,10 @@ func TestAddTask_DisabledTask_NotScheduled(t *testing.T) {
 	}
 
 	s.mu.RLock()
-	_, inJobs := s.jobs["disabled"]
+	_, inJobs := s.nextRuns["disabled"]
 	s.mu.RUnlock()
 	if inJobs {
-		t.Error("disabled task must not be added to gocron jobs")
+		t.Error("disabled task must not have a next run")
 	}
 }
 
@@ -211,10 +211,10 @@ func TestAddTask_EnabledAfterStart_Scheduled(t *testing.T) {
 	}
 
 	s.mu.RLock()
-	_, inJobs := s.jobs["enabled-at-start"]
+	_, inJobs := s.nextRuns["enabled-at-start"]
 	s.mu.RUnlock()
 	if !inJobs {
-		t.Error("enabled task must be added to gocron jobs when scheduler is running")
+		t.Error("enabled task must have a next run when scheduler is running")
 	}
 }
 
@@ -254,6 +254,25 @@ func TestJobDefinition_CronExpression(t *testing.T) {
 		if err != nil {
 			t.Errorf("jobDefinition(%q): unexpected error %v", c, err)
 		}
+	}
+}
+
+func TestNextScheduledCronAndInterval(t *testing.T) {
+	loc, _ := time.LoadLocation("UTC")
+	after := time.Date(2026, time.January, 1, 1, 2, 30, 0, time.UTC)
+	cron, err := nextScheduled("*/5 * * * *", after, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, time.January, 1, 1, 5, 0, 0, time.UTC); !cron.Equal(want) {
+		t.Fatalf("cron next = %s, want %s", cron, want)
+	}
+	interval, err := nextScheduled("@every 30s", after, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := after.Add(30 * time.Second); !interval.Equal(want) {
+		t.Fatalf("interval next = %s, want %s", interval, want)
 	}
 }
 
@@ -331,10 +350,24 @@ func TestDisableTask_UnknownID_ReturnsError(t *testing.T) {
 	}
 }
 
+func TestDisableTask_RequiredTaskReturnsError(t *testing.T) {
+	s := newTestScheduler(t)
+	task := runningTask("required", "Required", "@daily", func() error { return nil })
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.DisableTask(task.ID); err == nil {
+		t.Fatal("DisableTask should reject a required task")
+	}
+	if !task.Enabled {
+		t.Fatal("required task was disabled despite the rejected request")
+	}
+}
+
 func TestEnableDisableTask_ToggleEnabled(t *testing.T) {
 	s := newTestScheduler(t)
 
-	task := &Task{ID: "tog", Name: "Toggle", Schedule: "@every 1h", Fn: func() error { return nil }, Enabled: false}
+	task := &Task{ID: "tog", Name: "Toggle", Schedule: "@every 1h", Fn: func() error { return nil }, Enabled: false, Skippable: true}
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -358,22 +391,23 @@ func TestEnableDisableTask_ToggleEnabled(t *testing.T) {
 	s.mu.RUnlock()
 }
 
-func TestDisableTask_RemovesFromJobs(t *testing.T) {
+func TestDisableTask_RemovesNextRun(t *testing.T) {
 	s := newTestScheduler(t)
 	if err := s.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
 	task := runningTask("rem", "Remove Me", "@every 1h", func() error { return nil })
+	task.Skippable = true
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
 
 	s.mu.RLock()
-	_, before := s.jobs["rem"]
+	_, before := s.nextRuns["rem"]
 	s.mu.RUnlock()
 	if !before {
-		t.Fatal("job should exist in jobs map after AddTask when scheduler is running")
+		t.Fatal("next run should exist after AddTask when scheduler is running")
 	}
 
 	if err := s.DisableTask("rem"); err != nil {
@@ -381,10 +415,10 @@ func TestDisableTask_RemovesFromJobs(t *testing.T) {
 	}
 
 	s.mu.RLock()
-	_, after := s.jobs["rem"]
+	_, after := s.nextRuns["rem"]
 	s.mu.RUnlock()
 	if after {
-		t.Error("job must be removed from jobs map after DisableTask")
+		t.Error("next run must be removed after DisableTask")
 	}
 }
 
@@ -411,6 +445,36 @@ func TestRunNow_UnknownID_ReturnsError(t *testing.T) {
 	s := newTestScheduler(t)
 	if err := s.RunNow("unknown"); err == nil {
 		t.Error("expected error for unknown task ID")
+	}
+}
+
+func TestRunNow_DisabledTaskReturnsError(t *testing.T) {
+	s := newTestScheduler(t)
+	task := &Task{ID: "disabled", Name: "Disabled", Schedule: "@daily", Enabled: false, Fn: func() error { return nil }}
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.RunNow(task.ID); err == nil {
+		t.Fatal("RunNow on a disabled task should return an error")
+	}
+}
+
+func TestRunTaskRetriesFailuresThenSucceeds(t *testing.T) {
+	s := newTestScheduler(t)
+	var calls atomic.Int32
+	task := &Task{
+		ID: "retry", Name: "Retry", Schedule: "@daily", Enabled: true,
+		RetryOnFail: true, RetryDelay: time.Millisecond,
+		Fn: func() error {
+			if calls.Add(1) < 4 {
+				return errors.New("temporary failure")
+			}
+			return nil
+		},
+	}
+	s.runTask(task)
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("task executions = %d, want initial attempt plus three retries", got)
 	}
 }
 

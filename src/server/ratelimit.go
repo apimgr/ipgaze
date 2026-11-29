@@ -3,7 +3,10 @@ package server
 import (
 	"container/list"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,6 +129,7 @@ type RateLimiter struct {
 	db               *dbstore.Store
 	windowCounter    rateLimitWindowCounter
 	identityForToken func(string, bool) (string, bool)
+	identitySecret   []byte
 	authFailures     map[string][]time.Time
 	trust            *netutil.TrustResolver
 	mu               sync.RWMutex
@@ -217,8 +221,12 @@ func NewRateLimiter(cfg RateLimitConfig, trust *netutil.TrustResolver) *RateLimi
 // AuthFailureBlocked reports whether an IP has reached its failed-auth limit.
 func (rl *RateLimiter) AuthFailureBlocked(clientIP string) (bool, time.Duration) {
 	if rl.windowCounter != nil {
+		key, ok := rl.storageKey("auth_failures|ip:" + clientIP)
+		if !ok {
+			return true, rl.config.AuthFailures.effectiveWindow()
+		}
 		now := time.Now()
-		count, oldest, err := rl.windowCounter.RateLimitWindow(context.Background(), "auth_failures|ip:"+clientIP, now, rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit, false)
+		count, oldest, err := rl.windowCounter.RateLimitWindow(context.Background(), key, now, rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit, false)
 		if err != nil {
 			return true, rl.config.AuthFailures.effectiveWindow()
 		}
@@ -263,7 +271,10 @@ func (rl *RateLimiter) AuthFailureBlocked(clientIP string) (bool, time.Duration)
 // RecordAuthFailure adds one failed authentication to the per-IP window.
 func (rl *RateLimiter) RecordAuthFailure(clientIP string) {
 	if rl.windowCounter != nil {
-		_, _, _ = rl.windowCounter.RateLimitWindow(context.Background(), "auth_failures|ip:"+clientIP, time.Now(), rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit+1, true)
+		key, ok := rl.storageKey("auth_failures|ip:" + clientIP)
+		if ok {
+			_, _, _ = rl.windowCounter.RateLimitWindow(context.Background(), key, time.Now(), rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit+1, true)
+		}
 		return
 	}
 	if rl.db != nil {
@@ -304,6 +315,40 @@ func (rl *RateLimiter) SetWindowCounter(counter rateLimitWindowCounter) {
 // The boolean indicates whether the token was valid; invalid credentials remain per-IP.
 func (rl *RateLimiter) SetTokenIdentityResolver(resolve func(string, bool) (string, bool)) {
 	rl.identityForToken = resolve
+}
+
+// SetIdentitySecret installs the persistent installation secret used to derive
+// opaque storage keys for rate-limit counters.
+func (rl *RateLimiter) SetIdentitySecret(secret []byte) {
+	rl.mu.Lock()
+	for i := range rl.identitySecret {
+		rl.identitySecret[i] = 0
+	}
+	rl.identitySecret = append([]byte(nil), secret...)
+	rl.mu.Unlock()
+}
+
+func (rl *RateLimiter) storageKey(canonicalIdentityAndClass string) (string, bool) {
+	rl.mu.RLock()
+	secret := append([]byte(nil), rl.identitySecret...)
+	rl.mu.RUnlock()
+	if len(secret) != 32 {
+		return "", false
+	}
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(canonicalIdentityAndClass))
+	return hex.EncodeToString(mac.Sum(nil)), true
+}
+
+func (rl *RateLimiter) countWindow(key string, now time.Time, window time.Duration, threshold int, add bool) (int64, time.Time, error) {
+	if rl.windowCounter != nil {
+		storageKey, ok := rl.storageKey(key)
+		if !ok {
+			return 0, time.Time{}, errors.New("rate-limit identity secret unavailable")
+		}
+		return rl.windowCounter.RateLimitWindow(context.Background(), storageKey, now, window, threshold, add)
+	}
+	return rl.rateWindow(key, now, window, add)
 }
 
 func rateLimitDBWindow(db *dbstore.Store, key string, now time.Time, window time.Duration, threshold int, add bool) (count int64, start time.Time, err error) {
@@ -382,7 +427,11 @@ func (rl *RateLimiter) allowPersisted(class rateClass, subject string) bool {
 			}{string(rateClassGlobal), rl.config.Global})
 		}
 		for _, key := range keys {
-			count, _, err := rl.windowCounter.RateLimitWindow(context.Background(), key.name+"|"+subject, now, key.bucket.effectiveWindow(), key.bucket.Limit+1, true)
+			storageKey, ok := rl.storageKey(key.name + "|" + subject)
+			if !ok {
+				return false
+			}
+			count, _, err := rl.windowCounter.RateLimitWindow(context.Background(), storageKey, now, key.bucket.effectiveWindow(), key.bucket.Limit+1, true)
 			if err != nil || count > int64(key.bucket.Limit) {
 				return false
 			}
@@ -414,6 +463,11 @@ func (rl *RateLimiter) allowPersisted(class rateClass, subject string) bool {
 }
 
 func (rl *RateLimiter) rateWindow(key string, now time.Time, window time.Duration, add bool) (int64, time.Time, error) {
+	var ok bool
+	key, ok = rl.storageKey(key)
+	if !ok {
+		return 0, time.Time{}, errors.New("rate-limit identity secret unavailable")
+	}
 	seconds := int64(window.Seconds())
 	if seconds < 1 {
 		seconds = 1
@@ -514,7 +568,11 @@ func (rl *RateLimiter) retryAfter(class rateClass, subject string) time.Duration
 		}
 		var retry time.Duration
 		for _, item := range windows {
-			_, oldest, err := rl.windowCounter.RateLimitWindow(context.Background(), fmt.Sprintf("%s|%s", item.class, subject), now, item.bucket.effectiveWindow(), item.bucket.Limit+1, false)
+			storageKey, ok := rl.storageKey(fmt.Sprintf("%s|%s", item.class, subject))
+			if !ok {
+				return item.bucket.effectiveWindow()
+			}
+			_, oldest, err := rl.windowCounter.RateLimitWindow(context.Background(), storageKey, now, item.bucket.effectiveWindow(), item.bucket.Limit+1, false)
 			if err == nil && !oldest.IsZero() {
 				if remaining := time.Until(oldest.Add(item.bucket.effectiveWindow())); remaining > retry {
 					retry = remaining
@@ -653,14 +711,12 @@ func (rl *RateLimiter) Stop() {
 // client's normal write budget — and the ceiling is configured on its own
 // under web.reports.
 type ReportRateLimiter struct {
-	mu       sync.Mutex
-	limiters map[string]*clientLimiter
-	lru      *list.List
+	mu sync.RWMutex
 	// perMinute is the sustained ceiling across all report types.
 	perMinute int
 	// burst is the short-burst allowance.
-	burst       int
-	stopCleanup chan struct{}
+	burst  int
+	shared *RateLimiter
 }
 
 // NewReportRateLimiter builds a limiter allowing perMinute reports per minute
@@ -673,92 +729,65 @@ func NewReportRateLimiter(perMinute, burst int) *ReportRateLimiter {
 	if burst < 1 {
 		burst = 10
 	}
-	rrl := &ReportRateLimiter{
-		limiters:    make(map[string]*clientLimiter),
-		lru:         list.New(),
-		perMinute:   perMinute,
-		burst:       burst,
-		stopCleanup: make(chan struct{}),
-	}
-	go rrl.cleanupLoop()
-	return rrl
+	return &ReportRateLimiter{perMinute: perMinute, burst: burst}
 }
 
 // Allow reports whether one more report from clientIP is within the ceiling.
 // A nil limiter allows everything so callers need no nil guard.
 func (rrl *ReportRateLimiter) Allow(clientIP string) bool {
-	if rrl == nil {
-		return true
-	}
-	rrl.mu.Lock()
-	defer rrl.mu.Unlock()
-	if rrl.lru == nil {
-		rrl.lru = list.New()
-		for key, cl := range rrl.limiters {
-			cl.key = key
-			cl.entry = rrl.lru.PushFront(cl)
-		}
-	}
-
-	cl, exists := rrl.limiters[clientIP]
-	if !exists {
-		if rrl.lru.Len() >= maxPerIPRateLimiters {
-			rrl.removeLRU()
-		}
-		cl = &clientLimiter{
-			limiter: rate.NewLimiter(rate.Limit(float64(rrl.perMinute)/60.0), rrl.burst),
-			key:     clientIP,
-		}
-		rrl.limiters[clientIP] = cl
-		cl.entry = rrl.lru.PushFront(cl)
-	}
-	cl.lastSeen = time.Now()
-	rrl.lru.MoveToFront(cl.entry)
-	return cl.limiter.Allow()
+	allowed, _ := rrl.AllowAndRetry(clientIP)
+	return allowed
 }
 
-func (rrl *ReportRateLimiter) removeLRU() {
-	entry := rrl.lru.Back()
-	if entry == nil {
+// SetRateLimiter shares the application counter backend and installation key.
+func (rrl *ReportRateLimiter) SetRateLimiter(shared *RateLimiter) {
+	if rrl == nil {
 		return
 	}
-	cl := entry.Value.(*clientLimiter)
-	delete(rrl.limiters, cl.key)
-	rrl.lru.Remove(entry)
-}
-
-// cleanupLoop drops limiters for IPs that have stopped reporting.
-func (rrl *ReportRateLimiter) cleanupLoop() {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			rrl.cleanup()
-		case <-rrl.stopCleanup:
-			return
-		}
-	}
-}
-
-// cleanup removes limiters that have not been seen in the last 10 minutes.
-func (rrl *ReportRateLimiter) cleanup() {
 	rrl.mu.Lock()
-	defer rrl.mu.Unlock()
-
-	cutoff := time.Now().Add(-time.Minute)
-	for key, cl := range rrl.limiters {
-		if cl.lastSeen.Before(cutoff) {
-			delete(rrl.limiters, key)
-			rrl.lru.Remove(cl.entry)
-		}
-	}
+	rrl.shared = shared
+	rrl.mu.Unlock()
 }
 
-// Stop halts the cleanup goroutine.
+// AllowAndRetry counts one attempt in both weighted report windows.
+func (rrl *ReportRateLimiter) AllowAndRetry(clientIP string) (bool, time.Duration) {
+	if rrl == nil {
+		return true, 0
+	}
+	rrl.mu.RLock()
+	shared := rrl.shared
+	perMinute, burst := rrl.perMinute, rrl.burst
+	rrl.mu.RUnlock()
+	if shared != nil {
+		now := time.Now()
+		minuteCount, minuteStart, minuteErr := shared.countWindow("reports_minute|ip:"+clientIP, now, time.Minute, perMinute+1, true)
+		burstCount, burstStart, burstErr := shared.countWindow("reports_burst|ip:"+clientIP, now, 10*time.Second, burst+1, true)
+		if minuteErr != nil || burstErr != nil {
+			return false, time.Minute
+		}
+		var retry time.Duration
+		if minuteCount > int64(perMinute) {
+			retry = rateLimitRetryAfter(minuteStart, time.Minute, now)
+		}
+		if burstCount > int64(burst) {
+			burstRetry := rateLimitRetryAfter(burstStart, 10*time.Second, now)
+			if burstRetry > retry {
+				retry = burstRetry
+			}
+		}
+		return retry == 0, retry
+	}
+	return false, time.Minute
+}
+
+// Stop detaches the shared limiter so subsequent report attempts fail closed.
 func (rrl *ReportRateLimiter) Stop() {
-	close(rrl.stopCleanup)
+	if rrl == nil {
+		return
+	}
+	rrl.mu.Lock()
+	rrl.shared = nil
+	rrl.mu.Unlock()
 }
 
 // getLimiter returns the rate limiter for a given client IP and endpoint class.

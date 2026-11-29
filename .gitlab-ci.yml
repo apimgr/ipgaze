@@ -42,7 +42,7 @@ build:
 lint:
   stage: build
   script:
-    - docker run --rm --name "ipgaze-lint-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest sh -ec 'go vet ./... && staticcheck ./...'
+    - docker run --rm --name "ipgaze-lint-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest sh -ec 'shellcheck tests/*.sh && shfmt -d tests/*.sh && go vet ./... && staticcheck ./...'
 test:
   stage: test
   script:

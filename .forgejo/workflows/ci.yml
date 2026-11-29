@@ -3,8 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', '.claude/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', '.claude/**']
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
@@ -33,7 +35,10 @@ jobs:
         run: go vet ./...
       - name: staticcheck
         run: staticcheck ./...
-
+      - name: Shell lint
+        run: shellcheck tests/*.sh
+      - name: Shell formatting
+        run: shfmt -d tests/*.sh
   test:
     name: Test
     if: forgejo.event_name != 'schedule'

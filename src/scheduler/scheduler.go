@@ -5,25 +5,27 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"os"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	_ "time/tzdata"
 
 	dbstore "github.com/apimgr/ipgaze/src/db"
-	gocron "github.com/go-co-op/gocron/v2"
 )
 
 // TaskStatus represents the status of a task run
 type TaskStatus string
 
 const (
-	TaskStatusSuccess TaskStatus = "success"
-	TaskStatusFailed  TaskStatus = "failed"
-	TaskStatusSkipped TaskStatus = "skipped"
-	TaskStatusRunning TaskStatus = "running"
+	TaskStatusSuccess     TaskStatus = "success"
+	TaskStatusFailed      TaskStatus = "failed"
+	TaskStatusSkipped     TaskStatus = "skipped"
+	TaskStatusRunning     TaskStatus = "running"
+	TaskStatusInterrupted TaskStatus = "interrupted"
 )
 
 // TaskState represents the persistent state of a scheduled task.
@@ -43,27 +45,34 @@ type TaskState struct {
 
 // Task represents a scheduled task
 type Task struct {
-	ID       string
-	Name     string
-	Schedule string
-	Fn       func() error
-	Enabled  bool
+	ID          string
+	Name        string
+	Schedule    string
+	Fn          func() error
+	Enabled     bool
+	Skippable   bool
+	Timeout     time.Duration
+	RetryOnFail bool
+	RetryDelay  time.Duration
 	// IsGlobal indicates this task runs on ONE node only (cluster mode)
 	IsGlobal bool
 }
 
-// Scheduler manages periodic tasks using go-co-op/gocron/v2 per AI.md PART 18.
+// Scheduler evaluates configured schedules with the standard library ticker.
 type Scheduler struct {
-	sched gocron.Scheduler
-	tasks map[string]*Task
-	// jobs stores live gocron job handles for NextRun()/LastRun() access
-	jobs          map[string]gocron.Job
+	tasks         map[string]*Task
+	nextRuns      map[string]time.Time
+	lastRuns      map[string]time.Time
 	dbMu          sync.RWMutex
 	db            *dbstore.Store
+	nodeID        string
 	timezone      *time.Location
 	CatchUpWindow time.Duration
 	mu            sync.RWMutex
 	running       bool
+	stopCh        chan struct{}
+	loopDone      chan struct{}
+	taskWG        sync.WaitGroup
 	// OnFailure, if set, is invoked after a task run fails (after the
 	// history/state update). Kept as a caller-supplied hook rather than a
 	// direct dependency so the scheduler package stays decoupled from the
@@ -104,19 +113,33 @@ func NewScheduler(db *dbstore.Store, cfg SchedulerRunConfig) (*Scheduler, error)
 		catchUp = time.Hour
 	}
 
-	sched, err := gocron.NewScheduler(gocron.WithLocation(loc))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create scheduler: %w", err)
-	}
-
 	return &Scheduler{
-		sched:         sched,
 		tasks:         make(map[string]*Task),
-		jobs:          make(map[string]gocron.Job),
+		nextRuns:      make(map[string]time.Time),
+		lastRuns:      make(map[string]time.Time),
 		db:            db,
+		nodeID:        schedulerNodeID(),
 		timezone:      loc,
 		CatchUpWindow: catchUp,
 	}, nil
+}
+
+func schedulerNodeID() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "unknown"
+	}
+	return fmt.Sprintf("node:%s:%d", host, os.Getpid())
+}
+
+// SetLockOwner identifies maintenance CLI task runs as cli:{pid} for recovery.
+func (s *Scheduler) SetLockOwner(owner string) {
+	if owner == "" {
+		return
+	}
+	s.mu.Lock()
+	s.nodeID = owner
+	s.mu.Unlock()
 }
 
 // SetDB replaces the database connection used for persisted scheduler state.
@@ -135,6 +158,7 @@ func (s *Scheduler) SetDB(db *dbstore.Store) {
 	if err := s.loadTaskStates(); err != nil {
 		log.Printf("Scheduler: failed to load task states after database recovery: %v", err)
 	}
+	s.recoverInterruptedTasks()
 	s.checkMissedTasks()
 	for _, task := range s.tasks {
 		if err := s.saveTaskState(task); err != nil {
@@ -149,48 +173,148 @@ func (s *Scheduler) database() *dbstore.Store {
 	return s.db
 }
 
-// jobDefinition converts a schedule string to a gocron.JobDefinition.
-// Supports: cron format, @hourly, @daily, @weekly, @monthly, @every Xm/Xh
-func jobDefinition(schedule string) (gocron.JobDefinition, error) {
+// jobDefinition validates a schedule. Cron schedules use five standard fields.
+func jobDefinition(schedule string) (string, error) {
 	switch schedule {
 	case "@hourly":
-		return gocron.CronJob("0 * * * *", false), nil
+		return "0 * * * *", nil
 	case "@daily":
-		return gocron.CronJob("0 0 * * *", false), nil
+		return "0 0 * * *", nil
 	case "@weekly":
-		return gocron.CronJob("0 0 * * 0", false), nil
+		return "0 0 * * 0", nil
 	case "@monthly":
-		return gocron.CronJob("0 0 1 * *", false), nil
+		return "0 0 1 * *", nil
 	}
 	if strings.HasPrefix(schedule, "@every ") {
 		dur, err := time.ParseDuration(strings.TrimPrefix(schedule, "@every "))
-		if err != nil {
-			return nil, fmt.Errorf("invalid @every duration %q: %w", schedule, err)
+		if err != nil || dur < 10*time.Second {
+			return "", fmt.Errorf("invalid @every duration %q", schedule)
 		}
-		return gocron.DurationJob(dur), nil
+		return schedule, nil
 	}
-	return gocron.CronJob(schedule, false), nil
+	fields := strings.Fields(schedule)
+	if len(fields) != 5 {
+		return "", fmt.Errorf("cron schedule must have five fields: %q", schedule)
+	}
+	fields[3] = normalizeCronNames(fields[3], false)
+	fields[4] = normalizeCronNames(fields[4], true)
+	for i, limits := range [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}} {
+		if _, err := parseCronField(fields[i], limits[0], limits[1]); err != nil {
+			return "", fmt.Errorf("invalid cron schedule %q: %w", schedule, err)
+		}
+	}
+	return schedule, nil
 }
 
-// scheduleTask registers a task with the gocron scheduler
+func normalizeCronNames(field string, weekday bool) string {
+	aliases := []string{"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"}
+	if weekday {
+		aliases = []string{"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"}
+	}
+	replacements := make([]string, 0, len(aliases)*2)
+	for i, name := range aliases {
+		value := strconv.Itoa(i + 1)
+		if weekday {
+			value = strconv.Itoa(i)
+		}
+		replacements = append(replacements, name, value)
+	}
+	return strings.NewReplacer(replacements...).Replace(strings.ToUpper(field))
+}
+
+func parseCronField(field string, min, max int) (map[int]bool, error) {
+	values := make(map[int]bool)
+	for _, part := range strings.Split(field, ",") {
+		step := 1
+		base := part
+		if pair := strings.SplitN(part, "/", 2); len(pair) == 2 {
+			base = pair[0]
+			n, err := strconv.Atoi(pair[1])
+			if err != nil || n < 1 {
+				return nil, fmt.Errorf("invalid step %q", part)
+			}
+			step = n
+		}
+		lo, hi := min, max
+		if base != "*" {
+			bounds := strings.SplitN(base, "-", 2)
+			a, err := strconv.Atoi(bounds[0])
+			if err != nil {
+				return nil, fmt.Errorf("invalid value %q", base)
+			}
+			lo = a
+			hi = a
+			if len(bounds) == 2 {
+				hi, err = strconv.Atoi(bounds[1])
+				if err != nil {
+					return nil, fmt.Errorf("invalid range %q", base)
+				}
+			}
+		}
+		if lo < min || hi > max || lo > hi {
+			return nil, fmt.Errorf("out of range %q", part)
+		}
+		for n := lo; n <= hi; n += step {
+			values[n] = true
+		}
+	}
+	return values, nil
+}
+
+func nextScheduled(schedule string, after time.Time, loc *time.Location) (time.Time, error) {
+	if strings.HasPrefix(schedule, "@every ") {
+		d, err := time.ParseDuration(strings.TrimPrefix(schedule, "@every "))
+		return after.Add(d), err
+	}
+	validated, err := jobDefinition(schedule)
+	if err != nil {
+		return time.Time{}, err
+	}
+	fields := strings.Fields(validated)
+	domWildcard := fields[2] == "*"
+	dowWildcard := fields[4] == "*"
+	fields[3] = normalizeCronNames(fields[3], false)
+	fields[4] = normalizeCronNames(fields[4], true)
+	sets := make([]map[int]bool, 5)
+	for i, limits := range [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}} {
+		sets[i], _ = parseCronField(fields[i], limits[0], limits[1])
+	}
+	candidate := after.In(loc).Truncate(time.Minute).Add(time.Minute)
+	for i := 0; i < 366*5*24*60; i++ {
+		local := candidate.In(loc)
+		weekday := int(local.Weekday())
+		dayMatch := sets[2][local.Day()]
+		weekdayMatch := sets[4][weekday] || weekday == 0 && sets[4][7]
+		if domWildcard && dowWildcard {
+			dayMatch = true
+		} else if domWildcard {
+			dayMatch = weekdayMatch
+		} else if dowWildcard { /* keep day-of-month match */
+		} else {
+			dayMatch = dayMatch || weekdayMatch
+		}
+		if sets[0][local.Minute()] && sets[1][local.Hour()] && dayMatch && sets[3][int(local.Month())] {
+			return candidate, nil
+		}
+		candidate = candidate.Add(time.Minute)
+	}
+	return time.Time{}, fmt.Errorf("no occurrence found for schedule %q", schedule)
+}
+
+// scheduleTask initializes the next run using the standard library.
 func (s *Scheduler) scheduleTask(task *Task) error {
-	def, err := jobDefinition(task.Schedule)
+	if _, err := jobDefinition(task.Schedule); err != nil {
+		return err
+	}
+	if existing := s.nextRuns[task.ID]; !existing.IsZero() {
+		return nil
+	}
+	next, err := nextScheduled(task.Schedule, time.Now(), s.timezone)
 	if err != nil {
 		return err
 	}
-
-	// Capture task pointer to avoid loop-variable capture issues
-	t := task
-	job, err := s.sched.NewJob(
-		def,
-		gocron.NewTask(func() { s.runTask(t) }),
-		gocron.WithName(task.ID),
-	)
-	if err != nil {
-		return fmt.Errorf("failed to schedule task %q: %w", task.ID, err)
-	}
-
-	s.jobs[task.ID] = job
+	s.nextRuns[task.ID] = next
+	s.persistNextRun(task.ID, next)
 	return nil
 }
 
@@ -213,7 +337,7 @@ func (s *Scheduler) AddTask(task *Task) error {
 	// Store task
 	s.tasks[task.ID] = task
 
-	// If scheduler is running, add to gocron immediately
+	// If scheduler is running, initialize the next run immediately.
 	if s.running && task.Enabled {
 		if err := s.scheduleTask(task); err != nil {
 			return err
@@ -265,6 +389,7 @@ func (s *Scheduler) Start() error {
 		if err := s.loadTaskStates(); err != nil {
 			log.Printf("Scheduler: failed to load task states: %v", err)
 		}
+		s.recoverInterruptedTasks()
 
 		// Check for missed tasks within catch-up window
 		s.checkMissedTasks()
@@ -273,15 +398,21 @@ func (s *Scheduler) Start() error {
 	// Schedule all enabled tasks
 	for _, task := range s.tasks {
 		if task.Enabled {
+			if next := s.nextRuns[task.ID]; !next.IsZero() && next.Before(time.Now().Add(-s.CatchUpWindow)) {
+				if upcoming, err := nextScheduled(task.Schedule, time.Now(), s.timezone); err == nil {
+					s.nextRuns[task.ID] = upcoming
+				}
+			}
 			if err := s.scheduleTask(task); err != nil {
 				log.Printf("Scheduler: failed to schedule task '%s': %v", task.Name, err)
 			}
 		}
 	}
 
-	// gocron.Start() is non-blocking
-	s.sched.Start()
 	s.running = true
+	s.stopCh = make(chan struct{})
+	s.loopDone = make(chan struct{})
+	go s.schedulerLoop(s.stopCh, s.loopDone)
 
 	registered := make([]string, 0, len(s.tasks))
 	for _, task := range s.tasks {
@@ -294,28 +425,214 @@ func (s *Scheduler) Start() error {
 	return nil
 }
 
+func (s *Scheduler) schedulerLoop(stop <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-ticker.C:
+			s.refreshTaskControls()
+			s.mu.Lock()
+			if !s.running {
+				s.mu.Unlock()
+				return
+			}
+			for id, task := range s.tasks {
+				next := s.nextRuns[id]
+				if task.Enabled && !next.IsZero() && !next.After(now) {
+					s.lastRuns[id] = next
+					following, err := nextScheduled(task.Schedule, next, s.timezone)
+					if err != nil {
+						log.Printf("Scheduler: invalid schedule for %s: %v", id, err)
+						delete(s.nextRuns, id)
+					} else {
+						s.nextRuns[id] = following
+						s.persistNextRun(id, following)
+					}
+					s.taskWG.Add(1)
+					go func(t *Task) { defer s.taskWG.Done(); s.runTask(t) }(task)
+				}
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+// refreshTaskControls applies enable/disable and immediate-run requests made by
+// the maintenance CLI through the persistent scheduler row.
+func (s *Scheduler) refreshTaskControls() {
+	db := s.database()
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	rows, err := db.QueryContext(ctx, `SELECT id, enabled, next_run FROM scheduler_tasks`)
+	if err != nil {
+		cancel()
+		log.Printf("Scheduler: failed to refresh persisted task controls: %v", err)
+		return
+	}
+	type control struct {
+		id      string
+		enabled bool
+		next    sql.NullInt64
+	}
+	var controls []control
+	for rows.Next() {
+		var item control
+		if err := rows.Scan(&item.id, &item.enabled, &item.next); err != nil {
+			log.Printf("Scheduler: failed to read persisted task control: %v", err)
+			continue
+		}
+		controls = append(controls, item)
+	}
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	cancel()
+	if rowsErr != nil {
+		log.Printf("Scheduler: failed to finish reading persisted task controls: %v", rowsErr)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range controls {
+		task, ok := s.tasks[item.id]
+		if !ok {
+			continue
+		}
+		if !item.enabled && !task.Skippable {
+			log.Printf("Scheduler: ignored disable request for required task %s", task.ID)
+			continue
+		}
+		if task.Enabled != item.enabled {
+			task.Enabled = item.enabled
+			if !item.enabled {
+				delete(s.nextRuns, item.id)
+			} else if next, err := nextScheduled(task.Schedule, time.Now(), s.timezone); err == nil {
+				s.nextRuns[item.id] = next
+				s.persistNextRun(item.id, next)
+			}
+		}
+		if task.Enabled && item.next.Valid {
+			persisted := time.Unix(item.next.Int64, 0)
+			if current := s.nextRuns[item.id]; current.IsZero() || persisted.Before(current) {
+				s.nextRuns[item.id] = persisted
+			}
+		}
+	}
+}
+
+func (s *Scheduler) recoverInterruptedTasks() {
+	db := s.database()
+	if db == nil {
+		return
+	}
+	now := time.Now().Unix()
+	host, _ := os.Hostname()
+	for _, task := range s.tasks {
+		timeout := task.Timeout
+		if timeout <= 0 {
+			timeout = time.Hour
+		}
+		lease := 2 * timeout
+		if lease < 10*time.Minute {
+			lease = 10 * time.Minute
+		}
+		cutoff := now - int64(lease.Seconds())
+		var lockedBy sql.NullString
+		var lockedAt sql.NullInt64
+		var status sql.NullString
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := db.QueryRowContext(ctx, `SELECT locked_by, locked_at, last_status FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&lockedBy, &lockedAt, &status)
+		cancel()
+		if err != nil || !status.Valid || status.String != string(TaskStatusRunning) {
+			continue
+		}
+		deadOwner := !lockedBy.Valid
+		if lockedAt.Valid && lockedAt.Int64 < cutoff {
+			deadOwner = true
+		}
+		if lockedBy.Valid {
+			if pid, ok := schedulerOwnerPID(lockedBy.String, host); ok && pid > 0 {
+				if !schedulerProcessExists(pid) {
+					deadOwner = true
+				}
+			}
+		}
+		if !deadOwner {
+			continue
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		_, err = db.ExecContext(ctx, `UPDATE scheduler_tasks SET last_status = 'interrupted', locked_by = NULL, locked_at = NULL WHERE id = ? AND last_status = 'running' AND locked_by IS ?`, task.ID, lockedBy)
+		cancel()
+		if err != nil {
+			log.Printf("Scheduler: failed to recover task %s state: %v", task.ID, err)
+		}
+	}
+}
+
+func schedulerProcessExists(pid int) bool {
+	return processExists(pid)
+}
+
+func schedulerOwnerPID(owner, hostname string) (int, bool) {
+	parts := strings.Split(owner, ":")
+	if len(parts) == 2 && parts[0] == "cli" {
+		pid, err := strconv.Atoi(parts[1])
+		return pid, err == nil
+	}
+	if len(parts) == 3 && parts[0] == "node" && parts[1] == hostname {
+		pid, err := strconv.Atoi(parts[2])
+		return pid, err == nil
+	}
+	return 0, false
+}
+
 // Stop stops the scheduler and waits for running jobs to complete.
 func (s *Scheduler) Stop() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if !s.running {
+		s.mu.Unlock()
 		return
 	}
-
-	// gocron Shutdown blocks until all running jobs complete
-	if err := s.sched.Shutdown(); err != nil {
-		log.Printf("Scheduler: shutdown error: %v", err)
-	}
-
 	s.running = false
+	s.mu.Unlock()
+
+	close(s.stopCh)
+	select {
+	case <-s.loopDone:
+	case <-time.After(5 * time.Second):
+		log.Printf("Scheduler: loop did not stop within 5 seconds")
+	}
+	done := make(chan struct{})
+	go func() { s.taskWG.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		log.Printf("Scheduler: task shutdown grace period exceeded; marking running tasks interrupted")
+	}
+	s.interruptOwnedTasks()
 	log.Println("Scheduler: Stopped")
+}
+
+func (s *Scheduler) interruptOwnedTasks() {
+	if db := s.database(); db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := db.ExecContext(ctx, `UPDATE scheduler_tasks SET last_status='interrupted', locked_by=NULL, locked_at=NULL WHERE locked_by=?`, s.nodeID)
+		cancel()
+		if err != nil {
+			log.Printf("Scheduler: failed to release locks during shutdown: %v", err)
+		}
+	}
 }
 
 // loadTaskStates loads task states from database
 func (s *Scheduler) loadTaskStates() error {
 	query := `
-SELECT id, last_run, last_status, run_count, fail_count, enabled
+SELECT id, last_run, next_run, last_status, run_count, fail_count, enabled
 FROM scheduler_tasks
 `
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -328,18 +645,21 @@ FROM scheduler_tasks
 
 	for rows.Next() {
 		var taskID string
-		var lastRun sql.NullInt64
+		var lastRun, nextRun sql.NullInt64
 		var lastStatus sql.NullString
 		var runCount, failCount int64
 		var enabled bool
 
-		if err := rows.Scan(&taskID, &lastRun, &lastStatus, &runCount, &failCount, &enabled); err != nil {
+		if err := rows.Scan(&taskID, &lastRun, &nextRun, &lastStatus, &runCount, &failCount, &enabled); err != nil {
 			continue
 		}
 
 		// Update task if we have it
 		if task, ok := s.tasks[taskID]; ok {
 			task.Enabled = enabled
+			if nextRun.Valid {
+				s.nextRuns[taskID] = time.Unix(nextRun.Int64, 0)
+			}
 		}
 	}
 
@@ -354,68 +674,143 @@ func (s *Scheduler) checkMissedTasks() {
 	}
 
 	cutoff := time.Now().Add(-s.CatchUpWindow).Unix()
-
-	query := `
-SELECT id, last_run, schedule
-FROM scheduler_tasks
-WHERE enabled = 1 AND (last_run IS NULL OR last_run < ?)
-`
+	now := time.Now().Unix()
+	query := `SELECT id, next_run, last_status FROM scheduler_tasks WHERE enabled = 1`
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rows, err := db.QueryContext(ctx, query, cutoff)
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		log.Printf("Scheduler: failed to check missed tasks: %v", err)
 		return
 	}
 	defer func() { _ = rows.Close() }()
 
-	var missedTasks []string
+	type missedTask struct {
+		task      *Task
+		scheduled int64
+	}
+	var missedTasks []missedTask
 	for rows.Next() {
 		var taskID string
-		var lastRun sql.NullInt64
-		var schedule string
+		var nextRun sql.NullInt64
+		var lastStatus sql.NullString
 
-		if err := rows.Scan(&taskID, &lastRun, &schedule); err != nil {
+		if err := rows.Scan(&taskID, &nextRun, &lastStatus); err != nil {
 			continue
 		}
 
-		// Check if task should have run within catch-up window
-		if task, ok := s.tasks[taskID]; ok {
-			missedTasks = append(missedTasks, task.ID)
+		if task, ok := s.tasks[taskID]; ok && task.Enabled {
+			if lastStatus.Valid && lastStatus.String == "interrupted" {
+				scheduled := cutoff
+				if nextRun.Valid {
+					scheduled = nextRun.Int64
+				}
+				missedTasks = append(missedTasks, missedTask{task: task, scheduled: scheduled})
+			} else if nextRun.Valid && nextRun.Int64 <= now && nextRun.Int64 >= cutoff {
+				missedTasks = append(missedTasks, missedTask{task: task, scheduled: nextRun.Int64})
+			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		log.Printf("Scheduler: failed to read missed tasks: %v", err)
+		return
+	}
+	sort.Slice(missedTasks, func(i, j int) bool { return missedTasks[i].scheduled < missedTasks[j].scheduled })
 
-	// Run missed tasks
-	for _, taskID := range missedTasks {
-		if task, ok := s.tasks[taskID]; ok {
-			log.Printf("Scheduler: Running missed task '%s'", task.Name)
-			go s.runTask(task)
-		}
+	// Run missed tasks serially in the order of their original due time.
+	if len(missedTasks) > 0 {
+		s.taskWG.Add(1)
+		go func() {
+			defer s.taskWG.Done()
+			for _, missed := range missedTasks {
+				log.Printf("Scheduler: Running missed task '%s'", missed.task.Name)
+				s.runTask(missed.task)
+			}
+		}()
+	}
+}
+
+func (s *Scheduler) persistNextRun(taskID string, nextRun time.Time) {
+	db := s.database()
+	if db == nil || nextRun.IsZero() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, `UPDATE scheduler_tasks SET next_run = ? WHERE id = ?`, nextRun.Unix(), taskID); err != nil {
+		log.Printf("Scheduler: failed to persist next run for task %s: %v", taskID, err)
 	}
 }
 
 // runTask executes a task and records the result in scheduler_history per AI.md PART 10.
 func (s *Scheduler) runTask(task *Task) {
+	if !s.acquireTaskLock(task) {
+		return
+	}
 	startTime := time.Now()
 	log.Printf("DEBUG scheduler task started: %s", task.ID)
 
 	// Record Prometheus metrics for observability (AI.md PART 18)
 	RecordTaskStart(task.ID)
 
-	// Execute the task. A recover here keeps one misbehaving task from
-	// crashing the whole process — runTask is invoked both from gocron's
-	// own goroutines and directly via `go s.runTask(task)` in
-	// checkMissedTasks, and an unrecovered panic on either path is fatal.
+	// Execute each attempt in an isolated panic boundary and enforce its configured deadline.
 	var err error
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				err = fmt.Errorf("panic: %v", r)
-				log.Printf("Scheduler: Task '%s' panicked: %v\n%s", task.Name, r, debug.Stack())
-			}
+	maxRetries := 0
+	if task.RetryOnFail {
+		maxRetries = 3
+	}
+	retryDelay := task.RetryDelay
+	if retryDelay <= 0 {
+		retryDelay = 5 * time.Minute
+	}
+	timeout := task.Timeout
+	if timeout <= 0 {
+		timeout = time.Hour
+	}
+	deadline := startTime.Add(timeout)
+	timedOut := false
+	var timedOutResult <-chan error
+	for attempt := 0; ; attempt++ {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			err = fmt.Errorf("task exceeded overall timeout %s", timeout)
+			break
+		}
+		result := make(chan error, 1)
+		go func() {
+			var attemptErr error
+			defer func() {
+				if r := recover(); r != nil {
+					attemptErr = fmt.Errorf("panic: %v", r)
+					log.Printf("Scheduler: Task '%s' panicked: %v\n%s", task.Name, r, debug.Stack())
+				}
+				result <- attemptErr
+			}()
+			attemptErr = task.Fn()
 		}()
-		err = task.Fn()
-	}()
+		timer := time.NewTimer(remaining)
+		select {
+		case err = <-result:
+			timer.Stop()
+		case <-timer.C:
+			err = fmt.Errorf("task exceeded overall timeout %s", timeout)
+			timedOut = true
+			timedOutResult = result
+		}
+		if timedOut {
+			break
+		}
+		if err == nil || attempt >= maxRetries {
+			break
+		}
+		delay := retryDelay * time.Duration(1<<attempt)
+		log.Printf("WARN scheduler task retry: %s attempt %d/%d in %s: %v", task.ID, attempt+1, maxRetries, delay, err)
+		if delay >= time.Until(deadline) {
+			err = fmt.Errorf("task deadline exceeded before retry: %w", err)
+			break
+		}
+		time.Sleep(delay)
+	}
 
 	duration := time.Since(startTime)
 	durationMs := duration.Milliseconds()
@@ -433,15 +828,63 @@ func (s *Scheduler) runTask(task *Task) {
 	}
 
 	if s.database() != nil {
+		var timeoutRunFinished chan struct{}
+		if timedOut {
+			timeoutRunFinished = make(chan struct{})
+			go s.releaseTimedOutTaskLock(task.ID, s.nodeID, timedOutResult, timeoutRunFinished)
+			defer close(timeoutRunFinished)
+		}
 		// Update the task summary row
-		s.updateTaskRun(task.ID, status, errMsg)
+		if !s.updateTaskRun(task.ID, s.nodeID, status, errMsg, !timedOut) {
+			log.Printf("WARN scheduler task result discarded after lock ownership changed: %s", task.ID)
+			return
+		}
 		// Append a row to scheduler_history (AI.md PART 10)
 		s.appendHistory(task.ID, startTime, status, errMsg, durationMs)
+		s.mu.RLock()
+		nextRun := s.nextRuns[task.ID]
+		s.mu.RUnlock()
+		s.persistNextRun(task.ID, nextRun)
 	}
 
 	if status == TaskStatusFailed && s.OnFailure != nil {
 		s.OnFailure(task, err)
 	}
+}
+
+func (s *Scheduler) acquireTaskLock(task *Task) bool {
+	db := s.database()
+	if db == nil {
+		return true
+	}
+	timeout := task.Timeout
+	if timeout <= 0 {
+		timeout = time.Hour
+	}
+	lease := 2 * timeout
+	if lease < 10*time.Minute {
+		lease = 10 * time.Minute
+	}
+	now := time.Now().Unix()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result, err := db.ExecContext(ctx, `UPDATE scheduler_tasks
+SET locked_by = ?, locked_at = ?, last_status = CASE WHEN locked_by IS NOT NULL THEN 'interrupted' ELSE last_status END
+WHERE id = ? AND (locked_by IS NULL OR locked_at < ? - ?)`, s.nodeID, now, task.ID, now, int64(lease.Seconds()))
+	if err != nil {
+		log.Printf("Scheduler: failed to acquire lock for task %s: %v", task.ID, err)
+		return false
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed != 1 {
+		return false
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE scheduler_tasks SET last_status = 'running', last_error = NULL WHERE id = ? AND locked_by = ?`, task.ID, s.nodeID); err != nil {
+		log.Printf("Scheduler: failed to mark task %s running: %v", task.ID, err)
+		_, _ = db.ExecContext(ctx, `UPDATE scheduler_tasks SET locked_by = NULL, locked_at = NULL WHERE id = ? AND locked_by = ?`, task.ID, s.nodeID)
+		return false
+	}
+	return true
 }
 
 // appendHistory inserts a run record into scheduler_history.
@@ -462,7 +905,7 @@ VALUES (?, ?, strftime('%s', 'now'), ?, ?, ?)
 }
 
 // updateTaskRun updates the task run status in database
-func (s *Scheduler) updateTaskRun(taskID string, status TaskStatus, errMsg string) {
+func (s *Scheduler) updateTaskRun(taskID, lockOwner string, status TaskStatus, errMsg string, releaseLock bool) bool {
 	var query string
 	var args []interface{}
 
@@ -472,10 +915,24 @@ UPDATE scheduler_tasks SET
     last_run    = strftime('%s', 'now'),
     last_status = ?,
     last_error  = NULL,
-    run_count   = run_count + 1
-WHERE id = ?
+    run_count   = run_count + 1,
+    locked_by   = NULL,
+    locked_at   = NULL
+WHERE id = ? AND locked_by = ?
 `
-		args = []interface{}{status, taskID}
+		args = []interface{}{status, taskID, lockOwner}
+	} else if releaseLock {
+		query = `
+UPDATE scheduler_tasks SET
+    last_run    = strftime('%s', 'now'),
+    last_status = ?,
+    last_error  = ?,
+    fail_count  = fail_count + 1,
+    locked_by   = NULL,
+    locked_at   = NULL
+WHERE id = ? AND locked_by = ?
+`
+		args = []interface{}{status, errMsg, taskID, lockOwner}
 	} else {
 		query = `
 UPDATE scheduler_tasks SET
@@ -483,15 +940,35 @@ UPDATE scheduler_tasks SET
     last_status = ?,
     last_error  = ?,
     fail_count  = fail_count + 1
-WHERE id = ?
+WHERE id = ? AND locked_by = ?
 `
-		args = []interface{}{status, errMsg, taskID}
+		args = []interface{}{status, errMsg, taskID, lockOwner}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := s.database().ExecContext(ctx, query, args...); err != nil {
+	result, err := s.database().ExecContext(ctx, query, args...)
+	if err != nil {
 		log.Printf("Scheduler: failed to update task run state: %v", err)
+		return false
+	}
+	changed, err := result.RowsAffected()
+	return err == nil && changed == 1
+}
+
+func (s *Scheduler) releaseTimedOutTaskLock(taskID, lockOwner string, result <-chan error, stateWritten <-chan struct{}) {
+	if result != nil {
+		<-result
+	}
+	<-stateWritten
+	db := s.database()
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, `UPDATE scheduler_tasks SET locked_by=NULL, locked_at=NULL WHERE id=? AND locked_by=? AND last_status='failed'`, taskID, lockOwner); err != nil {
+		log.Printf("Scheduler: failed to release completed timed-out task lock %s: %v", taskID, err)
 	}
 }
 
@@ -507,9 +984,9 @@ func (s *Scheduler) EnableTask(taskID string) error {
 
 	task.Enabled = true
 
-	// Add to gocron if scheduler is running
+	// Initialize the next run if scheduler is running.
 	if s.running {
-		if _, exists := s.jobs[taskID]; !exists {
+		if _, exists := s.nextRuns[taskID]; !exists {
 			if err := s.scheduleTask(task); err != nil {
 				return err
 			}
@@ -535,16 +1012,13 @@ func (s *Scheduler) DisableTask(taskID string) error {
 	if !ok {
 		return fmt.Errorf("task not found: %s", taskID)
 	}
+	if !task.Skippable {
+		return fmt.Errorf("task cannot be disabled: %s", taskID)
+	}
 
 	task.Enabled = false
 
-	// Remove from gocron
-	if job, exists := s.jobs[taskID]; exists {
-		if err := s.sched.RemoveJob(job.ID()); err != nil {
-			log.Printf("Scheduler: failed to remove job %s: %v", taskID, err)
-		}
-		delete(s.jobs, taskID)
-	}
+	delete(s.nextRuns, taskID)
 
 	// Update database (best-effort; in-memory task state is authoritative)
 	if s.database() != nil {
@@ -565,13 +1039,16 @@ func (s *Scheduler) RunNow(taskID string) error {
 	if !ok {
 		return fmt.Errorf("task not found: %s", taskID)
 	}
+	if !task.Enabled {
+		return fmt.Errorf("task is disabled: %s", taskID)
+	}
 
 	go s.runTask(task)
 	return nil
 }
 
 // Status returns a map of task ID to TaskState for all registered tasks.
-// Populates NextRun and LastRun from live gocron job handles per AI.md PART 18.
+// Populates NextRun and LastRun from the scheduler state.
 func (s *Scheduler) Status() map[string]TaskState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -584,13 +1061,11 @@ func (s *Scheduler) Status() map[string]TaskState {
 			Schedule: task.Schedule,
 			Enabled:  task.Enabled,
 		}
-		if job, ok := s.jobs[id]; ok {
-			if next, err := job.NextRun(); err == nil && !next.IsZero() {
-				state.NextRun = &next
-			}
-			if last, err := job.LastRunStartedAt(); err == nil && !last.IsZero() {
-				state.LastRun = &last
-			}
+		if next := s.nextRuns[id]; !next.IsZero() {
+			state.NextRun = &next
+		}
+		if last := s.lastRuns[id]; !last.IsZero() {
+			state.LastRun = &last
 		}
 		out[id] = state
 	}

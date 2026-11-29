@@ -551,8 +551,9 @@
     "tokens_rotate_confirm": "Erneuerung des Tokens bestätigen",
     "tokens_revoke_confirm": "Widerruf des Tokens bestätigen",
     "tokens_revoke_primary": "Primäres Token widerrufen",
-    "tokens_revoke_primary_warning": "Dadurch werden deine Identität sowie alle {tokens} Tokens und {resources} Ressourcen dauerhaft gelöscht.",
-    "tokens_revoke_primary_confirm": "Gib zur Bestätigung der Löschung die letzten vier Zeichen deines primären Tokens ein.",
+    "tokens_revoke_primary_warning": "Dadurch werden deine Identität, {tokens} verknüpfte Tokens und {resources} Ressourcen dauerhaft gelöscht, einschließlich der Ressourcen, die mit einem verknüpften Token erstellt wurden.",
+    "tokens_revoke_primary_confirm": "Gib die letzten 4 Zeichen deines primären Tokens ({last4}) ein, um die Löschung zu bestätigen.",
+    "tokens_revoke_primary_action": "Primäres Token widerrufen und alles löschen",
     "tokens_revoke_primary_invalid": "Die Bestätigung stimmt nicht überein. Es wurde nichts gelöscht.",
     "tokens_revoke_primary_success": "Eigentümer und Tokens wurden gelöscht."
   },

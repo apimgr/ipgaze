@@ -26,9 +26,7 @@ type ThemePalette struct {
 
 // ThemePaletteDark is the default dark-mode color palette (Dracula-based),
 // the literal values given in AI.md PART 16 "Themes (NON-NEGOTIABLE)" and
-// matched by the "CSS Variable Reference" section, except Muted (see its
-// field comment below — adjusted to satisfy AI.md's own 4.5:1 WCAG AA
-// requirement, which the spec's literal stock Dracula value fails).
+// matched by the "CSS Variable Reference" section.
 var ThemePaletteDark = ThemePalette{
 	Background: "#282a36",
 	Foreground: "#f8f8f2",
@@ -42,12 +40,7 @@ var ThemePaletteDark = ThemePalette{
 	Surface:    "#2b2d3a",
 	SurfaceAlt: "#21222c",
 	Border:     "#44475a",
-	// Lightened from Dracula's stock #6272a4 (3.03:1 against Background,
-	// below WCAG AA's 4.5:1 for normal text) to #8894ba (4.74:1) — same
-	// hue/muted-blue-gray character, sufficient contrast for label/caption
-	// text that uses this role directly (see AI.md PART 16 "Accessibility"
-	// "Color Contrast — Minimum 4.5:1 for normal text").
-	Muted: "#8894ba",
+	Muted: "#939fcc",
 }
 
 // ThemePaletteLight is the light-mode color palette (GitHub-Light-based),

@@ -119,6 +119,36 @@ func TestOpenAPICoversEveryRegisteredRoute(t *testing.T) {
 	}
 }
 
+func TestRegisteredPathParamsMatchRequiredPlaceholders(t *testing.T) {
+	for _, route := range routeRegistry("en") {
+		if routePlaceholder.MatchString(route.Path) {
+			validatePathParams(route.Path, route.PathParams)
+		}
+	}
+
+	route := Route{Path: "/items/{item_id}", PathParams: Schema{Type: "object", Properties: map[string]Schema{"item_id": {Type: "string"}}, Required: []string{"item_id"}}}
+	validatePathParams(route.Path, route.PathParams)
+	if got := routePathParameters(route); len(got) != 1 || got[0].Name != "item_id" || got[0].In != "path" || !got[0].Required {
+		t.Fatalf("routePathParameters() = %#v", got)
+	}
+}
+
+func TestPathParamsRejectMissingOrOptionalPlaceholder(t *testing.T) {
+	for _, schema := range []Schema{
+		{Type: "object", Properties: map[string]Schema{"other": {Type: "string"}}, Required: []string{"other"}},
+		{Type: "object", Properties: map[string]Schema{"id": {Type: "string"}}},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("validatePathParams accepted invalid schema %#v", schema)
+				}
+			}()
+			validatePathParams("/items/{id}", schema)
+		}()
+	}
+}
+
 // TestOpenAPIDocumentsNoUnregisteredRoute fails when the OpenAPI document
 // describes an endpoint the router does not serve, and when an INTERNAL route
 // leaks into the specification.

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -312,21 +313,23 @@ func TestApplyBackupRetention_CleansUnclassifiedAndCapsIncrementals(t *testing.T
 	}
 }
 
-func TestBackupDiskSpaceExceeded_UsesRealFilesystem(t *testing.T) {
+func TestBackupDiskSpaceExceeded_BelowThreshold(t *testing.T) {
 	dir := t.TempDir()
-	// The real filesystem underlying t.TempDir() should have well under 100%
-	// usage in any sane test environment, so this should not skip.
-	skip, reason := backupDiskSpaceExceeded(dir, 90, nil)
+	skip, reason := backupDiskSpaceExceededWithUsage(dir, 90, nil, func(string) (uint64, int, error) {
+		return 1 << 30, 89, nil
+	})
 	if skip {
-		t.Errorf("did not expect disk space to be exceeded in test env: %s", reason)
+		t.Errorf("did not expect disk space to be exceeded below threshold: %s", reason)
 	}
 }
 
 func TestBackupDiskSpaceExceeded_InvalidThresholdDefaultsTo90(t *testing.T) {
 	dir := t.TempDir()
-	skip, _ := backupDiskSpaceExceeded(dir, 0, nil)
-	if skip {
-		t.Error("did not expect disk space to be exceeded with default threshold")
+	skip, reason := backupDiskSpaceExceededWithUsage(dir, 0, nil, func(string) (uint64, int, error) {
+		return 1 << 30, 91, nil
+	})
+	if !skip || !strings.Contains(reason, "threshold 90%") {
+		t.Errorf("invalid threshold result = (%t, %q), want skipped at default threshold 90%%", skip, reason)
 	}
 }
 

@@ -77,7 +77,7 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 						continue
 					}
 					matched++
-					if !inventory.routes[registeredKey] && !(inventory.name == "AI.md template" && project[registeredKey]) {
+					if !inventory.routes[registeredKey] && (inventory.name != "AI.md template" || !project[registeredKey]) {
 						t.Errorf("%s ALL prefix %s has unlisted runtime route %s", inventory.name, path, registeredKey)
 					}
 				}
@@ -177,14 +177,18 @@ func TestInternalRoutesStayOutOfPublicDiscoveryAndProtocols(t *testing.T) {
 	}
 }
 
-func readRouteInventory(filename string, idea bool) (map[string]bool, error) {
+func readRouteInventory(filename string, idea bool) (routes map[string]bool, retErr error) {
 	file, err := os.Open(filename)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); retErr == nil {
+			retErr = err
+		}
+	}()
 
-	routes := map[string]bool{}
+	routes = map[string]bool{}
 	var header []string
 	pathColumn, methodColumn := -1, -1
 	fenced, inIdeaRoutes := false, !idea
@@ -212,11 +216,6 @@ func readRouteInventory(filename string, idea bool) (map[string]bool, error) {
 			continue
 		}
 		if !idea {
-			if strings.Contains(line, "All browser-emitted reports — CSP, NEL, deprecation, intervention, crash, default") {
-				for _, reportType := range []string{"csp", "nel", "deprecation", "intervention", "crash", "default"} {
-					addInlineOperations(routes, "POST /api/{api_version}/server/reports/"+reportType)
-				}
-			}
 			for _, operation := range []string{
 				"POST /announcements/dismiss", "POST /server/ccpa", "POST /server/consent", "POST /server/contact",
 			} {

@@ -3,7 +3,7 @@
 // Tier 3 of AI.md PART 28 "Browser E2E Testing": a real Chromium with
 // JavaScript enabled. These tests cover the enhanced behaviour layered on top
 // of the server-rendered pages, plus the universal requirements the spec puts
-// on every project — zero console errors, zero failed asset requests, working
+// on every project — zero console errors or warnings, zero failed asset requests, working
 // theme switching with real computed-style changes, and a usable 375x812
 // mobile layout.
 package e2e
@@ -22,13 +22,38 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
+var browserPagePaths = []string{
+	"/",
+	"/server",
+	"/server/about",
+	"/server/help",
+	"/server/help/mcp",
+	"/server/privacy",
+	"/server/terms",
+	"/server/contact",
+	"/server/dpo",
+	"/server/security",
+	"/server/security/policy",
+	"/server/security/thanks",
+	"/server/healthz",
+	"/healthz",
+	"/server/preferences",
+	"/server/preferences/tokens",
+	"/server/preferences/sync",
+	"/server/docs/swagger",
+	"/server/docs/graphql",
+	"/debug/components",
+	"/debug/error500",
+	"/definitely-not-a-real-page",
+}
+
 // pageWatcher collects the console errors and failed network requests a page
 // produced, which are the two "zero tolerance" signals of Tier 3.
 type pageWatcher struct {
-	mu             sync.Mutex
-	consoleErrors  []string
-	failedRequests []string
-	requestURLs    map[network.RequestID]string
+	mu              sync.Mutex
+	consoleProblems []string
+	failedRequests  []string
+	requestURLs     map[network.RequestID]string
 }
 
 // watchPage subscribes to the console and network events of a tab. Call it
@@ -41,10 +66,10 @@ func watchPage(t *testing.T, ctx context.Context) *pageWatcher {
 		switch ev := event.(type) {
 		case *runtime.EventExceptionThrown:
 			watcher.mu.Lock()
-			watcher.consoleErrors = append(watcher.consoleErrors, ev.ExceptionDetails.Error())
+			watcher.consoleProblems = append(watcher.consoleProblems, ev.ExceptionDetails.Error())
 			watcher.mu.Unlock()
 		case *runtime.EventConsoleAPICalled:
-			if ev.Type != runtime.APITypeError && ev.Type != runtime.APITypeAssert {
+			if ev.Type != runtime.APITypeError && ev.Type != runtime.APITypeAssert && ev.Type != runtime.APITypeWarning {
 				return
 			}
 			parts := make([]string, 0, len(ev.Args))
@@ -52,14 +77,14 @@ func watchPage(t *testing.T, ctx context.Context) *pageWatcher {
 				parts = append(parts, string(arg.Value))
 			}
 			watcher.mu.Lock()
-			watcher.consoleErrors = append(watcher.consoleErrors, strings.Join(parts, " "))
+			watcher.consoleProblems = append(watcher.consoleProblems, strings.Join(parts, " "))
 			watcher.mu.Unlock()
 		case *network.EventRequestWillBeSent:
 			watcher.mu.Lock()
 			watcher.requestURLs[ev.RequestID] = ev.Request.URL
 			watcher.mu.Unlock()
 		case *network.EventResponseReceived:
-			if ev.Response.Status < 400 {
+			if ev.Response.Status < 400 || ev.Type == network.ResourceTypeDocument {
 				return
 			}
 			watcher.mu.Lock()
@@ -88,8 +113,8 @@ func (w *pageWatcher) report(t *testing.T, page string) {
 	t.Helper()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, message := range w.consoleErrors {
-		t.Errorf("%s: console error: %s", page, message)
+	for _, message := range w.consoleProblems {
+		t.Errorf("%s: console error or warning: %s", page, message)
 	}
 	for _, message := range w.failedRequests {
 		t.Errorf("%s: failed request: %s", page, message)
@@ -100,7 +125,7 @@ func (w *pageWatcher) report(t *testing.T, page string) {
 func (w *pageWatcher) reset() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.consoleErrors = nil
+	w.consoleProblems = nil
 	w.failedRequests = nil
 }
 
@@ -108,30 +133,13 @@ func TestBrowserEveryPageLoadsCleanly(t *testing.T) {
 	ctx := newBrowserContext(t)
 	watcher := watchPage(t, ctx)
 
-	pages := []string{
-		"/",
-		"/server",
-		"/server/about",
-		"/server/help",
-		"/server/help/mcp",
-		"/server/privacy",
-		"/server/terms",
-		"/server/contact",
-		"/server/dpo",
-		"/server/security",
-		"/server/security/policy",
-		"/server/security/thanks",
-		"/server/healthz",
-		"/healthz",
-		"/server/preferences",
-		"/server/preferences/tokens",
-		"/server/preferences/sync",
-		"/server/docs/swagger",
-		"/server/docs/graphql",
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer e2e-debug-token"})); err != nil {
+		t.Fatalf("setting the isolated debug bearer token: %v", err)
 	}
 
-	for _, page := range pages {
+	for _, page := range browserPagePaths {
 		watcher.reset()
+		var issues []string
 		if err := chromedp.Run(ctx,
 			chromedp.Navigate(baseURL+page),
 			chromedp.WaitVisible("main", chromedp.ByQuery),
@@ -139,11 +147,210 @@ func TestBrowserEveryPageLoadsCleanly(t *testing.T) {
 			// enhancements asynchronously; give it a beat to fail loudly
 			// if it is going to.
 			chromedp.Sleep(500*time.Millisecond),
+			chromedp.Evaluate(`(() => {
+			  const issues = [];
+			  const text = document.body.innerText;
+			  const translationKey = text.match(/^[a-z][a-z_]*(?:\.[a-z][a-z_]*)+$/m);
+			  if (translationKey) issues.push('visible text contains translation key ' + translationKey[0]);
+			  const visibleContent = document.body.cloneNode(true);
+			  visibleContent.querySelectorAll('code, pre').forEach(element => element.remove());
+			  const placeholder = visibleContent.innerText.match(/undefined|null|NaN|\[object Object\]|\{\{|\bTODO\b/);
+			  if (placeholder) issues.push('visible text contains raw placeholder ' + placeholder[0]);
+			  document.querySelectorAll('select').forEach((control, index) => {
+			    if (control.options.length === 0) issues.push('select ' + index + ' has no options');
+			  });
+			  document.querySelectorAll('input:not([type=hidden]), select, textarea').forEach((control, index) => {
+			    const labelled = control.labels?.length || control.getAttribute('aria-label') || control.getAttribute('aria-labelledby');
+			    if (!labelled) issues.push('form control ' + index + ' has no label');
+			  });
+			  return issues;
+			})()`, &issues),
 		); err != nil {
 			t.Errorf("loading %s with JavaScript: %v", page, err)
 			continue
 		}
+		for _, issue := range issues {
+			t.Errorf("%s: %s", page, issue)
+		}
 		watcher.report(t, page)
+	}
+}
+
+func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
+	ctx := newBrowserContext(t)
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer e2e-debug-token"})); err != nil {
+		t.Fatalf("setting the isolated debug bearer token: %v", err)
+	}
+	viewports := []struct {
+		width  int64
+		height int64
+	}{
+		{width: 320, height: 640},
+		{width: 768, height: 1024},
+		{width: 1280, height: 800},
+	}
+	for _, theme := range []string{"dark", "light"} {
+		if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+			return network.SetCookie("theme", theme).WithURL(baseURL).Do(ctx)
+		})); err != nil {
+			t.Fatalf("setting %s theme cookie: %v", theme, err)
+		}
+		for _, viewport := range viewports {
+			for _, page := range browserPagePaths {
+				var issues []string
+				var componentIssues []string
+				err := chromedp.Run(ctx,
+					emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false),
+					chromedp.Navigate(baseURL+page),
+					chromedp.WaitVisible("main", chromedp.ByQuery),
+					chromedp.Sleep(300*time.Millisecond),
+					chromedp.Evaluate(`(() => {
+					  const issues = [];
+					  document.documentElement.style.setProperty('overflow-x', 'visible', 'important');
+					  document.body.style.setProperty('overflow-x', 'visible', 'important');
+					  if (document.documentElement.scrollWidth > window.innerWidth) {
+					    const offenders = [...document.querySelectorAll('body *')].filter(element => element.scrollWidth > element.clientWidth + 1).slice(0, 4).map(element => element.tagName.toLowerCase() + '.' + (typeof element.className === 'string' ? element.className.trim().replace(/\s+/g, '.') : '') + ':' + element.clientWidth + '/' + element.scrollWidth);
+					    issues.push('horizontal overflow: ' + document.documentElement.scrollWidth + 'px > ' + window.innerWidth + 'px; ' + offenders.join(', '));
+					  }
+					  const theme = document.documentElement.className.match(/theme-(dark|light|auto)/)?.[1];
+					  if (theme !== '`+theme+`') issues.push('rendered theme is ' + theme + ', want `+theme+`');
+					  for (const element of document.querySelectorAll('body *')) {
+					    if (element.matches('.sr-only, .skip-link:not(:focus)') || element.closest('[hidden], [popover]:not(:popover-open), #graphiql') || element.parentElement?.closest('.table-wrapper, .code-block, .onion-address, .i2p-address, .copy-value')) continue;
+					    const style = getComputedStyle(element);
+					    const box = element.getBoundingClientRect();
+					    if (style.display === 'none' || style.visibility === 'hidden' || box.width === 0 || box.height === 0) continue;
+					    if (style.position === 'fixed') continue;
+					    if (box.left < -1 || box.right > window.innerWidth + 1) {
+					        const scrollBox = element.closest('.code-block');
+					        issues.push(element.tagName.toLowerCase() + (element.id ? '#' + element.id : '') + (element.className && typeof element.className === 'string' ? '.' + element.className.trim().replace(/\s+/g, '.') : '') + ' extends beyond the viewport (' + Math.round(box.right) + 'px right edge; ' + (element.getAttribute('href') || '') + '; parent ' + (scrollBox ? Math.round(scrollBox.getBoundingClientRect().width) + 'px/' + scrollBox.scrollWidth : 'none') + ')');
+					      break;
+					    }
+					  }
+					  return issues;
+					})()`, &issues),
+					chromedp.Evaluate(`(() => {
+					  const issues = [];
+					  const visible = element => {
+					    const style = getComputedStyle(element);
+					    const box = element.getBoundingClientRect();
+						return style.display !== 'none' && style.visibility !== 'hidden' && Number.parseFloat(style.opacity) > 0 && box.width > 0 && box.height > 0;
+					  };
+					const boxes = [...document.querySelectorAll('h1,h2,h3,h4,p,label,button,a,input,select,textarea,[role],.hub-link')]
+					    .filter(element => visible(element) && !element.matches('.sr-only, .skip-link:not(:focus), .nav-checkbox, .toggle input') && !element.closest('.cookie-banner'));
+					  for (let i = 0; i < boxes.length; i++) {
+					    for (let j = i + 1; j < boxes.length; j++) {
+					      const first = boxes[i], second = boxes[j];
+					      if (first.contains(second) || second.contains(first)) continue;
+					      if (first.closest('dialog[open], [popover]:popover-open, .drawer, .toast, .cookie-banner, #graphiql') || second.closest('dialog[open], [popover]:popover-open, .drawer, .toast, .cookie-banner, #graphiql')) continue;
+					      const a = first.getBoundingClientRect(), b = second.getBoundingClientRect();
+					      if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) {
+			        const describe = element => element.tagName.toLowerCase() + (element.id ? '#' + element.id : '') + (typeof element.className === 'string' && element.className ? '.' + element.className.trim().replace(/\s+/g, '.') : '');
+			        issues.push(describe(first) + ' overlaps ' + describe(second));
+					        i = boxes.length;
+					        break;
+					      }
+					    }
+					  }
+				  for (const control of document.querySelectorAll('a,button,input,select,textarea,[contenteditable="true"],[role=switch],[role=radio],[role=tab]')) {
+				    if (!visible(control) || control.matches('.toggle input, .skip-link:not(:focus), .nav-checkbox, #graphiql textarea')) continue;
+					const hitArea = control.closest('.toggle, .check') || control;
+				    const box = hitArea.getBoundingClientRect();
+				    const small = window.innerWidth >= 768 && [...control.classList].some(name => name === 'sm' || name.endsWith('-sm'));
+					    const minimum = window.innerWidth < 768 ? 44 : 24;
+				    if (box.width < minimum || box.height < minimum) {
+						issues.push(control.tagName.toLowerCase() + (control.id ? '#' + control.id : '') + (control.className && typeof control.className === 'string' ? '.' + control.className.trim().replace(/\s+/g, '.') : '') + ' hit area ' + Math.round(box.width) + 'x' + Math.round(box.height) + ' is smaller than ' + minimum + 'x' + minimum + ' CSS px (' + (control.innerText || control.getAttribute('aria-label') || control.getAttribute('href') || '') .trim().slice(0, 40) + '; parent ' + (control.parentElement?.className || control.parentElement?.tagName) + ')');
+				      break;
+				    }
+				  }
+				  const color = value => {
+				    const match = value.match(/rgba?\(\s*([\d.]+)[, ]+\s*([\d.]+)[, ]+\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/);
+				    return match ? [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])] : null;
+				  };
+				  const blend = (front, back) => front.map((channel, index) => channel * front[3] + back[index] * (1 - front[3]));
+				  const background = element => {
+				    let result = [255, 255, 255];
+				    for (let current = element; current; current = current.parentElement) {
+				      const parsed = color(getComputedStyle(current).backgroundColor);
+				      if (parsed && parsed[3] > 0) {
+				        result = blend(parsed, result);
+				        if (parsed[3] === 1) break;
+				      }
+				    }
+				    return result;
+				  };
+			  const luminance = rgb => rgb.slice(0, 3).map(value => {
+			    const channel = value / 255;
+			    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+			  }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+			  const ratio = (one, two) => {
+			    const values = [luminance(one), luminance(two)].sort((a, b) => b - a);
+			    return (values[0] + 0.05) / (values[1] + 0.05);
+			  };
+			  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+			  while (walker.nextNode()) {
+			    const node = walker.currentNode;
+			    if (!node.nodeValue.trim() || !visible(node.parentElement)) continue;
+			    const element = node.parentElement;
+			    const foreground = color(getComputedStyle(element).color);
+			    if (!foreground) continue;
+			    const style = getComputedStyle(element);
+			    const size = Number.parseFloat(style.fontSize);
+			    const large = size >= 24 || (size >= 18.66 && Number.parseInt(style.fontWeight, 10) >= 700);
+			    if (ratio(foreground, background(element)) < (large ? 3 : 4.5)) {
+				      issues.push('text contrast ' + ratio(foreground, background(element)).toFixed(2) + ':1 below WCAG for ' + element.tagName.toLowerCase() + (element.className && typeof element.className === 'string' ? '.' + element.className.trim().replace(/\s+/g, '.') : '') + ' color ' + getComputedStyle(element).color + ' bg ' + background(element).map(Math.round).join(',') + ': ' + node.nodeValue.trim().slice(0, 40));
+			      break;
+			    }
+			  }
+			  for (const control of document.querySelectorAll('.toggle-track, button, .btn, [role=tab], [role=radio]')) {
+			    if (!visible(control)) continue;
+			    const style = getComputedStyle(control);
+			    for (const side of ['Top', 'Right', 'Bottom', 'Left']) {
+			      const width = Number.parseFloat(style['border' + side + 'Width']);
+			      const border = color(style['border' + side + 'Color']);
+				      if (width > 0 && border && border[3] > 0 && ratio(border, background(control.parentElement || control)) < 3) {
+				        issues.push('component border contrast ' + ratio(border, background(control.parentElement || control)).toFixed(2) + ':1 for ' + control.tagName.toLowerCase() + (control.className && typeof control.className === 'string' ? '.' + control.className.trim().replace(/\s+/g, '.') : '') + ' border-' + side.toLowerCase());
+			        break;
+			      }
+			    }
+			  }
+			  const cards = [...document.querySelectorAll('section.section-card')].filter(visible);
+			  for (let i = 0; i < cards.length; i++) {
+			    for (let j = i + 1; j < cards.length; j++) {
+			      if (cards[i].parentElement !== cards[j].parentElement) continue;
+			      const a = cards[i].getBoundingClientRect(), b = cards[j].getBoundingClientRect();
+			      const horizontalOverlap = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+			      const verticalOverlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+			      const gap = horizontalOverlap > 0 ? Math.max(a.top, b.top) - Math.min(a.bottom, b.bottom) : Math.max(a.left, b.left) - Math.min(a.right, b.right);
+			      if ((horizontalOverlap > 0 || verticalOverlap > 0) && gap < 24) {
+			        issues.push('sibling cards are separated by less than 24 CSS px');
+			        i = cards.length;
+			        break;
+			      }
+			    }
+			  }
+			  for (const row of document.querySelectorAll('.actions, .preferences-actions')) {
+			    if (visible(row) && Number.parseFloat(getComputedStyle(row).marginBlockEnd) < 24) {
+			      issues.push('button row has less than 24 CSS px following spacing');
+			      break;
+			    }
+			  }
+			  const shifts = performance.getEntriesByType('layout-shift').reduce((sum, entry) => sum + (entry.hadRecentInput ? 0 : entry.value), 0);
+			  if (shifts >= 0.1) issues.push('cumulative layout shift is ' + shifts + ', must be below 0.1');
+			  return issues;
+			})()`, &componentIssues),
+				)
+				if err != nil {
+					t.Errorf("loading %s theme page %s at %dx%d: %v", theme, page, viewport.width, viewport.height, err)
+					continue
+				}
+				for _, issue := range issues {
+					t.Errorf("%s theme page %s at %dx%d: %s", theme, page, viewport.width, viewport.height, issue)
+				}
+				for _, issue := range componentIssues {
+					t.Errorf("%s theme page %s at %dx%d: %s", theme, page, viewport.width, viewport.height, issue)
+				}
+			}
+		}
 	}
 }
 
@@ -197,22 +404,18 @@ func TestBrowserSpecificIPLookupRendersAddress(t *testing.T) {
 func TestBrowserCopyButtonGivesFeedback(t *testing.T) {
 	ctx := newBrowserContext(t)
 
-	var expectedLabel, classAfter, labelAfter string
+	var expectedLabel, labelAfter string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/"),
 		chromedp.WaitVisible(".copy-btn", chromedp.ByQuery),
 		chromedp.AttributeValue(".copy-btn", "data-copied-label", &expectedLabel, nil, chromedp.ByQuery),
 		chromedp.Click(".copy-btn", chromedp.ByQuery),
 		chromedp.Sleep(300*time.Millisecond),
-		chromedp.AttributeValue(".copy-btn", "class", &classAfter, nil, chromedp.ByQuery),
-		chromedp.Text(".copy-btn .copy-text", &labelAfter, chromedp.ByQuery),
+		chromedp.Text(".copy-btn", &labelAfter, chromedp.ByQuery),
 	); err != nil {
 		t.Fatalf("clicking the copy button: %v", err)
 	}
-	if !strings.Contains(classAfter, "copied") {
-		t.Errorf("copy button class after click is %q, want it to include \"copied\"", classAfter)
-	}
-	if strings.TrimSpace(labelAfter) != strings.TrimSpace(expectedLabel) {
+	if !strings.Contains(strings.TrimSpace(labelAfter), strings.TrimSpace(expectedLabel)) {
 		t.Errorf("copy button label after click is %q, want %q", labelAfter, expectedLabel)
 	}
 }
@@ -312,7 +515,7 @@ func TestBrowserMobileViewportHasNoHorizontalScroll(t *testing.T) {
 			chromedp.WaitVisible("main", chromedp.ByQuery),
 			chromedp.Evaluate(`document.documentElement.scrollWidth - document.documentElement.clientWidth`, &overflow),
 			chromedp.Evaluate(`(() => {
-				const burger = document.querySelector('.nav-burger');
+				const burger = document.querySelector('.nav-toggle');
 				if (!burger) { return false; }
 				const box = burger.getBoundingClientRect();
 				return box.width > 0 && box.height > 0;
@@ -367,8 +570,8 @@ func TestBrowserOwnerTokenIssueAndLinkedTokenFormsWork(t *testing.T) {
 	var primaryShown, linkedShown bool
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/"),
-		chromedp.WaitVisible(".consent-banner__btn--accept", chromedp.ByQuery),
-		chromedp.Click(".consent-banner__btn--accept", chromedp.ByQuery),
+		chromedp.WaitVisible(".btn-accept", chromedp.ByQuery),
+		chromedp.Click(".btn-accept", chromedp.ByQuery),
 		chromedp.Navigate(baseURL+"/server/preferences/tokens"),
 		chromedp.WaitVisible(`form[action="/server/preferences/token/create"] button[type="submit"]`, chromedp.ByQuery),
 		chromedp.Click(`form[action="/server/preferences/token/create"] button[type="submit"]`, chromedp.ByQuery),
@@ -390,18 +593,18 @@ func TestBrowserOwnerTokenIssueAndLinkedTokenFormsWork(t *testing.T) {
 	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := chromedp.Run(waitCtx,
-		chromedp.WaitVisible("#linked-token-list article", chromedp.ByQuery),
+		chromedp.WaitVisible("#linked-token-list li", chromedp.ByQuery),
 		chromedp.Evaluate(`document.body.innerText.includes('e2e-browser-client')`, &linkedShown),
 	); err != nil {
 		var location string
 		var state struct {
-			URL          string `json:"url"`
-			ArticleCount int    `json:"articleCount"`
-			HasName      bool   `json:"hasName"`
+			URL        string `json:"url"`
+			TokenCount int    `json:"tokenCount"`
+			HasName    bool   `json:"hasName"`
 		}
-		_ = chromedp.Run(ctx, chromedp.Location(&location), chromedp.Evaluate(`({url: location.href, articleCount: document.querySelectorAll('#linked-token-list article').length, hasName: document.body.innerText.includes('e2e-browser-client')})`, &state))
+		_ = chromedp.Run(ctx, chromedp.Location(&location), chromedp.Evaluate(`({url: location.href, tokenCount: document.querySelectorAll('#linked-token-list li').length, hasName: document.body.innerText.includes('e2e-browser-client')})`, &state))
 		watcher.report(t, "owner-token browser flow")
-		t.Fatalf("linked token was not rendered within 10s (location %q, input %q, form valid %t, articles %d, name present %t): %v", location, linkedName, linkedFormValid, state.ArticleCount, state.HasName, err)
+		t.Fatalf("linked token was not rendered within 10s (location %q, input %q, form valid %t, tokens %d, name present %t): %v", location, linkedName, linkedFormValid, state.TokenCount, state.HasName, err)
 	}
 	if !primaryShown {
 		t.Error("new owner token was not revealed once after issuance")
@@ -434,5 +637,81 @@ func TestBrowserErrorPageIsThemedNotBlank(t *testing.T) {
 	}
 	if strings.TrimSpace(background) == "" || background == "rgba(0, 0, 0, 0)" {
 		t.Errorf("404 page is unthemed, computed background is %q", background)
+	}
+}
+
+func TestBrowserDebug500UsesThemedErrorPage(t *testing.T) {
+	ctx := newBrowserContext(t)
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer e2e-debug-token"})); err != nil {
+		t.Fatalf("setting the isolated debug bearer token: %v", err)
+	}
+	var title, body string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/debug/error500"),
+		chromedp.WaitVisible(".page-title", chromedp.ByQuery),
+		chromedp.Text(".page-title", &title, chromedp.ByQuery),
+		chromedp.Text("main", &body, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading the protected 500 page: %v", err)
+	}
+	if !strings.Contains(title, "500") {
+		t.Errorf("500 page heading is %q", title)
+	}
+	if strings.Contains(strings.ToLower(body), "goroutine") || strings.Contains(strings.ToLower(body), "stack trace") {
+		t.Errorf("500 page exposed internal diagnostics: %q", body)
+	}
+}
+
+func TestBrowserToggleTracksFitAtRequiredViewports(t *testing.T) {
+	ctx := newBrowserContext(t)
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer e2e-debug-token"})); err != nil {
+		t.Fatalf("setting the isolated debug bearer token: %v", err)
+	}
+
+	pages := []string{"/server/preferences", "/debug/components"}
+	viewports := []struct {
+		width  int64
+		height int64
+	}{
+		{width: 320, height: 640},
+		{width: 768, height: 1024},
+		{width: 1280, height: 800},
+	}
+
+	for _, page := range pages {
+		for _, viewport := range viewports {
+			var result struct {
+				Count  int      `json:"count"`
+				Issues []string `json:"issues"`
+			}
+			err := chromedp.Run(ctx,
+				emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false),
+				chromedp.Navigate(baseURL+page),
+				chromedp.WaitVisible("main", chromedp.ByQuery),
+				chromedp.Evaluate(`(() => {
+				  const tracks = [...document.querySelectorAll('.toggle-track')];
+				  const issues = [];
+				  tracks.forEach((track, index) => {
+				    const box = track.getBoundingClientRect();
+				    const thumb = track.querySelector('.toggle-thumb')?.getBoundingClientRect();
+				    if (box.width < 40 || box.height < 24) issues.push('track ' + index + ' is smaller than 40x24 CSS px');
+				    if (!thumb || thumb.width === 0 || thumb.height === 0 || thumb.left < box.left || thumb.top < box.top || thumb.right > box.right || thumb.bottom > box.bottom) {
+				      issues.push('thumb ' + index + ' is missing, collapsed, or outside its track');
+				    }
+				  });
+				  return {count: tracks.length, issues};
+			})()`, &result),
+			)
+			if err != nil {
+				t.Errorf("loading %s at %dx%d: %v", page, viewport.width, viewport.height, err)
+				continue
+			}
+			if result.Count == 0 {
+				t.Errorf("%s contains no toggle tracks at %dx%d", page, viewport.width, viewport.height)
+			}
+			for _, issue := range result.Issues {
+				t.Errorf("%s at %dx%d: %s", page, viewport.width, viewport.height, issue)
+			}
+		}
 	}
 }

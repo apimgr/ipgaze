@@ -27,6 +27,16 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   };
   const root = window.ReactDOM.createRoot(container);
+  const labelControls = function() {
+    let index = 0;
+    container.querySelectorAll('input, select, textarea').forEach(function(control) {
+      if (control.labels?.length || control.getAttribute('aria-label') || control.getAttribute('aria-labelledby')) { return; }
+      index += 1;
+      const hint = control.getAttribute('placeholder') || control.getAttribute('title');
+      control.setAttribute('aria-label', hint || 'GraphiQL control ' + index);
+    });
+  };
+  new MutationObserver(labelControls).observe(container, { childList: true, subtree: true });
   const render = function() {
     const theme = document.documentElement.classList.contains('theme-light') ? 'light' :
       document.documentElement.classList.contains('theme-auto') ? 'system' : 'dark';
@@ -35,6 +45,7 @@ document.addEventListener('DOMContentLoaded', function() {
       fetcher: fetcher,
       forcedTheme: theme
     }));
+    requestAnimationFrame(labelControls);
   };
 
   render();

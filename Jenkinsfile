@@ -391,7 +391,7 @@ pipeline {
                         -e CGO_ENABLED=0 \
                         -e GOFLAGS=-buildvcs=false \
                         casjaysdev/go:latest \
-                        sh -ec 'go vet ./... && staticcheck ./...'
+                        sh -ec 'shellcheck tests/*.sh && shfmt -d tests/*.sh && go vet ./... && staticcheck ./...'
                 '''
             }
         }

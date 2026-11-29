@@ -261,6 +261,23 @@ func TestRequiredHealthProbesFailWhenUnavailable(t *testing.T) {
 	}
 }
 
+func TestCheckDiskUsesAbsoluteFreeSpaceThreshold(t *testing.T) {
+	h := newTestHandler()
+	h.DiskPath = "/data"
+	h.DiskUsage = func(string) (uint64, int, error) {
+		return 128 * 1024 * 1024, 99, nil
+	}
+	if got := h.checkDisk(); got != "ok" {
+		t.Fatalf("checkDisk() = %q with 128 MiB free, want ok", got)
+	}
+	h.DiskUsage = func(string) (uint64, int, error) {
+		return 63 * 1024 * 1024, 10, nil
+	}
+	if got := h.checkDisk(); got != "error" {
+		t.Fatalf("checkDisk() = %q with 63 MiB free, want error", got)
+	}
+}
+
 func TestBuildHealthResponse_Basic(t *testing.T) {
 	h := newTestHandler()
 	h.ProjectName = "IPGaze"

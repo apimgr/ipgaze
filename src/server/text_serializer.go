@@ -112,7 +112,7 @@ func routeTextValue(route swagger.Route, raw json.RawMessage) any {
 	}
 	if route.Response != nil {
 		typeOfResponse := reflect.TypeOf(route.Response)
-		if typeOfResponse.Kind() == reflect.Ptr {
+		if typeOfResponse.Kind() == reflect.Pointer {
 			typeOfResponse = typeOfResponse.Elem()
 		}
 		if typeOfResponse.Kind() == reflect.Struct {
@@ -134,7 +134,7 @@ func primaryRouteValue(route swagger.Route, data any) (any, bool) {
 	if !value.IsValid() {
 		return nil, false
 	}
-	for value.Kind() == reflect.Ptr || value.Kind() == reflect.Interface {
+	for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
 		if value.IsNil() {
 			return nil, false
 		}
@@ -165,7 +165,7 @@ func writeRouteTextData(w http.ResponseWriter, data any, message string) {
 		message = "OK"
 	}
 	value := reflect.ValueOf(data)
-	for value.IsValid() && (value.Kind() == reflect.Ptr || value.Kind() == reflect.Interface) {
+	for value.IsValid() && (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) {
 		if value.IsNil() {
 			value = reflect.Value{}
 			break
@@ -184,7 +184,7 @@ func writeRouteTextData(w http.ResponseWriter, data any, message string) {
 		_, _ = fmt.Fprintf(w, "OK: %d items found\n", value.Len())
 		for i := 0; i < value.Len(); i++ {
 			item := value.Index(i)
-			if item.Kind() == reflect.Struct || (item.Kind() == reflect.Ptr && item.Elem().Kind() == reflect.Struct) {
+			if item.Kind() == reflect.Struct || (item.Kind() == reflect.Pointer && item.Elem().Kind() == reflect.Struct) {
 				if i > 0 {
 					_, _ = fmt.Fprintln(w)
 				}
@@ -202,7 +202,7 @@ func writeRouteTextData(w http.ResponseWriter, data any, message string) {
 }
 
 func writeRouteTextObject(w http.ResponseWriter, value reflect.Value, prefix string) {
-	for value.Kind() == reflect.Ptr || value.Kind() == reflect.Interface {
+	for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
 		if value.IsNil() {
 			return
 		}
@@ -237,7 +237,7 @@ func writeRouteTextObject(w http.ResponseWriter, value reflect.Value, prefix str
 }
 
 func writeRouteTextField(w http.ResponseWriter, name string, value reflect.Value, prefix string) {
-	if value.Kind() == reflect.Ptr || value.Kind() == reflect.Interface {
+	if value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
 		if value.IsNil() {
 			return
 		}
@@ -266,7 +266,7 @@ func writeRouteTextField(w http.ResponseWriter, name string, value reflect.Value
 }
 
 func routeTextScalar(value reflect.Value) any {
-	for value.IsValid() && (value.Kind() == reflect.Ptr || value.Kind() == reflect.Interface) {
+	for value.IsValid() && (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) {
 		if value.IsNil() {
 			return ""
 		}

@@ -34,6 +34,11 @@ ipgaze [flags]
 | `--maintenance data export --owner <prefix> [--output FILE]` | Write the owner's JSON data export (`0600` by default; `--output -` writes to stdout) |
 | `--maintenance data delete --owner <prefix> [--yes]` | Delete that owner's tokens and data in one transaction; confirmation requires the owner ID unless `--yes` is supplied |
 | `--maintenance compliance report` | Print standards/settings, owner/token/report counts, recent compliance events, last backup time, and audit integrity |
+| `--maintenance scheduler list` | List scheduled tasks and their persisted state (operator authorization required) |
+| `--maintenance scheduler show <id>` | Show one task's schedule, status, and run counts |
+| `--maintenance scheduler run <id>` | Run an enabled task immediately in the CLI process under the shared task lock |
+| `--maintenance scheduler enable <id>` / `--maintenance scheduler disable <id>` | Enable or disable a skippable task; writes `yaml.d/maintenance.yml` and updates live state |
+| `--maintenance scheduler history <id>` | Show recent persisted runs and results |
 
 | `--maintenance email test [--to ADDRESS]` | Send an authenticated SMTP test email; `--dry-run` previews and validates configured templates without sending |
 | `--maintenance tor <status|validate|restart|regenerate|vanity|import-keys>` | Inspect or manage the running Tor hidden service through its loopback-only control channel |
@@ -48,6 +53,14 @@ Scheduled backups create a verified full backup and a cumulative daily
 incremental. An incremental restore requires its referenced full backup in the
 same directory. Hourly incremental backups are disabled by default; see
 [configuration](configuration.md#backups).
+
+Scheduler maintenance commands require root/administrator access or a valid
+operator token. `scheduler run` builds the registered task context in the CLI
+process, takes the same persisted lock used by the server, records its result
+in `server.db`, and does not require the server to be running. Required tasks
+cannot be disabled. Task schedules, timezone, and catch-up window are
+configured under `server.scheduler`; see the
+[configuration guide](configuration.md#scheduler).
 
 ### Flags
 

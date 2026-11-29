@@ -551,8 +551,9 @@
     "tokens_rotate_confirm": "确认轮换令牌",
     "tokens_revoke_confirm": "确认撤销令牌",
     "tokens_revoke_primary": "撤销主令牌",
-    "tokens_revoke_primary_warning": "这将永久删除你的所有者身份、全部 {tokens} 个令牌和 {resources} 个资源。",
-    "tokens_revoke_primary_confirm": "输入主令牌的末四位字符以确认删除。",
+    "tokens_revoke_primary_warning": "这将永久删除你的所有者身份、{tokens} 个关联令牌和 {resources} 个资源，包括使用关联令牌创建的所有内容。",
+    "tokens_revoke_primary_confirm": "输入主令牌的末 4 位字符（{last4}）以确认删除。",
+    "tokens_revoke_primary_action": "撤销主令牌并删除所有内容",
     "tokens_revoke_primary_invalid": "确认内容不匹配，未删除任何内容。",
     "tokens_revoke_primary_success": "所有者和令牌已删除。"
   },

@@ -551,8 +551,9 @@
     "tokens_rotate_confirm": "Confirm token rotation",
     "tokens_revoke_confirm": "Confirm token revocation",
     "tokens_revoke_primary": "Revoke primary token",
-    "tokens_revoke_primary_warning": "This permanently deletes your owner identity, all {tokens} tokens, and all {resources} resources.",
-    "tokens_revoke_primary_confirm": "Type the last four characters of your primary token to confirm deletion.",
+    "tokens_revoke_primary_warning": "This permanently deletes your owner identity, {tokens} linked tokens, and {resources} resources, including anything created with a linked token.",
+    "tokens_revoke_primary_confirm": "Type the last 4 characters of your primary token ({last4}) to confirm deletion.",
+    "tokens_revoke_primary_action": "Revoke primary token and delete everything",
     "tokens_revoke_primary_invalid": "The confirmation did not match. Nothing was deleted.",
     "tokens_revoke_primary_success": "Owner and tokens deleted."
   },

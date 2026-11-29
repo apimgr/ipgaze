@@ -25,6 +25,21 @@ html.theme-light .graphiql-container {
   html.theme-auto .graphiql-container {
 %s  }
 }
+
+.graphiql {
+  min-width: 0;
+  max-width: 100%%;
+  overflow: hidden;
+}
+
+.graphiql button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.graphiql .graphiql-logo-link {
+  min-width: 44px;
+}
 `, graphiqlPaletteCSS(theme.ThemePaletteDark), graphiqlPaletteCSS(theme.ThemePaletteLight), graphiqlPaletteCSS(theme.ThemePaletteLight))
 }
 

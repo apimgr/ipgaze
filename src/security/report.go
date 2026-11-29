@@ -49,15 +49,40 @@ func CurrentSecurityID(db *dbstore.Store, now time.Time) (string, error) {
 // IsValidSecurityID validates a published token against current and live
 // previous installation secrets.
 func IsValidSecurityID(db *dbstore.Store, candidate string, now time.Time) (bool, error) {
+	_, valid, err := SecurityIDWindow(db, candidate, now)
+	return valid, err
+}
+
+// SecurityIDWindow returns the validated security-id's 48-hour window index.
+func SecurityIDWindow(db *dbstore.Store, candidate string, now time.Time) (int64, bool, error) {
+	if len(candidate) != 16 {
+		return 0, false, nil
+	}
 	current, err := GetOrCreateSecret(db, SecretInstallationSecret)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
 	previous, err := PreviousSecret(db, SecretInstallationSecret)
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
-	return ValidateSecurityID(current, previous, candidate, now), nil
+	currentWindow := now.Unix() / securityIDWindow
+	var matched int64
+	var valid byte
+	for _, secret := range [][]byte{current, previous} {
+		if len(secret) == 0 {
+			continue
+		}
+		for delta := int64(0); delta <= 1; delta++ {
+			window := currentWindow - delta
+			want := SecurityID(secret, window*securityIDWindow)
+			if hmac.Equal([]byte(want), []byte(candidate)) {
+				valid = 1
+				matched = window
+			}
+		}
+	}
+	return matched, valid == 1, nil
 }
 
 // ValidateSecurityID accepts the current and previous window for both the
@@ -104,7 +129,7 @@ func NewSecurityAccessToken() (string, string, error) {
 // SecurityReportMetadata is the unencrypted, non-identifying report state.
 type SecurityReportMetadata struct {
 	TrackingID        string
-	SecurityID        string
+	IDWindow          int64
 	Ciphertext        []byte
 	Encryption        string
 	ContactCiphertext []byte
@@ -225,9 +250,9 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err := db.ExecContext(ctx, `INSERT INTO security_reports
-		(tracking_id, security_id, severity, component, status, body_enc, body_alg, contact_enc, cve_requested,
+		(tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, cve_requested,
 		 credit_preference, credit_name, short_credit, token_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, report.TrackingID, report.SecurityID,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, report.TrackingID, report.IDWindow,
 		report.Severity, component, status, report.Ciphertext, report.Encryption, nullableBytes(report.ContactCiphertext),
 		cveRequested, report.CreditPreference, report.CreditName, report.ShortCredit, report.AccessTokenHash)
 	if err != nil {

@@ -101,14 +101,19 @@ Invoke-WebRequest -Uri "https://github.com/apimgr/ipgaze/releases/latest/downloa
 
 #### Docker Compose (Production)
 
-**Download**:
+Keep the Compose file and its persistent `volumes/` data outside the source
+checkout. This example uses a dedicated deployment directory:
 ```bash
-curl -q -LSsf -o docker-compose.yml https://raw.githubusercontent.com/apimgr/ipgaze/main/docker/docker-compose.yml
+DEPLOY_DIR="$HOME/ipgaze-deployment"
+mkdir -p "$DEPLOY_DIR"
+curl -q -LSsf -o "$DEPLOY_DIR/docker-compose.yml" \
+  https://raw.githubusercontent.com/apimgr/ipgaze/main/docker/docker-compose.yml
 ```
 
 **Start**:
 ```bash
-docker-compose up -d
+cd "$DEPLOY_DIR"
+docker compose up -d
 ```
 
 **Access**:
@@ -116,7 +121,7 @@ docker-compose up -d
 curl -q -LSsf http://172.17.0.1:64580/
 ```
 
-**Configuration**: `docker-compose.yml`
+**Configuration**: `$DEPLOY_DIR/docker-compose.yml`
 ```yaml
 services:
   ipgaze:
@@ -551,7 +556,7 @@ Builds for 8 platforms:
 Version managed in `release.txt`:
 ```bash
 cat release.txt
-# Output: 0.0.9
+# Empty in this checkout; local builds use the short commit ID.
 
 # Build server and CLI debug binaries for all supported platforms
 make build
@@ -573,22 +578,22 @@ make build
 #### Development Flags
 
 ```bash
-# Run the service in its container with development mode enabled
-docker run --rm -p 64580:80 -e MODE=development \
-  ghcr.io/apimgr/ipgaze:latest
+# Run the development image on the Docker bridge
+docker run --rm -p 172.17.0.1:64580:80 \
+  ghcr.io/apimgr/ipgaze:devel
 
 # With custom directories
-docker run --rm -p 64580:80 \
+docker run --rm -p 172.17.0.1:64580:80 \
   -v ipgaze-config:/config -v ipgaze-data:/data \
-  ghcr.io/apimgr/ipgaze:latest
+  ghcr.io/apimgr/ipgaze:devel
 ```
 
 #### Debug Features
 
 ```bash
 # Enable debug mode (unlocks /debug/*, /debug/pprof/*, /debug/vars)
-docker run --rm -p 64580:80 -e MODE=debug -e DEBUG=true \
-  ghcr.io/apimgr/ipgaze:latest
+docker run --rm -p 172.17.0.1:64580:80 -e MODE=debug -e DEBUG=true \
+  ghcr.io/apimgr/ipgaze:devel
 
 # Access profiler
 curl -q -LSsf http://localhost:64580/debug/pprof/
@@ -633,13 +638,10 @@ pipelines can replace the rolling `devel` release and tag. Go builds run in
 # Run the full lint, vulnerability, unit-test, coverage, and binary-check gate
 make test
 
-# Run the Docker integration tests
-./tests/run_tests.sh
-
 # Run Incus systemd and OpenRC integration tests (or pass systemd/openrc)
 ./tests/incus.sh
 
-# Run the Docker tests directly
+# Run only the basic Docker binary tests (also included in make test)
 ./tests/docker.sh
 
 # Run the three-tier browser suite (SSR, no-JS, and full-JS)

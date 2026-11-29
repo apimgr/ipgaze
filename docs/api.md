@@ -126,13 +126,8 @@ Health endpoints are the exception and return the bare health document.
 | `POST https://ifcfg.us/api/v1/server/contact` | Submit a report for review, then repeat its fields with the review token and confirmation to deliver it |
 | `POST https://ifcfg.us/server/contact` | Submit a report for review and confirm delivery; the browser form is CSRF-protected |
 | `POST https://ifcfg.us/announcements/dismiss` | Dismiss a site announcement |
-| `POST https://ifcfg.us/api/v1/server/reports/csp` | Submit a Content Security Policy browser report |
-| `POST https://ifcfg.us/api/v1/server/reports/nel` | Submit a Network Error Logging browser report |
-| `POST https://ifcfg.us/api/v1/server/reports/deprecation` | Submit a browser deprecation report |
-| `POST https://ifcfg.us/api/v1/server/reports/intervention` | Submit a browser intervention report |
-| `POST https://ifcfg.us/api/v1/server/reports/crash` | Submit a browser crash report |
-| `POST https://ifcfg.us/api/v1/server/reports/error` | Submit a browser error report |
-| `POST https://ifcfg.us/api/v1/server/reports/default` | Submit a generic browser report |
+| `POST https://ifcfg.us/api/v1/server/reports/{name}` | Submit a CSP, NEL, deprecation, intervention, crash, or default browser report (`name` is `csp`, `nel`, `deprecation`, `intervention`, `crash`, or `default`) |
+| `GET https://ifcfg.us/api/v1/cli/binaries/{filename}` | Download a published CLI binary; optional bearer auth follows `cli.binary_download.require_auth` |
 | `GET https://ifcfg.us/api/v1/server/swagger` | OpenAPI document |
 | `GET` or `POST https://ifcfg.us/api/v1/server/graphql` | GraphQL endpoint |
 | `POST https://ifcfg.us/api/v1/server/mcp` | MCP Streamable HTTP endpoint |

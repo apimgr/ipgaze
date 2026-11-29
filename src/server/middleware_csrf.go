@@ -2,9 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"hash"
 	"net/http"
 	"path"
 	"strings"
@@ -12,14 +17,13 @@ import (
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	applog "github.com/apimgr/ipgaze/src/log"
+	"github.com/apimgr/ipgaze/src/server/handler"
 )
 
 // CSRFConfig holds CSRF middleware configuration per AI.md PART 16.
 type CSRFConfig struct {
 	// Enabled controls whether CSRF protection is active. Default: true.
 	Enabled bool
-	// TokenLength is the number of random bytes in the token. Default: 32.
-	TokenLength int
 	// CookieName is the name of the CSRF cookie. Default: "csrf_token".
 	CookieName string
 	// HeaderName is the header used for AJAX requests. Default: "X-CSRF-Token".
@@ -33,18 +37,22 @@ type CSRFConfig struct {
 	// ExemptPaths is a list of path patterns exempt from CSRF validation.
 	// Supports glob patterns (e.g., /api/v1/webhooks/*).
 	ExemptPaths []string
+	// Secret is the persistent 32-byte HMAC key from app_secrets.
+	Secret []byte
+	// OwnerCookieName binds tokens to the current owner-token cookie.
+	OwnerCookieName string
 }
 
 // DefaultCSRFConfig returns the default CSRF configuration per AI.md.
 func DefaultCSRFConfig() CSRFConfig {
 	return CSRFConfig{
-		Enabled:     true,
-		TokenLength: 32,
-		CookieName:  "csrf_token",
-		HeaderName:  "X-CSRF-Token",
-		FormField:   "csrf_token",
-		Secure:      nil,
-		SameSite:    http.SameSiteStrictMode,
+		Enabled:         true,
+		CookieName:      "csrf_token",
+		HeaderName:      "X-CSRF-Token",
+		FormField:       "csrf_token",
+		Secure:          nil,
+		SameSite:        http.SameSiteStrictMode,
+		OwnerCookieName: handler.OwnerTokenCookieName,
 		ExemptPaths: []string{
 			// Webhook callbacks — third-party services send these without browser context.
 			"/api/v1/webhooks/*",
@@ -88,6 +96,14 @@ func CSRFMiddleware(cfg CSRFConfig, sslEnabled bool, lm *applog.Manager) func(ht
 				return
 			}
 
+			// Backend APIs never issue or validate CSRF tokens. Keep these
+			// routes outside CSRF handling even for safe requests so API clients
+			// never receive the browser-only cookie.
+			if isCSRFBackendPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
 			// Determine secure flag based on protocol if auto
 			secure := sslEnabled
 			if cfg.Secure != nil {
@@ -111,25 +127,18 @@ func CSRFMiddleware(cfg CSRFConfig, sslEnabled bool, lm *applog.Manager) func(ht
 				// response hasn't round-tripped to the browser yet, so r.Cookie()
 				// alone would find nothing and every first-visit form would submit
 				// with an empty token and fail validation.
-				token := ensureCSRFCookie(w, r, cfg, secure)
+				token, err := ensureCSRFCookie(w, r, cfg, secure)
+				if err != nil {
+					// Safe routes, including health, remain readable when the
+					// signing secret is temporarily unavailable. The empty context
+					// value keeps an old or invalid cookie out of rendered forms;
+					// state-changing frontend requests still fail closed below.
+					ctx := withCSRFToken(r.Context(), "")
+					next.ServeHTTP(w, r.WithContext(ctx))
+					return
+				}
 				ctx := withCSRFToken(r.Context(), token)
 				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
-
-			// API-class routes do not use ambient cookies, so CSRF tokens do not
-			// apply. Public POST APIs such as GraphQL and the MCP root alias rely
-			// on their own request authentication and validation.
-			if strings.Contains(r.URL.Path, "/api/") || r.URL.Path == "/mcp" || r.URL.Path == "/server/mcp" {
-				next.ServeHTTP(w, r)
-				return
-			}
-
-			// API clients can issue a new primary owner token without any prior
-			// credential. This API mirror is intentionally unauthenticated by
-			// AI.md PART 10 and is not a cookie-authenticated browser form.
-			if method == http.MethodPost && isPrimaryTokenIssueAPIPath(r.URL.Path) {
-				next.ServeHTTP(w, r)
 				return
 			}
 
@@ -176,38 +185,41 @@ func CSRFMiddleware(cfg CSRFConfig, sslEnabled bool, lm *applog.Manager) func(ht
 				return
 			}
 
-			// Constant-time comparison per AI.md security requirements
-			if subtle.ConstantTimeCompare([]byte(cookieToken), []byte(submittedToken)) != 1 {
+			// Both encoded tokens are checked in constant time, then their
+			// signatures are checked against the current owner-cookie context.
+			if subtle.ConstantTimeCompare([]byte(cookieToken), []byte(submittedToken)) != 1 ||
+				!validCSRFCookie(cookieToken, cfg.Secret, ownerCookieValue(r, cfg)) {
 				csrfError(w, r, lm, "token_mismatch", start)
 				return
 			}
 
-			// Token valid — regenerate for next request (prevent replay).
-			// Store validated token in context so templates can read it via GetCSRFToken.
-			newToken := generateCSRFToken(cfg.TokenLength)
-			setCSRFCookieWithToken(w, cfg, secure, newToken)
-			ctx := r.Context()
-			ctx = withCSRFToken(ctx, newToken)
+			// Keep the signed token stable across ordinary submissions so open
+			// forms do not invalidate each other. A changed owner-cookie binding
+			// causes the next safe request to mint a replacement.
+			ctx := withCSRFToken(r.Context(), cookieToken)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
-func isPrimaryTokenIssueAPIPath(path string) bool {
-	return strings.Contains(path, "/api/") && strings.HasSuffix(path, "/server/preferences/tokens/primary")
+func isCSRFBackendPath(requestPath string) bool {
+	return strings.Contains(requestPath, "/api/") || strings.HasSuffix(requestPath, "/mcp") || strings.HasSuffix(requestPath, "/server/mcp")
 }
 
 // ensureCSRFCookie sets a CSRF cookie if one doesn't exist, and returns the
 // token now in effect (the pre-existing cookie's value, or the freshly
 // generated one) so the caller can expose it via request context for
 // same-response template rendering.
-func ensureCSRFCookie(w http.ResponseWriter, r *http.Request, cfg CSRFConfig, secure bool) string {
-	if cookie, err := r.Cookie(cfg.CookieName); err == nil {
-		return cookie.Value
+func ensureCSRFCookie(w http.ResponseWriter, r *http.Request, cfg CSRFConfig, secure bool) (string, error) {
+	if cookie, err := r.Cookie(cfg.CookieName); err == nil && validCSRFCookie(cookie.Value, cfg.Secret, ownerCookieValue(r, cfg)) {
+		return cookie.Value, nil
 	}
-	token := generateCSRFToken(cfg.TokenLength)
+	token, err := generateCSRFToken(cfg.Secret, ownerCookieValue(r, cfg))
+	if err != nil {
+		return "", err
+	}
 	setCSRFCookieWithToken(w, cfg, secure, token)
-	return token
+	return token, nil
 }
 
 // setCSRFCookieWithToken sets a specific token value as the CSRF cookie.
@@ -228,16 +240,78 @@ func withCSRFToken(ctx context.Context, token string) context.Context {
 }
 
 // generateCSRFToken creates a cryptographically random token.
-func generateCSRFToken(length int) string {
-	if length <= 0 {
-		length = 32
+func generateCSRFToken(secret []byte, ownerToken string) (string, error) {
+	if len(secret) != sha256.Size {
+		return "", errors.New("csrf: signing secret is unavailable")
 	}
-	b := make([]byte, length)
-	if _, err := rand.Read(b); err != nil {
-		// Fallback should never happen, but panic is acceptable for crypto failure
-		panic("csrf: failed to generate random token: " + err.Error())
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", errors.New("csrf: secure random source failed")
 	}
-	return base64.RawURLEncoding.EncodeToString(b)
+	token := make([]byte, 0, 64)
+	token = append(token, nonce...)
+	signature, err := csrfMAC(secret, ownerToken, nonce)
+	if err != nil {
+		return "", err
+	}
+	token = append(token, signature...)
+	return base64.RawURLEncoding.EncodeToString(token), nil
+}
+
+func validCSRFCookie(token string, secret []byte, ownerToken string) bool {
+	if len(secret) != sha256.Size || len(token) != 86 {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	if err != nil || len(decoded) != 64 || base64.RawURLEncoding.EncodeToString(decoded) != token {
+		return false
+	}
+	expected, err := csrfMAC(secret, ownerToken, decoded[:32])
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(decoded[32:], expected) == 1
+}
+
+func csrfMAC(secret []byte, ownerToken string, nonce []byte) ([]byte, error) {
+	mac := hmac.New(sha256.New, secret)
+	if _, err := mac.Write([]byte("csrf-v1\x00")); err != nil {
+		return nil, err
+	}
+	if err := writeLengthPrefixed(mac, []byte(ownerToken)); err != nil {
+		return nil, err
+	}
+	if err := writeLengthPrefixed(mac, nonce); err != nil {
+		return nil, err
+	}
+	return mac.Sum(nil), nil
+}
+
+
+func writeLengthPrefixed(mac hash.Hash, value []byte) error {
+	if uint64(len(value)) > uint64(^uint32(0)) {
+		return errors.New("csrf: HMAC field exceeds maximum length")
+	}
+	var length [4]byte
+	binary.BigEndian.PutUint32(length[:], uint32(len(value)))
+	if _, err := mac.Write(length[:]); err != nil {
+		return err
+	}
+	if _, err := mac.Write(value); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ownerCookieValue(r *http.Request, cfg CSRFConfig) string {
+	name := cfg.OwnerCookieName
+	if name == "" {
+		name = handler.OwnerTokenCookieName
+	}
+	if cookie, err := r.Cookie(name); err == nil {
+		return cookie.Value
+	}
+	return ""
 }
 
 // hasBearerAuth checks if the request uses Bearer token or API token auth.
@@ -357,7 +431,7 @@ func csrfError(w http.ResponseWriter, r *http.Request, lm *applog.Manager, reaso
 // Reads from the request context first (set by CSRFMiddleware after validation),
 // then falls back to the cookie value for unauthenticated/GET requests.
 func GetCSRFToken(r *http.Request, cookieName string) string {
-	if t, ok := r.Context().Value(csrfContextKey{}).(string); ok && t != "" {
+	if t, ok := r.Context().Value(csrfContextKey{}).(string); ok {
 		return t
 	}
 	if cookieName == "" {

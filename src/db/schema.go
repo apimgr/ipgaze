@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,15 @@ import (
 // that establish the full server.db schema per AI.md PART 5 / PART 10.
 // Each statement is safe to run on an existing database.
 var createStatements = []string{
+	// ----------------------------------------------------------------------------
+	// Persistent non-secret server state (not configuration or schema metadata)
+	// ----------------------------------------------------------------------------
+	`CREATE TABLE IF NOT EXISTS server_state (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+)`,
+
 	// ----------------------------------------------------------------------------
 	// Rate limiting (sliding window counters)
 	// ----------------------------------------------------------------------------
@@ -66,7 +76,9 @@ var createStatements = []string{
     last_status TEXT,
     last_error  TEXT,
     run_count   INTEGER NOT NULL DEFAULT 0,
-    fail_count  INTEGER NOT NULL DEFAULT 0
+    fail_count  INTEGER NOT NULL DEFAULT 0,
+    locked_by   TEXT,
+    locked_at   INTEGER
 )`,
 
 	`CREATE INDEX IF NOT EXISTS idx_scheduler_next_run ON scheduler_tasks(next_run)`,
@@ -190,7 +202,7 @@ var createStatements = []string{
 	// ----------------------------------------------------------------------------
 	`CREATE TABLE IF NOT EXISTS security_reports (
     tracking_id        TEXT PRIMARY KEY,
-    security_id        TEXT NOT NULL DEFAULT '',
+    id_window          BIGINT NOT NULL,
     severity           TEXT NOT NULL,
     component          TEXT NOT NULL,
     status             TEXT NOT NULL DEFAULT 'received',
@@ -250,7 +262,7 @@ func EnsureSchema(store *Store) error {
 
 // EnsureSchemaContext is EnsureSchema bound to a caller-supplied context, so a
 // shutdown signal or an outer deadline can abort a migration in progress.
-func EnsureSchemaContext(ctx context.Context, store *Store) error {
+func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 	if err := store.Write(ctx, func(tx *sql.Tx) error {
 		if store.remoteDB {
 			if err := adoptLegacyRemoteNames(ctx, tx); err != nil {
@@ -293,7 +305,11 @@ func EnsureSchemaContext(ctx context.Context, store *Store) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		if err := rows.Close(); retErr == nil {
+			retErr = err
+		}
+	}()
 	for rows.Next() {
 		var cid, notNull, primary int
 		var name, columnType string
@@ -444,6 +460,7 @@ func renameCanonicalSchedulerColumns(ctx context.Context, tx *sql.Tx) error {
 				"id": `TEXT`, "name": `TEXT NOT NULL DEFAULT ''`, "enabled": `INTEGER NOT NULL DEFAULT 1`,
 				"schedule": `TEXT NOT NULL DEFAULT ''`, "last_run": `INTEGER`, "next_run": `INTEGER`,
 				"last_status": `TEXT`, "last_error": `TEXT`, "run_count": `INTEGER NOT NULL DEFAULT 0`, "fail_count": `INTEGER NOT NULL DEFAULT 0`,
+				"locked_by": `TEXT`, "locked_at": `INTEGER`,
 			},
 		},
 		{
@@ -647,7 +664,7 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		return nil
 	}
 	additions := []struct{ name, definition string }{
-		{"security_id", `TEXT NOT NULL DEFAULT ''`}, {"severity", `TEXT NOT NULL DEFAULT 'low'`},
+		{"id_window", `BIGINT`}, {"security_id", `TEXT NOT NULL DEFAULT ''`}, {"severity", `TEXT NOT NULL DEFAULT 'low'`},
 		{"component", `TEXT NOT NULL DEFAULT ''`}, {"status", `TEXT NOT NULL DEFAULT 'received'`},
 		{"body_enc", `BLOB NOT NULL DEFAULT X''`}, {"body_alg", `TEXT NOT NULL DEFAULT 'aes-256-gcm'`},
 		{"contact_enc", `BLOB`}, {"researcher_comment", `TEXT NOT NULL DEFAULT ''`},
@@ -667,6 +684,45 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 			return fmt.Errorf("db: migration statement %q failed: %w", statement, err)
 		}
 	}
+	{
+		type legacyReportWindow struct {
+			trackingID string
+			createdAt  any
+		}
+		rows, err := db.QueryContext(ctx, `SELECT tracking_id, created_at FROM security_reports WHERE id_window IS NULL`)
+		if err != nil {
+			return fmt.Errorf("db: security_reports id_window migration query: %w", err)
+		}
+		var legacyRows []legacyReportWindow
+		for rows.Next() {
+			var row legacyReportWindow
+			if err := rows.Scan(&row.trackingID, &row.createdAt); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("db: security_reports id_window migration scan: %w", err)
+			}
+			legacyRows = append(legacyRows, row)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("db: security_reports id_window migration rows: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("db: security_reports id_window migration close: %w", err)
+		}
+		for _, row := range legacyRows {
+			unixSeconds, ok := legacyReportCreatedAtUnix(row.createdAt)
+			if !ok {
+				return fmt.Errorf("db: security_reports id_window migration: tracking_id %q has unparseable created_at", row.trackingID)
+			}
+			window := unixSeconds / 172800
+			if unixSeconds < 0 && unixSeconds%172800 != 0 {
+				window--
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE security_reports SET id_window = ? WHERE tracking_id = ? AND id_window IS NULL`, window, row.trackingID); err != nil {
+				return fmt.Errorf("db: security_reports id_window migration update: %w", err)
+			}
+		}
+	}
 	for target, source := range map[string]string{"body_enc": "encrypted_body", "component": "affected_component", "researcher_comment": "maintainer_comment", "token_hash": "access_token_hash", "token_last_used": "last_access_day"} {
 		if !columns[target] && columns[source] {
 			statement := `UPDATE security_reports SET ` + target + ` = ` + source + ` WHERE ` + source + ` IS NOT NULL`
@@ -682,6 +738,32 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func legacyReportCreatedAtUnix(value any) (int64, bool) {
+	switch v := value.(type) {
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case float64:
+		return int64(v), true
+	case []byte:
+		return legacyReportCreatedAtUnix(string(v))
+	case string:
+		if v == "" {
+			return 0, false
+		}
+		if unix, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return unix, true
+		}
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05", "2006-01-02"} {
+			if parsed, err := time.ParseInLocation(layout, v, time.UTC); err == nil {
+				return parsed.Unix(), true
+			}
+		}
+	}
+	return 0, false
 }
 
 // isAlreadyExistsError returns true when err indicates that a column, index,

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -24,7 +25,6 @@ import (
 	"github.com/apimgr/ipgaze/src/blocklist"
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
-	"github.com/apimgr/ipgaze/src/common/theme"
 	"github.com/apimgr/ipgaze/src/config"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/email"
@@ -81,6 +81,9 @@ type Server struct {
 	cfg           interface{}
 	// config is the typed application config, set via SetConfig.
 	config *config.AppConfig
+	// csrfSecret is a test-only fallback when no database is attached; production
+	// handlers load the persistent secret from app_secrets while building routes.
+	csrfSecret []byte
 	// configManager exposes restart-required file changes through health status.
 	configManager *config.ConfigManager
 	// router holds the chi.Router for debug route inspection.
@@ -218,7 +221,7 @@ func (s *Server) AssetStamp() string {
 
 func (s *Server) themeCSSHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		css := theme.CSSVariables()
+		css := ""
 		if s.config != nil {
 			webui := s.config.Server.Notifications.WebUI
 			css += fmt.Sprintf(":root { --toast-duration: %ds; --toast-duration-warning: %ds; }\n", webui.Duration, webui.WarningDuration)
@@ -303,6 +306,7 @@ func (s *Server) SetConfig(cfg interface{}) {
 			s.reportLimiter.Stop()
 		}
 		s.reportLimiter = NewReportRateLimiter(c.Web.Reports.RateLimitPerMinute, c.Web.Reports.RateLimitPerIPBurst)
+		s.reportLimiter.SetRateLimiter(s.rateLimiter)
 	}
 }
 
@@ -553,6 +557,10 @@ func (s *Server) SetRateLimiter(rl *RateLimiter) {
 			rl.SetWindowCounter(counter)
 		}
 		rl.SetDB(s.database())
+		s.setRateLimitIdentitySecret(rl)
+		if s.reportLimiter != nil {
+			s.reportLimiter.SetRateLimiter(rl)
+		}
 		rl.SetTokenIdentityResolver(func(rawToken string, strict bool) (string, bool) {
 			if s.ValidateOperatorToken(rawToken) {
 				hash := sha256.Sum256([]byte(rawToken))
@@ -572,6 +580,19 @@ func (s *Server) SetRateLimiter(rl *RateLimiter) {
 			return "token:" + hex.EncodeToString(hash[:]), true
 		})
 	}
+}
+
+func (s *Server) setRateLimitIdentitySecret(rl *RateLimiter) {
+	if s == nil || rl == nil || s.database() == nil {
+		return
+	}
+	secret, err := security.GetOrCreateSecret(s.database(), security.SecretInstallationSecret)
+	if err != nil {
+		log.Printf("rate limit identity secret unavailable: %v", err)
+		rl.SetIdentitySecret(nil)
+		return
+	}
+	rl.SetIdentitySecret(secret)
 }
 
 // StopRateLimiter flushes buffered rate-limit counters after HTTP requests
@@ -620,6 +641,7 @@ func (s *Server) SetDB(db *dbstore.Store) {
 	}
 	if s.rateLimiter != nil {
 		s.rateLimiter.SetDB(db)
+		s.setRateLimitIdentitySecret(s.rateLimiter)
 	}
 	if s.activeHandler != nil {
 		s.activeHandler = s.buildHandler()
@@ -1246,6 +1268,18 @@ func (s *Server) buildHandler() http.Handler {
 	if s.config != nil {
 		csrfCfg = csrfConfigFrom(s.config.Server.CSRF)
 	}
+	if csrfCfg.Enabled {
+		if db := s.database(); db != nil {
+			secret, err := security.GetOrCreateSecret(db, security.SecretCSRFTokenSecret)
+			if err != nil {
+				log.Printf("Warning: could not load CSRF signing secret: %v", err)
+			} else {
+				csrfCfg.Secret = secret
+			}
+		} else if len(s.csrfSecret) == 32 {
+			csrfCfg.Secret = append([]byte(nil), s.csrfSecret...)
+		}
+	}
 	r.Use(CSRFMiddleware(csrfCfg, s.SSLEnabled, s.logManager))
 	if s.config != nil {
 		r.Use(CompressionMiddleware(s.config.Server.Compression))
@@ -1490,9 +1524,9 @@ func (s *Server) buildHandler() http.Handler {
 				routePath = "/"
 			}
 			if route.OperationID == "v1Mcp" {
-				r.Handle(routePath, route.Handler)
+				r.Handle(routePath, bindRoutePathParams(route, route.Handler))
 			} else {
-				r.Method(route.Method, routePath, route.Handler)
+				r.Method(route.Method, routePath, bindRoutePathParams(route, route.Handler))
 			}
 		}
 		if s.SpecialHandler != nil {
@@ -1515,7 +1549,7 @@ func (s *Server) buildHandler() http.Handler {
 		} else if route.OperationID == "mcpRootAlias" {
 			r.Handle(routePath, route.Handler)
 		} else {
-			r.Method(route.Method, routePath, route.Handler)
+			r.Method(route.Method, routePath, bindRoutePathParams(route, route.Handler))
 		}
 	}
 
@@ -1993,13 +2027,34 @@ func securityEventForReport(reportType string) string {
 // flood the log, and answer 204 No Content so the browser stops retrying.
 // The report body is never echoed back — it is entirely user-controlled.
 func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
-	event := securityEventForReport(reportType)
 	return func(w http.ResponseWriter, r *http.Request) {
-		clientIP := s.authClientIP(r)
-		if s.reportLimiter != nil && !s.reportLimiter.Allow(clientIP) {
-			w.Header().Set("Retry-After", "60")
-			w.WriteHeader(http.StatusTooManyRequests)
+		currentReportType := reportType
+		if currentReportType == "" {
+			currentReportType = routePathParam(r, "name")
+		}
+		switch currentReportType {
+		case "csp", "nel", "deprecation", "intervention", "crash", "default":
+		default:
+			writeNegotiatedError(w, r, http.StatusNotFound, "", i18n.T(r.Context(), "errors.not_found"))
 			return
+		}
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || (mediaType != "application/reports+json" && !(currentReportType == "csp" && mediaType == "application/csp-report")) {
+			w.WriteHeader(http.StatusUnsupportedMediaType)
+			return
+		}
+		event := securityEventForReport(currentReportType)
+		clientIP := s.authClientIP(r)
+		if s.reportLimiter != nil {
+			if allowed, retryAfter := s.reportLimiter.AllowAndRetry(clientIP); !allowed {
+				seconds := int((retryAfter + time.Second - 1) / time.Second)
+				if seconds < 1 {
+					seconds = 1
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(seconds))
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 		}
 
 		// Read a bounded prefix of the body, then drain and close so the
@@ -2010,6 +2065,10 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 			_, _ = io.Copy(io.Discard, r.Body)
 			_ = r.Body.Close()
 		}
+		if !validBrowserReport(body, mediaType) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 
 		// sanitizeLogValue strips control characters and truncates, so a
 		// crafted report cannot forge extra security.log lines.
@@ -2019,6 +2078,30 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func validBrowserReport(body []byte, mediaType string) bool {
+	if !json.Valid(body) {
+		return false
+	}
+	var value any
+	if json.Unmarshal(body, &value) != nil {
+		return false
+	}
+	if mediaType == "application/csp-report" {
+		_, ok := value.(map[string]any)
+		return ok
+	}
+	reports, ok := value.([]any)
+	if !ok {
+		return false
+	}
+	for _, report := range reports {
+		if _, ok := report.(map[string]any); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ipLookupOrNotFound handles unmatched routes.
@@ -2129,15 +2212,8 @@ func csrfConfigFrom(c config.CSRFConfig) CSRFConfig {
 	def := DefaultCSRFConfig()
 	cfg := CSRFConfig{
 		Enabled:     c.Enabled,
-		TokenLength: c.TokenLength,
-		CookieName:  c.CookieName,
-		HeaderName:  c.HeaderName,
-		// FormField is not operator-configurable per AI.md PART 16's schema
-		// (only cookie_name/header_name are) — it must stay the spec's fixed
-		// "csrf_token" name to match the hardcoded hidden input in
-		// contact.tmpl. Reusing c.CookieName here (a copy-paste of the line
-		// above) silently desynced the two whenever an operator customized
-		// cookie_name, breaking the no-JS contact form.
+		CookieName:  def.CookieName,
+		HeaderName:  def.HeaderName,
 		FormField:   def.FormField,
 		SameSite:    http.SameSiteStrictMode,
 		ExemptPaths: append(def.ExemptPaths, c.ExemptPaths...),

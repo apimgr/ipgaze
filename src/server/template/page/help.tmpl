@@ -8,10 +8,10 @@
 
 <section class="section-card" aria-labelledby="h-basic">
   <h2 id="h-basic">{{t .Lang "api_help.basic_heading"}}</h2>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/ip</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/ip</code></div>
   <p>{{t .Lang "api_help.force_ip_version"}}</p>
-  <div class="code-block"><code>curl -q -LSsf -4 {{.Host}}</code></div>
-  <div class="code-block"><code>curl -q -LSsf -6 {{.Host}}</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf -4 {{.Host}}</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf -6 {{.Host}}</code></div>
 </section>
 
 <section id="features" class="section-card" aria-labelledby="help-features">
@@ -22,35 +22,35 @@
 <section class="section-card" aria-labelledby="h-json">
   <h2 id="h-json">{{t .Lang "api_help.json_heading"}}</h2>
   <p>{{t .Lang "api_help.json_intro"}}</p>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/json</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/json</code></div>
   <p>{{t .Lang "api_help.force_json"}}</p>
-  <div class="code-block"><code>curl -q -LSsf -H "Accept: application/json" {{.BaseURL}}/</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf -H "Accept: application/json" {{.BaseURL}}/</code></div>
 </section>
 
 <section class="section-card" aria-labelledby="h-fields">
   <h2 id="h-fields">{{t .Lang "api_help.fields_heading"}}</h2>
   <p>{{t .Lang "api_help.fields_intro"}}</p>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/country</code></div>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/country-iso</code></div>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/city</code></div>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/coordinates</code></div>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/asn</code></div>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/asn-org</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/country</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/country-iso</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/city</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/coordinates</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/asn</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/asn-org</code></div>
 </section>
 
 <section class="section-card" aria-labelledby="h-lookup">
   <h2 id="h-lookup">{{t .Lang "api_help.lookup_heading"}}</h2>
   <p>{{t .Lang "api_help.lookup_intro"}}</p>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/8.8.8.8</code></div>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/8.8.8.8/json</code></div>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/2001:4860:4860::8888/json</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/8.8.8.8</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/8.8.8.8/json</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/2001:4860:4860::8888/json</code></div>
 </section>
 
 <section class="section-card" aria-labelledby="h-port">
   <h2 id="h-port">{{t .Lang "api_help.port_heading"}}</h2>
   <p>{{t .Lang "api_help.port_intro"}}</p>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/port/22</code></div>
-  <div class="code-block"><code>curl -q -LSsf {{.BaseURL}}/port/443</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/port/22</code></div>
+  <div class="code-block"><code class="code-content">curl -q -LSsf {{.BaseURL}}/port/443</code></div>
 </section>
 
 <section class="section-card" aria-labelledby="h-api">
@@ -86,7 +86,7 @@
     <li>{{t .Lang "api_help.tor_step3"}}</li>
   </ol>
 
-  <p class="note">{{t .Lang "api_help.tor_note"}}</p>
+  <p class="alert alert-info">{{t .Lang "api_help.tor_note"}}</p>
 </section>
 {{end}}
 
@@ -111,15 +111,15 @@
     <li>{{t .Lang "api_help.i2p_step3"}}</li>
   </ol>
 
-  <p class="note">{{t .Lang "api_help.i2p_note"}}</p>
+  <p class="alert alert-info">{{t .Lang "api_help.i2p_note"}}</p>
 </section>
 {{end}}
 
 <section class="section-card" aria-labelledby="h-api-docs">
-  <h2 id="h-api-docs">{{t .Lang "api_help.api_docs"}}</h2>
+  <h2 id="h-api-docs">{{t .Lang "nav.api_docs"}}</h2>
   <ul>
-    <li><a href="/server/docs/swagger">{{t .Lang "swagger.swagger_description"}}</a></li>
-    <li><a href="/server/docs/graphql">{{t .Lang "swagger.graphql_description"}}</a></li>
+    <li><a href="/server/docs/swagger">{{t .Lang "help.swagger_description"}}</a></li>
+    <li><a href="/server/docs/graphql">{{t .Lang "help.graphql_description"}}</a></li>
   </ul>
 </section>
 

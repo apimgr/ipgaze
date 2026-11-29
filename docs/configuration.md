@@ -253,6 +253,35 @@ chosen on first run and then saved to `server.yml`, where it persists
 across restarts. Setting `server.port` explicitly always takes priority
 over random selection.
 
+## Scheduler
+
+The built-in scheduler is always active while the server runs. Task state and
+run history persist in `server.db`. Configure the scheduler timezone, startup
+catch-up window, and individual task schedules under `server.scheduler`:
+
+```yaml
+server:
+  scheduler:
+    timezone: America/New_York
+    catch_up_window: 1h
+    tasks:
+      backup_hourly:
+        enabled: false
+        schedule: "@hourly"
+      blocklist_update:
+        schedule: "0 4 * * *"
+        retry_on_fail: true
+        retry_delay: 1h
+        timeout: 1h
+```
+
+Schedules accept five-field cron expressions, `@hourly`, `@daily`, `@weekly`,
+`@monthly`, and `@every` durations of at least 10 seconds. Per-task keys are
+`enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`. Tasks
+marked required in the built-in task list cannot be disabled. The
+`--maintenance scheduler` commands inspect task state and history, run enabled
+tasks, or change eligible task settings; see the [CLI reference](cli.md).
+
 ## GeoIP Databases
 
 Configuration lives under `server.geoip`:

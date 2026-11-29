@@ -53,7 +53,7 @@
     {{ end }}
 
     <div class="manage-cookies">
-      <button type="button" data-action="cookie-preferences">{{t .Lang "privacy.manage_cookies"}}</button>
+      <button type="button" class="btn btn-secondary" data-action="cookie-preferences">{{t .Lang "privacy.manage_cookies"}}</button>
     </div>
   </section>
 
@@ -147,7 +147,7 @@
       <li><strong>{{t .Lang "privacy.right_correction"}}</strong></li>
       <li>
         <strong>{{t .Lang "privacy.right_cookie_control"}}:</strong>
-        <button type="button" class="link-button" data-action="cookie-preferences">{{t .Lang "privacy.manage_cookies"}}</button>
+        <button type="button" class="btn btn-secondary" data-action="cookie-preferences">{{t .Lang "privacy.manage_cookies"}}</button>
       </li>
     </ul>
   </section>
@@ -157,9 +157,9 @@
   <section id="ccpa-opt-out" class="section-card" aria-labelledby="privacy-section-10">
     <h2 id="privacy-section-10">{{t .Lang "privacy.ccpa_title"}}</h2>
 
-    <div class="ccpa-opt-out-box">
+    <div class="stack">
       {{ if .CCPAOptedOut }}
-      <div class="ccpa-status opted-out">
+      <div class="alert alert-success" role="status">
         <span class="status-icon">✓</span>
         <span>{{t .Lang "privacy.ccpa_opted_out"}}</span>
       </div>
@@ -168,14 +168,14 @@
       <form method="post" action="/server/ccpa">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="choice" value="opt-in">
-        <button type="submit" class="btn-secondary">{{t .Lang "privacy.ccpa_opt_back_in"}}</button>
+        <button type="submit" class="btn btn-secondary">{{t .Lang "privacy.ccpa_opt_back_in"}}</button>
       </form>
       {{ end }}
       {{ else if .CSRFToken }}
       <form method="post" action="/server/ccpa">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="choice" value="opt-out">
-        <button type="submit" class="btn-primary btn-ccpa-opt-out">{{t .Lang "privacy.ccpa_do_not_sell"}}</button>
+        <button type="submit" class="btn btn-primary">{{t .Lang "privacy.ccpa_do_not_sell"}}</button>
       </form>
       {{ end }}
     </div>

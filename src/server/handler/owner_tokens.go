@@ -19,12 +19,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/security"
 	"github.com/google/uuid"
 )
 
 const ownerTokenEncryptionInfo = "api_tokens"
-const ownerTokenFlashCookieName = "owner_token_flash"
+const ownerTokenViewCookieName = "ipgaze_token_view"
 
 var errPrimaryOwnerTokenRequired = errors.New("primary owner token required")
 var errInsufficientTokenScope = errors.New("insufficient token scope")
@@ -55,52 +56,45 @@ type OwnerTokenIdentity struct {
 	TokenHash string
 }
 
-type ownerTokenFlash struct {
-	Token  string `json:"token"`
-	Action string `json:"action"`
-	ID     string `json:"id,omitempty"`
-}
-
-func (h *PagesHandler) setOwnerTokenFlash(w http.ResponseWriter, r *http.Request, flash ownerTokenFlash) error {
-	key, err := h.ownerTokenKey()
-	if err != nil {
-		return err
+func (h *PagesHandler) setOwnerTokenViewCookie(w http.ResponseWriter, r *http.Request, card string) error {
+	if card != "primary" {
+		if _, err := uuid.Parse(card); err != nil {
+			return errors.New("invalid owner token card")
+		}
 	}
-	plain, err := json.Marshal(flash)
-	if err != nil {
-		return err
-	}
-	ciphertext, err := security.EncryptWithSecret(key, plain, ownerTokenFlashCookieName)
-	if err != nil {
-		return err
-	}
-	http.SetCookie(w, &http.Cookie{Name: ownerTokenFlashCookieName, Value: base64.RawURLEncoding.EncodeToString(ciphertext), Path: "/server/preferences/tokens", MaxAge: 60, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: ownerTokenViewCookieName, Value: card, Path: "/server/preferences/tokens", MaxAge: 60, HttpOnly: true, Secure: !netutil.IsI2PRequest(r, h.Trust), SameSite: http.SameSiteStrictMode})
 	return nil
 }
 
-func (h *PagesHandler) consumeOwnerTokenFlash(w http.ResponseWriter, r *http.Request) ownerTokenFlash {
-	http.SetCookie(w, &http.Cookie{Name: ownerTokenFlashCookieName, Value: "", Path: "/server/preferences/tokens", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
-	cookie, err := r.Cookie(ownerTokenFlashCookieName)
+func (h *PagesHandler) consumeOwnerTokenViewCookie(w http.ResponseWriter, r *http.Request) string {
+	http.SetCookie(w, &http.Cookie{Name: ownerTokenViewCookieName, Path: "/server/preferences/tokens", MaxAge: -1, HttpOnly: true, Secure: !netutil.IsI2PRequest(r, h.Trust), SameSite: http.SameSiteStrictMode})
+	cookie, err := r.Cookie(ownerTokenViewCookieName)
 	if err != nil {
-		return ownerTokenFlash{}
+		return ""
 	}
-	key, err := h.ownerTokenKey()
+	if cookie.Value == "primary" {
+		return cookie.Value
+	}
+	if _, err := uuid.Parse(cookie.Value); err != nil {
+		return ""
+	}
+	return cookie.Value
+}
+
+func (h *PagesHandler) ownerTokenForView(r *http.Request, card string) (string, error) {
+	identity, err := h.ownerFromCookie(r)
+	if err != nil || identity.Kind != "primary" {
+		return "", sql.ErrNoRows
+	}
+	if card == "primary" {
+		return h.decryptOwnerToken(identity.Encrypted)
+	}
+	var encrypted string
+	err = h.DB.QueryRowContext(r.Context(), `SELECT token_enc FROM api_tokens WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, card, identity.OwnerID).Scan(&encrypted)
 	if err != nil {
-		return ownerTokenFlash{}
+		return "", err
 	}
-	ciphertext, err := base64.RawURLEncoding.DecodeString(cookie.Value)
-	if err != nil {
-		return ownerTokenFlash{}
-	}
-	plain, err := security.DecryptWithSecret(key, ciphertext, ownerTokenFlashCookieName)
-	if err != nil {
-		return ownerTokenFlash{}
-	}
-	var flash ownerTokenFlash
-	if json.Unmarshal(plain, &flash) != nil || !validOwnerPrimaryToken(flash.Token) {
-		return ownerTokenFlash{}
-	}
-	return flash
+	return h.decryptOwnerToken(encrypted)
 }
 
 type OwnerLinkedTokenView struct {
@@ -281,6 +275,7 @@ func (h *PagesHandler) ServerPreferencesTokenCreateHandler(w http.ResponseWriter
 	}
 	identity, token, err := h.createPrimaryToken(r.Context())
 	if err != nil {
+		slog.Warn("owner token issuance failed", "error", err)
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
 		return
 	}
@@ -288,11 +283,12 @@ func (h *PagesHandler) ServerPreferencesTokenCreateHandler(w http.ResponseWriter
 	if h.TokenAuditLogger != nil {
 		h.TokenAuditLogger("token.created", "issue", identity.OwnerID, identity.Prefix)
 	}
-	if h.setOwnerTokenFlash(w, r, ownerTokenFlash{Token: token, Action: "created"}) != nil {
+	if err := h.setOwnerTokenViewCookie(w, r, "primary"); err != nil {
+		slog.Warn("owner token view could not be prepared", "error", err)
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/server/preferences/tokens#primary", http.StatusSeeOther)
+	http.Redirect(w, r, "/server/preferences/tokens?status=created#primary", http.StatusSeeOther)
 }
 
 func (h *PagesHandler) ownerFromCookie(r *http.Request) (OwnerTokenIdentity, error) {
@@ -418,11 +414,11 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenCreateHandler(w http.Response
 	if h.TokenAuditLogger != nil {
 		h.TokenAuditLogger("token.created", "web", identity.OwnerID, ownerTokenPrefix(token))
 	}
-	if h.setOwnerTokenFlash(w, r, ownerTokenFlash{Token: token, Action: "linked-created", ID: publicID}) != nil {
+	if h.setOwnerTokenViewCookie(w, r, publicID) != nil {
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/server/preferences/tokens#token-"+publicID, http.StatusSeeOther)
+	http.Redirect(w, r, "/server/preferences/tokens?status=linked-created&token_id="+publicID+"#token-"+publicID, http.StatusSeeOther)
 }
 
 func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.ResponseWriter, r *http.Request, publicID, action string) {
@@ -432,21 +428,17 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 		return
 	}
 	var id string
-	var name, encrypted string
+	var name string
 	var prefix string
-	if h.DB.QueryRowContext(r.Context(), `SELECT `+h.DB.APITokenIDColumn()+`, name, token_enc, token_prefix FROM api_tokens WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, publicID, identity.OwnerID).Scan(&id, &name, &encrypted, &prefix) != nil {
+	if h.DB.QueryRowContext(r.Context(), `SELECT `+h.DB.APITokenIDColumn()+`, name, token_prefix FROM api_tokens WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked' AND revoked_at IS NULL`, publicID, identity.OwnerID).Scan(&id, &name, &prefix) != nil {
 		http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 		return
 	}
 	switch action {
 	case "reveal":
-		token, err := h.decryptOwnerToken(encrypted)
-		if err == nil {
-			if h.setOwnerTokenFlash(w, r, ownerTokenFlash{Token: token, Action: "revealed", ID: publicID}) == nil {
-				http.Redirect(w, r, "/server/preferences/tokens#token-"+publicID, http.StatusSeeOther)
-				return
-			}
-			break
+		if h.setOwnerTokenViewCookie(w, r, publicID) == nil {
+			http.Redirect(w, r, "/server/preferences/tokens?status=revealed&token_id="+publicID+"#token-"+publicID, http.StatusSeeOther)
+			return
 		}
 	case "rotate":
 		key, err := h.ownerTokenKey()
@@ -463,8 +455,8 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 						if h.TokenAuditLogger != nil {
 							h.TokenAuditLogger("token.rotated", "web", identity.OwnerID, ownerTokenPrefix(token))
 						}
-						if h.setOwnerTokenFlash(w, r, ownerTokenFlash{Token: token, Action: "linked-rotated", ID: publicID}) == nil {
-							http.Redirect(w, r, "/server/preferences/tokens#token-"+publicID, http.StatusSeeOther)
+						if h.setOwnerTokenViewCookie(w, r, publicID) == nil {
+							http.Redirect(w, r, "/server/preferences/tokens?status=linked-rotated&token_id="+publicID+"#token-"+publicID, http.StatusSeeOther)
 							return
 						}
 					}
@@ -511,19 +503,14 @@ func (h *PagesHandler) ServerPreferencesTokenRevealHandler(w http.ResponseWriter
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
-	token, err := h.decryptOwnerToken(identity.Encrypted)
-	if err != nil {
-		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
-		return
-	}
 	if h.TokenAuditLogger != nil {
 		h.TokenAuditLogger("token.revealed", "web", identity.OwnerID, identity.Prefix)
 	}
-	if h.setOwnerTokenFlash(w, r, ownerTokenFlash{Token: token, Action: "revealed"}) != nil {
+	if h.setOwnerTokenViewCookie(w, r, "primary") != nil {
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/server/preferences/tokens#primary", http.StatusSeeOther)
+	http.Redirect(w, r, "/server/preferences/tokens?status=revealed#primary", http.StatusSeeOther)
 }
 
 func (h *PagesHandler) ServerPreferencesTokenForgetHandler(w http.ResponseWriter, r *http.Request) {
@@ -554,11 +541,11 @@ func (h *PagesHandler) ServerPreferencesTokenRotateHandler(w http.ResponseWriter
 	if h.TokenAuditLogger != nil {
 		h.TokenAuditLogger("token.rotated", "web", identity.OwnerID, identity.Prefix)
 	}
-	if h.setOwnerTokenFlash(w, r, ownerTokenFlash{Token: token, Action: "rotated"}) != nil {
+	if h.setOwnerTokenViewCookie(w, r, "primary") != nil {
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, "/server/preferences/tokens#primary", http.StatusSeeOther)
+	http.Redirect(w, r, "/server/preferences/tokens?status=rotated#primary", http.StatusSeeOther)
 }
 
 func (h *PagesHandler) ServerPreferencesTokenRevokeHandler(w http.ResponseWriter, r *http.Request) {
@@ -590,10 +577,6 @@ func (h *PagesHandler) ServerPreferencesTokenRevokeHandler(w http.ResponseWriter
 		h.TokenOwnerRevokeLogger("web", identity.OwnerID, identity.Prefix, tokens, resources)
 	}
 	http.Redirect(w, r, "/server/preferences/tokens?status=revoked", http.StatusSeeOther)
-}
-
-func (h *PagesHandler) renderOwnerTokensPage(w http.ResponseWriter, r *http.Request, revealedToken, newToken, action string) {
-	h.renderOwnerTokensPageState(w, r, revealedToken, newToken, action, "", "", "")
 }
 
 func (h *PagesHandler) renderOwnerTokensPageState(w http.ResponseWriter, r *http.Request, revealedToken, newToken, action, revealTokenID, newTokenID, actionTokenID string) {
@@ -640,7 +623,7 @@ func (h *PagesHandler) ownerTokenCounts(ctx context.Context, ownerID string) (in
 		return 0, 0, false
 	}
 	var tokens int64
-	if err := h.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ?`, ownerID).Scan(&tokens); err != nil {
+	if err := h.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked'`, ownerID).Scan(&tokens); err != nil {
 		return 0, 0, false
 	}
 	return tokens, 0, true
@@ -771,11 +754,11 @@ func (h *PagesHandler) rotateOwnerToken(ctx context.Context, identity OwnerToken
 }
 
 func (h *PagesHandler) setOwnerTokenCookie(w http.ResponseWriter, r *http.Request, token string) {
-	http.SetCookie(w, &http.Cookie{Name: ownerTokenCookieName, Value: token, Path: "/", MaxAge: ownerTokenCookieMaxAge(h.Config), HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: ownerTokenCookieName, Value: token, Path: "/", MaxAge: ownerTokenCookieMaxAge(h.Config), HttpOnly: true, Secure: !netutil.IsI2PRequest(r, h.Trust), SameSite: http.SameSiteStrictMode})
 }
 
 func (h *PagesHandler) clearOwnerTokenCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: ownerTokenCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: ownerTokenCookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: !netutil.IsI2PRequest(r, h.Trust), SameSite: http.SameSiteStrictMode})
 }
 
 func (h *PagesHandler) issueOwnerTokenAPI(w http.ResponseWriter, r *http.Request) {

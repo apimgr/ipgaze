@@ -1,5 +1,5 @@
 {{define "footer"}}
-<footer class="footer" role="contentinfo">
+<footer class="site-footer" role="contentinfo">
   {{ if .FooterCustomHTML }}
   <div class="footer-custom">{{ .FooterCustomHTML }}</div>
   {{ end }}
@@ -33,7 +33,7 @@
   </p>
 
   <p class="pwa-install-section">
-    <button type="button" id="pwa-install-btn" class="btn btn-secondary hidden" data-action="pwa-install">{{t .Lang "pwa.install"}}</button>
+    <button type="button" id="pwa-install-btn" class="btn btn-secondary" data-action="pwa-install" hidden>{{t .Lang "pwa.install"}}</button>
   </p>
 
   {{ if .FooterShowDefaultBranding }}

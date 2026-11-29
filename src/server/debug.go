@@ -59,6 +59,7 @@ func (s *Server) debugRouteDefinitions() []swagger.Route {
 	if s.config.Server.Debug.RuntimeEndpoints {
 		add(http.MethodGet, "vars", "vars", expvar.Handler())
 		add(http.MethodGet, "error500", "error500", http.HandlerFunc(s.handleDebugError500))
+		add(http.MethodGet, "components", "components", http.HandlerFunc(s.handleDebugComponents))
 		add(http.MethodGet, "config", "config", http.HandlerFunc(s.handleDebugConfig))
 		add(http.MethodGet, "routes", "routes", http.HandlerFunc(s.handleDebugRoutes))
 		add(http.MethodGet, "cache", "cache", http.HandlerFunc(s.handleDebugCache))
@@ -89,6 +90,30 @@ func (s *Server) registerDebugRoutes(r chi.Router, routes []swagger.Route) {
 			r.Method(route.Method, path, route.Handler)
 		}
 	})
+}
+
+// handleDebugComponents renders the shared component gallery through the
+// same page renderer and chrome as the public server pages.
+func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
+	if s.PagesHandler == nil || s.PagesHandler.Render == nil {
+		writeNegotiatedError(w, r, http.StatusInternalServerError, "", "Internal Server Error")
+		return
+	}
+
+	data := s.PagesHandler.NewPageData(r)
+	switch r.URL.Query().Get("theme") {
+	case "dark", "light", "auto":
+		data.Theme = r.URL.Query().Get("theme")
+	}
+	switch r.URL.Query().Get("dir") {
+	case "ltr", "rtl":
+		data.Dir = r.URL.Query().Get("dir")
+	}
+	data.RequestPath = "/debug/components"
+
+	if err := s.PagesHandler.Render(w, r, "debug_components.tmpl", data); err != nil {
+		writeNegotiatedError(w, r, http.StatusInternalServerError, "", "Internal Server Error")
+	}
 }
 
 // handleDebugError500 provides a deterministic trigger for the themed 500

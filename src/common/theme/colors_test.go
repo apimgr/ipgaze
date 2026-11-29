@@ -1,6 +1,8 @@
 package theme
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -125,20 +127,32 @@ func TestPalette_LightVsDarkBrightness(t *testing.T) {
 	}
 }
 
-func TestCSSVariablesIncludesDarkLightAndAutomaticThemes(t *testing.T) {
-	css := CSSVariables()
-	for _, want := range []string{
-		":root {",
-		"html.theme-light {",
-		"@media (prefers-color-scheme: light)",
-		"html.theme-auto",
-		"--color-bg: " + ThemePaletteDark.Background,
-		"--color-bg: " + ThemePaletteLight.Background,
-		"--color-text-on-primary:",
-		"--color-success-bg: rgba(",
+func TestCommonCSSMatchesSharedPaletteRoles(t *testing.T) {
+	css, err := os.ReadFile(filepath.Join("..", "..", "server", "static", "css", "common.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []struct {
+		name  string
+		dark  string
+		light string
+	}{
+		{"bg", ThemePaletteDark.Background, ThemePaletteLight.Background},
+		{"text", ThemePaletteDark.Foreground, ThemePaletteLight.Foreground},
+		{"primary", ThemePaletteDark.Primary, ThemePaletteLight.Primary},
+		{"secondary", ThemePaletteDark.Secondary, ThemePaletteLight.Secondary},
+		{"accent", ThemePaletteDark.Accent, ThemePaletteLight.Accent},
+		{"success", ThemePaletteDark.Success, ThemePaletteLight.Success},
+		{"warning", ThemePaletteDark.Warning, ThemePaletteLight.Warning},
+		{"error", ThemePaletteDark.Error, ThemePaletteLight.Error},
+		{"info", ThemePaletteDark.Info, ThemePaletteLight.Info},
+		{"muted", ThemePaletteDark.Muted, ThemePaletteLight.Muted},
+		{"border", ThemePaletteDark.Border, ThemePaletteLight.Border},
 	} {
-		if !strings.Contains(css, want) {
-			t.Errorf("CSSVariables() is missing %q", want)
+		for _, value := range []string{role.dark, role.light} {
+			if !strings.Contains(string(css), "--color-"+role.name+": "+value+";") {
+				t.Errorf("common.css is missing palette role %s value %s", role.name, value)
+			}
 		}
 	}
 }
@@ -158,7 +172,7 @@ func TestReadableTextOnChoosesHigherContrast(t *testing.T) {
 	}
 }
 
-func TestHexToRGBAndRGBA(t *testing.T) {
+func TestHexToRGB(t *testing.T) {
 	for _, tc := range []struct {
 		input   string
 		r, g, b int
@@ -173,21 +187,6 @@ func TestHexToRGBAndRGBA(t *testing.T) {
 		if r != tc.r || g != tc.g || b != tc.b || ok != tc.ok {
 			t.Errorf("hexToRGB(%q) = (%d, %d, %d, %t), want (%d, %d, %d, %t)", tc.input, r, g, b, ok, tc.r, tc.g, tc.b, tc.ok)
 		}
-	}
-	if got := hexToRGBA("#123456", 0.15); got != "rgba(18, 52, 86, 0.15)" {
-		t.Errorf("hexToRGBA valid color = %q", got)
-	}
-	if got := hexToRGBA("invalid", 0.15); got != "invalid" {
-		t.Errorf("hexToRGBA invalid color = %q, want original", got)
-	}
-}
-
-func TestStatusBackgroundAlpha(t *testing.T) {
-	if got := statusBgAlpha(true); got != 0.15 {
-		t.Errorf("statusBgAlpha(true) = %v, want 0.15", got)
-	}
-	if got := statusBgAlpha(false); got != 0.12 {
-		t.Errorf("statusBgAlpha(false) = %v, want 0.12", got)
 	}
 }
 

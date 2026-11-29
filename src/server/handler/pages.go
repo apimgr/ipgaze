@@ -148,6 +148,7 @@ type PageData struct {
 	LanguageName         string
 	Dir                  string
 	RequestPath          string
+	PageClass            string
 	ToastPosition        string
 	ToastDuration        int
 	ToastWarningDuration int
@@ -428,6 +429,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		LanguageName:         nativeLanguageName(lang),
 		Dir:                  dir,
 		RequestPath:          r.URL.Path,
+		PageClass:            pageCSSClass(r.URL.Path),
 		ToastPosition:        "top-right",
 		ToastDuration:        3,
 		ToastWarningDuration: 5,
@@ -539,6 +541,15 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		data.FooterShowDefaultBranding = false
 	}
 	return data
+}
+
+func pageCSSClass(requestPath string) string {
+	page := strings.Trim(requestPath, "/")
+	page = strings.TrimPrefix(page, "server/")
+	if page == "" {
+		page = "home"
+	}
+	return "page-" + strings.ReplaceAll(page, "/", "-")
 }
 
 func pageContainerWidthClass(path string) string {
@@ -2171,7 +2182,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		}
 		days = parsed
 	}
-	valid, err := h.validSecurityID(req.SecurityID)
+	idWindow, valid, err := security.SecurityIDWindow(h.DB, req.SecurityID, time.Now())
 	if err != nil || !valid {
 		return "", fmt.Errorf("security report token invalid")
 	}
@@ -2288,7 +2299,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	}
 	defer rateReservation.rollback()
 	if err := security.StoreSecurityReport(h.DB, security.SecurityReportMetadata{
-		TrackingID: trackingID, SecurityID: req.SecurityID, Ciphertext: ciphertext, Encryption: encryption,
+		TrackingID: trackingID, IDWindow: idWindow, Ciphertext: ciphertext, Encryption: encryption,
 		ContactCiphertext: contactCiphertext, Severity: req.Severity, Component: req.AffectedComponent, AffectedComponent: req.AffectedComponent,
 		CVERequested:     req.CVERequested,
 		CreditPreference: req.CreditPreference, CreditName: creditName,
@@ -3227,16 +3238,27 @@ type OwnerTokensPageData struct {
 
 func (h *PagesHandler) ServerPreferencesTokensHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	flash := h.consumeOwnerTokenFlash(w, r)
-	if flash.Token != "" {
-		if flash.Action == "revealed" {
-			h.renderOwnerTokensPageState(w, r, flash.Token, "", flash.Action, flash.ID, "", flash.ID)
+	card := h.consumeOwnerTokenViewCookie(w, r)
+	action := r.URL.Query().Get("status")
+	if card != "" {
+		if token, err := h.ownerTokenForView(r, card); err == nil {
+			if card == "primary" {
+				if action == "revealed" {
+					h.renderOwnerTokensPageState(w, r, token, "", action, "", "", "")
+				} else {
+					h.renderOwnerTokensPageState(w, r, "", token, action, "", "", "")
+				}
+				return
+			}
+			if action == "revealed" {
+				h.renderOwnerTokensPageState(w, r, token, "", action, card, "", card)
+			} else {
+				h.renderOwnerTokensPageState(w, r, "", token, action, "", card, card)
+			}
 			return
 		}
-		h.renderOwnerTokensPageState(w, r, "", flash.Token, flash.Action, "", flash.ID, flash.ID)
-		return
 	}
-	h.renderOwnerTokensPage(w, r, "", "", "")
+	h.renderOwnerTokensPageState(w, r, "", "", action, "", "", r.URL.Query().Get("token_id"))
 }
 
 func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWriter, r *http.Request) {
@@ -3297,7 +3319,7 @@ func ownerTokenCookieMaxAge(cfg *config.AppConfig) int {
 	return int(maxAge.Seconds())
 }
 
-const OwnerTokenCookieName = "ipgaze_owner_token_YtrYCFPg"
+const OwnerTokenCookieName = "ipgaze_owner_token_qzmtkvha"
 
 const ownerTokenCookieName = OwnerTokenCookieName
 

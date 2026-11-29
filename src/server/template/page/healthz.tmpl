@@ -24,33 +24,33 @@
 </div>
 {{end}}
   <p>{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></p>
-  <p class="refresh-countdown">{{t .Lang "healthz.refreshing_in_prefix"}} <span id="healthz-countdown">30</span>s</p>
+  <p class="auto-refresh">{{t .Lang "healthz.refreshing_in_prefix"}} <span id="healthz-countdown">30</span>s</p>
 </section>
 
 <section class="section-card" aria-labelledby="healthz-section-1">
   <h2 id="healthz-section-1">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2>
-  <ul class="info-list">
-    <li><strong>{{t .Lang "health.version"}}:</strong> <code>{{.Health.Version}}</code></li>
-    <li><strong>{{t .Lang "health.go_version"}}:</strong> <code>{{.Health.GoVersion}}</code></li>
-    <li><strong>{{t .Lang "healthz.commit_label"}}:</strong> <code>{{.Health.Build.Commit}}</code></li>
-    <li><strong>{{t .Lang "healthz.build_date_label"}}:</strong> <time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></li>
-  </ul>
+  <dl class="info-list">
+    <dt>{{t .Lang "health.version"}}:</dt><dd><code>{{.Health.Version}}</code></dd>
+    <dt>{{t .Lang "health.go_version"}}:</dt><dd><code>{{.Health.GoVersion}}</code></dd>
+    <dt>{{t .Lang "healthz.commit_label"}}:</dt><dd><code>{{.Health.Build.Commit}}</code></dd>
+    <dt>{{t .Lang "healthz.build_date_label"}}:</dt><dd><time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></dd>
+  </dl>
 </section>
 
 <section class="section-card" aria-labelledby="healthz-section-2">
   <h2 id="healthz-section-2">{{t .Lang "healthz.runtime_heading"}}</h2>
-  <ul class="info-list">
-    <li><strong>{{t .Lang "health.uptime"}}:</strong> {{.UptimeText}}</li>
-    <li><strong>{{t .Lang "health.mode"}}:</strong> <span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></li>
-    <li><strong>{{t .Lang "healthz.timestamp_label"}}:</strong> <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></li>
-  </ul>
+  <dl class="info-list">
+    <dt>{{t .Lang "health.uptime"}}:</dt><dd>{{.UptimeText}}</dd>
+    <dt>{{t .Lang "health.mode"}}:</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></dd>
+    <dt>{{t .Lang "healthz.timestamp_label"}}:</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd>
+  </dl>
 </section>
 
 <section class="section-card" aria-labelledby="healthz-section-3">
   <h2 id="healthz-section-3">{{t .Lang "health.features"}}</h2>
   <ul class="feature-list">
     <li class="{{if .Health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">🧅 {{t .Lang "healthz.check_tor"}}
-      <span class="feature-detail">{{t .Lang "health.status"}}: {{.TorStatusText}}</span>
+      <span class="status">{{t .Lang "health.status"}}: {{.TorStatusText}}</span>
       {{if and .Health.Features.Tor.Enabled .Health.Features.Tor.Running}}
       <div class="code-block">
         <code class="code-content onion-address">{{.Health.Features.Tor.Hostname}}</code>
@@ -64,8 +64,8 @@
     <!-- I2P row mirrors the Tor row exactly (AI.md PART 31.2) — only rendered when the I2P feature is enabled -->
     {{if .Health.Features.I2P.Enabled}}
     <li class="feature-enabled">🔗 {{t .Lang "healthz.check_i2p"}}
-      <span class="feature-detail">{{t .Lang "health.status"}}: {{.I2PStatusText}}</span>
-      <span class="feature-detail">{{t .Lang "healthz.provider_label"}}: {{.Health.Features.I2P.Provider}}</span>
+      <span class="status">{{t .Lang "health.status"}}: {{.I2PStatusText}}</span>
+      <span>{{t .Lang "healthz.provider_label"}}: {{.Health.Features.I2P.Provider}}</span>
       {{if .Health.Features.I2P.Running}}
       <div class="code-block">
         <code class="code-content i2p-address">{{.Health.Features.I2P.Hostname}}</code>
@@ -107,11 +107,11 @@
 
 <section class="section-card" aria-labelledby="healthz-section-5">
   <h2 id="healthz-section-5">{{t .Lang "health.server_statistics"}}</h2>
-  <ul class="info-list stats-grid">
-    <li><strong>{{t .Lang "health.total_requests"}}:</strong> {{.RequestsTotalText}}</li>
-    <li><strong>{{t .Lang "health.requests_24h"}}:</strong> {{.Requests24hText}}</li>
-    <li><strong>{{t .Lang "health.active_connections"}}:</strong> {{.ActiveConnectionsText}}</li>
-  </ul>
+  <dl class="info-list stats-grid">
+    <dt>{{t .Lang "health.total_requests"}}:</dt><dd>{{.RequestsTotalText}}</dd>
+    <dt>{{t .Lang "health.requests_24h"}}:</dt><dd>{{.Requests24hText}}</dd>
+    <dt>{{t .Lang "health.active_connections"}}:</dt><dd>{{.ActiveConnectionsText}}</dd>
+  </dl>
 </section>
 
 {{end}}

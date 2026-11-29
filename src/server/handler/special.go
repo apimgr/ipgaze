@@ -366,7 +366,6 @@ const PRECACHE_ASSETS = [
   '/static/css/common.css?v=` + cacheVersion + `',
   '/static/css/components.css?v=` + cacheVersion + `',
   '/static/css/public.css?v=` + cacheVersion + `',
-  '/static/css/graphql.css?v=` + cacheVersion + `',
   '/static/js/app.js?v=` + cacheVersion + `',
   '/static/icons/icon-192.png?v=` + cacheVersion + `',
   '/static/icons/icon-512.png?v=` + cacheVersion + `'
@@ -511,8 +510,8 @@ function offlineFallbackResponse() {
     return new Response(
       '<!doctype html><html lang="' + escapeHtml(strings.lang) + '" dir="' + escapeHtml(strings.dir) + '"><head><meta charset="utf-8">'
         + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escapeHtml(strings.title) + '</title>'
-        + '<link rel="stylesheet" href="/theme.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/common.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/offline.css?v=` + cacheVersion + `">'
-        + '</head><body><main class="container container-sm"><div class="offline-card"><h1>' + escapeHtml(strings.heading) + '</h1><p>' + escapeHtml(strings.message) + '</p><a class="btn btn-primary" href="/">' + escapeHtml(strings.tryAgain) + '</a></div></main></body></html>',
+        + '<link rel="stylesheet" href="/static/css/common.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/theme.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/components.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/public.css?v=` + cacheVersion + `">'
+        + '</head><body class="offline-page"><main class="main-content"><div class="container container-sm"><div class="offline-card"><h1>' + escapeHtml(strings.heading) + '</h1><p>' + escapeHtml(strings.message) + '</p><a class="btn btn-primary" href="/">' + escapeHtml(strings.tryAgain) + '</a></div></div></main></body></html>',
       { status: 503, statusText: 'Service Unavailable', headers: { 'Content-Type': 'text/html; charset=utf-8' } }
     );
   })();

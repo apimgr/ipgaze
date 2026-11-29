@@ -309,15 +309,7 @@ func formatUptime(d time.Duration) string {
 // hangs the /server/healthz response.
 const healthCheckTimeout = 2 * time.Second
 
-// diskFreeErrorPercent and diskFreeDegradedPercent are the free-space
-// thresholds (percent free, not used) for the disk check. Below the error
-// threshold checks.disk reports "error"; below the degraded threshold the
-// per-check value stays "ok" (PART 13's ChecksInfo enum is ok/error only)
-// but the overall status is downgraded to "degraded".
-const (
-	diskFreeErrorPercent    = 10
-	diskFreeDegradedPercent = 20
-)
+const diskFreeErrorBytes = 64 * 1024 * 1024
 
 // checkDatabase pings the live DB connection and returns "ok" or "error"
 // per AI.md PART 10/13. A nil DB (not wired, e.g. in a lightweight test
@@ -368,9 +360,8 @@ func (h *HealthHandler) checkScheduler() string {
 	return "ok"
 }
 
-// checkDisk reports the disk subsystem status per AI.md PART 13. Returns
-// "error" when free space drops below diskFreeErrorPercent; otherwise "ok".
-// See diskDegraded for the softer degraded threshold used in overall status.
+// checkDisk reports an error when its probe fails or data storage has under
+// 64 MiB free, as specified in AI.md PART 13.
 func (h *HealthHandler) checkDisk() string {
 	if h.DiskUsage == nil || h.DiskPath == "" {
 		if !h.DiskRequired {
@@ -378,33 +369,14 @@ func (h *HealthHandler) checkDisk() string {
 		}
 		return "error"
 	}
-	_, usedPercent, err := h.DiskUsage(h.DiskPath)
+	freeBytes, _, err := h.DiskUsage(h.DiskPath)
 	if err != nil {
 		return "error"
 	}
-	if usedPercent < 0 || usedPercent > 100 {
-		return "error"
-	}
-	freePercent := 100 - usedPercent
-	if freePercent < diskFreeErrorPercent {
+	if freeBytes < diskFreeErrorBytes {
 		return "error"
 	}
 	return "ok"
-}
-
-// diskDegraded reports whether free disk space is low enough to downgrade
-// the overall status to "degraded" without failing the per-check ok/error
-// value (see diskFreeDegradedPercent).
-func (h *HealthHandler) diskDegraded() bool {
-	if h.DiskUsage == nil || h.DiskPath == "" {
-		return false
-	}
-	_, usedPercent, err := h.DiskUsage(h.DiskPath)
-	if err != nil {
-		return false
-	}
-	freePercent := 100 - usedPercent
-	return freePercent < diskFreeDegradedPercent
 }
 
 // checkTor returns the Tor subsystem status per AI.md PART 31.
@@ -453,6 +425,14 @@ func getOverallStatus(checks model.ChecksInfo, degraded bool) string {
 	if checks.Database == "error" || checks.Cache == "error" ||
 		checks.Disk == "error" || checks.Scheduler == "error" {
 		return statusUnhealthy
+	}
+	for _, dataset := range checks.Datasets {
+		if dataset.Status == "error" && dataset.Critical {
+			return statusUnhealthy
+		}
+		if dataset.Status == "degraded" || dataset.Status == "error" {
+			degraded = true
+		}
 	}
 	if degraded || checks.Tor == "error" || checks.I2P == "error" || checks.Tor == "degraded" || checks.I2P == "degraded" {
 		return statusDegraded
@@ -560,7 +540,7 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 			Tagline:     h.ProjectTagline,
 			Description: h.ProjectDescription,
 		},
-		Status:    getOverallStatus(checks, h.diskDegraded()),
+		Status:    getOverallStatus(checks, false),
 		Version:   h.Version,
 		GoVersion: runtime.Version(),
 		Build: model.BuildInfo{
@@ -826,15 +806,15 @@ func writeHealthHTMLFallback(w http.ResponseWriter, r *http.Request, health mode
 	}
 	page := healthzPageData(PageData{Lang: lang, LanguageName: nativeLanguageName(lang), Dir: string(i18n.LocaleDirection(lang)), Theme: themeName, ProjectName: health.Project.Name, CSRFToken: getCSRFToken(r)}, health)
 	const source = `<!DOCTYPE html>
-<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30"><title>{{.Health.Project.Name}} - {{t .Lang "healthz.page_title"}}</title><link rel="stylesheet" href="/theme.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/common.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/components.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/public.css?v={{.AssetStamp}}"></head>
-<body><a href="#main-content" class="skip-link">{{t .Lang "accessibility.skip_to_content"}}</a><a href="#navigation" class="skip-link">{{t .Lang "nav.skip_to_navigation"}}</a><input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-expanded="false" aria-controls="nav-panel"><header id="navigation" class="header" role="banner"><a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}">{{.ProjectName}}</a><nav class="nav-links" aria-label="{{t .Lang "nav.main_navigation"}}"><a href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-burger" aria-label="{{t .Lang "nav.toggle_navigation"}}">☰</label><div class="header-actions"><a href="/server/preferences" class="header-link" aria-label="{{t .Lang "nav.preferences"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></a><form action="/server/preferences" method="post" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="theme" value="{{nextTheme .Theme}}"><button type="submit" class="btn btn-icon theme-button" aria-label="{{t .Lang "theme.toggle"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></form></div></header><main id="main-content" role="main" class="container container-md"><header class="page-header"><h1 class="page-title">{{.Health.Project.Name}} — {{t .Lang "healthz.page_title"}}</h1><p class="page-lead">{{.Health.Project.Tagline}}</p><p>{{.Health.Project.Description}}</p></header>
+<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30"><title>{{.Health.Project.Name}} - {{t .Lang "healthz.page_title"}}</title><link rel="stylesheet" href="/static/css/common.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/theme.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/components.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/public.css?v={{.AssetStamp}}"></head>
+<body><a href="#main-content" class="skip-link">{{t .Lang "accessibility.skip_to_content"}}</a><a href="#navigation" class="skip-link">{{t .Lang "nav.skip_to_navigation"}}</a><input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-expanded="false" aria-controls="nav-panel"><header id="navigation" class="site-header" role="banner"><a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}">{{.ProjectName}}</a><nav class="nav-links" aria-label="{{t .Lang "nav.main_navigation"}}"><a class="nav-link" href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-toggle" aria-label="{{t .Lang "nav.toggle_navigation"}}">☰</label><div class="site-header-actions"><a href="/server/preferences" class="site-header-link" aria-label="{{t .Lang "nav.preferences"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></a><form action="/server/preferences" method="post" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="theme" value="{{nextTheme .Theme}}"><button type="submit" class="btn btn-icon theme-button" aria-label="{{t .Lang "theme.toggle"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></form></div></header><main id="main-content" role="main" class="container container-md"><header class="page-header"><h1 class="page-title">{{.Health.Project.Name}} — {{t .Lang "healthz.page_title"}}</h1><p class="page-lead">{{.Health.Project.Tagline}}</p><p>{{.Health.Project.Description}}</p></header>
 <section class="section-card" aria-labelledby="healthz-status-heading"><h2 id="healthz-status-heading">{{t .Lang "health.status"}}</h2><div class="status-banner {{.StatusClass}}" data-health-status="{{.Health.Status}}"><span class="status-icon">{{.StatusIcon}}</span><span class="status-text">{{t .Lang .StatusMessageKey}}</span></div></section>
 <section class="section-card" aria-labelledby="healthz-version-heading"><h2 id="healthz-version-heading">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2><dl class="info-list"><dt>{{t .Lang "health.version"}}</dt><dd><code>{{.Health.Version}}</code></dd><dt>{{t .Lang "health.go_version"}}</dt><dd><code>{{.Health.GoVersion}}</code></dd><dt>{{t .Lang "healthz.commit_label"}}</dt><dd><code>{{.Health.Build.Commit}}</code></dd><dt>{{t .Lang "healthz.build_date_label"}}</dt><dd><time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></dd><dt>{{t .Lang "health.uptime"}}</dt><dd>{{.UptimeText}}</dd><dt>{{t .Lang "health.mode"}}</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></dd><dt>{{t .Lang "healthz.timestamp_label"}}</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd></dl></section>
 <section class="section-card" aria-labelledby="healthz-features-heading"><h2 id="healthz-features-heading">{{t .Lang "health.features"}}</h2><ul class="feature-list"><li class="{{if .Health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">🧅 {{t .Lang "healthz.check_tor"}}: {{.TorStatusText}}{{if .Health.Features.Tor.Hostname}} - <code>{{.Health.Features.Tor.Hostname}}</code>{{end}}</li>{{if .Health.Features.I2P.Enabled}}<li class="feature-enabled">🔗 {{t .Lang "healthz.check_i2p"}}: {{.I2PStatusText}}{{if .Health.Features.I2P.Hostname}} - <code>{{.Health.Features.I2P.Hostname}}</code>{{end}} ({{.Health.Features.I2P.Provider}})</li>{{else}}<li class="feature-disabled">🔗 I2P: {{t .Lang "common.disabled"}}</li>{{end}}<li class="{{if .Health.Features.GeoIP}}feature-enabled{{else}}feature-disabled{{end}}">🌍 {{t .Lang "admin.geoip"}}</li></ul></section>
 <section class="section-card" aria-labelledby="healthz-components-heading"><h2 id="healthz-components-heading">{{t .Lang "health.component_status"}}</h2><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{t .Lang "healthz.column_component"}}</th><th scope="col">{{t .Lang "health.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "healthz.check_database"}}</td><td>{{.Health.Checks.Database}}</td></tr><tr><td>{{t .Lang "healthz.check_cache"}}</td><td>{{.Health.Checks.Cache}}</td></tr><tr><td>{{t .Lang "healthz.check_disk"}}</td><td>{{.Health.Checks.Disk}}</td></tr><tr><td>{{t .Lang "healthz.check_scheduler"}}</td><td>{{.Health.Checks.Scheduler}}</td></tr>{{if .Health.Checks.Tor}}<tr><td>{{t .Lang "healthz.check_tor"}}</td><td>{{.Health.Checks.Tor}}</td></tr>{{end}}{{if .Health.Checks.I2P}}<tr><td>{{t .Lang "healthz.check_i2p"}}</td><td>{{.Health.Checks.I2P}}</td></tr>{{end}}{{range .DatasetChecks}}<tr><td>{{.Label}}</td><td><span class="status {{.Class}}">{{.Status}}</span></td></tr>{{end}}</tbody></table></div></section>
 <section class="section-card" aria-labelledby="healthz-statistics-heading"><h2 id="healthz-statistics-heading">{{t .Lang "health.server_statistics"}}</h2><dl class="info-list stats-grid"><dt>{{t .Lang "health.total_requests"}}</dt><dd>{{.RequestsTotalText}}</dd><dt>{{t .Lang "health.requests_24h"}}</dt><dd>{{.Requests24hText}}</dd><dt>{{t .Lang "health.active_connections"}}</dt><dd>{{.ActiveConnectionsText}}</dd></dl></section>
 
-<footer class="health-footer"><p>{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></p><p>{{t .Lang "healthz.refreshing_in_prefix"}} 30s</p><a href="/server/about">{{t .Lang "nav.about"}}</a></footer></main><nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.main_navigation"}}"><a href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label><footer class="footer" role="contentinfo"><p><a href="/server/about">{{t .Lang "nav.about"}}</a> · <a href="/server/help">{{t .Lang "nav.help"}}</a> · <a href="/server/privacy">{{t .Lang "nav.privacy"}}</a> · <a href="/server/terms">{{t .Lang "nav.terms"}}</a> · <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a> · <a href="/server/preferences#language">{{.LanguageName}}</a></p></footer></body></html>`
+<p class="auto-refresh">{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time> · {{t .Lang "healthz.refreshing_in_prefix"}} 30s · <a href="/server/about">{{t .Lang "nav.about"}}</a></p></main><nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.main_navigation"}}"><a class="nav-link" href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label><footer class="site-footer" role="contentinfo"><p><a href="/server/about">{{t .Lang "nav.about"}}</a> · <a href="/server/help">{{t .Lang "nav.help"}}</a> · <a href="/server/privacy">{{t .Lang "nav.privacy"}}</a> · <a href="/server/terms">{{t .Lang "nav.terms"}}</a> · <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a> · <a href="/server/preferences#language">{{.LanguageName}}</a></p></footer></body></html>`
 	tmpl, err := htmltemplate.New("healthz").Funcs(htmltemplate.FuncMap{"t": i18n.Translate, "tf": i18n.TranslateFormat, "nextTheme": NextTheme}).Parse(source)
 	if err != nil {
 		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.Translate(lang, "errors.server_error"), false)

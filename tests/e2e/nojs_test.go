@@ -142,8 +142,8 @@ func TestNoJSPreferencesImportFormAppliesThemeAndLanguage(t *testing.T) {
 	var htmlClass, langAttr, heading string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/"),
-		chromedp.WaitVisible(".consent-banner__btn--accept", chromedp.ByQuery),
-		chromedp.Click(".consent-banner__btn--accept", chromedp.ByQuery),
+		chromedp.WaitVisible(".btn-accept", chromedp.ByQuery),
+		chromedp.Click(".btn-accept", chromedp.ByQuery),
 		chromedp.WaitVisible("#ip-address", chromedp.ByQuery),
 		chromedp.Navigate(baseURL+"/server/preferences/sync"),
 		chromedp.WaitVisible("#preferences-import-code", chromedp.ByQuery),
@@ -241,7 +241,7 @@ func TestNoJSPublicOwnerTokenFormsWork(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.SendKeys("#linked-token-name", "e2e-nojs-client", chromedp.ByQuery),
 		chromedp.Submit(`form[action="/server/preferences/tokens"]`, chromedp.ByQuery),
-		chromedp.WaitVisible("#linked-token-list article", chromedp.ByQuery),
+		chromedp.WaitVisible("#linked-token-list li", chromedp.ByQuery),
 		chromedp.Evaluate(`document.body.innerText.includes('e2e-nojs-client')`, &hasOwnerControls),
 	); err != nil {
 		t.Fatalf("creating a linked token with JavaScript disabled: %v", err)

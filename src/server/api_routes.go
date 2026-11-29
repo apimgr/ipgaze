@@ -7,7 +7,6 @@ import (
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/apimgr/ipgaze/src/swagger"
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
 
@@ -29,7 +28,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 	}
 	linkedTokenPageAction := func(action string) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			publicID := chi.URLParam(r, "id")
+			publicID := routePathParam(r, "id")
 			if _, err := uuid.Parse(publicID); err != nil {
 				http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 				return
@@ -54,7 +53,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		Manifest:         s.SpecialHandler.ManifestHandler,
 		ServiceWorker:    s.SpecialHandler.ServiceWorkerHandler,
 		Locales: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			lang := chi.URLParam(r, "lang")
+			lang := routePathParam(r, "lang")
 			data, err := i18n.LocaleJSON(lang)
 			if err != nil {
 				detectedLang := i18n.DetectLocale(r)
@@ -140,7 +139,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		ServerSecurityPolicy: s.PagesHandler.ServerSecurityPolicyHandler,
 		ServerSecurityThanks: s.PagesHandler.ServerSecurityThanksHandler,
 		ServerSecurityReport: func(w http.ResponseWriter, r *http.Request) {
-			s.PagesHandler.ServerSecurityReportHandler(w, r, chi.URLParam(r, "tracking_id"))
+			s.PagesHandler.ServerSecurityReportHandler(w, r, routePathParam(r, "tracking_id"))
 		},
 		ServerConsent:               s.PagesHandler.ConsentHandler,
 		ServerCCPA:                  s.PagesHandler.CCPAHandler,
@@ -171,6 +170,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		ReportIntervention:          s.reportsHandler("intervention"),
 		ReportCrash:                 s.reportsHandler("crash"),
 		ReportDefault:               s.reportsHandler("default"),
+		Report:                      s.reportsHandler(""),
 	}
 	if s.HealthzRootEnabled {
 		handlers.ServerHealthRoot = s.HealthHandler.HealthzHandler
@@ -246,7 +246,7 @@ func (s *Server) RegisteredAPIRoutes() []swagger.Route {
 // linkedTokenRouteAction validates the opaque public ID before forwarding an action.
 func (s *Server) linkedTokenRouteAction(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		publicID := chi.URLParam(r, "id")
+		publicID := routePathParam(r, "id")
 		if _, err := uuid.Parse(publicID); err != nil {
 			handler.SendAPIResponseError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid token id", nil)
 			return

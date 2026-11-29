@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -64,6 +66,7 @@ func TestRateLimiterUsesExternalSlidingWindowCounter(t *testing.T) {
 	cfg.AuthFailures = RateLimitBucket{Limit: 2, Window: time.Minute}
 	limiter := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
 	defer limiter.Stop()
+	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	limiter.SetWindowCounter(&testRateLimitWindowCounter{})
 
 	if !limiter.allowPersisted(rateClassRead, "token:client") {
@@ -160,6 +163,7 @@ func TestPersistedRateLimitUsesSlidingWindowPerToken(t *testing.T) {
 	limiter := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
 	defer limiter.Stop()
 	limiter.SetDB(newAbuseTestDB(t))
+	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	limiter.SetTokenIdentityResolver(func(token string, _ bool) (string, bool) { return "token:" + token, true })
 	handler := RateLimitMiddleware(limiter)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	request := func(token string) int {
@@ -185,11 +189,13 @@ func TestRateLimitWindowsBufferPeriodicAndFinalFlush(t *testing.T) {
 	store := newAbuseTestDB(t)
 	limiter := NewRateLimiter(DefaultRateLimitConfig(), netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
 	limiter.SetDB(store)
+	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	if _, _, err := limiter.rateWindow("buffered", time.Unix(120, 0), time.Minute, true); err != nil {
 		t.Fatalf("buffer rate window: %v", err)
 	}
+	bufferedKey, _ := limiter.storageKey("buffered")
 	var count int64
-	if err := store.QueryRow(`SELECT COUNT(*) FROM rate_limits WHERE key = 'buffered'`).Scan(&count); err != nil || count != 0 {
+	if err := store.QueryRow(`SELECT COUNT(*) FROM rate_limits WHERE key = ?`, bufferedKey).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("buffered window reached database before flush: count=%d err=%v", count, err)
 	}
 	ack := make(chan error, 1)
@@ -197,20 +203,22 @@ func TestRateLimitWindowsBufferPeriodicAndFinalFlush(t *testing.T) {
 	if err := <-ack; err != nil {
 		t.Fatalf("periodic flush: %v", err)
 	}
-	if err := store.QueryRow(`SELECT count FROM rate_limits WHERE key = 'buffered'`).Scan(&count); err != nil || count != 1 {
+	if err := store.QueryRow(`SELECT count FROM rate_limits WHERE key = ?`, bufferedKey).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("periodic flush count=%d err=%v, want 1", count, err)
 	}
 	if _, _, err := limiter.rateWindow("final", time.Unix(120, 0), time.Minute, true); err != nil {
 		t.Fatalf("buffer final rate window: %v", err)
 	}
+	finalKey, _ := limiter.storageKey("final")
 	limiter.Stop()
-	if err := store.QueryRow(`SELECT count FROM rate_limits WHERE key = 'final'`).Scan(&count); err != nil || count != 1 {
+	if err := store.QueryRow(`SELECT count FROM rate_limits WHERE key = ?`, finalKey).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("Stop final flush count=%d err=%v, want 1", count, err)
 	}
 }
 
 func TestRateLimitWindowMapExpiresAndCapsActiveKeys(t *testing.T) {
 	limiter := NewRateLimiter(DefaultRateLimitConfig(), netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	defer limiter.Stop()
 	limiter.maxWindows = 2
 	start := time.Unix(120, 0)
@@ -250,6 +258,56 @@ func TestNewRateLimiter(t *testing.T) {
 	}
 	if rl.config.Global.Limit != 240 {
 		t.Errorf("config.Global.Limit = %d, want 240 (default)", rl.config.Global.Limit)
+	}
+}
+
+func TestRateLimitStorageKeyUsesInstallationSecretAndHidesIdentity(t *testing.T) {
+	limiter := &RateLimiter{}
+	secret := bytes.Repeat([]byte{0x5a}, 32)
+	limiter.SetIdentitySecret(secret)
+	first, ok := limiter.storageKey("read|ip:192.0.2.1")
+	if !ok || first == "" || strings.Contains(first, "192.0.2.1") {
+		t.Fatalf("storageKey() = %q, %v", first, ok)
+	}
+	second, _ := limiter.storageKey("write|ip:192.0.2.1")
+	if first == second {
+		t.Fatal("storage key did not include endpoint class")
+	}
+	other := &RateLimiter{}
+	other.SetIdentitySecret(bytes.Repeat([]byte{0x6b}, 32))
+	third, _ := other.storageKey("read|ip:192.0.2.1")
+	if first == third {
+		t.Fatal("storage key did not depend on installation secret")
+	}
+	limiter.SetIdentitySecret(nil)
+	if _, ok := limiter.storageKey("read|ip:192.0.2.1"); ok {
+		t.Fatal("storage key was produced without the installation secret")
+	}
+}
+
+func TestReportRateLimiterCountsBothWeightedWindows(t *testing.T) {
+	shared := &RateLimiter{windows: make(map[string]rateLimitWindow), maxWindows: maxRateLimitWindows}
+	shared.SetIdentitySecret(bytes.Repeat([]byte{0x31}, 32))
+	limiter := NewReportRateLimiter(2, 10)
+	defer limiter.Stop()
+	limiter.SetRateLimiter(shared)
+	for attempt := 1; attempt <= 2; attempt++ {
+		if allowed, _ := limiter.AllowAndRetry("192.0.2.42"); !allowed {
+			t.Fatalf("report attempt %d unexpectedly blocked", attempt)
+		}
+	}
+	if allowed, retry := limiter.AllowAndRetry("192.0.2.42"); allowed || retry <= 0 {
+		t.Fatalf("third report attempt = allowed %v, retry %v; want minute-window rejection", allowed, retry)
+	}
+	shared.windowMu.Lock()
+	defer shared.windowMu.Unlock()
+	if len(shared.windows) != 2 {
+		t.Fatalf("stored report windows = %d, want distinct minute and burst counters", len(shared.windows))
+	}
+	for key, state := range shared.windows {
+		if strings.Contains(key, "192.0.2.42") || state.count != 3 {
+			t.Fatalf("report counter key/count = %q/%d; want HMAC key and all three attempts", key, state.count)
+		}
 	}
 }
 

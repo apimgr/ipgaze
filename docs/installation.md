@@ -8,15 +8,18 @@ The easiest way to run ipgaze is with Docker.
 
 ### Docker Compose
 
-Download and start with docker-compose:
+Keep the Compose file and persistent volumes outside the source checkout. This
+example uses a dedicated deployment directory:
 
 ```bash
-# Download compose file
-curl -q -LSsf -o docker-compose.yml \
+DEPLOY_DIR="$HOME/ipgaze-deployment"
+mkdir -p "$DEPLOY_DIR"
+curl -q -LSsf -o "$DEPLOY_DIR/docker-compose.yml" \
   https://raw.githubusercontent.com/apimgr/ipgaze/main/docker/docker-compose.yml
 
 # Start service
-docker-compose up -d
+cd "$DEPLOY_DIR"
+docker compose up -d
 
 # Test (the published port is bound to the Docker bridge)
 curl -q -LSsf http://172.17.0.1:64580/

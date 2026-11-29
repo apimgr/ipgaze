@@ -363,13 +363,17 @@ type replicaTableInfo struct {
 	updatedAt   int
 }
 
-func (r *databaseReplica) remoteTableInfo(ctx context.Context, table string) (replicaTableInfo, error) {
+func (r *databaseReplica) remoteTableInfo(ctx context.Context, table string) (info replicaTableInfo, retErr error) {
 	rows, err := r.primary.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return replicaTableInfo{}, err
 	}
-	defer rows.Close()
-	info := replicaTableInfo{updatedAt: -1}
+	defer func() {
+		if err := rows.Close(); retErr == nil {
+			retErr = err
+		}
+	}()
+	info = replicaTableInfo{updatedAt: -1}
 	var keys []struct {
 		order int
 		name  string
@@ -405,7 +409,7 @@ func (r *databaseReplica) remoteTableInfo(ctx context.Context, table string) (re
 	return info, nil
 }
 
-func (r *databaseReplica) readRemoteTable(ctx context.Context, table string, info replicaTableInfo, watermark string) ([]string, [][]any, error) {
+func (r *databaseReplica) readRemoteTable(ctx context.Context, table string, info replicaTableInfo, watermark string) (columns []string, result [][]any, retErr error) {
 	query := `SELECT * FROM ` + table
 	var args []any
 	if watermark != "" && info.updatedAt >= 0 {
@@ -416,12 +420,15 @@ func (r *databaseReplica) readRemoteTable(ctx context.Context, table string, inf
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rows.Close()
-	columns, err := rows.Columns()
+	defer func() {
+		if err := rows.Close(); retErr == nil {
+			retErr = err
+		}
+	}()
+	columns, err = rows.Columns()
 	if err != nil {
 		return nil, nil, err
 	}
-	var result [][]any
 	for rows.Next() {
 		values := make([]any, len(columns))
 		dest := make([]any, len(columns))

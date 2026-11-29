@@ -430,7 +430,11 @@ func backupIncrementalBaseReferences(backupDir, password string) (map[string]boo
 // Platforms without a statfs-style syscall (see disk_space_other.go) always
 // return skip=false — the check degrades gracefully rather than blocking backups.
 func backupDiskSpaceExceeded(backupDir string, thresholdPercent int, logMgr *applog.Manager) (bool, string) {
-	free, usedPercent, err := diskFreeAndUsedPercent(backupDir)
+	return backupDiskSpaceExceededWithUsage(backupDir, thresholdPercent, logMgr, diskFreeAndUsedPercent)
+}
+
+func backupDiskSpaceExceededWithUsage(backupDir string, thresholdPercent int, logMgr *applog.Manager, usage func(string) (uint64, int, error)) (bool, string) {
+	free, usedPercent, err := usage(backupDir)
 	if err != nil {
 		// Free-space check unavailable on this platform/filesystem: don't block backups.
 		return false, ""

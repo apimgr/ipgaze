@@ -155,7 +155,7 @@ func TestComplianceCountsAreOwnerScopedAndExcludeClosedReports(t *testing.T) {
 	if _, err := conn.Exec(`INSERT INTO api_tokens(id,owner_id, kind, token_hash, token_prefix, token_last4, token_enc) VALUES ('00000000-0000-7000-8000-000000000002','owner-a','primary','h-a','prefix-a','last','enc')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO security_reports(tracking_id, severity, component, body_enc, body_alg, token_hash, closed_at) VALUES ('open','low','api',X'00','aes-256-gcm','h1',NULL), ('closed','low','api',X'00','aes-256-gcm','h2',1)`); err != nil {
+	if _, err := conn.Exec(`INSERT INTO security_reports(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, closed_at) VALUES ('open',0,'low','api',X'00','aes-256-gcm','h1',NULL), ('closed',0,'low','api',X'00','aes-256-gcm','h2',1)`); err != nil {
 		t.Fatal(err)
 	}
 	owners, tokens, reports, err := complianceCounts(conn)

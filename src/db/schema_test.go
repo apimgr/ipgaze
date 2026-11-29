@@ -36,6 +36,7 @@ func TestEnsureSchema_CreatesAllTables(t *testing.T) {
 	}
 
 	expected := []string{
+		"server_state",
 		"rate_limits",
 		"audit_log",
 		"scheduler_tasks",
@@ -51,6 +52,43 @@ func TestEnsureSchema_CreatesAllTables(t *testing.T) {
 		if err := row.Scan(&name); err != nil {
 			t.Errorf("table %q not found after EnsureSchema: %v", tbl, err)
 		}
+	}
+}
+
+func TestEnsureSchemaBackfillsSecurityReportIDWindowFromUTC(t *testing.T) {
+	db := openMemDB(t)
+	if _, err := db.Exec(`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, security_id_used TEXT, created_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO security_reports(tracking_id, security_id_used, created_at) VALUES(?, ?, ?)`, "sec_legacy", "opaque-legacy-hmac", "1970-01-05 00:00:00"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(db); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	var window int64
+	if err := db.QueryRow(`SELECT id_window FROM security_reports WHERE tracking_id = ?`, "sec_legacy").Scan(&window); err != nil {
+		t.Fatal(err)
+	}
+	if window != 2 {
+		t.Fatalf("id_window = %d, want floor(345600/172800)=2", window)
+	}
+	var legacyValue string
+	if err := db.QueryRow(`SELECT security_id_used FROM security_reports WHERE tracking_id = ?`, "sec_legacy").Scan(&legacyValue); err != nil || legacyValue != "opaque-legacy-hmac" {
+		t.Fatalf("legacy security ID changed: %q, %v", legacyValue, err)
+	}
+}
+
+func TestEnsureSchemaRefusesToGuessSecurityReportWindow(t *testing.T) {
+	db := openMemDB(t)
+	if _, err := db.Exec(`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, created_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO security_reports(tracking_id, created_at) VALUES(?, ?)`, "sec_bad_timestamp", "not-a-time"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(db); err == nil || !strings.Contains(err.Error(), "unparseable created_at") {
+		t.Fatalf("EnsureSchema error = %v, want an explicit unparseable created_at migration error", err)
 	}
 }
 
@@ -385,6 +423,9 @@ func TestEnsureSchemaRenamesCanonicalSchedulerColumnsInPlace(t *testing.T) {
 		}
 		if columns["task_id"] && table == "scheduler_tasks" || columns["task_name"] || columns["ran_at"] {
 			t.Fatalf("legacy column remains in %s: %v", table, columns)
+		}
+		if table == "scheduler_tasks" && (!columns["locked_by"] || !columns["locked_at"]) {
+			t.Fatalf("scheduler lock columns missing after migration: %v", columns)
 		}
 	}
 }

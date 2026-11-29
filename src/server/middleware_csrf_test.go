@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,7 @@ import (
 )
 
 func TestCSRFMiddleware_SafeMethods_NoValidation(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -26,7 +27,7 @@ func TestCSRFMiddleware_SafeMethods_NoValidation(t *testing.T) {
 }
 
 func TestCSRFMiddleware_SafeMethods_SetsCookie(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -51,7 +52,7 @@ func TestCSRFMiddleware_SafeMethods_SetsCookie(t *testing.T) {
 }
 
 func TestCSRFMiddleware_POST_NoCookie_Fails(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -66,13 +67,13 @@ func TestCSRFMiddleware_POST_NoCookie_Fails(t *testing.T) {
 }
 
 func TestCSRFMiddleware_POST_WithValidToken_Passes(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
 	// Simulate having a CSRF token
-	token := generateCSRFToken(32)
+	token := mustGenerateTestCSRFToken(t, cfg, "")
 
 	// POST with matching cookie and header
 	req := httptest.NewRequest(http.MethodPost, "/submit", nil)
@@ -87,13 +88,13 @@ func TestCSRFMiddleware_POST_WithValidToken_Passes(t *testing.T) {
 }
 
 func TestCSRFMiddleware_POST_WithMismatchedToken_Fails(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	cookieToken := generateCSRFToken(32)
-	headerToken := generateCSRFToken(32)
+	cookieToken := mustGenerateTestCSRFToken(t, cfg, "")
+	headerToken := mustGenerateTestCSRFToken(t, cfg, "")
 
 	req := httptest.NewRequest(http.MethodPost, "/submit", nil)
 	req.AddCookie(&http.Cookie{Name: cfg.CookieName, Value: cookieToken})
@@ -107,12 +108,12 @@ func TestCSRFMiddleware_POST_WithMismatchedToken_Fails(t *testing.T) {
 }
 
 func TestCSRFMiddleware_POST_WithFormField_Passes(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	token := generateCSRFToken(32)
+	token := mustGenerateTestCSRFToken(t, cfg, "")
 
 	// POST with token in form field instead of header
 	body := strings.NewReader("csrf_token=" + token)
@@ -128,7 +129,7 @@ func TestCSRFMiddleware_POST_WithFormField_Passes(t *testing.T) {
 }
 
 func TestCSRFMiddleware_BearerAuth_Bypasses(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -144,7 +145,7 @@ func TestCSRFMiddleware_BearerAuth_Bypasses(t *testing.T) {
 }
 
 func TestCSRFMiddleware_APIToken_Bypasses(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -160,7 +161,7 @@ func TestCSRFMiddleware_APIToken_Bypasses(t *testing.T) {
 }
 
 func TestCSRFMiddleware_PrimaryTokenIssueAPIBypassesWithoutCredentials(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -179,7 +180,7 @@ func TestCSRFMiddleware_PrimaryTokenIssueAPIBypassesWithoutCredentials(t *testin
 }
 
 func TestCSRFMiddleware_PrimaryTokenOtherMutationsStillRequireToken(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -201,7 +202,7 @@ func TestCSRFMiddleware_PrimaryTokenOtherMutationsStillRequireToken(t *testing.T
 }
 
 func TestCSRFMiddleware_WebSocket_Bypasses(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -217,7 +218,7 @@ func TestCSRFMiddleware_WebSocket_Bypasses(t *testing.T) {
 }
 
 func TestCSRFMiddleware_ExemptPath_Bypasses(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	cfg.ExemptPaths = []string{"/api/v1/webhooks/*", "/callback"}
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -235,7 +236,7 @@ func TestCSRFMiddleware_ExemptPath_Bypasses(t *testing.T) {
 }
 
 func TestCSRFMiddleware_BackendPathBypassesTokenCheck(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	cfg.ExemptPaths = []string{"/api/v1/webhooks/*"}
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -252,7 +253,7 @@ func TestCSRFMiddleware_BackendPathBypassesTokenCheck(t *testing.T) {
 }
 
 func TestCSRFMiddleware_Disabled_AllowsAll(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	cfg.Enabled = false
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -268,7 +269,7 @@ func TestCSRFMiddleware_Disabled_AllowsAll(t *testing.T) {
 }
 
 func TestCSRFMiddleware_DELETE_RequiresToken(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -283,7 +284,7 @@ func TestCSRFMiddleware_DELETE_RequiresToken(t *testing.T) {
 }
 
 func TestCSRFMiddleware_PUT_RequiresToken(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -298,7 +299,7 @@ func TestCSRFMiddleware_PUT_RequiresToken(t *testing.T) {
 }
 
 func TestCSRFMiddleware_PATCH_RequiresToken(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -313,9 +314,10 @@ func TestCSRFMiddleware_PATCH_RequiresToken(t *testing.T) {
 }
 
 func TestGenerateCSRFToken_UniqueTokens(t *testing.T) {
+	cfg := csrfTestConfig()
 	tokens := make(map[string]bool)
 	for i := 0; i < 100; i++ {
-		token := generateCSRFToken(32)
+		token := mustGenerateTestCSRFToken(t, cfg, "")
 		if tokens[token] {
 			t.Error("Generated duplicate CSRF token")
 		}
@@ -324,11 +326,81 @@ func TestGenerateCSRFToken_UniqueTokens(t *testing.T) {
 }
 
 func TestGenerateCSRFToken_ValidLength(t *testing.T) {
-	// 32 bytes = 43 base64 chars (without padding)
-	token := generateCSRFToken(32)
-	if len(token) < 40 {
-		t.Errorf("Token too short: %d chars", len(token))
+	cfg := csrfTestConfig()
+	token := mustGenerateTestCSRFToken(t, cfg, "")
+	if len(token) != 86 {
+		t.Errorf("Token length = %d, want exactly 86 unpadded base64url characters", len(token))
 	}
+	if !validCSRFCookie(token, cfg.Secret, "") {
+		t.Error("generated token did not validate")
+	}
+}
+
+func TestCSRFMiddleware_RejectsTamperedSignature(t *testing.T) {
+	cfg := csrfTestConfig()
+	token := mustGenerateTestCSRFToken(t, cfg, "")
+	decoded, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		t.Fatal("decoding generated token:", err)
+	}
+	decoded[len(decoded)-1] ^= 1
+	tampered := base64.RawURLEncoding.EncodeToString(decoded)
+	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	request := httptest.NewRequest(http.MethodPost, "/submit", nil)
+	request.AddCookie(&http.Cookie{Name: cfg.CookieName, Value: tampered})
+	request.Header.Set(cfg.HeaderName, tampered)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("tampered signed token status = %d, want 403", response.Code)
+	}
+}
+
+func TestCSRFMiddleware_BindsTokenToOwnerCookie(t *testing.T) {
+	cfg := csrfTestConfig()
+	ownerToken := "owner-token-one"
+	token := mustGenerateTestCSRFToken(t, cfg, ownerToken)
+	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, test := range []struct {
+		name       string
+		ownerToken string
+		want       int
+	}{
+		{name: "same owner", ownerToken: ownerToken, want: http.StatusOK},
+		{name: "different owner", ownerToken: "owner-token-two", want: http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/submit", nil)
+			request.AddCookie(&http.Cookie{Name: cfg.CookieName, Value: token})
+			request.AddCookie(&http.Cookie{Name: cfg.OwnerCookieName, Value: test.ownerToken})
+			request.Header.Set(cfg.HeaderName, token)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.want {
+				t.Fatalf("owner-bound token status = %d, want %d", response.Code, test.want)
+			}
+		})
+	}
+}
+
+func csrfTestConfig() CSRFConfig {
+	cfg := DefaultCSRFConfig()
+	cfg.Secret = []byte("0123456789abcdef0123456789abcdef")
+	return cfg
+}
+
+func mustGenerateTestCSRFToken(t *testing.T, cfg CSRFConfig, ownerToken string) string {
+	t.Helper()
+	token, err := generateCSRFToken(cfg.Secret, ownerToken)
+	if err != nil {
+		t.Fatal("generating test CSRF token:", err)
+	}
+	return token
 }
 
 func TestMatchPath_ExactMatch(t *testing.T) {
@@ -426,7 +498,7 @@ func TestGetCSRFToken(t *testing.T) {
 }
 
 func TestCSRFMiddleware_SameOrigin_NoBypass_RequiresToken(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	cfg.SameSite = http.SameSiteStrictMode
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -446,7 +518,7 @@ func TestCSRFMiddleware_SameOrigin_NoBypass_RequiresToken(t *testing.T) {
 }
 
 func TestCSRFMiddleware_CrossOrigin_RequiresToken(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -468,7 +540,7 @@ func TestCSRFMiddleware_CrossOrigin_RequiresToken(t *testing.T) {
 // theme-required, 24426 "honoring content negotiation - HTML for browsers, JSON
 // for API clients"). It must not hand a raw JSON body to a form-posting browser.
 func TestCSRFMiddleware_ErrorResponse_JSON(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -506,7 +578,7 @@ func TestCSRFMiddleware_ErrorResponse_JSON(t *testing.T) {
 }
 
 func TestCSRFMiddleware_ErrorResponse_BrowserIsNotJSON(t *testing.T) {
-	cfg := DefaultCSRFConfig()
+	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -535,7 +607,7 @@ func TestCSRFMiddleware_ErrorResponse_BrowserIsNotJSON(t *testing.T) {
 func TestCSRFMiddleware_APIClassPOSTsReachTheirHandlersWithoutCookies(t *testing.T) {
 	for _, path := range []string{"/api/v1/server/graphql", "/mcp", "/server/mcp"} {
 		t.Run(path, func(t *testing.T) {
-			handler := CSRFMiddleware(DefaultCSRFConfig(), false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			handler := CSRFMiddleware(csrfTestConfig(), false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
 			request := httptest.NewRequest(http.MethodPost, path, nil)
@@ -544,6 +616,25 @@ func TestCSRFMiddleware_APIClassPOSTsReachTheirHandlersWithoutCookies(t *testing
 			if response.Code != http.StatusNoContent {
 				t.Fatalf("API POST status = %d, want handler response 204", response.Code)
 			}
+			for _, cookie := range response.Result().Cookies() {
+				if cookie.Name == "csrf_token" {
+					t.Fatal("API POST received a browser-only CSRF cookie")
+				}
+			}
 		})
+	}
+}
+
+func TestCSRFMiddleware_APIGetDoesNotIssueCSRFCookie(t *testing.T) {
+	handler := CSRFMiddleware(csrfTestConfig(), false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/ip", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == "csrf_token" {
+			t.Fatal("API GET received a browser-only CSRF cookie")
+		}
 	}
 }

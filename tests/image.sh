@@ -29,7 +29,7 @@ __cleanup() {
 	fi
 	if [ -n "$IMAGE_TEST_TEMP" ] && [ -d "$IMAGE_TEST_TEMP" ] && [ ! -L "$IMAGE_TEST_TEMP" ]; then
 		case "$IMAGE_TEST_TEMP" in
-			"${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-"*) rm -rf -- "$IMAGE_TEST_TEMP" ;;
+		"${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-"*) rm -rf -- "$IMAGE_TEST_TEMP" ;;
 		esac
 	fi
 	exit "$status"
@@ -51,7 +51,10 @@ fi
 IMAGE="$1"
 
 case "$IMAGE_TEST_TIMEOUT:$TOR_BOOTSTRAP_TIMEOUT:$REQUIRE_OVERLAY" in
-	*[!0-9:]*|:*|*:) printf 'ERROR: timeout values must be integers and REQUIRE_OVERLAY must be 0 or 1\n' >&2; exit 2 ;;
+*[!0-9:]* | :* | *:)
+	printf 'ERROR: timeout values must be integers and REQUIRE_OVERLAY must be 0 or 1\n' >&2
+	exit 2
+	;;
 esac
 if [ "$IMAGE_TEST_TIMEOUT" -le 0 ] || [ "$TOR_BOOTSTRAP_TIMEOUT" -le 0 ] || { [ "$REQUIRE_OVERLAY" != 0 ] && [ "$REQUIRE_OVERLAY" != 1 ]; }; then
 	printf 'ERROR: timeout values must be positive and REQUIRE_OVERLAY must be 0 or 1\n' >&2
@@ -98,19 +101,19 @@ try:
  print(status if status in {"healthy","starting","unavailable","error"} else "invalid")
 except (OSError,ValueError,KeyError,TypeError,json.JSONDecodeError): print("invalid")' "$IMAGE_TEST_TEMP/health.json")"
 		case "$IMAGE_TEST_LAST_STATUS" in
-			healthy)
-				printf 'OK: image Tor health is healthy\n'
-				exit 0
-				;;
-			starting|unavailable) ;;
-			error)
-				printf 'ERROR: image reports features.tor.status=error\n' >&2
-				exit 1
-				;;
-			*)
-				printf 'ERROR: /server/healthz returned invalid Tor health data\n' >&2
-				exit 1
-				;;
+		healthy)
+			printf 'OK: image Tor health is healthy\n'
+			exit 0
+			;;
+		starting | unavailable) ;;
+		error)
+			printf 'ERROR: image reports features.tor.status=error\n' >&2
+			exit 1
+			;;
+		*)
+			printf 'ERROR: /server/healthz returned invalid Tor health data\n' >&2
+			exit 1
+			;;
 		esac
 	fi
 	sleep 1

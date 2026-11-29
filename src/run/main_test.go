@@ -15,6 +15,7 @@ import (
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/paths"
+	"github.com/apimgr/ipgaze/src/scheduler"
 )
 
 func TestRuntimeLogWriterKeepsNormalActivityOffConsole(t *testing.T) {
@@ -68,14 +69,14 @@ func TestCleanupSecurityDataRetentionAndRetiredKeys(t *testing.T) {
 			t.Errorf("close database: %v", err)
 		}
 	})
-	if _, err := conn.Exec(`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, closed_at INTEGER)`); err != nil {
+	if _, err := conn.Exec(`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, id_window INTEGER NOT NULL, closed_at INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, report := range []struct {
 		id       string
 		closedAt any
 	}{{"expired", now.Add(-48 * time.Hour).Unix()}, {"recent", now.Add(-12 * time.Hour).Unix()}, {"open", nil}} {
-		if _, err := conn.Exec(`INSERT INTO security_reports (tracking_id, closed_at) VALUES (?, ?)`, report.id, report.closedAt); err != nil {
+		if _, err := conn.Exec(`INSERT INTO security_reports (tracking_id, id_window, closed_at) VALUES (?, 0, ?)`, report.id, report.closedAt); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -676,21 +677,33 @@ func TestPrintShellCompletionsRejectsPOSIXShells(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestPrintShellInit_Bash(t *testing.T) {
-	out := captureStdout(func() { printShellInit("mybin", "bash") })
+	var printErr error
+	out := captureStdout(func() { printErr = printShellInit("mybin", "bash") })
+	if printErr != nil {
+		t.Fatalf("printShellInit(bash): %v", printErr)
+	}
 	if !strings.Contains(out, "mybin") {
 		t.Errorf("bash init missing binary name, got:\n%s", out)
 	}
 }
 
 func TestPrintShellInit_Zsh(t *testing.T) {
-	out := captureStdout(func() { printShellInit("mybin", "zsh") })
+	var printErr error
+	out := captureStdout(func() { printErr = printShellInit("mybin", "zsh") })
+	if printErr != nil {
+		t.Fatalf("printShellInit(zsh): %v", printErr)
+	}
 	if !strings.Contains(out, "mybin") {
 		t.Errorf("zsh init missing binary name, got:\n%s", out)
 	}
 }
 
 func TestPrintShellInit_Fish(t *testing.T) {
-	out := captureStdout(func() { printShellInit("mybin", "fish") })
+	var printErr error
+	out := captureStdout(func() { printErr = printShellInit("mybin", "fish") })
+	if printErr != nil {
+		t.Fatalf("printShellInit(fish): %v", printErr)
+	}
 	if !strings.Contains(out, "mybin") {
 		t.Errorf("fish init missing binary name, got:\n%s", out)
 	}
@@ -820,5 +833,19 @@ func TestApplyI2PEnablementPrecedence(t *testing.T) {
 				t.Errorf("I2P enabled = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSchedulerConfigFromConfig(t *testing.T) {
+	cfg := config.ScheduleConfig{Timezone: "Asia/Tokyo", CatchUpWindow: "45m"}
+	got := schedulerConfigFromConfig(cfg)
+	if got.Timezone != cfg.Timezone || got.CatchUpWindow != 45*time.Minute {
+		t.Fatalf("scheduler config = (%q, %s), want (%q, 45m)", got.Timezone, got.CatchUpWindow, cfg.Timezone)
+	}
+
+	cfg.CatchUpWindow = "invalid"
+	got = schedulerConfigFromConfig(cfg)
+	if got.CatchUpWindow != scheduler.DefaultConfig().CatchUpWindow {
+		t.Fatalf("invalid catch-up window = %s, want default %s", got.CatchUpWindow, scheduler.DefaultConfig().CatchUpWindow)
 	}
 }

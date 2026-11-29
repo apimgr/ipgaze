@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log"
@@ -211,15 +212,65 @@ func TestReportsHandler(t *testing.T) {
 		"/api/v1/server/reports/csp",
 		"/api/v1/server/reports/nel",
 		"/api/v1/server/reports/deprecation",
+		"/api/v1/server/reports/intervention",
+		"/api/v1/server/reports/crash",
+		"/api/v1/server/reports/default",
 	}
 	for _, ep := range endpoints {
-		res, _, err := httpPost(ts.URL+ep, `{"csp-report":{}}`)
+		mediaType := "application/reports+json"
+		body := `[{"type":"test","body":{}}]`
+		if strings.HasSuffix(ep, "/csp") {
+			mediaType = "application/csp-report"
+			body = `{"csp-report":{}}`
+		}
+		request, requestErr := http.NewRequest(http.MethodPost, ts.URL+ep, strings.NewReader(body))
+		if requestErr != nil {
+			t.Fatal(requestErr)
+		}
+		request.Header.Set("Content-Type", mediaType)
+		res, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatalf("%s: %v", ep, err)
 		}
+		_ = res.Body.Close()
 		if res.StatusCode != http.StatusNoContent {
 			t.Errorf("%s: status = %d, want 204", ep, res.StatusCode)
 		}
+	}
+	res, _, err := httpPost(ts.URL+"/api/v1/server/reports/unknown", `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown report type status = %d, want 404", res.StatusCode)
+	}
+}
+
+func TestReportsHandlerRejectsUnsupportedMediaAndCountsMalformedAttempts(t *testing.T) {
+	srv := testServer()
+	shared := &RateLimiter{windows: make(map[string]rateLimitWindow), maxWindows: maxRateLimitWindows}
+	shared.SetIdentitySecret(bytes.Repeat([]byte{0x27}, 32))
+	srv.reportLimiter = NewReportRateLimiter(1, 1)
+	defer srv.reportLimiter.Stop()
+	srv.reportLimiter.SetRateLimiter(shared)
+	handler := srv.reportsHandler("default")
+	request := func(contentType, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/server/reports/default", strings.NewReader(body))
+		req.Header.Set("Content-Type", contentType)
+		req.RemoteAddr = "192.0.2.55:1234"
+		response := httptest.NewRecorder()
+		handler(response, req)
+		return response
+	}
+	if response := request("application/json", `{}`); response.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("unsupported media response = %d, want 415", response.Code)
+	}
+	if response := request("application/reports+json", `{`); response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+		t.Fatalf("malformed report response = %d %q, want empty 204", response.Code, response.Body.String())
+	}
+	response := request("application/reports+json", `[]`)
+	if response.Code != http.StatusTooManyRequests || response.Body.Len() != 0 || response.Header().Get("Retry-After") == "" {
+		t.Fatalf("limited report response = %d %q Retry-After=%q", response.Code, response.Body.String(), response.Header().Get("Retry-After"))
 	}
 }
 

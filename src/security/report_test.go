@@ -59,8 +59,8 @@ func TestSecurityCreditEncryptionAndLegacyMigration(t *testing.T) {
 		t.Fatal("StoreSecurityReport accepted a plaintext legacy credit")
 	}
 	if _, err := db.Exec(`INSERT INTO security_reports
-		(tracking_id, severity, component, body_enc, body_alg, token_hash, credit_preference, credit_name)
-		VALUES ('sec_legacy_credit', 'high', 'api', 'encrypted', 'aes-256-gcm', 'token',
+		(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, credit_preference, credit_name)
+		VALUES ('sec_legacy_credit', 0, 'high', 'api', 'encrypted', 'aes-256-gcm', 'token',
 		 'real_name', 'Legacy Name')`); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +79,8 @@ func TestSecurityCreditEncryptionAndLegacyMigration(t *testing.T) {
 		t.Fatalf("migrated credit decrypt = %q, %v", decrypted, err)
 	}
 	if _, err := db.Exec(`INSERT INTO security_reports
-		(tracking_id, severity, component, body_enc, body_alg, token_hash, credit_preference, credit_name)
-		VALUES ('sec_invalid_credit', 'high', 'api', 'encrypted', 'aes-256-gcm', 'token',
+		(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, credit_preference, credit_name)
+		VALUES ('sec_invalid_credit', 0, 'high', 'api', 'encrypted', 'aes-256-gcm', 'token',
 		 'real_name', 'enc:v1:invalid')`); err != nil {
 		t.Fatal(err)
 	}

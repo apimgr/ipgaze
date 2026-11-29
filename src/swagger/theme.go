@@ -4,14 +4,54 @@ package swagger
 // Per AI.md PART 19: Swagger & GraphQL Theming (NON-NEGOTIABLE)
 // Swagger must match project-wide theme system (light/dark/auto)
 func getSwaggerThemeCSS(theme string) string {
+	var palette string
 	if theme == "light" {
-		return swaggerLightTheme
+		palette = swaggerLightTheme
+	} else if theme == "auto" {
+		palette = swaggerDarkTheme + "\n@media (prefers-color-scheme: light) {\n" + swaggerLightTheme + "\n}\n"
+	} else {
+		palette = swaggerDarkTheme
 	}
-	if theme == "auto" {
-		return swaggerDarkTheme + "\n@media (prefers-color-scheme: light) {\n" + swaggerLightTheme + "\n}\n"
-	}
-	return swaggerDarkTheme
+	return palette + swaggerLayoutTheme
 }
+
+const swaggerLayoutTheme = `
+.swagger-ui,
+.swagger-ui .wrapper {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.swagger-ui a {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.swagger-ui .info .title small.version-stamp,
+.swagger-ui .pointer {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.swagger-ui .opblock-control-arrow {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.swagger-ui button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.swagger-ui .models-control {
+  min-height: 44px;
+}
+
+.swagger-ui .authorization__btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+`
 
 // swaggerDarkTheme provides dark theme CSS for Swagger UI
 // Per AI.md PART 19: Dark theme colors
@@ -21,6 +61,32 @@ const swaggerDarkTheme = `
 
 body {
 	background: #282a36;
+}
+
+.swagger-ui a {
+	color: #bd93f9;
+}
+
+pre.version,
+.swagger-ui pre.version {
+	color: #f8f8f2;
+}
+
+.swagger-ui .link {
+	color: #bd93f9;
+}
+
+.swagger-ui .info .title small pre.version {
+	color: #f8f8f2;
+}
+
+.swagger-ui .info a.link {
+	color: #bd93f9;
+}
+
+.swagger-ui .opblock-tag a.link,
+.swagger-ui .opblock .opblock-external-docs a.link {
+	color: #bd93f9;
 }
 
 .swagger-ui {
@@ -101,7 +167,7 @@ body {
 
 .swagger-ui .opblock.opblock-delete .opblock-summary-method {
 	background: #ff5555;
-	color: #f8f8f2;
+	color: #000000;
 }
 
 .swagger-ui .opblock.opblock-delete .opblock-summary {
@@ -122,8 +188,8 @@ body {
 	border-color: #ff79c6;
 }
 
-.swagger-ui .opblock-summary-path,
-.swagger-ui .opblock-summary-description,
+.swagger-ui .opblock .opblock-summary-path,
+.swagger-ui .opblock .opblock-summary-description,
 .swagger-ui .opblock-description-wrapper p {
 	color: #f8f8f2;
 }
@@ -152,6 +218,11 @@ body {
 	background: #44475a;
 	color: #f8f8f2;
 	border: none;
+}
+
+.swagger-ui .btn.authorize {
+	color: #50fa7b;
+	border-color: #50fa7b;
 }
 
 .swagger-ui .btn:hover {
@@ -276,6 +347,28 @@ body {
 .swagger-ui select {
 	background: #2b2d3a url('data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="%23f8f8f2" d="M10 12l-6-6h12z"/></svg>') right 10px center/10px no-repeat;
 }
+
+.swagger-ui .version {
+	background: #21222c;
+	color: #f8f8f2;
+}
+
+.swagger-ui span.url {
+	color: #ffffff;
+}
+
+.swagger-ui select,
+.swagger-ui .expand-operation {
+	min-height: 44px;
+}
+
+.swagger-ui .expand-operation {
+	min-width: 44px;
+}
+
+.swagger-ui a.nostyle {
+	min-width: 44px;
+}
 `
 
 // swaggerLightTheme provides light theme CSS for Swagger UI
@@ -286,6 +379,32 @@ const swaggerLightTheme = `
 
 body {
 	background: #ffffff;
+}
+
+.swagger-ui a {
+	color: #0969da;
+}
+
+pre.version,
+.swagger-ui pre.version {
+	color: #1f2328;
+}
+
+.swagger-ui .link {
+	color: #0969da;
+}
+
+.swagger-ui .info .title small pre.version {
+	color: #1f2328;
+}
+
+.swagger-ui .info a.link {
+	color: #0969da;
+}
+
+.swagger-ui .opblock-tag a.link,
+.swagger-ui .opblock .opblock-external-docs a.link {
+	color: #0969da;
 }
 
 .swagger-ui {
@@ -383,8 +502,8 @@ body {
 	border-color: #8250df;
 }
 
-.swagger-ui .opblock-summary-path,
-.swagger-ui .opblock-summary-description,
+.swagger-ui .opblock .opblock-summary-path,
+.swagger-ui .opblock .opblock-summary-description,
 .swagger-ui .opblock-description-wrapper p {
 	color: #1f2328;
 }
@@ -415,6 +534,15 @@ body {
 	   (~4.2:1) more reliably than white (~4.0:1) against it. */
 	color: #1f2328;
 	border: none;
+}
+
+.swagger-ui .btn.authorize {
+	color: #1a7f37;
+	border-color: #1a7f37;
+}
+
+.swagger-ui .btn.authorize svg {
+	fill: #1a7f37;
 }
 
 .swagger-ui .btn:hover {
@@ -530,5 +658,27 @@ body {
 
 .swagger-ui .response-col_links {
 	color: #1f2328;
+}
+
+.swagger-ui .version {
+	background: #f6f8fa;
+	color: #1f2328;
+}
+
+.swagger-ui span.url {
+	color: #1f2328;
+}
+
+.swagger-ui select,
+.swagger-ui .expand-operation {
+	min-height: 44px;
+}
+
+.swagger-ui .expand-operation {
+	min-width: 44px;
+}
+
+.swagger-ui a.nostyle {
+	min-width: 44px;
 }
 `

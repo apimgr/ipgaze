@@ -1,354 +1,385 @@
-/* ============================================================================
-   ipgaze - Modern CSS Framework
-   Based on AI.md PART 16/17 - Web UI / Frontend Standards
-   common.css: Reset, variables, utilities (loaded first)
-   ============================================================================ */
+@layer reset, tokens, base, components, pages, utilities;
 
-/* Color variables (--color-*) are NOT defined here. The unified palette is
-   defined once in src/common/theme/colors.go and served as the external
-   /theme.css stylesheet via src/common/theme/css.go CSSVariables(). That
-   response sets
-   --color-bg, --color-text, --color-primary, --color-secondary,
-   --color-accent, --color-success, --color-warning, --color-error,
-   --color-info, --color-bg-card, --color-bg-secondary, --color-border,
-   --color-muted, --color-text-on-primary, plus derived shades
-   (--color-bg-hover, --color-bg-active, --color-code-bg,
-   --color-border-hover, --color-primary-bg, and the -bg/-text pairs for
-   success/warning/error/info) for both the dark (default) and light
-   themes, and for the prefers-color-scheme auto branch. */
-:root {
-  /* Layout spacing */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-6: 24px;
-  --space-8: 32px;
-  --space-12: 48px;
+@layer tokens {
+  :root,
+  html.theme-dark {
+    color-scheme: dark;
+    --color-bg: #282a36;
+    --color-bg-secondary: #21222c;
+    --color-bg-card: #2b2d3a;
+    --color-bg-hover: #343746;
+    --color-bg-active: #44475a;
+    --color-code-bg: rgba(255, 255, 255, 0.1);
+    --color-text: #f8f8f2;
+    --color-muted: #939fcc;
+    --color-border: #44475a;
+    --color-border-hover: #6272a4;
+    --color-border-strong: #7f8bb8;
+    --color-success: #50fa7b;
+    --color-success-bg: rgba(80, 250, 123, 0.15);
+    --color-success-text: #50fa7b;
+    --color-error: #ff5555;
+    --color-error-bg: rgba(255, 85, 85, 0.15);
+    --color-error-text: #ff5555;
+    --color-warning: #ffb86c;
+    --color-warning-bg: rgba(255, 184, 108, 0.15);
+    --color-warning-text: #ffb86c;
+    --color-info: #8be9fd;
+    --color-info-bg: rgba(139, 233, 253, 0.15);
+    --color-info-text: #8be9fd;
+    --color-primary: #bd93f9;
+    --color-primary-bg: rgba(189, 147, 249, 0.15);
+    --color-secondary: #50fa7b;
+    --color-accent: #ff79c6;
+    --color-on-error: #ffffff;
+    --color-on-primary: #282a36;
+    --color-overlay: rgba(0, 0, 0, 0.6);
 
-  /* Typography */
-  --font-primary: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Open Sans", sans-serif;
-  --font-code: 'Monaco', 'Menlo', 'Consolas', 'Courier New', monospace;
+    --space-0: 0;
+    --space-px: 1px;
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-7: 1.75rem;
+    --space-8: 2rem;
+    --space-10: 2.5rem;
+    --space-12: 3rem;
+    --space-16: 4rem;
+    --space-20: 5rem;
+    --space-24: 6rem;
 
-  /* Border radius (AI.md PART 16 "CSS Variable Reference") */
-  --radius-none: 0;
-  --radius-sm: 0.125rem;
-  --radius-base: 0.25rem;
-  --radius-md: 0.375rem;
-  --radius-lg: 0.5rem;
-  --radius-xl: 0.75rem;
-  --radius-2xl: 1rem;
-  --radius-3xl: 1.5rem;
-  --radius-full: 9999px;
+    --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace,
+      SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --font-sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+      Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
+    --font-serif: "Lora", Georgia, "Times New Roman", Times, serif;
+    --font-size-xs: 0.75rem;
+    --font-size-sm: 0.875rem;
+    --font-size-base: 1rem;
+    --font-size-lg: 1.125rem;
+    --font-size-xl: 1.25rem;
+    --font-size-2xl: 1.5rem;
+    --font-size-3xl: 1.875rem;
+    --font-size-4xl: 2.25rem;
+    --line-height-tight: 1.25;
+    --line-height-normal: 1.5;
+    --line-height-relaxed: 1.75;
+    --font-weight-normal: 400;
+    --font-weight-medium: 500;
+    --font-weight-semibold: 600;
+    --font-weight-bold: 700;
 
-  /* Z-index layers (AI.md PART 16 "CSS Variable Reference") */
-  --z-below: -1;
-  --z-base: 0;
-  --z-raised: 10;
-  --z-dropdown: 100;
-  --z-sticky: 200;
-  --z-overlay: 300;
-  --z-drawer: 350;
-  --z-modal: 400;
-  --z-banner: 450;
-  --z-toast: 500;
-  --z-tooltip: 600;
+    --radius-none: 0;
+    --radius-sm: 0.125rem;
+    --radius-base: 0.25rem;
+    --radius-md: 0.375rem;
+    --radius-lg: 0.5rem;
+    --radius-xl: 0.75rem;
+    --radius-2xl: 1rem;
+    --radius-3xl: 1.5rem;
+    --radius-full: 9999px;
 
-  /* Transitions */
-  --transition-fast: 150ms ease;
-  --transition-normal: 300ms ease;
+    --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    --shadow-base: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+    --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+    --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+    --shadow-xl: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
+    --shadow-inner: inset 0 2px 4px 0 rgba(0, 0, 0, 0.05);
 
-  /* Shadows (kept here, not in the Go palette: these are elevation
-     overlays, not brand/status colors) */
-  --shadow-sm: 0 1px 3px rgba(0,0,0,0.12);
-  --shadow-md: 0 4px 6px rgba(0,0,0,0.16);
-  --shadow-lg: 0 10px 20px rgba(0,0,0,0.2);
-}
+    --z-below: -1;
+    --z-base: 0;
+    --z-raised: 10;
+    --z-dropdown: 100;
+    --z-sticky: 200;
+    --z-banner: 250;
+    --z-overlay: 300;
+    --z-drawer: 350;
+    --z-modal: 400;
+    --z-toast: 500;
+    --z-tooltip: 600;
 
-/* Light theme shadow overrides (lighter elevation than the dark default) */
-html.theme-light {
-  --shadow-sm: 0 1px 3px rgba(0,0,0,0.08);
-  --shadow-md: 0 4px 6px rgba(0,0,0,0.12);
-  --shadow-lg: 0 10px 20px rgba(0,0,0,0.15);
-}
+    --transition-fast: 150ms ease;
+    --transition-base: 250ms ease;
+    --transition-slow: 400ms ease;
+    --transition-spring: 300ms cubic-bezier(0.34, 1.56, 0.64, 1);
+    --transition-none: 0s;
+    --focus-ring: 0 0 0 3px var(--color-primary);
+    --focus-ring-offset: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-primary);
+    --border-width: 1px;
+    --opacity-disabled: 0.5;
+    --tap-target: 2.75rem;
+    --measure: 72ch;
+    --container-sm: 40rem;
+    --container-md: 56rem;
+    --container-lg: 72rem;
+    --container-xl: 87.5rem;
+    --container-grid-min: 16rem;
+    --container-table-min: 25rem;
+    --container-modal: 37.5rem;
+    --container-toast-min: 12.5rem;
+    --container-toast-max: 23.75rem;
+    --container-nav-drawer: 17.5rem;
+    --container-nav-drawer-viewport: 85vw;
+    --size-sm: 2rem;
+    --size-md: 2.75rem;
+    --size-lg: 3.25rem;
+    --size-xl: 3.75rem;
+    --size-container-width: 90%;
+    --size-modal-width: 90%;
+    --size-toggle-track: 2.5rem;
+    --size-toggle-track-height: 1.5rem;
+    --size-toggle-thumb: 1.125rem;
+    --icon-sm: 1rem;
+    --icon-md: 1.25rem;
+    --icon-lg: 1.5rem;
+    --icon-xl: 2rem;
+    --color-print-bg: #ffffff;
+    --color-print-text: #000000;
+  }
 
-/* Auto-detect system preference for html.theme-auto or when no explicit theme class is set */
-@media (prefers-color-scheme: light) {
-  html:not(.theme-dark):not(.theme-light),
-  html.theme-auto {
-    --shadow-sm: 0 1px 3px rgba(0,0,0,0.08);
-    --shadow-md: 0 4px 6px rgba(0,0,0,0.12);
-    --shadow-lg: 0 10px 20px rgba(0,0,0,0.15);
+  html.theme-light {
+    color-scheme: light;
+    --color-bg: #ffffff;
+    --color-bg-secondary: #f6f8fa;
+    --color-bg-card: #ffffff;
+    --color-bg-hover: #eff2f5;
+    --color-bg-active: #e6eaef;
+    --color-code-bg: rgba(0, 0, 0, 0.05);
+    --color-text: #1f2328;
+    --color-muted: #59636e;
+    --color-border: #d1d9e0;
+    --color-border-hover: #818b98;
+    --color-border-strong: #818b98;
+    --color-success: #1a7f37;
+    --color-success-bg: rgba(26, 127, 55, 0.12);
+    --color-success-text: #1a7f37;
+    --color-error: #d1242f;
+    --color-error-bg: rgba(209, 36, 47, 0.12);
+    --color-error-text: #d1242f;
+    --color-warning: #9a6700;
+    --color-warning-bg: rgba(154, 103, 0, 0.12);
+    --color-warning-text: #9a6700;
+    --color-info: #0969da;
+    --color-info-bg: rgba(9, 105, 218, 0.12);
+    --color-info-text: #0969da;
+    --color-primary: #0969da;
+    --color-primary-bg: rgba(9, 105, 218, 0.12);
+    --color-secondary: #1a7f37;
+    --color-accent: #8250df;
+    --color-on-error: #ffffff;
+    --color-on-primary: #ffffff;
+    --color-overlay: rgba(0, 0, 0, 0.4);
+  }
+
+  @media (prefers-color-scheme: light) {
+    html.theme-auto {
+      color-scheme: light;
+      --color-bg: #ffffff;
+      --color-bg-secondary: #f6f8fa;
+      --color-bg-card: #ffffff;
+      --color-bg-hover: #eff2f5;
+      --color-bg-active: #e6eaef;
+      --color-code-bg: rgba(0, 0, 0, 0.05);
+      --color-text: #1f2328;
+      --color-muted: #59636e;
+      --color-border: #d1d9e0;
+      --color-border-hover: #818b98;
+      --color-border-strong: #818b98;
+      --color-success: #1a7f37;
+      --color-success-bg: rgba(26, 127, 55, 0.12);
+      --color-success-text: #1a7f37;
+      --color-error: #d1242f;
+      --color-error-bg: rgba(209, 36, 47, 0.12);
+      --color-error-text: #d1242f;
+      --color-warning: #9a6700;
+      --color-warning-bg: rgba(154, 103, 0, 0.12);
+      --color-warning-text: #9a6700;
+      --color-info: #0969da;
+      --color-info-bg: rgba(9, 105, 218, 0.12);
+      --color-info-text: #0969da;
+      --color-primary: #0969da;
+      --color-primary-bg: rgba(9, 105, 218, 0.12);
+      --color-secondary: #1a7f37;
+      --color-accent: #8250df;
+      --color-on-error: #ffffff;
+      --color-on-primary: #ffffff;
+      --color-overlay: rgba(0, 0, 0, 0.4);
+    }
+  }
+
+  @media (prefers-contrast: more) {
+    :root {
+      --color-border: var(--color-text);
+      --color-border-strong: var(--color-text);
+    }
   }
 }
 
-/* Accessibility: Skip link (WCAG 2.1 AA) */
-.skip-link {
-  position: absolute;
-  inset-inline-start: 0;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  z-index: var(--z-tooltip);
-  padding: var(--space-3) var(--space-6);
-  background: var(--color-primary);
-  color: var(--color-text-on-primary);
-  font-weight: bold;
-  border-radius: 0 0 4px 4px;
-  text-decoration: none;
-}
-.skip-link:focus {
-  inset-inline-start: 0;
-  width: auto;
-  height: auto;
-  clip-path: none;
-  outline: 3px solid var(--color-warning);
-  outline-offset: 2px;
-}
-
-/* Reset & Base Styles */
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
-html {
-  font-size: 16px;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-body {
-  font-family: var(--font-primary);
-  background-color: var(--color-bg);
-  color: var(--color-text);
-  line-height: 1.6;
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-}
-
-/* Typography */
-h1, h2, h3, h4, h5, h6 {
-  margin: var(--space-6) 0 var(--space-4);
-  line-height: 1.2;
-}
-
-h1 { font-size: 2.5rem; }
-h2 { font-size: 2rem; }
-h3 { font-size: 1.5rem; }
-
-p {
-  margin: var(--space-4) 0;
-}
-
-a {
-  color: var(--color-primary);
-  text-decoration: none;
-  transition: color var(--transition-fast);
-}
-
-a:hover {
-  color: var(--color-border-hover);
-  text-decoration: underline;
-}
-
-code, pre {
-  font-family: var(--font-code);
-  background-color: var(--color-code-bg);
-  border-radius: 4px;
-}
-
-code {
-  font-family: 'Courier New', Courier, monospace;
-  font-size: 0.9em;
-  background: var(--color-code-bg);
-  padding: 0 var(--space-1);
-  border-radius: 3px;
-}
-
-pre {
-  padding: var(--space-4);
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-wrap: break-word;
-}
-
-/* Utility Classes */
-.text-center { text-align: center; }
-.text-right { text-align: right; }
-.text-left { text-align: left; }
-
-.mt-sm { margin-top: var(--space-2); }
-.mt-md { margin-top: var(--space-4); }
-.mt-lg { margin-top: var(--space-6); }
-
-.mb-sm { margin-bottom: var(--space-2); }
-.mb-md { margin-bottom: var(--space-4); }
-.mb-lg { margin-bottom: var(--space-6); }
-
-/* No competing `display` declaration targets these elements at an equal or
-   higher specificity (checked against every class this utility co-occurs
-   with in the templates), so plain `display: none` is sufficient here —
-   `!important` is reserved for print styles only (AI.md PART 16). */
-.hidden { display: none; }
-
-/* ============================================================================
-   Layout Container
-   ============================================================================ */
-
-.container {
-  max-width: 1100px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 0 var(--space-4);
-  box-sizing: border-box;
-  /* body is `display: flex; flex-direction: column`, so .container is
-     itself a flex item — but its `margin: 0 auto` gives it auto
-     cross-axis margins, which per the flexbox spec disable stretch
-     sizing entirely (auto margins take priority over align-items:
-     stretch). Without an explicit width, .container falls back to
-     shrink-to-fit sizing driven by descendant content (e.g. a long
-     unbreakable JSON value), forcing the whole page wider than the
-     viewport on mobile regardless of min-width. `width: 100%` (capped
-     by max-width) restores the intended full-width layout so nested
-     min-width: 0 + overflow-x: auto (.section-card, .widgetbox) can
-     actually take effect (AI.md PART 16 "Long Strings"). */
-  min-width: 0;
-}
-
-/* ============================================================================
-   Long Strings (AI.md PART 16 "Long Strings (IPv6, Tor, Tokens, Hashes)")
-   Two treatments, chosen by whether a copy control sits next to the value.
-   ============================================================================ */
-
-/* No adjacent copy control — the reader has no other way to see the whole
-   value, so it wraps in place. */
-.long-string,
-.ip-address,
-.api-token,
-.hash,
-.uuid,
-.monospace-data {
-  word-break: break-all;
-  overflow-wrap: break-word;
-  font-family: var(--font-code);
-}
-
-/* Adjacent copy button — the button is the intended way to take the value,
-   so it stays on one line and scrolls instead of inflating the container. */
-.onion-address,
-.i2p-address,
-.copy-value {
-  display: inline-block;
-  max-width: 100%;
-  overflow-x: auto;
-  white-space: nowrap;
-  -webkit-overflow-scrolling: touch;
-  font-family: var(--font-code);
-  font-size: 0.875rem;
-}
-
-/* ============================================================================
-   Accessibility
-   ============================================================================ */
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border-width: 0;
-}
-
-.contact-honeypot {
-  left: -10000px;
-}
-
-.contact-confirm {
-  display: block;
-  margin-block: 1.25rem;
-}
-
-/* Visually hidden until focused, so skip links and similar controls can
-   reveal themselves for keyboard users */
-.sr-only-focusable:focus {
-  position: static;
-  width: auto;
-  height: auto;
-  margin: 0;
-  overflow: visible;
-  clip: auto;
-  white-space: normal;
-}
-
-/* Focus Styles for Keyboard Navigation (AI.md PART 16 Accessibility:
-   ":focus-visible" ring — never a ring on plain mouse clicks) */
-a:focus-visible,
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-}
-
-/* High Contrast Mode Support */
-@media (prefers-contrast: high) {
-  :root {
-    --color-border: #ffffff;
-    --color-bg-hover: #000000;
-  }
-}
-
-/* Reduced Motion
-   Deliberate exception to "NO `!important` — print styles only" (AI.md
-   PART 16 CSS Rules): the universal selector here has the lowest possible
-   specificity (0,0,0), so any future component rule that sets
-   animation-duration/transition-duration on even a single class would
-   silently defeat this override without !important — breaking AI.md PART
-   16's own NON-NEGOTIABLE "Reduced Motion" accessibility requirement.
-   Same category of exception as the documented dark-theme Muted contrast
-   fix in src/common/theme/colors.go: a stricter spec requirement
-   (accessibility) taking precedence over a narrower one (no !important). */
-@media (prefers-reduced-motion: reduce) {
+@layer reset {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    box-sizing: border-box;
+    margin: var(--space-0);
+    padding: var(--space-0);
   }
 }
 
-/* ============================================================================
-   Responsive Design - Mobile First (base = < 768px)
-   Base typography only — component and page-specific responsive rules live
-   in components.css / public.css.
-   ============================================================================ */
-
-/* Mobile base styles (no min-width query — mobile-first default) */
-html {
-  font-size: 16px;
-}
-
-h1 { font-size: 2rem; }
-h2 { font-size: 1.5rem; }
-h3 { font-size: 1.25rem; }
-
-/* Tablet and up (768px+) */
-@media (min-width: 768px) {
+@layer base {
   html {
-    font-size: 16px;
+    color-scheme: dark;
+    font-size: var(--font-size-base);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
-  h1 { font-size: 2.5rem; }
-  h2 { font-size: 2rem; }
-  h3 { font-size: 1.5rem; }
+  body {
+    display: flex;
+    min-height: 100dvh;
+    flex-direction: column;
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    line-height: var(--line-height-normal);
+  }
+
+  main {
+    flex: 1;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    margin-block: var(--space-6) var(--space-4);
+    line-height: var(--line-height-tight);
+  }
+
+  h1 { font-size: var(--font-size-3xl); }
+  h2 { font-size: var(--font-size-2xl); }
+  h3 { font-size: var(--font-size-xl); }
+
+  p {
+    margin-block: var(--space-4);
+  }
+
+  a {
+    display: inline-flex;
+    min-height: var(--tap-target);
+    align-items: center;
+    padding-inline: var(--space-1);
+    vertical-align: middle;
+    color: var(--color-primary);
+    text-decoration: underline;
+    text-underline-offset: var(--space-px);
+    overflow-wrap: anywhere;
+    transition: color var(--transition-fast);
+  }
+
+  a:hover {
+    color: var(--color-primary);
+  }
+
+  code,
+  pre {
+    background-color: var(--color-code-bg);
+    border-radius: var(--radius-base);
+    font-family: var(--font-mono);
+  }
+
+  code {
+    padding-inline: var(--space-1);
+    font-size: var(--font-size-sm);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  pre {
+    overflow-x: auto;
+    padding: var(--space-4);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  :focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring-offset);
+  }
+}
+
+@layer utilities {
+  .visually-hidden {
+    position: absolute;
+    width: var(--space-px);
+    height: var(--space-px);
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .text-start { text-align: start; }
+  .text-center { text-align: center; }
+  .text-end { text-align: end; }
+  .text-muted { color: var(--color-muted); }
+  .text-mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+  .nowrap { white-space: nowrap; }
+  .break-anywhere { overflow-wrap: anywhere; }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mt-0 { margin-block-start: var(--space-0); }
+  .mt-1 { margin-block-start: var(--space-1); }
+  .mt-2 { margin-block-start: var(--space-2); }
+  .mt-3 { margin-block-start: var(--space-3); }
+  .mt-4 { margin-block-start: var(--space-4); }
+  .mt-6 { margin-block-start: var(--space-6); }
+  .mt-8 { margin-block-start: var(--space-8); }
+  .mb-0 { margin-block-end: var(--space-0); }
+  .mb-1 { margin-block-end: var(--space-1); }
+  .mb-2 { margin-block-end: var(--space-2); }
+  .mb-3 { margin-block-end: var(--space-3); }
+  .mb-4 { margin-block-end: var(--space-4); }
+  .mb-6 { margin-block-end: var(--space-6); }
+  .mb-8 { margin-block-end: var(--space-8); }
+  .gap-1 { gap: var(--space-1); }
+  .gap-2 { gap: var(--space-2); }
+  .gap-3 { gap: var(--space-3); }
+  .gap-4 { gap: var(--space-4); }
+  .gap-6 { gap: var(--space-6); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: var(--transition-none);
+      transition-duration: var(--transition-none);
+      scroll-behavior: auto;
+    }
+  }
+
+  /* AI.md permits !important only in the print and reduced-motion blocks. */
+  @media print {
+    .theme-toggle-form,
+    .nav-toggle,
+    .nav-panel,
+    .nav-overlay,
+    .toast-container,
+    .cookie-banner,
+    .site-banner {
+      display: none !important;
+    }
+
+    body {
+      background: var(--color-print-bg);
+      color: var(--color-print-text);
+    }
+
+    a[href]::after {
+      content: " (" attr(href) ")";
+    }
+  }
+  /* stylelint-enable declaration-no-important */
 }

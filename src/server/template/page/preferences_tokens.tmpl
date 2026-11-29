@@ -1,6 +1,7 @@
 {{template "base" .}}
 {{define "title"}}{{t .Lang "preferences.tokens_title"}} — {{.ProjectName}}{{end}}
 {{define "content"}}
+<div class="grid" data-token-page-layout>
 <header class="page-header">
   <nav class="breadcrumb" aria-label="{{t .Lang "preferences.back_to_preferences"}}"><a href="/server/preferences">← {{t .Lang "preferences.heading"}}</a></nav>
   <h1 class="page-title">{{t .Lang "preferences.tokens_title"}}</h1>
@@ -17,30 +18,33 @@
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <button class="btn btn-primary" type="submit">{{t .Lang "preferences.tokens_create"}}</button>
   </form>
+</section>
+<section class="section-card" aria-labelledby="restore-owner-token">
+  <h2 id="restore-owner-token">{{t .Lang "preferences.tokens_restore_heading"}}</h2>
   <p>{{t .Lang "preferences.tokens_restore_intro"}}</p>
-  {{if .RestoreError}}<p class="alert alert-danger" role="alert">{{t .Lang "preferences.tokens_restore_invalid"}}</p>{{end}}
+  {{if .RestoreError}}<p class="alert alert-error" role="alert">{{t .Lang "preferences.tokens_restore_invalid"}}</p>{{end}}
   <form method="POST" action="/server/preferences/token/restore">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <div class="form-group">
-      <label for="owner-primary-token">{{t .Lang "preferences.tokens_primary_label"}}</label>
-      <input class="form-input" id="owner-primary-token" name="token" type="text" autocomplete="off" required>
+      <label class="form-group-label" for="owner-primary-token">{{t .Lang "preferences.tokens_primary_label"}}</label>
+      <input class="input" id="owner-primary-token" name="token" type="text" autocomplete="off" required>
     </div>
-    <button class="btn btn-secondary" type="submit">{{t .Lang "preferences.tokens_restore_submit"}}</button>
+    <button class="btn btn-primary" type="submit">{{t .Lang "preferences.tokens_restore_submit"}}</button>
   </form>
 </section>
 {{else}}
-<section class="section-card" id="primary" aria-labelledby="primary-token-heading">
+<section class="section-card" id="primary" data-token-section="primary" aria-labelledby="primary-token-heading">
     <h2 id="primary-token-heading">{{t .Lang "preferences.tokens_primary_heading"}} <span class="badge">{{t .Lang "preferences.tokens_active"}}</span></h2>
     {{if and .NewToken (or (eq .TokenAction "created") (eq .TokenAction "rotated"))}}
     <p class="alert alert-success" role="status">{{t .Lang "preferences.tokens_created_primary"}} <code class="copy-value">{{.NewToken}}</code><button type="button" class="copy-btn" data-copy="{{.NewToken}}" data-copied-label="{{t .Lang "common.copied"}}">{{t .Lang "common.copy"}}</button></p>
     {{end}}
-    <p><code class="copy-value">{{if and .RevealToken (eq .RevealTokenID 0)}}{{.RevealToken}}{{else}}{{.PrimaryMasked}}{{end}}</code></p>
-    {{if and .RevealToken (eq .RevealTokenID 0)}}
+    <p><code class="copy-value">{{if and .RevealToken (eq .RevealTokenID "")}}{{.RevealToken}}{{else}}{{.PrimaryMasked}}{{end}}</code></p>
+    {{if and .RevealToken (eq .RevealTokenID "")}}
     <button type="button" class="copy-btn" data-copy="{{.RevealToken}}" data-copied-label="{{t .Lang "common.copied"}}">{{t .Lang "common.copy"}}</button>
     <p class="alert alert-info" role="status">{{t .Lang "preferences.tokens_shown_once"}}</p>
     {{end}}
     <p>{{tf .Lang "preferences.tokens_primary_help" "resources" .ResourceLabelPlural}}</p>
-    <div class="button-row">
+    <div class="form-actions">
       <form method="POST" action="/server/preferences/token/reveal">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <button class="btn btn-secondary" type="submit">{{t .Lang "preferences.tokens_reveal"}}</button>
@@ -56,29 +60,11 @@
       </div>
     </div>
   </section>
-  {{if .RevokeCountsAvailable}}
-  <section class="section-card" id="revoke-primary-token" aria-labelledby="revoke-primary-heading">
-    <h2 id="revoke-primary-heading">{{t .Lang "preferences.tokens_revoke_primary"}}</h2>
-    <p>{{tf .Lang "preferences.tokens_revoke_primary_warning" "tokens" (printf "%d" .RevokeTokens) "resources" (printf "%d" .RevokeResources)}}</p>
-    {{if .RevokeInvalid}}<p class="alert alert-danger" role="alert">{{t .Lang "preferences.tokens_revoke_primary_invalid"}}</p>{{end}}
-    <details>
-      <summary>{{t .Lang "preferences.tokens_revoke_primary"}}</summary>
-      <p>{{t .Lang "preferences.tokens_revoke_primary_confirm"}}</p>
-      <form method="POST" action="/server/preferences/token/revoke">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <div class="form-group">
-          <label for="revoke-primary-confirm">{{t .Lang "preferences.tokens_revoke_primary_confirm"}}</label>
-          <input class="form-input" id="revoke-primary-confirm" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required>
-        </div>
-        <button class="btn btn-danger" type="submit">{{t .Lang "preferences.tokens_revoke_primary"}}</button>
-      </form>
-    </details>
-  </section>
-  {{end}}
-  <section class="section-card" id="linked-token-list" aria-labelledby="linked-tokens">
+  <section class="section-card" id="linked-token-list" data-token-section="linked-list" aria-labelledby="linked-tokens">
     <h2 id="linked-tokens">{{t .Lang "preferences.tokens_linked_heading"}} ({{len .LinkedTokens}})</h2>
+    {{if .LinkedTokens}}<ul>
     {{range .LinkedTokens}}
-    <article id="token-{{.ID}}" aria-labelledby="token-name-{{.ID}}">
+    <li id="token-{{.ID}}" aria-labelledby="token-name-{{.ID}}">
       <h3 id="token-name-{{.ID}}">{{.Name}}</h3>
       <p><span class="badge">{{t $.Lang (printf "preferences.tokens_status_%s" .Status)}}</span></p>
       {{if eq $.RevealTokenID .ID}}
@@ -97,7 +83,7 @@
         <dt>{{t $.Lang "preferences.tokens_last_used"}}</dt><dd>{{if .LastUsed}}{{.LastUsed}}{{else}}{{t $.Lang "preferences.tokens_never"}}{{end}}</dd>
         <dt>{{t $.Lang "preferences.tokens_expires"}}</dt><dd>{{if .Expires}}{{.Expires}}{{else}}{{t $.Lang "preferences.tokens_never"}}{{end}}</dd>
       </dl>
-      <div class="button-row">
+      <div class="form-actions">
         <form method="POST" action="/server/preferences/tokens/{{.ID}}/reveal">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <button class="btn btn-secondary" type="submit">{{t $.Lang "preferences.tokens_reveal"}}</button>
@@ -116,12 +102,12 @@
           <form method="POST" action="/server/preferences/tokens/{{.ID}}/update">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <div class="form-group">
-              <label for="token-name-{{.ID}}">{{t $.Lang "preferences.tokens_name"}}</label>
-              <input class="form-input" id="token-name-{{.ID}}" name="name" value="{{.Name}}" required>
+              <label class="form-group-label" for="token-name-{{.ID}}">{{t $.Lang "preferences.tokens_name"}}</label>
+              <input class="input" id="token-name-{{.ID}}" name="name" value="{{.Name}}" required>
             </div>
             <div class="form-group">
-              <label for="token-expiry-{{.ID}}">{{t $.Lang "preferences.tokens_expiry"}}</label>
-              <select class="form-input" id="token-expiry-{{.ID}}" name="expiry">
+              <label class="form-group-label" for="token-expiry-{{.ID}}">{{t $.Lang "preferences.tokens_expiry"}}</label>
+              <select class="input" id="token-expiry-{{.ID}}" name="expiry">
                 <option value="never" {{if eq .Expiry "never"}}selected{{end}}>{{t $.Lang "preferences.tokens_never"}}</option>
                 <option value="7d">{{t $.Lang "preferences.tokens_7_days"}}</option>
                 <option value="30d">{{t $.Lang "preferences.tokens_30_days"}}</option>
@@ -133,8 +119,8 @@
             <details {{if eq .Expiry "custom"}}open{{end}}>
               <summary>{{t $.Lang "preferences.tokens_custom_date"}}</summary>
               <div class="form-group">
-                <label for="token-expires-on-{{.ID}}">{{t $.Lang "preferences.tokens_expires_on"}}</label>
-                <input class="form-input" id="token-expires-on-{{.ID}}" type="date" name="expires_on" value="{{.ExpiresOn}}">
+                <label class="form-group-label" for="token-expires-on-{{.ID}}">{{t $.Lang "preferences.tokens_expires_on"}}</label>
+                <input class="input" id="token-expires-on-{{.ID}}" type="date" name="expires_on" value="{{.ExpiresOn}}">
               </div>
             </details>
             <button class="btn btn-secondary" type="submit">{{t $.Lang "preferences.tokens_save"}}</button>
@@ -150,33 +136,34 @@
           <button class="btn btn-ghost" type="button" popovertarget="revoke-token-{{.ID}}" popovertargetaction="hide">{{t $.Lang "common.cancel"}}</button>
         </div>
       </div>
-    </article>
+    </li>
+    {{end}}
+    </ul>
     {{else}}
     <div class="empty-state">
       <p>{{t .Lang "preferences.tokens_no_linked"}}</p>
-      <a class="btn btn-secondary" href="#create-linked-token">{{t .Lang "preferences.tokens_linked_create_heading"}}</a>
     </div>
     {{end}}
   </section>
-  <section class="section-card" id="create-linked-token" aria-labelledby="create-linked-heading">
+  <section class="section-card" id="create-linked-token" data-token-section="create" aria-labelledby="create-linked-heading">
     <h2 id="create-linked-heading">{{t .Lang "preferences.tokens_linked_create_heading"}}</h2>
     <form method="POST" action="/server/preferences/tokens">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <div class="form-group">
-        <label for="linked-token-name">{{t .Lang "preferences.tokens_name"}}</label>
-        <input class="form-input" id="linked-token-name" name="name" required>
-        <p class="form-hint">{{t .Lang "preferences.tokens_name_example"}}</p>
+        <label class="form-group-label" for="linked-token-name">{{t .Lang "preferences.tokens_name"}}</label>
+        <input class="input" id="linked-token-name" name="name" required>
+        <p class="form-group-help">{{t .Lang "preferences.tokens_name_example"}}</p>
       </div>
       <div class="form-group">
-        <label for="linked-token-scope">{{t .Lang "preferences.tokens_scope"}}</label>
-        <select class="form-input" id="linked-token-scope" name="scope">
+        <label class="form-group-label" for="linked-token-scope">{{t .Lang "preferences.tokens_scope"}}</label>
+        <select class="input" id="linked-token-scope" name="scope">
           <option value="read-write" selected>{{t .Lang "preferences.tokens_scope_read_write"}}</option>
           <option value="read">{{t .Lang "preferences.tokens_scope_read"}}</option>
         </select>
       </div>
       <div class="form-group">
-        <label for="linked-token-expiry">{{t .Lang "preferences.tokens_expiry"}}</label>
-        <select class="form-input" id="linked-token-expiry" name="expiry">
+        <label class="form-group-label" for="linked-token-expiry">{{t .Lang "preferences.tokens_expiry"}}</label>
+        <select class="input" id="linked-token-expiry" name="expiry">
           <option value="never">{{t .Lang "preferences.tokens_never"}}</option>
           <option value="7d">{{t .Lang "preferences.tokens_7_days"}}</option>
           <option value="30d">{{t .Lang "preferences.tokens_30_days"}}</option>
@@ -187,18 +174,18 @@
         <details>
           <summary>{{t .Lang "preferences.tokens_custom_date"}}</summary>
           <div class="form-group">
-            <label for="linked-token-expires-on">{{t .Lang "preferences.tokens_expires_on"}}</label>
-            <input class="form-input" id="linked-token-expires-on" type="date" name="expires_on">
+            <label class="form-group-label" for="linked-token-expires-on">{{t .Lang "preferences.tokens_expires_on"}}</label>
+            <input class="input" id="linked-token-expires-on" type="date" name="expires_on">
           </div>
         </details>
       </div>
       <button class="btn btn-primary" type="submit">{{t .Lang "preferences.tokens_create"}}</button>
     </form>
   </section>
-  <section class="section-card" id="this-browser" aria-labelledby="this-browser-heading">
+  <section class="section-card" id="this-browser" data-token-section="browser" aria-labelledby="this-browser-heading">
     <h2 id="this-browser-heading">{{t .Lang "preferences.tokens_this_browser"}}</h2>
     <p>{{tf .Lang "preferences.tokens_saved_browser" "resources" .ResourceLabelPlural}}</p>
-    <button class="btn btn-danger-ghost" type="button" popovertarget="forget-token-confirm">{{t .Lang "preferences.tokens_forget"}}</button>
+    <button class="btn btn-danger" type="button" popovertarget="forget-token-confirm">{{t .Lang "preferences.tokens_forget"}}</button>
     <div id="forget-token-confirm" class="modal" popover>
       <p>{{tf .Lang "preferences.tokens_saved_browser" "resources" .ResourceLabelPlural}}</p>
       <form method="POST" action="/server/preferences/token/forget">
@@ -208,5 +195,25 @@
       <button class="btn btn-ghost" type="button" popovertarget="forget-token-confirm" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
     </div>
   </section>
+  {{if .RevokeCountsAvailable}}
+  <section class="section-card" id="revoke-primary-token" data-token-section="revoke" aria-labelledby="revoke-primary-heading">
+    <h2 id="revoke-primary-heading">{{t .Lang "preferences.tokens_revoke_primary"}}</h2>
+    <p>{{tf .Lang "preferences.tokens_revoke_primary_warning" "tokens" (printf "%d" .RevokeTokens) "resources" (printf "%d" .RevokeResources)}}</p>
+    {{if .RevokeInvalid}}<p class="alert alert-error" role="alert">{{t .Lang "preferences.tokens_revoke_primary_invalid"}}</p>{{end}}
+    <button class="btn btn-danger" type="button" popovertarget="revoke-primary-confirm">{{t .Lang "preferences.tokens_revoke_primary_action"}}</button>
+    <div id="revoke-primary-confirm" class="modal" popover>
+      <form method="POST" action="/server/preferences/token/revoke">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <div class="form-group">
+          <label class="form-group-label" for="revoke-primary-confirm-input">{{tf .Lang "preferences.tokens_revoke_primary_confirm" "last4" .RevokeLast4}}</label>
+          <input class="input" id="revoke-primary-confirm-input" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required>
+        </div>
+        <button class="btn btn-danger" type="submit">{{t .Lang "preferences.tokens_revoke_primary_action"}}</button>
+      </form>
+      <button class="btn btn-ghost" type="button" popovertarget="revoke-primary-confirm" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
+    </div>
+  </section>
+  {{end}}
 {{end}}
+ </div>
 {{end}}

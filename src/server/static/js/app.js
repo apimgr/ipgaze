@@ -299,7 +299,7 @@ function renderToast(container, item) {
   container.appendChild(toast);
   if (item.duration > 0) {
     const progress = document.createElement('div');
-    progress.className = 'toast-progress toast-progress-active';
+    progress.className = 'toast-progress';
     toast.appendChild(progress);
     let remaining = item.duration;
     let startedAt = Date.now();
@@ -318,15 +318,11 @@ function renderToast(container, item) {
   }
 }
 
-// removeToast slides the toast out, removes it, then promotes the next
-// queued toast (if any) into the now-free visible slot.
+// removeToast removes the toast and promotes the next queued toast.
 function removeToast(toast) {
   if (!toast || !toast.isConnected) { return; }
-  toast.classList.add('toast-removing');
-  setTimeout(function() {
-    toast.remove();
-    processToastQueue();
-  }, 300);
+  toast.remove();
+  processToastQueue();
 }
 
 // dismissToast removes a specific toast (visible or still queued) by the ID
@@ -383,7 +379,7 @@ document.addEventListener('click', function(e) {
 
 // ============================================================================
 // Copy buttons — .copy-btn class with data-copy attribute
-// In-button feedback: .copied class + icon/text swap for 2s
+// In-button feedback: icon/text swap for 2s
 // ============================================================================
 
 function initCopyButtons() {
@@ -401,10 +397,8 @@ function initCopyButtons() {
       if (icon) { restore.push([icon, icon.textContent]); icon.textContent = '✓'; }
       if (label) { restore.push([label, label.textContent]); label.textContent = copied; }
       if (!icon && !label) { restore.push([btn, btn.textContent]); btn.textContent = '✓ ' + copied; }
-      btn.classList.add('copied');
       setTimeout(function() {
         restore.forEach(function(pair) { pair[0].textContent = pair[1]; });
-        btn.classList.remove('copied');
       }, 2000);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -455,7 +449,7 @@ function landingChangeInput(input, button, host, data, jsonObj, notAvailable) {
   var s = landingWidgetState;
   s.path = input;
   s.portQuery = '';
-  s.portInput.classList.add('hidden');
+  s.portInput.hidden = true;
   switch (s.path) {
   case 'json':
     s.widgetBox.innerText = jsonObj;
@@ -464,7 +458,7 @@ function landingChangeInput(input, button, host, data, jsonObj, notAvailable) {
     s.widgetBox.innerText = landingDisplayValue(data.country_iso, notAvailable);
     break;
   case 'port': {
-    s.portInput.classList.remove('hidden');
+    s.portInput.hidden = false;
     s.widgetBox.innerText = '{}';
     landingUpdatePort(s.portInput.value, host, notAvailable);
     break;
@@ -479,8 +473,8 @@ function landingChangeInput(input, button, host, data, jsonObj, notAvailable) {
   landingSetCommandStr(host, notAvailable);
 
   if (button) {
-    document.querySelectorAll('button.selected').forEach(function(btn) { btn.classList.remove('selected'); });
-    button.classList.add('selected');
+    document.querySelectorAll('[data-js-widget]').forEach(function(btn) { btn.setAttribute('aria-pressed', 'false'); });
+    button.setAttribute('aria-pressed', 'true');
   }
 }
 
@@ -497,7 +491,7 @@ function landingUpdateIP(value, host, data, jsonObj, notAvailable) {
   landingWidgetState.ipQuery = '?ip=' + value;
   landingSetCommandStr(host, notAvailable);
   var defaultWidget = document.body.dataset.widget || 'ip';
-  var defaultButton = Array.from(document.querySelectorAll('.widget-select')).find(function(btn) {
+  var defaultButton = Array.from(document.querySelectorAll('[data-js-widget]')).find(function(btn) {
     return btn.dataset.widget === defaultWidget;
   });
   landingChangeInput(defaultWidget, defaultButton || null, host, data, jsonObj, notAvailable);
@@ -515,7 +509,7 @@ function initWidget() {
   var data = JSON.parse(jsonObj);
   var notAvailable = document.body.dataset.na || '';
 
-  document.querySelectorAll('.widget-select').forEach(function(btn) {
+  document.querySelectorAll('[data-js-widget]').forEach(function(btn) {
     btn.addEventListener('click', function() { landingChangeInput(btn.dataset.widget, btn, host, data, jsonObj, notAvailable); });
   });
   s.portInput.addEventListener('change', function() { landingUpdatePort(s.portInput.value, host, notAvailable); });
@@ -583,16 +577,16 @@ function initSiteBannerDismiss() {
 // ============================================================================
 
 function showOfflineIndicator() {
-  const el = document.getElementById('offline-indicator');
+  const el = document.querySelector('[data-js-offline-indicator]');
   if (!el) { return; }
   el.textContent = '⚠️ ' + i18nStr('i18nOfflineIndicator', 'You are offline');
-  el.classList.remove('hidden');
+  el.hidden = false;
 }
 
 function hideOfflineIndicator() {
-  const el = document.getElementById('offline-indicator');
+  const el = document.querySelector('[data-js-offline-indicator]');
   if (!el) { return; }
-  el.classList.add('hidden');
+  el.hidden = true;
   el.textContent = '';
 }
 
@@ -615,7 +609,7 @@ function isInstalledPWA() {
 
 function hideInstallButton() {
   const btn = document.getElementById('pwa-install-btn');
-  if (btn) { btn.classList.add('hidden'); }
+  if (btn) { btn.hidden = true; }
 }
 
 window.addEventListener('beforeinstallprompt', function(e) {
@@ -623,7 +617,7 @@ window.addEventListener('beforeinstallprompt', function(e) {
   deferredInstallPrompt = e;
   if (isInstalledPWA()) { return; }
   const btn = document.getElementById('pwa-install-btn');
-  if (btn) { btn.classList.remove('hidden'); }
+  if (btn) { btn.hidden = false; }
 });
 
 window.addEventListener('appinstalled', function() {
@@ -639,7 +633,7 @@ var isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent);
 document.addEventListener('DOMContentLoaded', function() {
   if (isIOSDevice && !isInstalledPWA()) {
     const btn = document.getElementById('pwa-install-btn');
-    if (btn) { btn.classList.remove('hidden'); }
+    if (btn) { btn.hidden = false; }
   }
 });
 
