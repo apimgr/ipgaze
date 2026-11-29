@@ -118,17 +118,19 @@ func (s *Server) maintenanceMonitorLoop() {
 	ticker := time.NewTicker(maintenanceProbeInterval)
 	defer ticker.Stop()
 	for range ticker.C {
-		code, reason, guidance, err := s.probeCriticalSubsystems()
-		if err != nil {
-			s.EnterMaintenance(code, reason, guidance)
-			if s.logManager != nil {
-				s.logManager.WriteError("error", "self-healing attempt failed: "+
-					sanitizeLogValue(reason)+" - "+sanitizeLogValue(guidance))
-			}
-			continue
-		}
-		s.ExitMaintenance()
+		s.probeAndUpdateMaintenance()
 	}
+}
+
+func (s *Server) probeAndUpdateMaintenance() {
+	code, reason, guidance, err := s.probeCriticalSubsystems()
+	if err != nil {
+		// EnterMaintenance logs the transition once; failed retries do not
+		// repeat the startup error every 30 seconds.
+		s.EnterMaintenance(code, reason, guidance)
+		return
+	}
+	s.ExitMaintenance()
 }
 
 // probeCriticalSubsystems tests database connectivity and data-directory

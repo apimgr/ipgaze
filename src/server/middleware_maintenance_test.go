@@ -1,11 +1,14 @@
 package server
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
+	applog "github.com/apimgr/ipgaze/src/log"
 	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
 )
 
@@ -24,6 +27,31 @@ func TestProbeCriticalSubsystemsTreatsMissingRequiredDatabaseAsFailure(t *testin
 	}
 	if !strings.Contains(guidance, "retry the connection automatically") {
 		t.Fatalf("maintenance guidance = %q, want automatic retry guidance", guidance)
+	}
+}
+
+func TestMaintenanceRecoveryFailureLogsOnlyOnTransition(t *testing.T) {
+	dir := t.TempDir()
+	manager, err := applog.NewManager(dir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer manager.Close()
+
+	srv := &Server{
+		HealthHandler: &serverhandler.HealthHandler{DBRequired: true},
+		logManager:    manager,
+	}
+	for range 3 {
+		srv.probeAndUpdateMaintenance()
+	}
+
+	contents, err := os.ReadFile(filepath.Join(dir, "error.log"))
+	if err != nil {
+		t.Fatalf("read error.log: %v", err)
+	}
+	if got := strings.Count(string(contents), "entering maintenance mode:"); got != 1 {
+		t.Fatalf("maintenance transition log count = %d, want 1", got)
 	}
 }
 
