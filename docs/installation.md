@@ -164,7 +164,7 @@ cd ipgaze
 make build
 ```
 
-Debug binaries for the host and all eight supported platforms are output to `binaries/`.
+Debug binaries for the host and all eight supported platforms are output to `$PROJECT_TMP_DIR/go/bin/`.
 
 ### Build All Platforms
 

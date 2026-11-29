@@ -34,7 +34,7 @@ make build
 ```
 
 This creates debug binaries for the host and all supported platforms in
-`binaries/`. Run the service in Docker; do not execute the Go binary on the host.
+`$PROJECT_TMP_DIR/go/bin/`. Run the service in Docker; do not execute the Go binary on the host.
 
 ### Run Tests
 
@@ -115,7 +115,7 @@ make build
 ```
 
 `make build` creates the host binary and binaries for all eight supported
-platforms in `binaries/`, with debug symbols and version metadata.
+platforms in `$PROJECT_TMP_DIR/go/bin/`, with debug symbols and version metadata.
 
 Builds for eight platforms:
 
@@ -131,7 +131,7 @@ make release
 ```
 
 Builds all platforms and prepares checksummed release archives under
-`releases/`.
+`$PROJECT_TMP_DIR/go/release/`.
 
 ### Docker Image
 
@@ -150,8 +150,13 @@ make test
 ### Integration Tests
 
 The basic integration runner is Docker-only. Incus systemd and OpenRC lifecycle
-coverage is a separate opt-in check via `tests/incus.sh`; pass `systemd` or
-`openrc` to run only one mode.
+coverage is an opt-in extension of the full gate. Set `INCUS_TESTS=1` to run
+both service tiers after the unit and Docker checks; `tests/incus.sh` also
+accepts `systemd` or `openrc` when a single tier is needed.
+
+```bash
+make test INCUS_TESTS=1
+```
 
 `make test` already runs the basic Docker integration tier. Use the standalone
 runner below when you want to rerun that tier without the full commit gate.
@@ -271,7 +276,7 @@ release and tag. Go commands run in `casjaysdev/go:latest` containers.
 | `make test` | Run lint, vulnerability, unit, coverage, and basic binary checks |
 | `make release` | Build stripped production binaries and local release archives |
 | `make docker` | Build the host-platform Docker image |
-| `make clean` | Remove `binaries/` and `releases/` |
+| `make clean` | Remove `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` |
 | `make help` | List the supported targets; this is the default goal |
 
 ## Dependencies

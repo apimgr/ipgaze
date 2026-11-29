@@ -64,6 +64,10 @@ The installation script will:
 - Start the service automatically
 
 **Service Management**:
+
+Run these service lifecycle commands on your local system yourself; AI agents
+must not execute them against the local system.
+
 ```bash
 sudo systemctl status ipgaze
 sudo systemctl start ipgaze
@@ -524,7 +528,7 @@ On the public instance at https://ifcfg.us, please keep automated use to
 ```bash
 # Build for all platforms
 make build
-# Outputs to: binaries/
+# Outputs to: $PROJECT_TMP_DIR/go/bin/
 
 # Run tests
 make test
@@ -537,10 +541,10 @@ make help
 
 # Build release artifacts
 make release
-# Outputs to: releases/
+# Outputs to: $PROJECT_TMP_DIR/go/release/
 
 # Cleanup
-make clean          # Remove binaries/ and releases/
+make clean          # Remove $PROJECT_TMP_DIR/go/bin/ and $PROJECT_TMP_DIR/go/release/
 ```
 
 #### Platform Support

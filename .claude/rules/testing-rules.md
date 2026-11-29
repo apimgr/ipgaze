@@ -13,7 +13,7 @@
 ## CRITICAL - ALWAYS DO
 
 - Use `make test` for containerized unit/vet/vulnerability/coverage checks; use Docker for basic integration and Incus for full OS/service tests per PART 28.
-- Keep test artifacts under `${TMPDIR:-/tmp}/{project_org}/{internal_name}-XXXXXX`; preserve host safety and clean only resources created for the task.
+- Use the stable `${TMPDIR:-$HOME/.local/tmp}/{project_org}/{internal_name}` root and place each run's artifacts in its unique `runs/{run-id}` child; reuse the project Go caches.
 - Exercise invalid inputs, boundaries, IPv4/IPv6, negotiation, security/abuse controls, failure recovery, and server/client integration.
 - Keep docs in `docs/` suitable for ReadTheDocs; maintain `mkdocs.yml` navigation and documentation behavior against current code.
 - Maintain identical translation key coverage across required locales and both binaries; expose and honor `--lang` as specified.
@@ -26,7 +26,7 @@
 | Build, unit, coverage, vet, vulnerability | Docker `casjaysdev/go:latest` |
 | Basic integration | Docker `alpine:latest` running the compiled binary |
 | Full system/service | Incus Debian systemd and Alpine OpenRC as required |
-| Runtime/test output | Project-scoped OS temp directory |
+| Runtime/test output | `$PROJECT_TMP_DIR/runs/{run-id}/` under the stable project temp root |
 
 - CI duplicates the actual test commands explicitly; it never calls Make.
 - ReadTheDocs content, API/config/security/CLI guidance, and translation instructions are current and cross-linked.

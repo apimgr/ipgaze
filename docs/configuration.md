@@ -140,6 +140,29 @@ server:
       warning_duration: 5 # warnings; 0 disables auto-dismiss
 ```
 
+## Search Crawling and Sitemap
+
+`/robots.txt` is generated from `web.robots.allow` and `web.robots.deny`.
+The defaults allow `/` and `/api` and deny no paths. The same rules filter
+`/sitemap.xml`, which is always served; there is no enable switch. Only public
+frontend pages allowed by those rules appear in the sitemap. AI crawlers use
+the same policy as every other crawler; there are no per-crawler rules.
+
+```yaml
+web:
+  robots:
+    allow:
+      - /
+      - /api
+    deny: []
+
+server:
+  seo:
+    sitemap:
+      max_urls: 50000
+      include_images: false
+```
+
 `server.security.encryption_key` is generated and stored in `secrets.yml` on
 first run. It protects sensitive data stored by the application, including
 security report contents and researcher credit names. Keep the secrets file
@@ -206,6 +229,11 @@ These are re-read on every start and take priority over `server.yml`:
 | `HOST_IPV6` | Host's public IPv6 address, same purpose as `HOST_IPV4` |
 | `LANG` / `LC_ALL` | Locale used to auto-detect the output language when `--lang` is not passed (`LC_ALL` wins) |
 | `TZ` | Timezone used for log timestamps and scheduler run times |
+
+CLI output language is selected in this order: `--lang`, the top-level
+`lang` setting in `server.yml`, `LC_ALL`, `LANG`, then English. Set
+`lang: es` in `server.yml` to make Spanish the operator CLI language by
+default; `lang: auto` uses the environment locale.
 
 Boolean-like values from any of these are parsed via the server's own
 truthy-value parser (`config.ParseBool` / `config.IsTruthy`), not Go's
@@ -585,6 +613,49 @@ validated token, and strict token actions use the owner identity.
 Authentication failures are counted per IP and do not reset after a
 successful request.
 
+## Request Limits and Concurrency
+
+Request body and timeout limits, plus active request capacity, are configured
+under `server.limits` in `yaml.d/security.yml`:
+
+```yaml
+server:
+  limits:
+    max_body_size: 10MB
+    request_workers: 0
+    request_queue_size: 0
+    read_timeout: 30s
+    write_timeout: 30s
+    idle_timeout: 120s
+```
+
+`request_workers: 0` uses the process's available CPU quota with a minimum of two
+workers; a positive value sets the worker count exactly.
+`request_queue_size: 0` gives each worker four pending-request slots.
+The fixed worker pool bounds active handler work while Go's network poller
+keeps idle connections open. When all workers and queue slots are occupied,
+additional requests receive a content-negotiated `503` with `Retry-After: 1`.
+Negative worker or queue values fall back to automatic sizing with a warning.
+Worker and queue changes require a process restart; timeout changes apply by a
+graceful HTTP server reload.
+
+The server package has an opt-in idle-connection capacity test. It is skipped
+during the default `make test` run. To exercise the 500,000-connection target,
+run the full toolchain suite with a file-descriptor limit high enough for both
+client and server sockets:
+
+```sh
+IPGAZE_PERF_CONNECTIONS=500000 IPGAZE_PERF_HOLD=1m \
+  make test DOCKER_MEM=16g DOCKER_CPUS=4
+```
+
+This opens keep-alive connections across multiple local listener ports, then
+probes request latency and checks that the connections, heap use, and goroutine
+count remain stable during the idle hold. For the required 24-hour soak, use
+`IPGAZE_PERF_HOLD=24h` and `DOCKER_TIMEOUT=90000`. The host must permit at least
+1,000,000 open file descriptors and have enough memory for the process and its
+socket buffers.
+
 ## Owner and Linked Token Settings
 
 Owner tokens can be issued from `/server/preferences/tokens` or the API without
@@ -642,7 +713,7 @@ Clearnet tracking scripts and pixels are never loaded over Tor or I2P.
 
 ### Contact CAPTCHA and Disclosure Policy
 
-The contact and security report forms share `pages.contact.captcha`. The
+The contact and security report forms share `server.pages.contact.captcha`. The
 built-in `simple` challenge is the default and works without JavaScript. To use
 an external provider, configure both keys; a missing key logs one warning and
 falls back to `simple` without preventing startup. Provider hosts are added
@@ -660,40 +731,60 @@ rejections temporarily ban the source IP. Tor and I2P submissions skip per-IP
 limits and strike bans.
 
 ```yaml
-pages:
+server:
+  pages:
+    contact:
+      enabled: true
+      success_message: "Thank you for your message. We'll respond soon."
+      captcha: simple # simple, recaptcha, or hcaptcha
+      captcha_site_key: ""
+      captcha_secret_key: ""
+      antispam:
+        honeypot: true
+        min_fill_seconds: 3
+        max_age_seconds: 43200
+        per_ip: 5
+        per_email: 3
+        global: 60
+        window: 1h
+        max_links: 10
+        reject_markup: true
+        blocked_words: []
+        blocked_email_domains: []
+        blocked_link_domains: []
+        strikes: 3
+        ban_hours: 24
+        review_min_seconds: 2
+        review_max_seconds: 900
+        duplicate_window_hours: 24
+    help:
+      content:
+        default: ""
+      mcp: |
+        IPGaze provides public IP and GeoIP lookup tools through its echoip-compatible API.
+
+        Tools:
+        - root returns the requesting address and available lookup data.
+        - json returns the requesting address and available lookup data as JSON.
+        - ipLookup looks up a supplied IPv4 or IPv6 address.
+        - country, countryIso, city, coordinates, asn, and asnOrg return the corresponding GeoIP field for the requesting address.
+        - portCheck checks TCP reachability for a supplied port.
+
+        Example prompts:
+        - Use root to report my public IP address and available GeoIP details.
+        - Use ipLookup to look up 8.8.8.8 and summarize its country, city, and ASN.
+        - Use portCheck to check whether port 443 is reachable on my public IP.
+
+        GeoIP results depend on the databases enabled on this server. Port checks report reachability only. IPGaze exposes no additional MCP resources or prompts.
   contact:
-    enabled: true
-    captcha: simple # simple, recaptcha, or hcaptcha
-    captcha_site_key: ""
-    captcha_secret_key: ""
-    antispam:
-      honeypot: true
-      min_fill_seconds: 3
-      max_age_seconds: 43200
-      per_ip: 5
-      per_email: 3
-      global: 60
-      window: 1h
-      max_links: 10
-      reject_markup: true
-      blocked_words: []
-      blocked_email_domains: []
-      blocked_link_domains: []
-      strikes: 3
-      ban_hours: 24
-      review_min_seconds: 2
-      review_max_seconds: 900
-      duplicate_window_hours: 24
+    dpo:
+      name: ""
+      email: ""
 
 web:
   security:
     policy: "" # Optional public disclosure policy in Markdown
 
-server:
-  contact:
-    dpo:
-      name: ""
-      email: ""
 ```
 
 The DPO page uses `server.contact.dpo.email`, falling back to the general
