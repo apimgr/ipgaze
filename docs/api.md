@@ -201,6 +201,13 @@ active, and a source that has never loaded reports `degraded`. The response does
 not expose private configuration, credentials, internal addresses, or
 filesystem paths.
 
+While status is `maintenance`, the JSON response includes a `maintenance`
+object with the public reason code, operator guidance, start time, and
+`self_healing` retry state. The latter reports whether retries are enabled,
+whether the configured attempt limit is exhausted, the attempt count, and the
+last and next retry timestamps. The frontend text and HTML views show the same
+guidance in localized form; the versioned API text view uses dotted keys.
+
 ## API Documentation and Discovery
 
 | Request | Description |

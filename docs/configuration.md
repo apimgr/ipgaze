@@ -821,6 +821,32 @@ Permissions-Policy is fixed by the project and always emitted:
 - Permissions Policy and the remaining response headers use the defaults in
   `AI.md` PART 11; per-header configuration can extend or override them.
 
+## Maintenance and Recovery
+
+Self-healing retries database connectivity and data-directory writes while
+the service remains available in read-only maintenance mode. Configure retry
+pacing and an optional failed-attempt limit in `server.yml`:
+
+```yaml
+server:
+  maintenance:
+    self_healing:
+      retry_interval: 30s
+      max_attempts: 0
+    notify:
+      on_enter: true
+      on_exit: true
+```
+
+`max_attempts: 0` retries without a limit. A positive value stops retries at
+that count, leaves `/server/healthz` available with `exhausted: true`, and
+requires the operator to fix the cause and restart the service. Health status
+then includes attempt and retry timestamps. A restart clears the in-memory
+attempt count; if the prior process exhausted retries, the operator receives
+the `maintenance_recovered` email after the restarted service passes its
+health probe. Non-duplicate database column-add failures also allow startup to
+continue and mark the database health check as degraded.
+
 ## Server Administration
 
 ipgaze has no admin web UI and no runtime configuration API. Settings are
