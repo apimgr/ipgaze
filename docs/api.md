@@ -35,13 +35,9 @@ automatic header order, pinning, and chain-walk behavior.
 | `GET https://ifcfg.us/port/{port}` | Check TCP reachability for a port |
 
 GeoIP is always active, while unavailable database data is omitted and lookup
-continues fail-open. Operator content restrictions can omit stable fields
-(`lookup.country`, `lookup.country_iso`, `lookup.country_eu`, `lookup.region`,
-`lookup.metro_code`, `lookup.postal_code`, `lookup.city`,
-`lookup.coordinates`, `lookup.timezone`, `lookup.asn`, `lookup.asn_org`,
-`lookup.hostname`, `lookup.vpn`, `lookup.proxy`, `lookup.tor`) by ISO country
-code or `UNKNOWN`/`TOR`; matching selectors combine and visitor preferences
-cannot restore restricted fields. A `.txt` suffix forces plain text for supported field and API
+continues fail-open. IPGaze has no public content records, so GeoIP content
+restrictions do not mask lookup fields; they apply only to project-defined
+public content entities. A `.txt` suffix forces plain text for supported field and API
 routes. The root route chooses a response based on the request's `Accept`
 header and User-Agent.
 

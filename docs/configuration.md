@@ -334,13 +334,9 @@ GeoIP is always active. `deny_countries` blocks listed ISO codes;
 `allow_countries` permits only listed known countries and takes precedence
 when both are set. Unknown-location and Tor requests default to allow and can
 be denied separately. All lists and content restrictions are empty by default.
-`content_restrictions` maps country codes or `UNKNOWN`/`TOR` to stable lookup
-field IDs: `lookup.country`, `lookup.country_iso`, `lookup.country_eu`,
-`lookup.region`, `lookup.metro_code`, `lookup.postal_code`, `lookup.city`,
-`lookup.coordinates`, `lookup.timezone`, `lookup.asn`, `lookup.asn_org`,
-`lookup.hostname`, `lookup.vpn`, `lookup.proxy`, and `lookup.tor`. Matching
-selectors combine. The restrictions are applied to lookup data before any
-visitor preference and cannot be overridden by cookies.
+`content_restrictions` applies only to stable IDs of project-defined public
+content entities. IPGaze has no such records, so this map must remain empty;
+lookup fields are response data and are never masked by content restrictions.
 
 ### Automatic Download
 

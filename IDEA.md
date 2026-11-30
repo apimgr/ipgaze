@@ -31,7 +31,7 @@ repository:        https://github.com/apimgr/ipgaze
 - Visitor's own public IP address lookup (IPv4 and IPv6 via curl -4 / curl -6)
 - Specific IP address lookup by any client
 - GeoIP information: country, city, region, postal code, coordinates, timezone, ASN, EU membership
-- Always-on GeoIP with operator-defined request country policy and per-country lookup-field restrictions
+- Always-on GeoIP with operator-defined request country policy
 - VPN/proxy detection using public threat intelligence
 - Tor exit-node detection using the Tor exit-node list
 - echoip-compatible API surface (same routes, response formats, user-agent detection behavior)
@@ -197,13 +197,6 @@ versioned lookup routes return the same product information through JSON,
 plain text, or HTML as appropriate. The standard GraphQL and CLI capabilities
 follow AI.md PARTS 14 and 32.
 
-Operators may restrict lookup fields through `server.geoip.content_restrictions`,
-keyed by ISO country code or `UNKNOWN`/`TOR`. Stable content IDs correspond to
-the public `IPLookupResponse` data: `lookup.country`, `lookup.country_iso`,
-`lookup.country_eu`, `lookup.region` (region name and code),
-`lookup.metro_code`, `lookup.postal_code`, `lookup.city`,
-`lookup.coordinates` (latitude and longitude), `lookup.timezone`, `lookup.asn`,
-`lookup.asn_org`, `lookup.hostname`, `lookup.vpn`, `lookup.proxy`, and
-`lookup.tor`. Matching selectors combine. Restrictions are applied before
-visitor preferences and cannot be restored by client choices. The map is empty
-by default; missing GeoIP data and failed lookups do not apply restrictions.
+IPGaze does not store public content records. `server.geoip.content_restrictions`
+therefore remains empty; lookup fields are response data, not content IDs, and
+are never masked by country-based content restrictions.
