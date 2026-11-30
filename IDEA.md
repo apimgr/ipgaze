@@ -155,6 +155,7 @@ versioned routes expose the same lookup operations under `/api/v1`.
 | `GET` | `/{ip}` | None | Look up the supplied IPv4 or IPv6 address from the path and return its available address and GeoIP fields; invalid addresses are rejected. |
 | `GET` | `/port/{port}` | None | Check TCP reachability for the requested port and return the result. |
 | `GET` | `/api/v1` | None | Return the caller's address and available lookup fields in the standard JSON envelope. |
+| `GET` | `/api/v1/homepage` | None | Return the same caller IP and available lookup fields used to render `/`, matching the homepage's `IPLookupResponse` schema; accepts the same optional `ip` query override as `/json`. |
 | `GET` | `/api/v1/json` | None | Return the caller's address and lookup fields as JSON. |
 | `GET` | `/api/v1/ip` | None | Return the caller's IP address. |
 | `GET` | `/api/v1/ip/{ip}` | None | Look up a supplied IPv4 or IPv6 address and return its available address and GeoIP fields; invalid addresses are rejected. |
