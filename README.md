@@ -536,6 +536,12 @@ make build
 # Run tests
 make test
 
+# Manually check 500,000 keep-alive connections (one-minute hold)
+make perf-capacity
+
+# Run the separate 24-hour soak
+make perf-soak
+
 # Build Docker images
 make docker
 

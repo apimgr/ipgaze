@@ -635,39 +635,48 @@ under `server.limits` in `yaml.d/security.yml`:
 server:
   limits:
     max_body_size: 10MB
-    request_workers: 0
-    request_queue_size: 0
+    max_active_requests: 128
     read_timeout: 30s
     write_timeout: 30s
     idle_timeout: 120s
 ```
 
-`request_workers: 0` uses the process's available CPU quota with a minimum of two
-workers; a positive value sets the worker count exactly.
-`request_queue_size: 0` gives each worker four pending-request slots.
-The fixed worker pool bounds active handler work while Go's network poller
-keeps idle connections open. When all workers and queue slots are occupied,
-additional requests receive a content-negotiated `503` with `Retry-After: 1`.
-Negative worker or queue values fall back to automatic sizing with a warning.
-Worker and queue changes require a process restart; timeout changes apply by a
-graceful HTTP server reload.
+`max_active_requests` is optional. When omitted, the limit is
+`max(32, min(4096, logical CPUs × 64))`. An explicit value must be from 1 to
+65,536. Missing, malformed, zero, negative, and out-of-range values use the
+CPU-scaled default and emit one warning. The server counts executing handlers;
+idle keep-alive connections do not consume this limit. Requests arriving at
+capacity receive `503 Service Unavailable` with `Retry-After: 1` immediately,
+without a waiting queue. The limit and timeout changes apply by a graceful
+HTTP server reload.
 
-The server package has an opt-in idle-connection capacity test. It is skipped
-during the default `make test` run. To exercise the 500,000-connection target,
-run the full toolchain suite with a file-descriptor limit high enough for both
-client and server sockets:
+### Manual Connection Capacity and Soak
+
+The server package has separate, manually started performance checks. They are
+not part of `make test`. `make perf-capacity` opens 500,000 HTTP/1.1
+keep-alive connections to the production router, sends `/server/healthz` on
+each connection, and repeats staggered health requests during a one-minute
+hold. Each connection's repeat interval stays below half of the configured
+idle timeout (under 60 seconds with the default 120-second timeout), while
+connections, heap use, goroutine count, and request latency are recorded:
 
 ```sh
-IPGAZE_PERF_CONNECTIONS=500000 IPGAZE_PERF_HOLD=1m \
-  make test DOCKER_MEM=16g DOCKER_CPUS=4
+make perf-capacity
 ```
 
-This opens keep-alive connections across multiple local listener ports, then
-probes request latency and checks that the connections, heap use, and goroutine
-count remain stable during the idle hold. For the required 24-hour soak, use
-`IPGAZE_PERF_HOLD=24h` and `DOCKER_TIMEOUT=90000`. The host must permit at least
-1,000,000 open file descriptors and have enough memory for the process and its
-socket buffers.
+Run the separate 24-hour soak with:
+
+```sh
+make perf-soak
+```
+
+Both targets run in a dedicated Docker toolchain container with a 32 GiB memory
+limit, four CPUs, a one-million file-descriptor limit, and a bounded command
+timeout. The host must permit at least 1,000,000 open file descriptors and have
+enough memory for the process and its socket buffers. `PERF_CONNECTIONS`,
+`PERF_IDLE_TIMEOUT`, `PERF_CAPACITY_HOLD`, `PERF_SOAK_HOLD`, `PERF_MEMORY`,
+`PERF_CPUS`, `PERF_TIMEOUT`, and `PERF_SOAK_TIMEOUT` can adjust a manually
+started run; neither target is called by `make test` or CI.
 
 ## Owner and Linked Token Settings
 
