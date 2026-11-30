@@ -41,7 +41,7 @@ To replace the token, update its value in `secrets.yml` and restart the service.
 
 ## Offline Backup Restore
 
-Run `{project_name} --maintenance restore <file>` with the server stopped. The
+Run `ipgaze --maintenance restore <file>` with the server stopped. The
 CLI verifies the archive before changing data and asks for confirmation. It
 requires operator authorization unless the database is empty or the command
 runs as root. An encrypted `.tar.gz.enc` archive also requires its backup

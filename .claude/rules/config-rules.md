@@ -3,31 +3,22 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-
-- Read configuration from ad-hoc environment variables at runtime or add a runtime config API/admin UI; configuration is file-only and hot-reloaded.
-- Use JSON or `.yaml` for operator configuration; the canonical file is `server.yml`, with `yaml.d/` area files and `secrets.yml` for secrets.
-- Treat unknown config keys as fatal, expose secret values in logs/errors, or silently accept invalid defined values.
-- Parse booleans with `strconv.ParseBool`; use the project's tolerant `config.ParseBool()`.
-- Make a debugging endpoint or debug mode public without the authentication and access rules in AI.md.
-- Treat a country/GeoIP result as authoritative access control.
+- Never make operator-editable configuration database-backed or mutable through an API.
+- Never add undocumented environment aliases or a generic `{PROJECT_NAME}_*` override.
+- Never make an invalid optional setting fatal when AI.md requires defaulting and one warning.
+- Never expose credentials in logs, diagnostics, or sanitized configuration output.
 
 ## CRITICAL - ALWAYS DO
+- Resolve config using CLI flags, documented environment variables, files, then defaults.
+- Keep server settings in `server.yml`, drop-ins in `yaml.d/`, and secrets in `secrets.yml`.
+- Validate settings; use the documented default and log once for invalid values.
+- Distinguish production, development, and debug; debug-only endpoints require the debug flag.
+- Reload only settings declared safe; surface restart-required changes.
 
-- Apply configuration precedence exactly as specified: CLI flags, environment/config bootstrap inputs where applicable, config files, then defaults; runtime settings use the file-only hierarchy.
-- Validate config at load and hot reload; invalid values fall back as prescribed and unknown keys produce one warning naming the key.
-- Put secrets in the encrypted/secret configuration location and redact them from output.
-- Implement defined application modes and privilege/debug behavior consistently across server, CLI, and service paths.
-- Define server settings with exact `server.*` keys, ownership area files, defaults, reload behavior, validation, and documentation.
-- Keep allowlists, permanent blocks, temporary protections, threat feeds, and GeoIP advisory behavior consistent with PART 12.
-
-## KEY RULES SUMMARY
-
-| Area | Contract |
-|---|---|
-| Files | `server.yml`, `yaml.d/*.yml`, and `secrets.yml`; file-only, hot-reloaded. |
-| Precedence | Follow the exact source hierarchy in PART 5; do not invent a second runtime source. |
-| Invalid/unknown | Defined invalid values follow the specified default behavior; unknown keys are ignored with one warning. |
-| Modes | Mode detection and debug restrictions follow PART 6. |
-| Server settings | Exact names, defaults, ownership, and validation are defined in PART 12. |
+## KEY DECISIONS
+| Question | Answer | Spec Reference |
+|---|---|---|
+| Where is operator configuration stored? | Files only; the database stores application state. | PART 5 |
+| What is the default mode? | Production. | PART 6 |
 
 For complete details, see AI.md PART 5, 6, 12

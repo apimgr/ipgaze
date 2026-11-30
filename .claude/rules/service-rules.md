@@ -3,25 +3,18 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-
-- Run the network-facing server permanently as root/admin when the service model supports dropping privileges.
-- Escalate for informational/help operations or use shell-string execution for privileged commands.
-- Invent custom service paths, lifecycle commands, unit names, or unsafe defaults.
-- Claim support for an init system without providing its correct service template and lifecycle behavior.
+- Never run service lifecycle or privilege commands outside the explicitly defined path.
+- Never create an untracked host service, firewall, user, or system configuration workaround.
+- Never silently discard service-manager errors or report success before the operation succeeds.
 
 ## CRITICAL - ALWAYS DO
+- Follow the service manager and privilege-escalation flow for the detected OS.
+- Verify identity, permissions, PID ownership, signal handling, and cleanup as specified.
+- Keep installation and service documentation synchronized with supported platforms.
 
-- Follow PART 23 privilege detection, safe escalation, ownership, service user/group, and runtime drop-privilege requirements.
-- Keep service management separate from server operation; support the exact CLI behavior and exit codes.
-- Provide and maintain templates for the supported init systems in PART 24 (systemd, runit, rc.d, launchd as applicable).
-- Use stable internal identifiers for service names and paths; install files with restrictive permissions and safe ownership.
-- Ensure service start, stop, restart, status, reload, and uninstall handle failures without leaving unsafe state.
-
-## KEY RULES SUMMARY
-
-- Help and version return immediately without escalation.
-- Privileged operations must have an explicit, auditable path and never accept shell-injected input.
-- Service definitions use the platform's native supervisor and documented paths.
-- The app itself handles application maintenance; system timers are not a scheduler substitute.
+## KEY DECISIONS
+| Question | Answer | Spec Reference |
+|---|---|---|
+| May service setup bypass the project lifecycle? | No; use the specified managed service flow. | PART 23, 24 |
 
 For complete details, see AI.md PART 23, 24

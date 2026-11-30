@@ -3,32 +3,23 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-
-- Depend on an external scheduler or cron for application maintenance.
-- Perform destructive backup/restore/update actions without the defined validation, authorization, encryption, atomicity, and recovery steps.
-- Treat a missing/stale threat or GeoIP source as a successful fresh update, or discard last-known-good data after a failed update.
-- Expose Prometheus metrics publicly or allow them to contain secrets or per-user sensitive data.
-- Send operator email without honoring SMTP auto-detection, safe defaults, privacy, and delivery failure handling.
-- Make updates install automatically under conditions that PART 22 prohibits.
+- Never make SMTP, datasets, metrics, backups, updates, or optional integrations fatal to startup.
+- Never run a second scheduler or bypass the built-in task configuration.
+- Never replace valid GeoIP, threat, or CVE data with an invalid or partial download.
+- Never prune a retained backup base or invent a second backup retention setting.
+- Never perform an update without validation, safe staging, and recoverable failure handling.
 
 ## CRITICAL - ALWAYS DO
+- Keep notifications functional without SMTP and queue/retry mail according to the spec.
+- Use configured schedules, timeout, retry, and task state persistence.
+- Validate and atomically replace each independent dataset; preserve its last good copy.
+- Keep metrics internal and apply the defined labels, endpoints, and privacy limits.
+- Enforce backup encryption, integrity, restore constraints, and `server.backup.retention`.
 
-- Implement operator notifications with configurable templates/channels and the SMTP behavior in PART 17.
-- Schedule maintenance in-process with persisted task state, locking, retries, timezone rules, and status visibility from PART 18.
-- Keep GeoIP lookups local and approximate; support IPv4/IPv6, EU status, and country allow/deny behavior as advisory only (PART 19).
-- Keep metrics internal and authenticated; expose only the approved aggregate measurements (PART 20).
-- Encrypt backups for compliance, verify checksums, retain safely, and support tested restore and recovery behavior (PART 21).
-- Make updates safely discoverable and installable with explicit privilege/service handling, integrity checks, and rollback/error reporting (PART 22).
-
-## KEY RULES SUMMARY
-
-| Feature | Contract |
-|---|---|
-| Email | SMTP can auto-detect; failed delivery is visible and does not crash service operation. |
-| Scheduler | No external schedulers; idempotent jobs and persisted run/lock state. |
-| GeoIP/threat | Validate downloaded data; preserve prior good data on failures. |
-| Metrics | Internal only, authenticated, aggregate. |
-| Backup | Encryption, safe retention, checksums, restore, and failure notification. |
-| Update | Notify-only by default; installation follows PART 22 privilege and integrity rules. |
+## KEY DECISIONS
+| Question | Answer | Spec Reference |
+|---|---|---|
+| Does a failed download stop the server? | No; report degraded and retry. | PART 19, 22 |
+| What controls backup retention? | `server.backup.retention` only. | PART 21 |
 
 For complete details, see AI.md PART 17, 18, 19, 20, 21, 22

@@ -3,27 +3,19 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-
-- Put Dockerfiles at repository root, copy/symlink prebuilt host binaries into the image, or add an unnecessary Go build-toolchain image.
-- Run test/development Compose files from the project directory or persist their volumes in the repository.
-- Run the app as root, use mutable unsafe image construction patterns, or expose ports outside the prescribed bind address.
-- Put secrets in image layers, committed env files, or build arguments.
+- Never copy or symlink prebuilt host binaries into an image.
+- Never install unpinned build tools ad hoc or run as root in the final image without specification.
+- Never put secrets, runtime volumes, or project test data in the image source tree.
+- Never use a health check or entrypoint that masks a failed application process.
 
 ## CRITICAL - ALWAYS DO
+- Use the prescribed multi-stage build, toolchain image, OCI labels, init handling, and permissions.
+- Keep production, development, and test Compose files aligned with their distinct roles.
+- Use project-scoped temporary paths for test volumes and remove task-created resources afterward.
 
-- Keep `Dockerfile`, `Dockerfile.dev`, Compose files, and FHS rootfs overlay under `docker/`.
-- Build a reproducible multi-stage image from source; compile static binaries in the build stage and copy source-built outputs (never prebuilt/symlinked host binaries).
-- Include required OCI labels/annotations, tini entrypoint, health check, rootfs overlay, permissions, and non-root runtime behavior.
-- Use `ghcr.io/{project_org}/{project_name}` and the prescribed release/devel tags.
-- Use the dedicated project-scoped temp directory for dev/test runtime and volumes; test Compose uses tmpfs and the `{project_name}` network.
-- Keep production/development/test Compose semantics and external-service behavior aligned with AI.md and actual config.
-
-## KEY RULES SUMMARY
-
-- Go uses the maintained `casjaysdev/go:latest` image directly; no `Dockerfile.build` unless IDEA/SPEC declares a real custom need.
-- Host builds and CI build the source; `docker buildx` handles the required platforms.
-- Bind app ports as `172.17.0.1:{port}:{internal}` unless AI.md defines an explicit exception.
-- Runtime data/config are `/config` and `/data` in containers, backed by deployment or temp locations outside source.
-- Use `.dockerignore` to exclude Git, local configs/secrets, caches, binaries, and test artifacts.
+## KEY DECISIONS
+| Question | Answer | Spec Reference |
+|---|---|---|
+| How are binaries built for images? | In the declared toolchain stage, never copied from host. | PART 26 |
 
 For complete details, see AI.md PART 26

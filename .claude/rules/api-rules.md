@@ -3,28 +3,21 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-
-- Keep obsolete project-owned endpoints as compatibility shims or invent redirects/deprecation periods; remove legacy routes as AI.md requires.
-- Change response formats, route names, auth, or status codes based on existing code instead of the route contract.
-- Expose internal metrics/debug endpoints publicly or publish health fields that AI.md classifies as private.
-- Build OpenAPI/GraphQL/documentation routes that drift from registered handlers.
-- Disable TLS verification, weaken certificate validation, or expose private keys/certificate credentials.
+- Never create an undocumented route, response envelope, or compatibility alias.
+- Never expose credentials, internal paths, or private network details in health output.
+- Never return ad-hoc error fields or incorrect HTTP status codes.
+- Never weaken TLS or certificate validation to make a connection succeed.
 
 ## CRITICAL - ALWAYS DO
+- Keep REST, OpenAPI/Swagger, and GraphQL definitions in sync.
+- Use the canonical API version path, response/error shapes, pagination, and content negotiation.
+- Keep health endpoints available during maintenance and report dependency status accurately.
+- Support configured manual certificates and scheduled ACME renewal with safe TLS defaults.
 
-- Implement health/version endpoints and the exact response/exit semantics in PART 13.
-- Use the `/api/{api_version}/...` route structure and route inventory in IDEA.md; preserve explicitly required external compatibility.
-- Pair user-facing API routes and pages as specified; machine-only endpoints remain API-only where explicitly excepted.
-- Validate methods, path/query/body input, content negotiation, pagination, errors, and non-interactive output exactly as PART 14 defines.
-- Keep OpenAPI annotations and GraphQL schema in sync with the real API; ensure generated path parameters and auth are explicit.
-- Use TLS 1.2+ and the PART 15 certificate/Let's Encrypt rules; handle renewal and failure safely.
-
-## KEY RULES SUMMARY
-
-- Web pages negotiate HTML/JSON/plain text according to client context and explicit Accept headers.
-- API routes default to JSON; `.txt` aliases and explicit negotiation follow their documented contracts.
-- Health and metrics do not substitute for each other; private metrics require the configured credential.
-- Do not expose secrets, internal IPs/hostnames, filesystem paths, or connection strings in public health/errors.
-- Swagger/OpenAPI and GraphQL are complete, usable, and accurately reflect implemented behavior.
+## KEY DECISIONS
+| Question | Answer | Spec Reference |
+|---|---|---|
+| Canonical REST prefix? | `/api/{api_version}/`. | PART 14 |
+| Where is maintenance state exposed? | The health endpoint and its canonical maintenance object. | PART 12, 13 |
 
 For complete details, see AI.md PART 13, 14, 15
