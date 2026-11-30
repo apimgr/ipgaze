@@ -79,7 +79,12 @@ server:
     level: warn
 
   geoip:
-    enabled: true
+    deny_countries: []
+    allow_countries: []
+    unknown_behavior: allow
+    tor_behavior: allow
+    presets: {}
+    content_restrictions: {}
 
   rate_limit:
 
@@ -317,14 +322,25 @@ Configuration lives under `server.geoip`:
 ```yaml
 server:
   geoip:
-    enabled: true
     deny_countries: []
     allow_countries: []
+    unknown_behavior: allow
+    tor_behavior: allow
     presets: {}
+    content_restrictions: {}
 ```
 
-`deny_countries` and `allow_countries` are mutually exclusive —
-`allow_countries` takes precedence when both are set.
+GeoIP is always active. `deny_countries` blocks listed ISO codes;
+`allow_countries` permits only listed known countries and takes precedence
+when both are set. Unknown-location and Tor requests default to allow and can
+be denied separately. All lists and content restrictions are empty by default.
+`content_restrictions` maps country codes or `UNKNOWN`/`TOR` to stable lookup
+field IDs: `lookup.country`, `lookup.country_iso`, `lookup.country_eu`,
+`lookup.region`, `lookup.metro_code`, `lookup.postal_code`, `lookup.city`,
+`lookup.coordinates`, `lookup.timezone`, `lookup.asn`, `lookup.asn_org`,
+`lookup.hostname`, `lookup.vpn`, `lookup.proxy`, and `lookup.tor`. Matching
+selectors combine. The restrictions are applied to lookup data before any
+visitor preference and cannot be overridden by cookies.
 
 ### Automatic Download
 
@@ -333,8 +349,9 @@ GeoIP databases auto-download on first run from
 stored under `{data_dir}/security/geoip`. ASN (`iptoasn-asn.mmdb`) and Country
 (`iptoasn-country.mmdb`) data come from iptoasn.com and are PDDL. City data
 (`dbip-city-ipv4.mmdb` and `dbip-city-ipv6.mmdb`) comes from DB-IP under
-CC BY 4.0. Each download is checked against its published SHA-256 before the
-live file is replaced. The required DB-IP attribution appears on
+CC BY 4.0. Databases are validated before atomic replacement without an
+upstream checksum. Each database is considered stale after 21 days and remains
+usable while stale; GeoIP failures fail open. The required DB-IP attribution appears on
 `/server/about` and in `LICENSE.md`. Databases are refreshed by the
 `geoip_update` task (weekly by default).
 
@@ -775,7 +792,7 @@ server:
         - Use ipLookup to look up 8.8.8.8 and summarize its country, city, and ASN.
         - Use portCheck to check whether port 443 is reachable on my public IP.
 
-        GeoIP results depend on the databases enabled on this server. Port checks report reachability only. IPGaze exposes no additional MCP resources or prompts.
+        GeoIP fields are returned when their local databases are available. Port checks report reachability only. IPGaze exposes no additional MCP resources or prompts.
   contact:
     dpo:
       name: ""
@@ -943,9 +960,12 @@ server:
     timezone: America/New_York
 
   geoip:
-    enabled: true
     deny_countries: []
     allow_countries: []
+    unknown_behavior: allow
+    tor_behavior: allow
+    presets: {}
+    content_restrictions: {}
 
   rate_limit:
     read:
@@ -969,6 +989,9 @@ server:
     favicon: ""
     logo: ""
 
+  seo:
+    title_separator: " - "
+
   ssl:
     enabled: false
     cert: ""
@@ -990,10 +1013,13 @@ addition to the `server`, `web`, and `pages` settings described above.
 
 | Key | Type | Default | Behavior |
 |-----|------|---------|----------|
-| `output.color` | boolean, optional | automatic | Selects color output for CLI commands. An explicit CLI flag takes precedence, then this setting, then `NO_COLOR`, then terminal autodetection. |
-| `output.emoji` | boolean, optional | automatic | Selects emoji output for CLI commands. When explicitly enabled, emoji output remains enabled even when `NO_COLOR` disables color; `TERM=dumb` always disables emoji. |
+| `output.color` | boolean, optional | automatic | Selects color output on a TTY. Non-terminal output is always plain; `TERM=dumb` disables color unless `--color=yes` is explicit. |
+| `output.emoji` | boolean, optional | automatic | Selects emoji output on a TTY. Non-terminal output and `TERM=dumb` always disable emoji; an explicit setting may override `NO_COLOR` on other terminals. |
 | `data.cve.source` | URL string | NVD CVE API 2.0 endpoint | Selects the source for the CVE feed. An empty string uses the compiled-in NVD API endpoint. |
+| `data.cve.api_key` | secret string, optional | empty | Sends the NVD API key in the request header to increase the allowed update rate. The key is stored in `secrets.yml`. |
 | `data.cve.filter_by_cpe` | boolean | `false` | Enables CPE filtering. The default remains false because dependency-to-CPE mappings are not verified and could hide applicable CVEs. |
+| `data.trivy.enabled` | boolean | `false` | Enables the optional Trivy OCI vulnerability database update and its non-critical `trivy_db` health check. |
+| `data.trivy.source` | OCI image reference | `ghcr.io/aquasecurity/trivy-db:2` | Selects the Trivy database artifact. It is pulled only when enabled and when its stored `NextUpdate` time has passed. |
 | `tor.onion_address` | string, optional | empty | Published onion address for clearnet `Onion-Location`. Publication requires this value and `server.tor.expose: true`. |
 | `tor.contact_email` | string (legacy) | empty | Migrated to `server.tor.contact_email` when a legacy file is loaded. |
 

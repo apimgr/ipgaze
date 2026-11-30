@@ -39,7 +39,7 @@ https://ifcfg.us
 - **I2P Eepsite** - Enabled by default in application containers; opt-in on hosts and Incus/LXC system containers via `server.i2p.enabled`
 - **Privacy & Security Pages** - Consent-gated analytics, DPO contact, coordinated disclosure, and typed abuse, DMCA, privacy, and security reports with two-step review, CAPTCHA, markup/link filtering, duplicate suppression, and temporary strike bans
 - **Abuse Protection** - IPv4/IPv6 allowlists and blocks with persisted, temporary request-flood blocking
-- **Built-in Scheduler** - GeoIP, blocklist, threat, CVE, and release checks; cert renewal; backups; log rotation. Release installation is notify-only by default and requires an elevated server start when enabled.
+- **Built-in Scheduler** - GeoIP, blocklist, threat, CVE, optional Trivy database, and release checks; cert renewal; backups; log rotation. Release installation is notify-only by default and requires an elevated server start when enabled.
 
 ## Production
 
@@ -330,9 +330,12 @@ server:
     driver: sqlite
 
   geoip:
-    enabled: true
     deny_countries: []
     allow_countries: []
+    unknown_behavior: allow
+    tor_behavior: allow
+    presets: {}
+    content_restrictions: {}
 
   rate_limit:
     read:
@@ -382,7 +385,7 @@ For any value settable by flag, env var, and config file (highest wins):
 | `server.port` / `server.address` | Listen port/address (default: random `64xxx`, `[::]`) |
 | `server.mode` | `production` (default) or `development` |
 | `server.database` | `sqlite` (default) or `libsql`/Turso; optional local SQLite read replica for remote mode |
-| `server.geoip` | GeoIP database enable/disable, country allow/deny lists |
+| `server.geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
 | `server.rate_limit` | Per-class (read/write/health) request limits |
 | `server.cache` | `none`, `memory` (default), `valkey`, `redis`, or `memcache` |
 | `server.logs` | Global + per-log level, rotation, retention |

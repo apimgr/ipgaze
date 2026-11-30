@@ -30,8 +30,8 @@ for reverse proxy, binary, and service setup.
 - Plain text, JSON, and server-rendered HTML responses
 - echoip-compatible endpoints plus a versioned REST API, OpenAPI, and GraphQL
 - Guest theme and language preferences
-- Optional GeoIP, cache, metrics, Tor, and I2P services; MCP is always available
-- Scheduled GeoIP, threat-list, CVE, certificate, log, and backup maintenance
+- Always-on GeoIP; optional cache, metrics, Tor, and I2P services; MCP is always available
+- Scheduled GeoIP, threat-list, CVE, optional Trivy database, certificate, log, and backup maintenance
 - Server rendered pages and a companion `ipgaze-cli` client
 
 Optional services and their defaults are documented in

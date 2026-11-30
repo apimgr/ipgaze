@@ -70,7 +70,7 @@ Only `-h` (help) and `-v` (version) have short forms.
 |------|-------------|---------|
 | `-h`, `--help` | Show top-level help | - |
 | `-v`, `--version` | Show version | - |
-| `--status` | Show server status and health | - |
+| `--status` | Print the JSON health report to stdout; healthy exits `0`, degraded/unhealthy exits `1` with a reason on stderr. The persisted update result is read-only and never triggers a network request. | - |
 | `--mode {production\|development\|debug}` | Application mode; `debug` selects development mode and enables debug output unless overridden | `production` |
 | `--config DIR` | Config directory | - |
 | `--data DIR` | Data directory | - |
@@ -83,7 +83,7 @@ Only `-h` (help) and `-v` (version) have short forms.
 | `--baseurl PATH` | URL path prefix | `/` |
 | `--daemon` | Run as daemon (detach from terminal) | `false` |
 | `--debug` | Enable debug mode | `false` |
-| `--color {auto\|yes\|no}` | Color output | `auto` |
+| `--color {auto\|yes\|no}` | Color output on a TTY; pipes and files remain plain. `no` disables color; `yes` may enable color on `TERM=dumb`, but never terminal controls or emoji. | `auto` |
 | `--lang CODE` | Language for output | `auto` |
 | `--service CMD` | Service management (`--service --help` for details) | - |
 | `--maintenance CMD` | Maintenance operations; `backup` accepts `--include-ssl` and `--include-data` opt-ins (`--maintenance --help` for details) | - |

@@ -6,7 +6,7 @@ IPGaze is a self-hosted alternative to services such as ifconfig.me, ipinfo.io, 
 
 It implements the echoip-compatible API (https://github.com/mpolden/echoip) — same routes, same response formats, same CLI user-agent detection — so existing echoip integrations require zero changes. It extends the echoip API surface with VPN/proxy detection, Tor detection, PWA support, GraphQL, OpenAPI, and Prometheus metrics.
 
-IPGaze supports both IPv4 and IPv6 (curl -4 and curl -6), provides JSON, plain text, and HTML output formats, and includes a web interface. The landing page can show the service's public addresses in its example commands when those addresses are known.
+IPGaze supports both IPv4 and IPv6 (curl -4 and curl -6), provides JSON, plain text, and HTML output formats, and includes a web interface. The landing page uses the configured branding title, tagline, and description, and can show the service's public addresses in its example commands when those addresses are known.
 
 ## Project variables
 
@@ -31,6 +31,7 @@ repository:        https://github.com/apimgr/ipgaze
 - Visitor's own public IP address lookup (IPv4 and IPv6 via curl -4 / curl -6)
 - Specific IP address lookup by any client
 - GeoIP information: country, city, region, postal code, coordinates, timezone, ASN, EU membership
+- Always-on GeoIP with operator-defined request country policy and per-country lookup-field restrictions
 - VPN/proxy detection using public threat intelligence
 - Tor exit-node detection using the Tor exit-node list
 - echoip-compatible API surface (same routes, response formats, user-agent detection behavior)
@@ -44,8 +45,9 @@ repository:        https://github.com/apimgr/ipgaze
 - IPv4/IPv6 allowlists and permanent blocks, with temporary protections against request floods and optional security alerts
 - IP/domain threat intelligence that informs request protection
 - Blocklist health degrades after 72 hours without a successful source update;
-  the last good entries remain active, and never-loaded sources report an error
+  the last good entries remain active, and never-loaded sources report degraded
 - Current vulnerability information for security reporting
+- Optional Trivy vulnerability database updates for container scanning
 - Installable web app support with offline access to static assets
 - Private operator metrics for service monitoring
 - GraphQL endpoint for flexible queries
@@ -93,6 +95,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 | Tor and I2P networks | Optional external access networks | The service remains available at its regular address if an overlay is unavailable |
 | Threat intelligence publishers | External sources for VPN, proxy, Tor, and abuse indicators | Previously available protection data remains in use when an update fails |
 | Vulnerability data publishers | External sources for vulnerability reporting | Previously available vulnerability data remains available when an update fails |
+| Aqua Security Trivy database registry | Optional OCI vulnerability database source | Disabled by default; when enabled, the last good database remains available if an update fails |
 | Operator-selected mail service | Sends operator notifications and report acknowledgments | Email delivery may be delayed or unavailable while the service is unreachable |
 | Official service | A compatible service available to CLI users | The CLI can be configured to use another compatible server |
 
@@ -121,14 +124,14 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 
 **Intentional non-defenses (documented):**
 - GeoIP data is inherently approximate; it is not used for access control
-- Country blocking may be configured as an advisory deny-only signal; it is never authoritative because GeoIP accuracy is limited and VPNs trivially bypass country checks
+- Country blocking is a risk signal that can deny requests but never grants access or replaces authentication and authorization; GeoIP lookup failures fail open
 
 ### Security decisions & exceptions
 
 | Decision | Product reason |
 |----------|----------------|
 | Preserve echoip-compatible request and response behavior | Existing echoip integrations continue to work without changes |
-| Treat GeoIP country restrictions as advisory and deny-only | GeoIP is approximate and can be bypassed, so it must not decide access by itself |
+| Treat GeoIP as a deny-only risk signal | GeoIP is approximate and can be bypassed, so it cannot grant access or replace authentication |
 | Accept forwarded client addresses only from configured trusted proxies | Untrusted request headers must not let callers impersonate another address |
 | Keep security reports private and support coordinated disclosure | Researchers can report vulnerabilities without publishing sensitive details prematurely |
 
@@ -193,3 +196,14 @@ GeoIP-dependent fields are available when lookup data is available. The
 versioned lookup routes return the same product information through JSON,
 plain text, or HTML as appropriate. The standard GraphQL and CLI capabilities
 follow AI.md PARTS 14 and 32.
+
+Operators may restrict lookup fields through `server.geoip.content_restrictions`,
+keyed by ISO country code or `UNKNOWN`/`TOR`. Stable content IDs correspond to
+the public `IPLookupResponse` data: `lookup.country`, `lookup.country_iso`,
+`lookup.country_eu`, `lookup.region` (region name and code),
+`lookup.metro_code`, `lookup.postal_code`, `lookup.city`,
+`lookup.coordinates` (latitude and longitude), `lookup.timezone`, `lookup.asn`,
+`lookup.asn_org`, `lookup.hostname`, `lookup.vpn`, `lookup.proxy`, and
+`lookup.tor`. Matching selectors combine. Restrictions are applied before
+visitor preferences and cannot be restored by client choices. The map is empty
+by default; missing GeoIP data and failed lookups do not apply restrictions.

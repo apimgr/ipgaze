@@ -34,8 +34,14 @@ automatic header order, pinning, and chain-walk behavior.
 | `GET https://ifcfg.us/{ip}` | Lookup the supplied IPv4 or IPv6 address |
 | `GET https://ifcfg.us/port/{port}` | Check TCP reachability for a port |
 
-GeoIP field routes require the corresponding database to be enabled and
-available. A `.txt` suffix forces plain text for supported field and API
+GeoIP is always active, while unavailable database data is omitted and lookup
+continues fail-open. Operator content restrictions can omit stable fields
+(`lookup.country`, `lookup.country_iso`, `lookup.country_eu`, `lookup.region`,
+`lookup.metro_code`, `lookup.postal_code`, `lookup.city`,
+`lookup.coordinates`, `lookup.timezone`, `lookup.asn`, `lookup.asn_org`,
+`lookup.hostname`, `lookup.vpn`, `lookup.proxy`, `lookup.tor`) by ISO country
+code or `UNKNOWN`/`TOR`; matching selectors combine and visitor preferences
+cannot restore restricted fields. A `.txt` suffix forces plain text for supported field and API
 routes. The root route chooses a response based on the request's `Accept`
 header and User-Agent.
 
@@ -166,7 +172,7 @@ Security report submission persists the encrypted report and returns its
 tracking ID even when SMTP is unavailable or delivery fails. In that case the
 researcher acknowledgment is skipped; use the returned tracking ID for follow-up.
 
-GeoIP field endpoints are registered when their database is available; port
+GeoIP field endpoints remain registered when database data is unavailable; port
 reachability is always enabled. Some protocol endpoints depend on their
 feature configuration. See the live
 [OpenAPI document](https://ifcfg.us/api/swagger) for the deployed route
@@ -191,11 +197,11 @@ Every health route reports the status code from the health state: healthy,
 degraded, and restart-required return `200`; unhealthy, maintenance, and
 shutting-down return `503`. The public response reports version/build/runtime
 information, enabled features, subsystem checks, and aggregate statistics. It
-includes cached per-database GeoIP and per-list blocklist checks when enabled.
+includes cached per-database GeoIP and per-list blocklist checks.
 Those checks expose only `ok`, `degraded`, or `error` and refresh at least
 every 60 seconds and after a data update. A blocklist source becomes `degraded`
 when its last good copy is older than 72 hours; its last good entries remain
-active, and a source that has never loaded reports `error`. The response does
+active, and a source that has never loaded reports `degraded`. The response does
 not expose private configuration, credentials, internal addresses, or
 filesystem paths.
 
