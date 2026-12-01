@@ -153,10 +153,10 @@ IPGaze's project-defined lookup API is public and requires no authentication.
 The versioned routes expose the canonical lookup operations under `/api/v1`.
 The echoip compatibility profile is implemented on the existing unversioned
 routes. The ifconfig.me, ipinfo.io, and ipify profiles are isolated under
-`/compat/{service}/...`; when `server.fqdn` is configured, the matching service
-subdomains serve the same profile at their root paths. These profiles provide
-public caller-IP lookup only, preserve native response formats, and do not
-change the canonical or echoip contracts.
+`/compat/{service}/...`; when `server.fqdn` is configured, `me.{fqdn}` serves
+ifconfig.me, `ipinfo.{fqdn}` serves ipinfo.io, and `ipify.{fqdn}` serves ipify
+using each profile's native paths. These profiles provide public caller-IP
+lookup only and do not change the canonical or echoip contracts.
 
 | Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|--------------------------------------|
@@ -188,10 +188,7 @@ change the canonical or echoip contracts.
 | `GET` | `/compat/ipinfo.io` | None | Return ipinfo.io-style JSON for the caller's IP and available lookup fields. |
 | `GET` | `/compat/ipinfo.io/{ip}` | None | Return ipinfo.io-style JSON for the supplied IPv4 or IPv6 address. |
 | `GET` | `/compat/ipify` | None | Return the caller's IP as plain text; `?format=json` returns `{"ip":"..."}`. |
-| `GET` | `/compat/ifconfig.me/{path}` | None | Serve the documented ifconfig.me public lookup path when a matching lookup field is available. |
-| `GET` | `/{path}` on `me.{fqdn}` | None | Serve the ifconfig.me compatibility profile using the configured service FQDN. |
-| `GET` | `/{ip}` on `ipinfo.{fqdn}` | None | Serve the ipinfo.io compatibility profile using the configured service FQDN. |
-| `GET` | `/` on `ipify.{fqdn}` | None | Serve the ipify compatibility profile using the configured service FQDN. |
+| `GET` | `/compat/ifconfig.me/{path}` | None | Serve a supported ifconfig.me public lookup path. |
 | `GET` | `/ip.txt` | None | Plain-text compatibility alias for `/ip`. |
 | `GET` | `/country.txt` | None | Plain-text compatibility alias for `/country`. |
 | `GET` | `/country-iso.txt` | None | Plain-text compatibility alias for `/country-iso`. |

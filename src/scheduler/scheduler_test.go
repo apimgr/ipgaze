@@ -507,6 +507,34 @@ func TestRunNow_ExecutesFnAsynchronously(t *testing.T) {
 	}
 }
 
+func TestRunNow_UsesManualFnWhenConfigured(t *testing.T) {
+	s := newTestScheduler(t)
+	regularRan := atomic.Bool{}
+	manualDone := make(chan struct{})
+	task := runningTask("manual", "Manual", "@every 1h", func() error {
+		regularRan.Store(true)
+		return nil
+	})
+	task.ManualFn = func() error {
+		close(manualDone)
+		return nil
+	}
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.RunNow(task.ID); err != nil {
+		t.Fatalf("RunNow: %v", err)
+	}
+	select {
+	case <-manualDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("manual task function did not execute")
+	}
+	if regularRan.Load() {
+		t.Fatal("RunNow executed the scheduled function instead of ManualFn")
+	}
+}
+
 func TestRunNow_TaskReturnsError_DoesNotPanic(t *testing.T) {
 	s := newTestScheduler(t)
 

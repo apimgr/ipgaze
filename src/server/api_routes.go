@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/google/uuid"
@@ -214,12 +215,62 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 	for _, route := range s.torControlRouteDefinitions() {
 		registry.Add(route)
 	}
+	for _, route := range s.compatibilityRouteDefinitions() {
+		registry.Add(route)
+	}
 	if s.metricsEnabled {
-		for _, route := range handler.MetricsRouteDefinitions(s.metricsConfig, "ipgaze", s.auditRejectedCLIToken) {
+		var lokiStatus func() applog.LokiDeliveryStatus
+		if s.logManager != nil {
+			lokiStatus = s.logManager.LokiDeliveryStatus
+		}
+		for _, route := range handler.MetricsRouteDefinitionsWithLokiStatus(s.metricsConfig, "ipgaze", lokiStatus, s.auditRejectedCLIToken) {
 			registry.Add(route)
 		}
 	}
 	return registry.Routes()
+}
+
+func (s *Server) compatibilityRouteDefinitions() []swagger.Route {
+	definitions := []struct {
+		path, profile, profilePath, operation string
+	}{
+		{"/compat/ifconfig.me/ip", "ifconfig.me", "/ip", "compatIfconfigIP"},
+		{"/compat/ifconfig.me/all.json", "ifconfig.me", "/all.json", "compatIfconfigAll"},
+		{"/compat/ifconfig.me/{path}", "ifconfig.me", "/{path}", "compatIfconfigPath"},
+		{"/compat/ipinfo.io", "ipinfo.io", "/", "compatIPInfo"},
+		{"/compat/ipinfo.io/{ip}", "ipinfo.io", "/{ip}", "compatIPInfoIP"},
+		{"/compat/ipify", "ipify", "/", "compatIPify"},
+	}
+	routes := make([]swagger.Route, 0, len(definitions))
+	for _, definition := range definitions {
+		profile, profilePath := definition.profile, definition.profilePath
+		route := swagger.Route{
+			Method: http.MethodGet, Path: definition.path, OperationID: definition.operation,
+			Auth: "none", Internal: true,
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				path := profilePath
+				if strings.Contains(profilePath, "{") {
+					path = "/" + routePathParam(r, "path")
+					if profile == "ipinfo.io" {
+						path = "/" + routePathParam(r, "ip")
+					}
+				}
+				s.serveCompatibility(w, r, profile, path)
+			},
+		}
+		if strings.Contains(definition.path, "{") {
+			parameter := "path"
+			if profile == "ipinfo.io" {
+				parameter = "ip"
+			}
+			route.PathParams = swagger.Schema{
+				Type: "object", Properties: map[string]swagger.Schema{parameter: {Type: "string"}},
+				Required: []string{parameter},
+			}
+		}
+		routes = append(routes, route)
+	}
+	return routes
 }
 
 // RegisteredAPIRoutes returns the handler-bearing API and diagnostic route

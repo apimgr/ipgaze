@@ -12,6 +12,7 @@ import (
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
+	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/metrics"
 	"github.com/apimgr/ipgaze/src/swagger"
@@ -112,11 +113,16 @@ func RegisterMetricsRoutes(r MetricsRouter, cfg config.MetricsConfig, appName st
 // MetricsRouteDefinitions returns the Internal route values for every enabled
 // metrics alias. The server adds these values to its shared route registry.
 func MetricsRouteDefinitions(cfg config.MetricsConfig, appName string, onRejected ...func(*http.Request, string)) []swagger.Route {
+	return MetricsRouteDefinitionsWithLokiStatus(cfg, appName, nil, onRejected...)
+}
+
+// MetricsRouteDefinitionsWithLokiStatus mounts metrics routes with live local Loki sink state.
+func MetricsRouteDefinitionsWithLokiStatus(cfg config.MetricsConfig, appName string, status func() applog.LokiDeliveryStatus, onRejected ...func(*http.Request, string)) []swagger.Route {
 	logDisabledMetricsServices(cfg, metrics.DefaultLogBuffer(cfg.Loki.MaxEntries))
 
 	prom := MetricsAuth(cfg, cfg.Auth.Tokens.Prometheus, promhttp.Handler(), onRejected...)
 	grafana := MetricsAuth(cfg, cfg.Auth.Tokens.Grafana, GrafanaDashboardHandler(appName), onRejected...)
-	loki := MetricsAuth(cfg, cfg.Auth.Tokens.Loki, LokiDeliveryStatusHandler(), onRejected...)
+	loki := MetricsAuth(cfg, cfg.Auth.Tokens.Loki, LokiDeliveryStatusHandler(status), onRejected...)
 
 	var routes []swagger.Route
 	auth := "service"
@@ -178,15 +184,12 @@ func logDisabledMetricsServices(cfg config.MetricsConfig, buffer *metrics.LogBuf
 
 // LokiDeliveryStatusHandler returns the local delivery state without probing
 // the remote Loki service or exposing log data or destination settings.
-func LokiDeliveryStatusHandler() http.Handler {
+func LokiDeliveryStatusHandler(status ...func() applog.LokiDeliveryStatus) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		payload := struct {
-			Enabled         bool       `json:"enabled"`
-			State           string     `json:"state"`
-			QueueDepth      int        `json:"queue_depth"`
-			LastSuccessAt   *time.Time `json:"last_success_at"`
-			LastFailureCode *string    `json:"last_failure_code"`
-		}{State: "disabled"}
+		payload := applog.LokiDeliveryStatus{State: "disabled"}
+		if len(status) > 0 && status[0] != nil {
+			payload = status[0]()
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		// Write errors are unrecoverable once the header has been written.
 		json.NewEncoder(w).Encode(payload) //nolint:errcheck

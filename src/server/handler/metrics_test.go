@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/config"
+	applog "github.com/apimgr/ipgaze/src/log"
 )
 
 func TestIsLoopback_True(t *testing.T) {
@@ -267,6 +268,20 @@ func TestLokiDeliveryStatusHandler_ReturnsSafeStatusShape(t *testing.T) {
 	}
 	if payload["enabled"] != false || payload["state"] != "disabled" || payload["queue_depth"] != float64(0) {
 		t.Errorf("disabled payload = %v", payload)
+	}
+}
+
+func TestLokiDeliveryStatusHandlerUsesLiveSinkState(t *testing.T) {
+	want := applog.LokiDeliveryStatus{Enabled: true, State: "sending", QueueDepth: 3}
+	handler := LokiDeliveryStatusHandler(func() applog.LokiDeliveryStatus { return want })
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil))
+	var got applog.LokiDeliveryStatus
+	if err := json.NewDecoder(w.Result().Body).Decode(&got); err != nil {
+		t.Fatalf("status payload is not valid JSON: %v", err)
+	}
+	if got != want {
+		t.Fatalf("status = %+v, want %+v", got, want)
 	}
 }
 

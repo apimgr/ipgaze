@@ -653,6 +653,36 @@ func TestValidateConfigReplacesInvalidActiveRequestLimit(t *testing.T) {
 	}
 }
 
+func TestValidateConfigReplacesInvalidRequestAndCacheLimits(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Limits.MaxBodySize = "0MB"
+	cfg.Server.Limits.ReadTimeout = "-1s"
+	cfg.Server.Limits.WriteTimeout = "invalid"
+	cfg.Server.Limits.IdleTimeout = "0s"
+	cfg.Server.Cache.Timeout = "invalid"
+	cfg.Server.Cache.TTL = "-5m"
+
+	validateConfig(cfg)
+
+	if cfg.Server.Limits.MaxBodySize != "10MB" {
+		t.Errorf("max_body_size = %q, want 10MB", cfg.Server.Limits.MaxBodySize)
+	}
+	if cfg.Server.Limits.ReadTimeout != "30s" || cfg.Server.Limits.WriteTimeout != "30s" || cfg.Server.Limits.IdleTimeout != "120s" {
+		t.Errorf("request timeouts = %q, %q, %q; want 30s, 30s, 120s", cfg.Server.Limits.ReadTimeout, cfg.Server.Limits.WriteTimeout, cfg.Server.Limits.IdleTimeout)
+	}
+	if cfg.Server.Cache.Timeout != "5s" || cfg.Server.Cache.TTL != "1h" {
+		t.Errorf("cache durations = %q, %q; want 5s, 1h", cfg.Server.Cache.Timeout, cfg.Server.Cache.TTL)
+	}
+}
+
+func TestParseByteSizeRejectsNonpositiveAndOverflow(t *testing.T) {
+	for _, value := range []string{"0", "0.5B", "-1MB", "999999999999999999999TB", "NaN", "Inf"} {
+		if _, err := ParseByteSize(value); err == nil {
+			t.Errorf("ParseByteSize(%q) unexpectedly succeeded", value)
+		}
+	}
+}
+
 func TestOptionalIntKeepsMalformedYAMLForDefaulting(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -2382,9 +2412,21 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original.Server.Compliance.GDPR = true
 	original.Server.Compliance.FedRAMP = true
 	original.Server.Notifications.WebUI = WebUINotificationsConfig{Position: "bottom-left", Duration: 0, WarningDuration: 9}
+	original.Server.Logging.Remote = RemoteLoggingConfig{
+		IncludeDebug: true,
+		Loki: LokiRemoteConfig{
+			Enabled: true, PushURL: "https://loki.example/loki/api/v1/push", TenantID: "tenant",
+			Auth:      LokiRemoteAuthConfig{Type: "none"},
+			Labels:    LokiRemoteLabels{Service: "ipgaze", Environment: "test"},
+			BatchSize: 25, FlushInterval: "2s", QueueCapacity: 64,
+		},
+		Syslog: SyslogRemoteConfig{
+			Enabled: true, Address: "syslog.example:6514", Transport: "tls", AppName: "ipgaze", Facility: "user",
+			TLS: SyslogTLSConfig{VerifyPeer: true, CAFile: "ca.pem", ClientCertFile: "client.pem", ClientKeyFile: "client-key.pem"},
+		},
+	}
 
 	yamlContent := generateConfigYAML(original)
-
 	path := writeTempYAML(t, yamlContent)
 	loaded, err := LoadConfigFromFile(path)
 	if err != nil {
@@ -2393,6 +2435,9 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 
 	if loaded.Server.Token != original.Server.Token {
 		t.Errorf("Round-trip Token: got %q, want %q", loaded.Server.Token, original.Server.Token)
+	}
+	if loaded.Server.Logging.Remote.Loki.Enabled != original.Server.Logging.Remote.Loki.Enabled || loaded.Server.Logging.Remote.Syslog.TLS.ClientKeyFile != "client-key.pem" {
+		t.Error("remote logging settings did not round-trip")
 	}
 	if loaded.Server.Notifications.WebUI != original.Server.Notifications.WebUI {
 		t.Errorf("Round-trip toast settings: got %+v, want %+v", loaded.Server.Notifications.WebUI, original.Server.Notifications.WebUI)
@@ -2438,6 +2483,38 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	}
 	if !loaded.Server.Compliance.GDPR || !loaded.Server.Compliance.FedRAMP {
 		t.Errorf("Round-trip Compliance: got %+v", loaded.Server.Compliance)
+	}
+}
+
+func TestSaveConfigStoresLokiCredentialsOnlyInSecrets(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Logging.Remote.Loki.Auth = LokiRemoteAuthConfig{Type: "basic", Username: "loki-user", Password: "loki-password"}
+	path := writeTempYAML(t, generateConfigYAML(cfg))
+	if err := saveConfig(cfg, path); err != nil {
+		t.Fatalf("saveConfig: %v", err)
+	}
+	serverYAML, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read server.yml: %v", err)
+	}
+	if strings.Contains(string(serverYAML), "loki-user") || strings.Contains(string(serverYAML), "loki-password") {
+		t.Fatalf("server.yml contains Loki credentials: %s", serverYAML)
+	}
+	secretsYAML, err := os.ReadFile(filepath.Join(filepath.Dir(path), "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read secrets.yml: %v", err)
+	}
+	for _, secret := range []string{"loki-user", "loki-password"} {
+		if !strings.Contains(string(secretsYAML), secret) {
+			t.Errorf("secrets.yml does not contain %q", secret)
+		}
+	}
+	loaded, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	if loaded.Server.Logging.Remote.Loki.Auth.Username != "loki-user" || loaded.Server.Logging.Remote.Loki.Auth.Password != "loki-password" {
+		t.Fatalf("Loki credentials did not reload from secrets.yml: %+v", loaded.Server.Logging.Remote.Loki.Auth)
 	}
 }
 

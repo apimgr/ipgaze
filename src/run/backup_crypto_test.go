@@ -563,7 +563,19 @@ func TestBuildBackupArchive_IncludesOnlyReferencedConnectionTLSFilesByDefault(t 
 	if err := os.WriteFile(filepath.Join(configDir, "yaml.d", "cache.yml"), []byte(cache), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	referenced := []string{"db-ca.pem", "db-client.pem", "db-client-key.pem", "cache-ca.pem", "cache-client.pem", "cache-client-key.pem"}
+	logs := `server:
+  logs:
+    remote:
+      syslog:
+        tls:
+          ca_file: syslog-ca.pem
+          client_cert_file: syslog-client.pem
+          client_key_file: syslog-client-key.pem
+`
+	if err := os.WriteFile(filepath.Join(configDir, "yaml.d", "logs.yml"), []byte(logs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	referenced := []string{"db-ca.pem", "db-client.pem", "db-client-key.pem", "cache-ca.pem", "cache-client.pem", "cache-client-key.pem", "syslog-ca.pem", "syslog-client.pem", "syslog-client-key.pem"}
 	for _, name := range append(append([]string{}, referenced...), "unreferenced.pem") {
 		if err := os.WriteFile(filepath.Join(sslDir, name), []byte(name), 0o600); err != nil {
 			t.Fatal(err)
@@ -580,8 +592,11 @@ func TestBuildBackupArchive_IncludesOnlyReferencedConnectionTLSFilesByDefault(t 
 		t.Fatalf("extractBackupArchive: %v", err)
 	}
 	for _, name := range referenced {
-		if _, err := os.Stat(filepath.Join(destDir, "config", "ssl", name)); err != nil {
+		info, err := os.Stat(filepath.Join(destDir, "config", "ssl", name))
+		if err != nil {
 			t.Errorf("referenced TLS file %q was not backed up: %v", name, err)
+		} else if strings.HasPrefix(name, "syslog-client-key") && info.Mode().Perm() != 0o600 {
+			t.Errorf("syslog client key mode = %o, want 600", info.Mode().Perm())
 		}
 	}
 	if _, err := os.Stat(filepath.Join(destDir, "config", "ssl", "unreferenced.pem")); err == nil {

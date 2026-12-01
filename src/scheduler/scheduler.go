@@ -49,6 +49,7 @@ type Task struct {
 	Name        string
 	Schedule    string
 	Fn          func() error
+	ManualFn    func() error
 	Enabled     bool
 	Skippable   bool
 	Timeout     time.Duration
@@ -1045,7 +1046,11 @@ func (s *Scheduler) RunNow(taskID string) error {
 		return fmt.Errorf("task is disabled: %s", taskID)
 	}
 
-	go s.runTask(task)
+	manualTask := *task
+	if manualTask.ManualFn != nil {
+		manualTask.Fn = manualTask.ManualFn
+	}
+	go s.runTask(&manualTask)
 	return nil
 }
 

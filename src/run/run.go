@@ -1176,6 +1176,25 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 
 		// blocklist_update: daily 04:00 (configurable)
+		updateBlocklists := func(force bool) error {
+			currentCfg := config.Get()
+			blDir := filepath.Join(*dataDir, "security", "blocklists")
+			var err error
+			if currentCfg.Server.Security.Blocklists.Enabled {
+				blMgr := blocklist.NewBlocklistManager(blDir, configuredBlocklistSources(currentCfg))
+				err = blMgr.Update(force)
+			}
+			if blLookup != nil {
+				loadErr := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(currentCfg), configuredBlocklistFormats(currentCfg))
+				if err == nil {
+					err = loadErr
+				}
+			}
+			if srv != nil && srv.HealthHandler != nil {
+				srv.HealthHandler.RefreshHealthChecks()
+			}
+			return err
+		}
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "blocklist_update",
 			Name:        "IP Blocklist Update",
@@ -1187,23 +1206,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Skippable:   true,
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running blocklist_update")
-				currentCfg := config.Get()
-				blDir := filepath.Join(*dataDir, "security", "blocklists")
-				var err error
-				if currentCfg.Server.Security.Blocklists.Enabled {
-					blMgr := blocklist.NewBlocklistManager(blDir, configuredBlocklistSources(currentCfg))
-					err = blMgr.Update()
-				}
-				if blLookup != nil {
-					loadErr := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(currentCfg), configuredBlocklistFormats(currentCfg))
-					if err == nil {
-						err = loadErr
-					}
-				}
-				if srv != nil && srv.HealthHandler != nil {
-					srv.HealthHandler.RefreshHealthChecks()
-				}
-				return err
+				return updateBlocklists(false)
+			},
+			ManualFn: func() error {
+				log.Println("DEBUG scheduler: manually forcing blocklist_update")
+				return updateBlocklists(true)
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add blocklist_update task: %v", err)
@@ -3296,6 +3303,9 @@ func slicesContainPrefix(values []string, prefix string) bool {
 // audit-log manager before the main server's log manager exists.
 func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 	logging := cfg.Server.Logging
+	remote := logging.Remote
+	flushInterval, _ := time.ParseDuration(remote.Loki.FlushInterval)
+	redactValues := configuredRemoteRedactionValues(cfg)
 	resolve := func(name string, file *config.LogFileConfig) {
 		if file.Filename == "" {
 			file.Filename = name + ".log"
@@ -3397,7 +3407,72 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 			Rotate:   logging.Debug.Rotate,
 			Keep:     logging.Debug.Keep,
 		},
+		Remote: applog.RemoteConfig{
+			ConfigDir: config.ConfigDirectory(), Program: projectName,
+			IncludeDebug: remote.IncludeDebug, RedactValues: redactValues,
+			Loki: applog.RemoteLokiConfig{
+				Enabled: remote.Loki.Enabled, PushURL: remote.Loki.PushURL, TenantID: remote.Loki.TenantID,
+				AuthType: remote.Loki.Auth.Type, BearerToken: remote.Loki.Auth.BearerToken,
+				Username: remote.Loki.Auth.Username, Password: remote.Loki.Auth.Password,
+				Service: remote.Loki.Labels.Service, Environment: remote.Loki.Labels.Environment,
+				BatchSize: remote.Loki.BatchSize, FlushInterval: flushInterval, QueueCapacity: remote.Loki.QueueCapacity,
+			},
+			Syslog: applog.RemoteSyslogConfig{
+				Enabled: remote.Syslog.Enabled, Address: remote.Syslog.Address, Transport: remote.Syslog.Transport,
+				AppName: remote.Syslog.AppName, Facility: remote.Syslog.Facility,
+				VerifyPeer: remote.Syslog.TLS.VerifyPeer, CAFile: remote.Syslog.TLS.CAFile,
+				ClientCertFile: remote.Syslog.TLS.ClientCertFile, ClientKeyFile: remote.Syslog.TLS.ClientKeyFile,
+				QueueCapacity: remote.Loki.QueueCapacity,
+			},
+		},
 	}
+}
+
+func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
+	if cfg == nil {
+		return nil
+	}
+	values := []string{
+		cfg.Server.Token,
+		cfg.Server.Security.EncryptionKey,
+		cfg.Server.Security.PreviousEncryptionKey,
+		cfg.Server.Notifications.Email.SMTP.Username,
+		cfg.Server.Notifications.Email.SMTP.Password,
+		cfg.Server.Cache.URL,
+		cfg.Server.Cache.Username,
+		cfg.Server.Cache.Password,
+		cfg.Server.Database.URL,
+		cfg.Server.Database.Token,
+		cfg.Server.Pages.Contact.CaptchaSecretKey,
+		cfg.Data.CVE.APIKey,
+		cfg.Server.Backup.Encryption.EncryptionPassword,
+		cfg.Server.Metrics.Auth.Tokens.Prometheus,
+		cfg.Server.Metrics.Auth.Tokens.Grafana,
+		cfg.Server.Metrics.Auth.Tokens.Loki,
+		cfg.Server.Logging.Remote.Loki.Auth.BearerToken,
+		cfg.Server.Logging.Remote.Loki.Auth.Username,
+		cfg.Server.Logging.Remote.Loki.Auth.Password,
+		cfg.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted,
+	}
+	for _, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values {
+		values = append(values, value)
+	}
+	for _, contact := range []config.ContactEntry{
+		cfg.Server.Contact.Admin, cfg.Server.Contact.Security,
+		cfg.Server.Contact.Abuse, cfg.Server.Contact.General,
+	} {
+		webhooks := contact.Webhooks
+		values = append(values,
+			webhooks.Telegram, webhooks.TelegramSecret, webhooks.Discord, webhooks.DiscordSecret,
+			webhooks.Slack, webhooks.SlackSecret, webhooks.Mattermost, webhooks.MattermostSecret,
+			webhooks.Pushover, webhooks.PushoverSecret, webhooks.Gotify, webhooks.GotifySecret,
+			webhooks.Generic, webhooks.GenericSecret,
+		)
+		for _, webhook := range webhooks.Custom {
+			values = append(values, webhook.URL, webhook.Secret)
+		}
+	}
+	return values
 }
 
 type runtimeLogWriter struct {

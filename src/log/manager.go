@@ -194,18 +194,21 @@ type Manager struct {
 	// program is the process name used in syslog and CEF records.
 	program string
 	// version is the product version used in CEF records.
-	version           string
-	access            *writer
-	server            *writer
-	errLog            *writer
-	app               *writer
-	auth              *writer
-	audit             *writer
-	security          *writer
-	debug             *writer
-	auditChainMu      sync.Mutex
-	auditHash         string
-	pendingAuditChain *auditChainBreak
+	version            string
+	access             *writer
+	server             *writer
+	errLog             *writer
+	app                *writer
+	auth               *writer
+	audit              *writer
+	security           *writer
+	debug              *writer
+	remoteMu           sync.RWMutex
+	remote             *remoteDelivery
+	includeRemoteDebug bool
+	auditChainMu       sync.Mutex
+	auditHash          string
+	pendingAuditChain  *auditChainBreak
 }
 
 // openWriter opens (or creates) a log file in logDir and returns a
@@ -256,6 +259,7 @@ type LoggerConfig struct {
 	Audit    AuditLogConfig
 	Security LogFileConfig
 	Debug    LogFileConfig
+	Remote   RemoteConfig
 }
 
 // DefaultConfig returns a LoggerConfig with sane defaults per AI.md PART 11.
@@ -338,7 +342,7 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 	if program == "" {
 		program = "ipgaze"
 	}
-	m := &Manager{logDir: logDir, program: program, version: cfg.Version}
+	m := &Manager{logDir: logDir, program: program, version: cfg.Version, includeRemoteDebug: cfg.Remote.IncludeDebug}
 	var err error
 
 	if m.access, err = openWriter(logDir, cfg.Access, "apache", false); err != nil {
@@ -383,6 +387,7 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 	if m.debug, err = openWriter(logDir, cfg.Debug, "text", false); err != nil {
 		return nil, err
 	}
+	m.remote = newRemoteDelivery(cfg.Remote)
 	return m, nil
 }
 
@@ -399,6 +404,13 @@ func (m *Manager) Close() {
 	m.audit.close()
 	m.security.close()
 	m.debug.close()
+	m.remoteMu.Lock()
+	remote := m.remote
+	m.remote = nil
+	m.remoteMu.Unlock()
+	if remote != nil {
+		remote.close()
+	}
 }
 
 // Reconfigure opens the replacement log files before switching any active
@@ -423,6 +435,15 @@ func (m *Manager) Reconfigure(cfg LoggerConfig) error {
 	m.audit.mu.Unlock()
 	m.security.replace(replacement.security)
 	m.debug.replace(replacement.debug)
+	m.remoteMu.Lock()
+	oldRemote := m.remote
+	m.remote = replacement.remote
+	replacement.remote = nil
+	m.includeRemoteDebug = cfg.Remote.IncludeDebug
+	m.remoteMu.Unlock()
+	if oldRemote != nil {
+		oldRemote.close()
+	}
 	replacement.Close()
 	return nil
 }
@@ -460,6 +481,7 @@ func (m *Manager) WriteAccess(line string) {
 		return
 	}
 	m.access.write(line)
+	m.publishRemote("access", "info", line)
 }
 
 // WriteAccessRequest writes one request to access.log in the configured
@@ -475,6 +497,10 @@ func (m *Manager) WriteAccessRequest(e AccessEntry) {
 		e.UserAgent = "-"
 	}
 	now := time.Now()
+	remoteLine := jsonLine(map[string]any{
+		"time": now.UTC().Format(time.RFC3339Nano), "ip": e.IP, "method": e.Method,
+		"path": e.Path, "status": e.Status, "size": e.Bytes, "ua": e.UserAgent,
+	})
 	switch m.access.format {
 	case "nginx":
 		m.access.write(nginxAccessLine(now, e))
@@ -483,6 +509,7 @@ func (m *Manager) WriteAccessRequest(e AccessEntry) {
 	default:
 		m.access.write(apacheAccessLine(now, e))
 	}
+	m.publishRemote("access", "info", remoteLine)
 }
 
 // WriteServer writes one application event to server.log as text or json.
@@ -491,6 +518,7 @@ func (m *Manager) WriteServer(level, message string) {
 		return
 	}
 	m.writeLeveled(m.server, level, message)
+	m.publishRemote("server", level, textLine(time.Now(), level, message))
 }
 
 // WriteError writes one error event to error.log as text or json.
@@ -499,6 +527,7 @@ func (m *Manager) WriteError(level, message string) {
 		return
 	}
 	m.writeLeveled(m.errLog, level, message)
+	m.publishRemote("error", level, textLine(time.Now(), level, message))
 }
 
 // WriteDebug writes one debug event to debug.log as text or json.
@@ -508,6 +537,7 @@ func (m *Manager) WriteDebug(message string) {
 		return
 	}
 	m.writeLeveled(m.debug, "DEBUG", message)
+	m.publishRemoteDebug(textLine(time.Now(), "DEBUG", message))
 }
 
 // writeLeveled renders a level+message record in w's text or json format.
@@ -540,10 +570,14 @@ func (m *Manager) WriteApp(level, msg string, kvpairs ...string) {
 		fields["time"] = now.UTC().Format(time.RFC3339)
 		fields["level"] = level
 		fields["msg"] = msg
-		m.app.write(jsonLine(fields))
+		line := jsonLine(fields)
+		m.app.write(line)
+		m.publishRemote("server", level, line)
 		return
 	}
-	m.app.write(logfmtLine(now, level, msg, kvpairs))
+	line := logfmtLine(now, level, msg, kvpairs)
+	m.app.write(line)
+	m.publishRemote("server", level, line)
 }
 
 // WriteAuth writes one authentication event to auth.log in syslog (RFC 3164)
@@ -562,10 +596,14 @@ func (m *Manager) WriteAuth(program string, pid int, kvpairs ...string) {
 		fields["time"] = now.UTC().Format(time.RFC3339)
 		fields["program"] = program
 		fields["pid"] = pid
-		m.auth.write(jsonLine(fields))
+		line := jsonLine(fields)
+		m.auth.write(line)
+		m.publishRemote("security", "info", line)
 		return
 	}
-	m.auth.write(syslog3164Line(now, hostname(), program, pid, "auth: "+kvJoin(kvpairs)))
+	line := syslog3164Line(now, hostname(), program, pid, "auth: "+kvJoin(kvpairs))
+	m.auth.write(line)
+	m.publishRemote("security", "info", line)
 }
 
 // WriteAuthFailure records a failed authentication attempt in auth.log.
@@ -611,6 +649,7 @@ func (m *Manager) writeAuditLocked(evt AuditEvent) {
 		digest := sha256.Sum256(b)
 		m.auditHash = fmt.Sprintf("%x", digest)
 	}
+	m.publishRemote("audit", evt.Severity, string(b))
 }
 
 func (m *Manager) flushPendingAuditChainLocked() {
@@ -709,28 +748,61 @@ func isAuditULID(id string) bool {
 // format: fail2ban (default), syslog (RFC 5424), cef, json or text.
 // message must be a short, stable phrase — Fail2ban filters match on it.
 func (m *Manager) WriteSecurity(message, ip string) {
-	if m == nil || m.security == nil {
+	if m == nil {
 		return
 	}
 	now := time.Now()
-	switch m.security.format {
-	case "syslog":
-		m.security.write(syslog5424Line(now, hostname(), m.program, os.Getpid(),
-			"security: "+message+" from "+ip))
-	case "cef":
-		m.security.write(cefLine("CasjaysDev", m.program, m.version, "security", message, 5, "src="+ip))
-	case "json":
-		m.security.write(jsonLine(map[string]any{
-			"time":  now.UTC().Format(time.RFC3339),
-			"level": "SECURITY",
-			"msg":   message,
-			"ip":    ip,
-		}))
-	case "text":
-		m.security.write(textLine(now, "SECURITY", message+" from "+ip))
-	default:
-		m.security.write(fmt.Sprintf("%s [security] %s from %s", now.Format(time.RFC3339), message, ip))
+	if m.security != nil {
+		switch m.security.format {
+		case "syslog":
+			m.security.write(syslog5424Line(now, hostname(), m.program, os.Getpid(),
+				"security: "+message+" from "+ip))
+		case "cef":
+			m.security.write(cefLine("CasjaysDev", m.program, m.version, "security", message, 5, "src="+ip))
+		case "json":
+			m.security.write(jsonLine(map[string]any{
+				"time":  now.UTC().Format(time.RFC3339),
+				"level": "SECURITY",
+				"msg":   message,
+				"ip":    ip,
+			}))
+		case "text":
+			m.security.write(textLine(now, "SECURITY", message+" from "+ip))
+		default:
+			m.security.write(fmt.Sprintf("%s [security] %s from %s", now.Format(time.RFC3339), message, ip))
+		}
 	}
+	m.publishRemote("security", "warn", jsonLine(map[string]any{"time": now.UTC().Format(time.RFC3339Nano), "level": "SECURITY", "msg": message, "ip": ip}))
+}
+
+// LokiDeliveryStatus reports local queue and delivery state without exposing destination details.
+func (m *Manager) LokiDeliveryStatus() LokiDeliveryStatus {
+	if m == nil {
+		return LokiDeliveryStatus{State: "disabled"}
+	}
+	m.remoteMu.RLock()
+	defer m.remoteMu.RUnlock()
+	return m.remote.lokiStatus()
+}
+
+func (m *Manager) publishRemote(category, level, line string) {
+	if m == nil {
+		return
+	}
+	m.remoteMu.RLock()
+	remote := m.remote
+	m.remoteMu.RUnlock()
+	remote.publish(category, level, line)
+}
+
+func (m *Manager) publishRemoteDebug(line string) {
+	if m == nil {
+		return
+	}
+	m.remoteMu.RLock()
+	remote, enabled := m.remote, m.includeRemoteDebug
+	m.remoteMu.RUnlock()
+	remote.publishDebug(line, enabled)
 }
 
 // hostname returns the local hostname, or "localhost" when unavailable.

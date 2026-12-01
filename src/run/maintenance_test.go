@@ -358,12 +358,21 @@ func TestBuildLogConfig_MapsLoggingFields(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Logging.Level = "debug"
 	cfg.Server.Logging.Access.Filename = "access.log"
+	cfg.Server.Token = "server-secret"
+	cfg.Server.Notifications.Email.SMTP.Password = "smtp-secret"
+	cfg.Server.Contact.Admin.Webhooks.Telegram = "https://hooks.example/credential"
+	cfg.Server.Contact.Admin.Webhooks.TelegramSecret = "webhook-secret"
 	lc := buildLogConfig(cfg)
 	if lc.Level != "debug" {
 		t.Errorf("Level = %q, want debug", lc.Level)
 	}
 	if lc.Access.Filename != "access.log" {
 		t.Errorf("Access.Filename = %q, want access.log", lc.Access.Filename)
+	}
+	for _, secret := range []string{"server-secret", "smtp-secret", "https://hooks.example/credential", "webhook-secret"} {
+		if !strings.Contains(strings.Join(lc.Remote.RedactValues, "\x00"), secret) {
+			t.Errorf("remote redaction values do not contain configured secret %q", secret)
+		}
 	}
 }
 

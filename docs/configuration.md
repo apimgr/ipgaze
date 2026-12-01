@@ -927,6 +927,61 @@ Each log kind inherits `custom`, `rotate`, and `keep` from `defaults`; a kind
 can override those values. Filenames are derived from the kind, such as
 `access.log` and `audit.log`.
 
+### Remote Log Delivery
+
+Remote delivery is disabled by default. Enabled Loki and syslog sinks forward
+logs asynchronously through bounded queues; queue overflow drops the newest
+event and records a metric. Access, server, error, audit, and security events
+are forwarded by default. Set `server.logs.remote.include_debug: true` to
+include debug events. Remote payloads redact configured secrets.
+
+Loki uses `server.logs.remote.loki.push_url`, which must end in
+`/loki/api/v1/push`. It supports optional tenant identity and bearer or Basic
+authentication. Set Loki credentials as operator-provided values; they are
+migrated into `secrets.yml` and are never generated. Labels are limited to the
+configured service and environment plus log level. `GET
+/server/metrics/loki` reports local delivery state only.
+
+Remote syslog uses `server.logs.remote.syslog.address` and supports UDP, plain
+TCP, and TLS. TCP uses RFC 6587 octet counting; TLS uses RFC 5425 with peer
+verification and TLS 1.2 or newer. TLS files are paths relative to
+`{config_dir}/ssl/`; the client key is secured as mode `0600` and referenced
+files are included in backups. In a cluster, provision these files on each
+node; cluster join does not copy them.
+
+```yaml
+server:
+  logs:
+    remote:
+      include_debug: false
+      loki:
+        enabled: false
+        push_url: ""
+        tenant_id: ""
+        auth:
+          type: none
+          bearer_token: ""
+          username: ""
+          password: ""
+        labels:
+          service: ipgaze
+          environment: ""
+        batch_size: 1000
+        flush_interval: 1s
+        queue_capacity: 10000
+      syslog:
+        enabled: false
+        address: ""
+        transport: udp
+        app_name: ipgaze
+        facility: user
+        tls:
+          verify_peer: true
+          ca_file: ""
+          client_cert_file: ""
+          client_key_file: ""
+```
+
 ## Backups
 
 The scheduled daily task snapshots the application once, then creates and

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -532,10 +533,14 @@ func ParseByteSize(s string) (int64, error) {
 		s = strings.TrimSuffix(s, "B")
 	}
 	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil {
+	bytes := n * float64(mult)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 || bytes < 1 || bytes >= float64(math.MaxInt64) {
+		if err == nil {
+			err = fmt.Errorf("size must be positive and fit in int64")
+		}
 		return 0, fmt.Errorf("invalid size %q: %w", s, err)
 	}
-	return int64(n * float64(mult)), nil
+	return int64(bytes), nil
 }
 
 // HealthzConfig controls the /healthz endpoint behaviour.
@@ -1790,14 +1795,60 @@ type LoggingConfig struct {
 	Level    string                `yaml:"level"`
 	Defaults LoggingDefaultsConfig `yaml:"defaults"`
 	// Per-file configuration
-	Access   LogFileConfig      `yaml:"access"`
-	Server   LogFileConfig      `yaml:"server"`
-	Error    LogFileConfig      `yaml:"error"`
-	App      LogFileConfig      `yaml:"app"`
-	Auth     LogFileConfig      `yaml:"auth"`
-	Audit    AuditLogFileConfig `yaml:"audit"`
-	Security LogFileConfig      `yaml:"security"`
-	Debug    LogFileConfig      `yaml:"debug"`
+	Access   LogFileConfig       `yaml:"access"`
+	Server   LogFileConfig       `yaml:"server"`
+	Error    LogFileConfig       `yaml:"error"`
+	App      LogFileConfig       `yaml:"app"`
+	Auth     LogFileConfig       `yaml:"auth"`
+	Audit    AuditLogFileConfig  `yaml:"audit"`
+	Security LogFileConfig       `yaml:"security"`
+	Debug    LogFileConfig       `yaml:"debug"`
+	Remote   RemoteLoggingConfig `yaml:"remote"`
+}
+
+type RemoteLoggingConfig struct {
+	IncludeDebug bool               `yaml:"include_debug"`
+	Loki         LokiRemoteConfig   `yaml:"loki"`
+	Syslog       SyslogRemoteConfig `yaml:"syslog"`
+}
+
+type LokiRemoteConfig struct {
+	Enabled       bool                 `yaml:"enabled"`
+	PushURL       string               `yaml:"push_url"`
+	TenantID      string               `yaml:"tenant_id"`
+	Auth          LokiRemoteAuthConfig `yaml:"auth"`
+	Labels        LokiRemoteLabels     `yaml:"labels"`
+	BatchSize     int                  `yaml:"batch_size"`
+	FlushInterval string               `yaml:"flush_interval"`
+	QueueCapacity int                  `yaml:"queue_capacity"`
+}
+
+type LokiRemoteAuthConfig struct {
+	Type        string `yaml:"type"`
+	BearerToken string `yaml:"bearer_token"`
+	Username    string `yaml:"username"`
+	Password    string `yaml:"password"`
+}
+
+type LokiRemoteLabels struct {
+	Service     string `yaml:"service"`
+	Environment string `yaml:"environment"`
+}
+
+type SyslogRemoteConfig struct {
+	Enabled   bool            `yaml:"enabled"`
+	Address   string          `yaml:"address"`
+	Transport string          `yaml:"transport"`
+	AppName   string          `yaml:"app_name"`
+	Facility  string          `yaml:"facility"`
+	TLS       SyslogTLSConfig `yaml:"tls"`
+}
+
+type SyslogTLSConfig struct {
+	VerifyPeer     bool   `yaml:"verify_peer"`
+	CAFile         string `yaml:"ca_file"`
+	ClientCertFile string `yaml:"client_cert_file"`
+	ClientKeyFile  string `yaml:"client_key_file"`
 }
 
 type LoggingDefaultsConfig struct {
@@ -2485,6 +2536,21 @@ GeoIP fields are returned when their local databases are available. Port checks 
 					Filename: "debug.log",
 					Format:   "text",
 				},
+				Remote: RemoteLoggingConfig{
+					Loki: LokiRemoteConfig{
+						Auth:          LokiRemoteAuthConfig{Type: "none"},
+						Labels:        LokiRemoteLabels{Service: "ipgaze"},
+						BatchSize:     1000,
+						FlushInterval: "1s",
+						QueueCapacity: 10000,
+					},
+					Syslog: SyslogRemoteConfig{
+						Transport: "udp",
+						AppName:   "ipgaze",
+						Facility:  "user",
+						TLS:       SyslogTLSConfig{VerifyPeer: true},
+					},
+				},
 			},
 			GeoIP: GeoIPConfig{
 				DenyCountries: []string{}, AllowCountries: []string{},
@@ -3039,6 +3105,26 @@ func validateConfig(cfg *AppConfig) {
 		activeRequests.Value = defaultMaxActiveRequests()
 		warnConfigReplaced("server.limits.max_active_requests", invalid, activeRequests.Value)
 	}
+	limits := &cfg.Server.Limits
+	if _, err := ParseByteSize(limits.MaxBodySize); err != nil {
+		warnConfigReplaced("server.limits.max_body_size", limits.MaxBodySize, def.Server.Limits.MaxBodySize)
+		limits.MaxBodySize = def.Server.Limits.MaxBodySize
+	}
+	for _, item := range []struct {
+		key   string
+		value *string
+		def   string
+	}{
+		{key: "read_timeout", value: &limits.ReadTimeout, def: def.Server.Limits.ReadTimeout},
+		{key: "write_timeout", value: &limits.WriteTimeout, def: def.Server.Limits.WriteTimeout},
+		{key: "idle_timeout", value: &limits.IdleTimeout, def: def.Server.Limits.IdleTimeout},
+	} {
+		duration, err := time.ParseDuration(strings.TrimSpace(*item.value))
+		if err != nil || duration <= 0 {
+			warnConfigReplaced("server.limits."+item.key, *item.value, item.def)
+			*item.value = item.def
+		}
+	}
 	webuiNotifications := &cfg.Server.Notifications.WebUI
 	if webuiNotifications.Position == "" {
 		webuiNotifications.Position = def.Server.Notifications.WebUI.Position
@@ -3188,6 +3274,20 @@ func validateConfig(cfg *AppConfig) {
 		warnConfigReplaced("server.cache.pool_size", cfg.Server.Cache.PoolSize, def.Server.Cache.PoolSize)
 		cfg.Server.Cache.PoolSize = def.Server.Cache.PoolSize
 	}
+	for _, item := range []struct {
+		key   string
+		value *string
+		def   string
+	}{
+		{key: "timeout", value: &cfg.Server.Cache.Timeout, def: def.Server.Cache.Timeout},
+		{key: "ttl", value: &cfg.Server.Cache.TTL, def: def.Server.Cache.TTL},
+	} {
+		duration, err := time.ParseDuration(strings.TrimSpace(*item.value))
+		if err != nil || duration <= 0 {
+			warnConfigReplaced("server.cache."+item.key, *item.value, item.def)
+			*item.value = item.def
+		}
+	}
 
 	// Maintenance disk threshold must be 1-100.
 	if cfg.Server.Maintenance.Cleanup.DiskThreshold < 1 || cfg.Server.Maintenance.Cleanup.DiskThreshold > 100 {
@@ -3230,6 +3330,7 @@ func validateConfig(cfg *AppConfig) {
 		warnConfigReplaced("server.logs.level", cfg.Server.Logging.Level, def.Server.Logging.Level)
 		cfg.Server.Logging.Level = def.Server.Logging.Level
 	}
+	validateRemoteLogging(&cfg.Server.Logging.Remote, def.Server.Logging.Remote)
 
 	// Mode must not be empty.
 	if cfg.Server.Mode == "" {
@@ -3296,6 +3397,66 @@ func validateConfig(cfg *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+func validateRemoteLogging(remote *RemoteLoggingConfig, defaults RemoteLoggingConfig) {
+	loki := &remote.Loki
+	if loki.Auth.Type == "" {
+		loki.Auth.Type = defaults.Loki.Auth.Type
+	}
+	switch loki.Auth.Type {
+	case "none", "bearer", "basic":
+	default:
+		warnConfigReplaced("server.logs.remote.loki.auth.type", loki.Auth.Type, defaults.Loki.Auth.Type)
+		loki.Auth.Type = defaults.Loki.Auth.Type
+	}
+	if loki.Labels.Service == "" {
+		loki.Labels.Service = defaults.Loki.Labels.Service
+	}
+	if loki.BatchSize < 1 {
+		warnConfigReplaced("server.logs.remote.loki.batch_size", loki.BatchSize, defaults.Loki.BatchSize)
+		loki.BatchSize = defaults.Loki.BatchSize
+	}
+	if loki.QueueCapacity < 1 {
+		warnConfigReplaced("server.logs.remote.loki.queue_capacity", loki.QueueCapacity, defaults.Loki.QueueCapacity)
+		loki.QueueCapacity = defaults.Loki.QueueCapacity
+	}
+	if interval, err := time.ParseDuration(loki.FlushInterval); err != nil || interval <= 0 {
+		warnConfigReplaced("server.logs.remote.loki.flush_interval", loki.FlushInterval, defaults.Loki.FlushInterval)
+		loki.FlushInterval = defaults.Loki.FlushInterval
+	}
+	if loki.Enabled {
+		pushURL, err := url.Parse(loki.PushURL)
+		validURL := err == nil && (pushURL.Scheme == "http" || pushURL.Scheme == "https") && pushURL.Host != "" &&
+			pushURL.User == nil && strings.HasSuffix(strings.TrimSuffix(pushURL.Path, "/"), "/loki/api/v1/push")
+		validAuth := loki.Auth.Type == "none" || loki.Auth.Type == "bearer" && loki.Auth.BearerToken != "" ||
+			loki.Auth.Type == "basic" && loki.Auth.Username != "" && loki.Auth.Password != ""
+		if !validURL || !validAuth {
+			warnConfigReplaced("server.logs.remote.loki.enabled", true, false)
+			loki.Enabled = false
+		}
+	}
+
+	syslog := &remote.Syslog
+	if syslog.Transport == "" {
+		syslog.Transport = defaults.Syslog.Transport
+	}
+	switch syslog.Transport {
+	case "udp", "tcp", "tls":
+	default:
+		warnConfigReplaced("server.logs.remote.syslog.transport", syslog.Transport, defaults.Syslog.Transport)
+		syslog.Transport = defaults.Syslog.Transport
+	}
+	if syslog.AppName == "" {
+		syslog.AppName = defaults.Syslog.AppName
+	}
+	if syslog.Facility == "" {
+		syslog.Facility = defaults.Syslog.Facility
+	}
+	if syslog.Enabled && (strings.TrimSpace(syslog.Address) == "" || strings.ContainsAny(syslog.Address, "/\\@ \t\r\n")) {
+		warnConfigReplaced("server.logs.remote.syslog.enabled", true, false)
+		syslog.Enabled = false
+	}
 }
 
 // warnConfigReplaced logs the WARN that AI.md PART 12 "Config Validation Rule"
@@ -3568,6 +3729,9 @@ func saveConfig(cfg *AppConfig, path string) error {
 	if err := persistDNSCredentialSecrets(cfg, path); err != nil {
 		return fmt.Errorf("persist DNS credentials: %w", err)
 	}
+	if err := persistLokiCredentialSecrets(cfg, path); err != nil {
+		return fmt.Errorf("persist Loki credentials: %w", err)
+	}
 	dir := filepath.Dir(path)
 	if err := ensureConfigDirectory(dir); err != nil {
 		return fmt.Errorf("prepare config directory: %w", err)
@@ -3836,7 +4000,8 @@ func isSecretConfigKey(path string) bool {
 	if path == "server.token" || path == "server.security.encryption_key" || path == "server.security.encryption_key_version" ||
 		path == "server.notifications.email.smtp.password" || path == "server.cache.password" ||
 		path == "server.database.password" || path == "server.database.token" || path == "server.pages.contact.captcha_secret_key" ||
-		path == "server.ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "server.backup.encryption_password" {
+		path == "server.ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "server.backup.encryption_password" ||
+		path == "server.logs.remote.loki.auth.bearer_token" || path == "server.logs.remote.loki.auth.username" || path == "server.logs.remote.loki.auth.password" {
 		return true
 	}
 	if strings.HasPrefix(path, "server.metrics.auth.tokens.") || path == "server.metrics.auth.tokens" {
@@ -3999,6 +4164,44 @@ func persistConnectionURLSecrets(cfg *AppConfig, configFile string) error {
 	content, err := yaml.Marshal(doc)
 	if err != nil {
 		return err
+	}
+	return atomicPrivateWrite(secretPath, content)
+}
+
+func persistLokiCredentialSecrets(cfg *AppConfig, configFile string) error {
+	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
+	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	if content, err := os.ReadFile(secretPath); err == nil {
+		if err := yaml.Unmarshal(content, doc); err != nil {
+			return fmt.Errorf("parse existing secrets file: %w", err)
+		}
+		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+			return fmt.Errorf("existing secrets file root must be a mapping")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	root := doc.Content[0]
+	auth := cfg.Server.Logging.Remote.Loki.Auth
+	secrets := []struct{ key, value string }{
+		{"bearer_token", auth.BearerToken}, {"username", auth.Username}, {"password", auth.Password},
+	}
+	changed := false
+	for _, secret := range secrets {
+		path := "server.logs.remote.loki.auth." + secret.key
+		if secret.value == "" {
+			changed = removeConfigNode(root, path) || changed
+			continue
+		}
+		setConfigNode(root, path, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secret.value})
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	content, err := yaml.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("encode Loki credentials: %w", err)
 	}
 	return atomicPrivateWrite(secretPath, content)
 }
@@ -4420,6 +4623,14 @@ func formatLoggingFiles(l LoggingConfig) string {
 	b.WriteString(formatAuditLogFile(l.Audit, l.Defaults))
 	b.WriteString(formatLogFile("security", l.Security, l.Defaults))
 	b.WriteString(formatLogFile("debug", l.Debug, l.Defaults))
+	remote := l.Remote
+	fmt.Fprintf(&b, "    remote:\n      include_debug: %t\n", remote.IncludeDebug)
+	fmt.Fprintf(&b, "      loki:\n        enabled: %t\n        push_url: %q\n        tenant_id: %q\n", remote.Loki.Enabled, remote.Loki.PushURL, remote.Loki.TenantID)
+	fmt.Fprintf(&b, "        auth:\n          type: %q\n", remote.Loki.Auth.Type)
+	fmt.Fprintf(&b, "        labels:\n          service: %q\n          environment: %q\n", remote.Loki.Labels.Service, remote.Loki.Labels.Environment)
+	fmt.Fprintf(&b, "        batch_size: %d\n        flush_interval: %q\n        queue_capacity: %d\n", remote.Loki.BatchSize, remote.Loki.FlushInterval, remote.Loki.QueueCapacity)
+	fmt.Fprintf(&b, "      syslog:\n        enabled: %t\n        address: %q\n        transport: %q\n        app_name: %q\n        facility: %q\n", remote.Syslog.Enabled, remote.Syslog.Address, remote.Syslog.Transport, remote.Syslog.AppName, remote.Syslog.Facility)
+	fmt.Fprintf(&b, "        tls:\n          verify_peer: %t\n          ca_file: %q\n          client_cert_file: %q\n          client_key_file: %q\n", remote.Syslog.TLS.VerifyPeer, remote.Syslog.TLS.CAFile, remote.Syslog.TLS.ClientCertFile, remote.Syslog.TLS.ClientKeyFile)
 	return strings.TrimRight(b.String(), "\n")
 }
 

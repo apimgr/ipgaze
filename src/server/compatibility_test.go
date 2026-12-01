@@ -1,0 +1,83 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/apimgr/ipgaze/src/config"
+)
+
+func TestCompatibilityProfilesAndServiceHosts(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.FQDN = "example.test"
+	srv := testServer()
+	srv.SetConfig(cfg)
+	handler := srv.Handler()
+
+	tests := []struct {
+		name        string
+		host        string
+		path        string
+		contentType string
+		status      int
+		body        string
+		jsonFields  map[string]string
+	}{
+		{name: "ifconfig plain IP", host: "example.test", path: "/compat/ifconfig.me/ip", contentType: "text/plain; charset=utf-8", status: http.StatusOK, body: "192.0.2.1\n"},
+		{name: "ifconfig JSON", host: "me.example.test", path: "/all.json", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip_addr": "192.0.2.1", "method": "GET"}},
+		{name: "ipinfo JSON", host: "example.test", path: "/compat/ipinfo.io", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "192.0.2.1", "country": "EB", "city": "Bornyasherk", "org": "AS59795 Hosting4Real"}},
+		{name: "ipinfo lookup subdomain", host: "ipinfo.example.test", path: "/198.51.100.8", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "198.51.100.8"}},
+		{name: "ipify JSON subdomain", host: "ipify.example.test", path: "/?format=json", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "192.0.2.1"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Host = test.host
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.status {
+				t.Fatalf("status = %d, want %d; body=%q", response.Code, test.status, response.Body.String())
+			}
+			if got := response.Header().Get("Content-Type"); got != test.contentType {
+				t.Fatalf("Content-Type = %q, want %q", got, test.contentType)
+			}
+			if test.body != "" && response.Body.String() != test.body {
+				t.Fatalf("body = %q, want %q", response.Body.String(), test.body)
+			}
+			if len(test.jsonFields) > 0 {
+				var fields map[string]string
+				if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil {
+					t.Fatalf("decode response JSON: %v", err)
+				}
+				for key, want := range test.jsonFields {
+					if fields[key] != want {
+						t.Errorf("field %q = %q, want %q", key, fields[key], want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCompatibilityDoesNotChangeCanonicalJSON(t *testing.T) {
+	srv := testServer()
+	srv.SetConfig(config.DefaultConfig())
+	handler := srv.Handler()
+	request := httptest.NewRequest(http.MethodGet, "/json", nil)
+	request.Host = "example.test"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("canonical /json status = %d, want %d", response.Code, http.StatusOK)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &fields); err != nil {
+		t.Fatalf("decode canonical response: %v", err)
+	}
+	if fields["ip"] != "192.0.2.1" {
+		t.Fatalf("canonical IP field = %v, want 192.0.2.1", fields["ip"])
+	}
+}

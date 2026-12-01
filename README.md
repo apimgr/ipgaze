@@ -21,6 +21,7 @@ https://ifcfg.us
 - **GeoIP Location Data** - Country, city, coordinates, timezone, ASN
 - **Full IPv6 Support** - Dual-stack IPv4 and IPv6
 - **RESTful API** - Versioned API at `/api/v1`
+- **Service Compatibility** - ifconfig.me, ipinfo.io, and ipify lookup profiles at `/compat/` paths and optional service subdomains
 - **Multiple Output Formats** - JSON, plain text, or server-rendered HTML
 - **Built-In Languages** - Interface and CLI translations in English, Spanish, French, German, Italian, Chinese, Arabic, and Japanese
 - **Guest Preferences** - Cookie-based theme, language, and lookup-widget choices with a separate portable URL/code sync page
@@ -392,7 +393,7 @@ precedence over environment variables and platform defaults.
 | `server.geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
 | `server.rate_limit` | Per-class (read/write/health) request limits |
 | `server.cache` | `none`, `memory` (default), `valkey`, `redis`, or `memcache` |
-| `server.logs` | Global + per-log level, rotation, retention |
+| `server.logs` | Global + per-log level, rotation, retention, optional Loki/syslog delivery |
 | `server.ssl` | TLS and Let's Encrypt (DNS-01/HTTP-01) |
 | `server.trusted_proxies` | Additional trusted proxy CIDRs (private ranges always trusted) |
 | `server.cors.allowed_origins` | CORS origin list; `DOMAIN` entries and trusted-proxy hosts are also included |

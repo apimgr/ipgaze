@@ -1300,6 +1300,7 @@ func (s *Server) buildHandler() http.Handler {
 	if s.config != nil {
 		r.Use(CompressionMiddleware(s.config.Server.Compression))
 	}
+	r.Use(s.compatibilityRouteMiddleware)
 
 	// Special files (PWA, robots, security)
 	if s.SpecialHandler == nil {
