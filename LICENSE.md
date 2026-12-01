@@ -177,8 +177,8 @@ This software downloads GeoIP data from sapics/ip-location-db:
 
 - https://github.com/sapics/ip-location-db
 
-The ASN and Country databases are PDDL data from iptoasn.com. The City
-databases are provided by DB-IP under CC BY 4.0. Attribution is a license
-condition, not an optional courtesy:
+The ASN and Country databases are PDDL data distributed by ip-location-db.
+The City databases are provided by DB-IP under CC BY 4.0. Attribution is a
+license condition, not an optional courtesy:
 
 <a href="https://db-ip.com/">IP Geolocation by DB-IP</a>

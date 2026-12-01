@@ -338,8 +338,8 @@ lookup fields are response data and are never masked by content restrictions.
 
 GeoIP databases auto-download on first run from
 [sapics/ip-location-db](https://github.com/sapics/ip-location-db) and are
-stored under `{data_dir}/security/geoip`. ASN (`iptoasn-asn.mmdb`) and Country
-(`iptoasn-country.mmdb`) data come from iptoasn.com and are PDDL. City data
+stored under `{data_dir}/security/geoip`. ASN (`origin-asn.mmdb`) and Country
+(`user-country.mmdb`) data are PDDL. City data
 (`dbip-city-ipv4.mmdb` and `dbip-city-ipv6.mmdb`) comes from DB-IP under
 CC BY 4.0. Databases are validated before atomic replacement without an
 upstream checksum. Each database is considered stale after 21 days and remains
