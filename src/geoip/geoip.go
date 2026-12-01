@@ -26,17 +26,16 @@ const (
 // Download sources per AI.md PART 19 "Database Sources (ip-location-db)".
 const (
 	geoReleaseBaseURL  = "https://github.com/sapics/ip-location-db/releases/download/latest/"
-	asnDownloadURL     = geoReleaseBaseURL + "iptoasn-asn.mmdb"
-	countryDownloadURL = geoReleaseBaseURL + "iptoasn-country.mmdb"
+	asnDownloadURL     = geoReleaseBaseURL + "origin-asn.mmdb"
+	countryDownloadURL = geoReleaseBaseURL + "user-country.mmdb"
 	cityV4DownloadURL  = geoReleaseBaseURL + "dbip-city-ipv4.mmdb"
 	cityV6DownloadURL  = geoReleaseBaseURL + "dbip-city-ipv6.mmdb"
 )
 
 // GeoIPManager handles GeoIP database download, refresh, and lookup delegation.
-// Per AI.md PART 19: asn, country, city (IPv4 + IPv6) databases from
-// sapics/ip-location-db. WHOIS is not a separate download (per AI.md PART 19,
-// "no whois.mmdb file exists") — it is a join of the ASN + Country readers
-// at query time, so no whoisFile/whoisDB exist here.
+// Per AI.md PART 19: ASN, Country, and City (IPv4 + IPv6) databases from
+// sapics/ip-location-db. The ASN and Country databases use their canonical
+// release asset names.
 type GeoIPManager struct {
 	dataDir        string
 	asnFile        string
@@ -65,16 +64,15 @@ type GeoIPManager struct {
 
 // NewGeoIPManager creates a new GeoIP manager.
 // Per AI.md PART 19: databases stored at {data_dir}/security/geoip/ as
-// iptoasn-asn.mmdb, iptoasn-country.mmdb, dbip-city-ipv4.mmdb, dbip-city-ipv6.mmdb
+// origin-asn.mmdb, user-country.mmdb, dbip-city-ipv4.mmdb, dbip-city-ipv6.mmdb
 // (download sources — see the const block doc comment above).
-// No whois.mmdb file is downloaded; whois is computed from the ASN +
-// Country readers per AI.md PART 19's own text.
+// These databases do not provide WHOIS or RDAP registrant records.
 func NewGeoIPManager(dataDir string) *GeoIPManager {
 	geoipDir := filepath.Join(dataDir, "security", "geoip")
 	m := &GeoIPManager{
 		dataDir:        geoipDir,
-		asnFile:        filepath.Join(geoipDir, "iptoasn-asn.mmdb"),
-		countryFile:    filepath.Join(geoipDir, "iptoasn-country.mmdb"),
+		asnFile:        filepath.Join(geoipDir, "origin-asn.mmdb"),
+		countryFile:    filepath.Join(geoipDir, "user-country.mmdb"),
 		cityV4File:     filepath.Join(geoipDir, "dbip-city-ipv4.mmdb"),
 		cityV6File:     filepath.Join(geoipDir, "dbip-city-ipv6.mmdb"),
 		updateInterval: updateInterval,
@@ -134,13 +132,14 @@ func (m *GeoIPManager) Initialize() error {
 	if needsDownload {
 		log.Println("GeoIP databases not found, downloading...")
 		if err := m.DownloadDatabases(); err != nil {
-			return fmt.Errorf("failed to download GeoIP databases: %w", err)
+			log.Printf("geoip: initial download unavailable: %v", err)
 		}
 	}
 
 	// Load databases
 	if err := m.loadDatabases(); err != nil {
-		return fmt.Errorf("failed to load GeoIP databases: %w", err)
+		log.Printf("geoip: no database loaded at startup: %v", err)
+		m.refreshLiveReader()
 	}
 
 	// Per AI.md PART 19's weekly-refresh requirement: base the staleness
@@ -182,8 +181,8 @@ func (m *GeoIPManager) databasesExist() bool {
 }
 
 // loadDatabases loads all GeoIP databases into memory.
-// Uses maxminddb directly — sapics/ip-location-db uses non-MaxMind database_type
-// strings ("asn ipv4", "country ipvAll", etc.) that geoip2-golang rejects.
+// Uses maxminddb directly because geoip2-golang rejects the compatibility
+// database_type metadata published by these assets.
 // Per AI.md PART 19 fail-open behavior, each database is loaded
 // independently — a missing/corrupt file for one database leaves the
 // others working rather than disabling GeoIP entirely. Any previously
@@ -301,8 +300,8 @@ func (m *GeoIPManager) refreshLiveReader() {
 // IPv4, city IPv6) from the sources named in the const block above. Per
 // AI.md PART 19's fail-open mandate, each file is downloaded independently
 // — one failing download (e.g. a transient CDN outage) does not prevent the
-// others from being fetched and used. WHOIS has no separate download (see
-// the const block doc comment above).
+// others from being fetched and used. These sources provide no WHOIS or
+// RDAP registrant data.
 func (m *GeoIPManager) DownloadDatabases() error {
 	type dbSpec struct {
 		url      string
@@ -372,7 +371,12 @@ func (m *GeoIPManager) downloadFile(url, localPath string) error {
 		return errors.Join(fmt.Errorf("validate downloaded MMDB: %w", err), os.Remove(tmpPath))
 	}
 	metadata := reader.Metadata
-	expected := map[string]string{"iptoasn-asn.mmdb": "asn ipv4", "iptoasn-country.mmdb": "country ipvAll", "dbip-city-ipv4.mmdb": "city ipv4", "dbip-city-ipv6.mmdb": "city ipv6"}[filepath.Base(localPath)]
+	expected := map[string]string{
+		"origin-asn.mmdb":     "ASN (compat=GeoLite2-ASN)",
+		"user-country.mmdb":   "Country (compat=GeoLite2-Country)",
+		"dbip-city-ipv4.mmdb": "city ipv4",
+		"dbip-city-ipv6.mmdb": "city ipv6",
+	}[filepath.Base(localPath)]
 	if metadata.DatabaseType != expected || metadata.BuildEpoch <= 0 || metadata.NodeCount == 0 || metadata.RecordSize == 0 {
 		_ = reader.Close()
 		return errors.Join(fmt.Errorf("invalid MMDB metadata for %s", filepath.Base(localPath)), os.Remove(tmpPath))
@@ -402,10 +406,10 @@ func (m *GeoIPManager) downloadFile(url, localPath string) error {
 
 func databaseMarkerPath(databasePath string) string {
 	ids := map[string]string{
-		"iptoasn-asn.mmdb":     "asn",
-		"iptoasn-country.mmdb": "country",
-		"dbip-city-ipv4.mmdb":  "city_ipv4",
-		"dbip-city-ipv6.mmdb":  "city_ipv6",
+		"origin-asn.mmdb":     "asn",
+		"user-country.mmdb":   "country",
+		"dbip-city-ipv4.mmdb": "city_ipv4",
+		"dbip-city-ipv6.mmdb": "city_ipv6",
 	}
 	name := filepath.Base(databasePath)
 	id, ok := ids[name]

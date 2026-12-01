@@ -290,7 +290,7 @@ func seedE2ESecurityData(dataDir string) error {
 	if err := os.MkdirAll(geoIPDir, 0o700); err != nil {
 		return fmt.Errorf("create E2E GeoIP fixture directory: %w", err)
 	}
-	for _, name := range []string{"iptoasn-asn.mmdb", "iptoasn-country.mmdb", "dbip-city-ipv4.mmdb", "dbip-city-ipv6.mmdb"} {
+	for _, name := range []string{"origin-asn.mmdb", "user-country.mmdb", "dbip-city-ipv4.mmdb", "dbip-city-ipv6.mmdb"} {
 		if err := os.WriteFile(filepath.Join(geoIPDir, name), e2eGeoIPDatabase, 0o600); err != nil {
 			return fmt.Errorf("seed E2E GeoIP fixture %s: %w", name, err)
 		}

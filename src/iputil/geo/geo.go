@@ -45,8 +45,8 @@ type ASN struct {
 
 // sapics/ip-location-db MMDB struct definitions.
 // Field tags match the actual MMDB field names from sapics/ip-location-db.
-// Do NOT use geoip2-golang — it enforces MaxMind-branded database_type strings
-// and rejects sapics files (type strings like "asn ipv4", "country ipvAll", etc.).
+// Do NOT use geoip2-golang — it rejects the compatibility database_type
+// metadata published by these sapics/ip-location-db assets.
 
 type asnRecord struct {
 	ASN uint32 `maxminddb:"autonomous_system_number"`
@@ -57,7 +57,6 @@ type countryRecord struct {
 	Country struct {
 		ISOCode string `maxminddb:"iso_code"`
 	} `maxminddb:"country"`
-	CountryCode string `maxminddb:"country_code"`
 }
 
 type cityRecord struct {
@@ -191,11 +190,8 @@ func (g *geoip) Country(ip net.IP) (Country, error) {
 		return country, err
 	}
 	country.ISO = record.Country.ISOCode
-	if country.ISO == "" {
-		country.ISO = record.CountryCode
-	}
-	// Resolve the full country name from a static ISO 3166-1 alpha-2 table —
-	// the MMDB source (AI.md PART 19) exposes only country_code, no name.
+	// Resolve the full country name from a static ISO 3166-1 alpha-2 table;
+	// the MMDB source exposes the canonical country.iso_code field.
 	if country.ISO != "" {
 		country.Name = iso3166Names[country.ISO]
 		isEU := IsEUMember(country.ISO)
@@ -219,6 +215,7 @@ func (g *geoip) City(ip net.IP) (City, error) {
 	}
 	city.Name = record.City
 	city.RegionName = record.State1
+	city.RegionCode = record.State2
 	if !math.IsNaN(record.Latitude) {
 		city.Latitude = record.Latitude
 	}
@@ -247,5 +244,5 @@ func (g *geoip) ASN(ip net.IP) (ASN, error) {
 }
 
 func (g *geoip) IsEmpty() bool {
-	return g.country == nil && g.cityV4 == nil && g.cityV6 == nil
+	return g.country == nil && g.cityV4 == nil && g.cityV6 == nil && g.asn == nil
 }

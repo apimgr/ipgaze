@@ -230,7 +230,7 @@
         </div>
       </div>
 
-      {{ if .Latitude }}
+      {{ if or .Latitude .Longitude }}
       <section class="section-card" aria-labelledby="home-map-heading">
         <h2 id="home-map-heading">{{ t .Lang "index.map_title" }}</h2>
         <a

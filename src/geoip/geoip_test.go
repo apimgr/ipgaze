@@ -63,6 +63,10 @@ func validTestMMDB(databaseType string) []byte {
 	content := append([]byte(nil), minimalMMDB...)
 	oldType := []byte("\x4Ddatabase_type\x44test")
 	newType := append([]byte("\x4Ddatabase_type"), byte(0x40+len(databaseType)))
+	if len(databaseType) >= 29 {
+		newType[len(newType)-1] = 0x40 + 29
+		newType = append(newType, byte(len(databaseType)-29))
+	}
 	newType = append(newType, databaseType...)
 	index := bytes.Index(content, oldType)
 	if index < 0 {
@@ -99,10 +103,10 @@ func writeFreshTestDatabases(t *testing.T, m *GeoIPManager) {
 		t.Fatal(err)
 	}
 	types := map[string]string{
-		"iptoasn-asn.mmdb":     "asn ipv4",
-		"iptoasn-country.mmdb": "country ipvAll",
-		"dbip-city-ipv4.mmdb":  "city ipv4",
-		"dbip-city-ipv6.mmdb":  "city ipv6",
+		"origin-asn.mmdb":     "ASN (compat=GeoLite2-ASN)",
+		"user-country.mmdb":   "Country (compat=GeoLite2-Country)",
+		"dbip-city-ipv4.mmdb": "city ipv4",
+		"dbip-city-ipv6.mmdb": "city ipv6",
 	}
 	for _, file := range allFiles(m) {
 		if err := os.WriteFile(file, validTestMMDB(types[filepath.Base(file)]), 0644); err != nil {
@@ -123,10 +127,10 @@ func TestNewGeoIPManager_PathConstruction(t *testing.T) {
 	if m.dataDir != want {
 		t.Errorf("dataDir = %q, want %q", m.dataDir, want)
 	}
-	if m.asnFile != filepath.Join(want, "iptoasn-asn.mmdb") {
+	if m.asnFile != filepath.Join(want, "origin-asn.mmdb") {
 		t.Errorf("asnFile = %q", m.asnFile)
 	}
-	if m.countryFile != filepath.Join(want, "iptoasn-country.mmdb") {
+	if m.countryFile != filepath.Join(want, "user-country.mmdb") {
 		t.Errorf("countryFile = %q", m.countryFile)
 	}
 	if m.cityV4File != filepath.Join(want, "dbip-city-ipv4.mmdb") {
@@ -199,8 +203,8 @@ func TestDatabaseMarkerPathUsesStableDatabaseIDs(t *testing.T) {
 		name string
 		want string
 	}{
-		{"iptoasn-asn.mmdb", "asn.last_updated"},
-		{"iptoasn-country.mmdb", "country.last_updated"},
+		{"origin-asn.mmdb", "asn.last_updated"},
+		{"user-country.mmdb", "country.last_updated"},
 		{"dbip-city-ipv4.mmdb", "city_ipv4.last_updated"},
 		{"dbip-city-ipv6.mmdb", "city_ipv6.last_updated"},
 	}
@@ -511,10 +515,10 @@ func TestUpdate_SkipsWhenRecentlyUpdated(t *testing.T) {
 	}
 	for _, file := range allFiles(m) {
 		databaseType := map[string]string{
-			"iptoasn-asn.mmdb":     "asn ipv4",
-			"iptoasn-country.mmdb": "country ipvAll",
-			"dbip-city-ipv4.mmdb":  "city ipv4",
-			"dbip-city-ipv6.mmdb":  "city ipv6",
+			"origin-asn.mmdb":     "ASN (compat=GeoLite2-ASN)",
+			"user-country.mmdb":   "Country (compat=GeoLite2-Country)",
+			"dbip-city-ipv4.mmdb": "city ipv4",
+			"dbip-city-ipv6.mmdb": "city ipv6",
 		}[filepath.Base(file)]
 		if err := os.WriteFile(file, validTestMMDB(databaseType), 0644); err != nil {
 			t.Fatal(err)
@@ -533,7 +537,7 @@ func TestUpdate_SkipsWhenRecentlyUpdated(t *testing.T) {
 // --- downloadFile ---
 
 func TestDownloadFile_Success(t *testing.T) {
-	content := validTestMMDB("asn ipv4")
+	content := validTestMMDB("ASN (compat=GeoLite2-ASN)")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write(content); err != nil {
@@ -544,7 +548,7 @@ func TestDownloadFile_Success(t *testing.T) {
 
 	dir := t.TempDir()
 	m := NewGeoIPManager(dir)
-	dest := filepath.Join(dir, "iptoasn-asn.mmdb")
+	dest := filepath.Join(dir, "origin-asn.mmdb")
 
 	if err := m.downloadFile(srv.URL, dest); err != nil {
 		t.Fatalf("downloadFile failed: %v", err)
@@ -620,10 +624,10 @@ func TestDownloadDatabases_FilePathsCorrect(t *testing.T) {
 	geoDir := filepath.Join(dir, "security", "geoip")
 
 	// Validate file paths are correctly derived from the data dir
-	if m.asnFile != filepath.Join(geoDir, "iptoasn-asn.mmdb") {
+	if m.asnFile != filepath.Join(geoDir, "origin-asn.mmdb") {
 		t.Errorf("asnFile path mismatch: %q", m.asnFile)
 	}
-	if m.countryFile != filepath.Join(geoDir, "iptoasn-country.mmdb") {
+	if m.countryFile != filepath.Join(geoDir, "user-country.mmdb") {
 		t.Errorf("countryFile path mismatch: %q", m.countryFile)
 	}
 	if m.cityV4File != filepath.Join(geoDir, "dbip-city-ipv4.mmdb") {

@@ -1,7 +1,7 @@
 package geo
 
 // iso3166Names maps ISO 3166-1 alpha-2 country codes to their short English
-// names. The country MMDB source (AI.md PART 19) exposes only country_code,
+// names. The country MMDB source (AI.md PART 19) exposes country.iso_code,
 // so this static table supplies the full name IDEA.md requires ("Country
 // name, ISO code, EU membership status").
 // Source: ISO 3166-1 alpha-2 standard.
