@@ -135,6 +135,17 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 | Accept forwarded client addresses only from configured trusted proxies | Untrusted request headers must not let callers impersonate another address |
 | Keep security reports private and support coordinated disclosure | Researchers can report vulnerabilities without publishing sensitive details prematurely |
 
+### Homepage content
+
+The public homepage displays the visitor's live IP and GeoIP lookup, followed by these product links. These source strings are English defaults; the server localizes them for the active language.
+
+- Title: `{project_name} — your public IP`
+- Description: `Check your public IP address and explore the network details available for it.`
+- Section `lookup`: title `Lookup options`; description `Choose a format for your public IP details or explore the API.`
+  - Item `json`: label `JSON response`; URL `/json`; description `Get your public IP address and available network details as JSON.`
+  - Item `plain-text`: label `Plain-text response`; URL `/ip`; description `Get only your public IP address as plain text.`
+  - Item `api-docs`: label `API documentation`; URL `/server/docs/swagger`; description `Explore the REST API and its response formats.`
+
 ### API routes
 
 IPGaze's project-defined lookup API is public and requires no authentication.
@@ -143,7 +154,7 @@ versioned routes expose the same lookup operations under `/api/v1`.
 
 | Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|--------------------------------------|
-| `GET` | `/` | None | Look up the caller's public IP; negotiate HTML, JSON, or plain text and return available address and GeoIP fields. |
+| `GET` | `/` | None | Render the localized homepage content and caller IP/GeoIP details as HTML; negotiate the canonical homepage JSON envelope or echoip-compatible caller IP plain text for matching clients. |
 | `GET` | `/json` | None | Return the caller's address and lookup fields as JSON. |
 | `GET` | `/ip` | None | Return the caller's IP address as plain text. |
 | `GET` | `/country` | None | Return the caller's country name when GeoIP data is available. |
@@ -155,7 +166,7 @@ versioned routes expose the same lookup operations under `/api/v1`.
 | `GET` | `/{ip}` | None | Look up the supplied IPv4 or IPv6 address from the path and return its available address and GeoIP fields; invalid addresses are rejected. |
 | `GET` | `/port/{port}` | None | Check TCP reachability for the requested port and return the result. |
 | `GET` | `/api/v1` | None | Return the caller's address and available lookup fields in the standard JSON envelope. |
-| `GET` | `/api/v1/homepage` | None | Return the same caller IP and available lookup fields used to render `/`, matching the homepage's `IPLookupResponse` schema; accepts the same optional `ip` query override as `/json`. |
+| `GET` | `/api/v1/homepage` | None | Return the canonical localized homepage envelope: title, description and sections; this is the JSON data model rendered by `/`. |
 | `GET` | `/api/v1/json` | None | Return the caller's address and lookup fields as JSON. |
 | `GET` | `/api/v1/ip` | None | Return the caller's IP address. |
 | `GET` | `/api/v1/ip/{ip}` | None | Look up a supplied IPv4 or IPv6 address and return its available address and GeoIP fields; invalid addresses are rejected. |

@@ -144,10 +144,10 @@ ipgaze --shell completions fish > ~/.config/fish/completions/ipgaze.fish
 | Variable | Description |
 |----------|-------------|
 | `NO_COLOR` | Disable colored output (per no-color.org) |
-| `PORT` | Seed the listen port on first run; persisted `server.yml` takes precedence later |
-| `LISTEN` | Seed the listen address on first run |
-| `CONFIG_DIR` | Configuration directory on first run |
-| `DATA_DIR` | Data directory on first run |
+| `PORT` | Listen port on every start; precedence: `--port`, `PORT`, early config peek, default |
+| `LISTEN` | Listen address on every start; precedence: `--address`, `LISTEN`, early config peek, default |
+| `CONFIG_DIR` | Configuration directory on every start; overridden by `--config` |
+| `DATA_DIR` | Data directory on every start; overridden by `--data` |
 | `MODE` | Runtime mode (`production`, `development`, or `debug`) |
 | `DEBUG` | Enable debug endpoints/output when truthy |
 

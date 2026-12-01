@@ -19,8 +19,9 @@ Operator settings never live in the database. Optional public-page content lives
 | Regular user | `~/.config/apimgr/ipgaze/server.yml` (XDG `$XDG_CONFIG_HOME` honored) |
 | Docker container | `/config/ipgaze/server.yml` |
 
-The `--config` flag or the `CONFIG_DIR` environment variable (first run only)
-can override the configuration directory.
+The `--config` flag or the `CONFIG_DIR` environment variable can override the
+configuration directory on every startup. The flag takes precedence over the
+environment variable.
 
 ### Drop-in Files
 
@@ -34,8 +35,9 @@ and drop-ins writable by group or other users are rejected.
 Hidden files, backups (`*.bak`, `*~`, `*.orig`), other file extensions, and
 subdirectories are ignored. Symlinks are read only when their target remains
 inside `yaml.d/`. Changes to `server.yml`, this directory, or `secrets.yml` are
-merged and reloaded; an invalid result leaves the last valid configuration
-active. Generated settings are written to `server.yml`; generated credentials
+merged and reloaded. An invalid individual value resets to its built-in
+default; a file that cannot be parsed keeps its last known-good copy, or built-in
+defaults when no good copy exists. Generated settings are written to `server.yml`; generated credentials
 are written only to `secrets.yml`. Backups include `yaml.d/` and `secrets.yml`
 when they exist. The archived copy blanks `server.token` and
 `server.backup.encryption_password`; restore keeps the target host's operator
@@ -61,7 +63,7 @@ it is automatically renamed to `server.yml` on startup.
 ### Example Configuration
 
 Most configuration keys are grouped under `server:` and `web:`. Page
-configuration uses the top-level `pages:` section.
+configuration uses `server.pages:`.
 
 ```yaml
 # IPGaze Server Configuration
@@ -187,20 +189,17 @@ server:
 
 ## Configuration Precedence
 
-For values that can come from a CLI flag, an environment variable, and
-`server.yml`, the precedence (highest wins) is:
+For the listener port and address, the precedence (highest wins) is:
 
 1. CLI flag (e.g. `--port`, `--address`)
-2. `server.yml` (once a value has been persisted there)
-3. Environment variable — for `PORT`/`LISTEN` this only applies on first
-   run (see "Init-Only Variables" below); for the Runtime variables it
-   is re-checked every start
+2. Runtime environment variable (`PORT` or `LISTEN`), checked every startup
+3. Early config peek (`server.port` or `server.address`)
 4. Built-in default
 
-Once a value is resolved (e.g. the port on first run), it is written back
-into `server.yml` and persists across restarts — later runs read it from
-the file unless a flag overrides it (or, for Runtime variables, the
-matching env var overrides it again every start).
+Directory variables are also checked every startup. Their precedence is the
+matching CLI flag, then the environment variable, then the platform default.
+Initialization-only variables seed their owning config or secrets file on the
+first run and are ignored on later starts; see the table below.
 
 ## Environment Variables
 
@@ -210,6 +209,11 @@ These are re-read on every start and take priority over `server.yml`:
 
 | Variable | Description |
 |----------|-------------|
+| `CONFIG_DIR` | Configuration directory; overridden by `--config` |
+| `DATA_DIR` | Data directory; overridden by `--data` |
+| `LOG_DIR` | Log directory; overridden by `--log` |
+| `DATABASE_DIR` | SQLite database directory |
+| `BACKUP_DIR` | Backup directory; overridden by `--backup` |
 | `DOMAIN` | FQDN override (highest priority for hostname resolution) |
 | `MODE` | `production` (default), `development` or explicit `debug`; `prod`/`dev`/`devel` accepted. Development keeps sanitization enforced; debug behavior follows PART 6 and never exposes credentials |
 | `PORT` | Listener port; `--port` wins, then `PORT`, then config/default according to the server startup precedence |
@@ -217,9 +221,6 @@ These are re-read on every start and take priority over `server.yml`:
 | `PID_FILE` | PID file path; `--pid` wins, then `PID_FILE`, then the platform default |
 | `I2P_ENABLED` | I2P eepsite activation; `--i2p` wins, then `I2P_ENABLED`, then config/computed default (on in containers, off elsewhere) |
 | `CACHE_DIR` | Cache directory; environment value overrides the platform default on every start |
-| `DATABASE_DRIVER` | `sqlite` (+ `sqlite2`, `sqlite3` aliases) or `libsql` (+ `turso` alias) |
-| `DATABASE_URL` | Database connection string (libsql/Turso only) |
-| `CACHE_URL` | Cache backend connection string (`valkey://`/`redis://`/`rediss://`); overrides `server.cache.url` and upgrades `server.cache.type` to `valkey` when it was `none`/`memory` |
 | `SMTP_HOST` | SMTP server hostname (skips autodetect when set) |
 | `SMTP_PORT` | SMTP server port (default: `587`) |
 | `SMTP_USERNAME` | SMTP authentication username |
@@ -247,27 +248,22 @@ truthy-value parser (`config.ParseBool` / `config.IsTruthy`), not Go's
 
 ### Init-Only Variables (first run only)
 
-These seed `server.yml` and OS-specific directories the first time the
-server starts; on subsequent starts they are ignored in favor of the
-persisted config:
+These seed their owning configuration or secrets file on the first run and
+are ignored on subsequent starts:
 
 | Variable | Description |
 |----------|-------------|
-| `CONFIG_DIR` | Configuration directory |
-| `DATA_DIR` | Data directory |
-| `LOG_DIR` | Log directory |
-| `DATABASE_DIR` | SQLite database directory (changeable) |
-| `BACKUP_DIR` | Backup directory (changeable) |
-| `PORT` | Server port |
-| `LISTEN` | Listen address |
 | `APPLICATION_NAME` | Application title |
 | `APPLICATION_TAGLINE` | Application description |
+| `DATABASE_DRIVER` | Database driver when `DATABASE_URL` is not set |
+| `DATABASE_URL` | Database connection string |
+| `CACHE_URL` | Cache backend connection string |
 
 ### Port and Address Resolution
 
 The `--port`/`--address` CLI flags resolve in this order:
 
-- Port: `--port` flag → `server.port` in config (once persisted) → `PORT` env (first run only) → random `64xxx` default
+- Port: `--port` flag → `PORT` env on every start → `server.port` → random `64xxx` default
 - Address: `--address` flag → `LISTEN` environment variable on every start → `server.address` → default `[::]` (dual-stack; falls back to `0.0.0.0` if the kernel has no IPv6)
 
 ### Docker Environment
@@ -281,10 +277,10 @@ environment:
 
 ## Port Selection
 
-The default port is a random unused port in the `64000`-`64999` range,
-chosen on first run and then saved to `server.yml`, where it persists
-across restarts. Setting `server.port` explicitly always takes priority
-over random selection.
+When no `--port`, `PORT`, or configured `server.port` is supplied, the server
+chooses a random unused port in the `64000`-`64999` range and saves it to
+`server.yml`. A `PORT` value is re-read on every startup and overrides the
+persisted port; otherwise, the configured port is used.
 
 ## Scheduler
 
@@ -643,8 +639,9 @@ server:
 
 `max_active_requests` is optional. When omitted, the limit is
 `max(32, min(4096, logical CPUs × 64))`. An explicit value must be from 1 to
-65,536. Missing, malformed, zero, negative, and out-of-range values use the
-CPU-scaled default and emit one warning. The server counts executing handlers;
+65,536. An omitted value uses the CPU-scaled default without a warning; a
+present but malformed, zero, negative, or out-of-range value uses that default
+and emits one warning. The server counts executing handlers;
 idle keep-alive connections do not consume this limit. Requests arriving at
 capacity receive `503 Service Unavailable` with `Retry-After: 1` immediately,
 without a waiting queue. The limit and timeout changes apply by a graceful
@@ -654,11 +651,12 @@ HTTP server reload.
 
 The server package has separate, manually started performance checks. They are
 not part of `make test`. `make perf-capacity` opens 500,000 HTTP/1.1
-keep-alive connections to the production router, sends `/server/healthz` on
-each connection, and repeats staggered health requests during a one-minute
-hold. Each connection's repeat interval stays below half of the configured
-idle timeout (under 60 seconds with the default 120-second timeout), while
-connections, heap use, goroutine count, and request latency are recorded:
+keep-alive connections to the production router and confirms each with a
+`/server/healthz` request. Every connection continues to send that same health
+request at staggered intervals shorter than half the configured idle timeout
+throughout the hold. The check counts only connections that remain established
+and return valid responses, and records connection count, heap use, goroutine
+count, successful health responses, and request latency:
 
 ```sh
 make perf-capacity
@@ -670,13 +668,17 @@ Run the separate 24-hour soak with:
 make perf-soak
 ```
 
-Both targets run in a dedicated Docker toolchain container with a 32 GiB memory
-limit, four CPUs, a one-million file-descriptor limit, and a bounded command
-timeout. The host must permit at least 1,000,000 open file descriptors and have
-enough memory for the process and its socket buffers. `PERF_CONNECTIONS`,
-`PERF_IDLE_TIMEOUT`, `PERF_CAPACITY_HOLD`, `PERF_SOAK_HOLD`, `PERF_MEMORY`,
-`PERF_CPUS`, `PERF_TIMEOUT`, and `PERF_SOAK_TIMEOUT` can adjust a manually
-started run; neither target is called by `make test` or CI.
+The soak uses a 25-hour idle timeout so each of the 500,000 sockets can remain
+open for the full 24-hour hold while continuing to receive staggered health
+requests at intervals shorter than half that timeout. Both targets run in a
+dedicated Docker toolchain container
+with a 32 GiB memory limit, 16 CPUs, a one-million file-descriptor limit, and a
+bounded command timeout. The host must permit at least 1,000,000 open file
+descriptors and have enough memory for the process and its socket buffers.
+`PERF_CONNECTIONS`, `PERF_IDLE_TIMEOUT`, `PERF_CAPACITY_HOLD`, `PERF_SOAK_HOLD`,
+`PERF_SOAK_IDLE_TIMEOUT`, `PERF_MEMORY`, `PERF_CPUS`, `PERF_TIMEOUT`, and
+`PERF_SOAK_TIMEOUT` can adjust a manually started run; neither target is called
+by `make test` or CI.
 
 ## Owner and Linked Token Settings
 

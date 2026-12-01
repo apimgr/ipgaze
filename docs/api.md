@@ -48,7 +48,7 @@ curl -q -LSsf https://ifcfg.us/ip
 # Caller information as JSON
 curl -q -LSsf https://ifcfg.us/json
 
-# Force JSON at the root
+# Get the localized homepage data model
 curl -q -LSsf -H 'Accept: application/json' https://ifcfg.us/
 
 # Lookup an address
@@ -66,6 +66,7 @@ Health endpoints are the exception and return the bare health document.
 
 | Request | Description |
 |---------|-------------|
+| `GET https://ifcfg.us/api/v1/homepage` | Localized homepage data (`title`, `description`, and `sections`) |
 | `GET https://ifcfg.us/api/v1` | Caller lookup information |
 | `GET https://ifcfg.us/api/v1/json` | Caller lookup information (JSON alias) |
 | `GET https://ifcfg.us/api/v1/ip` | Caller IP |
@@ -94,7 +95,7 @@ Health endpoints are the exception and return the bare health document.
 | `GET https://ifcfg.us/server/security/thanks` | Public researcher acknowledgments |
 | `GET https://ifcfg.us/api/v1/server/security/thanks` | Acknowledgments in the standard JSON envelope |
 | `GET https://ifcfg.us/api/v1/server/contact` | Public report-form definition, CAPTCHA challenge, security URL, and abuse contact |
-| `GET https://ifcfg.us/api/v1/server/auth/check` | Validate an operator Bearer token; returns `data.kind = "operator"` or 401 |
+| `GET https://ifcfg.us/api/v1/server/auth/check` | Validate an operator or owner Bearer token; returns `data.kind = "operator"` or `"owner"`, or 401 |
 | `GET https://ifcfg.us/server/security/report/{tracking_id}` | Researcher status page; requires the one-shot token when an acknowledgment email was delivered |
 | `GET https://ifcfg.us/api/v1/server/preferences` | Current guest preferences |
 | `GET https://ifcfg.us/server/preferences/tokens` | Public owner-token management page; lists tokens only with a valid owner cookie |
@@ -128,13 +129,23 @@ Health endpoints are the exception and return the bare health document.
 | `POST https://ifcfg.us/api/v1/server/contact` | Submit a report for review, then repeat its fields with the review token and confirmation to deliver it |
 | `POST https://ifcfg.us/server/contact` | Submit a report for review and confirm delivery; the browser form is CSRF-protected |
 | `POST https://ifcfg.us/announcements/dismiss` | Dismiss a site announcement |
-| `POST https://ifcfg.us/api/v1/server/reports/{name}` | Submit a CSP, NEL, deprecation, intervention, crash, or default browser report (`name` is `csp`, `nel`, `deprecation`, `intervention`, `crash`, or `default`) |
+| `POST https://ifcfg.us/api/v1/server/reports/{name}` | Submit browser reports to `csp`, `nel`, or `default`; deprecation, intervention, crash, and other default-group report types use `default` |
 | `GET https://ifcfg.us/api/v1/cli/binaries/{filename}` | Download a published CLI binary; optional bearer auth follows `cli.binary_download.require_auth` |
 | `GET https://ifcfg.us/api/v1/server/swagger` | OpenAPI document |
 | `GET` or `POST https://ifcfg.us/api/v1/server/graphql` | GraphQL endpoint |
 | `POST https://ifcfg.us/api/v1/server/mcp` | MCP Streamable HTTP endpoint |
 
 The `{id}` path value and `id` fields in token responses are opaque UUIDs. The database integer key stays private.
+
+The auth-check endpoint accepts operator and active owner Bearer tokens and
+returns their kind without echoing the credential. Browser reports use only
+`csp`, `nel`, and `default` route names: legacy CSP uses
+`application/csp-report`, while NEL and default-group reports use
+`application/reports+json`. Deprecation, intervention, crash, and other
+default-group report types are submitted to `default`. Accepted reports return
+an empty `204`; rate-limited reports return an empty `429` with `Retry-After`.
+Security logs retain only report metadata and sanitized CSP origin/directive
+fields, never report URLs or bodies.
 
 The owner-token list response contains `data.primary`, `data.linked`, and
 `data.max_linked`. Token objects use `token_masked` and UTC RFC 3339 timestamps;

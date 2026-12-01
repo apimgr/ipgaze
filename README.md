@@ -315,7 +315,8 @@ ipgaze creates `server.yml` with node-local settings on first run. Ordered YAML 
 `secrets.yml` stores credentials. `yaml.d/branding.yml` holds optional About,
 privacy, terms, header, and footer content alongside branding settings.
 
-Override the config directory with `--config` or the `CONFIG_DIR` env var (first run only).
+Override the config directory at any startup with `--config` or `CONFIG_DIR`;
+the flag takes precedence over the environment variable.
 
 ### Example
 
@@ -368,15 +369,18 @@ server:
     allowed_origins: ["*"]
 ```
 
-### Precedence
+### Listener Precedence
 
-For any value settable by flag, env var, and config file (highest wins):
+The listener port and address are resolved on every startup (highest wins):
 
 1. CLI flag (e.g. `--port`, `--address`)
-2. Merged configuration (`server.yml`, ordered `yaml.d/` files, then `secrets.yml`)
-3. Environment variable — for `PORT`/`LISTEN` this only applies on first
-   run (Init-Only); Runtime variables are re-checked every start
+2. Runtime environment variable (`PORT` or `LISTEN`)
+3. Early config peek (`server.port` or `server.address`)
 4. Built-in default
+
+Directory variables (`CONFIG_DIR`, `DATA_DIR`, `LOG_DIR`, `DATABASE_DIR`, and
+`BACKUP_DIR`) are also applied on every startup, with CLI flags taking
+precedence over environment variables and platform defaults.
 
 ### Key Settings
 
@@ -409,8 +413,8 @@ explicit `Accept` header. The root `/healthz` alias is disabled by default and
 can be enabled in `server.yml`.
 
 The versioned API also provides `GET https://ifcfg.us/api/v1/server/contact` for the public
-report-form definition and `GET https://ifcfg.us/api/v1/server/auth/check` to validate a
-configured operator Bearer token. Reports use a review-and-confirm submission
+report-form definition and `GET https://ifcfg.us/api/v1/server/auth/check` to validate an
+operator or owner Bearer token. Reports use a review-and-confirm submission
 flow and enforce the limits returned by the form definition. See
 [docs/api.md](docs/api.md) for the complete route list and validation details.
 
