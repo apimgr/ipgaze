@@ -543,35 +543,6 @@ function initWidget() {
 }
 
 // ============================================================================
-// Cookie consent banner — JS enhancement writes the cookie_consent cookie
-// directly (no network round-trip); no-JS path falls back to form POST to
-// /server/consent, which sets the same cookie server-side.
-// ============================================================================
-
-function writeConsentCookie(consent) {
-  const value = encodeURIComponent(JSON.stringify(consent));
-  document.cookie = 'cookie_consent=' + value + '; path=/; max-age=31536000; SameSite=Lax';
-}
-
-function handleCookieConsent(choice) {
-  const banner = document.getElementById('consent-banner');
-  const accepted = choice === 'accept';
-  writeConsentCookie({
-    essential: true,
-    preferences: accepted,
-    analytics: accepted,
-    timestamp: Date.now()
-  });
-  if (banner) {
-    banner.style.animation = 'slideOut 0.3s ease';
-    setTimeout(function() { if (banner) { banner.remove(); } }, 300);
-  }
-  closeModal('cookie-preferences-modal');
-  showToast(accepted
-    ? i18nStr('i18nCookieAccepted', 'Cookies accepted')
-    : i18nStr('i18nCookieDeclined', 'Cookies declined'), 'success');
-}
-
 // ============================================================================
 // Announcement site-banner dismissal — JS enhancement; no-JS uses form POST
 // ============================================================================
@@ -709,14 +680,6 @@ document.addEventListener('DOMContentLoaded', function() {
     const btn = e.target.closest('[data-action]');
     if (!btn) { return; }
     switch (btn.dataset.action) {
-    case 'consent-accept':
-      e.preventDefault();
-      handleCookieConsent('accept');
-      break;
-    case 'consent-decline':
-      e.preventDefault();
-      handleCookieConsent('decline');
-      break;
     case 'cookie-preferences':
       e.preventDefault();
       openModal('cookie-preferences-modal');

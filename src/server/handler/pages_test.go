@@ -1694,7 +1694,13 @@ func consentCookieValue(t *testing.T, cookies []*http.Cookie) (found *http.Cooki
 
 func TestConsentHandler_Accept(t *testing.T) {
 	h := newTestPagesHandler()
+	var actorType, actorID, actorIP string
+	var details map[string]any
+	h.ConsentAuditLogger = func(gotType, gotID, gotIP string, gotDetails map[string]any) {
+		actorType, actorID, actorIP, details = gotType, gotID, gotIP, gotDetails
+	}
 	req := httptest.NewRequest(http.MethodPost, "/consent", strings.NewReader("choice=accept"))
+	req.RemoteAddr = "198.51.100.42:1234"
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w := httptest.NewRecorder()
 
@@ -1710,6 +1716,33 @@ func TestConsentHandler_Accept(t *testing.T) {
 	}
 	if !preferences || !analytics {
 		t.Errorf("cookie_consent preferences=%v analytics=%v, want both true", preferences, analytics)
+	}
+	if actorType != "anonymous" || actorID != "" || actorIP != "198.51.100.0" {
+		t.Errorf("consent audit actor = %q/%q/%q, want anonymous/no id/anonymized IP", actorType, actorID, actorIP)
+	}
+	if details["consent_type"] != "cookie_consent" || details["policy_version"] != "1" {
+		t.Errorf("consent audit details = %#v, want consent type and policy version", details)
+	}
+	value, ok := details["value"].(map[string]bool)
+	if !ok || !value["essential"] || !value["preferences"] || !value["analytics"] {
+		t.Errorf("consent audit value = %#v, want all consent categories enabled", details["value"])
+	}
+}
+
+func TestAnonymizeConsentIP(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "198.51.100.42", want: "198.51.100.0"},
+		{input: "2001:db8:abcd:1234:5678:9abc:def0:1234", want: "2001:db8:abcd::"},
+		{input: "tor:1234", want: "tor:1234"},
+		{input: "tor", want: "tor"},
+	}
+	for _, tt := range tests {
+		if got := anonymizeConsentIP(tt.input); got != tt.want {
+			t.Errorf("anonymizeConsentIP(%q) = %q, want %q", tt.input, got, tt.want)
+		}
 	}
 }
 
@@ -2161,6 +2194,13 @@ func TestServerPreferencesSyncTextNegotiation(t *testing.T) {
 
 func TestServerPreferencesUpdateHandler_IgnoresSyncCodeAndWritesConsent(t *testing.T) {
 	h := newTestPagesHandler()
+	auditEvents := 0
+	h.ConsentAuditLogger = func(actorType, actorID, actorIP string, details map[string]any) {
+		auditEvents++
+		if actorType != "anonymous" || actorID != "" || details["policy_version"] != "1" {
+			t.Errorf("consent audit identity/version = %q/%q/%#v", actorType, actorID, details)
+		}
+	}
 	code := base64.RawURLEncoding.EncodeToString([]byte("theme=light&ipgaze_pref_widget=city"))
 	body := "theme=dark&ipgaze_pref_widget=asn&consent_form=1&consent_preferences=1&ccpa_opt_out=0&ccpa_opt_out=1&code=" + url.QueryEscape(code) + "&redirect=%2Fabout"
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader(body))
@@ -2180,6 +2220,9 @@ func TestServerPreferencesUpdateHandler_IgnoresSyncCodeAndWritesConsent(t *testi
 	}
 	if cookies["cookie_consent"] == nil || cookies["ccpa_opt_out"] == nil || cookies["ccpa_opt_out"].Value != "true" {
 		t.Errorf("consent fields were not applied: %#v", cookies)
+	}
+	if auditEvents != 1 {
+		t.Errorf("consent audit events = %d, want 1", auditEvents)
 	}
 }
 

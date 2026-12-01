@@ -1471,6 +1471,14 @@ func (s *Server) buildHandler() http.Handler {
 			})
 		}
 	}
+	s.PagesHandler.ConsentAuditLogger = func(actorType, actorID, actorIP string, details map[string]any) {
+		if s.logManager != nil {
+			s.logManager.WriteAudit(applog.AuditEvent{
+				Event: "compliance.consent_updated", Source: "web", Category: "compliance", Severity: "info", Result: "success",
+				Actor: applog.AuditActor{Type: actorType, ID: actorID, IP: actorIP}, Details: details,
+			})
+		}
+	}
 	s.PagesHandler.TokenOwnerRevokeLogger = func(source, ownerID, prefix string, tokens, resources int64) {
 		if s.logManager != nil {
 			s.logManager.WriteAudit(applog.AuditEvent{

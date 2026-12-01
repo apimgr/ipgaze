@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -107,6 +108,7 @@ type PagesHandler struct {
 	PGPPublicKeyPath       string
 	SecurityLogger         func(message, ip string)
 	TokenAuditLogger       func(event, source, ownerID, tokenPrefix string)
+	ConsentAuditLogger     func(actorType, actorID, actorIP string, details map[string]any)
 	TokenOwnerRevokeLogger func(source, ownerID, tokenPrefix string, tokens, resources int64)
 	TokenRestoreFailed     func(r *http.Request)
 	TokenRejected          func(r *http.Request, token string)
@@ -2897,12 +2899,8 @@ func validPreferencesRedirect(target string) (string, bool) {
 	return path, true
 }
 
-// ConsentHandler handles POST /server/consent — records the user's cookie consent choice.
-// This is the no-JS fallback path (AI.md PART 16 "Cookie Consent Banner"): JS clients write
-// the cookie_consent cookie directly via document.cookie (writeConsentCookie in app.js) and
-// never hit this endpoint. The value is a JSON object of granular categories + timestamp,
-// matching the client-side shape exactly, stored in a first-party "cookie_consent" cookie
-// (1-year expiry, SameSite=Lax). HttpOnly is false so the same client-side JS can also read it.
+// ConsentHandler records the user's cookie consent choice in the server-readable
+// cookie and writes the compliance audit event required by AI.md PART 12.
 func (h *PagesHandler) ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		h.renderErrorPage(w, r, http.StatusMethodNotAllowed, i18n.T(r.Context(), "errors.method_not_allowed"))
@@ -2924,6 +2922,7 @@ func (h *PagesHandler) ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		accepted := choice == "accept"
 		preferences, analytics = accepted, accepted
 	}
+	h.logConsentUpdated(r, preferences, analytics)
 	consent := struct {
 		Essential   bool  `json:"essential"`
 		Preferences bool  `json:"preferences"`
@@ -2952,8 +2951,7 @@ func (h *PagesHandler) ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecurePreferenceRequest(r, h.Trust),
 	})
-	// PRG redirect for no-JS browser form submissions (Accept: text/html).
-	// JS fetch does not set text/html in Accept, so it receives 204 and handles the UI update.
+	// Browser form submissions use PRG; API clients receive an empty success response.
 	if strings.Contains(r.Header.Get("Accept"), "text/html") {
 		ref := safeRedirectTarget(r, r.Referer())
 		http.Redirect(w, r, ref, http.StatusSeeOther)
@@ -3051,9 +3049,10 @@ func (h *PagesHandler) ServerPreferencesUpdateHandler(w http.ResponseWriter, r *
 		setLookupWidgetPreference(w, r, h.Trust, submitted)
 	}
 	if r.FormValue("consent_form") == "1" {
-		writeConsentPreferenceCookie(w, r, h.Trust,
-			isCheckboxChecked(r.FormValue("consent_preferences")),
-			isCheckboxChecked(r.FormValue("consent_analytics")))
+		preferences := isCheckboxChecked(r.FormValue("consent_preferences"))
+		analytics := isCheckboxChecked(r.FormValue("consent_analytics"))
+		h.logConsentUpdated(r, preferences, analytics)
+		writeConsentPreferenceCookie(w, r, h.Trust, preferences, analytics)
 		if r.Form.Has("ccpa_opt_out") {
 			setCCPAOptOutCookie(w, r, h.Trust, containsPreference(r.Form["ccpa_opt_out"], "1"))
 		}
@@ -3062,6 +3061,38 @@ func (h *PagesHandler) ServerPreferencesUpdateHandler(w http.ResponseWriter, r *
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Location", ref)
 	w.WriteHeader(http.StatusSeeOther)
+}
+
+func (h *PagesHandler) logConsentUpdated(r *http.Request, preferences, analytics bool) {
+	if h.ConsentAuditLogger == nil {
+		return
+	}
+	actorType, actorID := "anonymous", ""
+	if identity, err := h.ownerFromCookie(r); err == nil {
+		actorType, actorID = "owner", identity.OwnerID
+	}
+	actorIP := anonymizeConsentIP(netutil.GetClientIdentifier(r, h.Trust))
+	policyVersion := config.DefaultConfig().Server.Privacy.Consent.Policy.Version
+	if h.Config != nil && h.Config.Server.Privacy.Consent.Policy.Version != "" {
+		policyVersion = h.Config.Server.Privacy.Consent.Policy.Version
+	}
+	h.ConsentAuditLogger(actorType, actorID, actorIP, map[string]any{
+		"consent_type":   "cookie_consent",
+		"value":          map[string]bool{"essential": true, "preferences": preferences, "analytics": analytics},
+		"policy_version": policyVersion,
+	})
+}
+
+func anonymizeConsentIP(clientID string) string {
+	addr, err := netip.ParseAddr(clientID)
+	if err != nil {
+		return clientID
+	}
+	bits := 48
+	if addr.Is4() {
+		bits = 24
+	}
+	return netip.PrefixFrom(addr, bits).Masked().Addr().String()
 }
 
 func isCredentialPreferenceCookie(name string) bool {
