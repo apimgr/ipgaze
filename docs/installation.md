@@ -42,6 +42,8 @@ docker run -d \
 
 ## Binary Installation
 
+These are end-user deployment instructions for the target machine. Run on the host yourself — not by AI.
+
 ### Linux (AMD64)
 
 ```bash
@@ -111,6 +113,10 @@ and starts ipgaze. On Linux, systemd, OpenRC, runit, SysVinit, and s6-overlay
 are supported; macOS uses launchd, and BSD uses rc.d. Run with `sudo` to
 install a system service. Without elevation, Linux systemd and macOS launchd
 install a service for the current user:
+
+!!! warning "Operator action"
+
+    Service installation changes the target machine. Run on the host yourself — not by AI.
 
 Incus/LXC system containers that run systemd or OpenRC use the same system
 service flow as a host. The server performs its privileged setup and then runs

@@ -179,12 +179,12 @@ They use separate Docker containers with a one-million
 file-descriptor limit and their own time ceilings:
 
 ```bash
-make perf-capacity
-make perf-soak
+./tests/performance.sh capacity
+./tests/performance.sh soak
 ```
 
 See [configuration](configuration.md#manual-connection-capacity-and-soak) for resource
-requirements and the available `PERF_*` overrides.
+requirements and the available `IPGAZE_PERF_*` overrides.
 
 ### Browser E2E Tests
 
@@ -289,8 +289,6 @@ release and tag. Go commands run in `casjaysdev/go:latest` containers.
 |--------|-------------|
 | `make build` | Build debug binaries for the host and all eight supported platforms |
 | `make test` | Run lint, vulnerability, unit, coverage, and basic binary checks |
-| `make perf-capacity` | Manually check 500,000 keep-alive connections; excluded from `make test` |
-| `make perf-soak` | Manually run the separate 24-hour connection soak; excluded from `make test` |
 | `make release` | Build stripped production binaries and local release archives |
 | `make docker` | Build the host-platform Docker image |
 | `make clean` | Remove `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` |

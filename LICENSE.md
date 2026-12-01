@@ -28,6 +28,7 @@ This software includes the following third-party libraries:
 
 | Library | Version | License | Copyright |
 |---------|---------|---------|-----------|
+| axe-core (test-only asset, `tests/e2e/vendor/axe.min.js`) | 4.14.1 | MPL-2.0 | 2015-2026 Deque Systems, Inc. |
 | github.com/ProtonMail/go-crypto | v1.4.1 | BSD-3-Clause | 2009 The Go Authors, Proton AG |
 | github.com/bradfitz/gomemcache | v0.0.0-20260422231931-4d751bb6e37c | Apache-2.0 | 2011 Google Inc |
 | github.com/charmbracelet/bubbles | v1.0.0 | MIT | 2020 Charmbracelet Inc |

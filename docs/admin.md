@@ -4,6 +4,8 @@ Server configuration for **ipgaze** remains file-only; there is no admin panel
 or runtime configuration API. Backup restore is an offline CLI operation and
 must run with the server stopped.
 
+The CLI commands below are operator actions on the deployed service. Run on the host yourself — not by AI.
+
 ## Overview
 
 Configuration is split between `server.yml`, ordered `yaml.d/*.yml` drop-ins,
@@ -95,6 +97,10 @@ OpenRC, runit, SysVinit, or s6-overlay; BSD uses rc.d.
 Incus/LXC system containers running systemd or OpenRC use system-service mode;
 the server starts with the privileges needed for setup, then drops to its
 dedicated service account.
+
+!!! warning "Operator action"
+
+    Service lifecycle commands affect the target machine. Run on the host yourself — not by AI.
 
 ```bash
 # Install and start a system service

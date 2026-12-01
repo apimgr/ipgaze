@@ -270,9 +270,9 @@ The `--port`/`--address` CLI flags resolve in this order:
 
 ```yaml
 environment:
-  - PORT=80
-  - LISTEN=::
-  - DATA_DIR=/data
+  PORT: 80
+  LISTEN: '::'
+  DATA_DIR: /data
 ```
 
 ## Port Selection
@@ -620,7 +620,11 @@ cache instead, so rate limits are shared across server instances. Anonymous
 requests use the normalized client IP; authenticated requests use the
 validated token, and strict token actions use the owner identity.
 Authentication failures are counted per IP and do not reset after a
-successful request.
+successful request. If the external cache becomes unavailable, the limiter
+continues with its HMAC-keyed in-process counter, seeded from the latest
+`server.db` flush and flushed every 30 seconds and at shutdown. Health reports
+`features.cache.fallback: true` while this fallback is active; `checks.cache`
+remains `ok` because requests continue to be rate limited.
 
 ## Request Limits and Concurrency
 
@@ -650,7 +654,7 @@ HTTP server reload.
 ### Manual Connection Capacity and Soak
 
 The server package has separate, manually started performance checks. They are
-not part of `make test`. `make perf-capacity` opens 500,000 HTTP/1.1
+not part of `make test`. `./tests/performance.sh capacity` opens 500,000 HTTP/1.1
 keep-alive connections to the production router and confirms each with a
 `/server/healthz` request. Every connection continues to send that same health
 request at staggered intervals shorter than half the configured idle timeout
@@ -659,26 +663,27 @@ and return valid responses, and records connection count, heap use, goroutine
 count, successful health responses, and request latency:
 
 ```sh
-make perf-capacity
+./tests/performance.sh capacity
 ```
 
 The 24-hour soak is opt-in. Run it only when explicitly requested:
 
 ```sh
-make perf-soak
+./tests/performance.sh soak
 ```
 
 The soak uses a 25-hour idle timeout so each of the 500,000 sockets can remain
 open for the full 24-hour hold while continuing to receive staggered health
-requests at intervals shorter than half that timeout. Both targets run in a
+requests at intervals shorter than half that timeout. Both modes run in a
 dedicated Docker toolchain container
 with a 32 GiB memory limit, 16 CPUs, a one-million file-descriptor limit, and a
 bounded command timeout. The host must permit at least 1,000,000 open file
 descriptors and have enough memory for the process and its socket buffers.
-`PERF_CONNECTIONS`, `PERF_IDLE_TIMEOUT`, `PERF_CAPACITY_HOLD`, `PERF_SOAK_HOLD`,
-`PERF_SOAK_IDLE_TIMEOUT`, `PERF_MEMORY`, `PERF_CPUS`, `PERF_TIMEOUT`, and
-`PERF_SOAK_TIMEOUT` can adjust a manually started run; neither target is called
-by `make test` or CI.
+`IPGAZE_PERF_CONNECTIONS`, `IPGAZE_PERF_IDLE_TIMEOUT`, `IPGAZE_PERF_HOLD`,
+`IPGAZE_PERF_SOAK_HOLD`, `IPGAZE_PERF_SOAK_IDLE_TIMEOUT`,
+`IPGAZE_PERF_MEMORY`, `IPGAZE_PERF_CPUS`, `IPGAZE_PERF_CPU_SHARES`,
+`IPGAZE_PERF_TIMEOUT`, and `IPGAZE_PERF_SOAK_TIMEOUT` can adjust a manually
+started run. The script is never called by `make test` or CI.
 
 ## Owner and Linked Token Settings
 

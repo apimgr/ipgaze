@@ -2,6 +2,8 @@
 
 Command-line interface reference for **ipgaze** server and client binaries.
 
+Examples show commands for operators using installed binaries. Run on the host yourself — not by AI.
+
 ## Server Binary
 
 The main `ipgaze` binary runs the IP lookup server.
