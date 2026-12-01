@@ -4,7 +4,7 @@
 
 IPGaze is a self-hosted IP lookup service inspired by ifconfig.me, ipinfo.io, ipify, whatismyip.com, ipchicken.com, and iplocation.net. It returns the visitor's public IP address along with GeoIP information, VPN/proxy detection, Tor exit-node detection, and EU membership status.
 
-It implements the echoip-compatible API (https://github.com/mpolden/echoip) — same routes, response formats, and CLI user-agent detection — so existing echoip integrations require zero changes. Additional compatibility profiles for ifconfig.me, ipinfo.io, and ipify are planned. These extend the familiar request and response conventions without changing the existing echoip or canonical IPGaze APIs. IPGaze also provides VPN/proxy detection, Tor detection, PWA support, GraphQL, OpenAPI, and Prometheus metrics.
+It implements the echoip-compatible API (https://github.com/mpolden/echoip) — same routes, response formats, and CLI user-agent detection — so existing echoip integrations require zero changes. Compatibility profiles for ifconfig.me, ipinfo.io, and ipify use both `/compat/{service}/...` paths and service subdomains when `server.fqdn` is configured: `me.{fqdn}` for ifconfig.me, `ipinfo.{fqdn}` for ipinfo.io, and `ipify.{fqdn}` for ipify. These extend the services' public-IP lookup conventions without changing the existing echoip or canonical IPGaze APIs. IPGaze also provides VPN/proxy detection, Tor detection, PWA support, GraphQL, OpenAPI, and Prometheus metrics.
 
 IPGaze supports both IPv4 and IPv6 (curl -4 and curl -6), provides JSON, plain text, and HTML output formats, and includes a web interface. The landing page uses the configured branding title, tagline, and description, and can show the service's public addresses in its example commands when those addresses are known.
 
@@ -35,7 +35,7 @@ repository:        https://github.com/apimgr/ipgaze
 - VPN/proxy detection using public threat intelligence
 - Tor exit-node detection using the Tor exit-node list
 - echoip-compatible API surface (same routes, response formats, user-agent detection behavior)
-- Service compatibility profiles: echoip is supported; ifconfig.me, ipinfo.io, and ipify are planned. Each profile preserves its service's documented lookup response conventions while remaining separate from the canonical IPGaze API and the existing echoip behavior.
+- Service compatibility profiles: echoip, ifconfig.me, ipinfo.io, and ipify. The three service profiles expose their public-IP lookup conventions under `/compat/{service}/...` and, when `server.fqdn` is configured, on `me.{fqdn}`, `ipinfo.{fqdn}`, and `ipify.{fqdn}` respectively. They do not clone account, token, geolocation-database, or other paid/provider-specific APIs and do not change canonical or echoip behavior.
 - Multiple output formats per endpoint: JSON, plain text, HTML (content negotiation)
 - Guest preferences for theme, language, and the default landing-page curl example; the UI and CLI support English, Spanish, French, German, Italian, Chinese, Arabic, and Japanese. Visitors can carry preferences between browsers, and these choices never alter echoip-compatible API responses
 - CLI user-agent detection: curl, wget, HTTPie, Go HTTP client, Mikrotik, ddclient, xh → plain text response
@@ -152,9 +152,11 @@ The public homepage displays the visitor's live IP and GeoIP lookup, followed by
 IPGaze's project-defined lookup API is public and requires no authentication.
 The versioned routes expose the canonical lookup operations under `/api/v1`.
 The echoip compatibility profile is implemented on the existing unversioned
-routes. Compatibility profiles for ifconfig.me, ipinfo.io, and ipify are
-planned; their route and format mappings will be specified when implemented,
-and must not change the canonical or echoip contracts.
+routes. The ifconfig.me, ipinfo.io, and ipify profiles are isolated under
+`/compat/{service}/...`; when `server.fqdn` is configured, the matching service
+subdomains serve the same profile at their root paths. These profiles provide
+public caller-IP lookup only, preserve native response formats, and do not
+change the canonical or echoip contracts.
 
 | Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|--------------------------------------|
@@ -181,6 +183,15 @@ and must not change the canonical or echoip contracts.
 | `GET` | `/api/v1/asn` | None | Return the caller's autonomous system number when GeoIP data is available. |
 | `GET` | `/api/v1/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. |
 | `GET` | `/api/v1/port/{port}` | None | Check TCP reachability for the requested port and return the result. |
+| `GET` | `/compat/ifconfig.me/ip` | None | Return the caller's IP as plain text. |
+| `GET` | `/compat/ifconfig.me/all.json` | None | Return ifconfig.me-style JSON for the caller's IP and available lookup fields. |
+| `GET` | `/compat/ipinfo.io` | None | Return ipinfo.io-style JSON for the caller's IP and available lookup fields. |
+| `GET` | `/compat/ipinfo.io/{ip}` | None | Return ipinfo.io-style JSON for the supplied IPv4 or IPv6 address. |
+| `GET` | `/compat/ipify` | None | Return the caller's IP as plain text; `?format=json` returns `{"ip":"..."}`. |
+| `GET` | `/compat/ifconfig.me/{path}` | None | Serve the documented ifconfig.me public lookup path when a matching lookup field is available. |
+| `GET` | `/{path}` on `me.{fqdn}` | None | Serve the ifconfig.me compatibility profile using the configured service FQDN. |
+| `GET` | `/{ip}` on `ipinfo.{fqdn}` | None | Serve the ipinfo.io compatibility profile using the configured service FQDN. |
+| `GET` | `/` on `ipify.{fqdn}` | None | Serve the ipify compatibility profile using the configured service FQDN. |
 | `GET` | `/ip.txt` | None | Plain-text compatibility alias for `/ip`. |
 | `GET` | `/country.txt` | None | Plain-text compatibility alias for `/country`. |
 | `GET` | `/country-iso.txt` | None | Plain-text compatibility alias for `/country-iso`. |
