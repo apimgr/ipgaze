@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/db"
+	"github.com/apimgr/ipgaze/src/security"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
 )
@@ -50,6 +52,7 @@ var (
 	// artifactDir receives the server log and any failure artifacts. It
 	// always lives under the tempdir structure, never the project tree.
 	artifactDir string
+	e2eDataDir  string
 )
 
 // e2eGeoIPDatabase is a valid empty MMDB used to keep the suite independent
@@ -57,6 +60,12 @@ var (
 //
 //go:embed testdata/minimal.mmdb
 var e2eGeoIPDatabase []byte
+
+// axeCore is pinned to axe-core v4.14.1 for repeatable WCAG checks.
+// Its MPL-2.0 license is preserved beside the vendored script.
+//
+//go:embed vendor/axe.min.js
+var axeCore string
 
 func TestMain(m *testing.M) {
 	code, err := runSuite(m)
@@ -177,6 +186,7 @@ func startServer(binary, root string, port int, outboundStubURL string) (func(),
 		}
 		dirs[name] = path
 	}
+	e2eDataDir = dirs["data"]
 	if err := seedE2ESecurityData(dirs["data"]); err != nil {
 		return nil, err
 	}
@@ -236,6 +246,43 @@ func startServer(binary, root string, port int, outboundStubURL string) (func(),
 		return nil, fmt.Errorf("%w (server log: %s)", err, logPath)
 	}
 	return stop, nil
+}
+
+func seedSecurityReportStatusRoute() (route string, err error) {
+	if e2eDataDir == "" {
+		return "", fmt.Errorf("E2E data directory is not initialized")
+	}
+	databaseDir := filepath.Join(e2eDataDir, "db", "sqlite")
+	if err := os.MkdirAll(databaseDir, 0o700); err != nil {
+		return "", fmt.Errorf("create E2E status-report database directory: %w", err)
+	}
+	store, err := db.OpenSQLite(filepath.Join(databaseDir, "server.db"))
+	if err != nil {
+		return "", fmt.Errorf("open E2E status-report database: %w", err)
+	}
+	defer func() {
+		if closeErr := store.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close E2E status-report database: %w", closeErr)
+		}
+	}()
+	if err := db.EnsureSchema(store); err != nil {
+		return "", fmt.Errorf("ensure E2E status-report schema: %w", err)
+	}
+	trackingID, err := security.NewSecurityTrackingID()
+	if err != nil {
+		return "", err
+	}
+	token, tokenHash, err := security.NewSecurityAccessToken()
+	if err != nil {
+		return "", err
+	}
+	if err := security.StoreSecurityReport(store, security.SecurityReportMetadata{
+		TrackingID: trackingID, Ciphertext: []byte("E2E encrypted report fixture"), Encryption: "aes-256-gcm",
+		Severity: "high", AffectedComponent: "E2E fixture", AccessTokenHash: tokenHash,
+	}); err != nil {
+		return "", fmt.Errorf("seed E2E status-report record: %w", err)
+	}
+	return "/server/security/report/" + trackingID + "?token=" + token, nil
 }
 
 func seedE2ESecurityData(dataDir string) error {

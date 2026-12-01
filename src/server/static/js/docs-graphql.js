@@ -2,6 +2,7 @@
 document.addEventListener('DOMContentLoaded', function() {
   const container = document.getElementById('graphiql');
   if (!container || !window.React || !window.ReactDOM || !window.GraphiQL) { return; }
+  container.setAttribute('dir', 'ltr');
   const GraphiQL = window.GraphiQL.GraphiQL || window.GraphiQL.default || window.GraphiQL;
 
   const endpoint = container.dataset.endpoint || '/api/v1/server/graphql';
@@ -28,6 +29,31 @@ document.addEventListener('DOMContentLoaded', function() {
   };
   const root = window.ReactDOM.createRoot(container);
   const labelControls = function() {
+    const compact = container.getBoundingClientRect().width < 768;
+    container.querySelectorAll('*').forEach(function(panel) {
+      if (panel.style.left === '-1000px') {
+        panel.dataset.graphiqlOffscreenPanel = 'true';
+        panel.style.visibility = 'hidden';
+        panel.style.left = '0px';
+      } else if (panel.dataset.graphiqlOffscreenPanel === 'true' && panel.style.position !== 'absolute') {
+        panel.style.removeProperty('visibility');
+        delete panel.dataset.graphiqlOffscreenPanel;
+      }
+    });
+    container.querySelectorAll('.graphiql-editors > div').forEach(function(panel) {
+      if (compact && panel.style.minWidth === '200px') {
+        panel.dataset.graphiqlOriginalMinWidth = panel.style.minWidth;
+        panel.style.minWidth = '0px';
+      } else if (!compact && panel.dataset.graphiqlOriginalMinWidth) {
+        panel.style.minWidth = panel.dataset.graphiqlOriginalMinWidth;
+        delete panel.dataset.graphiqlOriginalMinWidth;
+      }
+    });
+    container.querySelectorAll('.CodeMirror-scroll').forEach(function(region) {
+      region.setAttribute('tabindex', '0');
+      region.setAttribute('aria-label', container.dataset.editorLabel);
+      region.setAttribute('role', 'region');
+    });
     let index = 0;
     container.querySelectorAll('input, select, textarea').forEach(function(control) {
       if (control.labels?.length || control.getAttribute('aria-label') || control.getAttribute('aria-labelledby')) { return; }
@@ -36,7 +62,13 @@ document.addEventListener('DOMContentLoaded', function() {
       control.setAttribute('aria-label', hint || 'GraphiQL control ' + index);
     });
   };
-  new MutationObserver(labelControls).observe(container, { childList: true, subtree: true });
+  new MutationObserver(labelControls).observe(container, {
+    attributes: true,
+    attributeFilter: ['style'],
+    childList: true,
+    subtree: true
+  });
+  window.addEventListener('resize', labelControls);
   const render = function() {
     const theme = document.documentElement.classList.contains('theme-light') ? 'light' :
       document.documentElement.classList.contains('theme-auto') ? 'system' : 'dark';
@@ -45,7 +77,10 @@ document.addEventListener('DOMContentLoaded', function() {
       fetcher: fetcher,
       forcedTheme: theme
     }));
-    requestAnimationFrame(labelControls);
+    requestAnimationFrame(function() {
+      labelControls();
+      window.setTimeout(labelControls, 0);
+    });
   };
 
   render();

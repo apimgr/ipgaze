@@ -238,8 +238,8 @@ var testForceNonRoot bool
 // GetFullDirs returns all OS-specific directories based on privileges
 // Uses {org}/{name} structure per PART 4 spec
 func GetFullDirs(projectName string) (configDir, dataDir, logsDir, cacheDir, pidFile, sslDir, securityDir, dbDir, backupDir string) {
-	// DATABASE_DIR/BACKUP_DIR are Init-Only env vars (PART 12): they override
-	// the computed default on first run and are then persisted to server.yml.
+	// DATABASE_DIR/BACKUP_DIR are applied whenever directories are resolved,
+	// so runtime consumers use the configured environment overrides.
 	defer func() {
 		if envDB := os.Getenv("DATABASE_DIR"); envDB != "" {
 			dbDir = envDB

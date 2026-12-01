@@ -48,6 +48,26 @@ var browserPagePaths = []string{
 	"/definitely-not-a-real-page",
 }
 
+const securityReportStatusMarker = "/server/security/report/__valid_status_report__"
+
+func browserPagePathsForTest(t *testing.T) []string {
+	t.Helper()
+	paths := append([]string(nil), browserPagePaths...)
+	return append(paths, securityReportStatusMarker)
+}
+
+func resolveBrowserPagePath(t *testing.T, page string) string {
+	t.Helper()
+	if page != securityReportStatusMarker {
+		return page
+	}
+	statusPath, err := seedSecurityReportStatusRoute()
+	if err != nil {
+		t.Fatalf("seeding valid security report status page: %v", err)
+	}
+	return statusPath
+}
+
 // pageWatcher collects the console errors and failed network requests a page
 // produced, which are the two "zero tolerance" signals of Tier 3.
 type pageWatcher struct {
@@ -133,16 +153,18 @@ func (w *pageWatcher) reset() {
 func TestBrowserEveryPageLoadsCleanly(t *testing.T) {
 	ctx := newBrowserContext(t)
 	watcher := watchPage(t, ctx)
+	pages := browserPagePathsForTest(t)
 
 	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
 		t.Fatalf("setting the isolated debug bearer token: %v", err)
 	}
 
-	for _, page := range browserPagePaths {
+	for _, page := range pages {
+		pagePath := resolveBrowserPagePath(t, page)
 		watcher.reset()
 		var issues []string
 		if err := chromedp.Run(ctx,
-			chromedp.Navigate(baseURL+page),
+			chromedp.Navigate(baseURL+pagePath),
 			chromedp.WaitVisible("main", chromedp.ByQuery),
 			// The app script registers the service worker and wires up
 			// enhancements asynchronously; give it a beat to fail loudly
@@ -179,6 +201,7 @@ func TestBrowserEveryPageLoadsCleanly(t *testing.T) {
 
 func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
 	ctx := newBrowserContext(t)
+	pages := browserPagePathsForTest(t)
 	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
 		t.Fatalf("setting the isolated debug bearer token: %v", err)
 	}
@@ -197,12 +220,13 @@ func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
 			t.Fatalf("setting %s theme cookie: %v", theme, err)
 		}
 		for _, viewport := range viewports {
-			for _, page := range browserPagePaths {
+			for _, page := range pages {
+				pagePath := resolveBrowserPagePath(t, page)
 				var issues []string
 				var componentIssues []string
 				err := chromedp.Run(ctx,
 					emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false),
-					chromedp.Navigate(baseURL+page),
+					chromedp.Navigate(baseURL+pagePath),
 					chromedp.WaitVisible("main", chromedp.ByQuery),
 					chromedp.Sleep(300*time.Millisecond),
 					chromedp.Evaluate(`(() => {
@@ -355,6 +379,328 @@ func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
 	}
 }
 
+func TestBrowserLayoutReviewMatrix(t *testing.T) {
+	ctx := newBrowserContext(t)
+	pages := browserPagePathsForTest(t)
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
+		t.Fatalf("setting the isolated debug bearer token: %v", err)
+	}
+	viewports := []struct {
+		width  int64
+		height int64
+	}{
+		{320, 640}, {375, 812}, {767, 812},
+		{768, 812}, {1024, 768}, {1280, 800},
+	}
+	themes := []struct {
+		name        string
+		colorScheme string
+	}{
+		{name: "dark", colorScheme: "dark"},
+		{name: "light", colorScheme: "light"},
+		{name: "auto-dark", colorScheme: "dark"},
+		{name: "auto-light", colorScheme: "light"},
+	}
+	directions := []struct {
+		lang string
+		dir  string
+	}{
+		{lang: "en", dir: "ltr"},
+		{lang: "ar", dir: "rtl"},
+	}
+	for _, theme := range themes {
+		storedTheme := theme.name
+		if strings.HasPrefix(storedTheme, "auto-") {
+			storedTheme = "auto"
+		}
+		for _, direction := range directions {
+			for _, cookie := range []struct{ name, value string }{
+				{name: "theme", value: storedTheme},
+				{name: "lang", value: direction.lang},
+			} {
+				if err := chromedp.Run(ctx, network.SetCookie(cookie.name, cookie.value).WithURL(baseURL)); err != nil {
+					t.Fatalf("setting %s cookie for %s/%s: %v", cookie.name, theme.name, direction.lang, err)
+				}
+			}
+			if err := chromedp.Run(ctx, emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: theme.colorScheme}})); err != nil {
+				t.Fatalf("emulating %s color scheme: %v", theme.colorScheme, err)
+			}
+			for _, page := range pages {
+				pagePath := resolveBrowserPagePath(t, page)
+				if err := chromedp.Run(ctx,
+					emulation.SetDeviceMetricsOverride(320, 640, 1, false),
+					chromedp.Navigate(baseURL+pagePath),
+					chromedp.WaitVisible("main", chromedp.ByQuery),
+				); err != nil {
+					t.Errorf("loading %s in %s %s: %v", page, theme.name, direction.lang, err)
+					continue
+				}
+				for _, viewport := range viewports {
+					var issues []string
+					err := chromedp.Run(ctx,
+						emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false),
+						chromedp.Evaluate(`(() => {
+						  const issues = [];
+						  const html = document.documentElement;
+						  const describeOverflow = element => {
+						    const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+						    const classes = typeof element.className === 'string' ? '.' + element.className.trim().replace(/\\s+/g, '.') : '';
+						    const parent = element.parentElement;
+						    const parentClasses = parent && typeof parent.className === 'string' ? '.' + parent.className.trim().replace(/\\s+/g, '.') : '';
+						    return element.tagName.toLowerCase() + (element.id ? '#' + element.id : '') + classes +
+						      ' rect=' + Math.round(box.left) + '..' + Math.round(box.right) +
+						      ' client/scroll=' + element.clientWidth + '/' + element.scrollWidth +
+						      ' min-width=' + style.minWidth + ' overflow-x=' + style.overflowX +
+						      ' parent=' + (parent?.tagName.toLowerCase() || '') + parentClasses;
+						  };
+						  if (html.scrollWidth > window.innerWidth) {
+						    const visibleNodes = [...document.querySelectorAll('body *')]
+						      .filter(element => {
+						        const box = element.getBoundingClientRect(), style = getComputedStyle(element);
+						        return box.width > 0 && box.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' &&
+						          style.position !== 'fixed' && (element.scrollWidth > element.clientWidth + 1 || box.left < -1 || box.right > window.innerWidth + 1);
+						      });
+						    const overflowNodes = visibleNodes
+						      .sort((a, b) => (b.scrollWidth - b.clientWidth) - (a.scrollWidth - a.clientWidth))
+						      .slice(0, 6).map(describeOverflow);
+						    const edgeNodes = visibleNodes
+						      .sort((a, b) => {
+						        const boxA = a.getBoundingClientRect(), boxB = b.getBoundingClientRect();
+						        return Math.max(boxB.right - window.innerWidth, -boxB.left) - Math.max(boxA.right - window.innerWidth, -boxA.left);
+						      })
+						      .slice(0, 6).map(describeOverflow);
+						    issues.push('horizontal overflow ' + html.scrollWidth + 'px > ' + window.innerWidth + 'px; widest: ' + overflowNodes.join(' | ') + '; farthest edges: ' + edgeNodes.join(' | '));
+						  }
+						  if (html.getAttribute('dir') !== '`+direction.dir+`') issues.push('direction is ' + html.getAttribute('dir') + ', want `+direction.dir+`');
+						  const expectedTheme = '`+storedTheme+`';
+						  if (!html.classList.contains('theme-' + expectedTheme)) issues.push('theme class is missing theme-' + expectedTheme);
+						  const headings = [...document.querySelectorAll('h1')].filter(element => element.getClientRects().length > 0);
+						  if (headings.length !== 1) issues.push('visible h1 count is ' + headings.length + ', want exactly one');
+						  for (const element of document.querySelectorAll('body *')) {
+						    if (element.matches('.sr-only, .skip-link:not(:focus)') || element.closest('[hidden], [popover]:not(:popover-open), #graphiql') || element.parentElement?.closest('.table-wrapper, .code-block, .onion-address, .i2p-address, .copy-value')) continue;
+						    const style = getComputedStyle(element), box = element.getBoundingClientRect();
+						    if (style.display === 'none' || style.visibility === 'hidden' || box.width === 0 || box.height === 0 || style.position === 'fixed') continue;
+						    if (box.left < -1 || box.right > window.innerWidth + 1) {
+						      issues.push(describeOverflow(element) + ' extends outside the viewport');
+						      break;
+						    }
+						  }
+						  for (const control of document.querySelectorAll('input:not([type=hidden]), select, textarea')) {
+						    if (!control.labels?.length && !control.getAttribute('aria-label') && !control.getAttribute('aria-labelledby')) {
+						      issues.push('unlabeled ' + control.tagName.toLowerCase() + ' control');
+						      break;
+						    }
+						  }
+						  for (const select of document.querySelectorAll('select')) if (!select.options.length) issues.push('select has no options');
+						  const visible = element => {
+						    const style = getComputedStyle(element), box = element.getBoundingClientRect();
+						    return style.display !== 'none' && style.visibility !== 'hidden' && Number.parseFloat(style.opacity) > 0 && box.width > 0 && box.height > 0;
+						  };
+						  const targets = [...document.querySelectorAll('a,button,input,select,textarea,[role=switch],[role=radio],[role=tab]')]
+						    .filter(element => visible(element) && !element.matches('.toggle input, .nav-checkbox, .skip-link:not(:focus), #graphiql textarea'));
+						  for (const target of targets) {
+						    const box = (target.closest('.toggle, .check') || target).getBoundingClientRect();
+						    const minimum = window.innerWidth < 768 ? 44 : 24;
+						    if (box.width < minimum || box.height < minimum) {
+						      issues.push('interactive hit area is ' + Math.round(box.width) + 'x' + Math.round(box.height) + 'px, below ' + minimum + 'px');
+						      break;
+						    }
+						  }
+					  const textBoxes = [...document.querySelectorAll('h1,h2,h3,h4,p,label,button,a,input,select,textarea,[role],.hub-link')]
+						    .filter(element => visible(element) && !element.matches('.sr-only, .skip-link:not(:focus), .nav-checkbox, .toggle input') && !element.closest('.cookie-banner, #graphiql'));
+						  for (let i = 0; i < textBoxes.length; i++) {
+						    for (let j = i + 1; j < textBoxes.length; j++) {
+						      const first = textBoxes[i], second = textBoxes[j];
+						      if (first.contains(second) || second.contains(first) || first.closest('dialog[open], [popover]:popover-open, .drawer, .toast') || second.closest('dialog[open], [popover]:popover-open, .drawer, .toast')) continue;
+						      const a = first.getBoundingClientRect(), b = second.getBoundingClientRect();
+						      if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) {
+						        issues.push('text or interactive elements overlap');
+						        i = textBoxes.length;
+						        break;
+						      }
+						    }
+						  }
+						  return issues;
+						})()`, &issues),
+					)
+					if err != nil {
+						t.Errorf("checking %s at %dx%d in %s %s: %v", page, viewport.width, viewport.height, theme.name, direction.lang, err)
+						continue
+					}
+					for _, issue := range issues {
+						t.Errorf("%s at %dx%d in %s %s: %s", page, viewport.width, viewport.height, theme.name, direction.lang, issue)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestBrowserAxeAccessibilityEveryRegisteredPage(t *testing.T) {
+	ctx := newBrowserContext(t)
+	pages := browserPagePathsForTest(t)
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
+		t.Fatalf("setting the isolated debug bearer token: %v", err)
+	}
+	themes := []struct {
+		cookie string
+		color  string
+	}{
+		{cookie: "dark", color: "dark"},
+		{cookie: "light", color: "light"},
+		{cookie: "auto", color: "dark"},
+		{cookie: "auto", color: "light"},
+	}
+	for _, theme := range themes {
+		if err := chromedp.Run(ctx,
+			network.SetCookie("theme", theme.cookie).WithURL(baseURL),
+			emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: theme.color}}),
+		); err != nil {
+			t.Fatalf("setting %s theme with %s system preference: %v", theme.cookie, theme.color, err)
+		}
+		for _, lang := range []string{"en", "ar"} {
+			if err := chromedp.Run(ctx, network.SetCookie("lang", lang).WithURL(baseURL)); err != nil {
+				t.Fatalf("setting %s language: %v", lang, err)
+			}
+			for _, page := range pages {
+				pagePath := resolveBrowserPagePath(t, page)
+				var violations []struct {
+					ID     string `json:"id"`
+					Impact string `json:"impact"`
+					Help   string `json:"help"`
+					Nodes  []struct {
+						Target         []string `json:"target"`
+						FailureSummary string   `json:"failureSummary"`
+					} `json:"nodes"`
+				}
+				if err := chromedp.Run(ctx,
+					emulation.SetDeviceMetricsOverride(1280, 800, 1, false),
+					chromedp.Navigate(baseURL+pagePath),
+					chromedp.WaitVisible("main", chromedp.ByQuery),
+					chromedp.Evaluate(string(axeCore), nil),
+					chromedp.Evaluate(`(() => {
+					  window.__axeViolations = null;
+					  axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']}})
+					    .then(results => { window.__axeViolations = results.violations.map(({id, impact, help, nodes}) => ({id, impact, help, nodes: nodes.map(({target, failureSummary}) => ({target, failureSummary}))})); })
+					    .catch(error => { window.__axeViolations = [{id: 'axe-run-error', impact: 'critical', help: String(error), nodes: []}]; });
+				  return true;
+				})()`, nil),
+					chromedp.Poll(`window.__axeViolations !== null`, nil, chromedp.WithPollingTimeout(30*time.Second)),
+					chromedp.Evaluate(`window.__axeViolations`, &violations),
+				); err != nil {
+					t.Errorf("running axe-core on %s in %s theme, %s language: %v", page, theme.cookie, lang, err)
+					continue
+				}
+				for _, violation := range violations {
+					for _, node := range violation.Nodes {
+						t.Errorf("axe-core %s (%s) on %s at %v: %s; %s", violation.ID, violation.Impact, page, node.Target, violation.Help, node.FailureSummary)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestBrowserMobileNavigationDrawerCoversViewport(t *testing.T) {
+	ctx := newBrowserContext(t)
+	for _, lang := range []string{"en", "ar"} {
+		if err := chromedp.Run(ctx,
+			network.SetCookie("lang", lang).WithURL(baseURL),
+			emulation.SetDeviceMetricsOverride(375, 812, 1, false),
+			chromedp.Navigate(baseURL+"/"),
+			chromedp.WaitVisible(".nav-toggle", chromedp.ByQuery),
+			chromedp.Click(".nav-toggle", chromedp.ByQuery),
+		); err != nil {
+			t.Fatalf("opening the %s mobile navigation drawer: %v", lang, err)
+		}
+		var checks map[string]bool
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+		  const panel = document.querySelector('#nav-panel');
+		  const headerLinks = document.querySelectorAll('.site-header .nav-links .nav-link').length;
+		  const panelLinks = panel?.querySelectorAll('.nav-link').length || 0;
+		  const box = panel?.getBoundingClientRect();
+		  return {
+		    drawerVisible: !!panel && getComputedStyle(panel).visibility === 'visible',
+		    drawerCoversViewport: !!box && box.height >= window.innerHeight - 1,
+		    drawerHasEveryNavigationLink: headerLinks > 0 && panelLinks === headerLinks,
+		    drawerUsesRequestedDirection: document.documentElement.dir === '`+map[string]string{"en": "ltr", "ar": "rtl"}[lang]+`'
+		  };
+		})()`, &checks)); err != nil {
+			t.Fatalf("checking the %s mobile navigation drawer: %v", lang, err)
+		}
+		for check, passed := range checks {
+			if !passed {
+				t.Errorf("%s mobile navigation drawer failed %s", lang, check)
+			}
+		}
+	}
+}
+
+func TestBrowserTextZoomLongValuesAndListStress(t *testing.T) {
+	ctx := newBrowserContext(t)
+	if err := chromedp.Run(ctx,
+		network.SetCookie("lang", "ar").WithURL(baseURL),
+		emulation.SetDeviceMetricsOverride(320, 640, 1, false),
+		chromedp.Navigate(baseURL+"/server/preferences"),
+		chromedp.WaitVisible(".hub-list", chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading preferences for layout stress cases: %v", err)
+	}
+	for _, viewport := range []struct {
+		width  int64
+		height int64
+	}{{320, 640}, {768, 1024}, {1280, 800}} {
+		for _, count := range []int{0, 1, 25} {
+			var result struct {
+				ListCount   int  `json:"listCount"`
+				Overflow    bool `json:"overflow"`
+				FixtureFits bool `json:"fixtureFits"`
+			}
+			if err := chromedp.Run(ctx,
+				emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false),
+				chromedp.Evaluate(`(() => {
+				  const list = document.querySelector('.hub-list');
+				  const template = window.__hubItemTemplate || list.querySelector('.hub-item').cloneNode(true);
+				  window.__hubItemTemplate = template;
+				  list.replaceChildren();
+				  for (let index = 0; index < `+fmt.Sprint(count)+`; index++) {
+				    const item = template.cloneNode(true);
+				    item.querySelector('.hub-title').textContent = '`+strings.Repeat("N", 64)+`';
+				    item.querySelector('.hub-desc').textContent = '`+strings.Repeat("ترجمة طويلة ", 8)+`';
+				    list.append(item);
+				  }
+				  document.querySelector('[data-stress-fixture]')?.remove();
+				  const fixture = document.createElement('section');
+				  fixture.className = 'section-card stack';
+				  fixture.dataset.stressFixture = 'true';
+				  fixture.innerHTML = '<h2>Layout stress values</h2><p><code class="onion-address"></code></p><p><code class="copy-value"></code></p>';
+				  fixture.querySelector('.onion-address').textContent = '`+strings.Repeat("a", 56)+`.onion';
+				  fixture.querySelector('.copy-value').textContent = '`+strings.Repeat("T", 64)+`';
+				  document.querySelector('main .container').append(fixture);
+				  document.documentElement.style.fontSize = '200%';
+				  return {
+				    listCount: list.children.length,
+				    overflow: document.documentElement.scrollWidth > window.innerWidth,
+				    fixtureFits: fixture.getBoundingClientRect().right <= window.innerWidth + 1
+				  };
+				})()`, &result),
+			); err != nil {
+				t.Errorf("testing %d stress items at %dx%d: %v", count, viewport.width, viewport.height, err)
+				continue
+			}
+			if result.ListCount != count {
+				t.Errorf("stress list at %dx%d has %d items, want %d", viewport.width, viewport.height, result.ListCount, count)
+			}
+			if result.Overflow {
+				t.Errorf("stress content overflows at %dx%d", viewport.width, viewport.height)
+			}
+			if !result.FixtureFits {
+				t.Errorf("stress values extend past the viewport at %dx%d", viewport.width, viewport.height)
+			}
+		}
+	}
+}
+
 func TestBrowserLandingPageRendersEnhancedContent(t *testing.T) {
 	ctx := newBrowserContext(t)
 
@@ -374,34 +720,33 @@ func TestBrowserLandingPageRendersEnhancedContent(t *testing.T) {
 		  const footerRows = footer ? Array.from(footer.querySelectorAll(':scope > p')) : [];
 		  const lastRow = footerRows[footerRows.length - 1];
 		  const brand = document.querySelector('.site-brand');
-			const logo = brand && brand.querySelector('.site-brand-logo');
-			const brandName = logo ? logo.getAttribute('alt') : '';
+		  const logo = brand && brand.querySelector('.site-brand-logo');
 		  const main = document.querySelector('main');
 		  const widgetOutput = document.querySelector('#output > pre > code');
-			const rowIndex = predicate => footerRows.findIndex(predicate);
-			const onionRow = rowIndex(row => row.classList.contains('footer-onion'));
-			const i2pRow = rowIndex(row => row.classList.contains('footer-i2p'));
-			const linksRow = rowIndex(row => !!row.querySelector('a[href="/server/terms"]'));
-			const brandingRow = rowIndex(row => row.textContent.includes('Made with'));
-			const updatedRow = rowIndex(row => !!row.querySelector('a[href="/server/healthz"]'));
-			const footerOrder = [onionRow, i2pRow, linksRow, brandingRow, updatedRow].filter(index => index >= 0);
+		  const rowIndex = predicate => footerRows.findIndex(predicate);
+		  const onionRow = rowIndex(row => row.classList.contains('footer-onion'));
+		  const i2pRow = rowIndex(row => row.classList.contains('footer-i2p'));
+		  const linksRow = rowIndex(row => !!row.querySelector('a[href="/server/terms"]'));
+		  const brandingRow = rowIndex(row => row.textContent.includes('Made with'));
+		  const updatedRow = rowIndex(row => !!row.querySelector('a[href="/server/healthz"]'));
+		  const footerOrder = [onionRow, i2pRow, linksRow, brandingRow, updatedRow].filter(index => index >= 0);
 			const curlCommands = Array.from(document.querySelectorAll('main *')).filter(node => node.children.length === 0 && /curl -q -LSsf/.test(node.textContent));
 			const overlayRowsHaveAddresses = ['.footer-onion .onion-address', '.footer-i2p .i2p-address'].every(selector => {
 			  const row = document.querySelector(selector);
 			  return !row || row.textContent.trim().length > 0;
 			});
 		  return {
-			  logoInHeader: !!(brand && logo && brand.getAttribute('href') === '/' && logo.complete && logo.naturalWidth > 0),
-			  logoOutsideMain: !!(logo && main && !main.contains(logo)),
+		    logoInHeader: !!(brand && logo && brand.getAttribute('href') === '/' && logo.complete && logo.naturalWidth > 0),
+		    logoOutsideMain: !!(logo && main && !main.contains(logo)),
 		    commandUsesCodeBlock: Array.from(document.querySelectorAll('.code-block pre code')).some(node => node.textContent.startsWith('curl -q -LSsf')),
 		    widgetOutputUsesCodeBlock: !!(widgetOutput && widgetOutput.textContent.trim()),
-			  allCommandsUseCodeBlocks: curlCommands.length > 0 && curlCommands.every(node => !!(node.closest('pre') && node.closest('.code-block'))),
+		    allCommandsUseCodeBlocks: curlCommands.length > 0 && curlCommands.every(node => !!(node.closest('pre') && node.closest('.code-block'))),
 		    footerHasTerms: !!(footer && footer.querySelector('a[href="/server/terms"]')),
 		    footerHasAPIDocs: !!(footer && footer.querySelector('a[href="/server/docs/swagger"]')),
-		    footerHasBranding: footerRows.some(row => row.textContent.includes('Made with')),
-		    footerHasCopyright: !!(footer && brandName && footer.textContent.includes('©') && footer.textContent.toLowerCase().includes(brandName.toLowerCase()) && footer.textContent.includes(String(new Date().getFullYear()))),
+		    footerHasBrandAndVersion: brandingRow >= 0 && footerRows[brandingRow].querySelectorAll('span').length >= 2 && !!footerRows[brandingRow].querySelectorAll('span')[1].textContent.trim(),
+		    footerLanguageIsMarked: !!(footer && footer.querySelector('a[href="/server/preferences#language"][lang]')),
 		    footerLastUpdateIsLast: !!(lastRow && lastRow.querySelector('a[href="/server/healthz"]')),
-			  footerRowsFollowAIOrder: footerOrder.every((index, position) => position === 0 || footerOrder[position - 1] < index),
+		    footerRowsFollowAIOrder: footerOrder.every((index, position) => position === 0 || footerOrder[position - 1] < index),
 			  overlayRowsHaveAddresses,
 			  pwaPromptIsOutsideFooter: !!(main && document.getElementById('pwa-install-btn') && main.contains(document.getElementById('pwa-install-btn'))),
 		    headerPrecedesMain: !!(brand && main && (brand.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING))
@@ -424,8 +769,8 @@ func TestBrowserLandingPageRendersEnhancedContent(t *testing.T) {
 			t.Errorf("landing page regression check failed: %s", check)
 		}
 	}
-	if !homepageChecks["footerHasCopyright"] {
-		t.Errorf("landing page footer text is missing required branding: %q", strings.TrimSpace(footerText))
+	if !homepageChecks["footerHasBrandAndVersion"] {
+		t.Errorf("landing page footer is missing the required branding and version row: %q", strings.TrimSpace(footerText))
 	}
 	if os.Getenv("IPGAZE_E2E_CAPTURE_HOME") == "1" {
 		var screenshot []byte
@@ -605,13 +950,20 @@ func TestBrowserMobileViewportHasNoHorizontalScroll(t *testing.T) {
 func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 	ctx := newBrowserContext(t)
 
-	var swaggerMount, swaggerOperations, graphiqlMount, graphqlResponse bool
+	var swaggerMount, swaggerOperations, swaggerDisclosure, graphiqlMount, graphqlResponse bool
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/server/docs/swagger"),
 		chromedp.WaitVisible("#swagger-ui", chromedp.ByQuery),
 		chromedp.WaitVisible(".swagger-ui .opblock", chromedp.ByQuery),
 		chromedp.Evaluate(`document.querySelector('#swagger-ui').dataset.specUrl !== undefined`, &swaggerMount),
 		chromedp.Evaluate(`document.querySelectorAll('.swagger-ui .opblock').length > 0`, &swaggerOperations),
+		chromedp.Evaluate(`(() => {
+		  const control = document.querySelector('.opblock-summary-control');
+		  return !!control && control.tagName === 'BUTTON' && control.tabIndex === 0 &&
+		    (!control.hasAttribute('role') || control.getAttribute('role') === 'button') &&
+		    (control.getAttribute('aria-expanded') === 'true' || control.getAttribute('aria-expanded') === 'false') &&
+		    !!control.getAttribute('aria-label')?.trim();
+		})()`, &swaggerDisclosure),
 		chromedp.Navigate(baseURL+"/server/docs/graphql"),
 		chromedp.WaitVisible("#graphiql .graphiql-container", chromedp.ByQuery),
 		chromedp.Evaluate(`document.querySelector('#graphiql .graphiql-container') !== null`, &graphiqlMount),
@@ -624,6 +976,9 @@ func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 	}
 	if !swaggerMount || !swaggerOperations {
 		t.Error("Swagger UI did not load documented operations from its OpenAPI spec")
+	}
+	if !swaggerDisclosure {
+		t.Error("Swagger operation summaries lost keyboard disclosure semantics or an accessible label")
 	}
 	if !graphiqlMount {
 		t.Error("GraphiQL page rendered without a GraphQL surface")

@@ -1,4 +1,16 @@
 @layer pages {
+  main.page-docs-graphql {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .page-docs-graphql .container,
+  .page-docs-graphql .section-card {
+    min-width: 0;
+    max-width: 100%;
+  }
+
   main + div {
     padding: var(--space-3) var(--space-4);
     text-align: center;
@@ -38,14 +50,36 @@
     }
   }
 
-  [data-js-graphiql] {
+  .page-debug-components .section-card,
+  .page-debug-components .section-card > *,
+  .page-debug-components .form-group,
+  .page-debug-components .cluster,
+  .page-debug-components .site-header {
     min-width: 0;
-    block-size: clamp(var(--container-sm), 68vh, var(--container-lg));
+    max-width: 100%;
   }
 
-  [data-js-graphiql] .graphiql-container {
-    border: var(--border-width) solid var(--color-border);
-    border-radius: var(--radius-lg);
+  .page-debug-components .form-group,
+  .page-debug-components .cluster {
+    width: 100%;
+  }
+
+  .page-debug-components fieldset.form-group {
+    min-inline-size: 0;
+  }
+
+  .page-debug-components .tile-sm {
+    min-width: var(--tap-target);
+    min-height: var(--tap-target);
+  }
+
+  .page-debug-components .table-wrapper {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    contain: inline-size;
+    overflow-x: auto;
   }
 
   .page-preferences-tokens { --grid-min: 64rem; }

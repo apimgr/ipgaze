@@ -19,11 +19,11 @@ func main() {
 	args := run.RewriteBareUpdateArgs(os.Args[1:])
 	if err := flag.CommandLine.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_invalid_command", "error", err.Error()))
-		os.Exit(64)
+		os.Exit(2)
 	}
 	if color := run.ColorMode(); !run.ValidColorMode(color) {
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.color_invalid", "value", color))
-		os.Exit(64)
+		os.Exit(2)
 	}
 	if run.HandleEarlyFlags(filepath.Base(os.Args[0])) {
 		return

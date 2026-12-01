@@ -81,7 +81,7 @@ func configuredBlocklistSources(cfg *config.AppConfig) []blocklist.Source {
 		if source.Enabled != nil && !*source.Enabled {
 			continue
 		}
-		sources = append(sources, blocklist.Source{Name: source.ID, Type: source.Type, URL: source.URL, File: source.ID + ".txt"})
+		sources = append(sources, blocklist.Source{Name: source.ID, Type: source.Type, URL: source.URL, File: source.ID + ".txt", Format: source.Format})
 	}
 	return sources
 }
@@ -98,6 +98,25 @@ func configuredBlocklistTypes(cfg *config.AppConfig) map[string]string {
 		}
 	}
 	return types
+}
+
+func configuredBlocklistFormats(cfg *config.AppConfig) map[string]string {
+	formats := make(map[string]string)
+	if cfg == nil || !cfg.Server.Security.Blocklists.Enabled {
+		return formats
+	}
+	formats["firehol_level1"] = "plain"
+	for _, source := range cfg.Server.Security.Blocklists.ExtraSources {
+		if source.Enabled != nil && !*source.Enabled {
+			continue
+		}
+		format := source.Format
+		if format == "" {
+			format = "auto"
+		}
+		formats[source.ID] = format
+	}
+	return formats
 }
 
 func configuredBlocklistIDs(cfg *config.AppConfig) []string {
@@ -179,11 +198,11 @@ const (
 	transactionTimeout = 30 * time.Second
 )
 
-// sysexits — standard POSIX exit codes (from /usr/include/sysexits.h).
-// stdlib does not export these; define them locally per go_conventions.md.
+// sysexits — standard POSIX exit codes (from /usr/include/sysexits.h), except
+// usage errors, which AI.md PART 8 assigns the stdlib flag convention of 2.
 const (
 	// command line usage error
-	exUsage = 64
+	exUsage = 2
 	// internal software error
 	exSoftware = 70
 	// system error (e.g., can't fork, mkdir failed)
@@ -935,7 +954,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Warning: could not synchronize DNS credential state: %v", err)
 		}
 	}
-	if cfg.Server.SSL.LetsEncrypt.DNSProvider != "" && len(cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values) > 0 {
+	if cfg.Server.SSL.LetsEncrypt.DNSProvider != "" {
 		startupSSLMgr := ssl.NewSSLManager(ssl.SSLManagerConfig{
 			EncryptionKey: cfg.Server.Security.EncryptionKey,
 			LetsEncrypt: ssl.LetsEncryptConfig{
@@ -944,7 +963,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			},
 		})
 		if err := startupSSLMgr.ValidateDNSCredentials(); err != nil {
-			log.Printf("DNS-01 credential validation failed for provider %q: %v", cfg.Server.SSL.LetsEncrypt.DNSProvider, err)
+			log.Printf("ERROR: DNS-01 credential validation failed for provider %q: %v", cfg.Server.SSL.LetsEncrypt.DNSProvider, err)
 		}
 	}
 
@@ -1176,7 +1195,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					err = blMgr.Update()
 				}
 				if blLookup != nil {
-					loadErr := blLookup.LoadDirWithTypes(blDir, configuredBlocklistTypes(currentCfg))
+					loadErr := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(currentCfg), configuredBlocklistFormats(currentCfg))
 					if err == nil {
 						err = loadErr
 					}
@@ -2122,7 +2141,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Blocklist: load only the currently enabled configured sources from disk.
 	blDir := filepath.Join(*dataDir, "security", "blocklists")
 	blLookup = &blocklist.Lookup{}
-	if err := blLookup.LoadDirWithTypes(blDir, configuredBlocklistTypes(cfg)); err != nil {
+	if err := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(cfg), configuredBlocklistFormats(cfg)); err != nil {
 		log.Printf("Warning: failed to load blocklists from %s: %v", blDir, err)
 	} else {
 		srv.SetBlocklistLookup(blLookup)
@@ -2406,7 +2425,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		if slicesContainPrefix(changed, "server.security.blocklists.") && blLookup != nil {
 			blDir := filepath.Join(*dataDir, "security", "blocklists")
-			if err := blLookup.LoadDirWithTypes(blDir, configuredBlocklistTypes(newCfg)); err != nil {
+			if err := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(newCfg), configuredBlocklistFormats(newCfg)); err != nil {
 				return fmt.Errorf("reload blocklists: %w", err)
 			}
 			for _, id := range blocklistHealthIDs {
@@ -2850,6 +2869,12 @@ func contactWebhookSecrets(cfg *config.AppConfig) []contactWebhookSecret {
 		} {
 			secrets = append(secrets, contactWebhookSecret{
 				key: "server.contact." + role.name + ".webhooks." + channel + "_secret", url: values[0], secret: values[1],
+			})
+		}
+		for channel, transport := range role.cfg.Webhooks.Custom {
+			secrets = append(secrets, contactWebhookSecret{
+				key: "server.contact." + role.name + ".webhooks." + channel + "_secret",
+				url: transport.URL, secret: transport.Secret,
 			})
 		}
 	}

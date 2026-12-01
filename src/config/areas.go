@@ -208,9 +208,12 @@ func configDropInValues(path string) (map[string]bool, error) {
 	}
 	values := make(map[string]bool)
 	for _, dropin := range dropins {
-		source, readErr := readConfigSource(dropin)
+		source, readErr := readConfigDropIn(dropin)
 		if readErr != nil {
 			return nil, readErr
+		}
+		if source.ignored {
+			continue
 		}
 		collectConfigLeafPaths(source.node.Content[0], "", values)
 	}

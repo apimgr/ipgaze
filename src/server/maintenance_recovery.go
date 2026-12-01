@@ -70,8 +70,8 @@ func (s *Server) notifyMaintenanceRecovered() {
 		}
 		if err := s.emailMgr.SendTemplate("maintenance_recovered", []string{s.config.Server.Contact.Admin.Email}, map[string]string{
 			"app_name": appName,
-			"message": "The operator restart restored the server. The service is healthy.",
-			"time":    time.Now().UTC().Format(time.RFC3339),
+			"message":  "The operator restart restored the server. The service is healthy.",
+			"time":     time.Now().UTC().Format(time.RFC3339),
 		}); err != nil {
 			log.Printf("maintenance: recovery notification failed: %v", err)
 			return
@@ -92,12 +92,12 @@ func (s *Server) notifyMaintenanceEvent(event, message string) {
 	}
 	if err := s.emailMgr.SendLocalizedTemplate("security_alert", s.config.Lang, []string{s.config.Server.Contact.Admin.Email}, map[string]string{
 		"app_name": appName,
-		"app_url": s.config.Server.BaseURL,
-		"fqdn": s.config.Server.FQDN,
-		"event": event,
-		"ip": "",
-		"message": message,
-		"time": time.Now().UTC().Format(time.RFC3339),
+		"app_url":  s.config.Server.BaseURL,
+		"fqdn":     s.config.Server.FQDN,
+		"event":    event,
+		"ip":       "",
+		"message":  message,
+		"time":     time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
 		log.Printf("maintenance: notification %s failed: %v", event, err)
 	}

@@ -382,6 +382,18 @@ func TestDefaultConfig_I18nDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadConfigAvailableLanguages(t *testing.T) {
+	resetGlobals()
+	path := writeTempYAML(t, "server:\n  i18n:\n    available_languages: [en, ar]\n")
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Server.I18n.AvailableLanguages; len(got) != 2 || got[0] != "en" || got[1] != "ar" {
+		t.Fatalf("available languages = %v, want [en ar]", got)
+	}
+}
+
 func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	p := cfg.Server.Privacy
@@ -513,6 +525,33 @@ func TestValidateOperatorSecurityConfigRejectsLookupFieldRestrictions(t *testing
 	cfg.Server.GeoIP.ContentRestrictions = map[string][]string{"US": {"lookup.city"}}
 	if err := validateOperatorSecurityConfig(cfg); err == nil || !strings.Contains(err.Error(), "public content entities") {
 		t.Fatalf("lookup-field restrictions error = %v, want missing public content entities", err)
+	}
+}
+
+func TestValidateOperatorSecurityConfigBlocklistFormats(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, format string
+		valid              bool
+	}{
+		{name: "default auto", kind: "ip", valid: true},
+		{name: "hosts for ip", kind: "ip", format: "hosts", valid: true},
+		{name: "cidr for ip", kind: "ip", format: "cidr", valid: true},
+		{name: "hosts for domain", kind: "domain", format: "hosts"},
+		{name: "unknown format", kind: "ip", format: "hostsfile"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.Security.Blocklists.ExtraSources = []BlocklistSourceConfig{{
+				ID: "my-list", Type: tc.kind, URL: "https://example.test/list.txt", Format: tc.format,
+			}}
+			err := validateOperatorSecurityConfig(cfg)
+			if tc.valid && err != nil {
+				t.Fatalf("valid format rejected: %v", err)
+			}
+			if !tc.valid && err == nil {
+				t.Fatal("invalid format accepted")
+			}
+		})
 	}
 }
 
@@ -1442,16 +1481,14 @@ func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 	}
 }
 
-func TestLoadConfigDropInsRejectNullDuplicatesAndUnsafePermissions(t *testing.T) {
+func TestLoadConfigDropInsDefaultNullDuplicateAndInvalidTypes(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		body string
-		mode os.FileMode
-		want string
 	}{
-		{name: "null", body: "server:\n  branding: null\n", mode: 0o600, want: "server.branding"},
-		{name: "duplicate", body: "server:\n  port: 1\n  port: 2\n", mode: 0o600, want: "duplicate configuration key server.port"},
-		{name: "type", body: "server:\n  rate_limit:\n    global_burst: []\n", mode: 0o600, want: "key server.rate_limit.global_burst"},
+		{name: "null", body: "server:\n  branding: null\n"},
+		{name: "duplicate", body: "server:\n  port: 1\n  port: 2\n"},
+		{name: "type", body: "server:\n  rate_limit:\n    global_burst: []\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -1464,15 +1501,27 @@ func TestLoadConfigDropInsRejectNullDuplicatesAndUnsafePermissions(t *testing.T)
 				t.Fatal(err)
 			}
 			dropin := filepath.Join(dropinDir, "10-invalid.yml")
-			if err := os.WriteFile(dropin, []byte(test.body), test.mode); err != nil {
+			if err := os.WriteFile(dropin, []byte(test.body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(dropin, test.mode); err != nil {
-				t.Fatal(err)
+			cfg, err := LoadConfigFromFile(path)
+			if err != nil {
+				t.Fatalf("LoadConfigFromFile: %v", err)
 			}
-			_, err := LoadConfigFromFile(path)
-			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), dropin) {
-				t.Fatalf("LoadConfigFromFile error = %v, want path and %q", err, test.want)
+			defaults := DefaultConfig()
+			switch test.name {
+			case "null":
+				if cfg.Server.Branding.Title != defaults.Server.Branding.Title {
+					t.Errorf("branding title = %q, want default %q", cfg.Server.Branding.Title, defaults.Server.Branding.Title)
+				}
+			case "duplicate":
+				if cfg.Server.Port != defaults.Server.Port {
+					t.Errorf("port = %q, want default %q", cfg.Server.Port, defaults.Server.Port)
+				}
+			case "type":
+				if cfg.Server.RateLimit.GlobalBurst != defaults.Server.RateLimit.GlobalBurst {
+					t.Errorf("global burst = %d, want default %d", cfg.Server.RateLimit.GlobalBurst, defaults.Server.RateLimit.GlobalBurst)
+				}
 			}
 		})
 	}
@@ -1814,7 +1863,10 @@ func TestSaveGeneratedRuntimeSecrets(t *testing.T) {
 		t.Fatalf("LoadConfigFromFile: %v", err)
 	}
 	cfg.Server.Metrics.Auth.Tokens = MetricsTokensConfig{Prometheus: "prom-token", Grafana: "grafana-token", Loki: "loki-token"}
-	cfg.Server.Contact.General.Webhooks = WebhooksConfig{Discord: "https://example.com/hook", DiscordSecret: "hook-secret"}
+	cfg.Server.Contact.General.Webhooks = WebhooksConfig{
+		Discord: "https://example.com/hook", DiscordSecret: "hook-secret",
+		Custom: map[string]WebhookTransport{"pagerduty": {URL: "https://events.example/pagerduty", Secret: "custom-hook-secret"}},
+	}
 	if err := SaveGeneratedRuntimeSecrets(); err != nil {
 		t.Fatalf("SaveGeneratedRuntimeSecrets: %v", err)
 	}
@@ -1822,13 +1874,74 @@ func TestSaveGeneratedRuntimeSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"prom-token", "grafana-token", "loki-token", "hook-secret"} {
+	for _, want := range []string{"prom-token", "grafana-token", "loki-token", "https://example.com/hook", "hook-secret", "https://events.example/pagerduty", "custom-hook-secret"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("secrets.yml missing generated value %q: %s", want, data)
 		}
 	}
-	if strings.Contains(string(data), "https://example.com/hook") {
-		t.Fatal("webhook URL was written to secrets.yml")
+	if err := SaveConfigToFile(); err != nil {
+		t.Fatalf("SaveConfigToFile: %v", err)
+	}
+	serverConfig, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serverConfig), "https://events.example/pagerduty") ||
+		strings.Contains(string(serverConfig), "https://example.com/hook") {
+		t.Fatal("webhook URL was written to server.yml")
+	}
+	if strings.Contains(string(serverConfig), "custom-hook-secret") {
+		t.Fatal("custom webhook secret was written to server.yml")
+	}
+}
+
+func TestCustomWebhookTransportsDecodeResolveAndMarshal(t *testing.T) {
+	var cfg AppConfig
+	input := []byte(`server:
+  contact:
+    general:
+      webhooks:
+        pagerduty: https://events.example/general
+        pagerduty_secret: general-signing-key
+        custom_chat: https://hooks.example/chat
+        custom_chat_secret: chat-signing-key
+    admin:
+      webhooks:
+        pagerduty: https://events.example/admin
+        pagerduty_secret: admin-signing-key
+        sentry: https://hooks.example/sentry
+        sentry_secret: sentry-signing-key
+`)
+	if err := yaml.Unmarshal(input, &cfg); err != nil {
+		t.Fatalf("unmarshal custom webhook config: %v", err)
+	}
+	resolved := ResolveContactRole(&cfg, "general")
+	if got := resolved.CustomWebhooks["pagerduty"]; got.URL != "https://events.example/general" || got.Secret != "general-signing-key" {
+		t.Fatalf("resolved custom transport = %#v, want general URL and secret", got)
+	}
+	if got := resolved.CustomWebhooks["sentry"]; got.URL != "https://hooks.example/sentry" || got.Secret != "sentry-signing-key" {
+		t.Fatalf("fallback custom transport = %#v, want admin URL and secret", got)
+	}
+	encoded, err := yaml.Marshal(cfg.Server.Contact.General.Webhooks)
+	if err != nil {
+		t.Fatalf("marshal custom webhook config: %v", err)
+	}
+	for _, want := range []string{"pagerduty:", "pagerduty_secret:", "custom_chat:", "custom_chat_secret:"} {
+		if !strings.Contains(string(encoded), want) {
+			t.Errorf("marshaled custom webhook config missing %q: %s", want, encoded)
+		}
+	}
+}
+
+func TestEnsureSecretsGeneratesCustomWebhookSecret(t *testing.T) {
+	webhooks := WebhooksConfig{Custom: map[string]WebhookTransport{
+		"pagerduty": {URL: "https://events.example/hook"},
+	}}
+	if !webhooks.EnsureSecrets() {
+		t.Fatal("EnsureSecrets should generate a custom webhook signing secret")
+	}
+	if webhooks.Custom["pagerduty"].Secret == "" {
+		t.Fatal("custom webhook signing secret is empty")
 	}
 }
 

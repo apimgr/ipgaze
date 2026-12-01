@@ -5,6 +5,8 @@ package blocklist
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -39,10 +41,11 @@ const maxBlocklistAge = 72 * time.Hour
 
 // Source describes one blocklist data source.
 type Source struct {
-	Name string
-	Type string
-	URL  string
-	File string
+	Name   string
+	Type   string
+	URL    string
+	File   string
+	Format string
 }
 
 // Manager manages blocklist downloads and storage.
@@ -60,13 +63,27 @@ func NewBlocklistManager(dataDir string, sources []Source) *BlocklistManager {
 }
 
 // Update downloads all configured blocklist sources. Errors are logged but not fatal.
-func (m *BlocklistManager) Update() error {
+func (m *BlocklistManager) Update(force ...bool) error {
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return fmt.Errorf("blocklist: create dir: %w", err)
 	}
 	client := tor.NewHTTPClient(2 * time.Minute)
 	var lastErr error
 	for _, src := range m.sources {
+		if len(force) == 0 || !force[0] {
+			allowed, err := m.updateAllowed(src)
+			if err != nil {
+				lastErr = errors.Join(lastErr, err)
+				continue
+			}
+			if !allowed {
+				continue
+			}
+		}
+		if err := m.recordUpdateAttempt(src); err != nil {
+			lastErr = errors.Join(lastErr, fmt.Errorf("blocklist %s: record update attempt: %w", src.Name, err))
+			continue
+		}
 		if err := m.download(client, src); err != nil {
 			log.Printf("blocklist: failed to download %s: %v", src.Name, err)
 			lastErr = err
@@ -103,6 +120,10 @@ func (l *Lookup) LoadDir(dir string) error {
 }
 
 func (l *Lookup) LoadDirWithTypes(dir string, sourceTypes map[string]string) error {
+	return l.LoadDirWithConfig(dir, sourceTypes, nil)
+}
+
+func (l *Lookup) LoadDirWithConfig(dir string, sourceTypes, sourceFormats map[string]string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -138,6 +159,10 @@ func (l *Lookup) LoadDirWithTypes(dir string, sourceTypes map[string]string) err
 		scanner := bufio.NewScanner(f)
 		entries := 0
 		domainSource := sourceTypes != nil && sourceTypes[key] == "domain"
+		format := "auto"
+		if sourceFormats != nil && sourceFormats[key] != "" {
+			format = sourceFormats[key]
+		}
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
@@ -164,6 +189,18 @@ func (l *Lookup) LoadDirWithTypes(dir string, sourceTypes map[string]string) err
 					}
 					domains = append(domains, domain)
 					domainSources[domain] = append(domainSources[domain], key)
+					entries++
+				} else {
+					skipped[key]++
+				}
+			} else if format == "cidr" {
+				if !strings.Contains(line, "/") {
+					skipped[key]++
+					continue
+				}
+				_, ipnet, err := net.ParseCIDR(line)
+				if err == nil {
+					nets = append(nets, ipnet)
 					entries++
 				} else {
 					skipped[key]++
@@ -373,6 +410,30 @@ func (l *Lookup) HasData() bool {
 	return len(l.nets) > 0 || len(l.singles) > 0 || len(l.domains) > 0
 }
 
+func (m *BlocklistManager) updateMarker(src Source) string {
+	digest := sha256.Sum256([]byte(src.Name))
+	return filepath.Join(m.dataDir, ".attempt-"+hex.EncodeToString(digest[:8]))
+}
+
+func (m *BlocklistManager) updateAllowed(src Source) (bool, error) {
+	data, err := os.ReadFile(m.updateMarker(src))
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	last, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+	if err != nil {
+		return false, fmt.Errorf("invalid update attempt marker for %s: %w", src.Name, err)
+	}
+	return time.Since(last) >= time.Hour, nil
+}
+
+func (m *BlocklistManager) recordUpdateAttempt(src Source) error {
+	return writeFileAtomic(m.updateMarker(src), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
+}
+
 func (m *BlocklistManager) download(client *http.Client, src Source) error {
 	resp, err := client.Get(src.URL)
 	if err != nil {
@@ -392,7 +453,7 @@ func (m *BlocklistManager) download(client *http.Client, src Source) error {
 	if err != nil {
 		return err
 	}
-	valid, skipped, err := countValidEntries(data, src.Type)
+	valid, skipped, err := countValidEntries(data, src.Type, src.Format)
 	if err != nil {
 		return fmt.Errorf("blocklist %s is malformed: %w", src.Name, err)
 	}
@@ -406,7 +467,11 @@ func (m *BlocklistManager) download(client *http.Client, src Source) error {
 	return writeFileAtomic(dest, data, 0o644)
 }
 
-func countValidEntries(data []byte, sourceType string) (int, int, error) {
+func countValidEntries(data []byte, sourceType string, formats ...string) (int, int, error) {
+	format := "auto"
+	if len(formats) > 0 && formats[0] != "" {
+		format = formats[0]
+	}
 	valid, skipped := 0, 0
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {
@@ -414,8 +479,16 @@ func countValidEntries(data []byte, sourceType string) (int, int, error) {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
-		if index := strings.IndexAny(line, " \t;"); index >= 0 {
-			line = strings.TrimSpace(line[:index])
+		if format != "hosts" {
+			if index := strings.IndexAny(line, " \t;"); index >= 0 {
+				line = strings.TrimSpace(line[:index])
+			}
+		} else {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			line = fields[0]
 		}
 		if sourceType == "domain" {
 			wildcard := strings.HasPrefix(line, "*.")
@@ -430,7 +503,17 @@ func countValidEntries(data []byte, sourceType string) (int, int, error) {
 			}
 			continue
 		}
-		if strings.Contains(line, "/") {
+		if format == "cidr" {
+			if strings.Contains(line, "/") {
+				if _, _, err := net.ParseCIDR(line); err == nil {
+					valid++
+				} else {
+					skipped++
+				}
+			} else {
+				skipped++
+			}
+		} else if strings.Contains(line, "/") {
 			if _, _, err := net.ParseCIDR(line); err == nil {
 				valid++
 			} else {

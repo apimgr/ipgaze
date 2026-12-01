@@ -1389,6 +1389,9 @@ func (s *Server) buildHandler() http.Handler {
 	if s.cacheBackend != nil {
 		s.HealthHandler.CachePing = s.cacheBackend.Ping
 	}
+	if s.rateLimiter != nil {
+		s.HealthHandler.CacheFallback = s.rateLimiter.CacheFallbackActive
+	}
 	s.HealthHandler.Stats = s.HealthStats
 	// Project identity and GeoIP status for the health response (AI.md PART 13:
 	// project.* from branding config; GeoIP is always active.
@@ -1396,7 +1399,15 @@ func (s *Server) buildHandler() http.Handler {
 		s.HealthHandler.ProjectName = s.config.Server.Branding.Title
 		s.HealthHandler.ProjectTagline = s.config.Server.Branding.Tagline
 		s.HealthHandler.ProjectDescription = s.config.Server.Branding.Description
-		s.HealthHandler.GeoIPEnabled = true
+		s.HealthHandler.DBType = s.config.Server.Database.Driver
+		s.HealthHandler.DBLocality = "local"
+		switch s.config.Server.Database.Driver {
+		case "libsql", "turso":
+			s.HealthHandler.DBType = "libsql"
+			s.HealthHandler.DBLocality = "remote"
+		case "sqlite", "sqlite2", "sqlite3", "":
+			s.HealthHandler.DBType = "sqlite"
+		}
 	}
 
 	// Initialize CacheHandler if not already set

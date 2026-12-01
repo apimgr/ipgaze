@@ -1295,6 +1295,7 @@
     "checks_heading": "健康检查",
     "column_component": "组件",
     "check_database": "数据库",
+    "cache_fallback": "缓存回退",
     "check_cache": "缓存",
     "check_disk": "磁盘",
     "check_scheduler": "调度器",

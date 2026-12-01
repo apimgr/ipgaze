@@ -4,11 +4,11 @@ import "testing"
 
 func TestNeedsInitialSecurityDataUpdate(t *testing.T) {
 	tests := []struct {
-		name          string
-		cveStatus     string
-		trivyStatus   string
-		trivyEnabled  bool
-		want          bool
+		name         string
+		cveStatus    string
+		trivyStatus  string
+		trivyEnabled bool
+		want         bool
 	}{
 		{name: "missing CVE data", cveStatus: "degraded", trivyStatus: "ok", want: true},
 		{name: "missing enabled Trivy data", cveStatus: "ok", trivyStatus: "degraded", trivyEnabled: true, want: true},

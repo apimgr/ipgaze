@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,14 @@ type testRateWindow struct {
 	count    int64
 	previous int64
 	start    int64
+}
+
+type unavailableRateLimitWindowCounter struct{}
+
+func (unavailableRateLimitWindowCounter) SupportsRateLimitWindow() bool { return true }
+
+func (unavailableRateLimitWindowCounter) RateLimitWindow(context.Context, string, time.Time, time.Duration, int, bool) (int64, time.Time, error) {
+	return 0, time.Time{}, errors.New("cache unavailable")
 }
 
 func (c *testRateLimitWindowCounter) SupportsRateLimitWindow() bool { return true }
@@ -82,6 +91,40 @@ func TestRateLimiterUsesExternalSlidingWindowCounter(t *testing.T) {
 	limiter.RecordAuthFailure("192.0.2.20")
 	if blocked, retry := limiter.AuthFailureBlocked("192.0.2.20"); !blocked || retry <= 0 {
 		t.Fatalf("external-cache auth lockout = %v, retry=%v; want blocked with positive retry", blocked, retry)
+	}
+}
+
+func TestRateLimiterFallsBackToMemoryAndRestoresFromDatabase(t *testing.T) {
+	database := newAbuseTestDB(t)
+	cfg := DefaultRateLimitConfig()
+	cfg.Read = RateLimitBucket{Limit: 1, Window: time.Minute}
+	cfg.Global = RateLimitBucket{Limit: 5, Window: time.Minute}
+	secret := bytes.Repeat([]byte{0x42}, 32)
+	limiter := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	limiter.SetDB(database)
+	limiter.SetIdentitySecret(secret)
+	limiter.SetWindowCounter(unavailableRateLimitWindowCounter{})
+
+	if !limiter.allowPersisted(rateClassRead, "ip:192.0.2.44") {
+		t.Fatal("first request should be allowed after switching to the local counter")
+	}
+	if !limiter.CacheFallbackActive() {
+		t.Fatal("external counter failure should report active cache fallback")
+	}
+	if limiter.allowPersisted(rateClassRead, "ip:192.0.2.44") {
+		t.Fatal("second request should be blocked by the local counter")
+	}
+	limiter.Stop()
+
+	restarted := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	restarted.SetDB(database)
+	restarted.SetIdentitySecret(secret)
+	defer restarted.Stop()
+	if restarted.CacheFallbackActive() {
+		t.Fatal("database-backed counter should not report external-cache fallback after restart")
+	}
+	if restarted.allowPersisted(rateClassRead, "ip:192.0.2.44") {
+		t.Fatal("restarted limiter should seed its local window from the last database flush")
 	}
 }
 

@@ -106,17 +106,17 @@ type HealthCheckPageRow struct {
 
 // HealthHandler handles health check routes
 type HealthHandler struct {
-	Version   string
-	CommitID  string
-	BuildDate string
-	Mode      string
-	StartTime time.Time
+	Version    string
+	CommitID   string
+	BuildDate  string
+	DBType     string
+	DBLocality string
+	Mode       string
+	StartTime  time.Time
 	// Project branding
 	ProjectName        string
 	ProjectTagline     string
 	ProjectDescription string
-	// Feature flags
-	GeoIPEnabled bool
 	// TorStatus is optional; nil means Tor not configured or binary not found.
 	TorStatus TorStatusProvider
 	// I2PStatus is optional; nil means I2P not enabled (opt-in, AI.md PART 31.2).
@@ -130,7 +130,8 @@ type HealthHandler struct {
 	DBRequired bool
 	// CachePing verifies the configured cache backend (AI.md PART 9).
 	// Nil means no cache backend was wired -> reported "ok" (nothing to probe).
-	CachePing func(ctx context.Context) error
+	CachePing     func(ctx context.Context) error
+	CacheFallback func() bool
 	// Scheduler exposes Status() for checks.scheduler (AI.md PART 18).
 	// Nil is treated as the scheduler not running -> "error".
 	Scheduler         SchedulerStatusProvider
@@ -284,12 +285,13 @@ func NewHealthHandler(version, commitID, buildDate, mode string, startTime time.
 		mode = "production"
 	}
 	return &HealthHandler{
-		Version:      version,
-		CommitID:     commitID,
-		BuildDate:    buildDate,
-		Mode:         mode,
-		StartTime:    startTime,
-		GeoIPEnabled: true,
+		Version:    version,
+		CommitID:   commitID,
+		BuildDate:  buildDate,
+		DBType:     "sqlite",
+		DBLocality: "local",
+		Mode:       mode,
+		StartTime:  startTime,
 	}
 }
 
@@ -427,10 +429,15 @@ func (h *HealthHandler) checkI2P() string {
 // error, and the server continues), so a Tor failure only degrades status —
 // it must never make the whole server report "unhealthy" and trip container
 // restart loops. A low-disk warning with no hard errors also yields "degraded".
-func getOverallStatus(checks model.ChecksInfo, degraded bool) string {
-	if checks.Database == "error" || checks.Cache == "error" ||
-		checks.Disk == "error" || checks.Scheduler == "error" {
+func getOverallStatus(checks model.ChecksInfo, degraded bool, cacheFallback ...bool) string {
+	if checks.Database == "error" || checks.Disk == "error" || checks.Scheduler == "error" {
 		return statusUnhealthy
+	}
+	if checks.Cache == "error" {
+		if len(cacheFallback) == 0 || !cacheFallback[0] {
+			return statusUnhealthy
+		}
+		degraded = true
 	}
 	for _, dataset := range checks.Datasets {
 		if dataset.Status == "error" && dataset.Critical {
@@ -546,20 +553,23 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 			Tagline:     h.ProjectTagline,
 			Description: h.ProjectDescription,
 		},
-		Status:    getOverallStatus(checks, false),
+		Status:    getOverallStatus(checks, false, h.CacheFallback != nil && h.CacheFallback()),
 		Version:   h.Version,
 		GoVersion: runtime.Version(),
 		Build: model.BuildInfo{
 			Commit: h.CommitID,
 			Date:   h.BuildDate,
 		},
-		Uptime:    formatUptime(time.Since(h.StartTime)),
-		Mode:      h.Mode,
-		Timestamp: time.Now().UTC(),
+		DBType:     h.DBType,
+		DBLocality: h.DBLocality,
+		Uptime:     formatUptime(time.Since(h.StartTime)),
+		Mode:       h.Mode,
+		Timestamp:  time.Now().UTC(),
 		Features: model.FeaturesInfo{
 			Tor:   torInfo,
 			I2P:   i2pInfo,
-			GeoIP: h.GeoIPEnabled,
+			Cache: model.CacheInfo{Fallback: h.CacheFallback != nil && h.CacheFallback()},
+			GeoIP: "active",
 		},
 		Checks: checks,
 		Stats:  model.StatsInfo{},
@@ -818,15 +828,15 @@ func writeHealthHTMLFallback(w http.ResponseWriter, r *http.Request, health mode
 	}
 	page := healthzPageData(PageData{Lang: lang, LanguageName: nativeLanguageName(lang), Dir: string(i18n.LocaleDirection(lang)), Theme: themeName, ProjectName: health.Project.Name, CSRFToken: getCSRFToken(r)}, health)
 	const source = `<!DOCTYPE html>
-<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="30"><title>{{.Health.Project.Name}} - {{t .Lang "healthz.page_title"}}</title><link rel="stylesheet" href="/static/css/common.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/theme.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/components.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/public.css?v={{.AssetStamp}}"></head>
+<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Health.Project.Name}} - {{t .Lang "healthz.page_title"}}</title><link rel="stylesheet" href="/static/css/common.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/theme.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/components.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/public.css?v={{.AssetStamp}}"></head>
 <body><a href="#main-content" class="skip-link">{{t .Lang "accessibility.skip_to_content"}}</a><a href="#navigation" class="skip-link">{{t .Lang "nav.skip_to_navigation"}}</a><input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-expanded="false" aria-controls="nav-panel"><header id="navigation" class="site-header" role="banner"><a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}">{{.ProjectName}}</a><nav class="nav-links" aria-label="{{t .Lang "nav.main_navigation"}}"><a class="nav-link" href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-toggle" aria-label="{{t .Lang "nav.toggle_navigation"}}">☰</label><div class="site-header-actions"><a href="/server/preferences" class="site-header-link" aria-label="{{t .Lang "nav.preferences"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></a><form action="/server/preferences" method="post" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="theme" value="{{nextTheme .Theme}}"><button type="submit" class="btn btn-icon theme-button" aria-label="{{t .Lang "theme.toggle"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></form></div></header><main id="main-content" role="main" class="container container-md"><header class="page-header"><h1 class="page-title">{{.Health.Project.Name}} — {{t .Lang "healthz.page_title"}}</h1><p class="page-lead">{{.Health.Project.Tagline}}</p><p>{{.Health.Project.Description}}</p></header>
 <section class="section-card" aria-labelledby="healthz-status-heading"><h2 id="healthz-status-heading">{{t .Lang "health.status"}}</h2><div class="status-banner {{.StatusClass}}" data-health-status="{{.Health.Status}}"><span class="status-icon">{{.StatusIcon}}</span><span class="status-text">{{t .Lang .StatusMessageKey}}</span></div></section>
-<section class="section-card" aria-labelledby="healthz-version-heading"><h2 id="healthz-version-heading">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2><dl class="info-list"><dt>{{t .Lang "health.version"}}</dt><dd><code>{{.Health.Version}}</code></dd><dt>{{t .Lang "health.go_version"}}</dt><dd><code>{{.Health.GoVersion}}</code></dd><dt>{{t .Lang "healthz.commit_label"}}</dt><dd><code>{{.Health.Build.Commit}}</code></dd><dt>{{t .Lang "healthz.build_date_label"}}</dt><dd><time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></dd><dt>{{t .Lang "health.uptime"}}</dt><dd>{{.UptimeText}}</dd><dt>{{t .Lang "health.mode"}}</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></dd><dt>{{t .Lang "healthz.timestamp_label"}}</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd></dl></section>
-<section class="section-card" aria-labelledby="healthz-features-heading"><h2 id="healthz-features-heading">{{t .Lang "health.features"}}</h2><ul class="feature-list"><li class="{{if .Health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">🧅 {{t .Lang "healthz.check_tor"}}: {{.TorStatusText}}{{if .Health.Features.Tor.Hostname}} - <code>{{.Health.Features.Tor.Hostname}}</code>{{end}}</li>{{if .Health.Features.I2P.Enabled}}<li class="feature-enabled">🔗 {{t .Lang "healthz.check_i2p"}}: {{.I2PStatusText}}{{if .Health.Features.I2P.Hostname}} - <code>{{.Health.Features.I2P.Hostname}}</code>{{end}} ({{.Health.Features.I2P.Provider}})</li>{{else}}<li class="feature-disabled">🔗 I2P: {{t .Lang "common.disabled"}}</li>{{end}}<li class="{{if .Health.Features.GeoIP}}feature-enabled{{else}}feature-disabled{{end}}">🌍 {{t .Lang "admin.geoip"}}</li></ul></section>
+<section class="section-card" aria-labelledby="healthz-version-heading"><h2 id="healthz-version-heading">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2><dl class="info-list"><dt>{{t .Lang "health.version"}}</dt><dd><code>{{.Health.Version}}</code></dd><dt>{{t .Lang "health.go_version"}}</dt><dd><code>{{.Health.GoVersion}}</code></dd><dt>{{t .Lang "healthz.check_database"}}</dt><dd><code>{{.Health.DBType}} ({{.Health.DBLocality}})</code></dd><dt>{{t .Lang "healthz.commit_label"}}</dt><dd><code>{{.Health.Build.Commit}}</code></dd><dt>{{t .Lang "healthz.build_date_label"}}</dt><dd><time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></dd><dt>{{t .Lang "health.uptime"}}</dt><dd>{{.UptimeText}}</dd><dt>{{t .Lang "health.mode"}}</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></dd><dt>{{t .Lang "healthz.timestamp_label"}}</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd></dl></section>
+<section class="section-card" aria-labelledby="healthz-features-heading"><h2 id="healthz-features-heading">{{t .Lang "health.features"}}</h2><ul class="feature-list"><li class="{{if .Health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">🧅 {{t .Lang "healthz.check_tor"}}: {{.TorStatusText}}{{if .Health.Features.Tor.Hostname}} - <code>{{.Health.Features.Tor.Hostname}}</code>{{end}}</li>{{if .Health.Features.I2P.Enabled}}<li class="feature-enabled">🔗 {{t .Lang "healthz.check_i2p"}}: {{.I2PStatusText}}{{if .Health.Features.I2P.Hostname}} - <code>{{.Health.Features.I2P.Hostname}}</code>{{end}} ({{.Health.Features.I2P.Provider}})</li>{{else}}<li class="feature-disabled">🔗 I2P: {{t .Lang "common.disabled"}}</li>{{end}}<li class="feature-enabled">🌍 {{t .Lang "admin.geoip"}}: {{.Health.Features.GeoIP}}</li><li>{{t .Lang "healthz.cache_fallback"}}: {{.Health.Features.Cache.Fallback}}</li></ul></section>
 <section class="section-card" aria-labelledby="healthz-components-heading"><h2 id="healthz-components-heading">{{t .Lang "health.component_status"}}</h2><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{t .Lang "healthz.column_component"}}</th><th scope="col">{{t .Lang "health.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "healthz.check_database"}}</td><td>{{.Health.Checks.Database}}</td></tr><tr><td>{{t .Lang "healthz.check_cache"}}</td><td>{{.Health.Checks.Cache}}</td></tr><tr><td>{{t .Lang "healthz.check_disk"}}</td><td>{{.Health.Checks.Disk}}</td></tr><tr><td>{{t .Lang "healthz.check_scheduler"}}</td><td>{{.Health.Checks.Scheduler}}</td></tr>{{if .Health.Checks.Tor}}<tr><td>{{t .Lang "healthz.check_tor"}}</td><td>{{.Health.Checks.Tor}}</td></tr>{{end}}{{if .Health.Checks.I2P}}<tr><td>{{t .Lang "healthz.check_i2p"}}</td><td>{{.Health.Checks.I2P}}</td></tr>{{end}}{{range .DatasetChecks}}<tr><td>{{.Label}}</td><td><span class="status {{.Class}}">{{.Status}}</span></td></tr>{{end}}</tbody></table></div></section>
 <section class="section-card" aria-labelledby="healthz-statistics-heading"><h2 id="healthz-statistics-heading">{{t .Lang "health.server_statistics"}}</h2><dl class="info-list stats-grid"><dt>{{t .Lang "health.total_requests"}}</dt><dd>{{.RequestsTotalText}}</dd><dt>{{t .Lang "health.requests_24h"}}</dt><dd>{{.Requests24hText}}</dd><dt>{{t .Lang "health.active_connections"}}</dt><dd>{{.ActiveConnectionsText}}</dd></dl></section>
 
-<p class="auto-refresh">{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time> · {{t .Lang "healthz.refreshing_in_prefix"}} 30s · <a href="/server/about">{{t .Lang "nav.about"}}</a></p></main><nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.main_navigation"}}"><a class="nav-link" href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label><footer class="site-footer" role="contentinfo"><p><a href="/server/about">{{t .Lang "nav.about"}}</a> · <a href="/server/help">{{t .Lang "nav.help"}}</a> · <a href="/server/privacy">{{t .Lang "nav.privacy"}}</a> · <a href="/server/terms">{{t .Lang "nav.terms"}}</a> · <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a> · <a href="/server/preferences#language">{{.LanguageName}}</a></p></footer></body></html>`
+<p class="auto-refresh">{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time> · <a href="/server/about">{{t .Lang "nav.about"}}</a></p></main><nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.main_navigation"}}"><label for="nav-toggle" class="nav-close" aria-label="{{t .Lang "common.close"}}">×</label><a class="nav-link" href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label><footer class="site-footer" role="contentinfo"><p><a href="/server/about">{{t .Lang "nav.about"}}</a> · <a href="/server/help">{{t .Lang "nav.help"}}</a> · <a href="/server/privacy">{{t .Lang "nav.privacy"}}</a> · <a href="/server/terms">{{t .Lang "nav.terms"}}</a> · <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a> · <a href="/server/preferences#language">{{.LanguageName}}</a></p></footer></body></html>`
 	tmpl, err := htmltemplate.New("healthz").Funcs(htmltemplate.FuncMap{"t": i18n.Translate, "tf": i18n.TranslateFormat, "nextTheme": NextTheme}).Parse(source)
 	if err != nil {
 		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.Translate(lang, "errors.server_error"), false)
@@ -867,7 +877,7 @@ func writeAPIHealthText(w http.ResponseWriter, health model.HealthResponse, code
 			_, _ = fmt.Fprintln(w, "maintenance.self_healing.next_attempt: null")
 		}
 	}
-	_, _ = fmt.Fprintf(w, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\nuptime: %s\nmode: %s\ntimestamp: %s\n", health.Version, health.GoVersion, health.Build.Commit, health.Build.Date, health.Uptime, health.Mode, health.Timestamp.Format(time.RFC3339))
+	_, _ = fmt.Fprintf(w, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\ndb_type: %s\ndb_locality: %s\nuptime: %s\nmode: %s\ntimestamp: %s\n", health.Version, health.GoVersion, health.Build.Commit, health.Build.Date, health.DBType, health.DBLocality, health.Uptime, health.Mode, health.Timestamp.Format(time.RFC3339))
 	_, _ = fmt.Fprintf(w, "features.tor: %s", health.Features.Tor.Status)
 	if health.Features.Tor.Hostname != "" {
 		_, _ = fmt.Fprintf(w, " %s", health.Features.Tor.Hostname)
@@ -878,11 +888,7 @@ func writeAPIHealthText(w http.ResponseWriter, health model.HealthResponse, code
 		_, _ = fmt.Fprintf(w, " %s", health.Features.I2P.Hostname)
 	}
 	_, _ = fmt.Fprintf(w, " provider=%s state=%s\n", health.Features.I2P.Provider, health.Features.I2P.State)
-	geoip := "disabled"
-	if health.Features.GeoIP {
-		geoip = "enabled"
-	}
-	_, _ = fmt.Fprintf(w, "features.geoip: %s\nchecks.database: %s\nchecks.cache: %s\nchecks.disk: %s\nchecks.scheduler: %s\n", geoip, health.Checks.Database, health.Checks.Cache, health.Checks.Disk, health.Checks.Scheduler)
+	_, _ = fmt.Fprintf(w, "features.cache.fallback: %t\nfeatures.geoip: %s\nchecks.database: %s\nchecks.cache: %s\nchecks.disk: %s\nchecks.scheduler: %s\n", health.Features.Cache.Fallback, health.Features.GeoIP, health.Checks.Database, health.Checks.Cache, health.Checks.Disk, health.Checks.Scheduler)
 	if health.Checks.Tor != "" {
 		_, _ = fmt.Fprintf(w, "checks.tor: %s\n", health.Checks.Tor)
 	}
@@ -913,6 +919,7 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	w.Header().Set("Content-Type", textMediaType)
 	w.WriteHeader(code)
 	_, _ = fmt.Fprintf(w, "%s - %s\n\n%s: %s\n%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s %s\n\n%s\n", health.Project.Name, health.Project.Tagline, i18n.Translate(lang, "health.status"), statusLabel, i18n.Translate(lang, "health.version"), health.Version, i18n.Translate(lang, "health.build"), health.Build.Commit, frontendTimestampString(health.Build.Date), i18n.Translate(lang, "health.go_version"), health.GoVersion, i18n.Translate(lang, "health.uptime"), frontendDuration(health.Uptime), i18n.Translate(lang, "health.mode"), health.Mode, i18n.Translate(lang, "health.last_checked"), frontendTimestamp(health.Timestamp), i18n.Translate(lang, "health.features"))
+	_, _ = fmt.Fprintf(w, "  %s: %s (%s)\n", i18n.Translate(lang, "healthz.check_database"), health.DBType, health.DBLocality)
 	if health.PendingRestart {
 		_, _ = fmt.Fprintf(w, "  %s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(health.RestartReason, ", "))
 	}
@@ -952,10 +959,7 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	} else {
 		_, _ = fmt.Fprintf(w, "  %s: %s\n", i18n.Translate(lang, "healthz.check_i2p"), i18n.Translate(lang, "common.disabled"))
 	}
-	featureState := i18n.Translate(lang, "common.disabled")
-	if health.Features.GeoIP {
-		featureState = i18n.Translate(lang, "common.enabled")
-	}
+	featureState := health.Features.GeoIP
 	_, _ = fmt.Fprintf(w, "  %s: %s\n\n%s\n", i18n.Translate(lang, "admin.geoip"), featureState, i18n.Translate(lang, "health.component_status"))
 	checks := []struct{ name, value string }{
 		{i18n.Translate(lang, "healthz.check_database"), health.Checks.Database},

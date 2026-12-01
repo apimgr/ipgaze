@@ -64,11 +64,23 @@ func sanitizeLogQuery(rawQuery string) string {
 
 func isSensitiveLogQueryKey(key string) bool {
 	switch strings.ToLower(strings.ReplaceAll(key, "-", "_")) {
-	case "token", "security_id", "access_token", "api_key", "apikey", "csrf_token", "password", "secret":
+	case "token", "session", "code", "key", "password", "secret", "auth", "pwd", "api_key", "apikey", "access_token", "refresh_token", "security_id", "csrf_token":
 		return true
 	default:
 		return false
 	}
+}
+
+func sanitizeLogURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return sanitizeLogValue(raw)
+	}
+	parsed.RawQuery = sanitizeLogQuery(parsed.RawQuery)
+	if parsed.User != nil {
+		parsed.User = url.User("xxxxx")
+	}
+	return sanitizeLogValue(parsed.String())
 }
 
 func requestURIForLog(r *http.Request) string {
@@ -312,6 +324,7 @@ func (t *timingResponseWriter) Write(b []byte) (int, error) {
 func (t *timingResponseWriter) flush() {
 	dst := t.wrapped.Header()
 	for k, vv := range t.headerMap {
+		dst.Del(k)
 		for _, v := range vv {
 			dst.Add(k, v)
 		}

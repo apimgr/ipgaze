@@ -1295,6 +1295,7 @@
     "checks_heading": "ヘルスチェック",
     "column_component": "コンポーネント",
     "check_database": "データベース",
+    "cache_fallback": "キャッシュのフォールバック",
     "check_cache": "キャッシュ",
     "check_disk": "ディスク",
     "check_scheduler": "スケジューラー",

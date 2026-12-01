@@ -7,10 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
-	"github.com/apimgr/ipgaze/src/server/metrics"
 )
 
 func TestIsLoopback_True(t *testing.T) {
@@ -249,38 +247,26 @@ func TestGrafanaDashboardHandler_ImportableJSON(t *testing.T) {
 	}
 }
 
-func TestLokiStreamsHandler_ServesBufferedEntries(t *testing.T) {
-	buf := metrics.NewLogBuffer(10)
-	buf.Append(metrics.LogEntry{Time: time.Now(), Level: "info", Line: "hello"})
-
+func TestLokiDeliveryStatusHandler_ReturnsSafeStatusShape(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil)
 	w := httptest.NewRecorder()
-	LokiStreamsHandler(config.MetricsLokiConfig{MaxEntries: 10, MaxAge: "1h"}, buf, "ipgaze").ServeHTTP(w, req)
+	LokiDeliveryStatusHandler().ServeHTTP(w, req)
 
-	var payload metrics.LokiPayload
+	var payload map[string]any
 	if err := json.NewDecoder(w.Result().Body).Decode(&payload); err != nil {
-		t.Fatalf("loki payload is not valid JSON: %v", err)
+		t.Fatalf("status payload is not valid JSON: %v", err)
 	}
-	if len(payload.Streams) != 1 {
-		t.Fatalf("streams = %d, want 1", len(payload.Streams))
+	wantKeys := []string{"enabled", "state", "queue_depth", "last_success_at", "last_failure_code"}
+	if len(payload) != len(wantKeys) {
+		t.Fatalf("payload keys = %v, want exactly %v", payload, wantKeys)
 	}
-	if payload.Streams[0].Stream["level"] != "info" {
-		t.Errorf("level label = %q, want info", payload.Streams[0].Stream["level"])
+	for _, key := range wantKeys {
+		if _, ok := payload[key]; !ok {
+			t.Errorf("payload is missing %q", key)
+		}
 	}
-	if len(payload.Streams[0].Values) != 1 || payload.Streams[0].Values[0][1] != "hello" {
-		t.Errorf("values = %v, want one entry with line hello", payload.Streams[0].Values)
-	}
-}
-
-func TestLokiStreamsHandler_EmptyBufferIsEmptyStreamArray(t *testing.T) {
-	buf := metrics.NewLogBuffer(10)
-	req := httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil)
-	w := httptest.NewRecorder()
-	LokiStreamsHandler(config.MetricsLokiConfig{MaxEntries: 10, MaxAge: "1h"}, buf, "ipgaze").ServeHTTP(w, req)
-
-	body, _ := io.ReadAll(w.Result().Body)
-	if strings.TrimSpace(string(body)) != `{"streams":[]}` {
-		t.Errorf("body = %q, want {\"streams\":[]}", strings.TrimSpace(string(body)))
+	if payload["enabled"] != false || payload["state"] != "disabled" || payload["queue_depth"] != float64(0) {
+		t.Errorf("disabled payload = %v", payload)
 	}
 }
 

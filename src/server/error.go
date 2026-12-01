@@ -121,6 +121,7 @@ func (fn appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			errorLogManager.WriteError("error", detail)
 		}
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	// Resolve default message via i18n when not explicitly set
 	msg := e.Message
 	if msg == "" {

@@ -1301,6 +1301,7 @@
     "checks_heading": "Health Checks",
     "column_component": "Component",
     "check_database": "Database",
+    "cache_fallback": "Cache fallback",
     "check_cache": "Cache",
     "check_disk": "Disk",
     "check_scheduler": "Scheduler",

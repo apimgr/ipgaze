@@ -33,6 +33,27 @@ type DispatchTargets struct {
 	Pushover   WebhookTarget
 	Gotify     WebhookTarget
 	Generic    WebhookTarget
+	Custom     map[string]WebhookTarget
+}
+
+// WebhookAdapter builds a notifier for an additional configured transport.
+type WebhookAdapter func(rawURL string, signing Signing) Notifier
+
+var webhookAdapters = struct {
+	sync.RWMutex
+	items map[string]WebhookAdapter
+}{items: make(map[string]WebhookAdapter)}
+
+// RegisterWebhookAdapter registers an adapter for a custom transport name.
+// Names are matched case-insensitively; built-in transport names remain fixed.
+func RegisterWebhookAdapter(name string, adapter WebhookAdapter) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" || adapter == nil {
+		return
+	}
+	webhookAdapters.Lock()
+	webhookAdapters.items[name] = adapter
+	webhookAdapters.Unlock()
 }
 
 // backoffSchedule is the retry delay sequence for a failed webhook send, per
@@ -83,7 +104,13 @@ func buildNotifier(name, rawURL string, sign Signing) Notifier {
 	case "generic":
 		return &GenericWebhookNotifier{URL: rawURL, Signing: sign}
 	default:
-		return nil
+		webhookAdapters.RLock()
+		adapter := webhookAdapters.items[strings.ToLower(strings.TrimSpace(name))]
+		webhookAdapters.RUnlock()
+		if adapter == nil {
+			return nil
+		}
+		return adapter(rawURL, sign)
 	}
 }
 
@@ -187,6 +214,9 @@ func Dispatch(targets DispatchTargets, ev Event) {
 	send("pushover", targets.Pushover)
 	send("gotify", targets.Gotify)
 	send("generic", targets.Generic)
+	for name, target := range targets.Custom {
+		send(name, target)
+	}
 }
 
 // dispatchWithRetry sends msg via n, retrying on backoffSchedule until it

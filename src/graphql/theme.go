@@ -9,9 +9,8 @@ import (
 	"github.com/apimgr/ipgaze/src/common/theme"
 )
 
-// getGraphiQLThemeCSS binds GraphiQL's theme roles to the shared application
-// palette. All modes are included so the page theme toggle updates the tool
-// without reloading the GraphiQL application.
+// getGraphiQLThemeCSS binds GraphiQL to the shared palette and responsive
+// layout. All modes are included so the theme toggle updates without reload.
 func getGraphiQLThemeCSS(_ string) string {
 	return fmt.Sprintf(`
 html.theme-dark .graphiql-container,
@@ -27,18 +26,131 @@ html.theme-light .graphiql-container {
 }
 
 .graphiql {
-  min-width: 0;
-  max-width: 100%%;
+  direction: ltr;
+  inline-size: 100%%;
+  min-inline-size: 0;
+  max-inline-size: 100%%;
+  contain: inline-size;
+}
+
+.graphiql-container {
+  direction: ltr;
+  inline-size: 100%%;
+  min-inline-size: 0;
+  max-inline-size: 100%%;
+  contain: inline-size;
+  block-size: clamp(var(--container-sm), 68dvh, var(--container-lg));
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.graphiql-container * {
+  direction: ltr;
+  min-inline-size: 0;
+  max-inline-size: 100%%;
+}
+
+.graphiql-container .graphiql-editor.hidden {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  inline-size: 100%%;
+  min-inline-size: 0;
+  max-inline-size: 100%%;
+  block-size: 0;
   overflow: hidden;
 }
 
-.graphiql button {
-  min-width: 44px;
-  min-height: 44px;
+.graphiql-container .graphiql-main,
+.graphiql-container .graphiql-sessions,
+.graphiql-container .graphiql-session,
+.graphiql-container .graphiql-session-header,
+.graphiql-container .graphiql-session-header-right,
+.graphiql-container .graphiql-query-editor,
+.graphiql-container .graphiql-editors,
+.graphiql-container .graphiql-editor-tools,
+.graphiql-container .graphiql-editor-tool,
+.graphiql-container .graphiql-plugin {
+  min-inline-size: 0;
+  max-inline-size: 100%%;
+  flex-shrink: 1;
+}
+
+.graphiql-container .graphiql-session,
+.graphiql-container .graphiql-session-header,
+.graphiql-container .graphiql-session-header-right,
+.graphiql-container .graphiql-query-editor,
+.graphiql-container .graphiql-editor-tools {
+  flex-wrap: wrap;
+}
+
+.graphiql-container button.graphiql-un-styled,
+.graphiql-container button.graphiql-toolbar-button,
+.graphiql-container button.graphiql-execute-button,
+.graphiql-container .graphiql-session-header button,
+.graphiql-container .graphiql-editor-tools button {
+  box-sizing: border-box;
+  min-inline-size: var(--tap-target);
+  min-block-size: var(--tap-target);
+  max-inline-size: 100%%;
+  flex-shrink: 0;
+}
+
+.graphiql-container .graphiql-session {
+  flex-direction: column;
+}
+
+.graphiql-container .graphiql-editors,
+.graphiql-container .graphiql-plugin {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  inline-size: 100%%;
+  min-inline-size: 0;
+  max-inline-size: 100%%;
+}
+
+.graphiql-container .graphiql-plugin {
+  border-inline-start: 0;
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.graphiql-container .graphiql-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  inline-size: 100%%;
+}
+
+.graphiql-container .graphiql-toolbar > * + * {
+  margin-block-start: 0;
+}
+
+@media (min-width: 768px) {
+  .graphiql-container .graphiql-session {
+    flex-direction: row;
+  }
+
+  .graphiql-container .graphiql-query-editor {
+    flex-wrap: nowrap;
+  }
+
+  .graphiql-container .graphiql-plugin {
+    border-block-start: 0;
+    border-inline-start: var(--border-width) solid var(--color-border);
+  }
+
+  .graphiql-container .graphiql-toolbar {
+    display: block;
+    inline-size: var(--toolbar-width);
+  }
+
+  .graphiql-container .graphiql-toolbar > * + * {
+    margin-block-start: var(--space-2);
+  }
 }
 
 .graphiql .graphiql-logo-link {
-  min-width: 44px;
+  min-inline-size: var(--tap-target);
 }
 `, graphiqlPaletteCSS(theme.ThemePaletteDark), graphiqlPaletteCSS(theme.ThemePaletteLight), graphiqlPaletteCSS(theme.ThemePaletteLight))
 }

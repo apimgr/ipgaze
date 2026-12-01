@@ -303,13 +303,15 @@ func fakeHealth() model.HealthResponse {
 		Version:        "1.2.3",
 		GoVersion:      "go1.25.0",
 		Build:          model.BuildInfo{Commit: "abc1234", Date: "2026-01-15T10:30:00Z"},
+		DBType:         "sqlite",
+		DBLocality:     "local",
 		Uptime:         "72h13m5s",
 		Mode:           "production",
 		Timestamp:      time.Date(2026, 1, 15, 10, 30, 0, 0, time.UTC),
 		Features: model.FeaturesInfo{
 			Tor:   model.TorInfo{Enabled: true, Running: true, Status: "running", Hostname: "abc.onion"},
 			I2P:   model.I2PInfo{Enabled: false, Running: false, Status: "disabled", Hostname: "", Provider: "none"},
-			GeoIP: true,
+			GeoIP: "active",
 		},
 		Checks: model.ChecksInfo{Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok", Tor: "ok", I2P: "skipped"},
 		Stats:  model.StatsInfo{RequestsTotal: 128401, Requests24h: 4210, ActiveConns: 7},
@@ -322,8 +324,9 @@ func TestResolveHealth_MirrorsRESTHealthRecord(t *testing.T) {
 		project { name tagline description }
 		status pendingRestart restartReason version goVersion
 		build { commit date }
+		dbType dbLocality
 		uptime mode timestamp
-		features { tor { enabled running status hostname } i2p { enabled running status hostname provider } geoip }
+		features { tor { enabled running status hostname } i2p { enabled running status hostname provider } cache { fallback } geoip }
 		checks { database cache disk scheduler tor i2p }
 		stats { requestsTotal requests24h activeConnections }
 	} }`, nil)
@@ -347,6 +350,9 @@ func TestResolveHealth_MirrorsRESTHealthRecord(t *testing.T) {
 	if health["goVersion"] != "go1.25.0" {
 		t.Errorf("health.goVersion = %v, want go1.25.0", health["goVersion"])
 	}
+	if health["dbType"] != "sqlite" || health["dbLocality"] != "local" {
+		t.Errorf("health database fields = %v/%v, want sqlite/local", health["dbType"], health["dbLocality"])
+	}
 	if health["pendingRestart"] != true {
 		t.Errorf("health.pendingRestart = %v, want true", health["pendingRestart"])
 	}
@@ -364,6 +370,13 @@ func TestResolveHealth_MirrorsRESTHealthRecord(t *testing.T) {
 	i2p, ok := features["i2p"].(map[string]interface{})
 	if !ok || i2p["provider"] != "none" {
 		t.Errorf("health.features.i2p = %v, want provider none", features["i2p"])
+	}
+	cache, ok := features["cache"].(map[string]interface{})
+	if !ok || cache["fallback"] != false {
+		t.Errorf("health.features.cache = %v, want fallback false", features["cache"])
+	}
+	if features["geoip"] != "active" {
+		t.Errorf("health.features.geoip = %v, want active", features["geoip"])
 	}
 	stats, ok := health["stats"].(map[string]interface{})
 	if !ok || stats["requestsTotal"] != 128401 {

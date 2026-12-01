@@ -221,6 +221,26 @@ func TestNoJSErrorPageRenders(t *testing.T) {
 	}
 }
 
+func TestNoJSSecurityReportStatusPageRenders(t *testing.T) {
+	path, err := seedSecurityReportStatusRoute()
+	if err != nil {
+		t.Fatalf("seeding report status page for no-JS coverage: %v", err)
+	}
+	ctx := noJSTab(t)
+	var title, statusText string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+path),
+		chromedp.WaitVisible(".page-title", chromedp.ByQuery),
+		chromedp.Text(".page-title", &title, chromedp.ByQuery),
+		chromedp.Text(".section-card", &statusText, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("rendering valid report status without JavaScript: %v", err)
+	}
+	if strings.TrimSpace(title) == "" || !strings.Contains(statusText, "Received") {
+		t.Errorf("no-JS report status page is incomplete: title=%q status=%q", title, statusText)
+	}
+}
+
 func TestNoJSPublicOwnerTokenFormsWork(t *testing.T) {
 	ctx := noJSTab(t)
 	var hasOwnerControls bool

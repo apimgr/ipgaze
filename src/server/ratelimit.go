@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
@@ -127,7 +128,11 @@ type RateLimiter struct {
 	lru              *list.List
 	config           RateLimitConfig
 	db               *dbstore.Store
+	counterMu        sync.RWMutex
 	windowCounter    rateLimitWindowCounter
+	counterVersion   uint64
+	cacheFallback    atomic.Bool
+	fallbackWarned   atomic.Bool
 	identityForToken func(string, bool) (string, bool)
 	identitySecret   []byte
 	authFailures     map[string][]time.Time
@@ -220,13 +225,9 @@ func NewRateLimiter(cfg RateLimitConfig, trust *netutil.TrustResolver) *RateLimi
 
 // AuthFailureBlocked reports whether an IP has reached its failed-auth limit.
 func (rl *RateLimiter) AuthFailureBlocked(clientIP string) (bool, time.Duration) {
-	if rl.windowCounter != nil {
-		key, ok := rl.storageKey("auth_failures|ip:" + clientIP)
-		if !ok {
-			return true, rl.config.AuthFailures.effectiveWindow()
-		}
+	if rl.hasWindowBackend() {
 		now := time.Now()
-		count, oldest, err := rl.windowCounter.RateLimitWindow(context.Background(), key, now, rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit, false)
+		count, oldest, err := rl.countWindow("auth_failures|ip:"+clientIP, now, rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit, false)
 		if err != nil {
 			return true, rl.config.AuthFailures.effectiveWindow()
 		}
@@ -270,10 +271,9 @@ func (rl *RateLimiter) AuthFailureBlocked(clientIP string) (bool, time.Duration)
 
 // RecordAuthFailure adds one failed authentication to the per-IP window.
 func (rl *RateLimiter) RecordAuthFailure(clientIP string) {
-	if rl.windowCounter != nil {
-		key, ok := rl.storageKey("auth_failures|ip:" + clientIP)
-		if ok {
-			_, _, _ = rl.windowCounter.RateLimitWindow(context.Background(), key, time.Now(), rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit+1, true)
+	if rl.hasWindowBackend() {
+		if _, _, err := rl.countWindow("auth_failures|ip:"+clientIP, time.Now(), rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit+1, true); err != nil {
+			log.Printf("rate-limit failed-auth counter update failed: %v", err)
 		}
 		return
 	}
@@ -304,11 +304,50 @@ func (rl *RateLimiter) SetDB(db *dbstore.Store) {
 }
 
 func (rl *RateLimiter) SetWindowCounter(counter rateLimitWindowCounter) {
+	rl.counterMu.Lock()
+	defer rl.counterMu.Unlock()
+	rl.counterVersion++
 	if counter != nil && counter.SupportsRateLimitWindow() {
 		rl.windowCounter = counter
+		rl.cacheFallback.Store(false)
+		rl.fallbackWarned.Store(false)
 		return
 	}
 	rl.windowCounter = nil
+	rl.cacheFallback.Store(false)
+	rl.fallbackWarned.Store(false)
+}
+
+// CacheFallbackActive reports whether an external counter outage moved rate limits
+// to the local window map. It is safe to read while requests are in flight.
+func (rl *RateLimiter) CacheFallbackActive() bool {
+	return rl != nil && rl.cacheFallback.Load()
+}
+
+func (rl *RateLimiter) currentWindowCounter() (rateLimitWindowCounter, uint64) {
+	rl.counterMu.RLock()
+	counter := rl.windowCounter
+	version := rl.counterVersion
+	rl.counterMu.RUnlock()
+	return counter, version
+}
+
+func (rl *RateLimiter) hasWindowBackend() bool {
+	counter, _ := rl.currentWindowCounter()
+	return rl.db != nil || counter != nil || rl.CacheFallbackActive()
+}
+
+func (rl *RateLimiter) useMemoryFallback(version uint64) {
+	rl.counterMu.Lock()
+	if rl.windowCounter != nil && rl.counterVersion == version {
+		rl.windowCounter = nil
+		rl.counterVersion++
+		rl.cacheFallback.Store(true)
+		if rl.fallbackWarned.CompareAndSwap(false, true) {
+			log.Printf("Warning: external rate-limit cache unavailable; using in-process counters backed by the database")
+		}
+	}
+	rl.counterMu.Unlock()
 }
 
 // SetTokenIdentityResolver maps a validated Bearer token to its rate-limit subject.
@@ -341,12 +380,17 @@ func (rl *RateLimiter) storageKey(canonicalIdentityAndClass string) (string, boo
 }
 
 func (rl *RateLimiter) countWindow(key string, now time.Time, window time.Duration, threshold int, add bool) (int64, time.Time, error) {
-	if rl.windowCounter != nil {
+	counter, version := rl.currentWindowCounter()
+	if counter != nil {
 		storageKey, ok := rl.storageKey(key)
 		if !ok {
 			return 0, time.Time{}, errors.New("rate-limit identity secret unavailable")
 		}
-		return rl.windowCounter.RateLimitWindow(context.Background(), storageKey, now, window, threshold, add)
+		count, start, err := counter.RateLimitWindow(context.Background(), storageKey, now, window, threshold, add)
+		if err == nil {
+			return count, start, nil
+		}
+		rl.useMemoryFallback(version)
 	}
 	return rl.rateWindow(key, now, window, add)
 }
@@ -414,31 +458,7 @@ func (rl *RateLimiter) requestSubject(r *http.Request, class rateClass) string {
 }
 
 func (rl *RateLimiter) allowPersisted(class rateClass, subject string) bool {
-	if rl.windowCounter != nil {
-		now := time.Now()
-		keys := []struct {
-			name   string
-			bucket RateLimitBucket
-		}{{string(class), rl.config.bucketFor(class)}}
-		if class != rateClassGlobal {
-			keys = append(keys, struct {
-				name   string
-				bucket RateLimitBucket
-			}{string(rateClassGlobal), rl.config.Global})
-		}
-		for _, key := range keys {
-			storageKey, ok := rl.storageKey(key.name + "|" + subject)
-			if !ok {
-				return false
-			}
-			count, _, err := rl.windowCounter.RateLimitWindow(context.Background(), storageKey, now, key.bucket.effectiveWindow(), key.bucket.Limit+1, true)
-			if err != nil || count > int64(key.bucket.Limit) {
-				return false
-			}
-		}
-		return true
-	}
-	if rl.db == nil {
+	if !rl.hasWindowBackend() {
 		return false
 	}
 	now := time.Now()
@@ -454,7 +474,7 @@ func (rl *RateLimiter) allowPersisted(class rateClass, subject string) bool {
 	}
 	allowed := true
 	for _, key := range keys {
-		count, _, err := rl.rateWindow(key.name+"|"+subject, now, key.bucket.effectiveWindow(), true)
+		count, _, err := rl.countWindow(key.name+"|"+subject, now, key.bucket.effectiveWindow(), key.bucket.Limit+1, true)
 		if err != nil || count > int64(key.bucket.Limit) {
 			allowed = false
 		}
@@ -555,37 +575,7 @@ func (rl *RateLimiter) flushWindows() error {
 }
 
 func (rl *RateLimiter) retryAfter(class rateClass, subject string) time.Duration {
-	if rl.windowCounter != nil {
-		now := time.Now()
-		windows := []struct {
-			class  rateClass
-			bucket RateLimitBucket
-		}{{class, rl.config.bucketFor(class)}}
-		if class != rateClassGlobal {
-			windows = append(windows, struct {
-				class  rateClass
-				bucket RateLimitBucket
-			}{rateClassGlobal, rl.config.Global})
-		}
-		var retry time.Duration
-		for _, item := range windows {
-			storageKey, ok := rl.storageKey(fmt.Sprintf("%s|%s", item.class, subject))
-			if !ok {
-				return item.bucket.effectiveWindow()
-			}
-			_, oldest, err := rl.windowCounter.RateLimitWindow(context.Background(), storageKey, now, item.bucket.effectiveWindow(), item.bucket.Limit+1, false)
-			if err == nil && !oldest.IsZero() {
-				if remaining := time.Until(oldest.Add(item.bucket.effectiveWindow())); remaining > retry {
-					retry = remaining
-				}
-			}
-		}
-		if retry < time.Second {
-			return time.Second
-		}
-		return retry
-	}
-	if rl.db == nil {
+	if !rl.hasWindowBackend() {
 		return rl.config.bucketFor(class).effectiveWindow()
 	}
 	now := time.Now()
@@ -601,7 +591,7 @@ func (rl *RateLimiter) retryAfter(class rateClass, subject string) time.Duration
 	}
 	var retry time.Duration
 	for _, item := range windows {
-		count, windowStart, err := rl.rateWindow(fmt.Sprintf("%s|%s", item.class, subject), now, item.bucket.effectiveWindow(), false)
+		count, windowStart, err := rl.countWindow(fmt.Sprintf("%s|%s", item.class, subject), now, item.bucket.effectiveWindow(), item.bucket.Limit+1, false)
 		if err != nil || count <= int64(item.bucket.Limit) {
 			continue
 		}
@@ -888,7 +878,7 @@ func RateLimitMiddleware(rl *RateLimiter) func(http.Handler) http.Handler {
 			var allowed bool
 			if isI2P {
 				allowed = rl.getLimiter(clientIP, rateClassGlobal).Allow()
-			} else if rl.db != nil || rl.windowCounter != nil {
+			} else if rl.hasWindowBackend() {
 				allowed = rl.allowPersisted(class, rl.requestSubject(r, class))
 			} else {
 				allowed = rl.AllowClass(clientIP, class)

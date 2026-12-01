@@ -182,11 +182,11 @@
             />
           </div>
           <div class="code-block">
-            <pre class="code-content"><code id="command">{{.Command}}</code></pre>
+            <pre class="code-content" tabindex="0"><code id="command">{{.Command}}</code></pre>
             <button type="button" class="copy-btn" data-js-copy data-copy-command data-copy="{{.Command}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button>
           </div>
           <div id="output" class="code-block" hidden>
-            <pre class="code-content"><code></code></pre>
+            <pre class="code-content" tabindex="0"><code></code></pre>
           </div>
 
           <div class="cluster" data-js-controls hidden>
@@ -206,16 +206,16 @@
             <p>
               {{ t .Lang "index.faq_ipv4_ipv6_intro" }}
             </p>
-            <div class="code-block"><pre class="code-content"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -4 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+            <div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -4 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
             <p>{{t .Lang "index.faq_ipv4_result"}}</p>
-            <div class="code-block"><pre class="code-content"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -6 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+            <div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -6 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
             <p>{{t .Lang "index.faq_ipv6_result"}}</p>
             <h3>{{ t .Lang "index.faq_json_question" }}</h3>
             <p>
               {{ t .Lang "index.faq_json_answer_pre" }} <code>Accept: application/json</code> {{ t .Lang "index.faq_json_answer_post" }}<br />
             </p>
-            <div class="code-block"><pre class="code-content"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
-            <div class="code-block"><pre class="code-content"><code>curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+            <div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+            <div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
             <h3>{{ t .Lang "index.faq_automated_question" }}</h3>
             <p>
               {{ t .Lang "index.faq_automated_answer" }}

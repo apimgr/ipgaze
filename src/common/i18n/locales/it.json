@@ -1307,6 +1307,7 @@
     "checks_heading": "Controlli sanitari",
     "column_component": "Componente",
     "check_database": "Banca dati",
+    "cache_fallback": "Fallback della cache",
     "check_cache": "Cache",
     "check_disk": "Disco",
     "check_scheduler": "Pianificatore",

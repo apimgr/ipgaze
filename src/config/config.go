@@ -586,6 +586,13 @@ type ResolvedContact struct {
 	Pushover, PushoverSecret     string
 	Gotify, GotifySecret         string
 	Generic, GenericSecret       string
+	CustomWebhooks               map[string]WebhookTransport
+}
+
+// WebhookTransport stores one named webhook URL and its signing secret.
+type WebhookTransport struct {
+	URL    string
+	Secret string
 }
 
 // ResolveContactRole resolves the effective email and webhook set for one of
@@ -638,6 +645,18 @@ func resolveContactChain(entries ...ContactEntry) ResolvedContact {
 		if r.Generic == "" && e.Webhooks.Generic != "" {
 			r.Generic, r.GenericSecret = e.Webhooks.Generic, e.Webhooks.GenericSecret
 		}
+		for name, target := range e.Webhooks.Custom {
+			if target.URL == "" {
+				continue
+			}
+			if _, exists := r.CustomWebhooks[name]; exists {
+				continue
+			}
+			if r.CustomWebhooks == nil {
+				r.CustomWebhooks = make(map[string]WebhookTransport)
+			}
+			r.CustomWebhooks[name] = target
+		}
 	}
 	return r
 }
@@ -670,6 +689,78 @@ type WebhooksConfig struct {
 	// Generic: any HTTPS URL — POSTed JSON body per spec
 	Generic       string `yaml:"generic"`
 	GenericSecret string `yaml:"generic_secret"`
+	// Custom contains every transport not represented by the compatibility fields.
+	Custom map[string]WebhookTransport `yaml:"-" json:"-"`
+}
+
+// UnmarshalYAML accepts arbitrary transport keys while retaining named fields
+// for callers that use the legacy typed configuration API.
+func (w *WebhooksConfig) UnmarshalYAML(node *yaml.Node) error {
+	type webhookFields WebhooksConfig
+	var fields webhookFields
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	*w = WebhooksConfig(fields)
+	w.Custom = make(map[string]WebhookTransport)
+	if node.Kind != yaml.MappingNode {
+		return nil
+	}
+	known := map[string]struct{}{
+		"telegram": {}, "telegram_secret": {}, "discord": {}, "discord_secret": {},
+		"slack": {}, "slack_secret": {}, "mattermost": {}, "mattermost_secret": {},
+		"pushover": {}, "pushover_secret": {}, "gotify": {}, "gotify_secret": {},
+		"generic": {}, "generic_secret": {},
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key, value := node.Content[index].Value, node.Content[index+1]
+		if _, ok := known[key]; ok {
+			continue
+		}
+		name, secret := key, false
+		if strings.HasSuffix(key, "_secret") {
+			name = strings.TrimSuffix(key, "_secret")
+			secret = true
+		}
+		if name == "" {
+			continue
+		}
+		var text string
+		if err := value.Decode(&text); err != nil {
+			return fmt.Errorf("webhook transport %q must be a string: %w", key, err)
+		}
+		target := w.Custom[name]
+		if secret {
+			target.Secret = text
+		} else {
+			target.URL = text
+		}
+		w.Custom[name] = target
+	}
+	return nil
+}
+
+// MarshalYAML keeps arbitrary transports when the complete config is saved.
+func (w WebhooksConfig) MarshalYAML() (any, error) {
+	type webhookFields WebhooksConfig
+	base, err := yaml.Marshal(webhookFields(w))
+	if err != nil {
+		return nil, err
+	}
+	values := make(map[string]any)
+	if err := yaml.Unmarshal(base, &values); err != nil {
+		return nil, err
+	}
+	for name, target := range w.Custom {
+		if name == "" {
+			continue
+		}
+		values[name] = target.URL
+		if target.Secret != "" {
+			values[name+"_secret"] = target.Secret
+		}
+	}
+	return values, nil
 }
 
 // EnsureSecrets generates a random 32-byte hex secret for any webhook URL
@@ -692,6 +783,13 @@ func (w *WebhooksConfig) EnsureSecrets() bool {
 	for _, p := range pairs {
 		if p.url != "" && *p.secret == "" {
 			*p.secret = generateWebhookSecret()
+			changed = true
+		}
+	}
+	for name, target := range w.Custom {
+		if target.URL != "" && target.Secret == "" {
+			target.Secret = generateWebhookSecret()
+			w.Custom[name] = target
 			changed = true
 		}
 	}
@@ -1416,7 +1514,7 @@ type I2PConfig struct {
 type I18nConfig struct {
 	Enabled            bool     `yaml:"enabled"`
 	DefaultLanguage    string   `yaml:"default_language"`
-	AvailableLanguages []string `yaml:"supported"`
+	AvailableLanguages []string `yaml:"available_languages"`
 	FallbackLanguage   string   `yaml:"fallback_language"`
 }
 
@@ -1816,6 +1914,7 @@ type BlocklistSourceConfig struct {
 	ID      string `yaml:"id"`
 	Type    string `yaml:"type"`
 	URL     string `yaml:"url"`
+	Format  string `yaml:"format"`
 	Enabled *bool  `yaml:"enabled"`
 }
 
@@ -2617,6 +2716,9 @@ func migrateYamlToYml(path string) string {
 			// Rename .yaml to .yml
 			if err := os.Rename(yamlPath, path); err == nil {
 				fmt.Printf("Migrated configuration: %s -> %s\n", yamlPath, path)
+			} else {
+				slog.Warn("configuration rename skipped; using existing YAML file", "source", yamlPath, "error", err)
+				return yamlPath
 			}
 		}
 	}
@@ -2638,6 +2740,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	if err := secureConfigPermissions(path); err != nil {
 		return nil, err
 	}
+	migrationWritable := configDirectoryWritable(filepath.Dir(path))
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		cfg := DefaultConfig()
@@ -2683,7 +2786,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 			configurationMigrationDegraded.Store(true)
 			slog.Error("config: DNS credential migration failed; configuration health degraded", "error", err)
 		}
-		if changedDNS && !configurationMigrationDegraded.Load() {
+		if changedDNS && !configurationMigrationDegraded.Load() && migrationWritable {
 			if err := saveConfig(cfg, path); err != nil {
 				return nil, fmt.Errorf("failed to persist encrypted DNS credentials: %w", err)
 			}
@@ -2700,13 +2803,17 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
-	data = migrateLegacyKeys(path, data)
-	data, err = migrateLegacySecrets(path, data)
-	if err != nil {
-		return nil, err
+	if migrationWritable {
+		data = migrateLegacyKeys(path, data)
+		data, err = migrateLegacySecrets(path, data)
+		if err != nil {
+			return nil, err
+		}
+		data = migrateConfiguredSecrets(path, data)
+		data = migrateConfigAreas(path, data)
+	} else {
+		slog.Warn("configuration directory is read-only; automatic migration skipped for this start", "directory", filepath.Dir(path))
 	}
-	data = migrateConfiguredSecrets(path, data)
-	data = migrateConfigAreas(path, data)
 
 	cfg, err := parseMergedConfig(path, data)
 	if err != nil {
@@ -2717,7 +2824,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		configurationMigrationDegraded.Store(true)
 		slog.Error("config: DNS credential migration failed; configuration health degraded", "error", err)
 	}
-	if changedDNS && !configurationMigrationDegraded.Load() {
+	if changedDNS && !configurationMigrationDegraded.Load() && migrationWritable {
 		if err := saveConfig(cfg, path); err != nil {
 			return nil, fmt.Errorf("failed to persist encrypted DNS credentials: %w", err)
 		}
@@ -3371,12 +3478,22 @@ func validateOperatorSecurityConfig(cfg *AppConfig) error {
 	seen := map[string]bool{"firehol_level1": true}
 	for _, source := range cfg.Server.Security.Blocklists.ExtraSources {
 		id := strings.TrimSpace(source.ID)
-		if id == "" || !regexp.MustCompile(`^[a-z0-9_]+$`).MatchString(id) || seen[id] {
+		if id == "" || !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`).MatchString(id) || seen[id] {
 			return fmt.Errorf("security.blocklists.extra_sources has invalid or duplicate id %q", source.ID)
 		}
 		seen[id] = true
 		if source.Type != "ip" && source.Type != "domain" {
 			return fmt.Errorf("security.blocklists.extra_sources[%s].type must be ip or domain", id)
+		}
+		format := source.Format
+		if format == "" {
+			format = "auto"
+		}
+		if format != "auto" && format != "plain" && format != "cidr" && format != "hosts" {
+			return fmt.Errorf("security.blocklists.extra_sources[%s].format must be auto, plain, cidr, or hosts", id)
+		}
+		if (format == "cidr" || format == "hosts") && source.Type != "ip" {
+			return fmt.Errorf("security.blocklists.extra_sources[%s].format %s requires type ip", id, format)
 		}
 		parsed, parseErr := url.Parse(source.URL)
 		if parseErr != nil || parsed.Scheme != "https" || parsed.Host == "" {
@@ -3561,15 +3678,26 @@ func saveGeneratedSecrets(cfg *AppConfig, path string, saveToken, saveEncryption
 		"general":  cfg.Server.Contact.General.Webhooks,
 	} {
 		fields := map[string]string{
+			"telegram":          webhooks.Telegram,
 			"telegram_secret":   webhooks.TelegramSecret,
+			"discord":           webhooks.Discord,
 			"discord_secret":    webhooks.DiscordSecret,
+			"slack":             webhooks.Slack,
 			"slack_secret":      webhooks.SlackSecret,
+			"mattermost":        webhooks.Mattermost,
 			"mattermost_secret": webhooks.MattermostSecret,
+			"pushover":          webhooks.Pushover,
 			"pushover_secret":   webhooks.PushoverSecret,
+			"gotify":            webhooks.Gotify,
 			"gotify_secret":     webhooks.GotifySecret,
+			"generic":           webhooks.Generic,
 			"generic_secret":    webhooks.GenericSecret,
 		}
-		if !hasWebhookSecret(fields) {
+		for name, transport := range webhooks.Custom {
+			fields[name] = transport.URL
+			fields[name+"_secret"] = transport.Secret
+		}
+		if !hasWebhookValues(fields) {
 			continue
 		}
 		contact, _ := server["contact"].(map[string]any)
@@ -3630,9 +3758,9 @@ func saveGeneratedSecrets(cfg *AppConfig, path string, saveToken, saveEncryption
 	return syncDirectory(filepath.Dir(path))
 }
 
-func hasWebhookSecret(values map[string]string) bool {
-	for key, value := range values {
-		if strings.HasSuffix(key, "_secret") && value != "" {
+func hasWebhookValues(values map[string]string) bool {
+	for _, value := range values {
+		if value != "" {
 			return true
 		}
 	}
@@ -3715,11 +3843,7 @@ func isSecretConfigKey(path string) bool {
 		return true
 	}
 	if strings.Contains(path, ".webhooks.") {
-		for _, channel := range []string{"telegram", "discord", "slack", "mattermost", "pushover", "gotify", "generic"} {
-			if strings.HasSuffix(path, "."+channel) || strings.HasSuffix(path, "."+channel+"_secret") {
-				return true
-			}
-		}
+		return true
 	}
 	return strings.Contains(path, ".providers.") && (strings.HasSuffix(path, ".bind_password") || strings.HasSuffix(path, ".client_secret"))
 }
@@ -4163,7 +4287,11 @@ func formatBlocklists(cfg BlocklistsConfig) string {
 	out.WriteByte('\n')
 	for _, source := range cfg.ExtraSources {
 		enabled := source.Enabled == nil || *source.Enabled
-		fmt.Fprintf(&out, "        - id: %q\n          type: %q\n          url: %q\n          enabled: %t\n", source.ID, source.Type, source.URL, enabled)
+		format := source.Format
+		if format == "" {
+			format = "auto"
+		}
+		fmt.Fprintf(&out, "        - id: %q\n          type: %q\n          url: %q\n          format: %q\n          enabled: %t\n", source.ID, source.Type, source.URL, format, enabled)
 	}
 	return out.String()
 }

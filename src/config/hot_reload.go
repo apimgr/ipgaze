@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -110,7 +111,7 @@ func (m *ConfigManager) checkFileChanges() {
 		return
 	}
 
-	newCfg, err := loadConfigFromFile(m.configPath)
+	newCfg, err := loadConfigFromFileForReload(m.configPath)
 	if err != nil {
 		log.Printf("config: file parse error: %v", err)
 		return
@@ -124,9 +125,30 @@ func (m *ConfigManager) checkFileChanges() {
 // loadConfigFromFile merges server.yml and ordered yaml.d/ overlays into an
 // AppConfig seeded with embedded defaults.
 func loadConfigFromFile(path string) (*AppConfig, error) {
+	return loadConfigFromFileMode(path, false)
+}
+
+func loadConfigFromFileForReload(path string) (*AppConfig, error) {
+	return loadConfigFromFileMode(path, true)
+}
+
+func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	dropins, err := configDropInPaths(filepath.Join(filepath.Dir(path), "yaml.d"))
+	if err != nil {
+		return nil, err
+	}
+	for _, dropin := range dropins {
+		source, readErr := readConfigDropIn(dropin)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if source.ignored || (rejectInvalidDropIns && source.invalidValue) {
+			return nil, fmt.Errorf("configuration drop-in %s is invalid; retaining last good configuration", dropin)
+		}
 	}
 	cfg, err := parseMergedConfig(path, data)
 	if err != nil {

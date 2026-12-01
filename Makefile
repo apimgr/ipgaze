@@ -87,7 +87,7 @@ GO_TEST_TIMEOUT ?= 30m
 # CGO_ENABLED=0 and GOFLAGS=-buildvcs=false are casjaysdev/go:latest defaults; set explicitly for clarity
 
 .DEFAULT_GOAL := help
-.PHONY: build test release docker perf-capacity perf-soak clean help
+.PHONY: build test release docker clean help
 
 # =============================================================================
 # BUILD - Build all platforms + local binary (via Docker with cached modules)
@@ -207,7 +207,7 @@ test:
 		shellcheck tests/*.sh && \
 		shfmt -d tests/*.sh && \
 		mkdir -p \$$TEST_ROOT/data && \
-		go test -timeout $(GO_TEST_TIMEOUT) -v -cover ./... -args -test.gocoverdir=\$$TEST_ROOT/data && \
+		go test -timeout $(GO_TEST_TIMEOUT) -v -cover ./src/... -args -test.gocoverdir=\$$TEST_ROOT/data && \
 		go tool covdata textfmt -i=\$$TEST_ROOT/data -o=\$$TEST_ROOT/coverage.out && \
 		COVERAGE=\$$(go tool cover -func=\$$TEST_ROOT/coverage.out | grep total | awk '{print \$$3}' | sed 's/%//') && \
 		echo \"Coverage: \$$COVERAGE%\" && \
@@ -217,58 +217,6 @@ test:
 		echo \"Tests complete - Coverage: \$$COVERAGE% (>= 60% required) ✓\""
 	@./tests/run_tests.sh
 endif
-
-# =============================================================================
-# PERFORMANCE - Explicit connection-capacity and 24-hour soak runs
-# =============================================================================
-# These targets are manual acceptance runs and are never part of `make test`.
-PERF_CONNECTIONS ?= 500000
-PERF_IDLE_TIMEOUT ?= 120s
-PERF_CAPACITY_HOLD ?= 1m
-PERF_SOAK_HOLD ?= 24h
-PERF_SOAK_IDLE_TIMEOUT ?= 25h
-PERF_MEMORY ?= 32g
-PERF_CPUS ?= 16
-PERF_CPU_SHARES ?= 512
-PERF_TIMEOUT ?= 3600
-PERF_SOAK_TIMEOUT ?= 90000
-PERF_DOCKER_RUN = timeout -k 30 $(PERF_TIMEOUT) docker run --rm --no-healthcheck \
-	--name $(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n') \
-	--memory=$(PERF_MEMORY) --cpus=$(PERF_CPUS) --cpu-shares=$(PERF_CPU_SHARES) \
-	--ulimit nofile=1048576:1048576 \
-	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
-	-v $(CURDIR):/app \
-	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
-	-v $(GO_BUILD):/usr/local/share/go/cache \
-	-w /app \
-	-e CGO_ENABLED=0 \
-	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
-	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
-	-e GOCACHE=/usr/local/share/go/cache \
-	-e GOFLAGS=-buildvcs=false
-
-perf-capacity:
-	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	@$(PERF_DOCKER_RUN) -e IPGAZE_PERF_CONNECTIONS=$(PERF_CONNECTIONS) \
-		-e IPGAZE_PERF_IDLE_TIMEOUT=$(PERF_IDLE_TIMEOUT) \
-		-e IPGAZE_PERF_HOLD=$(PERF_CAPACITY_HOLD) \
-		casjaysdev/go:latest \
-		sh -c "go test -timeout $(PERF_TIMEOUT)s ./src/server -run '^TestProductionHTTPServerIdleConnectionCapacity$$' -count=1 -v"
-
-perf-soak:
-	@mkdir -p $(GO_CACHE) $(GO_BUILD)
-	@timeout -k 30 $(PERF_SOAK_TIMEOUT) docker run --rm --no-healthcheck \
-		--name $(PROJECT_NAME)-$$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n') \
-		--memory=$(PERF_MEMORY) --cpus=$(PERF_CPUS) --cpu-shares=$(PERF_CPU_SHARES) \
-		--ulimit nofile=1048576:1048576 \
-		-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) -v $(CURDIR):/app \
-		-v $(GO_CACHE):/usr/local/share/go/pkg/mod -v $(GO_BUILD):/usr/local/share/go/cache \
-		-w /app -e CGO_ENABLED=0 -e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
-		-e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache \
-		-e GOFLAGS=-buildvcs=false -e IPGAZE_PERF_CONNECTIONS=$(PERF_CONNECTIONS) \
-		-e IPGAZE_PERF_IDLE_TIMEOUT=$(PERF_SOAK_IDLE_TIMEOUT) -e IPGAZE_PERF_HOLD=$(PERF_SOAK_HOLD) \
-		casjaysdev/go:latest \
-		go test -timeout $(PERF_SOAK_TIMEOUT)s ./src/server -run '^TestProductionHTTPServerIdleConnectionCapacity$$' -count=1 -v
 
 # =============================================================================
 # CLEAN - Remove build artifacts
@@ -283,4 +231,4 @@ clean:
 # HELP - List the supported targets
 # =============================================================================
 help:
-	@printf "Targets: build test release docker perf-capacity perf-soak clean help\n"
+	@printf "Targets: build test release docker clean help\n"

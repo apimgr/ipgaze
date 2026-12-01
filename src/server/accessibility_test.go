@@ -270,10 +270,19 @@ func assertHeaderConformance(t *testing.T, page string, doc *html.Node) {
 			t.Errorf("%s: desktop navigation may contain only plain links", page)
 		}
 	}
+	closeLabels := 0
 	for _, child := range directElementChildren(findElementByID(doc, "nav-panel")) {
-		if child.Data != "a" {
-			t.Errorf("%s: mobile drawer may contain only navigation links", page)
+		if child.Data == "a" {
+			continue
 		}
+		if child.Data == "label" && hasClass(child, "nav-close") && elementAttribute(child, "for") == "nav-toggle" {
+			closeLabels++
+			continue
+		}
+		t.Errorf("%s: mobile drawer may contain only navigation links and its close label", page)
+	}
+	if closeLabels != 1 {
+		t.Errorf("%s: mobile drawer has %d close labels, want exactly one", page, closeLabels)
 	}
 }
 

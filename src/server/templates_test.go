@@ -148,10 +148,10 @@ func TestRequiredServerPageContracts(t *testing.T) {
 			file: "template/index.tmpl",
 			need: []string{
 				`<td class="long-string">{{ .IP }}</td>`,
-				`<div class="code-block"><pre class="code-content"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre>`,
-				`<div class="code-block"><pre class="code-content"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre>`,
-				`<div class="code-block"><pre class="code-content"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre>`,
-				`<div class="code-block"><pre class="code-content"><code>curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}</code></pre>`,
+				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre>`,
+				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre>`,
+				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre>`,
+				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}</code></pre>`,
 			},
 		},
 		{
@@ -244,7 +244,7 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 	if customFooter < 0 || applicationFooter < 0 || customFooter >= applicationFooter {
 		t.Error("custom footer content must render above the application footer")
 	}
-	footerParts := []string{`class="footer-onion"`, `class="footer-i2p"`, `href="/server/about"`, `{{.RepoURL}}`, `common.made_with`, `{{.CurrentYear}} {{.ProjectName}}`, `{{.Version}}`, `common.last_updated`}
+	footerParts := []string{`class="footer-onion"`, `class="footer-i2p"`, `href="/server/about"`, `href="/server/preferences#language" lang="{{.Lang}}"`, `{{.RepoURL}}`, `common.made_with`, `<span>{{.Version}}</span>`, `common.last_updated`}
 	last = -1
 	for _, part := range footerParts {
 		at := strings.Index(footerText, part)

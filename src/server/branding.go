@@ -415,7 +415,7 @@ func refreshBrandingLogo(cache *brandingLogoCache, dataDir, logoURL string, conf
 
 	data, contentType, err := fetchAndCacheBrandingLogo(ctx, dataDir, logoURL, configDirs...)
 	if err != nil {
-		slog.Warn("branding logo fetch failed, using cached/default", "url", logoURL, "error", err.Error())
+		slog.Warn("branding logo fetch failed, using cached/default", "url", sanitizeLogURL(logoURL))
 		if diskData, diskCT, ok := loadBrandingLogoFromDisk(dataDir, logoURL); ok {
 			cache.set(diskData, diskCT, logoURL)
 			persistBrandingLogoVariants(dataDir, logoURL, diskData, diskCT)

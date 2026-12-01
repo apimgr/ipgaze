@@ -157,6 +157,15 @@ body[data-toast-position="bottom-right"] .toast-container {
   overflow: hidden;
 }
 
+.toast[data-toast-preview] {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  flex-wrap: wrap;
+  animation: none;
+}
+
 .toast-success { border-color: var(--color-success); }
 .toast-error   { border-color: var(--color-error); }
 .toast-warning { border-color: var(--color-warning); }
@@ -439,12 +448,16 @@ dialog.modal::backdrop,
 
 .section-card {
   container-type: inline-size;
+  min-width: 0;
   background: var(--color-bg-card);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-lg);
   padding: var(--space-6);
   margin-block-end: var(--space-6);
 }
+
+.section-card > * { min-width: 0; max-width: 100%; }
+.section-card h2 { overflow-wrap: anywhere; }
 
 .section-card--flush { padding: var(--space-0); }
 
@@ -593,10 +606,12 @@ dialog.modal::backdrop,
 }
 
 .check-box {
-  inline-size: var(--icon-md);
-  block-size: var(--icon-md);
+  inline-size: var(--tap-target);
+  block-size: var(--tap-target);
   accent-color: var(--color-primary);
 }
+
+.check-box:indeterminate { accent-color: var(--color-primary); }
 
 .check-label { color: var(--color-text); }
 
@@ -671,13 +686,13 @@ dialog.modal::backdrop,
 
 .badge-production {
   background: var(--color-primary-bg);
-  color: var(--color-primary);
+  color: var(--color-text);
   border: var(--border-width) solid var(--color-primary);
 }
 
 .badge-development {
   background: var(--color-warning-bg);
-  color: var(--color-warning);
+  color: var(--color-text);
   border: var(--border-width) solid var(--color-warning);
 }
 
@@ -1098,6 +1113,9 @@ dialog.modal::backdrop,
 
 .site-header {
   display: flex;
+  box-sizing: border-box;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4);
   min-height: var(--tap-target);
@@ -1193,22 +1211,22 @@ dialog.modal::backdrop,
   inset-block: 0;
   inset-inline-end: 0;
   width: min(var(--container-nav-drawer), var(--container-nav-drawer-viewport));
-  min-height: 100dvh;
+  height: 100dvh;
   overflow-y: auto;
   padding-block: var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom));
   padding-inline: var(--space-4) calc(var(--space-4) + max(env(safe-area-inset-left), env(safe-area-inset-right)));
   background: var(--color-bg-card);
   border-inline-start: var(--border-width) solid var(--color-border-strong);
-  transform: translateX(100%);
+  clip-path: inset(0 0 0 100%);
   visibility: hidden;
-  transition: transform var(--transition-base), visibility var(--transition-base);
+  transition: clip-path var(--transition-base), visibility 0s linear var(--transition-base);
   z-index: var(--z-drawer);
 }
 
 [dir="rtl"] .nav-panel {
   border-inline-start: 0;
   border-inline-end: var(--border-width) solid var(--color-border-strong);
-  transform: translateX(-100%);
+  clip-path: inset(0 100% 0 0);
 }
 
 body:has(.nav-checkbox:checked) {
@@ -1229,6 +1247,17 @@ body:has(.nav-checkbox:checked) {
   background: var(--color-bg-hover);
 }
 
+.nav-close {
+  display: flex;
+  min-width: var(--tap-target);
+  min-height: var(--tap-target);
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: auto;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
 .nav-link[aria-current="page"] {
   color: var(--color-text);
   background: var(--color-bg-active);
@@ -1245,9 +1274,9 @@ body:has(.nav-checkbox:checked) {
 }
 
 .nav-checkbox:checked ~ .nav-panel {
-  transform: none;
+  clip-path: inset(0);
   visibility: visible;
-  transition: transform var(--transition-base), visibility var(--transition-base);
+  transition: clip-path var(--transition-base);
 }
 
 .nav-checkbox:checked ~ .nav-overlay {

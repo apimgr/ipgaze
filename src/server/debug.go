@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/pprof"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -48,7 +50,7 @@ func (s *Server) debugRouteDefinitions() []swagger.Route {
 	}
 	if s.config.Server.Debug.Pprof {
 		add(http.MethodGet, "pprof/", "pprof_index", http.HandlerFunc(pprof.Index))
-		add(http.MethodGet, "pprof/cmdline", "pprof_cmdline", http.HandlerFunc(pprof.Cmdline))
+		add(http.MethodGet, "pprof/cmdline", "pprof_cmdline", http.HandlerFunc(s.handleDebugPprofCmdline))
 		add(http.MethodGet, "pprof/profile", "pprof_profile", http.HandlerFunc(pprof.Profile))
 		add(http.MethodGet, "pprof/symbol", "pprof_symbol", http.HandlerFunc(pprof.Symbol))
 		add(http.MethodGet, "pprof/trace", "pprof_trace", http.HandlerFunc(pprof.Trace))
@@ -57,7 +59,7 @@ func (s *Server) debugRouteDefinitions() []swagger.Route {
 		}
 	}
 	if s.config.Server.Debug.RuntimeEndpoints {
-		add(http.MethodGet, "vars", "vars", expvar.Handler())
+		add(http.MethodGet, "vars", "vars", http.HandlerFunc(s.handleDebugVars))
 		add(http.MethodGet, "error500", "error500", http.HandlerFunc(s.handleDebugError500))
 		add(http.MethodGet, "components", "components", http.HandlerFunc(s.handleDebugComponents))
 		add(http.MethodGet, "config", "config", http.HandlerFunc(s.handleDebugConfig))
@@ -70,6 +72,37 @@ func (s *Server) debugRouteDefinitions() []swagger.Route {
 		add(http.MethodGet, "goroutines", "goroutines", http.HandlerFunc(s.handleDebugGoroutines))
 	}
 	return routes
+}
+
+// handleDebugPprofCmdline exposes only the executable name, never arguments
+// that may contain credentials or other sensitive values.
+func (s *Server) handleDebugPprofCmdline(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if _, err := io.WriteString(w, filepath.Base(os.Args[0])); err != nil {
+		slog.Debug("write pprof command name", "error", err)
+	}
+}
+
+// handleDebugVars preserves expvar metrics while replacing its process
+// argument variable with the executable name only.
+func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
+	values := make(map[string]any)
+	expvar.Do(func(value expvar.KeyValue) {
+		if value.Key == "cmdline" {
+			values[value.Key] = filepath.Base(os.Args[0])
+			return
+		}
+		var decoded any
+		if err := json.Unmarshal([]byte(value.Value.String()), &decoded); err != nil {
+			slog.Warn("skip invalid expvar value", "key", value.Key, "error", err)
+			return
+		}
+		values[value.Key] = decoded
+	})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(w).Encode(values); err != nil {
+		slog.Debug("write debug variables", "error", err)
+	}
 }
 
 // registerDebugRoutes mounts the Internal values from the shared route list.

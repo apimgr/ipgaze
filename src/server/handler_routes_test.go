@@ -536,7 +536,7 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 		"<h1 class=\"page-title\">Example IP Service — your public IP</h1>",
 		"<p>Check your public IP address and explore the network details available for it.</p>",
 		`<img class="site-brand-logo" src="/branding/logo?size=200" srcset="/branding/logo?size=50 50w, /branding/logo?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="Example IP Service">`,
-		`<pre class="code-content"><code id="command">curl -q -LSsf -4 &#39;` + ts.URL + `&#39;</code></pre>`,
+		`<pre class="code-content" tabindex="0"><code id="command">curl -q -LSsf -4 &#39;` + ts.URL + `&#39;</code></pre>`,
 		`<a href="/server/terms">Terms of Service</a>`,
 		`<a href="/server/docs/swagger">API Documentation</a>`,
 	} {

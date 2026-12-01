@@ -178,6 +178,21 @@ func TestLookup_Contains_CIDR(t *testing.T) {
 	}
 }
 
+func TestLookup_LoadDirWithConfigEnforcesCIDRFormat(t *testing.T) {
+	dir := t.TempDir()
+	writeTxt(t, dir, "feed.txt", "192.0.2.7\n198.51.100.0/24\n")
+	var lookup Lookup
+	if err := lookup.LoadDirWithConfig(dir, map[string]string{"feed": "ip"}, map[string]string{"feed": "cidr"}); err != nil {
+		t.Fatal(err)
+	}
+	if lookup.Contains(net.ParseIP("192.0.2.7")) {
+		t.Fatal("cidr source accepted a plain IP address")
+	}
+	if !lookup.Contains(net.ParseIP("198.51.100.10")) {
+		t.Fatal("cidr source did not load its CIDR entry")
+	}
+}
+
 // Comments and blank lines must be skipped.
 func TestLookup_LoadDir_SkipsCommentsAndBlanks(t *testing.T) {
 	dir := t.TempDir()
@@ -381,6 +396,47 @@ func TestUpdate_DownloadsAllSources(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("expected file %q not found after Update: %v", p, err)
 		}
+	}
+}
+
+func TestUpdate_ThrottleAndForce(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte("1.2.3.4\n"))
+	}))
+	defer srv.Close()
+
+	m := NewBlocklistManager(t.TempDir(), []Source{{Name: "throttle", Type: "ip", URL: srv.URL, File: "throttle.txt"}})
+	for _, force := range []bool{false, false, true} {
+		if err := m.Update(force); err != nil {
+			t.Fatalf("Update(%v): %v", force, err)
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2 (throttled once, forced once)", requests)
+	}
+}
+
+func TestCountValidEntries_Formats(t *testing.T) {
+	cases := []struct {
+		name, input, kind, format string
+		want                      int
+	}{
+		{name: "plain addresses and cidrs", input: "1.2.3.4\n10.0.0.0/8\n", kind: "ip", format: "plain", want: 2},
+		{name: "cidr rejects address", input: "1.2.3.4\n10.0.0.0/8\n", kind: "ip", format: "cidr", want: 1},
+		{name: "hosts reads address column", input: "127.0.0.1 localhost\n192.0.2.5 example.test alias.test\n", kind: "ip", format: "hosts", want: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			valid, _, err := countValidEntries([]byte(tc.input), tc.kind, tc.format)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if valid != tc.want {
+				t.Fatalf("valid = %d, want %d", valid, tc.want)
+			}
+		})
 	}
 }
 

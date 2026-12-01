@@ -245,13 +245,13 @@ func healthResponseToMap(h model.HealthResponse) map[string]interface{} {
 	var maintenance interface{}
 	if h.Maintenance != nil {
 		maintenance = map[string]interface{}{
-			"reason": h.Maintenance.Reason,
+			"reason":  h.Maintenance.Reason,
 			"message": h.Maintenance.Message,
-			"since": h.Maintenance.Since,
+			"since":   h.Maintenance.Since,
 			"selfHealing": map[string]interface{}{
-				"enabled": h.Maintenance.SelfHealing.Enabled,
-				"exhausted": h.Maintenance.SelfHealing.Exhausted,
-				"attempts": h.Maintenance.SelfHealing.Attempts,
+				"enabled":     h.Maintenance.SelfHealing.Enabled,
+				"exhausted":   h.Maintenance.SelfHealing.Exhausted,
+				"attempts":    h.Maintenance.SelfHealing.Attempts,
 				"lastAttempt": h.Maintenance.SelfHealing.LastAttempt,
 				"nextAttempt": h.Maintenance.SelfHealing.NextAttempt,
 			},
@@ -269,6 +269,8 @@ func healthResponseToMap(h model.HealthResponse) map[string]interface{} {
 		"maintenance":    maintenance,
 		"version":        h.Version,
 		"goVersion":      h.GoVersion,
+		"dbType":         h.DBType,
+		"dbLocality":     h.DBLocality,
 		"build": map[string]interface{}{
 			"commit": h.Build.Commit,
 			"date":   h.Build.Date,
@@ -289,6 +291,9 @@ func healthResponseToMap(h model.HealthResponse) map[string]interface{} {
 				"status":   h.Features.I2P.Status,
 				"hostname": h.Features.I2P.Hostname,
 				"provider": h.Features.I2P.Provider,
+			},
+			"cache": map[string]interface{}{
+				"fallback": h.Features.Cache.Fallback,
 			},
 			"geoip": h.Features.GeoIP,
 		},

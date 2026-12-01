@@ -531,6 +531,26 @@ func TestSSRInvalidSecurityReportRendersNotFoundPage(t *testing.T) {
 	mustContain(t, "security-report-not-found.html", body, `<main id="main-content"`, "themed not-found main landmark")
 }
 
+func TestSSRValidSecurityReportStatusPageRenders(t *testing.T) {
+	path, err := seedSecurityReportStatusRoute()
+	if err != nil {
+		t.Fatalf("seeding valid report status page: %v", err)
+	}
+	status, body, header := getBody(t, path, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET valid security report status page returned %d, want 200", status)
+	}
+	if !strings.Contains(header.Get("Content-Type"), "text/html") {
+		t.Errorf("valid security report status Content-Type is %q, want text/html", header.Get("Content-Type"))
+	}
+	if header.Get("Cache-Control") != "no-store" || header.Get("Referrer-Policy") != "no-referrer" {
+		t.Errorf("valid security report status headers are Cache-Control=%q Referrer-Policy=%q", header.Get("Cache-Control"), header.Get("Referrer-Policy"))
+	}
+	mustContain(t, "security-report-status.html", body, `class="page-title"`, "status page title")
+	mustContain(t, "security-report-status.html", body, `class="section-card"`, "status page content card")
+	mustContain(t, "security-report-status.html", body, "Received", "initial report status")
+}
+
 func TestSSRUnknownPathRendersThemedErrorPage(t *testing.T) {
 	status, body, header := getBody(t, "/this-page-does-not-exist", nil)
 	if status != http.StatusNotFound {

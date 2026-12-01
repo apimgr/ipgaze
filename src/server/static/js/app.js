@@ -751,9 +751,16 @@ document.addEventListener('DOMContentLoaded', function() {
   });
 
   initHealthzCountdown();
+  initIndeterminateCheckboxes();
   initNavToggleAria();
   initWidget();
 });
+
+function initIndeterminateCheckboxes() {
+  document.querySelectorAll('input[type="checkbox"][data-indeterminate]').forEach(function(checkbox) {
+    checkbox.indeterminate = true;
+  });
+}
 
 // initNavToggleAria keeps aria-expanded on the CSS-only mobile nav checkbox
 // in sync with its checked state (the checkbox itself drives the panel via
@@ -783,13 +790,13 @@ function initNavToggleAria() {
   sync();
 }
 
-// initHealthzCountdown drives the visible refresh countdown on /server/healthz.
-// The actual reload is handled by the page's <meta http-equiv="refresh">, so
-// this only decrements the displayed number. Kept in this external script
-// (not inline) so it is not blocked by the CSP script-src 'self' policy.
+// initHealthzCountdown enables the optional health page refresh enhancement.
+// The page remains readable and stable when JavaScript is unavailable.
 function initHealthzCountdown() {
   var el = document.getElementById('healthz-countdown');
   if (!el) { return; }
+  var indicator = document.getElementById('healthz-auto-refresh');
+  if (indicator) { indicator.hidden = false; }
   var seconds = parseInt(el.textContent, 10);
   if (isNaN(seconds)) { seconds = 30; }
   var timer = setInterval(function() {
@@ -797,6 +804,7 @@ function initHealthzCountdown() {
     if (seconds <= 0) {
       clearInterval(timer);
       el.textContent = '0';
+      window.location.reload();
       return;
     }
     el.textContent = String(seconds);

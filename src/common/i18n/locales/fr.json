@@ -1301,6 +1301,7 @@
     "checks_heading": "Contrôles de santé",
     "column_component": "Composant",
     "check_database": "Base de données",
+    "cache_fallback": "Solution de repli du cache",
     "check_cache": "Cache",
     "check_disk": "Disque",
     "check_scheduler": "Planificateur",

@@ -1322,6 +1322,7 @@
     "checks_heading": "فحوصات السلامة",
     "column_component": "المكوّن",
     "check_database": "قاعدة البيانات",
+    "cache_fallback": "الرجوع إلى التخزين المؤقت",
     "check_cache": "التخزين المؤقت",
     "check_disk": "القرص",
     "check_scheduler": "المجدول",

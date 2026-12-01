@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -49,12 +50,13 @@ func ParseBool(s string, defaultVal bool) (bool, error) {
 	return false, fmt.Errorf("invalid boolean value: %q", s)
 }
 
-// MustParseBool parses a string into a boolean, panics on invalid value.
-// Use only during initialization where invalid config should halt startup.
-func MustParseBool(s string, defaultVal bool) bool {
+// ParseBoolOrDefault handles configuration booleans without stopping startup.
+// Invalid values use the supplied default and emit a warning for that value.
+func ParseBoolOrDefault(name, s string, defaultVal bool) bool {
 	val, err := ParseBool(s, defaultVal)
 	if err != nil {
-		panic(err)
+		slog.Warn("invalid boolean; using default", "setting", name, "value", s, "default", defaultVal)
+		return defaultVal
 	}
 	return val
 }

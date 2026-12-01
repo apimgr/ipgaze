@@ -53,12 +53,19 @@ func TestConfiguredBlocklistSourcesHonorEnabledSettings(t *testing.T) {
 	if got := configuredBlocklistTypes(cfg); len(got) != 2 || got["enabled_list"] != "ip" {
 		t.Fatalf("configured source types = %+v, want built-in and enabled source", got)
 	}
+	formats := configuredBlocklistFormats(cfg)
+	if len(formats) != 2 || formats["firehol_level1"] != "plain" || formats["enabled_list"] != "auto" {
+		t.Fatalf("configured source formats = %+v, want built-in plain and enabled auto source", formats)
+	}
 	cfg.Server.Security.Blocklists.Enabled = false
 	if got := configuredBlocklistSources(cfg); len(got) != 0 {
 		t.Fatalf("disabled configured sources = %+v, want none", got)
 	}
 	if got := configuredBlocklistTypes(cfg); len(got) != 0 {
 		t.Fatalf("disabled configured source types = %+v, want none", got)
+	}
+	if got := configuredBlocklistFormats(cfg); len(got) != 0 {
+		t.Fatalf("disabled configured source formats = %+v, want none", got)
 	}
 }
 

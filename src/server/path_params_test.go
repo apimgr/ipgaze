@@ -12,9 +12,9 @@ import (
 func TestRoutePathParamsBindToDeclaredFieldNames(t *testing.T) {
 	var route swagger.Registry
 	route.Add(swagger.Route{
-		Method:     http.MethodGet,
-		Path:       "/items/{item_id}",
-		PathParams: swagger.Schema{Type: "object", Properties: map[string]swagger.Schema{"item_id": {Type: "string"}}, Required: []string{"item_id"}},
+		Method:      http.MethodGet,
+		Path:        "/items/{item_id}",
+		PathParams:  swagger.Schema{Type: "object", Properties: map[string]swagger.Schema{"item_id": {Type: "string"}}, Required: []string{"item_id"}},
 		OperationID: "getItem",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(routePathParam(r, "item_id")))

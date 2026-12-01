@@ -18,7 +18,7 @@
 <section class="section-card" aria-labelledby="graphql-explorer-heading">
   <h2 id="graphql-explorer-heading">{{t .Lang "graphql.ui.endpoint_link"}}</h2>
   <p><a href="{{.GraphQLEndpoint}}">{{t .Lang "graphql.ui.endpoint_link"}}</a></p>
-  <div id="graphiql" class="graphiql" data-endpoint="{{.GraphQLEndpoint}}" aria-label="{{t .Lang "graphql.ui.title"}}">
+  <div id="graphiql" class="graphiql" dir="ltr" data-endpoint="{{.GraphQLEndpoint}}" data-editor-label="{{t .Lang "graphql.ui.title"}}" aria-label="{{t .Lang "graphql.ui.title"}}">
     <p role="status">{{t .Lang "common.loading"}}</p>
   </div>
 </section>

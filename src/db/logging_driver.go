@@ -1,6 +1,6 @@
 // Package db query logging — implements server.debug.log_queries per
 // AI.md PART 6. Wraps the sqlite and libsql drivers so every query/exec
-// logs its SQL text, args, duration, and error via slog.Debug, gated by
+// logs its SQL text, duration, and error via slog.Debug, gated by
 // queryLogEnabled (set once at startup from --debug/DEBUG=true AND
 // server.debug.log_queries — never by mode alone).
 package db
@@ -90,13 +90,13 @@ func (c *loggingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 
 func (c *loggingConnector) Driver() driver.Driver { return c.driver }
 
-// logQuery emits a slog.Debug entry for query with args, duration, and
+// logQuery emits a slog.Debug entry for query, duration, and
 // error, when queryLogEnabled is true. It also independently emits a
 // slog.Warn slow-query entry when duration meets or exceeds the configured
 // SetSlowQueryThreshold, regardless of the debug gate. Args are deliberately
 // omitted from the slow-query log (unlike the debug log) since it runs
 // unconditionally in production and args may carry secrets/PII.
-func logQuery(query string, args []driver.NamedValue, start time.Time, err error) {
+func logQuery(query string, _ []driver.NamedValue, start time.Time, err error) {
 	duration := time.Since(start)
 	smetrics.RecordDBQuery(query, duration, err)
 	logSlowQuery(query, duration, err)
@@ -107,13 +107,6 @@ func logQuery(query string, args []driver.NamedValue, start time.Time, err error
 	attrs := []any{
 		"query", query,
 		"duration_ms", duration.Milliseconds(),
-	}
-	if len(args) > 0 {
-		vals := make([]any, len(args))
-		for i, a := range args {
-			vals[i] = a.Value
-		}
-		attrs = append(attrs, "args", vals)
 	}
 	if err != nil {
 		attrs = append(attrs, "error", err.Error())

@@ -112,12 +112,11 @@ func RegisterMetricsRoutes(r MetricsRouter, cfg config.MetricsConfig, appName st
 // MetricsRouteDefinitions returns the Internal route values for every enabled
 // metrics alias. The server adds these values to its shared route registry.
 func MetricsRouteDefinitions(cfg config.MetricsConfig, appName string, onRejected ...func(*http.Request, string)) []swagger.Route {
-	logBuffer := metrics.DefaultLogBuffer(cfg.Loki.MaxEntries)
-	logDisabledMetricsServices(cfg, logBuffer)
+	logDisabledMetricsServices(cfg, metrics.DefaultLogBuffer(cfg.Loki.MaxEntries))
 
 	prom := MetricsAuth(cfg, cfg.Auth.Tokens.Prometheus, promhttp.Handler(), onRejected...)
 	grafana := MetricsAuth(cfg, cfg.Auth.Tokens.Grafana, GrafanaDashboardHandler(appName), onRejected...)
-	loki := MetricsAuth(cfg, cfg.Auth.Tokens.Loki, LokiStreamsHandler(cfg.Loki, logBuffer, appName), onRejected...)
+	loki := MetricsAuth(cfg, cfg.Auth.Tokens.Loki, LokiDeliveryStatusHandler(), onRejected...)
 
 	var routes []swagger.Route
 	auth := "service"
@@ -177,24 +176,17 @@ func logDisabledMetricsServices(cfg config.MetricsConfig, buffer *metrics.LogBuf
 	}
 }
 
-// LokiStreamsHandler serves recent structured log entries as Loki push-API
-// streams, bounded by loki.max_entries and loki.max_age. Credentials are
-// redacted by the buffer before an entry is ever stored.
-func LokiStreamsHandler(cfg config.MetricsLokiConfig, buffer *metrics.LogBuffer, appName string) http.Handler {
-	maxAge, err := time.ParseDuration(cfg.MaxAge)
-	if err != nil || maxAge <= 0 {
-		maxAge = time.Hour
-	}
-	maxEntries := cfg.MaxEntries
-	if maxEntries <= 0 {
-		maxEntries = 1000
-	}
+// LokiDeliveryStatusHandler returns the local delivery state without probing
+// the remote Loki service or exposing log data or destination settings.
+func LokiDeliveryStatusHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		entries := buffer.Recent(maxEntries, maxAge)
-		payload := metrics.LokiPayload{Streams: buffer.Streams(entries, appName)}
-		if payload.Streams == nil {
-			payload.Streams = []metrics.LokiStream{}
-		}
+		payload := struct {
+			Enabled         bool       `json:"enabled"`
+			State           string     `json:"state"`
+			QueueDepth      int        `json:"queue_depth"`
+			LastSuccessAt   *time.Time `json:"last_success_at"`
+			LastFailureCode *string    `json:"last_failure_code"`
+		}{State: "disabled"}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		// Write errors are unrecoverable once the header has been written.
 		json.NewEncoder(w).Encode(payload) //nolint:errcheck

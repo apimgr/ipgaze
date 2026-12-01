@@ -6,7 +6,7 @@
   <p class="page-lead">{{t .Lang "security.report_label"}} {{.SecurityReportStatus.TrackingID}}</p>
 </header>
 <section class="section-card" aria-labelledby="report-status">
-  <h2 id="report-status">{{t .Lang "security.report_label"}} {{.SecurityReportStatus.TrackingID}}</h2>
+  <h2 id="report-status" class="long-string">{{t .Lang "security.report_label"}} {{.SecurityReportStatus.TrackingID}}</h2>
   <dl>
     <dt>{{t .Lang "security.status"}}</dt>
     <dd>{{if eq .SecurityReportStatus.Status "Received"}}{{t .Lang "security.status_received"}}{{else if eq .SecurityReportStatus.Status "Triaged"}}{{t .Lang "security.status_triaged"}}{{else if eq .SecurityReportStatus.Status "Confirmed"}}{{t .Lang "security.status_confirmed"}}{{else if eq .SecurityReportStatus.Status "Patching"}}{{t .Lang "security.status_patching"}}{{else if eq .SecurityReportStatus.Status "Disclosed"}}{{t .Lang "security.status_disclosed"}}{{else if eq .SecurityReportStatus.Status "Won't Fix"}}{{t .Lang "security.status_wont_fix"}}{{else}}{{.SecurityReportStatus.Status}}{{end}}</dd>

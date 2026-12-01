@@ -17,7 +17,7 @@
 </header>
 <section class="section-card" aria-labelledby="swagger-explorer-heading">
   <h2 id="swagger-explorer-heading">{{t .Lang "swagger.ui.openapi_json"}}</h2>
-  <div id="swagger-ui" data-spec-url="{{.SwaggerSpecURL}}"></div>
+  <div id="swagger-ui" data-spec-url="{{.SwaggerSpecURL}}" data-servers-label="{{t .Lang "swagger.ui.title"}}" data-expand-label="{{t .Lang "common.expand"}}" data-collapse-label="{{t .Lang "common.collapse"}}"></div>
 </section>
 <noscript><section class="section-card" aria-labelledby="swagger-noscript-heading">
   <h2 id="swagger-noscript-heading">{{t .Lang "swagger.ui.javascript_required"}}</h2>

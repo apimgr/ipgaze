@@ -175,6 +175,23 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 	})
 }
 
+func TestTimingResponseWriterAllowsHandlerHeaderOverride(t *testing.T) {
+	response := httptest.NewRecorder()
+	response.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+
+	writer := newTimingResponseWriter(response)
+	writer.Header().Set("Referrer-Policy", "no-referrer")
+	writer.WriteHeader(http.StatusOK)
+	if _, err := writer.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	writer.flush()
+
+	if got := response.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want handler override no-referrer", got)
+	}
+}
+
 func TestURLNormalizeMiddleware(t *testing.T) {
 	tests := []struct {
 		name           string

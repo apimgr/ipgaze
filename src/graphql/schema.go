@@ -313,8 +313,17 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 				Description: tr(lang, "graphql.types.FeaturesInfo.fields.i2p"),
 			},
 			"geoip": &gql.Field{
-				Type:        gql.Boolean,
+				Type:        gql.String,
 				Description: tr(lang, "graphql.types.FeaturesInfo.fields.geoip"),
+			},
+			"cache": &gql.Field{
+				Type: gql.NewObject(gql.ObjectConfig{
+					Name: "CacheInfo",
+					Fields: gql.Fields{
+						"fallback": &gql.Field{Type: gql.Boolean, Description: tr(lang, "graphql.types.CacheInfo.fields.fallback")},
+					},
+				}),
+				Description: tr(lang, "graphql.types.FeaturesInfo.fields.cache"),
 			},
 		},
 	})
@@ -419,6 +428,14 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 			"goVersion": &gql.Field{
 				Type:        gql.String,
 				Description: tr(lang, "graphql.types.HealthResponse.fields.goVersion"),
+			},
+			"dbType": &gql.Field{
+				Type:        gql.String,
+				Description: tr(lang, "graphql.types.HealthResponse.fields.dbType"),
+			},
+			"dbLocality": &gql.Field{
+				Type:        gql.String,
+				Description: tr(lang, "graphql.types.HealthResponse.fields.dbLocality"),
 			},
 			"build": &gql.Field{
 				Type:        buildInfoType,

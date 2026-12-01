@@ -61,20 +61,22 @@ type VersionResponse struct {
 
 // HealthResponse - canonical field order for /server/healthz
 type HealthResponse struct {
-	Project        ProjectInfo  `json:"project"`
-	Status         string       `json:"status"`
-	PendingRestart bool         `json:"pending_restart,omitempty"`
-	RestartReason  []string     `json:"restart_reason,omitempty"`
+	Project        ProjectInfo      `json:"project"`
+	Status         string           `json:"status"`
+	PendingRestart bool             `json:"pending_restart,omitempty"`
+	RestartReason  []string         `json:"restart_reason,omitempty"`
 	Maintenance    *MaintenanceInfo `json:"maintenance,omitempty"`
-	Version        string       `json:"version"`
-	GoVersion      string       `json:"go_version"`
-	Build          BuildInfo    `json:"build"`
-	Uptime         string       `json:"uptime"`
-	Mode           string       `json:"mode"`
-	Timestamp      time.Time    `json:"timestamp"`
-	Features       FeaturesInfo `json:"features"`
-	Checks         ChecksInfo   `json:"checks"`
-	Stats          StatsInfo    `json:"stats"`
+	Version        string           `json:"version"`
+	GoVersion      string           `json:"go_version"`
+	Build          BuildInfo        `json:"build"`
+	DBType         string           `json:"db_type"`
+	DBLocality     string           `json:"db_locality"`
+	Uptime         string           `json:"uptime"`
+	Mode           string           `json:"mode"`
+	Timestamp      time.Time        `json:"timestamp"`
+	Features       FeaturesInfo     `json:"features"`
+	Checks         ChecksInfo       `json:"checks"`
+	Stats          StatsInfo        `json:"stats"`
 }
 
 // MaintenanceInfo describes degraded operation and the automatic retry state.
@@ -129,9 +131,15 @@ type I2PInfo struct {
 
 // FeaturesInfo lists optional feature states
 type FeaturesInfo struct {
-	Tor   TorInfo `json:"tor"`
-	I2P   I2PInfo `json:"i2p"`
-	GeoIP bool    `json:"geoip"`
+	Tor   TorInfo   `json:"tor"`
+	I2P   I2PInfo   `json:"i2p"`
+	Cache CacheInfo `json:"cache"`
+	GeoIP string    `json:"geoip"`
+}
+
+// CacheInfo reports whether rate limiting is using its in-process fallback.
+type CacheInfo struct {
+	Fallback bool `json:"fallback"`
 }
 
 // ChecksInfo contains individual subsystem health results

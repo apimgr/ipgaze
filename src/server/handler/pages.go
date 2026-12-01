@@ -2465,6 +2465,10 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 		body += "Privacy request: " + req.RequestKind + "\n"
 	}
 	body += "\n" + req.Message
+	customTargets := make(map[string]notify.WebhookTarget, len(resolved.CustomWebhooks))
+	for name, target := range resolved.CustomWebhooks {
+		customTargets[name] = notify.WebhookTarget{URL: target.URL, Secret: target.Secret}
+	}
 
 	notify.Dispatch(notify.DispatchTargets{
 		Telegram:   notify.WebhookTarget{URL: resolved.Telegram, Secret: resolved.TelegramSecret},
@@ -2474,6 +2478,7 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 		Pushover:   notify.WebhookTarget{URL: resolved.Pushover, Secret: resolved.PushoverSecret},
 		Gotify:     notify.WebhookTarget{URL: resolved.Gotify, Secret: resolved.GotifySecret},
 		Generic:    notify.WebhookTarget{URL: resolved.Generic, Secret: resolved.GenericSecret},
+		Custom:     customTargets,
 	}, notify.Event{
 		Name:           "contact." + req.Type + "_submitted",
 		Subject:        subject,

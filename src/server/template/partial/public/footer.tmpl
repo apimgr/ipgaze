@@ -32,13 +32,13 @@
     <span>&bull;</span>
     <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a>
     <span>&bull;</span>
-    <a href="/server/preferences#language">{{.LanguageName}}</a>
+    <a href="/server/preferences#language" lang="{{.Lang}}">{{.LanguageName}}</a>
   </p>
 
   <p>
     <a href="{{.RepoURL}}" target="_blank" rel="noopener noreferrer">{{t .Lang "common.made_with"}}</a> &#10084;&#65039;
     <span>&bull;</span>
-    <span>&copy; {{.CurrentYear}} {{.ProjectName}} &bull; {{.Version}}</span>
+    <span>{{.Version}}</span>
   </p>
 
   <p>

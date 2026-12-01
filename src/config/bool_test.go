@@ -94,38 +94,6 @@ func TestParseBool_InvalidValueReturnsFalse(t *testing.T) {
 	}
 }
 
-// ─────────────────────────────── MustParseBool ───────────────────────────────
-
-func TestMustParseBool_ValidTruthy(t *testing.T) {
-	if !MustParseBool("yes", false) {
-		t.Error("MustParseBool(\"yes\", false): got false, want true")
-	}
-}
-
-func TestMustParseBool_ValidFalsy(t *testing.T) {
-	if MustParseBool("no", true) {
-		t.Error("MustParseBool(\"no\", true): got true, want false")
-	}
-}
-
-func TestMustParseBool_EmptyReturnsDefault(t *testing.T) {
-	if MustParseBool("", true) != true {
-		t.Error("MustParseBool(\"\", true): want true")
-	}
-	if MustParseBool("", false) != false {
-		t.Error("MustParseBool(\"\", false): want false")
-	}
-}
-
-func TestMustParseBool_InvalidPanics(t *testing.T) {
-	defer func() {
-		if r := recover(); r == nil {
-			t.Error("MustParseBool invalid value: want panic, got none")
-		}
-	}()
-	MustParseBool("notabool", false)
-}
-
 // ─────────────────────────────── IsTruthy ────────────────────────────────────
 
 func TestIsTruthy_TruthyValues(t *testing.T) {

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -71,6 +72,19 @@ func TestNewHealthHandler_Values(t *testing.T) {
 	}
 	if !h.StartTime.Equal(start) {
 		t.Errorf("StartTime = %v, want %v", h.StartTime, start)
+	}
+}
+
+func TestCheckCacheReportsExternalFailureDuringRateLimitFallback(t *testing.T) {
+	h := newTestHandler()
+	h.CachePing = func(context.Context) error { return errors.New("cache unavailable") }
+	h.CacheFallback = func() bool { return true }
+	if got := h.checkCache(); got != "error" {
+		t.Fatalf("checkCache() = %q, want error during fallback", got)
+	}
+	checks := model.ChecksInfo{Cache: "error"}
+	if got := getOverallStatus(checks, false, h.CacheFallback()); got != "degraded" {
+		t.Fatalf("getOverallStatus() = %q, want degraded during fallback", got)
 	}
 }
 
@@ -283,8 +297,6 @@ func TestBuildHealthResponse_Basic(t *testing.T) {
 	h.ProjectName = "IPGaze"
 	h.ProjectTagline = "Fast lookup"
 	h.ProjectDescription = "Test desc"
-	h.GeoIPEnabled = true
-
 	resp := h.buildHealthResponse()
 
 	if resp.Version != "1.2.3" {
@@ -296,11 +308,14 @@ func TestBuildHealthResponse_Basic(t *testing.T) {
 	if resp.Mode != "production" {
 		t.Errorf("Mode = %q, want %q", resp.Mode, "production")
 	}
+	if resp.DBType != "sqlite" || resp.DBLocality != "local" {
+		t.Errorf("database = %s/%s, want sqlite/local", resp.DBType, resp.DBLocality)
+	}
 	if resp.Status != "healthy" {
 		t.Errorf("Status = %q, want %q", resp.Status, "healthy")
 	}
-	if !resp.Features.GeoIP {
-		t.Errorf("Features.GeoIP = false, want true")
+	if resp.Features.GeoIP != "active" {
+		t.Errorf("Features.GeoIP = %q, want active", resp.Features.GeoIP)
 	}
 	if resp.Features.Tor.Enabled {
 		t.Errorf("Features.Tor.Enabled = true, want false when TorStatus is nil")
@@ -480,7 +495,7 @@ func TestFrontendHealthTextIncludesMaintenanceGuidance(t *testing.T) {
 	last := "2026-01-02T03:05:00Z"
 	health := model.HealthResponse{
 		Project: model.ProjectInfo{Name: "IPGaze", Tagline: "Lookup"},
-		Status: "maintenance", Version: "1.2.3", Build: model.BuildInfo{Commit: "abc1234", Date: "2026-01-02T03:00:00Z"},
+		Status:  "maintenance", Version: "1.2.3", Build: model.BuildInfo{Commit: "abc1234", Date: "2026-01-02T03:00:00Z"},
 		Uptime: "1m", Mode: "production", Timestamp: time.Date(2026, 1, 2, 3, 6, 0, 0, time.UTC),
 		Maintenance: &model.MaintenanceInfo{Reason: "database_connection", Message: "Verify database connectivity.", Since: "2026-01-02T03:04:05Z", SelfHealing: model.SelfHealingInfo{Enabled: true, Attempts: 1, LastAttempt: &last}},
 	}

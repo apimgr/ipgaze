@@ -1301,6 +1301,7 @@
     "checks_heading": "Zustandsprüfungen",
     "column_component": "Komponente",
     "check_database": "Datenbank",
+    "cache_fallback": "Cache-Fallback",
     "check_cache": "Cache",
     "check_disk": "Festplatte",
     "check_scheduler": "Scheduler",

@@ -83,7 +83,7 @@
     <label class="check"><input class="check-box" type="checkbox" checked><span class="check-label">{{t .Lang "debug.components.checked"}}</span></label>
     <label class="check"><input class="check-box" type="checkbox" disabled><span class="check-label">Disabled</span></label>
     <label class="check"><input class="check-box" type="checkbox" checked disabled><span class="check-label">{{t .Lang "debug.components.checked_disabled"}}</span></label>
-    <label class="check"><input class="check-box" type="checkbox" aria-checked="mixed"><span class="check-label">{{t .Lang "debug.components.indeterminate"}}</span></label>
+    <label class="check"><input class="check-box" type="checkbox" data-indeterminate><span class="check-label">{{t .Lang "debug.components.indeterminate"}}</span></label>
     <label class="check"><input class="check-box" type="radio" name="gallery-radio"><span class="check-label">{{t .Lang "debug.components.radio_option"}}</span></label>
     <label class="check"><input class="check-box" type="radio" name="gallery-radio" checked><span class="check-label">{{t .Lang "debug.components.selected_radio"}}</span></label>
   </fieldset>
@@ -109,10 +109,10 @@
   <div class="alert alert-success" role="status"><strong class="alert-title">{{t .Lang "debug.components.success"}}</strong> {{t .Lang "debug.components.successful_message"}}</div>
   <div class="alert alert-warning" role="alert"><strong class="alert-title">{{t .Lang "debug.components.warning"}}</strong> {{t .Lang "debug.components.warning_message"}}</div>
   <div class="alert alert-error" role="alert"><strong class="alert-title">{{t .Lang "debug.components.error"}}</strong> {{t .Lang "debug.components.error_message"}}</div>
-  <div class="toast toast-success" role="status"><span>{{t .Lang "debug.components.success_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
-  <div class="toast toast-info" role="status"><span>{{t .Lang "debug.components.info_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
-  <div class="toast toast-warning" role="alert"><span>{{t .Lang "debug.components.warning_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
-  <div class="toast toast-error" role="alert"><span>{{t .Lang "debug.components.error_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
+  <div class="toast toast-success" data-toast-preview role="status"><span>{{t .Lang "debug.components.success_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
+  <div class="toast toast-info" data-toast-preview role="status"><span>{{t .Lang "debug.components.info_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
+  <div class="toast toast-warning" data-toast-preview role="alert"><span>{{t .Lang "debug.components.warning_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
+  <div class="toast toast-error" data-toast-preview role="alert"><span>{{t .Lang "debug.components.error_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-dialogs">

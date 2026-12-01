@@ -121,6 +121,34 @@ func TestDispatch_SendsToConfiguredTargets(t *testing.T) {
 	}
 }
 
+func TestDispatchUsesRegisteredCustomTransportAdapter(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		if r.Header.Get("X-Webhook-Event") != "custom.event" {
+			t.Errorf("custom webhook event header = %q, want custom.event", r.Header.Get("X-Webhook-Event"))
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	RegisterWebhookAdapter("custom_test_transport", func(rawURL string, signing Signing) Notifier {
+		return &GenericWebhookNotifier{URL: rawURL, Signing: signing}
+	})
+
+	Dispatch(DispatchTargets{Custom: map[string]WebhookTarget{
+		"custom_test_transport": {URL: srv.URL, Secret: "custom-signing-key"},
+	}}, Event{Name: "custom.event", Subject: "S", Body: "B", Level: LevelInfo})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if atomic.LoadInt32(&hits) > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("registered custom transport adapter was not dispatched")
+}
+
 func TestDispatch_SkipsEmptyTargets(t *testing.T) {
 	// No targets configured; Dispatch must return immediately without
 	// spawning any goroutines or panicking.
