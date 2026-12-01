@@ -215,7 +215,8 @@ filesystem paths.
 The health feature object reports `geoip: "active"`; GeoIP dataset availability
 appears only in `checks.geoip_*`. It also reports
 `cache.fallback: true` while rate limiting uses the in-process counter after an
-external cache outage. During that fallback, `checks.cache` remains `ok`.
+external cache outage. During that fallback, `checks.cache` is `error` and the
+overall status is `degraded` while local counters continue enforcing limits.
 Health responses also report only the database engine family (`db_type`) and
 its `db_locality` (`local` or `remote`); they never expose a host or DSN.
 

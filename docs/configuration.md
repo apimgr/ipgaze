@@ -419,6 +419,28 @@ config reload. Allowlist entries are managed through the configuration files;
 there is no allowlist API. If a block overlaps an allowlist entry, the
 allowlist takes precedence.
 
+IP and domain download lists are configured under `server.security.blocklists`.
+The built-in FireHOL source is always present when blocklists are enabled;
+`extra_sources` adds operator-managed HTTPS sources. Each source declares its
+entry type and persisted line format. `auto` is the default; `plain` accepts
+one IP address or CIDR per line, `cidr` accepts CIDRs only, and `hosts` reads
+an IP from the first column of a hosts-style line. `cidr` and `hosts` require
+`type: ip`. A source must contain at least one valid entry before its file is
+replaced. Update attempts for a source are limited to one per hour.
+
+```yaml
+server:
+  security:
+    blocklists:
+      enabled: true
+      extra_sources:
+        - id: threat-feed
+          type: ip
+          url: https://example.net/blocklist.txt
+          format: cidr
+          enabled: true
+```
+
 ```yaml
 server:
   security:
@@ -624,7 +646,8 @@ successful request. If the external cache becomes unavailable, the limiter
 continues with its HMAC-keyed in-process counter, seeded from the latest
 `server.db` flush and flushed every 30 seconds and at shutdown. Health reports
 `features.cache.fallback: true` while this fallback is active; `checks.cache`
-remains `ok` because requests continue to be rate limited.
+is `error`, and overall health is `degraded` while the local counter continues
+enforcing limits.
 
 ## Request Limits and Concurrency
 

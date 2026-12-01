@@ -130,24 +130,27 @@ by default; keep these routes on a trusted monitoring network.
 |----------|---------|
 | `GET https://ifcfg.us/server/metrics/prometheus` | Prometheus text exposition format |
 | `GET https://ifcfg.us/server/metrics/grafana` | Importable Grafana dashboard JSON |
-| `GET https://ifcfg.us/server/metrics/loki` | Recent logs in Loki stream JSON format |
+| `GET https://ifcfg.us/server/metrics/loki` | Loki delivery status JSON; it does not return log contents or probe the remote service |
 
-**Enable in `server.yml`:**
+The Loki status response contains exactly `enabled`, `state`, `queue_depth`,
+`last_success_at`, and `last_failure_code`. The state is `disabled`, `idle`,
+`sending`, or `error`; timestamps are RFC 3339 UTC or `null`. The status
+handler does not expose log entries, the Loki URL, tenant IDs, credentials, or
+raw error text.
+
+**Enable in `yaml.d/metrics.yml`:**
 ```yaml
 server:
   metrics:
     enabled: true
-    auth:
-      tokens:
-        prometheus: "replace-with-a-long-random-token"
-        grafana: "replace-with-a-long-random-token"
-        loki: "replace-with-a-long-random-token"
 ```
 
-Send the matching token in `Authorization: Bearer <token>`. An empty token
-disables that service endpoint. `server.metrics.auth.allow_unauthenticated`
-can disable token checks for a firewalled internal network, but must not be
-enabled on a publicly reachable server. See the
+Each service token is generated and stored in `secrets.yml` when absent; read
+the matching value there and send it in `Authorization: Bearer <token>`.
+Do not put service tokens in `server.yml` or a drop-in.
+`server.metrics.auth.allow_unauthenticated` can disable token checks for a
+firewalled internal network, but must not be enabled on a publicly reachable
+server. See the
 [metrics configuration](configuration.md) and AI.md PART 20 for the full
 access-control requirements.
 
