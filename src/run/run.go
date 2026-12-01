@@ -7204,15 +7204,11 @@ func operatorRecipients(cfg *config.AppConfig) []string {
 	return nil
 }
 
-// operatorLanguage returns the locale operator notification emails are
-// rendered in: the configured default language, then the configured fallback,
-// then the i18n default locale (AI.md PART 17, PART 30).
+// operatorLanguage returns the configured locale or English for operator
+// notification emails (AI.md PART 30).
 func operatorLanguage(cfg *config.AppConfig) string {
 	if cfg != nil {
 		if lang := strings.TrimSpace(cfg.Server.I18n.DefaultLanguage); lang != "" {
-			return lang
-		}
-		if lang := strings.TrimSpace(cfg.Server.I18n.FallbackLanguage); lang != "" {
 			return lang
 		}
 	}

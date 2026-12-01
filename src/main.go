@@ -16,7 +16,11 @@ func main() {
 	run.ConfigureBuildInfo(Version, CommitID, BuildDate, BuildEpoch, OfficialSite)
 	run.RegisterFlags(flag.CommandLine)
 	flag.CommandLine.SetOutput(io.Discard)
-	args := run.RewriteBareUpdateArgs(os.Args[1:])
+	args := os.Args[1:]
+	if run.HandleCommandHelp(args, filepath.Base(os.Args[0])) {
+		return
+	}
+	args = run.RewriteBareUpdateArgs(args)
 	if err := flag.CommandLine.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_invalid_command", "error", err.Error()))
 		os.Exit(2)

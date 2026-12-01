@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -368,17 +369,19 @@ func TestDefaultConfig_I18nDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	i := cfg.Server.I18n
 
-	if !i.Enabled {
-		t.Error("I18n.Enabled: want true")
-	}
 	if i.DefaultLanguage != "en" {
 		t.Errorf("I18n.DefaultLanguage: got %q, want %q", i.DefaultLanguage, "en")
 	}
-	if i.FallbackLanguage != "en" {
-		t.Errorf("I18n.FallbackLanguage: got %q, want %q", i.FallbackLanguage, "en")
+	want := []string{"en", "es", "fr", "de", "it", "ar"}
+	if !reflect.DeepEqual(i.AvailableLanguages, want) {
+		t.Errorf("I18n.AvailableLanguages: got %v, want %v", i.AvailableLanguages, want)
 	}
-	if len(i.AvailableLanguages) == 0 {
-		t.Error("I18n.AvailableLanguages: want non-empty")
+	yaml := generateConfigYAML(cfg)
+	if !strings.Contains(yaml, "i18n:\n    default_language: \"en\"\n    available_languages: [\"en\", \"es\", \"fr\", \"de\", \"it\", \"ar\"]") {
+		t.Error("generated config is missing the two supported i18n settings")
+	}
+	if strings.Contains(yaml, "fallback_language:") || strings.Contains(yaml, "i18n:\n    enabled:") {
+		t.Error("generated config includes unsupported i18n settings")
 	}
 }
 
@@ -405,6 +408,24 @@ func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 	}
 	if p.Consent.Message == "" {
 		t.Error("Privacy.Consent.Message: want a consent prompt")
+	}
+	if p.Consent.Policy.Version != "1" {
+		t.Errorf("Privacy.Consent.Policy.Version = %q, want 1", p.Consent.Policy.Version)
+	}
+	generated := generateConfigYAML(cfg)
+	privacyStart := strings.Index(generated, "\n  privacy:\n    data:")
+	cacheStart := strings.Index(generated, "\n  cache:\n    type:")
+	if privacyStart < 0 || cacheStart <= privacyStart {
+		t.Fatal("generated config has no privacy section")
+	}
+	privacyYAML := generated[privacyStart:cacheStart]
+	for _, expected := range []string{"version: \"1\"", "show_preferences: true", "preferences_text: \"Manage Preferences\""} {
+		if !strings.Contains(privacyYAML, expected) {
+			t.Errorf("generated privacy config is missing %q", expected)
+		}
+	}
+	if strings.Contains(privacyYAML, "position:") {
+		t.Error("generated privacy config contains a configurable consent position")
 	}
 	// Data.Sold should be false by default.
 	if p.Data.Sold {
@@ -614,6 +635,32 @@ func TestDefaultConfig_RateLimitDefaults(t *testing.T) {
 	}
 	if rl.GlobalBurst != 240 {
 		t.Errorf("RateLimit.GlobalBurst: got %d, want 240", rl.GlobalBurst)
+	}
+}
+
+func TestValidateConfigReplacesInvalidRateLimitValues(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.RateLimit.Read.Window = 86401
+	cfg.Server.RateLimit.Write.Window = 0
+	cfg.Server.RateLimit.Health.Requests = 0
+	cfg.Server.RateLimit.Strict.Requests = -1
+	cfg.Server.RateLimit.AuthFailures.Window = -1
+	cfg.Server.RateLimit.GlobalBurst = 0
+	validateConfig(cfg)
+	defaults := DefaultConfig().Server.RateLimit
+	if cfg.Server.RateLimit.Read.Window != defaults.Read.Window || cfg.Server.RateLimit.Write.Window != defaults.Write.Window ||
+		cfg.Server.RateLimit.Health.Requests != defaults.Health.Requests || cfg.Server.RateLimit.Strict.Requests != defaults.Strict.Requests ||
+		cfg.Server.RateLimit.AuthFailures.Window != defaults.AuthFailures.Window || cfg.Server.RateLimit.GlobalBurst != defaults.GlobalBurst {
+		t.Fatalf("invalid rate-limit values were not replaced with defaults: %+v", cfg.Server.RateLimit)
+	}
+}
+
+func TestValidateConfigReplacesInvalidCompressionLevel(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Compression.Level = 10
+	validateConfig(cfg)
+	if cfg.Server.Compression.Level != DefaultConfig().Server.Compression.Level {
+		t.Fatalf("compression level = %d, want default %d", cfg.Server.Compression.Level, DefaultConfig().Server.Compression.Level)
 	}
 }
 
@@ -2619,9 +2666,11 @@ func TestCategorizeChanges_RestartRequired(t *testing.T) {
 }
 
 func TestCategorizeChanges_MaxActiveRequestsHotReloads(t *testing.T) {
-	hotReload, gracefulReload, needsRestart := categorizeReloadChanges([]string{"server.limits.max_active_requests"})
-	if len(gracefulReload) != 1 || len(hotReload) != 0 || len(needsRestart) != 0 {
-		t.Fatalf("max_active_requests change = hot %v, graceful %v, restart %v; want graceful reload only", hotReload, gracefulReload, needsRestart)
+	for _, setting := range []string{"server.limits.max_active_requests", "server.limits.max_body_size"} {
+		hotReload, gracefulReload, needsRestart := categorizeReloadChanges([]string{setting})
+		if len(gracefulReload) != 1 || len(hotReload) != 0 || len(needsRestart) != 0 {
+			t.Fatalf("%s change = hot %v, graceful %v, restart %v; want graceful reload only", setting, hotReload, gracefulReload, needsRestart)
+		}
 	}
 }
 

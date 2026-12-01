@@ -22,7 +22,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/security/cryptoutil"
@@ -1000,14 +999,14 @@ type ConsentConfig struct {
 	Message               string `yaml:"message"`
 	MessageIfSold         string `yaml:"message_if_sold"`
 	Policy                struct {
-		Text string `yaml:"text"`
-		URL  string `yaml:"url"`
+		Text    string `yaml:"text"`
+		URL     string `yaml:"url"`
+		Version string `yaml:"version"`
 	} `yaml:"policy"`
 	Buttons struct {
 		Decline string `yaml:"decline"`
 		Accept  string `yaml:"accept"`
 	} `yaml:"buttons"`
-	Position        string `yaml:"position"`
 	ShowPreferences bool   `yaml:"show_preferences"`
 	PreferencesText string `yaml:"preferences_text"`
 }
@@ -1018,12 +1017,12 @@ func consentDefaults() ConsentConfig {
 		ShowUntilAcknowledged: true,
 		Message:               "In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data is stored on our servers and is never sold.",
 		MessageIfSold:         "In accordance with the EU GDPR law this message is being displayed. We use cookies for essential site functionality and, with your consent, for preferences and analytics. Your data may be shared with or sold to third parties as described in our Privacy Policy.",
-		Position:              "bottom",
 		ShowPreferences:       true,
 		PreferencesText:       "Manage Preferences",
 	}
 	c.Policy.Text = "Privacy Policy"
 	c.Policy.URL = "/server/privacy"
+	c.Policy.Version = "1"
 	c.Buttons.Decline = "Decline"
 	c.Buttons.Accept = "I Agree"
 	return c
@@ -1517,10 +1516,8 @@ type I2PConfig struct {
 
 // I18nConfig contains internationalisation settings.
 type I18nConfig struct {
-	Enabled            bool     `yaml:"enabled"`
 	DefaultLanguage    string   `yaml:"default_language"`
 	AvailableLanguages []string `yaml:"available_languages"`
-	FallbackLanguage   string   `yaml:"fallback_language"`
 }
 
 // DatabaseConfig holds database driver selection and connection settings per AI.md PART 10.
@@ -2558,10 +2555,8 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
 			},
 			I18n: I18nConfig{
-				Enabled:            true,
 				DefaultLanguage:    "en",
-				AvailableLanguages: i18n.DefaultLocales(),
-				FallbackLanguage:   "en",
+				AvailableLanguages: []string{"en", "es", "fr", "de", "it", "ar"},
 			},
 			Healthz: HealthzConfig{
 				Root: RootHealthzConfig{Enabled: false},
@@ -3097,6 +3092,7 @@ func warnIgnoredConnectionEnvironment(cfg *AppConfig) {
 // It logs warnings but never returns an error — the server must start regardless.
 func validateConfig(cfg *AppConfig) {
 	def := DefaultConfig()
+	validateRateLimitConfig(&cfg.Server.RateLimit, def.Server.RateLimit)
 	activeRequests := &cfg.Server.Limits.MaxActiveRequests
 	if !activeRequests.Present {
 		activeRequests.Value = defaultMaxActiveRequests()
@@ -3124,6 +3120,11 @@ func validateConfig(cfg *AppConfig) {
 			warnConfigReplaced("server.limits."+item.key, *item.value, item.def)
 			*item.value = item.def
 		}
+	}
+	compression := &cfg.Server.Compression
+	if compression.Level < 1 || compression.Level > 9 {
+		warnConfigReplaced("server.compression.level", compression.Level, def.Server.Compression.Level)
+		compression.Level = def.Server.Compression.Level
 	}
 	webuiNotifications := &cfg.Server.Notifications.WebUI
 	if webuiNotifications.Position == "" {
@@ -3397,6 +3398,34 @@ func validateConfig(cfg *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+func validateRateLimitConfig(rateLimit *RateLimitConfig, defaults RateLimitConfig) {
+	buckets := []struct {
+		key   string
+		value *RateLimitBucketConfig
+		def   RateLimitBucketConfig
+	}{
+		{key: "read", value: &rateLimit.Read, def: defaults.Read},
+		{key: "write", value: &rateLimit.Write, def: defaults.Write},
+		{key: "health", value: &rateLimit.Health, def: defaults.Health},
+		{key: "strict", value: &rateLimit.Strict, def: defaults.Strict},
+		{key: "auth_failures", value: &rateLimit.AuthFailures, def: defaults.AuthFailures},
+	}
+	for _, bucket := range buckets {
+		if bucket.value.Requests < 1 {
+			warnConfigReplaced("server.rate_limit."+bucket.key+".requests", bucket.value.Requests, bucket.def.Requests)
+			bucket.value.Requests = bucket.def.Requests
+		}
+		if bucket.value.Window < 1 || bucket.value.Window > 86400 {
+			warnConfigReplaced("server.rate_limit."+bucket.key+".window", bucket.value.Window, bucket.def.Window)
+			bucket.value.Window = bucket.def.Window
+		}
+	}
+	if rateLimit.GlobalBurst < 1 {
+		warnConfigReplaced("server.rate_limit.global_burst", rateLimit.GlobalBurst, defaults.GlobalBurst)
+		rateLimit.GlobalBurst = defaults.GlobalBurst
+	}
 }
 
 func validateRemoteLogging(remote *RemoteLoggingConfig, defaults RemoteLoggingConfig) {
@@ -4653,6 +4682,9 @@ server:
   fqdn: "%s"
   baseurl: "%s"
   address: "%s"
+  i18n:
+    default_language: %q
+    available_languages: %s
   update:
     branch: "%s"
     auto_install: %t
@@ -4902,7 +4934,15 @@ server:
       show_until_acknowledged: %t
       message: "%s"
       message_if_sold: "%s"
-      position: "%s"
+      policy:
+        text: %q
+        url: %q
+        version: %q
+      buttons:
+        decline: %q
+        accept: %q
+      show_preferences: %t
+      preferences_text: %q
 
   cache:
     type: "%s"
@@ -5224,6 +5264,8 @@ data:
 		cfg.Server.FQDN,
 		cfg.Server.BaseURL,
 		cfg.Server.Address,
+		cfg.Server.I18n.DefaultLanguage,
+		formatStringSlice(cfg.Server.I18n.AvailableLanguages),
 		cfg.Server.Update.Branch,
 		cfg.Server.Update.AutoInstall,
 		cfg.Server.Update.DeferDays,
@@ -5395,7 +5437,13 @@ data:
 		cfg.Server.Privacy.Consent.ShowUntilAcknowledged,
 		cfg.Server.Privacy.Consent.Message,
 		cfg.Server.Privacy.Consent.MessageIfSold,
-		cfg.Server.Privacy.Consent.Position,
+		cfg.Server.Privacy.Consent.Policy.Text,
+		cfg.Server.Privacy.Consent.Policy.URL,
+		cfg.Server.Privacy.Consent.Policy.Version,
+		cfg.Server.Privacy.Consent.Buttons.Decline,
+		cfg.Server.Privacy.Consent.Buttons.Accept,
+		cfg.Server.Privacy.Consent.ShowPreferences,
+		cfg.Server.Privacy.Consent.PreferencesText,
 		cfg.Server.Cache.Type,
 		cfg.Server.Cache.URL,
 		cfg.Server.Cache.Host,

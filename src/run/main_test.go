@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -622,6 +623,60 @@ func captureStdout(fn func()) string {
 	var buf bytes.Buffer
 	io.Copy(&buf, r) //nolint:errcheck
 	return buf.String()
+}
+
+func TestWarnMissingAdminEmail(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	warnMissingAdminEmail(config.DefaultConfig())
+	if !strings.Contains(output.String(), "server.contact.admin.email is empty") {
+		t.Fatalf("missing admin email warning = %q", output.String())
+	}
+	output.Reset()
+	cfg := config.DefaultConfig()
+	cfg.Server.Contact.Admin.Email = "admin@example.test"
+	warnMissingAdminEmail(cfg)
+	if output.Len() != 0 {
+		t.Fatalf("configured admin email emitted warning: %q", output.String())
+	}
+}
+
+func TestCommandHelpIsDetectedBeforeMainFlagParsing(t *testing.T) {
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"--shell", "--help"}, want: "shell"},
+		{args: []string{"--service", "-h"}, want: "service"},
+		{args: []string{"--maintenance", "help"}, want: "maintenance"},
+		{args: []string{"--update", "--help"}, want: "update"},
+	}
+	for _, tt := range tests {
+		if got, ok := CommandHelp(tt.args); !ok || got != tt.want {
+			t.Errorf("CommandHelp(%v) = %q, %v; want %q, true", tt.args, got, ok, tt.want)
+		}
+	}
+	if got, ok := CommandHelp([]string{"--shell", "completions"}); ok {
+		t.Errorf("CommandHelp for regular command = %q, true; want no match", got)
+	}
+}
+
+func TestHandleCommandHelpDoesNotLoadOrCreateConfig(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	out := captureStdout(func() {
+		if !HandleCommandHelp([]string{"--service", "--help"}, "ipgaze") {
+			t.Fatal("HandleCommandHelp did not handle service help")
+		}
+	})
+	if !strings.Contains(out, "Service management commands") || strings.Contains(out, "Current status:") {
+		t.Fatalf("unexpected service help output: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(configDir, "server.yml")); !os.IsNotExist(err) {
+		t.Fatalf("command help created server.yml: %v", err)
+	}
 }
 
 func TestPrintHelp_ContainsUsage(t *testing.T) {

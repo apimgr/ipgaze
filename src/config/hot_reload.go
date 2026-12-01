@@ -479,7 +479,7 @@ func requiresGracefulReload(setting string) bool {
 		return true
 	}
 	switch setting {
-	case "server.limits.max_active_requests", "server.limits.read_timeout", "server.limits.write_timeout", "server.limits.idle_timeout",
+	case "server.limits.max_active_requests", "server.limits.max_body_size", "server.limits.read_timeout", "server.limits.write_timeout", "server.limits.idle_timeout",
 		"server.timeouts.read", "server.timeouts.write", "server.timeouts.idle":
 		return true
 	default:

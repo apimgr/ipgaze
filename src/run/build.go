@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
@@ -116,6 +118,7 @@ func BuildConfig() (*Config, error) {
 		log.Printf("Warning: ignoring unparseable config %s/server.yml and using defaults: %v", safeDir, err)
 		appConfig = config.DefaultConfig()
 	}
+	warnMissingAdminEmail(appConfig)
 	return &Config{
 		App:          appConfig,
 		Version:      Version,
@@ -124,6 +127,12 @@ func BuildConfig() (*Config, error) {
 		BuildEpoch:   BuildEpoch,
 		OfficialSite: OfficialSite,
 	}, nil
+}
+
+func warnMissingAdminEmail(cfg *config.AppConfig) {
+	if cfg != nil && strings.TrimSpace(config.ResolveContactRole(cfg, "admin").Email) == "" {
+		log.Print("Warning: server.contact.admin.email is empty; operator email notifications are disabled")
+	}
 }
 
 // HandleEarlyFlags handles commands that must not load or create configuration.
@@ -147,6 +156,29 @@ func HandleEarlyFlags(binaryName string) bool {
 		return true
 	}
 	return false
+}
+
+// HandleCommandHelp prints command-specific help without loading configuration
+// or executing the command's normal status and update actions.
+func HandleCommandHelp(args []string, binaryName string) bool {
+	command, ok := CommandHelp(args)
+	if !ok {
+		return false
+	}
+	lang := OutputLanguage()
+	switch command {
+	case "shell":
+		fmt.Println(i18n.TranslateFormat(lang, "cli.shell_help", "binary", binaryName))
+	case "service":
+		help := i18n.Translate(lang, "cli.service_help")
+		help = strings.TrimSuffix(help, "\n\nCurrent status:")
+		fmt.Println(help)
+	case "maintenance":
+		fmt.Println(i18n.TranslateFormat(lang, "cli.maintenance_help", "binary", binaryName))
+	case "update":
+		fmt.Println(i18n.Translate(lang, "cli.update_help"))
+	}
+	return true
 }
 
 func readConfiguredServerLanguage() string {

@@ -2,6 +2,24 @@ package run
 
 import "flag"
 
+// CommandHelp detects command-specific help before flag parsing consumes the
+// following help token as a command value.
+func CommandHelp(args []string) (string, bool) {
+	commands := []string{"shell", "service", "maintenance", "update"}
+	for i := 0; i+1 < len(args); i++ {
+		next := args[i+1]
+		if next != "--help" && next != "-h" && next != "help" {
+			continue
+		}
+		for _, command := range commands {
+			if args[i] == "--"+command {
+				return command, true
+			}
+		}
+	}
+	return "", false
+}
+
 var (
 	showHelpShort    *bool
 	showVersionShort *bool
