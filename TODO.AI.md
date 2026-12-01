@@ -1,5 +1,6 @@
 # TODO
 
+- [ ] Specify and implement the planned ifconfig.me, ipinfo.io, and ipify compatibility profiles without changing the canonical IPGaze API or the existing echoip contract.
 - [ ] Implement PART 17 remote Loki delivery and wire its live state into `/server/metrics/loki`; the status-only response is in place, but the configurable asynchronous sink, bounded queue, retry behavior, and delivery state are absent.
 - [ ] Implement PART 17 remote RFC 5424 syslog delivery over UDP, octet-counted TCP, and verified TLS, including secret path resolution, credential/certificate handling, and bounded asynchronous queue behavior.
 - [ ] Add an operator-accessible forced blocklist refresh that bypasses only the per-source one-hour throttle; `BlocklistManager.Update(true)` exists but no CLI/API caller exposes it.

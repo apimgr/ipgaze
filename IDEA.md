@@ -2,9 +2,9 @@
 
 ## Project description
 
-IPGaze is a self-hosted alternative to services such as ifconfig.me, ipinfo.io, whatismyip.com, ipchicken.com, and iplocation.net — providing full parity and then some. It returns the visitor's public IP address along with comprehensive GeoIP information, VPN/proxy detection, Tor exit-node detection, and EU membership status.
+IPGaze is a self-hosted IP lookup service inspired by ifconfig.me, ipinfo.io, ipify, whatismyip.com, ipchicken.com, and iplocation.net. It returns the visitor's public IP address along with GeoIP information, VPN/proxy detection, Tor exit-node detection, and EU membership status.
 
-It implements the echoip-compatible API (https://github.com/mpolden/echoip) — same routes, same response formats, same CLI user-agent detection — so existing echoip integrations require zero changes. It extends the echoip API surface with VPN/proxy detection, Tor detection, PWA support, GraphQL, OpenAPI, and Prometheus metrics.
+It implements the echoip-compatible API (https://github.com/mpolden/echoip) — same routes, response formats, and CLI user-agent detection — so existing echoip integrations require zero changes. Additional compatibility profiles for ifconfig.me, ipinfo.io, and ipify are planned. These extend the familiar request and response conventions without changing the existing echoip or canonical IPGaze APIs. IPGaze also provides VPN/proxy detection, Tor detection, PWA support, GraphQL, OpenAPI, and Prometheus metrics.
 
 IPGaze supports both IPv4 and IPv6 (curl -4 and curl -6), provides JSON, plain text, and HTML output formats, and includes a web interface. The landing page uses the configured branding title, tagline, and description, and can show the service's public addresses in its example commands when those addresses are known.
 
@@ -35,6 +35,7 @@ repository:        https://github.com/apimgr/ipgaze
 - VPN/proxy detection using public threat intelligence
 - Tor exit-node detection using the Tor exit-node list
 - echoip-compatible API surface (same routes, response formats, user-agent detection behavior)
+- Service compatibility profiles: echoip is supported; ifconfig.me, ipinfo.io, and ipify are planned. Each profile preserves its service's documented lookup response conventions while remaining separate from the canonical IPGaze API and the existing echoip behavior.
 - Multiple output formats per endpoint: JSON, plain text, HTML (content negotiation)
 - Guest preferences for theme, language, and the default landing-page curl example; the UI and CLI support English, Spanish, French, German, Italian, Chinese, Arabic, and Japanese. Visitors can carry preferences between browsers, and these choices never alter echoip-compatible API responses
 - CLI user-agent detection: curl, wget, HTTPie, Go HTTP client, Mikrotik, ddclient, xh → plain text response
@@ -149,8 +150,11 @@ The public homepage displays the visitor's live IP and GeoIP lookup, followed by
 ### API routes
 
 IPGaze's project-defined lookup API is public and requires no authentication.
-The compatibility routes preserve echoip request and response behavior; the
-versioned routes expose the same lookup operations under `/api/v1`.
+The versioned routes expose the canonical lookup operations under `/api/v1`.
+The echoip compatibility profile is implemented on the existing unversioned
+routes. Compatibility profiles for ifconfig.me, ipinfo.io, and ipify are
+planned; their route and format mappings will be specified when implemented,
+and must not change the canonical or echoip contracts.
 
 | Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|--------------------------------------|
@@ -203,9 +207,9 @@ versioned routes expose the same lookup operations under `/api/v1`.
 | `GET` | `/llms.txt` | None | Alias for the generated AI agent discovery document. |
 | `GET` | `/server/docs/swagger/theme.css` | None | Serve the Swagger UI theme stylesheet. |
 | `GET` | `/server/docs/graphql/theme.css` | None | Serve the GraphiQL theme stylesheet. |
-The compatibility endpoints preserve echoip request and response behavior.
-GeoIP-dependent fields are available when lookup data is available. The
-versioned lookup routes return the same product information through JSON,
+The echoip compatibility endpoints preserve echoip request and response
+behavior. GeoIP-dependent fields are available when lookup data is available.
+The versioned lookup routes return the same product information through JSON,
 plain text, or HTML as appropriate. The standard GraphQL and CLI capabilities
 follow AI.md PARTS 14 and 32.
 
