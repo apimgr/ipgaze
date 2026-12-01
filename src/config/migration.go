@@ -23,7 +23,7 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 	changed = migrateLegacyDatabase(root) || changed
 	move("server.logging", "server.logs")
 	move("server.logs.access_format", "server.logs.access.format")
-	move("server.schedule", "server.scheduler")
+	changed = migrateLegacySchedules(root) || changed
 	remove("server.scheduler.enabled")
 	if node := findConfigNode(root, "server.scheduler.geoip_update"); node != nil && node.Kind == yaml.ScalarNode {
 		remove("server.scheduler.geoip_update")
@@ -73,10 +73,7 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 	}
 	for _, mapping := range [][2]string{
 		{"server.ssl.dns01.provider", "server.ssl.letsencrypt.dns_provider"},
-		{"server.ssl.dns01.credentials", "server.ssl.letsencrypt.dns_credentials"},
-		{"server.ssl.dns01.credentials_encrypted", "server.ssl.letsencrypt.dns_credentials"},
 		{"server.ssl.letsencrypt.provider", "server.ssl.letsencrypt.dns_provider"},
-		{"server.ssl.letsencrypt.credentials_encrypted", "server.ssl.letsencrypt.dns_credentials"},
 	} {
 		move(mapping[0], mapping[1])
 	}
@@ -91,7 +88,7 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 		"server.branding.theme_color", "server.branding.source_code_url", "server.privacy.content",
 		"server.mcp", "server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window",
 		"server.maintenance_mode", "server.i18n.auto_detect", "server.i18n.rtl_languages",
-		"server.i18n.show_selector", "server.i18n.translations_dir", "server.geoip.dir",
+		"server.i18n.show_selector", "server.i18n.translations_dir", "server.geoip.enabled", "server.geoip.dir",
 		"server.geoip.databases", "server.geoip.country_mode", "server.database.sqlite",
 		"server.metrics.endpoint", "server.notifications.email_enabled", "server.notifications.webhook_enabled",
 		"server.secret_key", "web.permissions_policy", "web.honor_dnt", "web.robots.ai_bots",
@@ -110,6 +107,67 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 		log.Printf("config: legacy key migration for %s could not be encoded: %v", path, err)
 	}
 	return content
+}
+
+func migrateLegacySchedules(root *yaml.Node) bool {
+	legacy := findConfigNode(root, "server.schedule")
+	if legacy == nil {
+		return false
+	}
+	knownIDs := map[string]bool{
+		"ssl_renewal": true, "geoip_update": true, "blocklist_update": true,
+		"security_cleanup": true, "keyserver_retry": true, "token_cleanup": true,
+		"ip_block_cleanup": true, "threat_update": true, "cve_update": true,
+		"update_check": true, "log_rotation": true, "backup_daily": true,
+		"backup_hourly": true, "disk_check": true, "database_check": true,
+		"healthcheck_self": true, "tor_health": true, "i2p_health": true,
+		"public_ip_refresh": true, "health_dataset_refresh": true,
+	}
+	if legacy.Kind != yaml.MappingNode {
+		log.Printf("config: legacy server.schedule is not a mapping; preserving it in server.yml.bak")
+		removeLegacyNode(root, "server.schedule")
+		return true
+	}
+	warned := false
+	for index := 0; index+1 < len(legacy.Content); index += 2 {
+		id, schedule := legacy.Content[index].Value, legacy.Content[index+1]
+		if !knownIDs[id] || schedule.Kind != yaml.ScalarNode || schedule.Tag != "!!str" {
+			if !warned {
+				log.Printf("config: unknown or malformed legacy server.schedule entries are preserved in server.yml.bak")
+				warned = true
+			}
+			continue
+		}
+		tasks := findConfigNode(root, "server.scheduler.tasks")
+		if tasks == nil {
+			setConfigNode(root, "server.scheduler.tasks", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
+			tasks = findConfigNode(root, "server.scheduler.tasks")
+		}
+		if tasks.Kind != yaml.MappingNode {
+			if !warned {
+				log.Printf("config: legacy server.schedule entries are preserved in server.yml.bak because server.scheduler.tasks is malformed")
+				warned = true
+			}
+			continue
+		}
+		task := findConfigNode(tasks, id)
+		if task == nil {
+			task = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			setConfigNode(tasks, id, task)
+		}
+		if task.Kind != yaml.MappingNode {
+			if !warned {
+				log.Printf("config: legacy server.schedule entries are preserved in server.yml.bak because a task is malformed")
+				warned = true
+			}
+			continue
+		}
+		if findConfigNode(task, "schedule") == nil {
+			setConfigNode(task, "schedule", cloneYAMLNode(schedule))
+		}
+	}
+	removeLegacyNode(root, "server.schedule")
+	return true
 }
 
 func migrateLegacyDatabase(root *yaml.Node) bool {
@@ -158,10 +216,7 @@ func pruneSchedulerTaskKeys(root *yaml.Node) bool {
 		}
 		for j := len(task.Content) - 2; j >= 0; j -= 2 {
 			key := task.Content[j].Value
-			allowed := key == "enabled" || key == "schedule" || key == "retry_on_fail" || key == "retry_delay"
-			if key == "retention" && (name == "backup" || strings.HasPrefix(name, "backup_")) {
-				allowed = true
-			}
+			allowed := key == "enabled" || key == "schedule" || key == "retry_on_fail" || key == "retry_delay" || key == "timeout"
 			if !allowed {
 				task.Content = append(task.Content[:j], task.Content[j+2:]...)
 				changed = true

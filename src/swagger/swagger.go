@@ -97,6 +97,7 @@ type Schema struct {
 	Required             []string          `json:"required,omitempty"`
 	AdditionalProperties *Schema           `json:"additionalProperties,omitempty"`
 	Items                *Schema           `json:"items,omitempty"`
+	Enum                 []string          `json:"enum,omitempty"`
 	Example              interface{}       `json:"example,omitempty"`
 	Ref                  string            `json:"$ref,omitempty"`
 }

@@ -13,6 +13,7 @@ __idea_value() {
 PROJECT_NAME="$(__idea_value project_name)"
 PROJECT_ORG="$(__idea_value project_org)"
 INTERNAL_NAME="$(__idea_value internal_name)"
+PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME}"
 IMAGE_TEST_TIMEOUT="${IMAGE_TEST_TIMEOUT:-3600}"
 TOR_BOOTSTRAP_TIMEOUT="${TOR_BOOTSTRAP_TIMEOUT:-180}"
 REQUIRE_OVERLAY="${REQUIRE_OVERLAY:-0}"
@@ -25,11 +26,12 @@ __cleanup() {
 	local status=$?
 	set +e
 	if [ -n "$IMAGE_TEST_SERVER" ]; then
-		docker rm -f "$IMAGE_TEST_SERVER" >/dev/null 2>&1
+		docker stop --time 10 "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || true
+		docker rm "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || true
 	fi
 	if [ -n "$IMAGE_TEST_TEMP" ] && [ -d "$IMAGE_TEST_TEMP" ] && [ ! -L "$IMAGE_TEST_TEMP" ]; then
 		case "$IMAGE_TEST_TEMP" in
-		"${TMPDIR:-/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}-"*) rm -rf -- "$IMAGE_TEST_TEMP" ;;
+		"$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-"*) rm -r -- "$IMAGE_TEST_TEMP" ;;
 		esac
 	fi
 	exit "$status"
@@ -68,7 +70,7 @@ for command_name in docker timeout curl python3; do
 	fi
 done
 
-IMAGE_TEST_TEMP_BASE="${TMPDIR:-/tmp}/${PROJECT_ORG}"
+IMAGE_TEST_TEMP_BASE="$PROJECT_TMP_DIR/runs"
 mkdir -p "$IMAGE_TEST_TEMP_BASE"
 IMAGE_TEST_TEMP="$(mktemp -d "$IMAGE_TEST_TEMP_BASE/${INTERNAL_NAME}-XXXXXX")"
 chmod 0700 "$IMAGE_TEST_TEMP"

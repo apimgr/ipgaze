@@ -64,34 +64,31 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 			w.Write(data) //nolint:errcheck
 		}).ServeHTTP,
-		Root:           s.rootHandler(),
-		JSONRoot:       appHandlerToHTTP(s.JSONHandler),
-		IPRoot:         appHandlerToHTTP(s.CLIHandler),
-		IPTxtRoot:      appHandlerToHTTP(s.CLIHandler),
-		IPLookupRoot:   s.ipLookupOrNotFound(),
-		Info:           appHandlerToHTTP(s.APIV1InfoHandler),
-		JSON:           appHandlerToHTTP(s.APIV1InfoHandler),
-		IP:             appHandlerToHTTP(s.APIV1IPHandler),
-		IPLookup:       appHandlerToHTTP(s.APIV1IPLookupHandler),
-		Health:         s.HealthHandler.APIV1HealthzHandler,
-		HealthText:     s.HealthHandler.APIV1HealthzHandler,
-		Version:        versionHandler.ServeHTTP,
-		About:          s.PagesHandler.APIV1ServerAboutHandler,
-		Help:           s.PagesHandler.APIV1ServerHelpHandler,
-		HelpMCP:        s.PagesHandler.APIV1ServerMCPHelpHandler,
-		Privacy:        s.PagesHandler.APIV1ServerPrivacyHandler,
-		DPO:            s.PagesHandler.APIV1ServerDPOHandler,
-		Terms:          s.PagesHandler.APIV1ServerTermsHandler,
-		Security:       s.PagesHandler.APIV1ServerSecurityHandler,
-		SecurityPolicy: s.PagesHandler.APIV1ServerSecurityPolicyHandler,
-		SecurityThanks: s.PagesHandler.APIV1ServerSecurityThanksHandler,
-		ContactGet:     s.PagesHandler.APIV1ServerContactHandler,
-		ContactPost:    s.PagesHandler.APIV1ServerContactHandler,
-		AuthCheck: s.RequireOperatorToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			handler.SendAPIResponseOK(w, struct {
-				Kind string `json:"kind"`
-			}{Kind: "operator"}, nil)
-		})).ServeHTTP,
+		Root:                  s.rootHandler(),
+		JSONRoot:              appHandlerToHTTP(s.JSONHandler),
+		IPRoot:                appHandlerToHTTP(s.CLIHandler),
+		IPTxtRoot:             appHandlerToHTTP(s.CLIHandler),
+		IPLookupRoot:          s.ipLookupOrNotFound(),
+		Info:                  appHandlerToHTTP(s.APIV1InfoHandler),
+		JSON:                  appHandlerToHTTP(s.APIV1InfoHandler),
+		Homepage:              appHandlerToHTTP(s.APIV1HomepageHandler),
+		IP:                    appHandlerToHTTP(s.APIV1IPHandler),
+		IPLookup:              appHandlerToHTTP(s.APIV1IPLookupHandler),
+		Health:                s.HealthHandler.APIV1HealthzHandler,
+		HealthText:            s.HealthHandler.APIV1HealthzHandler,
+		Version:               versionHandler.ServeHTTP,
+		About:                 s.PagesHandler.APIV1ServerAboutHandler,
+		Help:                  s.PagesHandler.APIV1ServerHelpHandler,
+		HelpMCP:               s.PagesHandler.APIV1ServerMCPHelpHandler,
+		Privacy:               s.PagesHandler.APIV1ServerPrivacyHandler,
+		DPO:                   s.PagesHandler.APIV1ServerDPOHandler,
+		Terms:                 s.PagesHandler.APIV1ServerTermsHandler,
+		Security:              s.PagesHandler.APIV1ServerSecurityHandler,
+		SecurityPolicy:        s.PagesHandler.APIV1ServerSecurityPolicyHandler,
+		SecurityThanks:        s.PagesHandler.APIV1ServerSecurityThanksHandler,
+		ContactGet:            s.PagesHandler.APIV1ServerContactHandler,
+		ContactPost:           s.PagesHandler.APIV1ServerContactHandler,
+		AuthCheck:             s.authCheckHandler,
 		Preferences:           s.PagesHandler.APIV1ServerPreferencesHandler,
 		PreferencesUpdate:     s.PagesHandler.APIV1ServerPreferencesUpdateHandler,
 		PreferencesSync:       s.PagesHandler.APIV1ServerPreferencesSyncHandler,
@@ -164,12 +161,6 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		ServerGraphQLGet:            s.GraphQLHandler,
 		ServerGraphQLPost:           s.GraphQLHandler,
 		ServerHealth:                s.HealthHandler.HealthzHandler,
-		ReportCSP:                   s.reportsHandler("csp"),
-		ReportNEL:                   s.reportsHandler("nel"),
-		ReportDeprecation:           s.reportsHandler("deprecation"),
-		ReportIntervention:          s.reportsHandler("intervention"),
-		ReportCrash:                 s.reportsHandler("crash"),
-		ReportDefault:               s.reportsHandler("default"),
 		Report:                      s.reportsHandler(""),
 	}
 	if s.HealthzRootEnabled {
@@ -212,7 +203,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		if route.Handler == nil {
 			continue
 		}
-		if strings.HasPrefix(route.Path, "/api/") || route.OperationID == "mcpRootAlias" {
+		if (strings.HasPrefix(route.Path, "/api/") && route.OperationID != "reportBrowser") || route.OperationID == "mcpRootAlias" {
 			route.Handler = withRouteTextSerializer(route, route.Handler)
 		}
 		registry.Add(route)
@@ -248,7 +239,7 @@ func (s *Server) linkedTokenRouteAction(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		publicID := routePathParam(r, "id")
 		if _, err := uuid.Parse(publicID); err != nil {
-			handler.SendAPIResponseError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid token id", nil)
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 			return
 		}
 		s.PagesHandler.APIV1ServerLinkedTokenActionHandler(w, r, publicID, action)

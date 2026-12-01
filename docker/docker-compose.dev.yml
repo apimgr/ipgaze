@@ -5,8 +5,9 @@
 # FOR HUMAN USE ONLY - AI assistants must NEVER use this file
 #
 # Usage (use temp directory workflow):
-#   mkdir -p "${TMPDIR:-/tmp}/apimgr"
-#   TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/apimgr/ipgaze-XXXXXX")
+#   PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/apimgr/ipgaze"
+#   mkdir -p "$PROJECT_TMP_DIR/runs"
+#   TEMP_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/ipgaze-XXXXXX")
 #   mkdir -p "$TEMP_DIR/volumes/config" "$TEMP_DIR/volumes/data"
 #   cp docker/docker-compose.dev.yml "$TEMP_DIR/docker-compose.yml"
 #   cd "$TEMP_DIR" && docker compose up -d

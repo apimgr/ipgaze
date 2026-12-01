@@ -126,6 +126,10 @@ func envOr(value, envName string) string {
 }
 
 // stdinIsTerminal reports whether stdin is an interactive terminal.
+func validClientColorMode(value string) bool {
+	return value == "auto" || value == "yes" || value == "no"
+}
+
 func stdinIsTerminal() bool {
 	info, err := os.Stdin.Stat()
 	if err != nil {
@@ -148,11 +152,6 @@ func exitCodeForError(err error) int {
 }
 
 func main() {
-	// Create all required client directories on startup.
-	if err := ensureDirectories(); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not create client directories: %v\n", err)
-	}
-
 	// Get actual binary name for display.
 	binaryName := filepath.Base(os.Args[0])
 
@@ -201,6 +200,7 @@ func main() {
 	if usageErr != nil {
 		os.Exit(exitGeneral)
 	}
+	lang = getLanguage(langFlag)
 
 	// Capture the raw --server/--token flag values before the priority
 	// fallback chain below overwrites serverURL with env/config/default
@@ -222,7 +222,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.warn_create_config", "error", ensureErr.Error()))
 	}
 
-	cfg, cfgErr := loadConfig(configPath)
+	cfg, cfgErr := loadConfig(configPath, getLanguage(langFlag))
 	if cfgErr != nil {
 		cfg = &setup.CLIConfig{}
 	}
@@ -230,6 +230,10 @@ func main() {
 	// Resolve output language: --lang flag > defaults.lang > environment.
 	langFlag = stringOrDefault(langFlag, configLangDefault(cfg))
 	lang = getLanguage(langFlag)
+
+	if err := ensureDirectories(); err != nil {
+		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.warn_create_dirs", "error", err.Error()))
+	}
 
 	// Debug: --debug flag > IPGAZE_DEBUG env > cli.yml debug.
 	debug := cfg.DebugEnabled()
@@ -244,7 +248,11 @@ func main() {
 
 	// Color: --color flag > output.color.
 	colorFlag = stringOrDefault(colorFlag, cfg.OutputColor())
-	out := cliout.NewOutput(colorFlag)
+	if !validClientColorMode(colorFlag) {
+		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.err_invalid_color", "value", colorFlag))
+		os.Exit(exitUsage)
+	}
+	out := cliout.NewOutput(colorFlag, lang)
 
 	// Output format: --output flag > IPGAZE_OUTPUT_FORMAT env > output.format.
 	outputFormat := envOr(outputFlag, "IPGAZE_OUTPUT_FORMAT")
@@ -299,13 +307,13 @@ func main() {
 
 	// API token resolution per AI.md PART 32:
 	// --token > --token-file > IPGAZE_TOKEN > auth.token > auth.token_file.
-	token := resolveToken(tokenFlag, tokenFileFlag, cfg)
+	token := resolveToken(tokenFlag, tokenFileFlag, cfg, lang)
 
 	// Persist --server/--token to cli.yml, but only if the flag was passed
 	// and the existing stored value is empty or invalid (AI.md PART 32:
 	// "save to cli.yml only if empty/invalid"; never overwrites an
 	// already-valid stored value). Env vars and defaults never persist.
-	persistCLIFlags(cfg, flagServerURL, tokenFlag, configPath)
+	persistCLIFlags(cfg, flagServerURL, tokenFlag, configPath, lang)
 
 	// Build API client.
 	userAgent := fmt.Sprintf("%s-cli/%s", projectName, Version)
@@ -509,7 +517,7 @@ func handleUpdate(ctx context.Context, client *api.APIClient, cfg *setup.CLIConf
 		return offerUpdate(ctx, client, cfg, result, lang, logger)
 
 	case "yes", "":
-		if err := updater.Do(ctx, client, projectName, "", Version, logger.Audit); err != nil {
+		if err := updater.DoWithLanguage(ctx, client, projectName, "", Version, lang, logger.Audit); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.err_update_failed", "error", err.Error()))
 			return exitCodeForError(err)
 		}
@@ -548,7 +556,7 @@ func offerUpdate(ctx context.Context, client *api.APIClient, cfg *setup.CLIConfi
 
 // runUpdate performs the download-and-replace update and reports the exit code.
 func runUpdate(ctx context.Context, client *api.APIClient, lang string, logger *clientLogger) int {
-	if err := updater.Do(ctx, client, projectName, "", Version, logger.Audit); err != nil {
+	if err := updater.DoWithLanguage(ctx, client, projectName, "", Version, lang, logger.Audit); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.err_update_failed", "error", err.Error()))
 		return exitCodeForError(err)
 	}
@@ -693,7 +701,7 @@ func detectMode(args []string, override string) string {
 }
 
 // readTokenFile reads a token from a file after verifying its permissions.
-func readTokenFile(path string) string {
+func readTokenFile(path string, lang string) string {
 	if path == "" {
 		return ""
 	}
@@ -703,7 +711,7 @@ func readTokenFile(path string) string {
 		}
 	}
 	if err := checkFilePermissions(path); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.warn_file_permissions", "error", err.Error()))
 		return ""
 	}
 	data, err := os.ReadFile(path)
@@ -715,11 +723,15 @@ func readTokenFile(path string) string {
 
 // resolveToken returns the API token following the PART 32 priority chain:
 // --token > --token-file > IPGAZE_TOKEN > auth.token > auth.token_file.
-func resolveToken(tokenFlag, tokenFileFlag string, cfg *setup.CLIConfig) string {
+func resolveToken(tokenFlag, tokenFileFlag string, cfg *setup.CLIConfig, language ...string) string {
+	lang := "en"
+	if len(language) > 0 {
+		lang = language[0]
+	}
 	if tokenFlag != "" {
 		return tokenFlag
 	}
-	if t := readTokenFile(tokenFileFlag); t != "" {
+	if t := readTokenFile(tokenFileFlag, lang); t != "" {
 		return t
 	}
 	if t := os.Getenv("IPGAZE_TOKEN"); t != "" {
@@ -731,7 +743,7 @@ func resolveToken(tokenFlag, tokenFileFlag string, cfg *setup.CLIConfig) string 
 	if cfg.Auth.Token != "" {
 		return cfg.Auth.Token
 	}
-	return readTokenFile(cfg.Auth.TokenFile)
+	return readTokenFile(cfg.Auth.TokenFile, lang)
 }
 
 // persistCLIFlags saves --server/--token to cli.yml when the flag was
@@ -740,7 +752,11 @@ func resolveToken(tokenFlag, tokenFileFlag string, cfg *setup.CLIConfig) string 
 // to cli.yml only if config value is empty/invalid"). An already-valid
 // stored value is never overwritten, and env vars / compiled defaults never
 // persist — only an explicit flag does.
-func persistCLIFlags(cfg *setup.CLIConfig, flagServer, flagToken, configPath string) {
+func persistCLIFlags(cfg *setup.CLIConfig, flagServer, flagToken, configPath string, language ...string) {
+	lang := "en"
+	if len(language) > 0 {
+		lang = language[0]
+	}
 	if cfg == nil {
 		return
 	}
@@ -757,15 +773,19 @@ func persistCLIFlags(cfg *setup.CLIConfig, flagServer, flagToken, configPath str
 		return
 	}
 	if err := setup.SaveCLIConfigToFile(cfg, configPath); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: failed to save cli.yml: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.warn_save_config", "error", err.Error()))
 	}
 }
 
 // loadConfig loads the CLI config from the resolved config path.
 // Validates file permissions before reading.
-func loadConfig(configPath string) (*setup.CLIConfig, error) {
+func loadConfig(configPath string, language ...string) (*setup.CLIConfig, error) {
+	lang := "en"
+	if len(language) > 0 {
+		lang = language[0]
+	}
 	if err := checkFilePermissions(configPath); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.warn_file_permissions", "error", err.Error()))
 		return nil, fmt.Errorf("insecure config file permissions")
 	}
 	return setup.LoadCLIConfigFrom(configPath)
@@ -817,45 +837,44 @@ func printClientCompletions(shell, binaryName, lang string) int {
 
 	switch shell {
 	case "bash":
-		fmt.Printf(`# %s bash completions
-_%s_completions() {
+		fmt.Printf(`_%s_completions() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local opts="%s"
     COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
 }
 complete -F _%s_completions %s
-`, binaryName, binaryName, completionFlags, binaryName, binaryName)
+`, binaryName, completionFlags, binaryName, binaryName)
 	case "zsh":
 		fmt.Printf(`#compdef %s
 _arguments \
-    '-h[Show help]' '--help[Show help]' \
-    '-v[Show version]' '--version[Show version]' \
-    '--config[Config file name or path]:name:' \
-    '--server[Server URL]:URL:' \
-    '--token[API token]:token:' \
-    '--token-file[File containing the API token]:file:_files' \
-    '--output[Output format]:format:(%s)' \
-    '--field[Output specific field]:field:(%s)' \
-    '--lang[Language]:lang:(%s)' \
-    '--color[Color output]:mode:(auto yes no)' \
-    '--debug[Enable debug output]' \
-    '--shell[Shell integration]:cmd:(completions init help)' \
-    '--update[Auto-update]:cmd:(check yes)'
+    '-h' '--help' \
+    '-v' '--version' \
+    '--config:name:' \
+    '--server:URL:' \
+    '--token:token:' \
+    '--token-file:file:_files' \
+    '--output:format:(%s)' \
+    '--field:field:(%s)' \
+    '--lang:lang:(%s)' \
+    '--color:mode:(auto yes no)' \
+    '--debug' \
+    '--shell:cmd:(completions init help)' \
+    '--update:cmd:(check yes)'
 `, binaryName, formats, fields, languages)
 	case "fish":
-		fmt.Printf(`complete -c %s -s h -l help -d 'Show help'
-complete -c %s -s v -l version -d 'Show version'
-complete -c %s -l config -d 'Config file name or path' -r
-complete -c %s -l server -d 'Server URL' -r
-complete -c %s -l token -d 'API token' -r
-complete -c %s -l token-file -d 'File containing the API token' -r -F
-complete -c %s -l output -d 'Output format' -r -a '%s'
-complete -c %s -l field -d 'Output specific field' -r -a '%s'
-complete -c %s -l lang -d 'Language' -r -a '%s'
-complete -c %s -l color -d 'Color output' -r -a 'auto yes no'
-complete -c %s -l debug -d 'Enable debug output'
-complete -c %s -l shell -d 'Shell integration' -r -a 'completions init help'
-complete -c %s -l update -d 'Auto-update' -r -a 'check yes'
+		fmt.Printf(`complete -c %s -s h -l help
+complete -c %s -s v -l version
+complete -c %s -l config -r
+complete -c %s -l server -r
+complete -c %s -l token -r
+complete -c %s -l token-file -r -F
+complete -c %s -l output -r -a '%s'
+complete -c %s -l field -r -a '%s'
+complete -c %s -l lang -r -a '%s'
+complete -c %s -l color -r -a 'auto yes no'
+complete -c %s -l debug
+complete -c %s -l shell -r -a 'completions init help'
+complete -c %s -l update -r -a 'check yes'
 `, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName,
 			binaryName, formats, binaryName, fields, binaryName, languages,
 			binaryName, binaryName, binaryName, binaryName)
@@ -864,8 +883,7 @@ complete -c %s -l update -d 'Auto-update' -r -a 'check yes'
 		return 2
 	case "powershell", "pwsh":
 		// PowerShell/pwsh Register-ArgumentCompleter.
-		fmt.Printf(`# %s PowerShell completions
-Register-ArgumentCompleter -Native -CommandName '%s' -ScriptBlock {
+		fmt.Printf(`Register-ArgumentCompleter -Native -CommandName '%s' -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $options = '%s' -split ' '
     $options | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
@@ -874,7 +892,7 @@ Register-ArgumentCompleter -Native -CommandName '%s' -ScriptBlock {
         )
     }
 }
-`, binaryName, binaryName, completionFlags)
+`, binaryName, completionFlags)
 	default:
 		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.err_unsupported_shell",
 			"shell", shell, "shells", supportedShells))
@@ -894,7 +912,7 @@ func printClientInit(shell, binaryName, lang string) int {
 	case "fish":
 		fmt.Printf("%s --shell completions fish | source\n", binaryName)
 	case "sh", "dash", "ksh":
-		fmt.Printf("# %s: %s has no programmable completion, nothing to load\n", binaryName, shell)
+		fmt.Printf("# %s\n", trf(lang, "client.shell_init_no_completion", "shell", shell))
 	case "powershell", "pwsh":
 		fmt.Printf("Invoke-Expression (& '%s' --shell completions powershell)\n", binaryName)
 	default:

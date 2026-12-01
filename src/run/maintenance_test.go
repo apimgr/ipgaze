@@ -219,7 +219,7 @@ func TestMaintenanceTokenRevoke_UnknownPrefix(t *testing.T) {
 	logsDir := t.TempDir()
 	cfg := config.DefaultConfig()
 	out := captureStdout(func() { maintenanceTokenRevoke(conn, "nosuch", logsDir, cfg) })
-	if !strings.Contains(out, `No active token found with prefix "nosuch"`) {
+	if !strings.Contains(out, `No active token found with prefix nosuch.`) {
 		t.Errorf("output = %q, want unknown-prefix message", out)
 	}
 }
@@ -515,7 +515,7 @@ func TestRotateEncryptionKey_RotatesAndPersists(t *testing.T) {
 }
 
 func TestSecurityReportMaintenanceHelpers(t *testing.T) {
-	handleSecurityMaintenance([]string{"help"}, "", nil)
+	handleSecurityMaintenance([]string{"help"}, "", "", nil)
 	id, status, comment, date, err := parseSecurityReportUpdateArgs([]string{"sec_test", "--status", "disclosed", "--disclosure-date", "2027-02-03", "--comment", "Fix released"})
 	if err != nil || id != "sec_test" || status == nil || *status != "disclosed" || comment == nil || *comment != "Fix released" || date == nil || date.Format("2006-01-02") != "2027-02-03" {
 		t.Fatalf("parsed update args = (%q, %v, %v, %v, %v)", id, status, comment, date, err)
@@ -538,7 +538,7 @@ func TestSecurityReportMaintenanceHelpers(t *testing.T) {
 	if err := listSecurityReports(conn, &output, ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "sec_list") || !strings.Contains(output.String(), "received") || strings.Contains(output.String(), "encrypted private report") {
+	if !strings.Contains(output.String(), "sec_list") || !strings.Contains(strings.ToLower(output.String()), "received") || strings.Contains(output.String(), "encrypted private report") {
 		t.Errorf("security report list exposed unexpected data: %q", output.String())
 	}
 	var details bytes.Buffer
@@ -689,5 +689,36 @@ func TestBackupTestSkippedReportsEachDependentCheck(t *testing.T) {
 		if !strings.Contains(out, expected) {
 			t.Errorf("backup test skip report missing %q: %q", expected, out)
 		}
+	}
+}
+
+func TestMaintenanceDatabaseEmptyReadOnly(t *testing.T) {
+	dirs := paths.Directories{DB: t.TempDir()}
+	cfg := config.DefaultConfig()
+	if !maintenanceDatabaseEmptyReadOnly(cfg, dirs) {
+		t.Fatal("missing SQLite database should be a first run")
+	}
+	store, err := db.NewDB(&cfg.Server.Database, dirs.DB)
+	if err != nil {
+		t.Fatalf("db.NewDB(): %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+	if !maintenanceDatabaseEmptyReadOnly(cfg, dirs) {
+		t.Fatal("empty initialized database should be a first run")
+	}
+	store, err = db.NewDB(&cfg.Server.Database, dirs.DB)
+	if err != nil {
+		t.Fatalf("reopen database: %v", err)
+	}
+	if _, err := store.Exec(`INSERT INTO owners(id) VALUES ('owner-a')`); err != nil {
+		t.Fatalf("insert owner: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close populated database: %v", err)
+	}
+	if maintenanceDatabaseEmptyReadOnly(cfg, dirs) {
+		t.Fatal("database with an owner should not be considered a first run")
 	}
 }

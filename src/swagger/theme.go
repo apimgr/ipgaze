@@ -5,11 +5,12 @@ package swagger
 // Swagger must match project-wide theme system (light/dark/auto)
 func getSwaggerThemeCSS(theme string) string {
 	var palette string
-	if theme == "light" {
+	switch theme {
+	case "light":
 		palette = swaggerLightTheme
-	} else if theme == "auto" {
+	case "auto":
 		palette = swaggerDarkTheme + "\n@media (prefers-color-scheme: light) {\n" + swaggerLightTheme + "\n}\n"
-	} else {
+	default:
 		palette = swaggerDarkTheme
 	}
 	return palette + swaggerLayoutTheme

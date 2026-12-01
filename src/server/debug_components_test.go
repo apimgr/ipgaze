@@ -18,7 +18,7 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
-	_, status, err := httpGetBearer(ts.URL+"/debug/components?theme=light&dir=rtl", "text/html", "", "")
+	_, status, err := httpGetBearer(ts.URL+"/debug/components?theme=light&dir=rtl&lang=es", "text/html", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 		t.Fatalf("unauthenticated component gallery status = %d, want %d", status, http.StatusUnauthorized)
 	}
 
-	body, status, err := httpGetBearer(ts.URL+"/debug/components?theme=light&dir=rtl", "text/html", "", "debug-components-token")
+	body, status, err := httpGetBearer(ts.URL+"/debug/components?theme=light&dir=rtl&lang=es", "text/html", "", "debug-components-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,9 +34,11 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 		t.Fatalf("authenticated component gallery status = %d, want %d; body=%q", status, http.StatusOK, body)
 	}
 	for _, want := range []string{
-		`<html lang="en" dir="rtl" class="theme-light"`,
+		`<html lang="es" dir="rtl" class="theme-light"`,
 		`<main id="main-content"`,
-		`<h1 class="page-title">Component gallery</h1>`,
+		`<h1 class="page-title">Galería de componentes</h1>`,
+		`<h2 id="gallery-buttons">Botones</h2>`,
+		`Sin resultados`,
 		`class="btn btn-primary"`,
 		`class="toggle-track"`,
 		`class="badge badge-warning"`,
@@ -45,6 +47,17 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("component gallery does not contain %q", want)
+		}
+	}
+	for _, untranslated := range []string{
+		"Component gallery",
+		"Buttons",
+		"Default input",
+		"This value is invalid.",
+		"Informational site banner.",
+	} {
+		if strings.Contains(body, untranslated) {
+			t.Errorf("component gallery contains untranslated copy %q", untranslated)
 		}
 	}
 }

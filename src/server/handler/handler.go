@@ -5,6 +5,8 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/apimgr/ipgaze/src/common/i18n"
 )
 
 // APIResponse is the canonical JSON envelope for all API responses per AI.md PART 9 and PART 14.
@@ -55,6 +57,13 @@ func SendAPIResponseAccepted(w http.ResponseWriter, data interface{}) {
 // details, per AI.md PART 14's canonical error shape.
 func SendAPIResponseError(w http.ResponseWriter, status int, code, message string, details map[string]any) {
 	sendAPIResponse(w, status, &APIResponse{OK: false, Error: code, Message: message, Details: details})
+}
+
+// SendAPIResponseErrorForRequest writes an API error translated to the
+// language selected by the request, using the canonical key for its error code.
+func SendAPIResponseErrorForRequest(w http.ResponseWriter, r *http.Request, status int, code, translationKey string, details map[string]any) {
+	ctx := i18n.WithLang(r.Context(), i18n.DetectLocale(r))
+	SendAPIResponseError(w, status, code, i18n.T(ctx, translationKey), details)
 }
 
 // sendAPIResponse marshals resp as 2-space-indented JSON and writes it with the given status code.

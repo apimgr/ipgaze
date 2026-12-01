@@ -11,6 +11,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -18,6 +20,20 @@ import (
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
 )
+
+func TestHeadDoesNotConsumeOwnerTokenViewCookie(t *testing.T) {
+	handler := &PagesHandler{}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodHead, "/server/preferences/tokens", nil)
+	request.AddCookie(&http.Cookie{Name: ownerTokenViewCookieName, Value: "primary"})
+
+	if card := handler.consumeOwnerTokenViewCookie(recorder, request); card != "" {
+		t.Fatalf("HEAD exposed one-time token card %q", card)
+	}
+	if cookies := recorder.Header().Values("Set-Cookie"); len(cookies) != 0 {
+		t.Fatalf("HEAD mutated token cookies: %v", cookies)
+	}
+}
 
 func TestLinkedTokenRevealRendersOnlyItsLinkedCard(t *testing.T) {
 	database, err := db.OpenSQLite(":memory:")
@@ -145,6 +161,122 @@ func TestOwnerTokenViewCookieRevealsStoredTokenOnce(t *testing.T) {
 	}
 	if len(response.Result().Cookies()) == 0 || response.Result().Cookies()[0].MaxAge >= 0 {
 		t.Fatal("flash cookie was not cleared after the redirected page load")
+	}
+}
+
+func TestRestorePrimaryTokenDoesNotChangeTokenOrOwnerRecords(t *testing.T) {
+	database, err := db.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	_, err = database.Exec(`CREATE TABLE owners (id TEXT PRIMARY KEY, last_seen_at INTEGER);
+		CREATE TABLE api_tokens (
+			id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL,
+			scope TEXT NOT NULL, name TEXT, token_hash TEXT NOT NULL,
+			token_prefix TEXT NOT NULL, token_last4 TEXT NOT NULL,
+			token_enc TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
+			last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER
+		);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newTestPagesHandler()
+	handler.DB = database
+	handler.Config = config.DefaultConfig()
+	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
+	identity, token, err := handler.createPrimaryToken(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var tokenHash string
+	var tokenExpiry sql.NullInt64
+	var lastUsed sql.NullInt64
+	var ownerLastSeen sql.NullInt64
+	if err := database.QueryRow(`SELECT token_hash, expires_at, last_used_at FROM api_tokens WHERE id = ?`, identity.TokenID).Scan(&tokenHash, &tokenExpiry, &lastUsed); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.QueryRow(`SELECT last_seen_at FROM owners WHERE id = ?`, identity.OwnerID).Scan(&ownerLastSeen); err != nil {
+		t.Fatal(err)
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(url.Values{"token": {token}}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServerPreferencesTokenRestoreHandler(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("restore status = %d, want %d", response.Code, http.StatusSeeOther)
+	}
+	var restoredCookie *http.Cookie
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == OwnerTokenCookieName {
+			restoredCookie = cookie
+		}
+	}
+	if restoredCookie == nil || restoredCookie.Value != token {
+		t.Fatalf("restored owner cookie = %#v, want the existing primary token", restoredCookie)
+	}
+
+	var afterHash string
+	var afterExpiry sql.NullInt64
+	var afterLastUsed sql.NullInt64
+	var afterOwnerLastSeen sql.NullInt64
+	if err := database.QueryRow(`SELECT token_hash, expires_at, last_used_at FROM api_tokens WHERE id = ?`, identity.TokenID).Scan(&afterHash, &afterExpiry, &afterLastUsed); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.QueryRow(`SELECT last_seen_at FROM owners WHERE id = ?`, identity.OwnerID).Scan(&afterOwnerLastSeen); err != nil {
+		t.Fatal(err)
+	}
+	if afterHash != tokenHash || afterExpiry != tokenExpiry || afterLastUsed != lastUsed || afterOwnerLastSeen != ownerLastSeen {
+		t.Fatalf("restore changed token or owner records: token hash/expiry/last-used %q/%#v/%#v -> %q/%#v/%#v; owner last-seen %#v -> %#v", tokenHash, tokenExpiry, lastUsed, afterHash, afterExpiry, afterLastUsed, ownerLastSeen, afterOwnerLastSeen)
+	}
+}
+
+func TestHeadBearerValidationDoesNotUpdateTokenUsage(t *testing.T) {
+	database, err := db.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	_, err = database.Exec(`CREATE TABLE owners (id TEXT PRIMARY KEY, last_seen_at INTEGER);
+		CREATE TABLE api_tokens (
+			id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL,
+			scope TEXT NOT NULL, name TEXT, token_hash TEXT NOT NULL,
+			token_prefix TEXT NOT NULL, token_last4 TEXT NOT NULL,
+			token_enc TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
+			last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER
+		);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := newTestPagesHandler()
+	handler.DB = database
+	handler.Config = config.DefaultConfig()
+	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	identity, token, err := handler.createPrimaryToken(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodHead, "/api/v1/server/preferences/tokens", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	if validated, err := handler.validatePrimaryBearer(request); err != nil || validated.TokenID != identity.TokenID {
+		t.Fatalf("HEAD token validation = %#v, %v", validated, err)
+	}
+	var lastUsed sql.NullInt64
+	if err := database.QueryRow(`SELECT last_used_at FROM api_tokens WHERE id = ?`, identity.TokenID).Scan(&lastUsed); err != nil {
+		t.Fatal(err)
+	}
+	if lastUsed.Valid {
+		t.Fatalf("HEAD updated token last_used_at to %d", lastUsed.Int64)
 	}
 }
 

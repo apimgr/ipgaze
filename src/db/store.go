@@ -28,6 +28,18 @@ const (
 var ErrOfflineReadOnly = errors.New("db: remote database is unavailable; cache mode is read-only")
 
 var memoryDatabaseID atomic.Uint64
+var schemaMigrationDegraded atomic.Bool
+
+// SchemaMigrationDegraded reports whether a non-duplicate column addition
+// failed during startup schema reconciliation.
+func SchemaMigrationDegraded() bool {
+	return schemaMigrationDegraded.Load()
+}
+
+func markSchemaMigrationDegraded(statement string, err error) {
+	schemaMigrationDegraded.Store(true)
+	slog.Error("database schema column addition failed; continuing in degraded mode", "statement", statement, "error", err)
+}
 
 // Store owns the database handles. Application code uses its read and write
 // methods and never receives either *sql.DB handle.

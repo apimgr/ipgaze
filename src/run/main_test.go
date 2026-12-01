@@ -3,8 +3,12 @@ package run
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -288,16 +292,28 @@ func TestParseDurationOrDefault_MinuteDuration(t *testing.T) {
 func TestGetLanguage_FlagLangTakesPriority(t *testing.T) {
 	t.Setenv("LANG", "fr_FR.UTF-8")
 	t.Setenv("LC_ALL", "de_DE.UTF-8")
-	got := getLanguage("es")
+	got := getLanguage("es", "fr")
 	if got != "es" {
 		t.Errorf("got %q, want es", got)
+	}
+}
+
+func TestGetLanguage_ConfigLangTakesPriorityOverEnvironment(t *testing.T) {
+	t.Setenv("LC_ALL", "zh_CN.UTF-8")
+	t.Setenv("LANG", "de_DE.UTF-8")
+	if got := getLanguage("", "es"); got != "es" {
+		t.Errorf("configured language got %q, want es", got)
 	}
 }
 
 func TestGetLanguage_LCAllOverLANG(t *testing.T) {
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	t.Setenv("LANG", "de_DE.UTF-8")
-	got := getLanguage("")
+	got := getLanguage("", "it")
+	if got != "it" {
+		t.Errorf("configured language got %q, want it", got)
+	}
+	got = getLanguage("", "auto")
 	if got != "zh" {
 		t.Errorf("got %q, want zh", got)
 	}
@@ -306,7 +322,7 @@ func TestGetLanguage_LCAllOverLANG(t *testing.T) {
 func TestGetLanguage_LANGWhenNoLCAll(t *testing.T) {
 	t.Setenv("LC_ALL", "")
 	t.Setenv("LANG", "fr_FR.UTF-8")
-	got := getLanguage("")
+	got := getLanguage("", "")
 	if got != "fr" {
 		t.Errorf("got %q, want fr", got)
 	}
@@ -315,14 +331,14 @@ func TestGetLanguage_LANGWhenNoLCAll(t *testing.T) {
 func TestGetLanguage_DefaultsToEn(t *testing.T) {
 	t.Setenv("LC_ALL", "")
 	t.Setenv("LANG", "")
-	got := getLanguage("")
+	got := getLanguage("", "")
 	if got != "en" {
 		t.Errorf("got %q, want en", got)
 	}
 }
 
 func TestGetLanguage_UnsupportedFlagLang_FallsBackToEn(t *testing.T) {
-	got := getLanguage("xx")
+	got := getLanguage("xx", "es")
 	if got != "en" {
 		t.Errorf("got %q, want en for unsupported lang", got)
 	}
@@ -331,7 +347,7 @@ func TestGetLanguage_UnsupportedFlagLang_FallsBackToEn(t *testing.T) {
 func TestGetLanguage_UnsupportedLCAll_FallsBackToEn(t *testing.T) {
 	t.Setenv("LC_ALL", "xx_XX.UTF-8")
 	t.Setenv("LANG", "")
-	got := getLanguage("")
+	got := getLanguage("", "")
 	if got != "en" {
 		t.Errorf("got %q, want en for unsupported LC_ALL", got)
 	}
@@ -602,7 +618,7 @@ func captureStdout(fn func()) string {
 }
 
 func TestPrintHelp_ContainsUsage(t *testing.T) {
-	out := captureStdout(func() { printHelp("testbinary") })
+	out := captureStdout(func() { printHelp("testbinary", "en") })
 	if !strings.Contains(out, "testbinary") {
 		t.Errorf("printHelp() output missing binary name, got:\n%s", out)
 	}
@@ -611,8 +627,52 @@ func TestPrintHelp_ContainsUsage(t *testing.T) {
 	}
 }
 
+func TestPrintHelpUsesRequestedLanguage(t *testing.T) {
+	out := captureStdout(func() { printHelp("ipgaze", "es") })
+	if !strings.Contains(out, "Uso:") || strings.Contains(out, "\nUsage:") {
+		t.Errorf("Spanish help was not localized: %s", out)
+	}
+}
+
+func TestSchedulerCLIStatusUsesRequestedLanguage(t *testing.T) {
+	state := scheduler.TaskState{Enabled: false}
+	if got := schedulerCLIStatus("es", state); got != i18n.Translate("es", "cli.scheduler_status_disabled") {
+		t.Errorf("localized disabled status = %q", got)
+	}
+}
+
+func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
+	keys := []string{
+		"cli.main_help", "cli.scheduler_usage", "cli.scheduler_auth_prompt",
+		"cli.scheduler_status_enabled", "cli.scheduler_status_skipped",
+		"cli.scheduler_status_interrupted", "cli.error_invalid_command",
+		"cli.error_load_configuration", "cli.error_runtime", "cli.status_ok",
+		"cli.status_failed", "cli.status_unhealthy", "cli.setup_denied", "cli.setup_recovery",
+		"cli.color_invalid", "cli.security_help", "cli.security_updated", "cli.token_kind_primary", "cli.security_invalid_filter", "cli.security_invalid_update", "cli.compliance_report",
+		"cli.compliance_usage", "cli.token_usage", "cli.data_usage", "cli.mode_current", "cli.token_status_active",
+		"cli.backup_done", "cli.backup_check_archive_exists", "cli.backup_status_pass", "cli.backup_test_error",
+		"cli.restore_warning", "cli.restore_done", "cli.shell_help", "cli.shell_unknown", "cli.maintenance_help", "cli.maintenance_unknown", "cli.setup_failed", "cli.data_owner_resolution_failed",
+		"cli.token_empty", "cli.data_cancelled", "cli.operator_auth_prompt", "cli.confirm_typed",
+		"cli.update_help", "cli.service_help", "cli.service_failed", "cli.email_template_validation_failed",
+		"cli.tor_usage", "cli.i2p_usage", "cli.tor_status_details",
+		"cli.i2p_status_details", "cli.tor_warning_replace", "cli.i2p_provider_missing",
+		"cli.vanity_started", "cli.vanity_progress_hint", "cli.address_label",
+		"cli.tor_import_success", "cli.action_restart", "cli.action_regenerate",
+		"cli.pgp_usage", "cli.pgp_generated", "cli.pgp_export_reason_prompt",
+		"cli.pgp_warn_delete", "cli.pgp_deleted",
+		"cli.secret_usage", "cli.secret_warning", "cli.secret_installation_rotated",
+	}
+	for _, locale := range i18n.SupportedLocales {
+		for _, key := range keys {
+			if got := i18n.Translate(locale, key); got == key {
+				t.Errorf("locale %q is missing translation %q", locale, key)
+			}
+		}
+	}
+}
+
 func TestPrintHelp_ContainsFlags(t *testing.T) {
-	out := captureStdout(func() { printHelp("ipgaze") })
+	out := captureStdout(func() { printHelp("ipgaze", "en") })
 	flags := []string{"--port", "--address", "--config", "--debug", "--service", "--version", "--shell --help", "--service --help", "--maintenance --help", "--update --help"}
 	for _, f := range flags {
 		if !strings.Contains(out, f) {
@@ -620,7 +680,7 @@ func TestPrintHelp_ContainsFlags(t *testing.T) {
 		}
 	}
 	locales := i18n.DefaultLocales()
-	wantLanguages := fmt.Sprintf("supported (%d): %s", len(locales), strings.Join(locales, ", "))
+	wantLanguages := "supported: " + strings.Join(locales, ", ")
 	if !strings.Contains(out, wantLanguages) {
 		t.Errorf("printHelp() missing registry locale list %q", wantLanguages)
 	}
@@ -678,7 +738,7 @@ func TestPrintShellCompletionsRejectsPOSIXShells(t *testing.T) {
 
 func TestPrintShellInit_Bash(t *testing.T) {
 	var printErr error
-	out := captureStdout(func() { printErr = printShellInit("mybin", "bash") })
+	out := captureStdout(func() { printErr = printShellInit("mybin", "bash", "en") })
 	if printErr != nil {
 		t.Fatalf("printShellInit(bash): %v", printErr)
 	}
@@ -689,7 +749,7 @@ func TestPrintShellInit_Bash(t *testing.T) {
 
 func TestPrintShellInit_Zsh(t *testing.T) {
 	var printErr error
-	out := captureStdout(func() { printErr = printShellInit("mybin", "zsh") })
+	out := captureStdout(func() { printErr = printShellInit("mybin", "zsh", "en") })
 	if printErr != nil {
 		t.Fatalf("printShellInit(zsh): %v", printErr)
 	}
@@ -700,7 +760,7 @@ func TestPrintShellInit_Zsh(t *testing.T) {
 
 func TestPrintShellInit_Fish(t *testing.T) {
 	var printErr error
-	out := captureStdout(func() { printErr = printShellInit("mybin", "fish") })
+	out := captureStdout(func() { printErr = printShellInit("mybin", "fish", "en") })
 	if printErr != nil {
 		t.Fatalf("printShellInit(fish): %v", printErr)
 	}
@@ -712,12 +772,13 @@ func TestPrintShellInit_Fish(t *testing.T) {
 func TestPrintShellInitDoesNothingForPOSIXShells(t *testing.T) {
 	for _, shell := range []string{"sh", "dash", "ksh"} {
 		out := captureStdout(func() {
-			if err := printShellInit("testbin", shell); err != nil {
+			if err := printShellInit("testbin", shell, "en"); err != nil {
 				t.Fatalf("printShellInit(%q): %v", shell, err)
 			}
 		})
-		if !strings.Contains(out, "has no programmable completion, nothing to load") {
-			t.Errorf("printShellInit(%q) = %q, want harmless comment", shell, out)
+		want := "# " + i18n.TranslateFormat("en", "cli.shell_init_no_completion", "shell", shell) + "\n"
+		if out != want {
+			t.Errorf("printShellInit(%q) = %q, want %q", shell, out, want)
 		}
 	}
 }
@@ -761,7 +822,7 @@ func TestHandleI2PCommand_StatusEnabledNoProvider(t *testing.T) {
 	cfg.Server.I2P.Binary = "/nonexistent/i2pd"
 	cfg.Server.I2P.SAMAddress = "127.0.0.1:1"
 	out := captureStdout(func() { handleI2PCommand([]string{"status"}, dir, dir, dir, cfg) })
-	if !strings.Contains(out, "No Provider") {
+	if !strings.Contains(out, i18n.Translate("en", "cli.i2p_no_provider")) {
 		t.Errorf("handleI2PCommand([status]) with no provider, got:\n%s", out)
 	}
 }
@@ -847,5 +908,80 @@ func TestSchedulerConfigFromConfig(t *testing.T) {
 	got = schedulerConfigFromConfig(cfg)
 	if got.CatchUpWindow != scheduler.DefaultConfig().CatchUpWindow {
 		t.Fatalf("invalid catch-up window = %s, want default %s", got.CatchUpWindow, scheduler.DefaultConfig().CatchUpWindow)
+	}
+}
+
+func TestFetchHealthReportReturnsCompleteJSONForDegradedHealth(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept-Language") != "es" {
+			t.Errorf("Accept-Language = %q, want es", r.Header.Get("Accept-Language"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"status":"degraded","pending_restart":true,"restart_reason":["config changed"],"version":"1.0","mode":"production"}`)
+	}))
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	report, body, err := fetchHealthReport(fmt.Sprint(port), "es")
+	if err != nil {
+		t.Fatalf("fetchHealthReport() error: %v", err)
+	}
+	if report.Status != "degraded" || !report.PendingRestart {
+		t.Fatalf("report = %+v, want degraded pending-restart status", report)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("health report output is invalid JSON: %s: %v", body, err)
+	}
+	if payload["status"] != "degraded" || payload["version"] != "1.0" {
+		t.Fatalf("health report output is incomplete JSON: %s", body)
+	}
+}
+
+func TestPersistedCLIUpdateStatusFreshAndStaleResult(t *testing.T) {
+	dirs := paths.Directories{DB: t.TempDir()}
+	cfg := config.DefaultConfig()
+	store, err := db.NewDB(&cfg.Server.Database, dirs.DB)
+	if err != nil {
+		t.Fatalf("db.NewDB(): %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	state := db.UpdateCheckState{Channel: "stable", CurrentVersion: "1.0.0", LatestVersion: "1.1.0", Available: true, CheckedAt: time.Now().UTC().Add(-time.Hour)}
+	if err := db.SaveUpdateCheckState(context.Background(), store, state); err != nil {
+		t.Fatalf("SaveUpdateCheckState(): %v", err)
+	}
+	if _, err := store.ExecContext(context.Background(), `INSERT INTO scheduler_tasks (id, name, schedule, last_status, last_error) VALUES ('update_check', 'Update Check', '0 6 * * *', 'failed', 'network unavailable')`); err != nil {
+		t.Fatalf("set scheduler failure: %v", err)
+	}
+	fresh := persistedCLIUpdateStatus(cfg, dirs, "1.0.0", time.Now().UTC())
+	if fresh.Status != "available" || fresh.LastSuccessful != "available" || fresh.TaskStatus != "failed" || fresh.TaskFailure != "network unavailable" {
+		t.Fatalf("fresh status = %+v", fresh)
+	}
+	stale := persistedCLIUpdateStatus(cfg, dirs, "1.0.0", time.Now().UTC().Add(49*time.Hour))
+	if stale.Status != "unknown" || stale.LastSuccessful != "available" || stale.TaskStatus != "failed" {
+		t.Fatalf("stale status = %+v", stale)
+	}
+}
+
+func TestAddUpdateStatusToReportPreservesHealthFields(t *testing.T) {
+	body, err := addUpdateStatusToReport([]byte(`{"status":"healthy","version":"1.0.0"}`), nil, paths.Directories{}, "1.0.0")
+	if err != nil {
+		t.Fatalf("addUpdateStatusToReport(): %v", err)
+	}
+	if !strings.Contains(string(body), `"status": "healthy"`) || !strings.Contains(string(body), `"update"`) || !strings.Contains(string(body), `"unknown"`) {
+		t.Fatalf("status report = %s", body)
+	}
+}
+
+func TestValidColorMode(t *testing.T) {
+	for _, value := range []string{"auto", "yes", "no"} {
+		if !ValidColorMode(value) {
+			t.Errorf("ValidColorMode(%q) = false", value)
+		}
+	}
+	for _, value := range []string{"always", "never", "true", ""} {
+		if ValidColorMode(value) {
+			t.Errorf("ValidColorMode(%q) = true", value)
+		}
 	}
 }

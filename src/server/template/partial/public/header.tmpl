@@ -1,6 +1,6 @@
 {{define "header"}}
 <header id="navigation" class="site-header" role="banner">
-  <a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}">{{.ProjectName}}</a>
+  <a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}"><img class="site-brand-logo" src="{{.BrandingLogoURL}}?size=200" srcset="{{.BrandingLogoURL}}?size=50 50w, {{.BrandingLogoURL}}?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="{{.ProjectName}}"></a>
   <nav class="nav-links" role="navigation" aria-label="{{t .Lang "nav.main_navigation"}}">
     {{template "site_navigation_links" .}}
   </nav>

@@ -20,7 +20,7 @@ var supportedEmailVariables = map[string]struct{}{
 	"label_mode": {}, "label_path": {}, "label_reason": {}, "label_size": {}, "label_task": {}, "label_threshold": {}, "label_time": {}, "label_used_percent": {}, "message": {}, "mode": {}, "new_version": {},
 	"next_retry": {}, "next_run": {}, "onion_address": {}, "onion_url": {}, "path": {}, "previous_version": {},
 	"reason": {}, "size": {}, "since": {}, "staged_version": {}, "subject": {}, "task": {}, "task_name": {},
-	"threshold_percent": {}, "time": {}, "timestamp": {}, "used_percent": {}, "valid_until": {}, "version": {}, "year": {},
+	"status": {}, "status_url": {}, "threshold_percent": {}, "time": {}, "timestamp": {}, "tracking_id": {}, "used_percent": {}, "valid_until": {}, "version": {}, "year": {},
 }
 
 // TemplatePreview is a rendered, validated template for the maintenance CLI.

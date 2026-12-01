@@ -49,7 +49,7 @@ func TestNoJSLandingPageIsFullyUsable(t *testing.T) {
 		t.Fatalf("loading landing page without JavaScript: %v", err)
 	}
 
-	if strings.TrimSpace(heading) != "What is my IP address?" {
+	if strings.TrimSpace(heading) != "ipgaze — your public IP" {
 		t.Errorf("no-JS landing heading is %q", heading)
 	}
 	if net.ParseIP(strings.TrimSpace(renderedIP)) == nil {
@@ -177,7 +177,7 @@ func TestNoJSPreferencesImportFormAppliesThemeAndLanguage(t *testing.T) {
 	); err != nil {
 		t.Fatalf("reloading the landing page after import: %v", err)
 	}
-	if strings.TrimSpace(heading) != "¿Cuál es mi dirección IP?" {
+	if strings.TrimSpace(heading) != "ipgaze — tu IP pública" {
 		t.Errorf("landing heading after Spanish import is %q", heading)
 	}
 }

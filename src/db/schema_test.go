@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -22,6 +23,35 @@ func openMemDB(t *testing.T) *Store {
 		}
 	})
 	return db
+}
+
+type schemaExecResult struct {
+	err error
+}
+
+func (result schemaExecResult) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	return nil, result.err
+}
+
+func TestAddSchemaColumnDegradesOnRecoverableFailure(t *testing.T) {
+	schemaMigrationDegraded.Store(false)
+	err := addSchemaColumn(context.Background(), schemaExecResult{err: context.DeadlineExceeded}, "ALTER TABLE sample ADD COLUMN value TEXT")
+	if err == nil || !strings.Contains(err.Error(), `ALTER TABLE sample ADD COLUMN value TEXT`) {
+		t.Fatalf("failed column addition error = %v, want statement-specific migration error", err)
+	}
+	if !SchemaMigrationDegraded() {
+		t.Fatal("failed column addition did not mark schema health degraded")
+	}
+}
+
+func TestAddSchemaColumnIgnoresDuplicateColumn(t *testing.T) {
+	schemaMigrationDegraded.Store(false)
+	if err := addSchemaColumn(context.Background(), schemaExecResult{err: errors.New("duplicate column name: value")}, "ALTER TABLE sample ADD COLUMN value TEXT"); err != nil {
+		t.Fatalf("duplicate column addition error = %v, want nil", err)
+	}
+	if SchemaMigrationDegraded() {
+		t.Fatal("duplicate column addition marked schema health degraded")
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -444,6 +444,7 @@ func hasClassSelector(compound string) bool {
 
 func ownsElement(compound, element string) bool {
 	ownerElements := map[string]map[string]bool{
+		".site-brand": {"img": true},
 		".info-list":  {"dt": true, "dd": true},
 		".stats-grid": {"dd": true},
 		".data-table": {"th": true, "td": true},

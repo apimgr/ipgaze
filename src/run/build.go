@@ -17,14 +17,16 @@ import (
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
+	"gopkg.in/yaml.v3"
 )
 
 var (
-	Version      = "devel"
-	CommitID     = "N/A"
-	BuildDate    = "N/A"
-	BuildEpoch   = "0"
-	OfficialSite = ""
+	activeOutputLanguage string
+	Version              = "devel"
+	CommitID             = "N/A"
+	BuildDate            = "N/A"
+	BuildEpoch           = "0"
+	OfficialSite         = ""
 )
 
 // Config is the immutable application configuration plus the run-time seams
@@ -127,7 +129,7 @@ func BuildConfig() (*Config, error) {
 // HandleEarlyFlags handles commands that must not load or create configuration.
 func HandleEarlyFlags(binaryName string) bool {
 	if showHelp != nil && (*showHelp || *showHelpShort) {
-		printHelp(binaryName)
+		printHelp(binaryName, OutputLanguage())
 		return true
 	}
 	if showVersion != nil && (*showVersion || *showVersionShort) {
@@ -138,13 +140,48 @@ func HandleEarlyFlags(binaryName string) bool {
 		return true
 	}
 	if shellCmd != nil && *shellCmd != "" {
-		if err := handleShellCommand(*shellCmd, binaryName, getLanguage(*langFlag)); err != nil {
+		if err := handleShellCommand(*shellCmd, binaryName, OutputLanguage()); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", binaryName, err)
 			os.Exit(ExitCode(err, 1))
 		}
 		return true
 	}
 	return false
+}
+
+func readConfiguredServerLanguage() string {
+	configDir := paths.GetDirectories().Config
+	if configDirFlag != nil && *configDirFlag != "" {
+		configDir = *configDirFlag
+	} else if envConfigDir := os.Getenv("CONFIG_DIR"); envConfigDir != "" {
+		configDir = envConfigDir
+	}
+	safeDir, err := paths.SafeDirPath(configDir)
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(safeDir, "server.yml"))
+	if err != nil {
+		return ""
+	}
+	var languageConfig struct {
+		Lang string `yaml:"lang"`
+	}
+	if err := yaml.Unmarshal(data, &languageConfig); err != nil {
+		return ""
+	}
+	return languageConfig.Lang
+}
+
+// OutputLanguage resolves the operator CLI language before configuration errors
+// are reported by the executable entry point.
+func OutputLanguage() string {
+	if langFlag == nil {
+		activeOutputLanguage = getLanguage("", readConfiguredServerLanguage())
+		return activeOutputLanguage
+	}
+	activeOutputLanguage = getLanguage(*langFlag, readConfiguredServerLanguage())
+	return activeOutputLanguage
 }
 
 // Run executes startup and the production server lifecycle.

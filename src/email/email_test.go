@@ -418,7 +418,8 @@ func TestDefaultTemplateNames_ReturnsKnownTemplates(t *testing.T) {
 	expected := []string{
 		"backup_complete", "backup_failed", "database_error", "disk_low", "scheduler_error",
 		"security_alert", "shutdown", "ssl_expiring", "ssl_renewal_failed", "ssl_renewed",
-		"startup", "test", "update_available", "update_failed", "update_installed", "update_staged",
+		"startup", "test", "update_available", "update_failed", "update_installed", "update_staged", "maintenance_recovered",
+		"security_report_ack", "security_report_status",
 	}
 	nameSet := make(map[string]bool, len(names))
 	for _, n := range names {
@@ -456,8 +457,8 @@ func TestPreviewTemplatesIncludesAllLocalizedDefaults(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("PreviewTemplates errors = %v", errs)
 	}
-	if len(previews) != 16 {
-		t.Fatalf("PreviewTemplates returned %d templates, want 16", len(previews))
+	if len(previews) != 19 {
+		t.Fatalf("PreviewTemplates returned %d templates, want 19", len(previews))
 	}
 	seen := make(map[string]bool, len(previews))
 	for _, preview := range previews {
@@ -711,6 +712,45 @@ func TestValidateTemplateRequiresSubjectAndBody(t *testing.T) {
 	}
 	if got[0].Error() != "Subject cannot be empty" || got[1].Error() != "Body cannot be empty" {
 		t.Fatalf("ValidateTemplate errors = %v", got)
+	}
+}
+
+func TestSecurityReportTemplatesRenderOnlyPublicStatusDetails(t *testing.T) {
+	manager := NewEmailManager(SMTPConfig{}, "")
+	trackingID := "sec_0123456789abcdef"
+	statusURL := "https://example.test/server/security/report/" + trackingID + "?token=one-shot"
+	ackSubject, ackBody, err := manager.RenderLocalizedTemplate("security_report_ack", "en", map[string]string{
+		"app_name": "Example", "tracking_id": trackingID, "status_url": statusURL,
+		"message": "Report received.",
+	})
+	if err != nil {
+		t.Fatalf("render acknowledgment template: %v", err)
+	}
+	for _, want := range []string{"Security Report Received - Example", trackingID, statusURL} {
+		if !strings.Contains(ackSubject+"\n"+ackBody, want) {
+			t.Errorf("acknowledgment missing %q", want)
+		}
+	}
+	for _, private := range []string{"vulnerability details", "reproduction steps", "researcher@example.test"} {
+		if strings.Contains(ackBody, private) {
+			t.Errorf("acknowledgment contains private report data %q", private)
+		}
+	}
+
+	statusSubject, statusBody, err := manager.RenderLocalizedTemplate("security_report_status", "en", map[string]string{
+		"app_name": "Example", "tracking_id": trackingID, "status": "triaged",
+		"message": "Report " + trackingID + " is triaged.",
+	})
+	if err != nil {
+		t.Fatalf("render status template: %v", err)
+	}
+	for _, want := range []string{"Security Report Status - Example", trackingID, "triaged"} {
+		if !strings.Contains(statusSubject+"\n"+statusBody, want) {
+			t.Errorf("status notification missing %q", want)
+		}
+	}
+	if strings.Contains(statusBody, "vulnerability details") || strings.Contains(statusBody, "reproduction steps") {
+		t.Fatal("status notification contains report content")
 	}
 }
 

@@ -112,7 +112,7 @@ func TestHubRegistriesExposeEveryRegisteredPageInOrder(t *testing.T) {
 			}
 		}
 	}
-	if got := buildHelpResponse(ctx).Pages; len(got) != len(helpPages) {
+	if got := (&PagesHandler{}).buildHelpResponse(ctx, "en").Pages; len(got) != len(helpPages) {
 		t.Errorf("help JSON contains %d registered pages, want %d", len(got), len(helpPages))
 	}
 }
@@ -299,32 +299,31 @@ func TestAPIV1ServerHelpHandler(t *testing.T) {
 		t.Fatalf("decode error: %v", err)
 	}
 	data, ok := body.Data.(map[string]interface{})
-	if !body.OK || !ok || len(data["sections"].([]interface{})) == 0 {
-		t.Error("success envelope has no help sections")
+	if !body.OK || !ok || data["title"] == "" || data["content"] == "" || data["format"] != "markdown" {
+		t.Error("success envelope has no title, Markdown content, or format")
 		return
+	}
+	if _, ok := data["sections"]; ok {
+		t.Error("help response unexpectedly exposes the removed sections field")
 	}
 	pages, ok := data["pages"].([]interface{})
 	if !ok || len(pages) != 1 || pages[0].(map[string]interface{})["path"] != "/server/help/mcp" {
 		t.Errorf("help pages = %#v, want the registered MCP page", data["pages"])
 	}
-	sections := data["sections"].([]interface{})
-	ids := make(map[string]bool, len(sections))
-	for _, sectionValue := range sections {
-		section, ok := sectionValue.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		ids[section["id"].(string)] = true
-	}
-	for _, id := range []string{"getting-started", "features", "faq", "troubleshooting"} {
-		if !ids[id] {
-			t.Errorf("help response is missing required %q section", id)
-		}
+}
+
+func TestContactSuccessMessageUsesServerPagesConfig(t *testing.T) {
+	h := &PagesHandler{Config: config.DefaultConfig()}
+	h.Config.Server.Pages.Contact.SuccessMessage = "Configured receipt message."
+	if got := h.contactSuccessMessage(context.Background()); got != "Configured receipt message." {
+		t.Errorf("contactSuccessMessage() = %q, want configured message", got)
 	}
 }
 
 func TestAPIV1ServerMCPHelpHandler(t *testing.T) {
 	h := newTestPagesHandler()
+	h.Config = config.DefaultConfig()
+	h.Config.Server.Pages.Help.MCP = "Configured MCP project guidance."
 	h.MCPTools = func(*http.Request) []MCPToolDescription {
 		return []MCPToolDescription{{Name: "lookup_ip", Description: "Look up an IP address"}}
 	}
@@ -342,6 +341,9 @@ func TestAPIV1ServerMCPHelpHandler(t *testing.T) {
 	}
 	if data["url"] != "https://example.test/api/v1/server/mcp" {
 		t.Errorf("url = %v, want request-aware MCP URL", data["url"])
+	}
+	if data["project"] != "Configured MCP project guidance." {
+		t.Errorf("project guidance = %v, want configured Markdown", data["project"])
 	}
 	tools, ok := data["tools"].([]interface{})
 	if !ok || len(tools) != 1 || tools[0].(map[string]interface{})["name"] != "lookup_ip" {
@@ -544,6 +546,13 @@ func TestSecurityReportStatusConsumesToken(t *testing.T) {
 	h := newTestPagesHandler()
 	h.DB = conn
 	request := newBrowserRequest("/server/security/report/" + trackingID + "?token=" + token)
+	headRequest := request.Clone(request.Context())
+	headRequest.Method = http.MethodHead
+	headResponse := httptest.NewRecorder()
+	h.ServerSecurityReportHandler(headResponse, headRequest, trackingID)
+	if headResponse.Code != http.StatusOK {
+		t.Fatalf("HEAD response status = %d, want %d", headResponse.Code, http.StatusOK)
+	}
 	response := httptest.NewRecorder()
 	h.ServerSecurityReportHandler(response, request, trackingID)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "security_report_status.tmpl") {
@@ -598,7 +607,7 @@ func TestValidContactFieldsForType(t *testing.T) {
 func TestServerContactHandler_DisabledReturnsNotFound(t *testing.T) {
 	h := newTestPagesHandler()
 	cfg := config.DefaultConfig()
-	cfg.Pages.Contact.Enabled = false
+	cfg.Server.Pages.Contact.Enabled = false
 	h.Config = cfg
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		request := httptest.NewRequest(method, "/server/contact", nil)
@@ -644,8 +653,8 @@ func TestAPIV1ServerContactHandler_POST(t *testing.T) {
 	}
 	h.DB = db
 	cfg := config.DefaultConfig()
-	cfg.Pages.Contact.Antispam.ReviewMinSeconds = 0
-	cfg.Pages.Contact.Antispam.MinFillSeconds = 0
+	cfg.Server.Pages.Contact.Antispam.ReviewMinSeconds = 0
+	cfg.Server.Pages.Contact.Antispam.MinFillSeconds = 0
 	h.Config = cfg
 	question, token, err := newSimpleCaptcha(context.Background(), db, time.Now())
 	if err != nil {
@@ -836,8 +845,11 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	}
 	firstMessage, secondMessage := <-messages, <-messages
 	firstMessage = strings.ReplaceAll(firstMessage, "=\r\n", "")
-	if !strings.Contains(firstMessage, "/server/security/report/"+trackingID+"?token=3D") || !strings.Contains(secondMessage, trackingID+".enc") {
+	if !strings.Contains(firstMessage, "Security Report Received - "+cfg.Server.Branding.Title) || !strings.Contains(firstMessage, "/server/security/report/"+trackingID+"?token=3D") || !strings.Contains(firstMessage, "Tracking ID: "+trackingID) || !strings.Contains(secondMessage, trackingID+".enc") {
 		t.Errorf("notification messages missing acknowledgment status URL or encrypted attachment")
+	}
+	if strings.Contains(firstMessage, "Private vulnerability details") || strings.Contains(firstMessage, "Private reproduction steps") || strings.Contains(firstMessage, "Private impact details") {
+		t.Errorf("researcher acknowledgment contains private report content")
 	}
 	if !strings.Contains(firstMessage, "From: noreply@example.com") || strings.Contains(firstMessage, "Private vulnerability details") || strings.Contains(firstMessage, "Private reproduction steps") || strings.Contains(firstMessage, "Private impact details") {
 		t.Errorf("researcher acknowledgment must use the configured sender and contain no report content")
@@ -975,10 +987,10 @@ func TestContactFormRejectsUnknownFields(t *testing.T) {
 
 func TestContactContentRulesAndDuplicateWindow(t *testing.T) {
 	request := ContactRequest{Name: "Reporter", Email: "reporter@example.net", Subject: "Question", Message: "A normal message"}
-	if contactContentBlocked(request, config.DefaultConfig().Pages.Contact.Antispam) {
+	if contactContentBlocked(request, config.DefaultConfig().Server.Pages.Contact.Antispam) {
 		t.Fatal("ordinary contact message was blocked")
 	}
-	blocked := config.DefaultConfig().Pages.Contact.Antispam
+	blocked := config.DefaultConfig().Server.Pages.Contact.Antispam
 	blocked.BlockedWords = []string{"not allowed"}
 	request.Message = "This is NOT ALLOWED content"
 	if !contactContentBlocked(request, blocked) {
@@ -989,35 +1001,35 @@ func TestContactContentRulesAndDuplicateWindow(t *testing.T) {
 		fmt.Fprintf(&links, "https://host%d.example ", index)
 	}
 	request.Message = "See " + links.String()
-	if !contactContentBlocked(request, config.DefaultConfig().Pages.Contact.Antispam) {
+	if !contactContentBlocked(request, config.DefaultConfig().Server.Pages.Contact.Antispam) {
 		t.Fatal("message exceeding max_links was accepted")
 	}
 	request.Message = "A normal message"
 	request.Email = "reporter@disposable.example"
-	blocked = config.DefaultConfig().Pages.Contact.Antispam
+	blocked = config.DefaultConfig().Server.Pages.Contact.Antispam
 	blocked.BlockedEmailDomains = []string{"disposable.example"}
 	if !contactContentBlocked(request, blocked) {
 		t.Fatal("blocked email domain was accepted")
 	}
 	request.Email = "reporter@example.net"
 	request.Message = "<a href=\"https://bad.example\">link</a>"
-	if got := contactContentBlockReason(request, config.DefaultConfig().Pages.Contact.Antispam); got != "markup" {
+	if got := contactContentBlockReason(request, config.DefaultConfig().Server.Pages.Contact.Antispam); got != "markup" {
 		t.Fatalf("HTML markup reason = %q, want markup", got)
 	}
 	request.Message = "[url=https://bad.example]link[/url]"
-	if got := contactContentBlockReason(request, config.DefaultConfig().Pages.Contact.Antispam); got != "markup" {
+	if got := contactContentBlockReason(request, config.DefaultConfig().Server.Pages.Contact.Antispam); got != "markup" {
 		t.Fatalf("BBCode reason = %q, want markup", got)
 	}
 	request.Message = "encoded &lt;b&gt;markup&lt;/b&gt;"
-	if got := contactContentBlockReason(request, config.DefaultConfig().Pages.Contact.Antispam); got != "markup" {
+	if got := contactContentBlockReason(request, config.DefaultConfig().Server.Pages.Contact.Antispam); got != "markup" {
 		t.Fatalf("encoded markup reason = %q, want markup", got)
 	}
 	request.Message = "Visit mgmarket10.shop, foo.example.net, and bar.test.org"
-	if contactContentBlocked(request, config.DefaultConfig().Pages.Contact.Antispam) {
+	if contactContentBlocked(request, config.DefaultConfig().Server.Pages.Contact.Antispam) {
 		t.Fatal("three bare domains were over the configured max_links limit")
 	}
 	request.Message = "Visit a.subdomain.blocked.example"
-	blocked = config.DefaultConfig().Pages.Contact.Antispam
+	blocked = config.DefaultConfig().Server.Pages.Contact.Antispam
 	blocked.BlockedLinkDomains = []string{"blocked.example"}
 	if !contactContentBlocked(request, blocked) {
 		t.Fatal("blocked link-domain suffix was accepted")
@@ -1082,7 +1094,7 @@ func TestContactTypesAndReportedURLRoutes(t *testing.T) {
 		t.Fatal("IP-shaped path without an active route was accepted")
 	}
 	securityRequest := ContactRequest{Type: "security", Name: "Researcher", Email: "r@example.net", Subject: "CVE at https://external.example", Message: "See https://external.example/advisory"}
-	cfg := config.DefaultConfig().Pages.Contact.Antispam
+	cfg := config.DefaultConfig().Server.Pages.Contact.Antispam
 	cfg.BlockedWords = []string{"cve"}
 	if got := contactContentBlockReasonForRequest(securityRequest, cfg, h, r); got != "" {
 		t.Fatalf("security report content rules returned %q", got)
@@ -1102,8 +1114,8 @@ func TestContactThirdStrikeBansIP(t *testing.T) {
 	})
 	h := newTestPagesHandler()
 	cfg := config.DefaultConfig()
-	cfg.Pages.Contact.Antispam.Strikes = 3
-	cfg.Pages.Contact.Antispam.BanHours = 2
+	cfg.Server.Pages.Contact.Antispam.Strikes = 3
+	cfg.Server.Pages.Contact.Antispam.BanHours = 2
 	h.Config = cfg
 	request := httptest.NewRequest(http.MethodPost, "https://example.test/api/v1/server/contact", nil)
 	request.RemoteAddr = "192.0.2.99:12345"
@@ -1132,8 +1144,8 @@ func TestContactHoneypotReviewSilentlyDropsWithoutDelivery(t *testing.T) {
 	h := newTestPagesHandler()
 	h.DB = conn
 	cfg := config.DefaultConfig()
-	cfg.Pages.Contact.Antispam.ReviewMinSeconds = 0
-	cfg.Pages.Contact.Antispam.MinFillSeconds = 0
+	cfg.Server.Pages.Contact.Antispam.ReviewMinSeconds = 0
+	cfg.Server.Pages.Contact.Antispam.MinFillSeconds = 0
 	h.Config = cfg
 	question, captchaToken, err := newSimpleCaptcha(context.Background(), conn, time.Now())
 	if err != nil {
@@ -1204,10 +1216,10 @@ func TestSecurityReportRateLimitsEmailAndGlobal(t *testing.T) {
 	})
 	h := newTestPagesHandler()
 	cfg := config.DefaultConfig()
-	cfg.Pages.Contact.Antispam.PerIP = 0
-	cfg.Pages.Contact.Antispam.PerEmail = 1
-	cfg.Pages.Contact.Antispam.Global = 2
-	cfg.Pages.Contact.Antispam.Window = "1h"
+	cfg.Server.Pages.Contact.Antispam.PerIP = 0
+	cfg.Server.Pages.Contact.Antispam.PerEmail = 1
+	cfg.Server.Pages.Contact.Antispam.Global = 2
+	cfg.Server.Pages.Contact.Antispam.Window = "1h"
 	h.Config = cfg
 	r := httptest.NewRequest(http.MethodPost, "https://example.test/server/contact", nil)
 	if limitErr := h.allowContactRate("192.0.2.1", "Researcher@example.net", r, time.Now()); limitErr != nil {
@@ -1235,9 +1247,9 @@ func TestContactRateReservationRollsBackFailedSubmission(t *testing.T) {
 	})
 	h := newTestPagesHandler()
 	cfg := config.DefaultConfig()
-	cfg.Pages.Contact.Antispam.PerIP = 1
-	cfg.Pages.Contact.Antispam.PerEmail = 1
-	cfg.Pages.Contact.Antispam.Global = 1
+	cfg.Server.Pages.Contact.Antispam.PerIP = 1
+	cfg.Server.Pages.Contact.Antispam.PerEmail = 1
+	cfg.Server.Pages.Contact.Antispam.Global = 1
 	h.Config = cfg
 	r := httptest.NewRequest(http.MethodPost, "https://example.test/server/contact", nil)
 	now := time.Now()
@@ -1542,6 +1554,23 @@ func TestPageCSSClass(t *testing.T) {
 		t.Run(test.path, func(t *testing.T) {
 			if got := pageCSSClass(test.path); got != test.want {
 				t.Fatalf("pageCSSClass(%q) = %q, want %q", test.path, got, test.want)
+			}
+		})
+	}
+}
+
+func TestPageContainerWidthClass(t *testing.T) {
+	for _, test := range []struct {
+		path string
+		want string
+	}{
+		{path: "/", want: "container-lg"},
+		{path: "/server/contact", want: "container-sm"},
+		{path: "/server/about", want: "container-md"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			if got := pageContainerWidthClass(test.path); got != test.want {
+				t.Fatalf("pageContainerWidthClass(%q) = %q, want %q", test.path, got, test.want)
 			}
 		})
 	}

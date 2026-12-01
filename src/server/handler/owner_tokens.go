@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/security"
 	"github.com/google/uuid"
@@ -67,6 +68,9 @@ func (h *PagesHandler) setOwnerTokenViewCookie(w http.ResponseWriter, r *http.Re
 }
 
 func (h *PagesHandler) consumeOwnerTokenViewCookie(w http.ResponseWriter, r *http.Request) string {
+	if r.Method == http.MethodHead {
+		return ""
+	}
 	http.SetCookie(w, &http.Cookie{Name: ownerTokenViewCookieName, Path: "/server/preferences/tokens", MaxAge: -1, HttpOnly: true, Secure: !netutil.IsI2PRequest(r, h.Trust), SameSite: http.SameSiteStrictMode})
 	cookie, err := r.Cookie(ownerTokenViewCookieName)
 	if err != nil {
@@ -239,13 +243,25 @@ func (h *PagesHandler) validatePrimaryBearer(r *http.Request) (OwnerTokenIdentit
 		}
 		return OwnerTokenIdentity{}, sql.ErrNoRows
 	}
-	identity, err := h.validatePrimaryToken(r.Context(), token)
-	if err == nil || !errors.Is(err, sql.ErrNoRows) {
+	identity, err := h.findOwnerToken(r.Context(), token, "kind = 'primary'")
+	if err == nil {
+		if r.Method != http.MethodHead {
+			h.DB.MarkOwnerUsage(identity.TokenID, identity.OwnerID, time.Now())
+		}
 		return identity, err
 	}
-	owner, err := h.validateOwnerBearer(r.Context(), token)
-	if err == nil && owner.Scope != OwnerTokenScopeGlobal {
-		return OwnerTokenIdentity{}, errInsufficientTokenScope
+	if !errors.Is(err, sql.ErrNoRows) {
+		return OwnerTokenIdentity{}, err
+	}
+	owner, err := h.findOwnerToken(r.Context(), token, "1 = 1")
+	if err == nil {
+		if owner.Scope != OwnerTokenScopeGlobal {
+			return OwnerTokenIdentity{}, errInsufficientTokenScope
+		}
+		if r.Method != http.MethodHead {
+			h.DB.MarkOwnerUsage(owner.TokenID, owner.OwnerID, time.Now())
+		}
+		return owner, nil
 	}
 	if h.TokenRejected != nil {
 		h.TokenRejected(r, token)
@@ -253,15 +269,15 @@ func (h *PagesHandler) validatePrimaryBearer(r *http.Request) (OwnerTokenIdentit
 	return OwnerTokenIdentity{}, sql.ErrNoRows
 }
 
-func writePrimaryBearerAuthError(w http.ResponseWriter, err error) {
+func writePrimaryBearerAuthError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errPrimaryOwnerTokenRequired), errors.Is(err, errInsufficientTokenScope):
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
-		SendAPIResponseError(w, http.StatusForbidden, "FORBIDDEN", "A primary owner token is required", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusForbidden, "FORBIDDEN", "errors.forbidden", nil)
 	case errors.Is(err, sql.ErrNoRows):
-		SendAPIResponseError(w, http.StatusUnauthorized, "UNAUTHORIZED", "A valid owner token is required", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "errors.unauthorized", nil)
 	default:
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to validate owner token", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 	}
 }
 
@@ -398,7 +414,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenCreateHandler(w http.Response
 	}
 	tokenUUID, idErr := uuid.NewV7()
 	if idErr != nil {
-		http.Error(w, "Unable to create token", http.StatusInternalServerError)
+		h.renderErrorPage(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"))
 		return
 	}
 	publicID := tokenUUID.String()
@@ -591,7 +607,7 @@ func (h *PagesHandler) renderOwnerTokensPageState(w http.ResponseWriter, r *http
 	if data.ActionTokenID == "" {
 		data.ActionTokenID = r.URL.Query().Get("token_id")
 	}
-	if newToken != "" {
+	if r.Method != http.MethodHead && newToken != "" {
 		if identity, err := h.validatePrimaryToken(r.Context(), newToken); err == nil {
 			data.HasOwner = true
 			data.PrimaryMasked = maskOwnerTokenSuffix(identity.Last4)
@@ -600,7 +616,7 @@ func (h *PagesHandler) renderOwnerTokensPageState(w http.ResponseWriter, r *http
 			data.RevokeTokens, data.RevokeResources, data.RevokeCountsAvailable = h.ownerTokenCounts(r.Context(), identity.OwnerID)
 		}
 	}
-	if cookie, err := r.Cookie(ownerTokenCookieName); err == nil && !data.HasOwner {
+	if cookie, err := r.Cookie(ownerTokenCookieName); r.Method != http.MethodHead && err == nil && !data.HasOwner {
 		identity, validationErr := h.validatePrimaryToken(r.Context(), cookie.Value)
 		if validationErr == nil {
 			data.HasOwner = true
@@ -771,14 +787,14 @@ func (h *PagesHandler) issueOwnerTokenAPI(w http.ResponseWriter, r *http.Request
 			valid = err == nil
 		}
 		if valid {
-			SendAPIResponseError(w, http.StatusConflict, "CONFLICT", "An owner token is already active for this caller", nil)
+			SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", nil)
 			return
 		}
 	}
 	identity, token, err := h.createPrimaryToken(r.Context())
 	if err != nil {
 		slog.Warn("owner token issuance failed", "error", err)
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to issue an owner token", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	if h.TokenAuditLogger != nil {
@@ -809,13 +825,13 @@ func (h *PagesHandler) validateOwnerBearer(ctx context.Context, token string) (O
 func (h *PagesHandler) APIV1ServerTokensListHandler(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.validatePrimaryBearer(r)
 	if err != nil {
-		writePrimaryBearerAuthError(w, err)
+		writePrimaryBearerAuthError(w, r, err)
 		return
 	}
 	rows, err := h.DB.QueryContext(r.Context(), `SELECT `+h.DB.APITokenIDColumn()+`, kind, name, scope, token_prefix, token_last4, created_at, last_used_at, expires_at, revoked_at
 		FROM api_tokens WHERE owner_id = ? ORDER BY kind, created_at, `+h.DB.APITokenIDColumn()+``, identity.OwnerID)
 	if err != nil {
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to list owner tokens", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	defer func() {
@@ -834,7 +850,7 @@ func (h *PagesHandler) APIV1ServerTokensListHandler(w http.ResponseWriter, r *ht
 		var created int64
 		var lastUsedInt, expiresInt, revokedInt sql.NullInt64
 		if err := rows.Scan(&id, &kind, &name, &scope, &prefix, &last4, &created, &lastUsedInt, &expiresInt, &revokedInt); err != nil {
-			SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to list owner tokens", nil)
+			SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 			return
 		}
 		status := "active"
@@ -853,7 +869,7 @@ func (h *PagesHandler) APIV1ServerTokensListHandler(w http.ResponseWriter, r *ht
 		}
 	}
 	if err := rows.Err(); err != nil {
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to list owner tokens", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -884,14 +900,14 @@ func timestampValue(value any) any {
 func (h *PagesHandler) APIV1ServerPrimaryTokenActionHandler(w http.ResponseWriter, r *http.Request, action string) {
 	identity, err := h.validatePrimaryBearer(r)
 	if err != nil {
-		writePrimaryBearerAuthError(w, err)
+		writePrimaryBearerAuthError(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if action == "reveal" {
 		token, err := h.decryptOwnerToken(identity.Encrypted)
 		if err != nil {
-			SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to reveal token", nil)
+			SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 			return
 		}
 		if h.TokenAuditLogger != nil {
@@ -903,7 +919,7 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenActionHandler(w http.ResponseWrite
 	if action == "rotate" {
 		token, err := h.rotateOwnerToken(r.Context(), identity)
 		if err != nil {
-			SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to rotate token", nil)
+			SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 			return
 		}
 		if h.TokenAuditLogger != nil {
@@ -912,18 +928,18 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenActionHandler(w http.ResponseWrite
 		SendAPIResponseOK(w, map[string]string{"owner_token": token}, nil)
 		return
 	}
-	SendAPIResponseError(w, http.StatusNotFound, "NOT_FOUND", "Token action not found", nil)
+	SendAPIResponseErrorForRequest(w, r, http.StatusNotFound, "NOT_FOUND", "errors.not_found", nil)
 }
 
 func (h *PagesHandler) APIV1ServerPrimaryTokenRevokeHandler(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.validatePrimaryBearer(r)
 	if err != nil {
-		writePrimaryBearerAuthError(w, err)
+		writePrimaryBearerAuthError(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
-		SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", "A JSON confirmation is required", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	var input struct {
@@ -932,18 +948,18 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenRevokeHandler(w http.ResponseWrite
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", "The confirmation is invalid", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF || !constantTimeLastFour(input.Confirm, identity.Last4) {
-		SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", "The confirmation is invalid", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	tokens, resources, err := h.deleteOwner(r.Context(), identity.OwnerID)
 	if err != nil {
 		slog.Warn("owner token revocation failed", "owner_id", identity.OwnerID, "error", err)
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to revoke owner token", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	if h.TokenOwnerRevokeLogger != nil {
@@ -955,7 +971,7 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenRevokeHandler(w http.ResponseWrite
 func (h *PagesHandler) APIV1ServerLinkedTokenCreateHandler(w http.ResponseWriter, r *http.Request) {
 	identity, err := h.validatePrimaryBearer(r)
 	if err != nil {
-		writePrimaryBearerAuthError(w, err)
+		writePrimaryBearerAuthError(w, r, err)
 		return
 	}
 	var input struct {
@@ -965,59 +981,59 @@ func (h *PagesHandler) APIV1ServerLinkedTokenCreateHandler(w http.ResponseWriter
 		ExpiresOn string `json:"expires_on"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil {
-		SendAPIResponseError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid token request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 		return
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	if nameLength := utf8.RuneCountInString(input.Name); nameLength < 1 || nameLength > 64 {
-		SendAPIResponseError(w, http.StatusBadRequest, "BAD_REQUEST", "Name must contain 1 to 64 characters", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 		return
 	}
 	if input.Scope == "" {
 		input.Scope = OwnerTokenScopeReadWrite
 	}
 	if !validLinkedTokenScope(input.Scope) {
-		SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", "Scope must be read or read-write", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	expires, err := tokenExpiryAPI(input.Expires, input.ExpiresOn)
 	if err != nil {
-		SendAPIResponseError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid expiry", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 		return
 	}
 	var count int
 	if err := h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > strftime('%s','now'))`, identity.OwnerID).Scan(&count); err != nil {
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to count tokens", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	if h.Config != nil && h.Config.Server.Tokens.MaxLinked > 0 && count >= h.Config.Server.Tokens.MaxLinked {
-		SendAPIResponseError(w, http.StatusConflict, "CONFLICT", "Linked token limit reached", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", nil)
 		return
 	}
 	var duplicate int
 	if h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND name = ?`, identity.OwnerID, input.Name).Scan(&duplicate) != nil || duplicate > 0 {
-		SendAPIResponseError(w, http.StatusConflict, "CONFLICT", "Token name already exists", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", nil)
 		return
 	}
 	key, err := h.ownerTokenKey()
 	if err != nil {
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Token encryption unavailable", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	token, err := generateOwnerToken()
 	if err != nil {
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to create token", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	hash := sha256.Sum256([]byte(token))
 	ciphertext, err := security.EncryptWithSecret(key, []byte(token), ownerTokenEncryptionInfo)
 	if err != nil {
-		SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to create token", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	tokenUUID, idErr := uuid.NewV7()
 	if idErr != nil {
-		http.Error(w, "Unable to create token", http.StatusInternalServerError)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
 	publicID := tokenUUID.String()
@@ -1027,7 +1043,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenCreateHandler(w http.ResponseWriter
 		_, err = h.DB.ExecContext(r.Context(), `INSERT INTO api_tokens(id, owner_id, kind, name, scope, token_hash, token_prefix, token_last4, token_enc, expires_at) VALUES(?, ?, 'linked', ?, ?, ?, ?, ?, ?, ?)`, publicID, identity.OwnerID, input.Name, input.Scope, hex.EncodeToString(hash[:]), ownerTokenPrefix(token), ownerTokenSuffix(token), base64.StdEncoding.EncodeToString(ciphertext), expires)
 	}
 	if err != nil {
-		SendAPIResponseError(w, http.StatusConflict, "CONFLICT", "Token name already exists", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", nil)
 		return
 	}
 	if h.TokenAuditLogger != nil {
@@ -1040,13 +1056,13 @@ func (h *PagesHandler) APIV1ServerLinkedTokenCreateHandler(w http.ResponseWriter
 func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter, r *http.Request, publicID, action string) {
 	identity, err := h.validatePrimaryBearer(r)
 	if err != nil {
-		writePrimaryBearerAuthError(w, err)
+		writePrimaryBearerAuthError(w, r, err)
 		return
 	}
 	var id string
 	var name, encrypted, prefix string
 	if h.DB.QueryRowContext(r.Context(), `SELECT `+h.DB.APITokenIDColumn()+`, name, token_enc, token_prefix FROM api_tokens WHERE `+h.DB.APITokenIDColumn()+` = ? AND owner_id = ? AND kind = 'linked'`, publicID, identity.OwnerID).Scan(&id, &name, &encrypted, &prefix) != nil {
-		SendAPIResponseError(w, http.StatusNotFound, "NOT_FOUND", "Token not found", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusNotFound, "NOT_FOUND", "errors.not_found", nil)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -1114,5 +1130,5 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 			return
 		}
 	}
-	SendAPIResponseError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to complete token action", nil)
+	SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 }

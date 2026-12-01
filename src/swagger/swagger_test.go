@@ -29,6 +29,24 @@ func TestGenerateSpec_BasicShape(t *testing.T) {
 	}
 }
 
+func TestBrowserReportRouteDocumentsCanonicalNames(t *testing.T) {
+	spec := GenerateSpec(SwaggerHandlerConfig{}, "https://example.com", "en")
+	operation := spec.Paths["/api/v1/server/reports/{name}"].Post
+	if operation == nil {
+		t.Fatal("browser report POST operation is missing")
+	}
+	if len(operation.Parameters) != 1 || operation.Parameters[0].Name != "name" {
+		t.Fatalf("report parameters = %#v, want required name path parameter", operation.Parameters)
+	}
+	parameter := operation.Parameters[0]
+	if !parameter.Required || parameter.In != "path" || parameter.Schema == nil {
+		t.Fatalf("report name parameter = %#v, want required path parameter with schema", parameter)
+	}
+	if strings.Join(parameter.Schema.Enum, ",") != "csp,nel,default" {
+		t.Errorf("report name enum = %#v, want csp, nel, default", parameter.Schema.Enum)
+	}
+}
+
 func TestAPIV1RouteDefinitionsMatchOpenAPI(t *testing.T) {
 	definitions := APIV1RouteDefinitions()
 	spec := GenerateSpec(SwaggerHandlerConfig{}, "https://example.com/api/v1", "en")
@@ -89,8 +107,8 @@ func TestAPIV1RouteDefinitionsMatchOpenAPI(t *testing.T) {
 			t.Errorf("runtime alias %q has no runtime path", definition.OperationID)
 		}
 	}
-	if spec.Paths["/api/v1/server/auth/check"].Get != nil {
-		t.Fatal("operator-only route was included in OpenAPI")
+	if spec.Paths["/api/v1/server/auth/check"].Get == nil {
+		t.Fatal("bearer-token auth check route is missing from OpenAPI")
 	}
 }
 

@@ -51,6 +51,24 @@ func TestCSRFMiddleware_SafeMethods_SetsCookie(t *testing.T) {
 	}
 }
 
+func TestCSRFMiddleware_HeadDoesNotSetOrRefreshCookie(t *testing.T) {
+	cfg := csrfTestConfig()
+	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	token := mustGenerateTestCSRFToken(t, cfg, "")
+	req := httptest.NewRequest(http.MethodHead, "/test", nil)
+	req.AddCookie(&http.Cookie{Name: cfg.CookieName, Value: token})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HEAD status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if cookies := rec.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("HEAD set or refreshed cookies: %#v", cookies)
+	}
+}
+
 func TestCSRFMiddleware_POST_NoCookie_Fails(t *testing.T) {
 	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

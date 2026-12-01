@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/ipgaze/src/common/display"
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/theme"
 )
 
@@ -15,23 +16,33 @@ import (
 // Colors are applied via the ANSI-mapped TerminalPalette — never the
 // literal hex ThemePalette (see AI.md PART 16 "CLI/TUI Color Mapping").
 type Output struct {
-	out     io.Writer
-	err     io.Writer
-	colors  bool
-	palette theme.TerminalPalette
+	out       io.Writer
+	err       io.Writer
+	colors    bool
+	colorsOut bool
+	colorsErr bool
+	lang      string
+	palette   theme.TerminalPalette
 }
 
 // NewOutput creates an Output writer.
 // colorMode is the value of the --color CLI flag: "auto" (default), "yes",
 // or "no". Color gating goes through display.ColorEnabled per AI.md PART 8
-// (CLI flag > NO_COLOR env > TTY/TERM auto-detect) — never a separate ad
+// (terminal > CLI flag > TERM=dumb > config > NO_COLOR > autodetect) — never a separate ad
 // hoc check.
-func NewOutput(colorMode string) *Output {
+func NewOutput(colorMode string, language ...string) *Output {
+	lang := "en"
+	if len(language) > 0 && i18n.IsSupported(language[0]) {
+		lang = language[0]
+	}
 	return &Output{
-		out:     os.Stdout,
-		err:     os.Stderr,
-		colors:  display.ColorEnabled(colorMode),
-		palette: theme.TerminalPaletteFor(detectMode()),
+		out:       os.Stdout,
+		err:       os.Stderr,
+		colors:    display.ColorEnabled(colorMode),
+		colorsOut: display.ColorEnabledFor(colorMode, os.Stdout),
+		colorsErr: display.ColorEnabledFor(colorMode, os.Stderr),
+		lang:      lang,
+		palette:   theme.TerminalPaletteFor(detectMode()),
 	}
 }
 
@@ -60,10 +71,10 @@ func detectMode() theme.Name {
 // disabled.
 func (o *Output) PrintSuccess(format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
-	if o.colors {
+	if o.colorsOut {
 		_, _ = fmt.Fprintf(o.out, "\033[38;5;%sm✓\033[0m %s\n", o.palette.Success, msg)
 	} else {
-		_, _ = fmt.Fprintf(o.out, "OK: %s\n", msg)
+		_, _ = fmt.Fprintf(o.out, "%s %s\n", i18n.Translate(o.lang, "client.prefix_ok"), msg)
 	}
 }
 
@@ -72,10 +83,10 @@ func (o *Output) PrintSuccess(format string, args ...interface{}) {
 // disabled.
 func (o *Output) PrintError(format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
-	if o.colors {
+	if o.colorsErr {
 		_, _ = fmt.Fprintf(o.err, "\033[38;5;%sm✗\033[0m %s\n", o.palette.Error, msg)
 	} else {
-		_, _ = fmt.Fprintf(o.err, "ERR: %s\n", msg)
+		_, _ = fmt.Fprintf(o.err, "%s %s\n", i18n.Translate(o.lang, "client.prefix_error"), msg)
 	}
 }
 
@@ -84,10 +95,10 @@ func (o *Output) PrintError(format string, args ...interface{}) {
 // disabled.
 func (o *Output) PrintWarning(format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
-	if o.colors {
+	if o.colorsErr {
 		_, _ = fmt.Fprintf(o.err, "\033[38;5;%sm⚠\033[0m %s\n", o.palette.Warning, msg)
 	} else {
-		_, _ = fmt.Fprintf(o.err, "WARN: %s\n", msg)
+		_, _ = fmt.Fprintf(o.err, "%s %s\n", i18n.Translate(o.lang, "client.prefix_warning"), msg)
 	}
 }
 
@@ -96,10 +107,10 @@ func (o *Output) PrintWarning(format string, args ...interface{}) {
 // is disabled.
 func (o *Output) PrintInfo(format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
-	if o.colors {
+	if o.colorsOut {
 		_, _ = fmt.Fprintf(o.out, "\033[38;5;%smℹ\033[0m %s\n", o.palette.Info, msg)
 	} else {
-		_, _ = fmt.Fprintf(o.out, "INFO: %s\n", msg)
+		_, _ = fmt.Fprintf(o.out, "%s %s\n", i18n.Translate(o.lang, "client.prefix_info"), msg)
 	}
 }
 

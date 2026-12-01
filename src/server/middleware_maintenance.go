@@ -2,15 +2,19 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/server/model"
 )
 
 // maintenanceProbeInterval is the self-healing retry cadence from AI.md PART 12
@@ -23,12 +27,17 @@ const maintenanceProbeInterval = 30 * time.Second
 // guidance that goes with it. The flag is an atomic so the hot request path
 // reads it without taking a lock; the strings are only touched on transitions.
 type maintenanceState struct {
-	active   atomic.Bool
-	mu       sync.RWMutex
-	code     string
-	reason   string
-	guidance string
-	monitor  sync.Once
+	active      atomic.Bool
+	mu          sync.RWMutex
+	code        string
+	reason      string
+	guidance    string
+	since       time.Time
+	attempts    int
+	exhausted   bool
+	lastAttempt time.Time
+	nextAttempt time.Time
+	monitor     sync.Once
 }
 
 // Maintenance reason codes are the stable, operator-facing tokens emitted in
@@ -63,6 +72,45 @@ func (s *Server) MaintenanceCode() string {
 	return s.maintenance.code
 }
 
+func (s *Server) maintenanceInfo() *model.MaintenanceInfo {
+	if !s.MaintenanceActive() {
+		return nil
+	}
+	s.maintenance.mu.RLock()
+	defer s.maintenance.mu.RUnlock()
+	interval := maintenanceProbeInterval
+	if s.config != nil {
+		if configured, err := time.ParseDuration(strings.TrimSpace(s.config.Server.Maintenance.SelfHealing.RetryInterval)); err == nil && configured > 0 {
+			interval = configured
+		}
+	}
+	var lastAttempt, nextAttempt *string
+	if !s.maintenance.lastAttempt.IsZero() {
+		value := s.maintenance.lastAttempt.UTC().Format(time.RFC3339)
+		lastAttempt = &value
+	}
+	if !s.maintenance.exhausted {
+		next := s.maintenance.nextAttempt
+		if next.IsZero() {
+			next = time.Now().Add(interval)
+		}
+		value := next.UTC().Format(time.RFC3339)
+		nextAttempt = &value
+	}
+	return &model.MaintenanceInfo{
+		Reason:  s.maintenance.code,
+		Message: s.maintenance.guidance,
+		Since:   s.maintenance.since.UTC().Format(time.RFC3339),
+		SelfHealing: model.SelfHealingInfo{
+			Enabled:     !s.maintenance.exhausted,
+			Exhausted:   s.maintenance.exhausted,
+			Attempts:    s.maintenance.attempts,
+			LastAttempt: lastAttempt,
+			NextAttempt: nextAttempt,
+		},
+	}
+}
+
 // EnterMaintenance puts the server into read-only maintenance mode after one of
 // the two critical errors of AI.md PART 12 — a database connection failure or a
 // file-write failure. It never terminates the process: the whole point of
@@ -73,14 +121,25 @@ func (s *Server) EnterMaintenance(code, reason, guidance string) {
 	s.maintenance.code = code
 	s.maintenance.reason = reason
 	s.maintenance.guidance = guidance
+	if !s.maintenance.active.Load() {
+		s.maintenance.since = time.Now().UTC()
+		s.maintenance.attempts = 0
+		s.maintenance.exhausted = false
+		s.maintenance.lastAttempt = time.Time{}
+		s.maintenance.nextAttempt = time.Now().Add(s.maintenanceInterval())
+	}
 	s.maintenance.mu.Unlock()
 
 	if s.maintenance.active.Swap(true) {
 		return
 	}
+	exhausted := s.recordMaintenanceFailure()
 	if s.logManager != nil {
 		s.logManager.WriteError("error", "entering maintenance mode: "+sanitizeLogValue(reason)+
 			" - "+sanitizeLogValue(guidance))
+	}
+	if !exhausted && (s.config == nil || s.config.Server.Maintenance.Notify.OnEnter) {
+		s.notifyMaintenanceEvent("server.maintenance_entered", "The server entered read-only maintenance mode: "+code+". "+guidance)
 	}
 	s.StartMaintenanceMonitor()
 }
@@ -92,13 +151,27 @@ func (s *Server) ExitMaintenance() {
 		return
 	}
 	s.maintenance.mu.Lock()
+	code := s.maintenance.code
+	duration := time.Since(s.maintenance.since).Round(time.Second).String()
 	s.maintenance.code = ""
 	s.maintenance.reason = ""
 	s.maintenance.guidance = ""
+	s.maintenance.since = time.Time{}
+	s.maintenance.attempts = 0
+	s.maintenance.exhausted = false
+	s.maintenance.lastAttempt = time.Time{}
+	s.maintenance.nextAttempt = time.Time{}
 	s.maintenance.mu.Unlock()
 
 	if s.logManager != nil {
-		s.logManager.WriteServer("info", "leaving maintenance mode: critical condition recovered")
+		s.logManager.WriteServer("info", "issue resolved, exiting maintenance mode: critical condition recovered")
+	}
+	if s.config == nil || s.config.Server.Maintenance.Notify.OnExit {
+		if s.hasMaintenanceExhaustionMarker() {
+			s.notifyMaintenanceRecovered()
+		} else {
+			s.notifyMaintenanceEvent("server.maintenance_recovered", fmt.Sprintf("The server recovered from maintenance mode after %s. Cause: %s.", duration, code))
+		}
 	}
 }
 
@@ -115,7 +188,7 @@ func (s *Server) StartMaintenanceMonitor() {
 // both enters maintenance when a probe starts failing and leaves it once every
 // probe passes again (AI.md PART 12 "Self-Healing Process").
 func (s *Server) maintenanceMonitorLoop() {
-	ticker := time.NewTicker(maintenanceProbeInterval)
+	ticker := time.NewTicker(s.maintenanceInterval())
 	defer ticker.Stop()
 	for range ticker.C {
 		s.probeAndUpdateMaintenance()
@@ -123,14 +196,67 @@ func (s *Server) maintenanceMonitorLoop() {
 }
 
 func (s *Server) probeAndUpdateMaintenance() {
+	s.maintenance.mu.RLock()
+	exhausted := s.maintenance.exhausted
+	s.maintenance.mu.RUnlock()
+	if exhausted {
+		return
+	}
 	code, reason, guidance, err := s.probeCriticalSubsystems()
 	if err != nil {
+		wasActive := s.MaintenanceActive()
 		// EnterMaintenance logs the transition once; failed retries do not
 		// repeat the startup error every 30 seconds.
 		s.EnterMaintenance(code, reason, guidance)
+		if wasActive {
+			_ = s.recordMaintenanceFailure()
+		}
 		return
 	}
 	s.ExitMaintenance()
+	s.notifyMaintenanceRecovered()
+}
+
+func (s *Server) recordMaintenanceFailure() bool {
+	s.maintenance.mu.Lock()
+	if s.maintenance.exhausted {
+		s.maintenance.mu.Unlock()
+		return true
+	}
+	s.maintenance.attempts++
+	s.maintenance.lastAttempt = time.Now().UTC()
+	maxAttempts := 0
+	if s.config != nil {
+		maxAttempts = s.config.Server.Maintenance.SelfHealing.MaxAttempts
+	}
+	if maxAttempts > 0 && s.maintenance.attempts >= maxAttempts {
+		s.maintenance.exhausted = true
+		s.maintenance.nextAttempt = time.Time{}
+	} else {
+		s.maintenance.nextAttempt = time.Now().Add(s.maintenanceInterval())
+	}
+	newlyExhausted := s.maintenance.exhausted
+	exhaustionReason := s.maintenance.code
+	attempts := s.maintenance.attempts
+	s.maintenance.mu.Unlock()
+	if !newlyExhausted {
+		return false
+	}
+	if s.logManager != nil {
+		s.logManager.WriteAuditEvent("server.self_healing_exhausted", "server.self_healing_exhausted", "server", "error", "failed", "", map[string]any{"reason": exhaustionReason, "attempts": attempts})
+	}
+	s.markMaintenanceExhausted(attempts)
+	s.notifyMaintenanceEvent("server.self_healing_exhausted", fmt.Sprintf("Self-healing stopped after %d failed attempts (%s). Operator action and a service restart are required.", attempts, exhaustionReason))
+	return true
+}
+
+func (s *Server) maintenanceInterval() time.Duration {
+	if s.config != nil {
+		if interval, err := time.ParseDuration(strings.TrimSpace(s.config.Server.Maintenance.SelfHealing.RetryInterval)); err == nil && interval > 0 {
+			return interval
+		}
+	}
+	return maintenanceProbeInterval
 }
 
 // probeCriticalSubsystems tests database connectivity and data-directory
@@ -138,6 +264,7 @@ func (s *Server) probeAndUpdateMaintenance() {
 // returns the reason code, the reason and the operator guidance alongside the
 // error so both the log line and the maintenance status carry actionable text.
 func (s *Server) probeCriticalSubsystems() (string, string, string, error) {
+	s.cleanupDiskPressure()
 	db := s.database()
 	var databaseErr error
 	if db != nil {
@@ -183,6 +310,24 @@ func (s *Server) probeCriticalSubsystems() (string, string, string, error) {
 				err
 		}
 	}
+	if db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		writeErr := db.Write(ctx, func(tx *sql.Tx) error {
+			key := fmt.Sprintf("maintenance-probe-%d", time.Now().UnixNano())
+			if _, err := tx.ExecContext(ctx, `INSERT INTO server_state(key, value, updated_at) VALUES(?, 'ok', CURRENT_TIMESTAMP)`, key); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `DELETE FROM server_state WHERE key = ?`, key)
+			return err
+		})
+		cancel()
+		if writeErr != nil {
+			return maintenanceCodeDatabase,
+				"database read/write probe failed: " + writeErr.Error(),
+				"Verify database connectivity and write permissions; the server will retry automatically.",
+				writeErr
+		}
+	}
 	if err := s.probeDataDirWritable(); err != nil {
 		return maintenanceCodeDataDir,
 			"data directory is not writable: " + err.Error(),
@@ -190,6 +335,30 @@ func (s *Server) probeCriticalSubsystems() (string, string, string, error) {
 			err
 	}
 	return "", "", "", nil
+}
+
+func (s *Server) cleanupDiskPressure() {
+	if s.diskUsageFunc == nil || s.maintenanceCleanup == nil || s.DataDir == "" {
+		return
+	}
+	_, usedPercent, err := s.diskUsageFunc(s.DataDir)
+	if err != nil {
+		log.Printf("maintenance: disk usage check failed: %v", err)
+		return
+	}
+	threshold := 90
+	if s.config != nil && s.config.Server.Maintenance.Cleanup.DiskThreshold > 0 {
+		threshold = s.config.Server.Maintenance.Cleanup.DiskThreshold
+	}
+	if usedPercent <= threshold {
+		return
+	}
+	freed, cleanupErr := s.maintenanceCleanup()
+	if cleanupErr != nil {
+		log.Printf("maintenance: disk-pressure cleanup freed %d bytes with errors: %v", freed, cleanupErr)
+		return
+	}
+	log.Printf("maintenance: disk-pressure cleanup freed %d bytes", freed)
 }
 
 // probeDataDirWritable creates and removes a probe file so a full disk or a

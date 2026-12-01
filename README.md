@@ -543,7 +543,7 @@ make test
 # Manually check 500,000 keep-alive connections (one-minute hold)
 make perf-capacity
 
-# Run the separate 24-hour soak
+# Opt in to the 24-hour soak only when explicitly requested
 make perf-soak
 
 # Build Docker images

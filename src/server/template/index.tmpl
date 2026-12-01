@@ -1,19 +1,20 @@
-{{define "title"}}{{ tf .Lang "index.title" "host" .Host }}{{end}}
+{{define "title"}}{{if .Tagline}}{{.ProjectName}}{{.TitleSeparator}}{{.Tagline}}{{else}}{{.ProjectName}}{{end}}{{end}}
 
-{{define "meta_description"}}{{ tf .Lang "index.meta_description" "host" .Host }}{{end}}
+{{define "meta_description"}}{{if .Description}}{{.Description}}{{else}}{{.Homepage.Description}}{{end}}{{end}}
 
-{{define "body_attrs"}} class="page-home" data-host="{{ .Host }}" data-json='{{ .JSON }}' data-widget="{{ .DefaultWidget }}" data-na="{{ t .Lang "index.value_not_available" }}"{{end}}
+{{define "body_attrs"}} class="page-home" data-host="{{ .BaseURL }}" data-json='{{ .JSON }}' data-widget="{{ .DefaultWidget }}" data-na="{{ t .Lang "index.value_not_available" }}"{{end}}
 
 {{define "content"}}
       <header class="page-header">
-        <h1 class="page-title">{{ t .Lang "index.heading" }}</h1>
-        <p class="page-lead">{{ t .Lang "index.subtitle" }}</p>
+        <h1 class="page-title">{{.Homepage.Title}}</h1>
+        {{if .Tagline}}<p class="page-lead">{{.Tagline}}</p>{{end}}
+        <p>{{.Homepage.Description}}</p>
       </header>
-      <section class="section-card stack">
-        <h2>{{ t .Lang "ip.address" }}</h2>
+      <section class="section-card stack" aria-labelledby="home-ip-heading">
+        <h2 id="home-ip-heading">{{ t .Lang "ip.address" }}</h2>
         <div class="cluster">
             <code class="copy-value" id="ip-address">{{ .IP }}</code>
-            <button type="button" class="copy-btn" data-copy="{{ .IP }}" data-copied-label="{{ t .Lang "common.copied" }}" aria-label="{{ t .Lang "common.copy_ip_aria" }}">
+            <button type="button" class="copy-btn" data-js-copy data-copy="{{ .IP }}" data-copied-label="{{ t .Lang "common.copied" }}" aria-label="{{ t .Lang "common.copy_ip_aria" }}">
               <span aria-hidden="true">⧉</span>
               <span>{{ t .Lang "common.copy" }}</span>
             </button>
@@ -21,21 +22,12 @@
           {{ if .IsTorHiddenService }}
           <p class="alert alert-info">{{ t .Lang "index.tor_hidden_service_notice" }}</p>
           {{ end }}
-        {{ if .Sponsor }}
-        <div class="cluster">
-          <img src="{{ .LogoURL }}" width="72" height="72" alt="{{ t .Lang "index.sponsor_logo_alt" }}" loading="lazy" />
-          <p>
-            {{ t .Lang "index.sponsor_hosted_by" }}<br />
-            <a href="https://casjaysdev.pro" target="_blank" rel="noopener noreferrer">Casjays Developments</a>
-          </p>
-        </div>
-        {{ end }}
       </section>
 
       <div class="grid">
         <!-- COLUMN 1 -->
-        <div class="section-card">
-          <h2>{{ t .Lang "index.column1_heading" }}</h2>
+        <section class="section-card" aria-labelledby="home-details-heading">
+          <h2 id="home-details-heading">{{ t .Lang "index.column1_heading" }}</h2>
           <div class="table-wrapper">
             <table class="data-table">
               <thead class="visually-hidden">
@@ -47,7 +39,7 @@
               <tbody>
               <tr>
                 <th scope="row">{{ t .Lang "ip.address" }}</th>
-                <td>{{ .IP }}</td>
+                <td class="long-string">{{ .IP }}</td>
               </tr>
               <tr>
                 <th scope="row">{{ t .Lang "index.field_ip_decimal" }}</th>
@@ -161,14 +153,15 @@
           <p>
             <a href="https://db-ip.com/">IP Geolocation by DB-IP</a>.
           </p>
-        </div>
+        </section>
         <!-- COLUMN 2 -->
-        <div class="section-card">
-          <h2>{{ t .Lang "index.column2_heading" }}</h2>
+        <div class="stack">
+        <section class="section-card" aria-labelledby="home-widget-heading">
+          <h2 id="home-widget-heading">{{ t .Lang "index.column2_heading" }}</h2>
           <p>{{ t .Lang "index.column2_intro" }}</p>
 
           <!-- COMMAND WIDGET -->
-          <div class="cluster" role="group" aria-label="{{ t .Lang "index.widget_select_group_aria" }}">
+          <div class="cluster" role="group" aria-label="{{ t .Lang "index.widget_select_group_aria" }}" data-js-controls hidden>
             <button type="button" class="btn" data-js-widget data-widget="ip" aria-pressed="false">ip</button>
             <button type="button" class="btn" data-js-widget data-widget="country" aria-pressed="false">country</button>
             <button type="button" class="btn" data-js-widget data-widget="country-iso" aria-pressed="false">country-iso</button>
@@ -189,33 +182,40 @@
             />
           </div>
           <div class="code-block">
-            <code id="command"></code>
+            <pre class="code-content"><code id="command">{{.Command}}</code></pre>
+            <button type="button" class="copy-btn" data-js-copy data-copy-command data-copy="{{.Command}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button>
           </div>
-          <div id="output" class="code-block"></div>
+          <div id="output" class="code-block" hidden>
+            <pre class="code-content"><code></code></pre>
+          </div>
 
-          <div class="cluster">
+          <div class="cluster" data-js-controls hidden>
             <div class="form-group">
               <label class="form-group-label" for="ipInput">{{ t .Lang "index.widget_check_ip_label" }}</label>
-              <input id="ipInput" class="input" type="text" placeholder="{{ t .Lang "index.widget_ip_placeholder" }}" />
+              <input id="ipInput" class="input" type="text" placeholder="{{ t .Lang "index.widget_ip_placeholder" }}" hidden />
             </div>
-            <button type="button" id="widget-open" class="btn">{{ t .Lang "index.widget_open" }}</button>
+            <button type="button" id="widget-open" class="btn" hidden>{{ t .Lang "index.widget_open" }}</button>
           </div>
+        </section>
 
           <!-- FAQ -->
+        <section class="section-card" aria-labelledby="home-faq-heading">
           <div>
-            <h2>{{ t .Lang "index.faq_heading" }}</h2>
+            <h2 id="home-faq-heading">{{ t .Lang "index.faq_heading" }}</h2>
             <h3>{{ t .Lang "index.faq_ipv4_ipv6_question" }}</h3>
             <p>
-              {{ t .Lang "index.faq_ipv4_ipv6_intro" }}<br />
-              <code>curl -q -LSsf -4 {{ if .HostIPv4 }}{{ .HostIPv4 }}{{ else }}{{ .Host }}{{ end }}</code> — {{ t .Lang "index.faq_ipv4_result" }}<br />
-              <code>curl -q -LSsf -6 {{ if .HostIPv6 }}{{ .HostIPv6 }}{{ else }}{{ .Host }}{{ end }}</code> — {{ t .Lang "index.faq_ipv6_result" }}
+              {{ t .Lang "index.faq_ipv4_ipv6_intro" }}
             </p>
+            <div class="code-block"><pre class="code-content"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -4 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+            <p>{{t .Lang "index.faq_ipv4_result"}}</p>
+            <div class="code-block"><pre class="code-content"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -6 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+            <p>{{t .Lang "index.faq_ipv6_result"}}</p>
             <h3>{{ t .Lang "index.faq_json_question" }}</h3>
             <p>
               {{ t .Lang "index.faq_json_answer_pre" }} <code>Accept: application/json</code> {{ t .Lang "index.faq_json_answer_post" }}<br />
-              <span>IPv4: <code>curl -q -LSsf -H "Accept: application/json" -4 {{ if .HostIPv4 }}{{ .HostIPv4 }}{{ else }}{{ .Host }}{{ end }}</code></span><br />
-              <span>IPv6: <code>curl -q -LSsf -H "Accept: application/json" -6 {{ if .HostIPv6 }}{{ .HostIPv6 }}{{ else }}{{ .Host }}{{ end }}</code></span>
             </p>
+            <div class="code-block"><pre class="code-content"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+            <div class="code-block"><pre class="code-content"><code>curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
             <h3>{{ t .Lang "index.faq_automated_question" }}</h3>
             <p>
               {{ t .Lang "index.faq_automated_answer" }}
@@ -226,20 +226,13 @@
               {{ t .Lang "index.faq_rate_limit_consequence" }}
             </p>
           </div>
+        </section>
         </div>
       </div>
 
       {{ if .Latitude }}
-      <section class="section-card">
-        <h2>{{ t .Lang "index.map_title" }}</h2>
-        <iframe
-          title="{{ t .Lang "index.map_title" }}"
-          width="100%"
-          height="280"
-          src="https://www.openstreetmap.org/export/embed.html?bbox={{ .BoxLonLeft }}%2C{{ .BoxLatBottom }}%2C{{ .BoxLonRight }}%2C{{ .BoxLatTop }}&layer=mapnik&marker={{ .Latitude }}%2C{{ .Longitude }}"
-          loading="lazy"
-          referrerpolicy="no-referrer-when-downgrade"
-        ></iframe>
+      <section class="section-card" aria-labelledby="home-map-heading">
+        <h2 id="home-map-heading">{{ t .Lang "index.map_title" }}</h2>
         <a
           href="https://www.openstreetmap.org/?mlat={{ .Latitude }}&amp;mlon={{ .Longitude }}#map=10/{{ .Latitude }}/{{ .Longitude }}"
           target="_blank"
@@ -248,4 +241,20 @@
         >
       </section>
       {{ end }}
+      {{range .Homepage.Sections}}
+      <section class="section-card" aria-labelledby="homepage-section-{{.ID}}">
+        <h2 id="homepage-section-{{.ID}}">{{.Title}}</h2>
+        {{if .Description}}<p>{{.Description}}</p>{{end}}
+        {{if .Items}}
+        <ul class="hub-list">
+          {{range .Items}}
+          <li class="hub-item">
+            <a class="hub-link" href="{{.URL}}"><span class="hub-title">{{.Label}}</span></a>
+            {{if .Description}}<p class="hub-desc">{{.Description}}</p>{{end}}
+          </li>
+          {{end}}
+        </ul>
+        {{end}}
+      </section>
+      {{end}}
 {{end}}

@@ -38,6 +38,11 @@ func (s *Server) MCPHandler() http.Handler {
 			handler.WriteAPIError(w, http.StatusForbidden, "FORBIDDEN", handler.ErrorMessageForStatus(r, http.StatusForbidden))
 			return
 		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", handler.ErrorMessageForStatus(r, http.StatusMethodNotAllowed))
+			return
+		}
 		token := mcpBearerToken(r)
 		if token == "" || !s.ValidateAPIToken(token) {
 			s.auditRejectedCLIToken(r, token)
@@ -47,15 +52,10 @@ func (s *Server) MCPHandler() http.Handler {
 			s.writeMCPUnauthorized(w, r, token != "")
 			return
 		}
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", handler.ErrorMessageForStatus(r, http.StatusMethodNotAllowed))
-			return
-		}
 		if !s.validMCPRequestHeaders(w, r) {
 			return
 		}
-		if requiredScope := s.mcpToolRequiredScope(r); requiredScope != "" && !s.ValidateAPITokenScope(token, requiredScope) {
+		if requiredScope := s.mcpToolRequiredScope(r); requiredScope != "" && !s.ValidateAPITokenScopeForMethod(token, requiredScope, r.Method) {
 			s.writeMCPInsufficientScope(w, r)
 			return
 		}
@@ -96,12 +96,12 @@ func (s *Server) validMCPRequestHeaders(w http.ResponseWriter, r *http.Request) 
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	var envelope struct {
-		Method string `json:"method"`
+		Method string         `json:"method"`
+		Meta   map[string]any `json:"_meta"`
 		Params struct {
-			ProtocolVersion string         `json:"protocolVersion"`
-			Name            string         `json:"name"`
-			URI             string         `json:"uri"`
-			Meta            map[string]any `json:"_meta"`
+			ProtocolVersion string `json:"protocolVersion"`
+			Name            string `json:"name"`
+			URI             string `json:"uri"`
 		} `json:"params"`
 	}
 	parsed := json.Unmarshal(body, &envelope) == nil
@@ -120,7 +120,7 @@ func (s *Server) validMCPRequestHeaders(w http.ResponseWriter, r *http.Request) 
 		return s.writeMCPHeaderError(w, "MCP-Protocol-Version header is required", mcp.CodeHeaderMismatch, nil)
 	}
 	if !parsed {
-		return true
+		return s.writeMCPHeaderError(w, "request body metadata is malformed", mcp.CodeHeaderMismatch, nil)
 	}
 	if method := r.Header.Get("Mcp-Method"); method == "" || method != envelope.Method {
 		return s.writeMCPHeaderError(w, "Mcp-Method header does not match request method", mcp.CodeHeaderMismatch, nil)
@@ -146,7 +146,8 @@ func (s *Server) validMCPRequestHeaders(w http.ResponseWriter, r *http.Request) 
 			return s.writeMCPHeaderError(w, "Mcp-Name header does not match request name", mcp.CodeHeaderMismatch, nil)
 		}
 	}
-	if bodyVersion, ok := envelope.Params.Meta["io.modelcontextprotocol/protocolVersion"].(string); ok && bodyVersion != mcpProtocolVersion {
+	bodyVersion, ok := envelope.Meta["io.modelcontextprotocol/protocolVersion"].(string)
+	if !ok || bodyVersion != mcpProtocolVersion {
 		return s.writeMCPHeaderError(w, "MCP-Protocol-Version header does not match request metadata", mcp.CodeHeaderMismatch, nil)
 	}
 	return true

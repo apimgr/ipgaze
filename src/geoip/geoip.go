@@ -1,8 +1,6 @@
 package geoip
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,15 +19,13 @@ import (
 )
 
 const (
-	// ip-location-db databases refresh frequently upstream; 72 h keeps the
-	// local copy fresh between the scheduler's weekly geoip_update runs.
-	updateInterval = 72 * time.Hour
+	// Databases are considered stale 21 days after their individual marker.
+	updateInterval = 21 * 24 * time.Hour
 )
 
 // Download sources per AI.md PART 19 "Database Sources (ip-location-db)".
 const (
 	geoReleaseBaseURL  = "https://github.com/sapics/ip-location-db/releases/download/latest/"
-	geoChecksumBaseURL = "https://github.com/sapics/ip-location-db/releases/download/checksum/"
 	asnDownloadURL     = geoReleaseBaseURL + "iptoasn-asn.mmdb"
 	countryDownloadURL = geoReleaseBaseURL + "iptoasn-country.mmdb"
 	cityV4DownloadURL  = geoReleaseBaseURL + "dbip-city-ipv4.mmdb"
@@ -310,23 +306,22 @@ func (m *GeoIPManager) refreshLiveReader() {
 func (m *GeoIPManager) DownloadDatabases() error {
 	type dbSpec struct {
 		url      string
-		checksum string
 		filepath string
 	}
 	specs := []struct {
 		name string
 		dbSpec
 	}{
-		{"asn", dbSpec{asnDownloadURL, geoChecksumBaseURL + "iptoasn-asn.mmdb.sha256", m.asnFile}},
-		{"country", dbSpec{countryDownloadURL, geoChecksumBaseURL + "iptoasn-country.mmdb.sha256", m.countryFile}},
-		{"city-ipv4", dbSpec{cityV4DownloadURL, geoChecksumBaseURL + "dbip-city-ipv4.mmdb.sha256", m.cityV4File}},
-		{"city-ipv6", dbSpec{cityV6DownloadURL, geoChecksumBaseURL + "dbip-city-ipv6.mmdb.sha256", m.cityV6File}},
+		{"asn", dbSpec{asnDownloadURL, m.asnFile}},
+		{"country", dbSpec{countryDownloadURL, m.countryFile}},
+		{"city-ipv4", dbSpec{cityV4DownloadURL, m.cityV4File}},
+		{"city-ipv6", dbSpec{cityV6DownloadURL, m.cityV6File}},
 	}
 
 	var errs []error
 	for _, s := range specs {
 		log.Printf("  Downloading %s.mmdb...", s.name)
-		if err := m.downloadVerifiedFile(s.url, s.checksum, s.filepath); err != nil {
+		if err := m.downloadFile(s.url, s.filepath); err != nil {
 			log.Printf("  Download %s.mmdb failed: %v (continuing with remaining databases)", s.name, err)
 			errs = append(errs, fmt.Errorf("download %s: %w", s.name, err))
 			continue
@@ -337,67 +332,6 @@ func (m *GeoIPManager) DownloadDatabases() error {
 		return fmt.Errorf("all GeoIP database downloads failed: %w", errs[0])
 	}
 	return nil
-}
-
-// downloadVerifiedFile downloads a database and its published SHA-256 before
-// atomically replacing the current file.
-func (m *GeoIPManager) downloadVerifiedFile(url, checksumURL, localPath string) error {
-	checksum, err := downloadChecksum(checksumURL)
-	if err != nil {
-		return fmt.Errorf("download checksum: %w", err)
-	}
-	client := tor.NewHTTPClient(5 * time.Minute)
-	resp, err := client.Get(url)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
-	}
-	tmpPath := localPath + ".tmp"
-	out, err := os.Create(tmpPath)
-	if err != nil {
-		return err
-	}
-	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(out, hasher), resp.Body); err != nil {
-		return errors.Join(err, out.Close(), os.Remove(tmpPath))
-	}
-	if err := out.Close(); err != nil {
-		return errors.Join(err, os.Remove(tmpPath))
-	}
-	if !strings.EqualFold(hex.EncodeToString(hasher.Sum(nil)), checksum) {
-		return errors.Join(errors.New("SHA-256 checksum mismatch"), os.Remove(tmpPath))
-	}
-	if err := os.Rename(tmpPath, localPath); err != nil {
-		return errors.Join(err, os.Remove(tmpPath))
-	}
-	return nil
-}
-
-func downloadChecksum(url string) (string, error) {
-	client := tor.NewHTTPClient(30 * time.Second)
-	resp, err := client.Get(url)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
-	if err != nil {
-		return "", err
-	}
-	fields := strings.Fields(string(data))
-	if len(fields) == 0 || len(fields[0]) != sha256.Size*2 {
-		return "", errors.New("invalid SHA-256 checksum response")
-	}
-	if _, err := hex.DecodeString(fields[0]); err != nil {
-		return "", errors.New("invalid SHA-256 checksum response")
-	}
-	return fields[0], nil
 }
 
 // downloadFile downloads a file from URL to local path
@@ -416,6 +350,9 @@ func (m *GeoIPManager) downloadFile(url, localPath string) error {
 
 	// Download to a temp file in the same directory, then atomically rename
 	// into place so an interrupted download never leaves a corrupt DB live.
+	if err := os.MkdirAll(filepath.Dir(localPath), 0755); err != nil {
+		return err
+	}
 	tmpPath := localPath + ".tmp"
 	out, err := os.Create(tmpPath)
 	if err != nil {
@@ -430,16 +367,65 @@ func (m *GeoIPManager) downloadFile(url, localPath string) error {
 	if err := out.Close(); err != nil {
 		return errors.Join(err, os.Remove(tmpPath))
 	}
+	reader, err := maxminddb.Open(tmpPath)
+	if err != nil {
+		return errors.Join(fmt.Errorf("validate downloaded MMDB: %w", err), os.Remove(tmpPath))
+	}
+	metadata := reader.Metadata
+	expected := map[string]string{"iptoasn-asn.mmdb": "asn ipv4", "iptoasn-country.mmdb": "country ipvAll", "dbip-city-ipv4.mmdb": "city ipv4", "dbip-city-ipv6.mmdb": "city ipv6"}[filepath.Base(localPath)]
+	if metadata.DatabaseType != expected || metadata.BuildEpoch <= 0 || metadata.NodeCount == 0 || metadata.RecordSize == 0 {
+		_ = reader.Close()
+		return errors.Join(fmt.Errorf("invalid MMDB metadata for %s", filepath.Base(localPath)), os.Remove(tmpPath))
+	}
+	var sample any
+	knownIP := net.ParseIP("8.8.8.8")
+	if strings.Contains(filepath.Base(localPath), "ipv6") {
+		knownIP = net.ParseIP("2001:4860:4860::8888")
+	}
+	if err := reader.Lookup(knownIP, &sample); err != nil {
+		_ = reader.Close()
+		return errors.Join(fmt.Errorf("known public IP lookup failed: %w", err), os.Remove(tmpPath))
+	}
+	if err := reader.Close(); err != nil {
+		return errors.Join(err, os.Remove(tmpPath))
+	}
 
 	if err := os.Rename(tmpPath, localPath); err != nil {
 		return errors.Join(err, os.Remove(tmpPath))
 	}
+	marker := databaseMarkerPath(localPath)
+	if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0644); err != nil {
+		return err
+	}
 	return nil
 }
 
-// ShouldUpdate checks if databases need updating
+func databaseMarkerPath(databasePath string) string {
+	ids := map[string]string{
+		"iptoasn-asn.mmdb":     "asn",
+		"iptoasn-country.mmdb": "country",
+		"dbip-city-ipv4.mmdb":  "city_ipv4",
+		"dbip-city-ipv6.mmdb":  "city_ipv6",
+	}
+	name := filepath.Base(databasePath)
+	id, ok := ids[name]
+	if !ok {
+		id = strings.TrimSuffix(name, ".mmdb")
+	}
+	return filepath.Join(filepath.Dir(databasePath), id+".last_updated")
+}
+
+// ShouldUpdate checks each database's freshness marker independently.
 func (m *GeoIPManager) ShouldUpdate() bool {
-	return time.Since(m.lastUpdate) > m.updateInterval
+	for _, file := range []string{m.asnFile, m.countryFile, m.cityV4File, m.cityV6File} {
+		marker := databaseMarkerPath(file)
+		databaseInfo, databaseErr := os.Stat(file)
+		markerInfo, markerErr := os.Stat(marker)
+		if databaseErr != nil || databaseInfo.Size() == 0 || markerErr != nil || time.Since(markerInfo.ModTime()) > m.updateInterval {
+			return true
+		}
+	}
+	return false
 }
 
 // LastUpdate returns the last update time
@@ -506,10 +492,11 @@ func (m *GeoIPManager) HealthChecks() map[string]string {
 		"geoip_city_ipv6": m.cityV6Loaded.Load(),
 	}
 	for key, file := range files {
-		info, err := os.Stat(file)
-		if !loaded[key] {
-			results[key] = "error"
-		} else if err != nil || info.Size() == 0 || time.Since(info.ModTime()) > 7*24*time.Hour {
+		databaseInfo, databaseErr := os.Stat(file)
+		markerInfo, markerErr := os.Stat(databaseMarkerPath(file))
+		if !loaded[key] || databaseErr != nil || databaseInfo.Size() == 0 || markerErr != nil || markerInfo.Size() == 0 {
+			results[key] = "degraded"
+		} else if time.Since(markerInfo.ModTime()) > 21*24*time.Hour {
 			results[key] = "degraded"
 		} else {
 			results[key] = "ok"

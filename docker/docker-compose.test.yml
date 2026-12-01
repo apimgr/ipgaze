@@ -2,12 +2,13 @@
 # FOR AI AND AUTOMATED TESTING - This is the ONLY docker-compose file AI may use
 #
 # Usage (MUST use temp directory workflow):
-#   mkdir -p "${TMPDIR:-/tmp}/apimgr"
-#   TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/apimgr/ipgaze-XXXXXX")
+#   PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/apimgr/ipgaze"
+#   mkdir -p "$PROJECT_TMP_DIR/runs"
+#   TEMP_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/ipgaze-XXXXXX")
 #   mkdir -p "$TEMP_DIR/volumes/config" "$TEMP_DIR/volumes/data"
 #   cp docker/docker-compose.test.yml "$TEMP_DIR/docker-compose.yml"
 #   cd "$TEMP_DIR" && docker compose up --abort-on-container-exit
-#   rm -rf "$TEMP_DIR"  # Cleanup after tests
+#   rm -r -- "$TEMP_DIR"  # Cleanup after tests
 
 name: ipgaze
 

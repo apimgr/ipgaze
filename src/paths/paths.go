@@ -62,18 +62,108 @@ func isElevated() bool {
 	return startedElevated
 }
 
-// CreateProjectTempDir creates an owner-only temporary directory under the
-// frozen project namespace in the OS temporary directory.
-func CreateProjectTempDir() (string, error) {
-	base := filepath.Join(os.TempDir(), OrgName)
-	if err := os.MkdirAll(base, 0o755); err != nil {
-		return "", fmt.Errorf("create project temp parent: %w", err)
+func projectTempRunsDir() (string, error) {
+	root := os.Getenv("PROJECT_TMP_DIR")
+	if root == "" {
+		base := os.Getenv("TMPDIR")
+		if base == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("resolve home directory for temp root: %w", err)
+			}
+			base = filepath.Join(home, ".local", "tmp")
+		}
+		root = filepath.Join(base, OrgName, internalName)
 	}
-	dir, err := os.MkdirTemp(base, internalName+"-")
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve project temp root: %w", err)
+	}
+	return filepath.Join(root, "runs"), nil
+}
+
+// ProjectTempRunsDir returns the stable project-scoped temporary run directory.
+func ProjectTempRunsDir() (string, error) {
+	return projectTempRunsDir()
+}
+
+// CreateProjectTempDir creates an owner-only run directory under the stable
+// project-scoped temporary root.
+func CreateProjectTempDir() (string, error) {
+	runs, err := projectTempRunsDir()
+	if err != nil {
+		return "", err
+	}
+	root := filepath.Dir(runs)
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", fmt.Errorf("create project temp root: %w", err)
+	}
+	if err := os.MkdirAll(runs, 0o700); err != nil {
+		return "", fmt.Errorf("create project run directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(runs, internalName+"-")
 	if err != nil {
 		return "", fmt.Errorf("create project temp directory: %w", err)
 	}
 	return dir, nil
+}
+
+// CleanupProjectTempFiles removes regular temporary files older than maxAge
+// under the app's own runs directory without following symlinks.
+func CleanupProjectTempFiles(now time.Time, maxAge time.Duration) (uint64, error) {
+	if maxAge <= 0 {
+		return 0, fmt.Errorf("project temp cleanup age must be positive")
+	}
+	runs, err := projectTempRunsDir()
+	if err != nil {
+		return 0, err
+	}
+	rootInfo, err := os.Lstat(filepath.Dir(runs))
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("inspect project temp root: %w", err)
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return 0, fmt.Errorf("project temp root is not a real directory")
+	}
+	runsInfo, err := os.Lstat(runs)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("inspect project temp runs directory: %w", err)
+	}
+	if runsInfo.Mode()&os.ModeSymlink != 0 || !runsInfo.IsDir() {
+		return 0, fmt.Errorf("project temp runs path is not a real directory")
+	}
+	cutoff := now.Add(-maxAge)
+	var freed uint64
+	err = filepath.WalkDir(runs, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+			return nil
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		freed += uint64(info.Size())
+		return nil
+	})
+	if err != nil {
+		return freed, fmt.Errorf("clean project temp files: %w", err)
+	}
+	return freed, nil
 }
 
 // dirPermFor returns the directory permission for the given mode:

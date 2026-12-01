@@ -58,18 +58,13 @@ type SpecialHandler struct {
 	// — never immutable, so the browser always revalidates and reliably sees
 	// the next deploy).
 	AssetStamp string
-	// AIBots mirrors web.robots.ai_bots (AI.md PART 16 "AI Crawler Rules") and
-	// decides which recognized AI crawlers get their own Disallow stanza in
-	// robots.txt. The zero value denies nothing, matching the spec default.
-	AIBots config.AIBotsConfig
+	// RobotsAllow and RobotsDeny mirror web.robots (AI.md PART 16).
+	RobotsAllow []string
+	RobotsDeny  []string
 	// Trust resolves whether the request's peer is a trusted proxy, so the
 	// robots.txt "Sitemap:" line is built from the same request-aware URL
 	// builder every other absolute URL uses.
 	Trust *netutil.TrustResolver
-	// SitemapEnabled mirrors server.seo.sitemap.enabled (AI.md PART 24). The
-	// "Sitemap:" directive is omitted when the document is not served, so
-	// robots.txt never points a crawler at a 404.
-	SitemapEnabled bool
 	// BaseURLPath is the configured mount prefix used when no trusted proxy
 	// supplies a request-specific prefix.
 	BaseURLPath string
@@ -89,6 +84,7 @@ func NewSpecialHandler(officialSite string) *SpecialHandler {
 	}
 	return &SpecialHandler{
 		OfficialSite: site,
+		RobotsAllow:  []string{"/", "/api"},
 	}
 }
 
@@ -129,30 +125,20 @@ func (h *SpecialHandler) isTorRequest(r *http.Request) bool {
 func (h *SpecialHandler) RobotsTxtHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 	_, _ = fmt.Fprintln(w, "User-agent: *")
-	_, _ = fmt.Fprintln(w, "Allow: /")
-	_, _ = fmt.Fprintln(w, "Allow: /api")
-	_, _ = fmt.Fprintln(w, "Disallow: /debug")
+	for _, path := range h.RobotsAllow {
+		if path = strings.TrimSpace(path); path != "" {
+			_, _ = fmt.Fprintln(w, "Allow: "+path)
+		}
+	}
+	for _, path := range h.RobotsDeny {
+		if path = strings.TrimSpace(path); path != "" {
+			_, _ = fmt.Fprintln(w, "Disallow: "+path)
+		}
+	}
 	// AI.md PART 16 "robots.txt" requires the generated file to point crawlers
 	// at the sitemap. The URL is request-aware so a proxied or Tor request
 	// gets the host it actually arrived on.
-	if h.SitemapEnabled {
-		_, _ = fmt.Fprintln(w, "Sitemap: "+netutil.BuildURL(r, h.Trust, "/sitemap.xml"))
-	}
-
-	denied := h.AIBots.DeniedAIBots()
-	if len(denied) == 0 {
-		_, _ = fmt.Fprintln(w)
-		_, _ = fmt.Fprintln(w, "# AI crawlers - default: no additional restrictions (inherit User-agent: * above)")
-		_, _ = fmt.Fprintln(w, "# Per-bot stanzas are only rendered when that bot is explicitly denied below")
-		return
-	}
-	_, _ = fmt.Fprintln(w)
-	_, _ = fmt.Fprintln(w, "# AI crawlers - the bots below are denied; every other recognized bot inherits User-agent: * above")
-	for _, bot := range denied {
-		_, _ = fmt.Fprintln(w)
-		_, _ = fmt.Fprintln(w, "User-agent: "+bot)
-		_, _ = fmt.Fprintln(w, "Disallow: /")
-	}
+	_, _ = fmt.Fprintln(w, "Sitemap: "+netutil.BuildURL(r, h.Trust, "/sitemap.xml"))
 }
 
 // hasPGPKey reports whether a project PGP keypair exists on disk.
@@ -456,7 +442,7 @@ self.addEventListener('fetch', function(event) {
           // "cached || caches.match(...)" can itself miss and resolve
           // undefined, which the browser renders as net::ERR_FAILED instead
           // of a page (AI.md PART 16 service-worker guaranteed-Response rule).
-          return caches.match(event.request).then(function(cached) {
+          return caches.open(CACHE_NAME).then(function(cache) { return cache.match(event.request); }).then(function(cached) {
             return cached || offlineFallbackResponse();
           });
         })
@@ -467,7 +453,7 @@ self.addEventListener('fetch', function(event) {
     return;
   }
   event.respondWith(
-    caches.match(event.request).then(function(cached) {
+    caches.open(CACHE_NAME).then(function(cache) { return cache.match(event.request); }).then(function(cached) {
       if (cached) { return cached; }
       return fetch(event.request).then(function(response) {
         if (response.ok && !response.redirected) {

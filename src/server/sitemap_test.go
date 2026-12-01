@@ -43,6 +43,26 @@ func TestSitemapXML(t *testing.T) {
 	}
 }
 
+func TestPathAllowedByRobots(t *testing.T) {
+	tests := []struct {
+		path  string
+		allow []string
+		deny  []string
+		want  bool
+	}{
+		{path: "/", allow: []string{"/"}, want: true},
+		{path: "/server/help", allow: []string{"/"}, deny: []string{"/server"}, want: false},
+		{path: "/server/help", allow: []string{"/server"}, want: true},
+		{path: "/server/help", allow: []string{"/"}, deny: []string{"/private"}, want: true},
+		{path: "/server/help", allow: []string{"/api"}, want: false},
+	}
+	for _, test := range tests {
+		if got := pathAllowedByRobots(test.path, test.allow, test.deny); got != test.want {
+			t.Errorf("pathAllowedByRobots(%q, %v, %v) = %t, want %t", test.path, test.allow, test.deny, got, test.want)
+		}
+	}
+}
+
 // TestAPITextSuffixForcesPlainText asserts the `.txt` suffix works on an
 // arbitrary /api/v1 route, not only the endpoints that register a second
 // literal path (AI.md PART 14 content-negotiation priority 1).

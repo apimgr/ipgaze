@@ -29,7 +29,8 @@ type GraphQLHandlerConfig struct {
 	// ClientIP extracts the caller's IP from an incoming HTTP request.
 	ClientIP func(r *http.Request, allowOverride bool) (net.IP, error)
 	// LookupIP resolves GeoIP/ASN/hostname/threat info for ip.
-	LookupIP func(ip net.IP) (model.IPLookupResponse, error)
+	LookupIP     func(ip net.IP) (model.IPLookupResponse, error)
+	FilterLookup func(r *http.Request, response model.IPLookupResponse) model.IPLookupResponse
 	// CheckPort attempts a live TCP connection check.
 	CheckPort func(ip net.IP, port uint64) (bool, error)
 	// Health returns the same model.HealthResponse the REST health endpoints
@@ -46,12 +47,13 @@ type GraphQLHandlerConfig struct {
 func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
 	// Wire resolver dependencies from cfg — see Deps in resolvers.go.
 	resolverDeps = Deps{
-		ClientIP:    cfg.ClientIP,
-		LookupIP:    cfg.LookupIP,
-		CheckPort:   cfg.CheckPort,
-		Health:      cfg.Health,
-		AuthCheck:   cfg.AuthCheck,
-		ContactForm: cfg.ContactForm,
+		ClientIP:     cfg.ClientIP,
+		LookupIP:     cfg.LookupIP,
+		FilterLookup: cfg.FilterLookup,
+		CheckPort:    cfg.CheckPort,
+		Health:       cfg.Health,
+		AuthCheck:    cfg.AuthCheck,
+		ContactForm:  cfg.ContactForm,
 	}
 
 	// Initialize schema on first call

@@ -173,8 +173,9 @@ runner below when you want to rerun that tier without the full commit gate.
 
 ### Performance Acceptance
 
-The 500,000-connection check and 24-hour soak are manually started and are not
-part of `make test`. They use separate Docker containers with a one-million
+The 500,000-connection check and 24-hour soak are opt-in, manually started, and
+not part of `make test`. Run the 24-hour soak only when explicitly requested.
+They use separate Docker containers with a one-million
 file-descriptor limit and their own time ceilings:
 
 ```bash

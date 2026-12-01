@@ -87,6 +87,11 @@ func TestMCPHandlerMethodRules(t *testing.T) {
 	if get.Code != http.StatusMethodNotAllowed || get.Header().Get("Allow") != http.MethodPost {
 		t.Fatalf("enabled GET: status=%d Allow=%q, want 405 and POST", get.Code, get.Header().Get("Allow"))
 	}
+	head := httptest.NewRecorder()
+	handler.ServeHTTP(head, httptest.NewRequest(http.MethodHead, "/mcp", nil))
+	if head.Code != http.StatusMethodNotAllowed || head.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("HEAD: status=%d Allow=%q, want 405 and POST", head.Code, head.Header().Get("Allow"))
+	}
 
 }
 
@@ -105,7 +110,7 @@ func TestMCPHandlerRequiresOnlyConfiguredProtocolRevision(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`))
 			request.Header.Set("Authorization", "Bearer adm_test_mcp_operator_token")
 			if test.version != "" {
 				request.Header.Set("MCP-Protocol-Version", test.version)
@@ -141,9 +146,11 @@ func TestMCPHandlerValidatesRequiredMetadataHeaders(t *testing.T) {
 		wantStatus int
 		wantCode   int
 	}{
-		{name: "method missing", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, wantStatus: http.StatusBadRequest, wantCode: mcp.CodeHeaderMismatch},
-		{name: "method mismatch", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, method: "tools/call", wantStatus: http.StatusBadRequest, wantCode: mcp.CodeHeaderMismatch},
-		{name: "tool name mismatch", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lookup_ip"}}`, method: "tools/call", toolName: "lookup_other", wantStatus: http.StatusBadRequest, wantCode: mcp.CodeHeaderMismatch},
+		{name: "method missing", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`, wantStatus: http.StatusBadRequest, wantCode: mcp.CodeHeaderMismatch},
+		{name: "method mismatch", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`, method: "tools/call", wantStatus: http.StatusBadRequest, wantCode: mcp.CodeHeaderMismatch},
+		{name: "tool name mismatch", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lookup_ip"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`, method: "tools/call", toolName: "lookup_other", wantStatus: http.StatusBadRequest, wantCode: mcp.CodeHeaderMismatch},
+		{name: "body protocol metadata missing", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, method: "tools/list", wantStatus: http.StatusBadRequest, wantCode: mcp.CodeHeaderMismatch},
+		{name: "body protocol metadata mismatch", body: `{"jsonrpc":"2.0","id":1,"method":"tools/list","_meta":{"io.modelcontextprotocol/protocolVersion":"2025-03-26"}}`, method: "tools/list", wantStatus: http.StatusBadRequest, wantCode: mcp.CodeHeaderMismatch},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -197,7 +204,7 @@ func TestMCPHandlerRequiresValidBearerToken(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}`))
 			request.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
 			if test.token != "" {
 				request.Header.Set("Authorization", test.token)
@@ -256,15 +263,15 @@ func TestMCPOperationVisibilityFollowsBearerSecurityAndExcludesTokenManagement(t
 	}
 	request.Header.Del("Authorization")
 	if server.mcpOperationVisible(request, "/api/v1/server/auth/check", protected) {
-		t.Fatal("operator-only operation should be hidden from anonymous callers")
+		t.Fatal("bearer-token operation should be hidden from anonymous callers")
 	}
 	request.Header.Set("Authorization", "Bearer wrong-token")
 	if server.mcpOperationVisible(request, "/api/v1/server/auth/check", protected) {
-		t.Fatal("operator-only operation should be hidden for an invalid bearer token")
+		t.Fatal("bearer-token operation should be hidden for an invalid bearer token")
 	}
 	request.Header.Set("Authorization", "Bearer adm_test_operator_token")
 	if !server.mcpOperationVisible(request, "/api/v1/server/auth/check", protected) {
-		t.Fatal("operator-only operation should be visible to the operator")
+		t.Fatal("bearer-token operation should be visible to an authorized caller")
 	}
 	if server.mcpOperationVisible(request, "/api/v1/server/preferences/tokens", public) {
 		t.Fatal("token-management operations must never be exposed as MCP tools")
@@ -447,7 +454,7 @@ func TestMCPOperationRequiredScope(t *testing.T) {
 		{name: "read lookup", path: "/api/v1/ip", method: http.MethodGet, auth: "token", want: handler.OwnerTokenScopeRead},
 		{name: "write operation", path: "/api/v1/resources", method: http.MethodPost, auth: "owner", want: handler.OwnerTokenScopeReadWrite},
 		{name: "token management", path: "/api/v1/server/preferences/tokens", method: http.MethodGet, auth: "token", want: handler.OwnerTokenScopeGlobal},
-		{name: "operator", path: "/api/v1/server/auth/check", method: http.MethodGet, auth: "operator", want: handler.OwnerTokenScopeGlobal},
+		{name: "auth check", path: "/api/v1/server/auth/check", method: http.MethodGet, auth: "token", want: handler.OwnerTokenScopeRead},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

@@ -12,7 +12,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/tor"
@@ -28,19 +32,11 @@ const NVDAPIURL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 const (
 	// maxResultsPerPage is the largest page size the NVD CVE API 2.0 accepts.
 	maxResultsPerPage = 2000
-	// requestDelay spaces out page requests. NVD's public (no API key) rate
-	// limit is 5 requests per rolling 30 second window; NIST recommends
-	// sleeping several seconds between requests to stay under it.
-	requestDelay = 6 * time.Second
-	// lookbackWindow mirrors the coverage of the retired "recent" feed:
-	// every CVE created or modified in the last week. The API caps a single
-	// lastModStartDate/lastModEndDate range at 120 days.
-	lookbackWindow = 7 * 24 * time.Hour
+	requestDelay      = 6 * time.Second
+	keyedRequestDelay = 600 * time.Millisecond
+	maxUpdateWindow   = 120 * 24 * time.Hour
 	// maxResponseBytes caps a single page response to prevent memory exhaustion.
 	maxResponseBytes = 32 * 1024 * 1024
-	// maxPages bounds the pagination loop so a misbehaving upstream can never
-	// spin it forever.
-	maxPages = 200
 	// nvdTimeLayout is the extended ISO-8601 layout the API expects for the
 	// lastModStartDate / lastModEndDate parameters.
 	nvdTimeLayout = "2006-01-02T15:04:05.000"
@@ -50,11 +46,17 @@ const (
 type CVEManager struct {
 	dataDir string
 	apiURL  string
+	apiKey  string
 	client  *http.Client
 	// requestDelay is the pause between paginated API requests. It is a
 	// field rather than a constant so tests can drive the pagination loop
 	// against a local server without waiting on the public rate limit.
 	requestDelay time.Duration
+	rateMu       sync.Mutex
+	lastRequest  time.Time
+	lastFailure  atomic.Bool
+	validated    atomic.Bool
+	usable       atomic.Bool
 }
 
 // NewCVEManager creates a new CVE manager. dataDir should be {data_dir}/security/cve/.
@@ -71,6 +73,16 @@ func NewCVEManager(dataDir, apiURL string) *CVEManager {
 	}
 }
 
+// SetAPIKey configures the NVD API key used for authenticated requests.
+func (m *CVEManager) SetAPIKey(apiKey string) {
+	m.apiKey = apiKey
+	if apiKey != "" {
+		m.requestDelay = keyedRequestDelay
+	} else {
+		m.requestDelay = requestDelay
+	}
+}
+
 // nvdResponse is the NVD CVE API 2.0 response envelope.
 type nvdResponse struct {
 	ResultsPerPage  int                `json:"resultsPerPage"`
@@ -84,7 +96,7 @@ type nvdResponse struct {
 
 // nvdVulnerability wraps a single CVE item in the vulnerabilities array.
 type nvdVulnerability struct {
-	CVE nvdCVE `json:"cve"`
+	CVE json.RawMessage `json:"cve"`
 }
 
 // nvdCVE is one CVE record as returned by the API 2.0 schema.
@@ -137,7 +149,8 @@ type nvdReference struct {
 	Source string `json:"source"`
 }
 
-// CVERecord is the normalized form of a CVE stored in nvd.json.
+// CVERecord is a normalized view of an NVD CVE object for callers that need
+// only its commonly displayed fields. The on-disk file keeps raw NVD objects.
 type CVERecord struct {
 	ID           string   `json:"id"`
 	Published    string   `json:"published"`
@@ -150,74 +163,217 @@ type CVERecord struct {
 	References   []string `json:"references,omitempty"`
 }
 
-// CVEDatabase is the on-disk shape of {dataDir}/nvd.json.
-type CVEDatabase struct {
-	Source     string      `json:"source"`
-	UpdatedAt  string      `json:"updated_at"`
-	RangeStart string      `json:"range_start"`
-	RangeEnd   string      `json:"range_end"`
-	Count      int         `json:"count"`
-	CVEs       []CVERecord `json:"cves"`
+// Update stores the NVD CVE objects as a JSON array and atomically merges
+// incremental changes into the last known good database.
+func (m *CVEManager) Update() error {
+	err := m.update()
+	m.lastFailure.Store(err != nil)
+	if err == nil {
+		m.usable.Store(true)
+		m.validated.Store(true)
+	}
+	return err
 }
 
-// Update walks the NVD CVE API 2.0 pagination for every CVE created or
-// modified within the lookback window, then stores the normalized result
-// as nvd.json.
-func (m *CVEManager) Update() error {
+func (m *CVEManager) update() error {
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return fmt.Errorf("cve: create dir: %w", err)
 	}
 
-	end := time.Now().UTC()
-	start := end.Add(-lookbackWindow)
-
-	records := make([]CVERecord, 0, maxResultsPerPage)
-	startIndex := 0
-	for page := 0; page < maxPages; page++ {
-		if page > 0 && m.requestDelay > 0 {
-			time.Sleep(m.requestDelay)
+	end := time.Now().UTC().Truncate(time.Millisecond)
+	dest := filepath.Join(m.dataDir, "nvd.json")
+	marker := filepath.Join(m.dataDir, ".last_updated")
+	merged := make(map[string]json.RawMessage)
+	var start time.Time
+	legacyEnvelope := false
+	if raw, err := os.ReadFile(dest); err == nil {
+		if isLegacyDatabaseEnvelope(raw) {
+			legacyEnvelope = true
+		} else {
+			var existing []json.RawMessage
+			if err := json.Unmarshal(raw, &existing); err != nil {
+				return fmt.Errorf("cve: decode existing database: %w", err)
+			}
+			for _, record := range existing {
+				id, err := cveID(record)
+				if err != nil {
+					return fmt.Errorf("cve: validate existing database: %w", err)
+				}
+				merged[id] = record
+			}
+			if stamp, err := os.ReadFile(marker); err == nil {
+				start, err = time.Parse(time.RFC3339, strings.TrimSpace(string(stamp)))
+				if err != nil {
+					log.Printf("cve: invalid update marker; next refresh will perform a full download: %v", err)
+					start = time.Time{}
+				}
+			} else if !os.IsNotExist(err) {
+				return fmt.Errorf("cve: read update marker: %w", err)
+			}
 		}
-		resp, err := m.fetchPage(start, end, startIndex)
-		if err != nil {
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("cve: read database: %w", err)
+	}
+	fullDownload := legacyEnvelope || start.IsZero() || len(merged) == 0
+	if fullDownload {
+		merged = make(map[string]json.RawMessage)
+		if err := m.fetchWindow(time.Time{}, end, false, merged); err != nil {
 			return err
 		}
-		for _, v := range resp.Vulnerabilities {
-			if v.CVE.ID == "" {
-				continue
+	} else {
+		for windowStart := start; windowStart.Before(end); {
+			windowEnd := windowStart.Add(maxUpdateWindow)
+			if windowEnd.After(end) {
+				windowEnd = end
 			}
-			records = append(records, newCVERecord(v.CVE))
-		}
-		startIndex += len(resp.Vulnerabilities)
-		if len(resp.Vulnerabilities) == 0 || startIndex >= resp.TotalResults {
-			break
+			if err := m.fetchWindow(windowStart, windowEnd, true, merged); err != nil {
+				return err
+			}
+			windowStart = windowEnd
 		}
 	}
-
-	db := CVEDatabase{
-		Source:     m.apiURL,
-		UpdatedAt:  end.Format(time.RFC3339),
-		RangeStart: start.Format(time.RFC3339),
-		RangeEnd:   end.Format(time.RFC3339),
-		Count:      len(records),
-		CVEs:       records,
+	ids := make([]string, 0, len(merged))
+	for id := range merged {
+		ids = append(ids, id)
 	}
-	data, err := json.Marshal(db)
+	sort.Strings(ids)
+	data, err := json.Marshal(makeRecords(ids, merged))
 	if err != nil {
 		return fmt.Errorf("cve: encode database: %w", err)
 	}
-	dest := filepath.Join(m.dataDir, "nvd.json")
+	if len(ids) == 0 {
+		return errors.New("cve: NVD response contained no valid records")
+	}
 	if err := writeFileAtomic(dest, data, 0o644); err != nil {
 		return fmt.Errorf("cve: write file: %w", err)
 	}
-	log.Printf("cve: updated database (%d CVEs, %d bytes)", len(records), len(data))
-	tsPath := filepath.Join(m.dataDir, ".last_updated")
-	_ = writeFileAtomic(tsPath, []byte(end.Format(time.RFC3339)+"\n"), 0o644)
+	log.Printf("cve: updated database (%d CVEs, %d bytes)", len(ids), len(data))
+	if err := writeFileAtomic(marker, []byte(end.Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		return fmt.Errorf("cve: write update marker: %w", err)
+	}
 	return nil
 }
 
+func isLegacyDatabaseEnvelope(raw []byte) bool {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &envelope); err != nil || envelope == nil {
+		return false
+	}
+	for _, key := range []string{"source", "updated_at", "range_start", "range_end", "count", "cves"} {
+		if len(envelope[key]) == 0 {
+			return false
+		}
+	}
+	var records []json.RawMessage
+	return json.Unmarshal(envelope["cves"], &records) == nil
+}
+
+// HealthStatus reports NVD freshness without making network requests.
+func (m *CVEManager) HealthStatus() string {
+	if !m.validated.Load() {
+		m.usable.Store(m.validateDatabase())
+		m.validated.Store(true)
+	}
+	if !m.usable.Load() {
+		if m.validateDatabase() {
+			m.usable.Store(true)
+		} else {
+			return "error"
+		}
+	}
+	if m.lastFailure.Load() {
+		return "degraded"
+	}
+	stamp, err := os.ReadFile(filepath.Join(m.dataDir, ".last_updated"))
+	if err != nil {
+		return "degraded"
+	}
+	updated, err := time.Parse(time.RFC3339, strings.TrimSpace(string(stamp)))
+	if err != nil || time.Since(updated) > 72*time.Hour || updated.After(time.Now().Add(time.Minute)) {
+		return "degraded"
+	}
+	return "ok"
+}
+
+func (m *CVEManager) validateDatabase() bool {
+	data, err := os.ReadFile(filepath.Join(m.dataDir, "nvd.json"))
+	if err != nil || len(data) == 0 {
+		return false
+	}
+	var records []json.RawMessage
+	if json.Unmarshal(data, &records) != nil || len(records) == 0 {
+		return false
+	}
+	for _, record := range records {
+		if _, err := cveID(record); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *CVEManager) fetchWindow(start, end time.Time, incremental bool, records map[string]json.RawMessage) error {
+	startIndex, expectedTotal := 0, -1
+	for {
+		resp, err := m.fetchPage(start, end, startIndex, incremental)
+		if err != nil {
+			return err
+		}
+		if resp.StartIndex != startIndex || resp.TotalResults < 0 || len(resp.Vulnerabilities) > maxResultsPerPage {
+			return fmt.Errorf("cve: invalid NVD pagination at index %d", startIndex)
+		}
+		if expectedTotal < 0 {
+			expectedTotal = resp.TotalResults
+		} else if resp.TotalResults != expectedTotal {
+			return fmt.Errorf("cve: NVD totalResults changed during pagination")
+		}
+		if len(resp.Vulnerabilities) == 0 && startIndex < expectedTotal {
+			return fmt.Errorf("cve: incomplete NVD pagination at index %d", startIndex)
+		}
+		for _, item := range resp.Vulnerabilities {
+			id, err := cveID(item.CVE)
+			if err != nil {
+				return fmt.Errorf("cve: invalid NVD CVE at index %d: %w", startIndex, err)
+			}
+			records[id] = item.CVE
+		}
+		startIndex += len(resp.Vulnerabilities)
+		if startIndex >= expectedTotal {
+			return nil
+		}
+	}
+}
+
+func cveID(record json.RawMessage) (string, error) {
+	var value struct {
+		ID string `json:"id"`
+	}
+	if len(record) == 0 || !json.Valid(record) {
+		return "", errors.New("empty or invalid CVE object")
+	}
+	if err := json.Unmarshal(record, &value); err != nil || value.ID == "" {
+		return "", errors.New("CVE object has no id")
+	}
+	return value.ID, nil
+}
+
+func makeRecords(ids []string, records map[string]json.RawMessage) []json.RawMessage {
+	result := make([]json.RawMessage, 0, len(ids))
+	for _, id := range ids {
+		result = append(result, records[id])
+	}
+	return result
+}
+
 // fetchPage requests a single page of results from the CVE API 2.0.
-func (m *CVEManager) fetchPage(start, end time.Time, startIndex int) (result *nvdResponse, retErr error) {
-	pageURL, err := m.pageURL(start, end, startIndex)
+func (m *CVEManager) fetchPage(start, end time.Time, startIndex int, incremental bool) (result *nvdResponse, retErr error) {
+	m.rateMu.Lock()
+	if wait := m.requestDelay - time.Since(m.lastRequest); wait > 0 {
+		time.Sleep(wait)
+	}
+	m.lastRequest = time.Now()
+	m.rateMu.Unlock()
+	pageURL, err := m.pageURL(start, end, startIndex, incremental)
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +382,9 @@ func (m *CVEManager) fetchPage(start, end time.Time, startIndex int) (result *nv
 		return nil, fmt.Errorf("cve: build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	if m.apiKey != "" {
+		req.Header.Set("apiKey", m.apiKey)
+	}
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cve: download feed: %w", err)
@@ -239,6 +398,12 @@ func (m *CVEManager) fetchPage(start, end time.Time, startIndex int) (result *nv
 	if err != nil {
 		return nil, fmt.Errorf("cve: read response: %w", err)
 	}
+	if resp.ContentLength > int64(len(body)) {
+		return nil, fmt.Errorf("cve: short response body: got %d of %d bytes", len(body), resp.ContentLength)
+	}
+	if len(body) == maxResponseBytes {
+		return nil, fmt.Errorf("cve: response exceeds %d bytes", maxResponseBytes)
+	}
 	var parsed nvdResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("cve: decode response: %w", err)
@@ -249,7 +414,7 @@ func (m *CVEManager) fetchPage(start, end time.Time, startIndex int) (result *nv
 // pageURL builds the request URL for one page, carrying the modification
 // window and pagination cursor as query parameters. Any query parameters
 // already present on the configured endpoint are preserved.
-func (m *CVEManager) pageURL(start, end time.Time, startIndex int) (string, error) {
+func (m *CVEManager) pageURL(start, end time.Time, startIndex int, incremental ...bool) (string, error) {
 	u, err := url.Parse(m.apiURL)
 	if err != nil {
 		return "", fmt.Errorf("cve: parse source URL: %w", err)
@@ -257,8 +422,13 @@ func (m *CVEManager) pageURL(start, end time.Time, startIndex int) (string, erro
 	q := u.Query()
 	q.Set("resultsPerPage", strconv.Itoa(maxResultsPerPage))
 	q.Set("startIndex", strconv.Itoa(startIndex))
-	q.Set("lastModStartDate", start.UTC().Format(nvdTimeLayout)+"Z")
-	q.Set("lastModEndDate", end.UTC().Format(nvdTimeLayout)+"Z")
+	if len(incremental) > 0 && incremental[0] {
+		q.Set("lastModStartDate", start.UTC().Format(nvdTimeLayout)+"Z")
+		q.Set("lastModEndDate", end.UTC().Format(nvdTimeLayout)+"Z")
+	} else {
+		q.Del("lastModStartDate")
+		q.Del("lastModEndDate")
+	}
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }

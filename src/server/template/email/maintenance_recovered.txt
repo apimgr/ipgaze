@@ -1,0 +1,5 @@
+Subject: Maintenance Recovered - {app_name}
+---
+The operator restart restored {app_name} at {time}.
+
+{message}

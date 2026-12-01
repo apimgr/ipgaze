@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,18 +48,18 @@ func mustTime(t *testing.T, value string) time.Time {
 	return parsed
 }
 
-// loadDatabase reads and decodes the nvd.json written by Update.
-func loadDatabase(t *testing.T, dir string) CVEDatabase {
+// loadRecords reads and decodes the NVD JSON array written by Update.
+func loadRecords(t *testing.T, dir string) []json.RawMessage {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "nvd.json"))
 	if err != nil {
 		t.Fatalf("ReadFile nvd.json: %v", err)
 	}
-	var db CVEDatabase
-	if err := json.Unmarshal(raw, &db); err != nil {
+	var records []json.RawMessage
+	if err := json.Unmarshal(raw, &records); err != nil {
 		t.Fatalf("decode nvd.json: %v", err)
 	}
-	return db
+	return records
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +110,7 @@ func TestNVDAPIURL_IsRESTAPIv2(t *testing.T) {
 
 func TestPageURL_SetsPaginationAndWindow(t *testing.T) {
 	m := NewCVEManager("/tmp/testdir", "")
-	raw, err := m.pageURL(mustTime(t, "2026-08-24T00:00:00Z"), mustTime(t, "2026-08-31T00:00:00Z"), 4000)
+	raw, err := m.pageURL(mustTime(t, "2026-08-24T00:00:00Z"), mustTime(t, "2026-08-31T00:00:00Z"), 4000, true)
 	if err != nil {
 		t.Fatalf("pageURL: %v", err)
 	}
@@ -122,6 +123,21 @@ func TestPageURL_SetsPaginationAndWindow(t *testing.T) {
 		if !strings.Contains(raw, want) {
 			t.Errorf("pageURL = %q, missing %q", raw, want)
 		}
+	}
+}
+
+func TestPageURL_FullDownloadOmitsModificationWindow(t *testing.T) {
+	m := NewCVEManager("/tmp/testdir", "")
+	raw, err := m.pageURL(time.Time{}, time.Now(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Query().Has("lastModStartDate") || u.Query().Has("lastModEndDate") {
+		t.Fatalf("full download unexpectedly has date filters: %s", u.RawQuery)
 	}
 }
 
@@ -143,28 +159,16 @@ func TestUpdate_DownloadsAndWritesDatabase(t *testing.T) {
 		t.Fatalf("Update() error: %v", err)
 	}
 
-	db := loadDatabase(t, dir)
-	if db.Count != 1 || len(db.CVEs) != 1 {
-		t.Fatalf("Count = %d, len(CVEs) = %d, want 1 and 1", db.Count, len(db.CVEs))
+	records := loadRecords(t, dir)
+	if len(records) != 1 {
+		t.Fatalf("len(records) = %d, want 1", len(records))
 	}
-	rec := db.CVEs[0]
-	if rec.ID != "CVE-2026-0001" {
-		t.Errorf("ID = %q, want CVE-2026-0001", rec.ID)
+	var rec nvdCVE
+	if err := json.Unmarshal(records[0], &rec); err != nil {
+		t.Fatal(err)
 	}
-	if rec.Description != "english text" {
-		t.Errorf("Description = %q, want the English description", rec.Description)
-	}
-	if rec.Severity != "CRITICAL" || rec.BaseScore != 9.8 {
-		t.Errorf("Severity/BaseScore = %q/%v, want CRITICAL/9.8", rec.Severity, rec.BaseScore)
-	}
-	if rec.VectorString != "CVSS:3.1/AV:N" {
-		t.Errorf("VectorString = %q, want CVSS:3.1/AV:N", rec.VectorString)
-	}
-	if len(rec.References) != 1 || rec.References[0] != "https://example.com/adv" {
-		t.Errorf("References = %v, want one advisory URL", rec.References)
-	}
-	if db.Source != srv.URL {
-		t.Errorf("Source = %q, want %q", db.Source, srv.URL)
+	if rec.ID != "CVE-2026-0001" || rec.Descriptions[1].Value != "english text" {
+		t.Errorf("stored cve object = %+v, expected original NVD object", rec)
 	}
 }
 
@@ -175,6 +179,9 @@ func TestUpdate_FollowsPagination(t *testing.T) {
 		n := atomic.AddInt32(&calls, 1)
 		if r.URL.Query().Get("resultsPerPage") != "2000" {
 			t.Errorf("resultsPerPage = %q, want 2000", r.URL.Query().Get("resultsPerPage"))
+		}
+		if r.URL.Query().Has("lastModStartDate") || r.URL.Query().Has("lastModEndDate") {
+			t.Errorf("first run must request all CVEs; got query %s", r.URL.RawQuery)
 		}
 		switch n {
 		case 1:
@@ -200,14 +207,187 @@ func TestUpdate_FollowsPagination(t *testing.T) {
 	if atomic.LoadInt32(&calls) != 2 {
 		t.Errorf("request count = %d, want 2", calls)
 	}
-	db := loadDatabase(t, dir)
-	if db.Count != 3 {
-		t.Errorf("Count = %d, want 3", db.Count)
+	records := loadRecords(t, dir)
+	if len(records) != 3 {
+		t.Errorf("record count = %d, want 3", len(records))
+	}
+}
+
+func TestUpdate_IncrementalUsesAPIKeyAndMergesByID(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n == 1 {
+			fmt.Fprint(w, strings.Replace(nvdPage(0, 1, "CVE-2026-0001"), "english text", "initial description", 1)) //nolint:errcheck
+			return
+		}
+		if r.Header.Get("apiKey") != "test-key" {
+			t.Errorf("apiKey header = %q, want configured key", r.Header.Get("apiKey"))
+		}
+		startValue, endValue := r.URL.Query().Get("lastModStartDate"), r.URL.Query().Get("lastModEndDate")
+		if startValue == "" || endValue == "" {
+			t.Errorf("incremental request missing date window: %s", r.URL.RawQuery)
+		}
+		start, startErr := time.Parse(nvdTimeLayout+"Z", startValue)
+		end, endErr := time.Parse(nvdTimeLayout+"Z", endValue)
+		if startErr != nil || endErr != nil || end.Sub(start) > maxUpdateWindow {
+			t.Errorf("incremental date window exceeds 120 days: %q .. %q", startValue, endValue)
+		}
+		fmt.Fprint(w, strings.Replace(nvdPage(0, 2, "CVE-2026-0001", "CVE-2026-0002"), "english text", "updated description", 1)) //nolint:errcheck
+	}))
+	defer srv.Close()
+	m := newTestManager(t.TempDir(), srv.URL)
+	m.SetAPIKey("test-key")
+	m.requestDelay = 0
+	if err := m.Update(); err != nil {
+		t.Fatalf("initial Update(): %v", err)
+	}
+	oldMarker := time.Now().Add(-250 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	if err := os.WriteFile(filepath.Join(m.dataDir, ".last_updated"), []byte(oldMarker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Update(); err != nil {
+		t.Fatalf("incremental Update(): %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 4 {
+		t.Fatalf("requests = %d, want 1 full + 3 incremental windows", got)
+	}
+	records := loadRecords(t, m.dataDir)
+	if len(records) != 2 {
+		t.Fatalf("merged record count = %d, want 2", len(records))
+	}
+	if got, _ := cveID(records[0]); got != "CVE-2026-0001" {
+		t.Errorf("first id = %q", got)
+	}
+	if got, _ := cveID(records[1]); got != "CVE-2026-0002" {
+		t.Errorf("second id = %q", got)
+	}
+	var replaced nvdCVE
+	if err := json.Unmarshal(records[0], &replaced); err != nil {
+		t.Fatal(err)
+	}
+	if replaced.Descriptions[1].Value != "updated description" {
+		t.Errorf("incremental update did not replace the matching CVE: %q", replaced.Descriptions[1].Value)
+	}
+}
+
+func TestUpdate_LegacyEnvelopeFullRefreshPreservesFileOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	legacy := []byte(`{"source":"https://services.nvd.nist.gov/rest/json/cves/2.0","updated_at":"2026-01-01T00:00:00Z","range_start":"2025-12-25T00:00:00Z","range_end":"2026-01-01T00:00:00Z","count":1,"cves":[{"id":"CVE-2025-0001"}]}`)
+	nvdPath := filepath.Join(dir, "nvd.json")
+	if err := os.WriteFile(nvdPath, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldMarker := []byte("2026-01-01T00:00:00Z\n")
+	if err := os.WriteFile(filepath.Join(dir, ".last_updated"), oldMarker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("lastModStartDate") || r.URL.Query().Has("lastModEndDate") {
+			t.Errorf("legacy envelope refresh must be a full download: %s", r.URL.RawQuery)
+		}
+		if atomic.AddInt32(&calls, 1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, nvdPage(0, 1, "CVE-2026-0001")) //nolint:errcheck
+	}))
+	defer srv.Close()
+	m := newTestManager(dir, srv.URL)
+	if err := m.Update(); err == nil {
+		t.Fatal("first Update() should fail for 503")
+	}
+	got, err := os.ReadFile(nvdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(legacy) {
+		t.Fatal("failed full refresh modified the legacy database")
+	}
+	marker, err := os.ReadFile(filepath.Join(dir, ".last_updated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(marker) != string(oldMarker) {
+		t.Fatal("failed full refresh modified the freshness marker")
+	}
+	if err := m.Update(); err != nil {
+		t.Fatalf("retry Update(): %v", err)
+	}
+	records := loadRecords(t, dir)
+	if len(records) != 1 {
+		t.Fatalf("refreshed record count = %d, want 1", len(records))
+	}
+	if got, _ := cveID(records[0]); got != "CVE-2026-0001" {
+		t.Errorf("refreshed id = %q", got)
+	}
+}
+
+func TestUpdate_InvalidMarkerFallsBackToFullDownload(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "nvd.json"), []byte(`[{"id":"CVE-2025-0001"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".last_updated"), []byte("not-a-timestamp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("lastModStartDate") || r.URL.Query().Has("lastModEndDate") {
+			t.Errorf("invalid marker must trigger a full download: %s", r.URL.RawQuery)
+		}
+		fmt.Fprint(w, nvdPage(0, 1, "CVE-2026-0001")) //nolint:errcheck
+	}))
+	defer srv.Close()
+	m := newTestManager(dir, srv.URL)
+	if err := m.Update(); err != nil {
+		t.Fatalf("Update(): %v", err)
+	}
+	records := loadRecords(t, dir)
+	if len(records) != 1 {
+		t.Fatalf("record count = %d, want 1 after full refresh", len(records))
+	}
+	if got, _ := cveID(records[0]); got != "CVE-2026-0001" {
+		t.Errorf("record id = %q", got)
+	}
+}
+
+func TestHealthStatusRequiresFreshUsableData(t *testing.T) {
+	m := newTestManager(t.TempDir(), "https://example.test/nvd")
+	if got := m.HealthStatus(); got != "error" {
+		t.Fatalf("missing data status = %q, want error", got)
+	}
+	data := []byte(`[{"id":"CVE-2026-0001"}]`)
+	if err := os.WriteFile(filepath.Join(m.dataDir, "nvd.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.dataDir, ".last_updated"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.HealthStatus(); got != "ok" {
+		t.Fatalf("fresh data status = %q, want ok", got)
+	}
+	if err := os.WriteFile(filepath.Join(m.dataDir, ".last_updated"), []byte(time.Now().Add(-73*time.Hour).UTC().Format(time.RFC3339)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.HealthStatus(); got != "degraded" {
+		t.Fatalf("stale data status = %q, want degraded", got)
+	}
+	if err := os.WriteFile(filepath.Join(m.dataDir, "nvd.json"), []byte(`{"cves":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.dataDir, ".last_updated"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.validated.Store(false)
+	m.usable.Store(false)
+	if got := m.HealthStatus(); got != "error" {
+		t.Fatalf("legacy envelope status = %q, want error", got)
 	}
 }
 
 // Update must stop when a page comes back empty even if totalResults is larger.
-func TestUpdate_StopsOnEmptyPage(t *testing.T) {
+func TestUpdate_RejectsIncompletePagination(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -218,14 +398,14 @@ func TestUpdate_StopsOnEmptyPage(t *testing.T) {
 	dir := t.TempDir()
 	m := newTestManager(dir, srv.URL)
 
-	if err := m.Update(); err != nil {
-		t.Fatalf("Update() error: %v", err)
+	if err := m.Update(); err == nil {
+		t.Fatal("Update() accepted incomplete pagination")
 	}
 	if atomic.LoadInt32(&calls) != 1 {
 		t.Errorf("request count = %d, want 1", calls)
 	}
-	if db := loadDatabase(t, dir); db.Count != 0 {
-		t.Errorf("Count = %d, want 0", db.Count)
+	if _, err := os.Stat(filepath.Join(dir, "nvd.json")); !os.IsNotExist(err) {
+		t.Errorf("incomplete update created nvd.json: err=%v", err)
 	}
 }
 

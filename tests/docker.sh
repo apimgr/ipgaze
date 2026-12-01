@@ -16,8 +16,10 @@ DOCKER_TEST_PROJECT_ORG="$(__idea_value project_org)"
 DOCKER_TEST_INTERNAL_NAME="$(__idea_value internal_name)"
 DOCKER_TEST_BIN_DIR=""
 DOCKER_TEST_BIN_ABS=""
-DOCKER_TEST_GO_CACHE="${GO_CACHE:-$HOME/go/pkg/mod}"
-DOCKER_TEST_GO_BUILD="${GO_BUILD:-$HOME/.cache/go-build/${DOCKER_TEST_PROJECT_NAME}}"
+DOCKER_TEST_TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+DOCKER_TEST_PROJECT_TMP="${PROJECT_TMP_DIR:-$DOCKER_TEST_TMP_ROOT/$DOCKER_TEST_PROJECT_ORG/$DOCKER_TEST_INTERNAL_NAME}"
+DOCKER_TEST_GO_CACHE="${GO_CACHE:-$DOCKER_TEST_PROJECT_TMP/go/mod}"
+DOCKER_TEST_GO_BUILD="${GO_BUILD:-$DOCKER_TEST_PROJECT_TMP/go/build}"
 DOCKER_TEST_TIMEOUT="${DOCKER_TIMEOUT:-3600}"
 DOCKER_TEST_MEM="${DOCKER_MEM:-2g}"
 DOCKER_TEST_CPUS="${DOCKER_CPUS:-2}"
@@ -32,11 +34,12 @@ __cleanup() {
 	local status=$?
 	set +e
 	if [ -n "$DOCKER_TEST_CONTAINER" ]; then
-		docker rm -f "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1
+		docker stop --time 10 "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
+		docker rm "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
 	fi
 	if [ -n "$DOCKER_TEST_TEMP" ] && [ -d "$DOCKER_TEST_TEMP" ] && [ ! -L "$DOCKER_TEST_TEMP" ]; then
 		case "$DOCKER_TEST_TEMP" in
-		"${TMPDIR:-/tmp}/${DOCKER_TEST_PROJECT_ORG}/${DOCKER_TEST_INTERNAL_NAME}-"*) rm -rf -- "$DOCKER_TEST_TEMP" ;;
+		"$DOCKER_TEST_PROJECT_TMP/runs/${DOCKER_TEST_INTERNAL_NAME}-"*) rm -r -- "$DOCKER_TEST_TEMP" ;;
 		esac
 	fi
 	exit "$status"
@@ -61,15 +64,11 @@ if ! command -v docker >/dev/null 2>&1; then
 	exit 69
 fi
 
-DOCKER_TEST_TEMP_BASE="${TMPDIR:-/tmp}/${DOCKER_TEST_PROJECT_ORG}"
+DOCKER_TEST_TEMP_BASE="$DOCKER_TEST_PROJECT_TMP/runs"
 mkdir -p "$DOCKER_TEST_TEMP_BASE"
 DOCKER_TEST_TEMP="$(mktemp -d "$DOCKER_TEST_TEMP_BASE/${DOCKER_TEST_INTERNAL_NAME}-XXXXXX")"
 chmod 0700 "$DOCKER_TEST_TEMP"
-DOCKER_TEST_BIN_DIR="${BINDIR:-binaries}"
-case "$DOCKER_TEST_BIN_DIR" in
-/*) ;;
-*) DOCKER_TEST_BIN_DIR="$DOCKER_TEST_ROOT/$DOCKER_TEST_BIN_DIR" ;;
-esac
+DOCKER_TEST_BIN_DIR="$DOCKER_TEST_TEMP/bin"
 DOCKER_TEST_BIN_ABS="$DOCKER_TEST_BIN_DIR"
 DOCKER_TEST_CONTAINER="${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
@@ -86,6 +85,8 @@ timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm --no-healthcheck \
 	-v "$DOCKER_TEST_GO_BUILD:/usr/local/share/go/cache" \
 	-w /app \
 	-e CGO_ENABLED=0 \
+	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
+	-e GOCACHE=/usr/local/share/go/cache \
 	-e GOFLAGS=-buildvcs=false \
 	-e "DOCKER_TEST_PROJECT_NAME=$DOCKER_TEST_PROJECT_NAME" \
 	-e "DOCKER_TEST_BIN_DIR=$DOCKER_TEST_BIN_DIR" \
@@ -107,9 +108,9 @@ if [ -d src/client ] && [ ! -x "$DOCKER_TEST_BIN_DIR/$DOCKER_TEST_PROJECT_NAME-c
 fi
 
 mkdir -p "$DOCKER_TEST_TEMP/config" "$DOCKER_TEST_TEMP/data" \
-	"$DOCKER_TEST_TEMP/cache" "$DOCKER_TEST_TEMP/logs" "$DOCKER_TEST_TEMP/backup"
+	"$DOCKER_TEST_TEMP/cache" "$DOCKER_TEST_TEMP/logs" "$DOCKER_TEST_TEMP/backup" "$DOCKER_TEST_TEMP/tmp"
 chmod 0700 "$DOCKER_TEST_TEMP/config" "$DOCKER_TEST_TEMP/data" \
-	"$DOCKER_TEST_TEMP/cache" "$DOCKER_TEST_TEMP/logs" "$DOCKER_TEST_TEMP/backup"
+	"$DOCKER_TEST_TEMP/cache" "$DOCKER_TEST_TEMP/logs" "$DOCKER_TEST_TEMP/backup" "$DOCKER_TEST_TEMP/tmp"
 
 echo "Running binary and API checks in Alpine..."
 timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm -i --no-healthcheck \
@@ -121,7 +122,9 @@ timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm -i --no-healthcheck \
 	-v "$DOCKER_TEST_TEMP/cache:/testdata/cache" \
 	-v "$DOCKER_TEST_TEMP/logs:/testdata/logs" \
 	-v "$DOCKER_TEST_TEMP/backup:/testdata/backup" \
+	-v "$DOCKER_TEST_TEMP/tmp:/testdata/tmp" \
 	-e DATABASE_DIR=/testdata/data/db/sqlite \
+	-e PROJECT_TMP_DIR=/testdata/tmp \
 	-e "DOCKER_TEST_PROJECT_NAME=$DOCKER_TEST_PROJECT_NAME" \
 	-e "DOCKER_TEST_INTERNAL_NAME=$DOCKER_TEST_INTERNAL_NAME" \
 	-e "DOCKER_TEST_TOR_WAIT=$DOCKER_TEST_TOR_WAIT" \
@@ -210,7 +213,7 @@ __issue_owner_token() {
 	if [ "$status" != 201 ]; then
 		printf 'Owner-token API returned HTTP %s (%s)\n' "$status" \
 			"$(jq -r '[(.error // "unknown"), (.message // "no message")] | join(": ")' "$DOCKER_TEST_RESPONSE" 2>/dev/null || printf 'non-JSON response')" >&2
-		grep -F 'owner token issuance failed' "$DOCKER_TEST_ROOT/server.log" | tail -n1 >&2 || true
+		grep -F -- 'owner token issuance failed' "$DOCKER_TEST_ROOT/server.log" | tail -n1 >&2 || true
 		return 1
 	fi
 	DOCKER_TEST_OWNER_TOKEN="$(jq -er '.data.owner_token' "$DOCKER_TEST_RESPONSE")"
@@ -238,7 +241,8 @@ __auth_kind_is() {
 			-o "$DOCKER_TEST_RESPONSE" -w '%{http_code}' "$DOCKER_TEST_URL/api/v1/server/preferences/tokens")" || return 1
 		if [ "$status" != 200 ] || ! jq -e '.ok == true and .data.primary.kind == "primary" and (.data.linked | type) == "array"' "$DOCKER_TEST_RESPONSE" >/dev/null; then
 			printf 'Owner token list returned HTTP %s: %s\n' "$status" \
-				"$(jq -c '{ok, error, data: {primary: .data.primary, linked_count: (.data.linked | length), max_linked: .data.max_linked}}' "$DOCKER_TEST_RESPONSE" 2>/dev/null || printf 'non-JSON response')" >&2
+				"$(jq -c '{ok, error, data: {primary: .data.primary, linked_count: (.data.linked | length), max_linked: .data.max_linked}}' \
+					"$DOCKER_TEST_RESPONSE" 2>/dev/null || printf 'non-JSON response')" >&2
 			return 1
 		fi
 		return
@@ -316,7 +320,7 @@ if [ -x "$DOCKER_TEST_CLIENT" ]; then
 	cp "$DOCKER_TEST_CLIENT" "$DOCKER_TEST_CLI_RELEASE"
 	chmod 0600 "$DOCKER_TEST_CLI_RELEASE"
 	printf 'integration-test\n' >"$DOCKER_TEST_ROOT/data/cli/version.txt"
-	(cd "$DOCKER_TEST_ROOT/data/cli" && sha256sum "$(basename "$DOCKER_TEST_CLI_RELEASE")" >sha256.txt)
+	(cd "$DOCKER_TEST_ROOT/data/cli" && sha256sum "${DOCKER_TEST_CLI_RELEASE##*/}" >sha256.txt)
 	chmod 0600 "$DOCKER_TEST_ROOT/data/cli/version.txt" "$DOCKER_TEST_ROOT/data/cli/sha256.txt"
 fi
 
@@ -362,16 +366,31 @@ __check 'text Accept on API health route' __content_type_is text/plain -H 'Accep
 __check 'robots.txt' __body_has 'user-agent' "$DOCKER_TEST_URL/robots.txt"
 __check 'well-known security.txt' __body_has 'contact' "$DOCKER_TEST_URL/.well-known/security.txt"
 __check 'legacy security.txt is absent' __expect_status 404 "$DOCKER_TEST_URL/security.txt"
-__check 'autodiscover response' sh -c 'curl -q -sS --max-time 20 "$1/api/autodiscover" -o "$2" && jq -e ".ok == true and (.data.name | length > 0) and (.data.version | length > 0) and (.data.api.current_version | length > 0) and (.data.cli_min_version != null)" "$2" >/dev/null' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
+__check 'autodiscover response' sh -c '
+	curl -q -sS --max-time 20 "$1/api/autodiscover" -o "$2" &&
+	jq -e ".ok == true and (.data.name | length > 0) and (.data.version | length > 0) and (.data.api.current_version | length > 0) and (.data.cli_min_version != null)" "$2" >/dev/null
+' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 
 __check 'root HTML negotiation' __content_type_is text/html -H 'Accept: text/html' "$DOCKER_TEST_URL/"
-__check 'root plain-text negotiation' sh -c 'curl -q -sS --max-time 20 -H "Accept: text/plain" "$1/" -o "$2" && ! grep -Eiq "<html" "$2"' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
-__check 'root JSON negotiation' sh -c 'curl -q -sS --max-time 20 -H "Accept: application/json" "$1/" -o "$2" && jq -e ".ip != null" "$2" >/dev/null' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
-__check 'curl user-agent gets plain text' sh -c 'curl -q -sS --max-time 20 -A "curl/8.0.0" "$1/" -o "$2" && ! grep -Eiq "<html" "$2"' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
-__check 'CLI user-agent gets plain text' sh -c 'curl -q -sS --max-time 20 -A "ipgaze-cli/1.0.0" "$1/" -o "$2" && ! grep -Eiq "<html" "$2"' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
+__check 'root plain-text negotiation' sh -c '
+	curl -q -sS --max-time 20 -H "Accept: text/plain" "$1/" -o "$2" &&
+	! grep -Eiq -- "<html" "$2"
+' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
+__check 'root JSON negotiation' sh -c '
+	curl -q -sS --max-time 20 -H "Accept: application/json" "$1/" -o "$2" &&
+	jq -e ".ok == true and (.data.title | length > 0) and (.data.description | length > 0) and (.data.sections | type == \"array\")" "$2" >/dev/null
+' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
+__check 'curl user-agent gets plain text' sh -c '
+	curl -q -sS --max-time 20 -A "curl/8.0.0" "$1/" -o "$2" &&
+	! grep -Eiq -- "<html" "$2"
+' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
+__check 'CLI user-agent gets plain text' sh -c '
+	curl -q -sS --max-time 20 -A "ipgaze-cli/1.0.0" "$1/" -o "$2" &&
+	! grep -Eiq -- "<html" "$2"
+' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 
 echo '=== Project lookup routes from IDEA.md ==='
-for route in / /json /ip /8.8.8.8 /port/80 /api/v1 /api/v1/json /api/v1/ip \
+for route in / /json /ip /8.8.8.8 /port/80 /api/v1 /api/v1/homepage /api/v1/json /api/v1/ip \
 	/api/v1/ip/8.8.8.8 /api/v1/port/80; do
 	__check "GET $route" __expect_status 200 "$DOCKER_TEST_URL$route"
 done
@@ -394,21 +413,50 @@ for route in /api/v1/server/about /api/v1/server/help /api/v1/server/privacy /ap
 done
 
 echo '=== Operator-token route checks ==='
-DOCKER_TEST_OPERATOR_TOKEN="$(awk '$1 == "server:" { in_server=1; next } in_server && /^[^[:space:]]/ { exit } in_server && $1 == "token:" { print $2; exit }' "$DOCKER_TEST_ROOT/config/secrets.yml" 2>/dev/null || true)"
+DOCKER_TEST_OPERATOR_TOKEN="$(
+	awk '
+		$1 == "server:" { in_server = 1; next }
+		in_server && /^[^[:space:]]/ { exit }
+		in_server && $1 == "token:" { print $2; exit }
+	' "$DOCKER_TEST_ROOT/config/secrets.yml" 2>/dev/null || true
+)"
 DOCKER_TEST_OWNER_TOKEN=""
 DOCKER_TEST_LINKED_TOKEN=""
 if [ -n "$DOCKER_TEST_OPERATOR_TOKEN" ]; then
 	__check 'secrets.yml has private permissions' test "$(stat -c %a "$DOCKER_TEST_ROOT/config/secrets.yml")" = 600
 	__check 'issue owner token' __issue_owner_token
 	if [ -n "$DOCKER_TEST_OWNER_TOKEN" ]; then
-		__check 'operator route rejects missing credentials' __expect_status 401 "$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
-		__check 'operator route rejects wrong credentials' __expect_status 401 -H 'Authorization: Bearer invalid-test-token' "$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
-		__check 'operator route rejects owner credentials' __expect_status 401 -H "Authorization: Bearer $DOCKER_TEST_OWNER_TOKEN" "$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
-		__check 'operator route accepts server.token' __expect_status 200 -H "Authorization: Bearer $DOCKER_TEST_OPERATOR_TOKEN" "$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
-		__check 'operator route ignores query-string token' __expect_status 401 -G --data-urlencode "token=$DOCKER_TEST_OPERATOR_TOKEN" "$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
+		__check 'operator route rejects missing credentials' __expect_status 401 \
+			"$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
+		__check 'operator route rejects wrong credentials' __expect_status 401 \
+			-H 'Authorization: Bearer invalid-test-token' \
+			"$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
+		__check 'operator route rejects owner credentials' __expect_status 401 \
+			-H "Authorization: Bearer $DOCKER_TEST_OWNER_TOKEN" \
+			"$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
+		__check 'operator route accepts server.token' __expect_status 200 \
+			-H "Authorization: Bearer $DOCKER_TEST_OPERATOR_TOKEN" \
+			"$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
+		__check 'operator route ignores query-string token' __expect_status 401 -G \
+			--data-urlencode "token=$DOCKER_TEST_OPERATOR_TOKEN" \
+			"$DOCKER_TEST_URL/cli/binaries/$DOCKER_TEST_PROJECT_NAME-cli-linux-amd64"
 		__check 'auth check identifies operator token' __auth_kind_is operator "$DOCKER_TEST_OPERATOR_TOKEN"
-		__check 'scheduler CLI lists persisted tasks' sh -c '"$1" --config "$2" --data "$3" --log "$4" --maintenance scheduler list >"$5" 2>&1 && grep -q ip_block_cleanup "$5"' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" "$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
-		__check 'scheduler CLI runs a registered task with the server online' sh -c 'if "$1" --config "$2" --data "$3" --log "$4" --port 64580 --maintenance scheduler run ip_block_cleanup >"$5" 2>&1 && grep -q "finished with status success" "$5"; then return 0; else cat "$5" >&2; return 1; fi' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" "$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
+		__check 'scheduler CLI lists persisted tasks' sh -c '
+			"$1" --config "$2" --data "$3" --log "$4" --maintenance scheduler list >"$5" 2>&1 &&
+			grep -q -- ip_block_cleanup "$5"
+		' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" \
+			"$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
+		__check 'scheduler CLI runs a registered task with the server online' sh -c '
+			if "$1" --config "$2" --data "$3" --log "$4" --port 64580 \
+				--maintenance scheduler run ip_block_cleanup >"$5" 2>&1 &&
+				grep -q -- "finished with status success" "$5"; then
+				return 0
+			else
+				cat "$5" >&2
+				return 1
+			fi
+		' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" \
+			"$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
 		if [ -n "$DOCKER_TEST_OWNER_TOKEN" ]; then
 			__check 'owner token is accepted as owner identity' __auth_kind_is owner "$DOCKER_TEST_OWNER_TOKEN"
 		fi
@@ -501,11 +549,22 @@ fi
 
 __stop_server
 if [ -n "$DOCKER_TEST_OPERATOR_TOKEN" ]; then
-	__check 'scheduler CLI runs a registered task with the server stopped' sh -c 'if "$1" --config "$2" --data "$3" --log "$4" --port 64580 --maintenance scheduler run ip_block_cleanup >"$5" 2>&1 && grep -q "finished with status success" "$5"; then return 0; else cat "$5" >&2; return 1; fi' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" "$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
+	__check 'scheduler CLI runs a registered task with the server stopped' sh -c '
+		if "$1" --config "$2" --data "$3" --log "$4" --port 64580 \
+			--maintenance scheduler run ip_block_cleanup >"$5" 2>&1 &&
+			grep -q -- "finished with status success" "$5"; then
+			return 0
+		else
+			cat "$5" >&2
+			return 1
+		fi
+	' sh "$DOCKER_TEST_SERVER" "$DOCKER_TEST_ROOT/config" \
+		"$DOCKER_TEST_ROOT/data" "$DOCKER_TEST_ROOT/logs" "$DOCKER_TEST_RESPONSE"
 fi
 if [ "$DOCKER_TEST_FAILURES" -gt 0 ]; then
 	printf 'ERROR: %s check(s) failed\n' "$DOCKER_TEST_FAILURES" >&2
-	grep -Ei 'failed to open .* database|owner token issuance failed|I2P eepsite unavailable' "$DOCKER_TEST_ROOT/server.log" | tail -n 30 >&2 || true
+	grep -Ei -- 'failed to open .* database|owner token issuance failed|I2P eepsite unavailable' \
+		"$DOCKER_TEST_ROOT/server.log" | tail -n 30 >&2 || true
 	exit 1
 fi
 echo 'All Docker tests passed.'

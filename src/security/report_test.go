@@ -249,6 +249,10 @@ func TestSecurityReportTokenOneUsePerDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, time.November, 6, 12, 0, 0, 0, time.UTC)
+	validated, err := ValidateSecurityAccessToken(db, trackingID, token, now)
+	if err != nil || validated.Status != "Received" {
+		t.Fatalf("read-only token validation = (%#v, %v), want Received", validated, err)
+	}
 	status, err := ConsumeSecurityAccessToken(db, trackingID, token, now)
 	if err != nil || status.Status != "Received" {
 		t.Fatalf("first status access = (%#v, %v), want Received", status, err)

@@ -11,12 +11,18 @@ umask 077
 
 IPGAZE_E2E_ROOT="${IPGAZE_E2E_ROOT:-$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd)}"
 IPGAZE_E2E_PROJECT="${IPGAZE_E2E_ROOT##*/}"
-IPGAZE_E2E_ORG="$(git -C "$IPGAZE_E2E_ROOT" remote get-url origin 2>/dev/null | sed -E 's|.*/([^/]+)/[^/]+(\.git)?$|\1|' || basename "$(dirname "$IPGAZE_E2E_ROOT")")"
+IPGAZE_E2E_ORG="$(
+	git -C "$IPGAZE_E2E_ROOT" remote get-url origin 2>/dev/null |
+		sed -E 's|.*/([^/]+)/[^/]+(\.git)?$|\1|' ||
+		printf '%s\n' "${IPGAZE_E2E_ROOT%/*}" | sed 's|.*/||'
+)"
 IPGAZE_E2E_INTERNAL="$(sed -n 's/^internal_name:[[:space:]]*//p' "$IPGAZE_E2E_ROOT/IDEA.md" | head -n1)"
 IPGAZE_E2E_INTERNAL="${IPGAZE_E2E_INTERNAL:-$IPGAZE_E2E_PROJECT}"
+IPGAZE_E2E_TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+IPGAZE_E2E_PROJECT_TMP="${PROJECT_TMP_DIR:-$IPGAZE_E2E_TMP_ROOT/$IPGAZE_E2E_ORG/$IPGAZE_E2E_INTERNAL}"
 IPGAZE_E2E_BROWSER_IMAGE="${IPGAZE_E2E_BROWSER_IMAGE:-chromedp/headless-shell:latest}"
-IPGAZE_E2E_GO_CACHE="${IPGAZE_E2E_GO_CACHE:-$HOME/go/pkg/mod}"
-IPGAZE_E2E_GO_BUILD="${IPGAZE_E2E_GO_BUILD:-$HOME/.cache/go-build/${IPGAZE_E2E_PROJECT}}"
+IPGAZE_E2E_GO_CACHE="${IPGAZE_E2E_GO_CACHE:-$IPGAZE_E2E_PROJECT_TMP/go/mod}"
+IPGAZE_E2E_GO_BUILD="${IPGAZE_E2E_GO_BUILD:-$IPGAZE_E2E_PROJECT_TMP/go/build}"
 IPGAZE_E2E_BINARY="${IPGAZE_E2E_BINARY:-}"
 IPGAZE_E2E_BINARY_DIR=""
 IPGAZE_E2E_BINARY_NAME=""
@@ -68,17 +74,22 @@ EOF
 __cleanup() {
 	local status=$?
 	set +e
-	docker rm -f "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1
-	docker rm -f "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1
+	docker stop --time 10 "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1 || true
+	docker rm "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1 || true
+	docker stop --time 10 "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1 || true
+	docker rm "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1 || true
 	if docker inspect "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1; then
 		if [ -n "$IPGAZE_E2E_ARTIFACTS" ]; then
 			docker logs "$IPGAZE_E2E_BROWSER_CONTAINER" >"${IPGAZE_E2E_ARTIFACTS}/chromium.log" 2>&1
 		fi
-		docker rm -f "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1
+		docker stop --time 10 "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || true
+		docker rm "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || true
 		__log "Removed Chromium sidecar ${IPGAZE_E2E_BROWSER_CONTAINER}"
 	fi
-	if [ -n "$IPGAZE_E2E_ARTIFACTS" ]; then
-		__log "Artifacts and server log: ${IPGAZE_E2E_ARTIFACTS}"
+	if [ -n "$IPGAZE_E2E_ARTIFACTS" ] && [ -d "$IPGAZE_E2E_ARTIFACTS" ] && [ ! -L "$IPGAZE_E2E_ARTIFACTS" ]; then
+		case "$IPGAZE_E2E_ARTIFACTS" in
+		"$IPGAZE_E2E_PROJECT_TMP/runs/${IPGAZE_E2E_INTERNAL}-"*) rm -r -- "$IPGAZE_E2E_ARTIFACTS" ;;
+		esac
 	fi
 	exit "$status"
 }
@@ -114,6 +125,8 @@ __build() {
 		-v "${IPGAZE_E2E_GO_BUILD}:/usr/local/share/go/cache" \
 		-w /app \
 		-e CGO_ENABLED=0 \
+		-e GOMODCACHE=/usr/local/share/go/pkg/mod \
+		-e GOCACHE=/usr/local/share/go/cache \
 		-e GOFLAGS=-buildvcs=false \
 		casjaysdev/go:latest \
 		go build -buildvcs=false -trimpath -o "/e2e-binary/${IPGAZE_E2E_BINARY_NAME}" ./src
@@ -170,11 +183,14 @@ __run_tests() {
 		-v "${IPGAZE_E2E_ARTIFACTS}/data:/data/ipgaze" \
 		-w /app \
 		-e CGO_ENABLED=0 \
+		-e GOMODCACHE=/usr/local/share/go/pkg/mod \
+		-e GOCACHE=/usr/local/share/go/cache \
 		-e GOFLAGS=-buildvcs=false \
 		-e NO_COLOR=1 \
 		-e "IPGAZE_E2E_BINARY=/e2e-binary/${IPGAZE_E2E_BINARY_NAME}" \
 		-e "IPGAZE_E2E_BROWSER=http://127.0.0.1:9222" \
 		-e IPGAZE_E2E_TMPDIR=/e2e-tmp \
+		-e PROJECT_TMP_DIR=/e2e-tmp \
 		casjaysdev/go:latest \
 		sh -c 'umask 077; exec "$@"' sh "${args[@]}"
 }
@@ -211,11 +227,11 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 [ -d "${IPGAZE_E2E_ROOT}/tests/e2e" ] || __die "tests/e2e is missing from ${IPGAZE_E2E_ROOT}"
 
-mkdir -p "$IPGAZE_E2E_GO_CACHE" "$IPGAZE_E2E_GO_BUILD" "${TMPDIR:-/tmp}/${IPGAZE_E2E_ORG}"
-IPGAZE_E2E_ARTIFACTS="$(mktemp -d "${TMPDIR:-/tmp}/${IPGAZE_E2E_ORG}/${IPGAZE_E2E_INTERNAL}-XXXXXX")"
+mkdir -p "$IPGAZE_E2E_GO_CACHE" "$IPGAZE_E2E_GO_BUILD" "$IPGAZE_E2E_PROJECT_TMP/runs"
+IPGAZE_E2E_ARTIFACTS="$(mktemp -d "$IPGAZE_E2E_PROJECT_TMP/runs/${IPGAZE_E2E_INTERNAL}-XXXXXX")"
 chmod 0700 "$IPGAZE_E2E_ARTIFACTS"
 if [ -z "$IPGAZE_E2E_BINARY" ]; then
-	IPGAZE_E2E_BINARY="$IPGAZE_E2E_ARTIFACTS/$IPGAZE_E2E_PROJECT"
+	IPGAZE_E2E_BINARY="$IPGAZE_E2E_ARTIFACTS/bin/$IPGAZE_E2E_PROJECT"
 elif [ "${IPGAZE_E2E_BINARY#/}" = "$IPGAZE_E2E_BINARY" ]; then
 	IPGAZE_E2E_BINARY="$IPGAZE_E2E_ROOT/$IPGAZE_E2E_BINARY"
 fi

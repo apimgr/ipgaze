@@ -65,6 +65,7 @@ type HealthResponse struct {
 	Status         string       `json:"status"`
 	PendingRestart bool         `json:"pending_restart,omitempty"`
 	RestartReason  []string     `json:"restart_reason,omitempty"`
+	Maintenance    *MaintenanceInfo `json:"maintenance,omitempty"`
 	Version        string       `json:"version"`
 	GoVersion      string       `json:"go_version"`
 	Build          BuildInfo    `json:"build"`
@@ -74,6 +75,23 @@ type HealthResponse struct {
 	Features       FeaturesInfo `json:"features"`
 	Checks         ChecksInfo   `json:"checks"`
 	Stats          StatsInfo    `json:"stats"`
+}
+
+// MaintenanceInfo describes degraded operation and the automatic retry state.
+type MaintenanceInfo struct {
+	Reason      string          `json:"reason"`
+	Message     string          `json:"message"`
+	Since       string          `json:"since"`
+	SelfHealing SelfHealingInfo `json:"self_healing"`
+}
+
+// SelfHealingInfo reports retry timing and exhaustion state.
+type SelfHealingInfo struct {
+	Enabled     bool    `json:"enabled"`
+	Exhausted   bool    `json:"exhausted"`
+	Attempts    int     `json:"attempts"`
+	LastAttempt *string `json:"last_attempt"`
+	NextAttempt *string `json:"next_attempt"`
 }
 
 // ProjectInfo contains project branding fields

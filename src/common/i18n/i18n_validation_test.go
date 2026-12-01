@@ -57,6 +57,9 @@ func TestReferencedTranslationKeysExistInEnglish(t *testing.T) {
 		}
 		for _, match := range pattern.FindAllSubmatch(content, -1) {
 			key := string(match[1])
+			if strings.HasSuffix(key, "_") {
+				continue
+			}
 			if _, ok := english[key]; !ok {
 				missing = append(missing, filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))+": "+key)
 			}

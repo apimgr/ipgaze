@@ -11,6 +11,7 @@ import (
 	"github.com/apimgr/ipgaze/src/client/api"
 	"github.com/apimgr/ipgaze/src/client/paths"
 	"github.com/apimgr/ipgaze/src/client/setup"
+	"github.com/apimgr/ipgaze/src/common/i18n"
 )
 
 func TestClientShellCompletionRejectsPOSIXShells(t *testing.T) {
@@ -228,30 +229,30 @@ func TestResolveToken_Priority(t *testing.T) {
 
 	t.Setenv("IPGAZE_TOKEN", "env-token")
 
-	if got := resolveToken("flag-token", flagFile, cfg); got != "flag-token" {
+	if got := resolveToken("flag-token", flagFile, cfg, "en"); got != "flag-token" {
 		t.Errorf("--token must win, got %q", got)
 	}
-	if got := resolveToken("", flagFile, cfg); got != "file-token" {
+	if got := resolveToken("", flagFile, cfg, "en"); got != "file-token" {
 		t.Errorf("--token-file must beat env, got %q", got)
 	}
-	if got := resolveToken("", "", cfg); got != "env-token" {
+	if got := resolveToken("", "", cfg, "en"); got != "env-token" {
 		t.Errorf("env must beat auth.token, got %q", got)
 	}
 
 	t.Setenv("IPGAZE_TOKEN", "")
-	if got := resolveToken("", "", cfg); got != "cfg-token" {
+	if got := resolveToken("", "", cfg, "en"); got != "cfg-token" {
 		t.Errorf("auth.token must be used, got %q", got)
 	}
 
 	cfg.Auth.Token = ""
-	if got := resolveToken("", "", cfg); got != "cfg-file-token" {
+	if got := resolveToken("", "", cfg, "en"); got != "cfg-file-token" {
 		t.Errorf("auth.token_file must be the last tier, got %q", got)
 	}
 }
 
 func TestResolveToken_NoSourcesReturnsEmpty(t *testing.T) {
 	t.Setenv("IPGAZE_TOKEN", "")
-	if got := resolveToken("", "", &setup.CLIConfig{}); got != "" {
+	if got := resolveToken("", "", &setup.CLIConfig{}, "en"); got != "" {
 		t.Errorf("expected empty token, got %q", got)
 	}
 }
@@ -301,5 +302,29 @@ func TestBuildEpoch_DerivesBuildDate(t *testing.T) {
 	}
 	if Version != "devel" || CommitID != "N/A" {
 		t.Errorf("build defaults = %q/%q, want devel/N/A", Version, CommitID)
+	}
+}
+
+func TestClientTranslationsExistForEveryLocale(t *testing.T) {
+	for _, locale := range i18n.SupportedLocales {
+		for _, key := range []string{"client.err_invalid_color", "client.warn_create_dirs", "client.warn_file_permissions", "client.warn_save_config", "client.shell_init_no_completion",
+			"client.prefix_ok", "client.prefix_error", "client.prefix_warning", "client.prefix_info"} {
+			if got := i18n.Translate(locale, key); got == key {
+				t.Errorf("locale %q has no translation for %s", locale, key)
+			}
+		}
+	}
+}
+
+func TestValidClientColorMode(t *testing.T) {
+	for _, value := range []string{"auto", "yes", "no"} {
+		if !validClientColorMode(value) {
+			t.Errorf("validClientColorMode(%q) = false", value)
+		}
+	}
+	for _, value := range []string{"always", "never", "true", ""} {
+		if validClientColorMode(value) {
+			t.Errorf("validClientColorMode(%q) = true", value)
+		}
 	}
 }

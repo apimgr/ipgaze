@@ -15,6 +15,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -35,6 +36,7 @@ import (
 	"github.com/apimgr/ipgaze/src/scheduler"
 	"github.com/apimgr/ipgaze/src/security"
 	"github.com/apimgr/ipgaze/src/server/handler"
+	smetrics "github.com/apimgr/ipgaze/src/server/metrics"
 	"github.com/apimgr/ipgaze/src/server/model"
 	"github.com/apimgr/ipgaze/src/server/service"
 	"github.com/apimgr/ipgaze/src/swagger"
@@ -47,9 +49,6 @@ import (
 const (
 	jsonMediaType = "application/json"
 	textMediaType = "text/plain"
-	// defaultLogoURL is the project default branding logo, used when the
-	// operator has not set server.branding.logo in server.yml.
-	defaultLogoURL = "https://avatars.githubusercontent.com/u/126880?v=4"
 )
 
 // cliVersionEntry holds a platform-specific CLI binary version and its SHA-256 digest.
@@ -184,6 +183,8 @@ type Server struct {
 	ownerTokenCache ownerTokenLookupCache
 	// diskUsageFunc reports free bytes and used-percent for DataDir, used for checks.disk (PART 13).
 	diskUsageFunc func(path string) (uint64, int, error)
+	// maintenanceCleanup frees expired project-owned files when disk usage crosses the configured threshold.
+	maintenanceCleanup func() (uint64, error)
 	// brandingCache holds the locally-fetched/cached branding logo served at
 	// /branding/logo, so the page never hotlinks the remote logo URL
 	// directly (AI.md "Branding & SEO" → "Remote URL Fetching").
@@ -408,6 +409,11 @@ func (s *Server) ValidateAPIToken(rawToken string) bool {
 // ValidateAPITokenScope accepts a token that grants the requested owner-token scope.
 // The operator token is always global and remains valid without a database.
 func (s *Server) ValidateAPITokenScope(rawToken, requiredScope string) bool {
+	return s.ValidateAPITokenScopeForMethod(rawToken, requiredScope, http.MethodGet)
+}
+
+// ValidateAPITokenScopeForMethod avoids recording token usage for HEAD requests.
+func (s *Server) ValidateAPITokenScopeForMethod(rawToken, requiredScope, method string) bool {
 	if s.ValidateOperatorToken(rawToken) {
 		return true
 	}
@@ -427,7 +433,9 @@ func (s *Server) ValidateAPITokenScope(rawToken, requiredScope string) bool {
 	if !ok || !ownerTokenScopeAllows(scope, requiredScope) {
 		return false
 	}
-	db.MarkOwnerUsage(tokenID, ownerID, time.Now())
+	if method != http.MethodHead {
+		db.MarkOwnerUsage(tokenID, ownerID, time.Now())
+	}
 	return true
 }
 
@@ -679,6 +687,11 @@ func (s *Server) SetCacheBackend(c cacheBackendPinger) {
 // report checks.disk (AI.md PART 13).
 func (s *Server) SetDiskUsageFunc(fn func(path string) (uint64, int, error)) {
 	s.diskUsageFunc = fn
+}
+
+// SetMaintenanceCleanup installs cleanup against the paths resolved at startup.
+func (s *Server) SetMaintenanceCleanup(cleanup func() (uint64, error)) {
+	s.maintenanceCleanup = cleanup
 }
 
 // SetTorStatus attaches the Tor manager (or a test stub) so /server/healthz
@@ -936,39 +949,24 @@ func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appErro
 	// the same source every other page uses is what keeps the landing page in
 	// sync with them instead of re-deriving a narrower subset here.
 	pd := s.PagesHandler.NewPageData(r)
-	// logoURL is the locally-served, cached branding logo (AI.md "Branding &
-	// SEO" → "Remote URL Fetching") — never the raw remote URL. The actual
-	// remote fetch/fallback/re-fetch logic lives in brandingLogoHandler.
-	logoURL := "/branding/logo"
+	homepage, err := buildHomepageData(pd.Lang, pd.ProjectName)
+	if err != nil {
+		return internalServerError(err)
+	}
 	var data = struct {
 		handler.PageData
 		model.IPLookupResponse
-		BoxLatTop    float64
-		BoxLatBottom float64
-		BoxLonLeft   float64
-		BoxLonRight  float64
-		JSON         string
-		Port         bool
-		HostIPv4     string
-		HostIPv6     string
-		// Sponsor gates the hosting-sponsor box shown next to the IP display.
-		Sponsor bool
-		// LogoURL is the configured branding logo (AI.md "Branding & SEO");
-		// falls back to the project default avatar when unset.
-		LogoURL string
+		Homepage model.HomepageData
+		JSON     string
+		Command  string
+		Port     bool
 	}{
 		pd,
 		response,
-		response.Latitude + 0.05,
-		response.Latitude - 0.05,
-		response.Longitude - 0.05,
-		response.Longitude + 0.05,
+		homepage,
 		string(jsonBytes),
+		"curl -q -LSsf -4 " + shellQuote(pd.BaseURL),
 		s.LookupPort != nil,
-		s.HostIPv4,
-		s.HostIPv6,
-		true,
-		logoURL,
 	}
 	var body bytes.Buffer
 	if err := t.ExecuteTemplate(&body, "base", &data); err != nil {
@@ -1048,6 +1046,20 @@ func (s *Server) IPLookupHandler(w http.ResponseWriter, r *http.Request) *appErr
 // API v1 handlers - these wrap existing handlers for the /api/v1 prefix
 func (s *Server) APIV1InfoHandler(w http.ResponseWriter, r *http.Request) *appError {
 	return s.JSONHandler(w, r)
+}
+
+// APIV1HomepageHandler returns the localized homepage model rendered by `/`.
+func (s *Server) APIV1HomepageHandler(w http.ResponseWriter, r *http.Request) *appError {
+	if s.PagesHandler == nil {
+		return internalServerError(fmt.Errorf("pages handler not initialized"))
+	}
+	pageData := s.PagesHandler.NewPageData(r)
+	data, err := buildHomepageData(pageData.Lang, pageData.ProjectName)
+	if err != nil {
+		return internalServerError(err)
+	}
+	handler.SendAPIResponseOK(w, data, nil)
+	return nil
 }
 
 // APIV1IPHandler serves GET /api/v1/ip, the JSON-route mirror of the
@@ -1257,7 +1269,11 @@ func (s *Server) buildHandler() http.Handler {
 		r.Use(RateLimitMiddleware(s.rateLimiter))
 	}
 	r.Use(s.MaintenanceMiddleware)
-	r.Use(GeoIPMiddleware(s.gr, s.geoipDenyCountries, s.geoipAllowCountries))
+	unknownBehavior, torBehavior := "allow", "allow"
+	if s.config != nil {
+		unknownBehavior, torBehavior = s.config.Server.GeoIP.UnknownBehavior, s.config.Server.GeoIP.TorBehavior
+	}
+	r.Use(GeoIPMiddleware(s.gr, s.geoipDenyCountries, s.geoipAllowCountries, unknownBehavior, torBehavior, s.getTrust()))
 	r.Use(LoggingMiddleware(s.getTrust(), s.logManager, s.config != nil && s.config.IsDebug()))
 	r.Use(s.debugBodyLoggingMiddleware)
 	r.Use(s.metricsMiddleware)
@@ -1307,7 +1323,7 @@ func (s *Server) buildHandler() http.Handler {
 	}
 	if s.config != nil {
 		s.SpecialHandler.TorContactEmail = s.config.Server.Tor.ContactEmail
-		s.SpecialHandler.ContactFormDisabled = !s.config.Pages.Contact.Enabled
+		s.SpecialHandler.ContactFormDisabled = !s.config.Server.Pages.Contact.Enabled
 	}
 	// Wire the PGP keypair (AI.md PART 11 "GPG Keypair Management") into SpecialHandler
 	// so SecurityTxtHandler and PGPKeyHandler can serve it while the keypair exists.
@@ -1336,18 +1352,15 @@ func (s *Server) buildHandler() http.Handler {
 			return record.Fingerprint
 		}
 	}
-	// Wire the per-AI-crawler robots.txt policy (AI.md PART 14 "robots.txt" ->
-	// "AI Crawler Rules") so RobotsTxtHandler emits a Disallow stanza per denied bot.
+	// Wire the configured robots.txt rules into both robots.txt and sitemap
+	// generation so they cannot disagree (AI.md PART 16 and PART 24).
 	if s.config != nil {
-		s.SpecialHandler.AIBots = s.config.Web.Robots.AIBots
+		s.SpecialHandler.RobotsAllow = s.config.Web.Robots.Allow
+		s.SpecialHandler.RobotsDeny = s.config.Web.Robots.Deny
 	}
-	// The generated robots.txt must carry a "Sitemap:" line (AI.md PART 16
-	// "robots.txt"), built request-aware and suppressed when the sitemap is
-	// disabled and /sitemap.xml therefore 404s.
+	// The generated robots.txt must carry a request-aware "Sitemap:" line
+	// because /sitemap.xml is always served (AI.md PART 16 and PART 24).
 	s.SpecialHandler.Trust = s.getTrust()
-	if s.config != nil {
-		s.SpecialHandler.SitemapEnabled = s.config.Server.SEO.Sitemap.Enabled
-	}
 	// Health check per PART 16
 	if s.HealthHandler == nil {
 		s.HealthHandler = handler.NewHealthHandler(s.Version, s.CommitID, s.BuildDate, s.Mode, s.StartTime)
@@ -1369,6 +1382,7 @@ func (s *Server) buildHandler() http.Handler {
 	}
 	// Maintenance mode surfaces as health status "maintenance" (AI.md PART 12/13).
 	s.HealthHandler.MaintenanceActive = s.MaintenanceActive
+	s.HealthHandler.MaintenanceInfo = s.maintenanceInfo
 	s.StartMaintenanceMonitor()
 	s.HealthHandler.DiskPath = s.DataDir
 	s.HealthHandler.DiskUsage = s.diskUsageFunc
@@ -1377,12 +1391,12 @@ func (s *Server) buildHandler() http.Handler {
 	}
 	s.HealthHandler.Stats = s.HealthStats
 	// Project identity and GeoIP status for the health response (AI.md PART 13:
-	// project.* from branding config, features.geoip from cfg.GeoIP.Enabled).
+	// project.* from branding config; GeoIP is always active.
 	if s.config != nil {
 		s.HealthHandler.ProjectName = s.config.Server.Branding.Title
 		s.HealthHandler.ProjectTagline = s.config.Server.Branding.Tagline
 		s.HealthHandler.ProjectDescription = s.config.Server.Branding.Description
-		s.HealthHandler.GeoIPEnabled = s.config.Server.GeoIP.Enabled
+		s.HealthHandler.GeoIPEnabled = true
 	}
 
 	// Initialize CacheHandler if not already set
@@ -1523,7 +1537,7 @@ func (s *Server) buildHandler() http.Handler {
 			if routePath == "" {
 				routePath = "/"
 			}
-			if route.OperationID == "v1Mcp" {
+			if route.OperationID == "v1Mcp" || route.OperationID == "reportBrowser" {
 				r.Handle(routePath, bindRoutePathParams(route, route.Handler))
 			} else {
 				r.Method(route.Method, routePath, bindRoutePathParams(route, route.Handler))
@@ -1577,7 +1591,7 @@ func (s *Server) buildHandler() http.Handler {
 		}
 	}
 	corsOpts := cors.Options{
-		AllowedMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedMethods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		// Explicit enumeration per AI.md PART 16 -> "CORS Headers": a "*" wildcard
 		// does not cover Authorization and is invalid when credentials are allowed.
 		AllowedHeaders: []string{
@@ -1761,7 +1775,7 @@ func (s *Server) rootHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch detectClientType(r) {
 		case "json":
-			appHandlerToHTTP(s.JSONHandler)(w, r)
+			appHandlerToHTTP(s.APIV1HomepageHandler)(w, r)
 		case "text":
 			appHandlerToHTTP(s.CLIHandler)(w, r)
 		default:
@@ -2005,45 +2019,77 @@ func (s *Server) cliBinaryDownloadHandler() http.HandlerFunc {
 	}
 }
 
+func (s *Server) authCheckHandler(w http.ResponseWriter, r *http.Request) {
+	clientIP := s.authClientIP(r)
+	if s.rateLimiter != nil {
+		if blocked, retryAfter := s.rateLimiter.AuthFailureBlocked(clientIP); blocked {
+			if retryAfter < time.Second {
+				retryAfter = time.Second
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			writeRateLimitedBody(w, i18n.T(i18n.WithLang(r.Context(), i18n.DetectLocale(r)), "errors.rate_limited"))
+			return
+		}
+	}
+
+	start := time.Now()
+	auth := r.Header.Get("Authorization")
+	rawToken := strings.TrimPrefix(auth, "Bearer ")
+	if rawToken == auth {
+		rawToken = ""
+	}
+	kind := ""
+	if s.ValidateOperatorToken(rawToken) {
+		kind = "operator"
+	} else if _, _, _, ok := s.findOwnerToken(rawToken); ok {
+		kind = "owner"
+	}
+	if kind == "" {
+		if s.rateLimiter != nil {
+			s.rateLimiter.RecordAuthFailure(clientIP)
+		}
+		smetrics.RecordAuthAttempt("api_token", "failure")
+		s.logManager.WriteAuthFailure(sanitizeLogValue(clientIP), sanitizeLogValue(r.URL.Path), "invalid_token")
+		padFailedAuth(start)
+		s.auditRejectedCLIToken(r, rawToken)
+		writeUnauthorized(w, r)
+		return
+	}
+
+	smetrics.RecordAuthAttempt("api_token", "success")
+	handler.SendAPIResponseOK(w, struct {
+		Kind string `json:"kind"`
+	}{Kind: kind}, nil)
+}
+
 // maxReportBodyBytes caps how much of a browser report is read. Reports are
 // unauthenticated and browser-generated, so the body is untrusted input and an
 // unbounded read is a memory DOS.
 const maxReportBodyBytes = 16 << 10
 
-// securityEventForReport maps a report endpoint to its security.log event name.
-// CSP violations carry the name AI.md PART 11 mandates; the remaining Reporting
-// API groups follow the same "security.{type}_report" shape.
-func securityEventForReport(reportType string) string {
-	if reportType == "csp" {
-		return "security.csp_violation"
-	}
-	return "security." + reportType + "_report"
-}
-
 // reportsHandler returns an http.HandlerFunc that accepts CSP/NEL/browser reports.
 // Per AI.md PART 11 "Reports Endpoint": accept both the legacy
 // application/csp-report and the Reporting API application/reports+json bodies,
-// log each to security.log, rate-limit per source IP so a hostile page cannot
-// flood the log, and answer 204 No Content so the browser stops retrying.
-// The report body is never echoed back — it is entirely user-controlled.
+// rate-limit per source IP so a hostile page cannot flood the log, and answer
+// 204 No Content so the browser stops retrying. Only sanitized metadata is logged.
 func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.T(r.Context(), "errors.method_not_allowed"))
+			return
+		}
 		currentReportType := reportType
 		if currentReportType == "" {
 			currentReportType = routePathParam(r, "name")
 		}
 		switch currentReportType {
-		case "csp", "nel", "deprecation", "intervention", "crash", "default":
+		case "csp", "nel", "default":
 		default:
-			writeNegotiatedError(w, r, http.StatusNotFound, "", i18n.T(r.Context(), "errors.not_found"))
+			handler.WriteAPIError(w, http.StatusNotFound, "NOT_FOUND", i18n.T(r.Context(), "errors.not_found"))
 			return
 		}
-		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || (mediaType != "application/reports+json" && !(currentReportType == "csp" && mediaType == "application/csp-report")) {
-			w.WriteHeader(http.StatusUnsupportedMediaType)
-			return
-		}
-		event := securityEventForReport(currentReportType)
 		clientIP := s.authClientIP(r)
 		if s.reportLimiter != nil {
 			if allowed, retryAfter := s.reportLimiter.AllowAndRetry(clientIP); !allowed {
@@ -2056,6 +2102,12 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 				return
 			}
 		}
+		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		supportedMediaType := currentReportType == "csp" && mediaType == "application/csp-report" || currentReportType != "csp" && mediaType == "application/reports+json"
+		if err != nil || !supportedMediaType {
+			handler.WriteAPIError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Unsupported media type")
+			return
+		}
 
 		// Read a bounded prefix of the body, then drain and close so the
 		// connection can be reused regardless of how large the report was.
@@ -2065,50 +2117,149 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 			_, _ = io.Copy(io.Discard, r.Body)
 			_ = r.Body.Close()
 		}
-		if !validBrowserReport(body, mediaType) {
+		valid, reports := decodeBrowserReports(body, mediaType)
+		if !valid {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 
-		// sanitizeLogValue strips control characters and truncates, so a
-		// crafted report cannot forge extra security.log lines.
 		if s.logManager != nil {
-			s.logManager.WriteSecurity(event+" "+sanitizeLogValue(string(body)), clientIP)
+			nonCSPCount := 0
+			for _, report := range reports {
+				if blockedURI, directive, ok := cspReportFields(report); ok {
+					s.logManager.WriteSecurity("security.csp_violation blocked_uri="+blockedURI+" violated_directive="+directive, clientIP)
+					continue
+				}
+				nonCSPCount++
+			}
+			if nonCSPCount > 0 {
+				s.logManager.WriteSecurity(fmt.Sprintf("security.browser_report route=%s media_type=%s report_count=%d", currentReportType, mediaType, nonCSPCount), clientIP)
+			}
 		}
 
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func validBrowserReport(body []byte, mediaType string) bool {
+func decodeBrowserReports(body []byte, mediaType string) (bool, []map[string]any) {
 	if !json.Valid(body) {
-		return false
+		return false, nil
 	}
 	var value any
 	if json.Unmarshal(body, &value) != nil {
-		return false
+		return false, nil
 	}
 	if mediaType == "application/csp-report" {
-		_, ok := value.(map[string]any)
-		return ok
+		root, ok := value.(map[string]any)
+		if !ok {
+			return false, nil
+		}
+		report, ok := root["csp-report"].(map[string]any)
+		if !ok {
+			return false, nil
+		}
+		if _, _, ok := cspReportFields(map[string]any{"legacy-csp": report}); !ok {
+			return false, nil
+		}
+		return true, []map[string]any{{"legacy-csp": report}}
 	}
 	reports, ok := value.([]any)
 	if !ok {
-		return false
+		return false, nil
 	}
+	decoded := make([]map[string]any, 0, len(reports))
 	for _, report := range reports {
-		if _, ok := report.(map[string]any); !ok {
-			return false
+		object, ok := report.(map[string]any)
+		if !ok {
+			return false, nil
+		}
+		reportType, ok := object["type"].(string)
+		if !ok || strings.TrimSpace(reportType) == "" {
+			return false, nil
+		}
+		if _, ok := object["body"].(map[string]any); !ok {
+			return false, nil
+		}
+		if reportType == "csp-violation" {
+			if _, _, ok := cspReportFields(object); !ok {
+				return false, nil
+			}
+		}
+		decoded = append(decoded, object)
+	}
+	return true, decoded
+}
+
+func cspReportFields(report map[string]any) (string, string, bool) {
+	var body map[string]any
+	if legacy, ok := report["legacy-csp"].(map[string]any); ok {
+		body = legacy
+	} else {
+		if report["type"] != "csp-violation" {
+			return "", "", false
+		}
+		body, _ = report["body"].(map[string]any)
+	}
+	if body == nil {
+		return "", "", false
+	}
+	blockedURI, ok := body["blocked-uri"].(string)
+	if !ok {
+		blockedURI, _ = body["blockedURL"].(string)
+	}
+	directive, ok := body["violated-directive"].(string)
+	if !ok {
+		directive, _ = body["effectiveDirective"].(string)
+	}
+	if strings.TrimSpace(blockedURI) == "" || strings.TrimSpace(directive) == "" {
+		return "", "", false
+	}
+	fields := strings.Fields(directive)
+	if len(fields) > 0 {
+		directive = fields[0]
+	} else {
+		directive = "other"
+	}
+	for _, char := range directive {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') && char != '-' {
+			directive = "other"
+			break
 		}
 	}
-	return true
+	return sanitizeCSPBlockedURI(blockedURI), directive, true
+}
+
+func sanitizeCSPBlockedURI(value string) string {
+	parsed, err := url.Parse(value)
+	if err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != "" {
+		host := parsed.Host
+		if parsed.Port() == "80" && parsed.Scheme == "http" || parsed.Port() == "443" && parsed.Scheme == "https" {
+			host = parsed.Hostname()
+			if strings.Contains(parsed.Hostname(), ":") {
+				host = "[" + parsed.Hostname() + "]"
+			}
+		}
+		return parsed.Scheme + "://" + host
+	}
+	switch {
+	case strings.HasPrefix(value, "data:"):
+		return "data:"
+	case strings.HasPrefix(value, "blob:"):
+		return "blob:"
+	case value == "inline":
+		return "inline"
+	case value == "eval":
+		return "eval"
+	default:
+		return "other"
+	}
 }
 
 // ipLookupOrNotFound handles unmatched routes.
 // Implements echoip-compatible routes: /{ip}, /{ip}/json, /{ip}/{field}.
 func (s *Server) ipLookupOrNotFound() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			appHandlerToHTTP(appHandler(NotFoundHandler))(w, r)
 			return
 		}

@@ -13,10 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
@@ -45,22 +47,58 @@ type TorIdentityConfig struct {
 // AppConfig is the root of server.yml — the sole source of truth for all
 // operator configuration, grouping the server, web, and data sections.
 type AppConfig struct {
+	Lang   string            `yaml:"lang,omitempty"`
 	Server ServerConfig      `yaml:"server"`
 	Tor    TorIdentityConfig `yaml:"tor"`
 	Web    WebConfig         `yaml:"web"`
 	Data   DataConfig        `yaml:"data"`
-	Pages  PagesConfig       `yaml:"pages"`
 	Output OutputConfig      `yaml:"output,omitempty"`
 }
 
 // PagesConfig holds settings for public page forms per AI.md PART 12.
 type PagesConfig struct {
 	Contact ContactPageConfig `yaml:"contact"`
+	Help    HelpPageConfig    `yaml:"help"`
+}
+
+// HelpPageConfig controls the localized public help content and MCP project guidance.
+type HelpPageConfig struct {
+	Content yaml.Node `yaml:"content"`
+	MCP     string    `yaml:"mcp"`
+}
+
+// ContentForLanguage resolves help Markdown without relying on YAML map order.
+func (c HelpPageConfig) ContentForLanguage(language, fallback string) string {
+	node := &c.Content
+	if node.Kind == yaml.DocumentNode && len(node.Content) > 0 {
+		node = node.Content[0]
+	}
+	if node.Kind == yaml.ScalarNode && node.Tag != "!!null" && strings.TrimSpace(node.Value) != "" {
+		return node.Value
+	}
+	if node.Kind != yaml.MappingNode {
+		return fallback
+	}
+	defaultValue := ""
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i].Value, node.Content[i+1]
+		if strings.EqualFold(key, language) && value.Kind == yaml.ScalarNode && strings.TrimSpace(value.Value) != "" {
+			return value.Value
+		}
+		if strings.EqualFold(key, "default") && value.Kind == yaml.ScalarNode && strings.TrimSpace(value.Value) != "" {
+			defaultValue = value.Value
+		}
+	}
+	if defaultValue != "" {
+		return defaultValue
+	}
+	return fallback
 }
 
 // ContactPageConfig configures the public report form.
 type ContactPageConfig struct {
 	Enabled          bool                  `yaml:"enabled"`
+	SuccessMessage   string                `yaml:"success_message"`
 	Captcha          string                `yaml:"captcha"`
 	CaptchaSiteKey   string                `yaml:"captcha_site_key"`
 	CaptchaSecretKey string                `yaml:"captcha_secret_key"`
@@ -102,7 +140,8 @@ type OutputConfig struct {
 // "Default Data Sources (Non-GeoIP)". GeoIP and blocklist sources live
 // under server.geoip / server.security.blocklists respectively.
 type DataConfig struct {
-	CVE CVEDataConfig `yaml:"cve"`
+	CVE   CVEDataConfig   `yaml:"cve"`
+	Trivy TrivyDataConfig `yaml:"trivy"`
 }
 
 // CVEDataConfig configures the CVE (NVD) feed per AI.md PART 20.
@@ -110,12 +149,19 @@ type CVEDataConfig struct {
 	// Source is the CVE feed URL. Empty means use the compiled-in
 	// NVD CVE API 2.0 default (cve.NVDAPIURL).
 	Source string `yaml:"source"`
+	APIKey string `yaml:"api_key,omitempty"`
 	// FilterByCPE would restrict downloads to CVEs relevant to the
 	// project's own dependencies. Left false by default: no verified
 	// mapping from Go module paths to CPE (Common Platform Enumeration)
 	// strings exists, so filtering could silently drop a real CVE
 	// affecting a real dependency. See AI.md PART 20.
 	FilterByCPE bool `yaml:"filter_by_cpe"`
+}
+
+// TrivyDataConfig controls the optional Trivy OCI vulnerability database.
+type TrivyDataConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Source  string `yaml:"source"`
 }
 
 // WebConfig holds all web-layer settings per AI.md PART 16.
@@ -366,6 +412,7 @@ type WebSecurityConfig struct {
 
 // ServerConfig contains server-related settings
 type ServerConfig struct {
+	Pages PagesConfig `yaml:"pages"`
 	// Token is the operator token (server.token).
 	// Auto-generated on first run, stored in secrets.yml.
 	// Never stored in the DB — validated via SHA-256 hash comparison in memory.
@@ -1097,7 +1144,6 @@ type MaintenanceSelfHealingConfig struct {
 type MaintenanceCleanupConfig struct {
 	DiskThreshold    int `yaml:"disk_threshold"`
 	LogRetentionDays int `yaml:"log_retention_days"`
-	BackupKeepCount  int `yaml:"backup_keep_count"`
 }
 
 // MaintenanceNotifyConfig controls when maintenance-mode notifications are sent.
@@ -1145,6 +1191,8 @@ func (content BrandingContentConfig) BodyForLanguage(language string) (string, b
 // SEOConfig holds search-engine metadata used to build the meta tags,
 // OpenGraph/Twitter cards, and sitemap (AI.md PART 24 "Branding & SEO").
 type SEOConfig struct {
+	// TitleSeparator separates the branded title and tagline in document titles.
+	TitleSeparator string `yaml:"title_separator"`
 	// Keywords populates the meta keywords tag.
 	Keywords []string `yaml:"keywords"`
 	// Author populates the meta author tag.
@@ -1195,8 +1243,6 @@ type SEOCustomVerificationTag struct {
 
 // SitemapConfig controls the generated /sitemap.xml.
 type SitemapConfig struct {
-	// Enabled serves /sitemap.xml. Default true.
-	Enabled bool `yaml:"enabled"`
 	// MaxURLs is the sitemap protocol limit of 50000 entries per file.
 	MaxURLs int `yaml:"max_urls"`
 	// IncludeImages adds image entries to each URL.
@@ -1213,10 +1259,8 @@ type FeedConfig struct {
 // sitemap enabled at the protocol's 50000-URL ceiling.
 func DefaultSEOConfig() SEOConfig {
 	return SEOConfig{
-		Sitemap: SitemapConfig{
-			Enabled: true,
-			MaxURLs: 50000,
-		},
+		TitleSeparator: " - ",
+		Sitemap:        SitemapConfig{MaxURLs: 50000},
 		Feed: FeedConfig{
 			MaxItems: 50,
 		},
@@ -1680,7 +1724,9 @@ type UpdateConfig struct {
 
 // GeoIPConfig contains GeoIP settings per AI.md PART 19.
 type GeoIPConfig struct {
-	Enabled bool `yaml:"enabled"`
+	UnknownBehavior     string              `yaml:"unknown_behavior"`
+	TorBehavior         string              `yaml:"tor_behavior"`
+	ContentRestrictions map[string][]string `yaml:"content_restrictions"`
 	// DenyCountries blocks listed ISO 3166-1 alpha-2 country codes.
 	// Mutually exclusive with AllowCountries (AllowCountries takes precedence if both set).
 	DenyCountries []string `yaml:"deny_countries"`
@@ -1834,12 +1880,48 @@ type RateLimitConfig struct {
 type LimitsConfig struct {
 	// MaxBodySize is the maximum request body size (e.g. "10MB").
 	MaxBodySize string `yaml:"max_body_size"`
+	// MaxActiveRequests is an optional cap for concurrently executing handlers.
+	MaxActiveRequests OptionalInt `yaml:"max_active_requests"`
 	// ReadTimeout is the server read timeout (e.g. "30s").
 	ReadTimeout string `yaml:"read_timeout"`
 	// WriteTimeout is the server write timeout (e.g. "30s").
 	WriteTimeout string `yaml:"write_timeout"`
 	// IdleTimeout is the idle connection timeout (e.g. "120s").
 	IdleTimeout string `yaml:"idle_timeout"`
+}
+
+// OptionalInt retains malformed YAML values so config validation can warn and
+// continue with the documented default.
+type OptionalInt struct {
+	Value   int
+	Present bool
+	Invalid bool
+	Raw     string
+}
+
+// UnmarshalYAML records invalid values without aborting the full config load.
+func (v *OptionalInt) UnmarshalYAML(node *yaml.Node) error {
+	v.Present = true
+	v.Raw = node.Value
+	var parsed int
+	if node.Decode(&parsed) != nil || node.Tag != "!!int" {
+		v.Invalid = true
+		return nil
+	}
+	v.Value = parsed
+	v.Invalid = false
+	return nil
+}
+
+func defaultMaxActiveRequests() int {
+	limit := runtime.NumCPU() * 64
+	if limit < 32 {
+		return 32
+	}
+	if limit > 4096 {
+		return 4096
+	}
+	return limit
 }
 
 // CompressionConfig controls response compression per AI.md PART 12.
@@ -2006,85 +2088,6 @@ type SMTPFromConfig struct {
 type WebRobotsConfig struct {
 	Allow []string `yaml:"allow"`
 	Deny  []string `yaml:"deny"`
-	// AIBots is per-AI-crawler access control (AI.md PART 16 "AI Crawler Rules").
-	AIBots AIBotsConfig `yaml:"ai_bots"`
-}
-
-// AIBotsConfig controls which recognized AI crawlers may index the site
-// (AI.md PART 16 "AI Crawler Rules"). The default posture is "allow": no bot
-// is blocked unless the operator sets it — or Default — to "deny".
-type AIBotsConfig struct {
-	// Default applies to any recognized AI bot with no entry in Bots.
-	// Valid values: "allow" (default) and "deny".
-	Default string `yaml:"default"`
-	// Bots holds per-bot overrides keyed by the crawler's User-agent token.
-	// An explicit entry always takes precedence over Default.
-	Bots map[string]string `yaml:"bots"`
-}
-
-// KnownAIBots is the canonical, ordered list of AI crawler User-agent tokens
-// recognized by robots.txt generation (AI.md PART 16 robots.txt config block).
-// Order is fixed so the rendered file is byte-stable across restarts.
-var KnownAIBots = []string{
-	"GPTBot",
-	"ChatGPT-User",
-	"ClaudeBot",
-	"anthropic-ai",
-	"Claude-Web",
-	"CCBot",
-	"Google-Extended",
-	"Bytespider",
-	"PerplexityBot",
-	"Applebot-Extended",
-	"Amazonbot",
-	"Diffbot",
-	"FacebookBot",
-	"cohere-ai",
-}
-
-// DefaultAIBots returns the shipped ai_bots.bots map: every recognized crawler
-// explicitly set to "allow", matching AI.md PART 16's default configuration.
-func DefaultAIBots() map[string]string {
-	bots := make(map[string]string, len(KnownAIBots))
-	for _, name := range KnownAIBots {
-		bots[name] = "allow"
-	}
-	return bots
-}
-
-// IsAIBotDenied reports whether the named crawler must get its own
-// "Disallow: /" stanza in robots.txt. An explicit per-bot entry wins over
-// Default; an unset or unrecognized Default is treated as "allow".
-func (c AIBotsConfig) IsAIBotDenied(bot string) bool {
-	if setting, ok := c.Bots[bot]; ok {
-		return strings.EqualFold(strings.TrimSpace(setting), "deny")
-	}
-	return strings.EqualFold(strings.TrimSpace(c.Default), "deny")
-}
-
-// DeniedAIBots returns the recognized crawlers that must be blocked, in
-// KnownAIBots order, plus any explicitly denied bot the operator added that
-// is not in the canonical list.
-func (c AIBotsConfig) DeniedAIBots() []string {
-	denied := make([]string, 0, len(KnownAIBots))
-	known := make(map[string]bool, len(KnownAIBots))
-	for _, bot := range KnownAIBots {
-		known[bot] = true
-		if c.IsAIBotDenied(bot) {
-			denied = append(denied, bot)
-		}
-	}
-	extra := make([]string, 0, len(c.Bots))
-	for bot, setting := range c.Bots {
-		if known[bot] {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(setting), "deny") {
-			extra = append(extra, bot)
-		}
-	}
-	sort.Strings(extra)
-	return append(denied, extra...)
 }
 
 // CSRFConfig controls CSRF middleware behaviour per AI.md PART 16.
@@ -2217,19 +2220,55 @@ type CLIConfig struct {
 }
 
 var (
-	current    *AppConfig
-	mu         sync.RWMutex
-	configPath string
+	current                        *AppConfig
+	mu                             sync.RWMutex
+	configPath                     string
+	configurationMigrationDegraded atomic.Bool
 )
+
+// ConfigurationMigrationDegraded reports whether a recoverable encrypted
+// credential migration was preserved for operator repair.
+func ConfigurationMigrationDegraded() bool {
+	return configurationMigrationDegraded.Load()
+}
 
 // DefaultConfig returns the default configuration
 func DefaultConfig() *AppConfig {
 	return &AppConfig{
+		Lang: "auto",
 		Server: ServerConfig{
+			Pages: PagesConfig{
+				Contact: ContactPageConfig{
+					Enabled:        true,
+					SuccessMessage: "Thank you for your message. We'll respond soon.",
+					Captcha:        "simple",
+					Antispam: ContactAntispamConfig{
+						Honeypot: true, MinFillSeconds: 3, MaxAgeSeconds: 43200,
+						PerIP: 5, PerEmail: 3, Global: 60, Window: "1h",
+						MaxLinks: 10, RejectMarkup: true, Strikes: 3, BanHours: 24,
+						ReviewMinSeconds: 2, ReviewMaxSeconds: 900, DuplicateWindowHours: 24,
+					},
+				},
+				Help: HelpPageConfig{MCP: `IPGaze provides public IP and GeoIP lookup tools through its echoip-compatible API.
+
+Tools:
+- root returns the requesting address and available lookup data.
+- json returns the requesting address and available lookup data as JSON.
+- ipLookup looks up a supplied IPv4 or IPv6 address.
+- country, countryIso, city, coordinates, asn, and asnOrg return the corresponding GeoIP field for the requesting address.
+- portCheck checks TCP reachability for a supplied port.
+
+Example prompts:
+- Use root to report my public IP address and available GeoIP details.
+- Use ipLookup to look up 8.8.8.8 and summarize its country, city, and ASN.
+- Use portCheck to check whether port 443 is reachable on my public IP.
+
+GeoIP fields are returned when their local databases are available. Port checks report reachability only. IPGaze exposes no additional MCP resources or prompts.`},
+			},
 			Port: "",
 			CSRF: CSRFConfig{
 				Enabled: true,
-				Secure: "auto", ExemptPaths: []string{"/api/v1/webhooks/*"},
+				Secure:  "auto", ExemptPaths: []string{"/api/v1/webhooks/*"},
 			},
 			Restore: RestoreConfig{
 				MaxArchiveSize: "1G", MaxExpandedSize: "4G", MaxFiles: 10000,
@@ -2349,10 +2388,9 @@ func DefaultConfig() *AppConfig {
 				},
 			},
 			GeoIP: GeoIPConfig{
-				Enabled:        true,
-				DenyCountries:  []string{},
-				AllowCountries: []string{},
-				Presets:        map[string][]string{},
+				DenyCountries: []string{}, AllowCountries: []string{},
+				UnknownBehavior: "allow", TorBehavior: "allow",
+				Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
 			},
 			I18n: I18nConfig{
 				Enabled:            true,
@@ -2415,7 +2453,6 @@ func DefaultConfig() *AppConfig {
 				Cleanup: MaintenanceCleanupConfig{
 					DiskThreshold:    90,
 					LogRetentionDays: 7,
-					BackupKeepCount:  5,
 				},
 				Notify: MaintenanceNotifyConfig{
 					OnEnter: true,
@@ -2540,11 +2577,7 @@ func DefaultConfig() *AppConfig {
 			},
 			Robots: WebRobotsConfig{
 				Allow: []string{"/", "/api"},
-				Deny:  []string{"/debug"},
-				AIBots: AIBotsConfig{
-					Default: "allow",
-					Bots:    DefaultAIBots(),
-				},
+				Deny:  []string{},
 			},
 			CORS: "*",
 			Security: WebSecurityConfig{
@@ -2556,20 +2589,14 @@ func DefaultConfig() *AppConfig {
 			Reports: DefaultReportsConfig(),
 			LLMs:    LLMsConfig{IncludeEndpoints: true},
 		},
-		Pages: PagesConfig{Contact: ContactPageConfig{
-			Enabled: true,
-			Captcha: "simple",
-			Antispam: ContactAntispamConfig{
-				Honeypot: true, MinFillSeconds: 3, MaxAgeSeconds: 43200,
-				PerIP: 5, PerEmail: 3, Global: 60, Window: "1h",
-				MaxLinks: 10, RejectMarkup: true, Strikes: 3, BanHours: 24,
-				ReviewMinSeconds: 2, ReviewMaxSeconds: 900, DuplicateWindowHours: 24,
-			},
-		}},
 		Data: DataConfig{
 			CVE: CVEDataConfig{
 				Source:      "https://services.nvd.nist.gov/rest/json/cves/2.0",
 				FilterByCPE: false,
+			},
+			Trivy: TrivyDataConfig{
+				Enabled: false,
+				Source:  "ghcr.io/aquasecurity/trivy-db:2",
 			},
 		},
 	}
@@ -2603,6 +2630,7 @@ func migrateYamlToYml(path string) string {
 func LoadConfigFromFile(path string) (*AppConfig, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	configurationMigrationDegraded.Store(false)
 
 	// Migrate .yaml to .yml if needed
 	path = migrateYamlToYml(path)
@@ -2652,9 +2680,10 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		}
 		changedDNS, err := normalizeDNSCredentials(cfg)
 		if err != nil {
-			return nil, configValidationError(path, err)
+			configurationMigrationDegraded.Store(true)
+			slog.Error("config: DNS credential migration failed; configuration health degraded", "error", err)
 		}
-		if changedDNS {
+		if changedDNS && !configurationMigrationDegraded.Load() {
 			if err := saveConfig(cfg, path); err != nil {
 				return nil, fmt.Errorf("failed to persist encrypted DNS credentials: %w", err)
 			}
@@ -2685,9 +2714,10 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	}
 	changedDNS, err := normalizeDNSCredentials(cfg)
 	if err != nil {
-		return nil, configValidationError(path, err)
+		configurationMigrationDegraded.Store(true)
+		slog.Error("config: DNS credential migration failed; configuration health degraded", "error", err)
 	}
-	if changedDNS {
+	if changedDNS && !configurationMigrationDegraded.Load() {
 		if err := saveConfig(cfg, path); err != nil {
 			return nil, fmt.Errorf("failed to persist encrypted DNS credentials: %w", err)
 		}
@@ -2894,6 +2924,14 @@ func warnIgnoredConnectionEnvironment(cfg *AppConfig) {
 // It logs warnings but never returns an error — the server must start regardless.
 func validateConfig(cfg *AppConfig) {
 	def := DefaultConfig()
+	activeRequests := &cfg.Server.Limits.MaxActiveRequests
+	if !activeRequests.Present {
+		activeRequests.Value = defaultMaxActiveRequests()
+	} else if activeRequests.Invalid || activeRequests.Value < 1 || activeRequests.Value > 65536 {
+		invalid := activeRequests.Raw
+		activeRequests.Value = defaultMaxActiveRequests()
+		warnConfigReplaced("server.limits.max_active_requests", invalid, activeRequests.Value)
+	}
 	webuiNotifications := &cfg.Server.Notifications.WebUI
 	if webuiNotifications.Position == "" {
 		webuiNotifications.Position = def.Server.Notifications.WebUI.Position
@@ -2978,22 +3016,28 @@ func validateConfig(cfg *AppConfig) {
 			*item.value = item.def
 		}
 	}
-	if cfg.Pages.Contact.Captcha == "" {
-		cfg.Pages.Contact.Captcha = def.Pages.Contact.Captcha
+	if cfg.Server.Pages.Contact.Captcha == "" {
+		cfg.Server.Pages.Contact.Captcha = def.Server.Pages.Contact.Captcha
 	}
-	cfg.Pages.Contact.Captcha = strings.ToLower(strings.TrimSpace(cfg.Pages.Contact.Captcha))
-	if err := ValidateContactCaptcha(cfg.Pages.Contact); err != nil {
+	if strings.TrimSpace(cfg.Server.Pages.Contact.SuccessMessage) == "" {
+		cfg.Server.Pages.Contact.SuccessMessage = def.Server.Pages.Contact.SuccessMessage
+	}
+	if strings.TrimSpace(cfg.Server.Pages.Help.MCP) == "" {
+		cfg.Server.Pages.Help.MCP = def.Server.Pages.Help.MCP
+	}
+	cfg.Server.Pages.Contact.Captcha = strings.ToLower(strings.TrimSpace(cfg.Server.Pages.Contact.Captcha))
+	if err := ValidateContactCaptcha(cfg.Server.Pages.Contact); err != nil {
 		key := "server.pages.contact.captcha"
-		invalid := cfg.Pages.Contact.Captcha
+		invalid := cfg.Server.Pages.Contact.Captcha
 		if invalid == "recaptcha" || invalid == "hcaptcha" {
-			if strings.TrimSpace(cfg.Pages.Contact.CaptchaSiteKey) == "" {
+			if strings.TrimSpace(cfg.Server.Pages.Contact.CaptchaSiteKey) == "" {
 				key, invalid = "server.pages.contact.captcha_site_key", "<missing>"
 			} else {
 				key, invalid = "server.pages.contact.captcha_secret_key", "<missing>"
 			}
 		}
-		warnConfigReplaced(key, invalid, def.Pages.Contact.Captcha)
-		cfg.Pages.Contact.Captcha = def.Pages.Contact.Captcha
+		warnConfigReplaced(key, invalid, def.Server.Pages.Contact.Captcha)
+		cfg.Server.Pages.Contact.Captcha = def.Server.Pages.Contact.Captcha
 	}
 
 	// AI.md PART 16 Branding Defaults: "If title is empty, fall back to
@@ -3001,6 +3045,10 @@ func validateConfig(cfg *AppConfig) {
 	// report a name on /server/healthz, in page titles, and in the User-Agent.
 	if strings.TrimSpace(cfg.Server.Branding.Title) == "" {
 		cfg.Server.Branding.Title = brandingDefaultTitle
+	}
+	if len([]rune(cfg.Server.SEO.TitleSeparator)) > 8 {
+		warnConfigReplaced("server.seo.title_separator", cfg.Server.SEO.TitleSeparator, def.Server.SEO.TitleSeparator)
+		cfg.Server.SEO.TitleSeparator = def.Server.SEO.TitleSeparator
 	}
 
 	// The sitemap protocol caps a single file at 50000 URLs; anything outside
@@ -3309,6 +3357,12 @@ func reloadConfigFromFile() error {
 // validateOperatorSecurityConfig rejects security-sensitive settings whose
 // invalid values must leave the currently active configuration untouched.
 func validateOperatorSecurityConfig(cfg *AppConfig) error {
+	if token := cfg.Server.Token; token != "" && !validOperatorToken(token) {
+		return fmt.Errorf("server.token must be adm_ followed by 32 base62 characters")
+	}
+	if len(cfg.Server.GeoIP.ContentRestrictions) > 0 {
+		return fmt.Errorf("server.geoip.content_restrictions requires public content entities declared in IDEA.md; this project has none")
+	}
 	blocked, err := NormalizeBlockedIPs(cfg.Server.Security.BlockedIPs)
 	if err != nil {
 		return err
@@ -3332,6 +3386,18 @@ func validateOperatorSecurityConfig(cfg *AppConfig) error {
 	return nil
 }
 
+func validOperatorToken(token string) bool {
+	if len(token) != len("adm_")+32 || !strings.HasPrefix(token, "adm_") {
+		return false
+	}
+	for _, char := range token[len("adm_"):] {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateContactCaptcha checks that the selected public-form provider has
 // the credentials it needs. The keys are ignored for the self-hosted mode.
 func ValidateContactCaptcha(cfg ContactPageConfig) error {
@@ -3341,14 +3407,14 @@ func ValidateContactCaptcha(cfg ContactPageConfig) error {
 		return nil
 	case "recaptcha", "hcaptcha":
 		if strings.TrimSpace(cfg.CaptchaSiteKey) == "" {
-			return fmt.Errorf("pages.contact.captcha_site_key is required when pages.contact.captcha is %q", provider)
+			return fmt.Errorf("server.pages.contact.captcha_site_key is required when server.pages.contact.captcha is %q", provider)
 		}
 		if strings.TrimSpace(cfg.CaptchaSecretKey) == "" {
-			return fmt.Errorf("pages.contact.captcha_secret_key is required when pages.contact.captcha is %q", provider)
+			return fmt.Errorf("server.pages.contact.captcha_secret_key is required when server.pages.contact.captcha is %q", provider)
 		}
 		return nil
 	default:
-		return fmt.Errorf("pages.contact.captcha must be simple, recaptcha, or hcaptcha (got %q)", cfg.Captcha)
+		return fmt.Errorf("server.pages.contact.captcha must be simple, recaptcha, or hcaptcha (got %q)", cfg.Captcha)
 	}
 }
 
@@ -3636,6 +3702,9 @@ func setConfigNode(root *yaml.Node, path string, value *yaml.Node) {
 
 func isSecretConfigKey(path string) bool {
 	path = strings.ReplaceAll(path, "[]", "")
+	if path == "server.ssl.dns01.credentials_encrypted" || path == "server.ssl.letsencrypt.credentials_encrypted" {
+		return true
+	}
 	if path == "server.token" || path == "server.security.encryption_key" || path == "server.security.encryption_key_version" ||
 		path == "server.notifications.email.smtp.password" || path == "server.cache.password" ||
 		path == "server.database.password" || path == "server.database.token" || path == "server.pages.contact.captcha_secret_key" ||
@@ -3922,11 +3991,24 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 		changed = true
 	}
 	if credentials.CredentialsEncrypted != "" {
-		key, err := base64.StdEncoding.DecodeString(cfg.Server.Security.EncryptionKey)
+		if cfg.Server.SSL.LetsEncrypt.DNSProvider == "" && credentials.Provider != "" {
+			cfg.Server.SSL.LetsEncrypt.DNSProvider = credentials.Provider
+		}
+		if !validDNSProviderID(cfg.Server.SSL.LetsEncrypt.DNSProvider) {
+			return false, fmt.Errorf("legacy DNS credentials require a valid DNS provider")
+		}
+		keyText := strings.TrimSpace(cfg.Server.Security.EncryptionKey)
+		if keyText == "" {
+			return false, fmt.Errorf("legacy DNS credentials require server.security.encryption_key")
+		}
+		key, err := base64.StdEncoding.DecodeString(keyText)
 		if err != nil {
 			return false, fmt.Errorf("decode server.security.encryption_key for legacy DNS credential migration: %w", err)
 		}
-		ciphertext, err := base64.StdEncoding.DecodeString(credentials.CredentialsEncrypted)
+		if !strings.HasPrefix(credentials.CredentialsEncrypted, "enc:v1:") {
+			return false, fmt.Errorf("legacy DNS credentials must use enc:v1 encryption")
+		}
+		ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(credentials.CredentialsEncrypted, "enc:v1:"))
 		if err != nil {
 			return false, fmt.Errorf("decode legacy DNS credentials: %w", err)
 		}
@@ -3938,11 +4020,19 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 		if err := json.Unmarshal(plaintext, &legacyValues); err != nil {
 			return false, fmt.Errorf("parse legacy DNS credentials: %w", err)
 		}
+		if legacyValues == nil {
+			return false, fmt.Errorf("parse legacy DNS credentials: expected a JSON object")
+		}
+		for name := range legacyValues {
+			if _, exists := credentials.Values[name]; exists {
+				return false, fmt.Errorf("legacy DNS credentials collide with existing field %s", name)
+			}
+			if !regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`).MatchString(name) {
+				return false, fmt.Errorf("legacy DNS credential name %q is not a valid environment variable name", name)
+			}
+		}
 		for name, value := range legacyValues {
 			credentials.Values[name] = value
-		}
-		if cfg.Server.SSL.LetsEncrypt.DNSProvider == "" {
-			cfg.Server.SSL.LetsEncrypt.DNSProvider = credentials.Provider
 		}
 		credentials.Provider = ""
 		credentials.CredentialsEncrypted = ""
@@ -3986,6 +4076,10 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 		changed = true
 	}
 	return changed, nil
+}
+
+func validDNSProviderID(provider string) bool {
+	return regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`).MatchString(provider)
 }
 
 // ReencryptDNSCredentials applies a new server encryption key to each DNS
@@ -4203,8 +4297,10 @@ func formatLoggingFiles(l LoggingConfig) string {
 
 // generateConfigYAML generates YAML content with comments
 func generateConfigYAML(cfg *AppConfig) string {
-	return fmt.Sprintf(`# IPGaze Server Configuration
+	generated := fmt.Sprintf(`# IPGaze Server Configuration
 # Documentation: https://ifcfg.us/docs
+
+lang: "%s"
 
 server:
   # Operator token for authenticated maintenance operations. Auto-generated
@@ -4308,6 +4404,7 @@ server:
   # Request size and timeout limits
   limits:
     max_body_size: "%s"
+    %s
     read_timeout: "%s"
     write_timeout: "%s"
     idle_timeout: "%s"
@@ -4335,13 +4432,16 @@ server:
     level: "%s"
 %s
 
+  # GeoIP is always active; the scheduler maintains the local databases.
   geoip:
-    enabled: %t
     deny_countries: %s
     allow_countries: %s
+    unknown_behavior: %q
+    tor_behavior: %q
     # Named operator-authored country lists, reusable in the two fields above.
     # Ships empty; nothing here is ever applied unless it is named above.
     presets: %s
+    content_restrictions: %s
   tor:
     binary: "%s"
     expose: %t
@@ -4523,7 +4623,6 @@ server:
     cleanup:
       disk_threshold: %d
       log_retention_days: %d
-      backup_keep_count: %d
     notify:
       on_enter: %t
       on_exit: %t
@@ -4536,6 +4635,8 @@ server:
     logo: "%s"
 
   seo:
+    # Separator between the branding title and tagline in page titles
+    title_separator: %q
     # Meta keywords, e.g. ["ip", "geolocation", "api"]
     keywords: []
     # Author or organization name for the meta author tag
@@ -4561,8 +4662,6 @@ server:
       # Additional tags: [{name: "...", content: "..."}]
       custom: []
     sitemap:
-      # Serve the generated /sitemap.xml
-      enabled: %t
       # Sitemap protocol limit
       max_urls: %d
       # Include image URLs in each entry
@@ -4639,6 +4738,36 @@ server:
     mutex_profile_fraction: %d
     runtime_endpoints: %t
 
+  pages:
+    contact:
+      enabled: %t
+      success_message: %q
+      captcha: %q
+      captcha_site_key: %q
+      captcha_secret_key: %q
+      antispam:
+        honeypot: %t
+        min_fill_seconds: %d
+        max_age_seconds: %d
+        per_ip: %d
+        per_email: %d
+        global: %d
+        window: %q
+        max_links: %d
+        reject_markup: %t
+        blocked_words: %s
+        blocked_email_domains: %s
+        blocked_link_domains: %s
+        strikes: %d
+        ban_hours: %d
+        review_min_seconds: %d
+        review_max_seconds: %d
+        duplicate_window_hours: %d
+    help:
+      # Markdown, either one string or a language-code map with optional default
+      content: ""
+      mcp: %q
+
 web:
   llms:
     include_endpoints: %t
@@ -4657,13 +4786,6 @@ web:
   robots:
     allow: %s
     deny: %s
-    # Per-AI-crawler access control (default: allow all - no AI blocking)
-    ai_bots:
-      # Applies to any recognized AI bot not listed individually below
-      default: "%s"
-      # Per-bot overrides: allow | deny
-      bots:
-%s
   # Strict-Transport-Security; only emitted when SSL is enabled
   hsts:
     enabled: %t
@@ -4747,31 +4869,14 @@ data:
     # defined, so this stays false — see AI.md PART 20
     filter_by_cpe: %t
 
-pages:
-  contact:
+  trivy:
+    # Optional OCI vulnerability database used for container scanning
     enabled: %t
-    captcha: %q
-    captcha_site_key: %q
-    captcha_secret_key: %q
-    antispam:
-      honeypot: %t
-      min_fill_seconds: %d
-      max_age_seconds: %d
-      per_ip: %d
-      per_email: %d
-      global: %d
-      window: %q
-      max_links: %d
-      reject_markup: %t
-      blocked_words: %s
-      blocked_email_domains: %s
-      blocked_link_domains: %s
-      strikes: %d
-      ban_hours: %d
-      review_min_seconds: %d
-      review_max_seconds: %d
-      duplicate_window_hours: %d
+    # OCI image reference; the layer media type is validated before use
+    source: "%s"
+
 `,
+		cfg.Lang,
 		cfg.Server.Token,
 		cfg.Server.Port,
 		formatStringSlice(effectiveCORSOrigins(cfg)),
@@ -4830,6 +4935,7 @@ pages:
 		cfg.Server.RateLimit.AuthFailures.Window,
 		cfg.Server.RateLimit.GlobalBurst,
 		cfg.Server.Limits.MaxBodySize,
+		formatOptionalMaxActiveRequests(cfg.Server.Limits.MaxActiveRequests),
 		cfg.Server.Limits.ReadTimeout,
 		cfg.Server.Limits.WriteTimeout,
 		cfg.Server.Limits.IdleTimeout,
@@ -4845,10 +4951,12 @@ pages:
 		cfg.Server.URLDetection.LiveReload,
 		cfg.Server.Logging.Level,
 		formatLoggingFiles(cfg.Server.Logging),
-		cfg.Server.GeoIP.Enabled,
 		formatStringSlice(cfg.Server.GeoIP.DenyCountries),
 		formatStringSlice(cfg.Server.GeoIP.AllowCountries),
+		cfg.Server.GeoIP.UnknownBehavior,
+		cfg.Server.GeoIP.TorBehavior,
 		formatCountryPresets(cfg.Server.GeoIP.Presets),
+		formatCountryPresets(cfg.Server.GeoIP.ContentRestrictions),
 		cfg.Server.Tor.Binary,
 		cfg.Server.Tor.Expose,
 		cfg.Server.Tor.UseNetwork,
@@ -4990,7 +5098,6 @@ pages:
 		cfg.Server.Maintenance.SelfHealing.MaxAttempts,
 		cfg.Server.Maintenance.Cleanup.DiskThreshold,
 		cfg.Server.Maintenance.Cleanup.LogRetentionDays,
-		cfg.Server.Maintenance.Cleanup.BackupKeepCount,
 		cfg.Server.Maintenance.Notify.OnEnter,
 		cfg.Server.Maintenance.Notify.OnExit,
 		cfg.Server.Branding.Title,
@@ -4998,6 +5105,7 @@ pages:
 		cfg.Server.Branding.Description,
 		cfg.Server.Branding.FaviconURL,
 		cfg.Server.Branding.LogoURL,
+		cfg.Server.SEO.TitleSeparator,
 		cfg.Server.SEO.Author,
 		cfg.Server.SEO.OGImage,
 		cfg.Server.SEO.TwitterHandle,
@@ -5007,7 +5115,6 @@ pages:
 		cfg.Server.SEO.Verification.Baidu,
 		cfg.Server.SEO.Verification.Pinterest,
 		cfg.Server.SEO.Verification.Facebook,
-		cfg.Server.SEO.Sitemap.Enabled,
 		cfg.Server.SEO.Sitemap.MaxURLs,
 		cfg.Server.SEO.Sitemap.IncludeImages,
 		cfg.Server.SEO.Feed.MaxItems,
@@ -5054,6 +5161,29 @@ pages:
 		cfg.Server.Debug.BlockProfileRate,
 		cfg.Server.Debug.MutexProfileFraction,
 		cfg.Server.Debug.RuntimeEndpoints,
+		cfg.Server.Pages.Contact.Enabled,
+		cfg.Server.Pages.Contact.SuccessMessage,
+		cfg.Server.Pages.Contact.Captcha,
+		cfg.Server.Pages.Contact.CaptchaSiteKey,
+		cfg.Server.Pages.Contact.CaptchaSecretKey,
+		cfg.Server.Pages.Contact.Antispam.Honeypot,
+		cfg.Server.Pages.Contact.Antispam.MinFillSeconds,
+		cfg.Server.Pages.Contact.Antispam.MaxAgeSeconds,
+		cfg.Server.Pages.Contact.Antispam.PerIP,
+		cfg.Server.Pages.Contact.Antispam.PerEmail,
+		cfg.Server.Pages.Contact.Antispam.Global,
+		cfg.Server.Pages.Contact.Antispam.Window,
+		cfg.Server.Pages.Contact.Antispam.MaxLinks,
+		cfg.Server.Pages.Contact.Antispam.RejectMarkup,
+		formatStringSlice(cfg.Server.Pages.Contact.Antispam.BlockedWords),
+		formatStringSlice(cfg.Server.Pages.Contact.Antispam.BlockedEmailDomains),
+		formatStringSlice(cfg.Server.Pages.Contact.Antispam.BlockedLinkDomains),
+		cfg.Server.Pages.Contact.Antispam.Strikes,
+		cfg.Server.Pages.Contact.Antispam.BanHours,
+		cfg.Server.Pages.Contact.Antispam.ReviewMinSeconds,
+		cfg.Server.Pages.Contact.Antispam.ReviewMaxSeconds,
+		cfg.Server.Pages.Contact.Antispam.DuplicateWindowHours,
+		cfg.Server.Pages.Help.MCP,
 		cfg.Web.LLMs.IncludeEndpoints,
 		cfg.Web.LLMs.IncludeSchemas,
 		formatLLMCustomSections(cfg.Web.LLMs.CustomSections),
@@ -5065,8 +5195,6 @@ pages:
 		formatStringSlice(cfg.Web.UI.Notifications.Announcements),
 		formatStringSlice(cfg.Web.Robots.Allow),
 		formatStringSlice(cfg.Web.Robots.Deny),
-		formatAIBotsDefault(cfg.Web.Robots.AIBots.Default),
-		formatAIBotsMap(cfg.Web.Robots.AIBots.Bots),
 		cfg.Web.HSTS.Enabled,
 		cfg.Web.HSTS.MaxAgeSeconds,
 		cfg.Web.HSTS.IncludeSubdomains,
@@ -5114,67 +5242,17 @@ pages:
 		cfg.Web.Reports.RateLimitPerIPBurst,
 		cfg.Data.CVE.Source,
 		cfg.Data.CVE.FilterByCPE,
-		cfg.Pages.Contact.Enabled,
-		cfg.Pages.Contact.Captcha,
-		cfg.Pages.Contact.CaptchaSiteKey,
-		cfg.Pages.Contact.CaptchaSecretKey,
-		cfg.Pages.Contact.Antispam.Honeypot,
-		cfg.Pages.Contact.Antispam.MinFillSeconds,
-		cfg.Pages.Contact.Antispam.MaxAgeSeconds,
-		cfg.Pages.Contact.Antispam.PerIP,
-		cfg.Pages.Contact.Antispam.PerEmail,
-		cfg.Pages.Contact.Antispam.Global,
-		cfg.Pages.Contact.Antispam.Window,
-		cfg.Pages.Contact.Antispam.MaxLinks,
-		cfg.Pages.Contact.Antispam.RejectMarkup,
-		formatStringSlice(cfg.Pages.Contact.Antispam.BlockedWords),
-		formatStringSlice(cfg.Pages.Contact.Antispam.BlockedEmailDomains),
-		formatStringSlice(cfg.Pages.Contact.Antispam.BlockedLinkDomains),
-		cfg.Pages.Contact.Antispam.Strikes,
-		cfg.Pages.Contact.Antispam.BanHours,
-		cfg.Pages.Contact.Antispam.ReviewMinSeconds,
-		cfg.Pages.Contact.Antispam.ReviewMaxSeconds,
-		cfg.Pages.Contact.Antispam.DuplicateWindowHours,
+		cfg.Data.Trivy.Enabled,
+		cfg.Data.Trivy.Source,
 	)
+	return strings.TrimRight(generated, "\n") + "\n"
 }
 
-// formatAIBotsDefault renders the ai_bots.default value for the generated
-// server.yml, falling back to the spec default ("allow") when unset.
-func formatAIBotsDefault(value string) string {
-	if strings.EqualFold(strings.TrimSpace(value), "deny") {
-		return "deny"
+func formatOptionalMaxActiveRequests(value OptionalInt) string {
+	if !value.Present || value.Invalid {
+		return ""
 	}
-	return "allow"
-}
-
-// formatAIBotsMap renders the ai_bots.bots block for the generated
-// server.yml. Recognized crawlers come first in KnownAIBots order so the file
-// is byte-stable, followed by any operator-added bot sorted by name.
-func formatAIBotsMap(bots map[string]string) string {
-	if len(bots) == 0 {
-		bots = DefaultAIBots()
-	}
-	known := make(map[string]bool, len(KnownAIBots))
-	lines := make([]string, 0, len(bots))
-	for _, name := range KnownAIBots {
-		known[name] = true
-		setting, ok := bots[name]
-		if !ok {
-			setting = "allow"
-		}
-		lines = append(lines, fmt.Sprintf("        %s: %s", name, formatAIBotsDefault(setting)))
-	}
-	extra := make([]string, 0, len(bots))
-	for name := range bots {
-		if !known[name] {
-			extra = append(extra, name)
-		}
-	}
-	sort.Strings(extra)
-	for _, name := range extra {
-		lines = append(lines, fmt.Sprintf("        %s: %s", name, formatAIBotsDefault(bots[name])))
-	}
-	return strings.Join(lines, "\n")
+	return fmt.Sprintf("max_active_requests: %d", value.Value)
 }
 
 // formatCountryPresets renders geoip.presets as an inline YAML mapping with
@@ -5397,8 +5475,8 @@ func (c *AppConfig) Sanitized() AppConfig {
 	if sanitized.Server.Security.PreviousEncryptionKey != "" {
 		sanitized.Server.Security.PreviousEncryptionKey = "xxxxx"
 	}
-	if sanitized.Pages.Contact.CaptchaSecretKey != "" {
-		sanitized.Pages.Contact.CaptchaSecretKey = "xxxxx"
+	if sanitized.Server.Pages.Contact.CaptchaSecretKey != "" {
+		sanitized.Server.Pages.Contact.CaptchaSecretKey = "xxxxx"
 	}
 	if sanitized.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted != "" {
 		sanitized.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted = "xxxxx"

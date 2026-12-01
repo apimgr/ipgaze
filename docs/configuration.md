@@ -662,7 +662,7 @@ count, successful health responses, and request latency:
 make perf-capacity
 ```
 
-Run the separate 24-hour soak with:
+The 24-hour soak is opt-in. Run it only when explicitly requested:
 
 ```sh
 make perf-soak

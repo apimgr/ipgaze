@@ -8,6 +8,7 @@ import (
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
+	"github.com/apimgr/ipgaze/src/netutil"
 )
 
 // isPrivateIP returns true for RFC 1918, loopback, and link-local addresses.
@@ -43,7 +44,22 @@ func isPrivateIP(ip net.IP) bool {
 // Allowlisted IPs (set by AllowlistMiddleware) always bypass country blocking.
 // Private/internal IPs are never blocked regardless of configuration.
 // If gr is nil or country DB is unavailable, the middleware is a no-op.
-func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string) func(http.Handler) http.Handler {
+func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, options ...any) func(http.Handler) http.Handler {
+	unknownBehavior, torBehavior := "allow", "allow"
+	var trust *netutil.TrustResolver
+	if len(options) > 0 {
+		if v, ok := options[0].(string); ok && v == "deny" {
+			unknownBehavior = v
+		}
+	}
+	if len(options) > 1 {
+		if v, ok := options[1].(string); ok && v == "deny" {
+			torBehavior = v
+		}
+	}
+	if len(options) > 2 {
+		trust, _ = options[2].(*netutil.TrustResolver)
+	}
 	// Normalise to uppercase sets for O(1) lookup.
 	deny := make(map[string]struct{}, len(denyCountries))
 	for _, c := range denyCountries {
@@ -54,24 +70,35 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string) func
 		allow[strings.ToUpper(strings.TrimSpace(c))] = struct{}{}
 	}
 
-	noop := gr == nil || gr.IsEmpty() || (len(deny) == 0 && len(allow) == 0)
+	noop := gr == nil || gr.IsEmpty() || (len(deny) == 0 && len(allow) == 0 && unknownBehavior != "deny" && torBehavior != "deny")
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if noop || IsAllowlisted(r.Context()) {
+			if IsAllowlisted(r.Context()) {
 				next.ServeHTTP(w, r)
 				return
 			}
 
 			ip := extractIP(r)
-			if ip == nil || isPrivateIP(ip) {
+			if netutil.IsTorRequest(r, trust) {
+				if torBehavior == "deny" {
+					writeForbidden(w, r, i18n.T(r.Context(), "errors.blocked_by_country"))
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			if noop || ip == nil || isPrivateIP(ip) {
 				next.ServeHTTP(w, r)
 				return
 			}
 
 			country, err := gr.Country(ip)
 			if err != nil || country.ISO == "" {
-				// Cannot determine country — allow through (fail open for geo).
+				if unknownBehavior == "deny" && err == nil {
+					writeForbidden(w, r, i18n.T(r.Context(), "errors.blocked_by_country"))
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}

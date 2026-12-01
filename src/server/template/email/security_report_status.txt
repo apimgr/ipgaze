@@ -1,0 +1,3 @@
+Subject: Security Report Status - {app_name}
+---
+{message}

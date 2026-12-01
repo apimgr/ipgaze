@@ -143,7 +143,7 @@ web:
 		{"server.logs.access.filename", "access.log"},
 		{"server.logs.access.rotate", "daily"},
 		{"server.logs.access.keep", "7"},
-		{"server.scheduler.timezone", "UTC"},
+		{"server.scheduler.tasks.geoip_update.schedule", "weekly"},
 		{"web.cors", "https://old.example"},
 		{"server.privacy.consent.message", "old consent"},
 		{"server.privacy.consent.policy.url", "https://example.com/privacy"},
@@ -168,7 +168,6 @@ web:
 		{"server.admin_path", "/private"},
 		{"server.port", "80,8443"},
 		{"server.ssl.letsencrypt.dns_provider", "cloudflare"},
-		{"server.ssl.letsencrypt.dns_credentials", "old-dns-secret"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			node := findConfigNode(root, test.path)
@@ -186,7 +185,7 @@ web:
 		"web.footer.custom_html", "server.pages.about.content", "server.pages.privacy.content",
 		"server.pages.terms.content", "server.admin.email", "server.admin.path", "server.admin.password",
 		"server.admin.token", "server.admin.username", "server.admin.two_factor", "server.https_port",
-		"server.ssl.dns01", "server.ssl.letsencrypt.provider", "server.ssl.letsencrypt.credentials_encrypted",
+		"server.ssl.letsencrypt.provider",
 		"server.privacy.content",
 		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain", "server.ssl.letsencrypt.domains",
 		"server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window", "server.maintenance_mode",
@@ -198,6 +197,67 @@ web:
 		if node := findConfigNode(root, path); node != nil {
 			t.Errorf("legacy path %s remains in migrated config", path)
 		}
+	}
+	for path, want := range map[string]string{
+		"server.ssl.dns01.credentials":                 "old-dns-secret",
+		"server.ssl.letsencrypt.credentials_encrypted": "encrypted-dns",
+	} {
+		if got := findConfigNode(root, path); got == nil || got.Value != want {
+			t.Errorf("legacy secret %s = %v, want preserved value", path, got)
+		}
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatalf("read migration backup: %v", err)
+	}
+	if !strings.Contains(string(backup), "timezone: UTC") {
+		t.Fatalf("unknown legacy schedule field was not preserved in backup: %s", backup)
+	}
+	if !strings.Contains(string(backup), "old-dns-secret") || !strings.Contains(string(backup), "encrypted-dns") {
+		t.Fatal("legacy DNS credentials were not preserved in the migration backup")
+	}
+}
+
+func TestMigrateLegacyScheduleKeepsCanonicalTaskAndFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	original := []byte(`server:
+  schedule:
+    geoip_update: weekly
+    unknown_task: hourly
+  scheduler:
+    tasks:
+      geoip_update:
+        enabled: false
+        schedule: daily
+        retry_delay: 5m
+`)
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migrated := migrateLegacyKeys(path, original)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatal(err)
+	}
+	root := document.Content[0]
+	for key, want := range map[string]string{
+		"server.scheduler.tasks.geoip_update.enabled":     "false",
+		"server.scheduler.tasks.geoip_update.schedule":    "daily",
+		"server.scheduler.tasks.geoip_update.retry_delay": "5m",
+	} {
+		if got := findConfigNode(root, key); got == nil || got.Value != want {
+			t.Errorf("%s = %v, want %q", key, got, want)
+		}
+	}
+	if findConfigNode(root, "server.schedule") != nil {
+		t.Fatal("legacy schedule section remains in active config")
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(backup), "unknown_task: hourly") {
+		t.Fatalf("unknown task was not preserved in backup: %s", backup)
 	}
 }
 
@@ -313,8 +373,8 @@ server:
 	if got := findConfigNode(root, "server.branding.content.footer.body"); got == nil || got.Value != "<p>Keep <strong>markup</strong></p>" {
 		t.Fatalf("footer body = %v, want original HTML", got)
 	}
-	if got := findConfigNode(root, "server.ssl.letsencrypt.dns_credentials"); got == nil || got.Value != "legacy-credential" {
-		t.Fatalf("DNS credentials = %v, want legacy credential", got)
+	if got := findConfigNode(root, "server.ssl.letsencrypt.credentials_encrypted"); got == nil || got.Value != "legacy-credential" {
+		t.Fatalf("unconvertible legacy DNS credential = %v, want preserved legacy value", got)
 	}
 	for _, key := range []string{"validated_at", "domain", "domains"} {
 		if findConfigNode(root, "server.ssl.letsencrypt."+key) != nil {
@@ -381,7 +441,6 @@ func TestMigrateLegacyKeysPrunesSchedulerTaskKeys(t *testing.T) {
 	for path, want := range map[string]string{
 		"server.scheduler.tasks.backup.retry_on_fail":  "true",
 		"server.scheduler.tasks.backup.retry_delay":    "30s",
-		"server.scheduler.tasks.backup.retention":      "7",
 		"server.scheduler.tasks.geoip_update.schedule": "weekly",
 	} {
 		if got := findConfigNode(root, path); got == nil || got.Value != want {
@@ -389,11 +448,18 @@ func TestMigrateLegacyKeysPrunesSchedulerTaskKeys(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
-		"server.scheduler.tasks.backup.obsolete", "server.scheduler.tasks.geoip_update.retention",
+		"server.scheduler.tasks.backup.obsolete", "server.scheduler.tasks.backup.retention", "server.scheduler.tasks.geoip_update.retention",
 		"server.scheduler.tasks.blocklist_update",
 	} {
 		if findConfigNode(root, path) != nil {
 			t.Errorf("obsolete scheduler key %s was retained", path)
 		}
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatalf("read migration backup: %v", err)
+	}
+	if !strings.Contains(string(backup), "retention: 7") {
+		t.Fatal("legacy scheduler retention was not preserved in the migration backup")
 	}
 }

@@ -3,9 +3,11 @@ package server
 import (
 	"encoding/xml"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/handler"
 )
@@ -71,14 +73,9 @@ func (s *Server) sitemapLastMod() string {
 }
 
 // sitemapHandler serves the dynamically generated /sitemap.xml required of
-// every project by AI.md PART 24. It honours server.seo.sitemap.enabled and
-// caps the document at server.seo.sitemap.max_urls.
+// every project by AI.md PART 24 and caps it at server.seo.sitemap.max_urls.
 func (s *Server) sitemapHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.config != nil && !s.config.Server.SEO.Sitemap.Enabled {
-			http.NotFound(w, r)
-			return
-		}
 		maxURLs := len(sitemapEntries)
 		if s.config != nil && s.config.Server.SEO.Sitemap.MaxURLs > 0 && s.config.Server.SEO.Sitemap.MaxURLs < maxURLs {
 			maxURLs = s.config.Server.SEO.Sitemap.MaxURLs
@@ -90,8 +87,12 @@ func (s *Server) sitemapHandler() http.HandlerFunc {
 		lastMod := s.sitemapLastMod()
 		set := sitemapURLSet{Xmlns: sitemapNamespace}
 		added := 0
+		robots := config.DefaultConfig().Web.Robots
+		if s.config != nil {
+			robots = s.config.Web.Robots
+		}
 		for _, entry := range sitemapEntries {
-			if excluded[entry.path] || added >= maxURLs {
+			if excluded[entry.path] || !pathAllowedByRobots(entry.path, robots.Allow, robots.Deny) || added >= maxURLs {
 				continue
 			}
 			set.URLs = append(set.URLs, sitemapURL{
@@ -119,4 +120,25 @@ func (s *Server) sitemapHandler() http.HandlerFunc {
 		_, _ = w.Write(body)
 		_, _ = w.Write([]byte("\n"))
 	}
+}
+
+func pathAllowedByRobots(path string, allow, deny []string) bool {
+	allowed := false
+	for _, rule := range allow {
+		rule = strings.TrimSpace(rule)
+		if rule != "" && strings.HasPrefix(path, rule) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return false
+	}
+	for _, rule := range deny {
+		rule = strings.TrimSpace(rule)
+		if rule != "" && strings.HasPrefix(path, rule) {
+			return false
+		}
+	}
+	return true
 }

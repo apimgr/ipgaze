@@ -11,6 +11,7 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -93,7 +94,7 @@ func ownerTokenResponseField(t *testing.T, body []byte, field string) string {
 
 func mcpLookupStatus(t *testing.T, token string) int {
 	t.Helper()
-	requestBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"v1IpLookup","arguments":{"ip":"8.8.8.8"}}}`
+	requestBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"v1IpLookup","arguments":{"ip":"8.8.8.8"}}}`
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/mcp", strings.NewReader(requestBody))
 	if err != nil {
 		t.Fatalf("building MCP lookup request: %v", err)
@@ -279,8 +280,8 @@ func TestSSRLandingPageRendersRealIPAndContent(t *testing.T) {
 	mustContain(t, "index.html", body, `<html lang="en"`, "landing page <html> lang attribute")
 	mustContain(t, "index.html", body, `<meta charset="utf-8"`, "landing page charset meta")
 	mustContain(t, "index.html", body, `name="viewport"`, "landing page viewport meta")
-	mustContain(t, "index.html", body, `<title>What is my IP address?`, "landing page title")
-	mustContain(t, "index.html", body, "What is my IP address?</h1>", "landing page h1")
+	mustContain(t, "index.html", body, `<title>ipgaze</title>`, "landing page title")
+	mustContain(t, "index.html", body, "ipgaze — your public IP</h1>", "landing page h1")
 	mustContain(t, "index.html", body, "What do we know about this IP address?", "landing page detail column heading")
 	mustContain(t, "index.html", body, ">IP Address</th>", "landing page IP table row")
 
@@ -332,6 +333,49 @@ func TestSSRLandingPageMatchesJSONForSameVisitor(t *testing.T) {
 	}
 	if strings.TrimSpace(plain) != renderedIP {
 		t.Errorf("GET /ip.txt returned %q, want %q", strings.TrimSpace(plain), renderedIP)
+	}
+}
+
+func TestSSRHomepageContentMatchesHomepageAPI(t *testing.T) {
+	_, page, _ := getBody(t, "/", nil)
+	status, body, _ := getBody(t, "/api/v1/homepage", http.Header{"Accept": []string{"application/json"}})
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/v1/homepage returned %d, want 200", status)
+	}
+	var response struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			Sections    []struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+				Items []struct {
+					Label string `json:"label"`
+					URL   string `json:"url"`
+				} `json:"items"`
+			} `json:"sections"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &response); err != nil {
+		t.Fatalf("decode homepage API response: %v", err)
+	}
+	if !response.OK {
+		t.Fatal("homepage API returned no success envelope")
+	}
+	if !strings.Contains(page, ">"+html.EscapeString(response.Data.Title)+"</h1>") ||
+		!strings.Contains(page, "<p>"+html.EscapeString(response.Data.Description)+"</p>") {
+		t.Error("server-rendered homepage title or description differs from the API model")
+	}
+	for _, section := range response.Data.Sections {
+		if !strings.Contains(page, `id="homepage-section-`+section.ID+`"`) || !strings.Contains(page, html.EscapeString(section.Title)) {
+			t.Errorf("server-rendered homepage is missing section %q", section.ID)
+		}
+		for _, item := range section.Items {
+			if !strings.Contains(page, `href="`+html.EscapeString(item.URL)+`"`) || !strings.Contains(page, html.EscapeString(item.Label)) {
+				t.Errorf("server-rendered homepage is missing item %q", item.URL)
+			}
+		}
 	}
 }
 
@@ -388,8 +432,12 @@ func TestSSRContentNegotiationHonoursClient(t *testing.T) {
 	if err := json.Unmarshal([]byte(jsonBody), &payload); err != nil {
 		t.Fatalf("Accept: application/json on / is not valid JSON: %v", err)
 	}
-	if payload["ip"] == nil {
-		t.Error("Accept: application/json on / returned JSON without an ip field")
+	if payload["ok"] != true {
+		t.Error("Accept: application/json on / returned no success envelope")
+	}
+	data, ok := payload["data"].(map[string]any)
+	if !ok || data["title"] == nil || data["description"] == nil || data["sections"] == nil {
+		t.Errorf("Accept: application/json on / returned no canonical homepage data: %#v", payload)
 	}
 
 	_, curlBody, _ := getBody(t, "/", http.Header{"User-Agent": []string{"curl/8.5.0"}, "Accept": []string{"*/*"}})
@@ -504,7 +552,7 @@ func TestSSRUnknownPathRendersThemedErrorPage(t *testing.T) {
 
 func TestSSRDebugError500RendersThemedPage(t *testing.T) {
 	header := make(http.Header)
-	header.Set("Authorization", "Bearer e2e-debug-token")
+	header.Set("Authorization", "Bearer "+e2eOperatorToken)
 	status, body, responseHeader := getBody(t, "/debug/error500", header)
 	if status != http.StatusInternalServerError {
 		t.Fatalf("GET /debug/error500 returned %d, want 500; body=%s", status, body)
@@ -816,11 +864,11 @@ func TestSSRRendersRequestedLanguage(t *testing.T) {
 		t.Fatalf("GET / with lang=es returned %d, want 200", status)
 	}
 	mustContain(t, "index-es.html", body, `<html lang="es"`, "Spanish lang attribute")
-	mustContain(t, "index-es.html", body, "¿Cuál es mi dirección IP?</h1>", "Spanish landing heading")
-	if strings.Contains(body, "What is my IP address?</h1>") {
+	if strings.Contains(body, "ipgaze — your public IP</h1>") {
 		saveArtifact(t, "index-es.html", []byte(body))
 		t.Error("Spanish page still renders the English heading")
 	}
+	mustContain(t, "index-es.html", body, "ipgaze — tu IP pública</h1>", "Spanish localized homepage title")
 }
 
 func TestSSRHealthEndpointNegotiatesJSON(t *testing.T) {

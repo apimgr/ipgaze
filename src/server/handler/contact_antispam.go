@@ -251,9 +251,9 @@ func (h *PagesHandler) consumeContactReviewToken(token string, req ContactReques
 
 func (h *PagesHandler) contactAntispamConfig() config.ContactAntispamConfig {
 	if h.Config == nil {
-		return config.DefaultConfig().Pages.Contact.Antispam
+		return config.DefaultConfig().Server.Pages.Contact.Antispam
 	}
-	return h.Config.Pages.Contact.Antispam
+	return h.Config.Server.Pages.Contact.Antispam
 }
 
 func contactContentBlockReason(req ContactRequest, cfg config.ContactAntispamConfig) string {

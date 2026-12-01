@@ -1,11 +1,32 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/apimgr/ipgaze/src/common/i18n"
 )
+
+func TestSendAPIResponseErrorForRequestUsesRequestedLanguage(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/items/missing?lang=es", nil)
+	w := httptest.NewRecorder()
+	SendAPIResponseErrorForRequest(w, r, http.StatusNotFound, "NOT_FOUND", "errors.not_found", nil)
+
+	var response APIResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode API error response: %v", err)
+	}
+	want := i18n.T(i18n.WithLang(r.Context(), "es"), "errors.not_found")
+	if response.Message != want {
+		t.Errorf("message = %q, want translated value %q", response.Message, want)
+	}
+	if response.Error != "NOT_FOUND" || response.OK {
+		t.Errorf("error envelope = %#v, want NOT_FOUND failure", response)
+	}
+}
 
 func TestRenderNegotiatedAcceptAndClientPriority(t *testing.T) {
 	h := &PagesHandler{Render: func(w http.ResponseWriter, _ *http.Request, _ string, _ interface{}) error {

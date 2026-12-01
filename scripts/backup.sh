@@ -31,7 +31,7 @@ if ! tar -czf "$BACKUP_FILE" \
     "${CONFIG_DIR#/}" \
     2>/dev/null; then
     echo "ERROR: Backup archive creation failed" >&2
-    rm -f -- "$BACKUP_FILE"
+    rm -- "$BACKUP_FILE"
     exit 1
 fi
 
@@ -44,7 +44,7 @@ if [ -f "$BACKUP_FILE" ]; then
     echo "🧹 Cleaning old backups (keeping last 7)..."
     mapfile -d '' -t backups < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type f -name "${PROJECTNAME}_*.tar.gz" -printf '%T@ %f\0' | sort -zrn)
     for ((index = 7; index < ${#backups[@]}; index++)); do
-        rm -f -- "$BACKUP_DIR/${backups[index]#* }"
+        rm -- "$BACKUP_DIR/${backups[index]#* }"
     done
 
     echo "✅ Backup complete!"

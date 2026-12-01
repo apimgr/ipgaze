@@ -178,6 +178,8 @@ type PageData struct {
 	ConsentDeclineText string
 	// ConsentAcceptText is the accept button label.
 	ConsentAcceptText string
+	// ConsentPreferencesText is the preferences control label.
+	ConsentPreferencesText string
 	// CurrentYear is the current year for the footer copyright/build stamp row.
 	CurrentYear int
 	// About contains project-specific application identity, version and links.
@@ -185,7 +187,10 @@ type PageData struct {
 	// ProjectName is the display application name from branding config
 	// (AI.md PART 16 project.name); used in nav/footer/titles instead of a
 	// hardcoded literal. Falls back to the app default when unset.
-	ProjectName string
+	ProjectName     string
+	Tagline         string
+	TitleSeparator  string
+	BrandingLogoURL string
 	// ResourceLabelPlural comes from IDEA.md ## Project variables (default: items).
 	ResourceLabelPlural string
 	ContainerWidthClass string
@@ -253,13 +258,9 @@ type PageData struct {
 	// FooterCustomHTML is the operator's sanitized footer branding HTML,
 	// rendered above the Application Footer (AI.md PART 16 "Footer
 	// Customization"). Empty when custom_html is unset ("") or disabled (" ").
-	FooterCustomHTML template.HTML
-	// FooterShowDefaultBranding is true only when custom_html is unset, so the
-	// built-in "Made with" branding row renders. A custom value or the disable
-	// sentinel (" ") both suppress the default branding row.
-	FooterShowDefaultBranding bool
-	OperatorContents          map[string]template.HTML
-	OperatorContentPresent    map[string]bool
+	FooterCustomHTML       template.HTML
+	OperatorContents       map[string]template.HTML
+	OperatorContentPresent map[string]bool
 	// Privacy is a pass-through of the live privacy config, so privacy.tmpl
 	// can read .Privacy.Data/.Privacy.Cookies/.Privacy.Content/etc. and call
 	// its Get*/Is* methods directly (AI.md PART 16 "/server/privacy").
@@ -442,6 +443,8 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		Version:              h.Version,
 		BuildDate:            formatUserTimestamp(h.BuildDate),
 		ProjectName:          "IPGaze",
+		TitleSeparator:       " - ",
+		BrandingLogoURL:      "/branding/logo",
 		ResourceLabelPlural:  "items",
 		ContainerWidthClass:  pageContainerWidthClass(r.URL.Path),
 		RepoURL:              "https://github.com/apimgr/ipgaze",
@@ -468,10 +471,26 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 	if h.Privacy != nil {
 		data.ShowConsentBanner = !hasConsentCookie(r)
 		data.ConsentMessage = h.Privacy.GetConsentMessage()
+		if data.ConsentMessage == "" {
+			data.ConsentMessage = i18n.Translate(data.Lang, "privacy.consent.message")
+		}
 		data.ConsentPolicyURL = h.Privacy.Consent.Policy.URL
 		data.ConsentPolicyText = h.Privacy.Consent.Policy.Text
+		if data.ConsentPolicyText == "" {
+			data.ConsentPolicyText = i18n.Translate(data.Lang, "privacy.consent.policy_label")
+		}
 		data.ConsentDeclineText = h.Privacy.Consent.Buttons.Decline
+		if data.ConsentDeclineText == "" {
+			data.ConsentDeclineText = i18n.Translate(data.Lang, "privacy.consent.decline")
+		}
 		data.ConsentAcceptText = h.Privacy.Consent.Buttons.Accept
+		if data.ConsentAcceptText == "" {
+			data.ConsentAcceptText = i18n.Translate(data.Lang, "privacy.consent.accept")
+		}
+		data.ConsentPreferencesText = h.Privacy.Consent.PreferencesText
+		if data.ConsentPreferencesText == "" {
+			data.ConsentPreferencesText = i18n.Translate(data.Lang, "privacy.consent.preferences")
+		}
 		data.Privacy = h.Privacy
 	}
 	data.CCPAOptedOut = hasCCPAOptOutCookie(r)
@@ -481,17 +500,22 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		data.AnalyticsNoScript = data.AnalyticsEnabled && h.analyticsNoScriptAllowed(r)
 		data.CaptchaProvider = h.contactCaptchaProvider(r)
 		if data.CaptchaProvider != "simple" {
-			data.CaptchaSiteKey = h.Config.Pages.Contact.CaptchaSiteKey
+			data.CaptchaSiteKey = h.Config.Server.Pages.Contact.CaptchaSiteKey
 		}
 		// SEO metadata (AI.md PART 24 "SEO Meta Tags (Generated)"). The
 		// description falls back branding.description -> branding.tagline so a
 		// half-configured install still emits a meaningful og:description
 		// rather than an empty attribute.
 		data.Description = strings.TrimSpace(h.Config.Server.Branding.Description)
+		data.Tagline = strings.TrimSpace(h.Config.Server.Branding.Tagline)
 		if data.Description == "" {
 			data.Description = strings.TrimSpace(h.Config.Server.Branding.Tagline)
 		}
 		seo := h.Config.Server.SEO
+		data.TitleSeparator = seo.TitleSeparator
+		if data.TitleSeparator == "" {
+			data.TitleSeparator = config.DefaultConfig().Server.SEO.TitleSeparator
+		}
 		data.Keywords = strings.Join(seo.Keywords, ", ")
 		data.Author = seo.Author
 		data.OGImage = seo.OGImage
@@ -535,11 +559,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		data.OperatorContents[name] = content
 		data.OperatorContentPresent[name] = present
 	}
-	data.FooterCustomHTML, data.FooterShowDefaultBranding = ResolveFooterBranding(h.Config, data)
-	if data.OperatorContentPresent["footer"] {
-		data.FooterCustomHTML = data.OperatorContents["footer"]
-		data.FooterShowDefaultBranding = false
-	}
+	data.FooterCustomHTML = data.OperatorContents["footer"]
 	return data
 }
 
@@ -556,7 +576,7 @@ func pageContainerWidthClass(path string) string {
 	switch path {
 	case "/server/contact", "/server/preferences", "/server/preferences/sync":
 		return "container-sm"
-	case "/server/preferences/tokens", "/server/help/mcp", "/server/api", "/server/openapi":
+	case "/", "/server/preferences/tokens", "/server/help/mcp", "/server/api", "/server/openapi":
 		return "container-lg"
 	default:
 		return "container-md"
@@ -712,22 +732,6 @@ func substituteFooterVariables(html string, data PageData) string {
 	return replacer.Replace(html)
 }
 
-// ResolveFooterBranding maps the live web.footer.custom_html config value to
-// the sanitized footer HTML and the default-branding flag per AI.md PART 16
-// "Footer Customization". Reading config live keeps hot-reloaded footer edits
-// in effect immediately. Semantics:
-//   - "" (unset): no custom HTML, show default built-in branding row
-//   - " " (disable): no custom HTML, hide default branding (Application Footer only)
-//   - custom value: substitute footer variables, render sanitized HTML, hide default branding
-//
-// Exported so callers outside package handler (e.g. the homepage handler in
-// package server, which builds its own page data struct) can compute the
-// same footer fields that footer.tmpl requires on every page it is included
-// on, rather than duplicating this logic.
-func ResolveFooterBranding(cfg *config.AppConfig, data PageData) (template.HTML, bool) {
-	return "", true
-}
-
 // ServerRedirectHandler redirects /server to /server/about (301)
 func (h *PagesHandler) ServerRedirectHandler(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/server/about", http.StatusMovedPermanently)
@@ -826,11 +830,14 @@ func (h *PagesHandler) APIV1ServerAboutHandler(w http.ResponseWriter, r *http.Re
 
 // ServerHelpHandler serves /server/help under the PART 14 frontend dispatch.
 func (h *PagesHandler) ServerHelpHandler(w http.ResponseWriter, r *http.Request) {
-	response := buildHelpResponse(r.Context())
+	page := h.NewPageData(r)
+	response := h.buildHelpResponse(r.Context(), page.Lang)
 	data := struct {
 		PageData
 		HelpPages []HubPage
-	}{PageData: h.NewPageData(r), HelpPages: response.Pages}
+		Title     string
+		Content   string
+	}{PageData: page, HelpPages: response.Pages, Title: response.Title, Content: response.Content}
 	h.renderNegotiated(w, r, "help.tmpl", data, response)
 }
 
@@ -860,7 +867,7 @@ func (h *PagesHandler) buildMCPHelpResponse(r *http.Request) MCPHelpResponse {
 		URL:     baseURL + "/api/v1/server/mcp",
 		Aliases: []string{baseURL + "/api/mcp", baseURL + "/mcp"},
 		Tools:   tools,
-		Project: "IPGaze provides public IP detection and IPv4/IPv6 lookups. GeoIP details depend on the databases enabled on this server.\n\nExample prompts:\n- What is my public IP address?\n- Look up 8.8.8.8 and summarize its GeoIP data.\n- Which ASN announces 1.1.1.1?",
+		Project: h.helpConfig().MCP,
 	}
 	response.Auth.Scheme = "Bearer"
 	return response
@@ -868,14 +875,16 @@ func (h *PagesHandler) buildMCPHelpResponse(r *http.Request) MCPHelpResponse {
 
 // HelpResponse for JSON API
 type HelpResponse struct {
-	Sections []HelpSection `json:"sections"`
-	Pages    []HubPage     `json:"pages"`
+	Title   string    `json:"title"`
+	Content string    `json:"content"`
+	Format  string    `json:"format"`
+	Pages   []HubPage `json:"pages"`
 }
 
 type HubPage struct {
 	Path        string `json:"path"`
 	Title       string `json:"title"`
-	Description string `json:"description"`
+	Description string `json:"-"`
 	Order       int    `json:"-"`
 }
 
@@ -916,32 +925,32 @@ func RegisteredHubPagePaths() []string {
 	return paths
 }
 
-// HelpSection represents a help section
-type HelpSection struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Content string `json:"content"`
+const builtInHelpMarkdown = "## Getting started\n\nGet your public IP with `curl -q -LSsf https://ifcfg.us`. Requests to `/` and `/json` report the requesting address; request `/{ip}` to look up a specific address.\n\n## Features\n\nChoose IPv4 or IPv6 with `curl -4` or `curl -6`. GeoIP fields are included when their local databases are available.\n\n## Endpoints\n\nPublic IP: `/`, `/ip`, `/json`. GeoIP: `/country`, `/city`, `/asn`, `/coordinates`. API: `/api/v1/*`.\n\n## Output formats\n\nThe response format follows the `Accept` header. Append `.txt` for plain text or request `application/json` for JSON.\n\n## FAQ\n\n**Do I need an API key?** No. Public IP and GeoIP lookups are anonymous.\n\n**Why are GeoIP fields missing?** The corresponding local database may be unavailable; IP lookup still works.\n\n## Troubleshooting\n\n`429 Too Many Requests`: slow down and retry after the duration in `Retry-After`. `404 Not Found`: check that the route is supported."
+
+func (h *PagesHandler) helpConfig() config.HelpPageConfig {
+	if h != nil && h.Config != nil {
+		help := h.Config.Server.Pages.Help
+		if strings.TrimSpace(help.MCP) == "" {
+			help.MCP = config.DefaultConfig().Server.Pages.Help.MCP
+		}
+		return help
+	}
+	return config.DefaultConfig().Server.Pages.Help
 }
 
-// buildHelpResponse returns the help sections shared by the /server/help page
-// dispatch and its /api/{api_version}/server/help JSON twin.
-func buildHelpResponse(ctx context.Context) HelpResponse {
+// buildHelpResponse returns the configured Markdown and registered page links.
+func (h *PagesHandler) buildHelpResponse(ctx context.Context, language string) HelpResponse {
 	return HelpResponse{
-		Pages: registeredHubPages(ctx, helpPageRegistry),
-		Sections: []HelpSection{
-			{ID: "getting-started", Title: "Getting Started", Content: "Get your public IP with: curl -q -LSsf https://ifcfg.us"},
-			{ID: "features", Title: "Features", Content: "Look up the requesting IP at /ip or /json, choose IPv4 or IPv6 with curl -q -LSsf -4 or curl -q -LSsf -6, and look up a specific address with /8.8.8.8/json. GeoIP fields are included when the server has its optional GeoIP databases."},
-			{ID: "endpoints", Title: "Endpoints", Content: "Main: /, /json, /ip, /{ip}. GeoIP: /country, /city, /asn, /coordinates. API: /api/v1/*"},
-			{ID: "formats", Title: "Output Formats", Content: "Auto-detects CLI tools (curl, wget, HTTPie). Use Accept header to force format."},
-			{ID: "faq", Title: "FAQ", Content: "Do I need an API key? No. Public IP and GeoIP lookups are anonymous. How do I look up an address? Request /{ip}, for example /8.8.8.8/json. Why are GeoIP fields missing? The server may not have GeoIP databases configured or available; IP lookup still works."},
-			{ID: "troubleshooting", Title: "Troubleshooting", Content: "429 Too Many Requests: slow down and retry after the duration in the Retry-After response header. 404 Not Found: check that the route is supported, such as /ip, /json, /country, or /{ip}."},
-		},
+		Title:   i18n.T(ctx, "api_help.title"),
+		Content: h.helpConfig().ContentForLanguage(language, builtInHelpMarkdown),
+		Format:  "markdown",
+		Pages:   registeredHubPages(ctx, helpPageRegistry),
 	}
 }
 
 // APIV1ServerHelpHandler serves /api/v1/server/help (JSON)
 func (h *PagesHandler) APIV1ServerHelpHandler(w http.ResponseWriter, r *http.Request) {
-	help := buildHelpResponse(r.Context())
+	help := h.buildHelpResponse(r.Context(), h.NewPageData(r).Lang)
 	SendAPIResponseOK(w, help, nil)
 }
 
@@ -1111,7 +1120,7 @@ type contactProcessResult struct {
 }
 
 func (h *PagesHandler) contactPageEnabled() bool {
-	return h.Config == nil || h.Config.Pages.Contact.Enabled
+	return h.Config == nil || h.Config.Server.Pages.Contact.Enabled
 }
 
 func (h *PagesHandler) prepareContactChallenge(r *http.Request, req ContactRequest, flags string, now time.Time) contactProcessResult {
@@ -1304,7 +1313,7 @@ func (h *PagesHandler) ServerContactHandler(w http.ResponseWriter, r *http.Reque
 		h.renderContactProcessResult(w, r, req, result)
 		return
 	}
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, i18n.T(r.Context(), "errors.method_not_allowed"), http.StatusMethodNotAllowed)
 		return
 	}
@@ -1358,7 +1367,7 @@ func (h *PagesHandler) buildContactPageResponse(r *http.Request, req ContactRequ
 	form.CaptchaProvider, form.CaptchaSiteKey = provider, ""
 	form.Captcha = h.contactCaptchaDescriptor(provider, question, captcha)
 	if provider != "simple" && h.Config != nil {
-		form.CaptchaSiteKey = h.Config.Pages.Contact.CaptchaSiteKey
+		form.CaptchaSiteKey = h.Config.Server.Pages.Contact.CaptchaSiteKey
 	}
 	form.SecurityReportMode = req.Type == "security" || req.SecurityID != ""
 	form.SecurityURL = netutil.BuildURL(r, h.Trust, "/server/security")
@@ -1802,18 +1811,18 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 		http.NotFound(w, r)
 		return
 	}
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		SendAPIResponseOK(w, h.ContactFormDefinition(r), nil)
 		return
 	}
 	if r.Method != http.MethodPost {
-		SendAPIResponseError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.T(r.Context(), "errors.method_not_allowed"), nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "errors.method_not_allowed", nil)
 		return
 	}
 	if retry := h.contactBan(h.clientIP(r), r, time.Now()); retry > 0 {
 		w.Header().Set("Retry-After", contactRetryAfter(&contactRateLimitError{RetryAfter: retry}))
 		h.logContactBlock(r, "banned")
-		SendAPIResponseError(w, http.StatusTooManyRequests, "RATE_LIMITED", i18n.T(r.Context(), "errors.rate_limited"), nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "errors.rate_limited", nil)
 		return
 	}
 	var req ContactRequest
@@ -1822,13 +1831,13 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
 		h.logContactBlock(r, "shape")
-		SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.T(r.Context(), "errors.bad_request"), nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		h.logContactBlock(r, "shape")
-		SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.T(r.Context(), "errors.bad_request"), nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	req.Website = strings.TrimSpace(req.Website)
@@ -1873,7 +1882,7 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 	}
 	if violation := contactFieldLengthViolation(req, securityMode); violation != nil {
 		h.logContactBlock(r, "shape")
-		SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", "Contact field exceeds the maximum length", map[string]any{
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{
 			"field": violation.Field, "rule": violation.Rule, "max_length": violation.MaxLength,
 		})
 		return
@@ -1887,7 +1896,7 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 	}
 	if result.Status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", result.Message)
-		SendAPIResponseError(w, result.Status, "RATE_LIMITED", i18n.T(r.Context(), "errors.rate_limited"), nil)
+		SendAPIResponseErrorForRequest(w, r, result.Status, "RATE_LIMITED", "errors.rate_limited", nil)
 		return
 	}
 	if result.Kind == "review" {
@@ -1901,7 +1910,7 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 		return
 	}
 	if result.Kind == "done" {
-		response := ContactResponse{Success: true, Message: i18n.T(r.Context(), "contact.success"), TrackingID: result.TrackingID}
+		response := ContactResponse{Success: true, Message: h.contactSuccessMessage(r.Context()), TrackingID: result.TrackingID}
 		if req.Type == "security" {
 			response.Message = translateRequest(r, "contact.report_received_body")
 		}
@@ -1918,27 +1927,21 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 		result.Status = http.StatusBadRequest
 	}
 	if result.Status == http.StatusServiceUnavailable {
-		SendAPIResponseError(w, result.Status, "CAPTCHA_UNAVAILABLE", i18n.T(r.Context(), "errors.maintenance_mode"), map[string]any{"form_token": result.FormToken})
+		SendAPIResponseErrorForRequest(w, r, result.Status, "CAPTCHA_UNAVAILABLE", "errors.maintenance_mode", map[string]any{"form_token": result.FormToken})
 		return
 	}
 	details := map[string]any{
 		"form_token": result.FormToken,
 		"captcha":    h.contactCaptchaDescriptor(result.CaptchaProvider, result.CaptchaQuestion, result.CaptchaToken),
 	}
-	message := result.Message
-	if message == "" {
-		message = i18n.T(r.Context(), "errors.bad_request")
+	SendAPIResponseErrorForRequest(w, r, result.Status, "VALIDATION_FAILED", "errors.bad_request", details)
+}
+
+func (h *PagesHandler) contactSuccessMessage(ctx context.Context) string {
+	if h.Config != nil && strings.TrimSpace(h.Config.Server.Pages.Contact.SuccessMessage) != "" {
+		return h.Config.Server.Pages.Contact.SuccessMessage
 	}
-	if result.Reason == "content" || result.Reason == "markup" {
-		message = "Your message could not be sent"
-	}
-	if result.Reason == "fill_time" || result.Reason == "replay" {
-		message = "Please wait a moment and submit again"
-	}
-	if result.Reason == "review" {
-		message = "Please read the details and confirm"
-	}
-	SendAPIResponseError(w, result.Status, "VALIDATION_FAILED", message, details)
+	return i18n.T(ctx, "contact.success")
 }
 
 type contactAPIReviewResponse struct {
@@ -2071,10 +2074,10 @@ func (h *PagesHandler) configuredContactCaptchaProvider() string {
 	if h.Config == nil {
 		return "simple"
 	}
-	provider := strings.ToLower(strings.TrimSpace(h.Config.Pages.Contact.Captcha))
+	provider := strings.ToLower(strings.TrimSpace(h.Config.Server.Pages.Contact.Captcha))
 	switch provider {
 	case "recaptcha", "hcaptcha":
-		if strings.TrimSpace(h.Config.Pages.Contact.CaptchaSiteKey) == "" || strings.TrimSpace(h.Config.Pages.Contact.CaptchaSecretKey) == "" {
+		if strings.TrimSpace(h.Config.Server.Pages.Contact.CaptchaSiteKey) == "" || strings.TrimSpace(h.Config.Server.Pages.Contact.CaptchaSecretKey) == "" {
 			return "simple"
 		}
 		return provider
@@ -2106,7 +2109,7 @@ func (h *PagesHandler) contactCaptchaDescriptor(provider, question, token string
 		return descriptor
 	}
 	if h.Config != nil {
-		descriptor.SiteKey = h.Config.Pages.Contact.CaptchaSiteKey
+		descriptor.SiteKey = h.Config.Server.Pages.Contact.CaptchaSiteKey
 	}
 	descriptor.Fallback = &ContactCaptcha{Provider: "simple", CaptchaID: token, Question: question}
 	return descriptor
@@ -2122,7 +2125,7 @@ func (h *PagesHandler) verifyContactCaptcha(r *http.Request, captchaID, answer, 
 	}
 	endpoint := ""
 	values := url.Values{}
-	values.Set("secret", h.Config.Pages.Contact.CaptchaSecretKey)
+	values.Set("secret", h.Config.Server.Pages.Contact.CaptchaSecretKey)
 	values.Set("response", strings.TrimSpace(responseToken))
 	switch provider {
 	case "recaptcha":
@@ -2230,11 +2233,24 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	resolved := config.ResolveContactRole(h.Config, "security")
 	appURL := strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/")
 	statusURL := appURL + "/server/security/report/" + url.PathEscape(trackingID) + "?token=" + url.QueryEscape(accessToken)
-	ack := translateRequest(r, "security.report_email_body", "tracking_id", trackingID, "status_url", statusURL)
-	if len(researcherKey) > 0 {
-		ack, err = encryptResearcherAcknowledgment(string(researcherKey), ack)
+	ackSubject, ackBody := "", ""
+	if h.EmailMgr != nil && h.EmailMgr.IsEnabled() {
+		appName := "IPGaze"
+		if h.Config != nil && strings.TrimSpace(h.Config.Server.Branding.Title) != "" {
+			appName = strings.TrimSpace(h.Config.Server.Branding.Title)
+		}
+		ackMessage := translateRequest(r, "security.report_email_body", "tracking_id", trackingID, "status_url", statusURL)
+		ackSubject, ackBody, err = h.EmailMgr.RenderLocalizedTemplate("security_report_ack", i18n.DetectLocale(r), map[string]string{
+			"app_name": appName, "tracking_id": trackingID, "status_url": statusURL, "message": ackMessage,
+		})
 		if err != nil {
-			ack = ""
+			ackBody = ""
+		}
+		if ackBody != "" && len(researcherKey) > 0 {
+			ackBody, err = encryptResearcherAcknowledgment(string(researcherKey), ackBody)
+			if err != nil {
+				ackBody = ""
+			}
 		}
 	}
 	var ciphertext []byte
@@ -2308,8 +2324,8 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		return "", err
 	}
 	rateReservation.commit()
-	if ack != "" && h.EmailMgr != nil && h.EmailMgr.IsEnabled() {
-		if sendErr := h.EmailMgr.SendDirect(&email.Message{To: []string{req.Email}, Subject: translateRequest(r, "security.report_email_subject", "tracking_id", trackingID), Body: ack}); sendErr != nil && h.SecurityLogger != nil {
+	if ackBody != "" && h.EmailMgr != nil && h.EmailMgr.IsEnabled() {
+		if sendErr := h.EmailMgr.SendDirect(&email.Message{To: []string{req.Email}, Subject: ackSubject, Body: ackBody, PlainTextOnly: true}); sendErr != nil && h.SecurityLogger != nil {
 			h.SecurityLogger("security.report_acknowledgment_failed tracking_id="+trackingID, h.clientIP(r))
 		}
 	}
@@ -2376,7 +2392,7 @@ func (h *PagesHandler) renderContactErrorMessage(w http.ResponseWriter, r *http.
 	}
 	data.CaptchaProvider, data.CaptchaQuestion, data.CaptchaToken = h.newContactCaptcha(r, time.Now())
 	if data.CaptchaProvider != "simple" && h.Config != nil {
-		data.CaptchaSiteKey = h.Config.Pages.Contact.CaptchaSiteKey
+		data.CaptchaSiteKey = h.Config.Server.Pages.Contact.CaptchaSiteKey
 	}
 	w.WriteHeader(status)
 	form := buildContactFormResponse()
@@ -2623,7 +2639,7 @@ func (h *PagesHandler) ServerSecurityThanksHandler(w http.ResponseWriter, r *htt
 func (h *PagesHandler) APIV1ServerSecurityThanksHandler(w http.ResponseWriter, r *http.Request) {
 	response, err := h.securityThanksResponse(r)
 	if err != nil {
-		SendAPIResponseError(w, http.StatusInternalServerError, "SERVER_ERROR", i18n.T(r.Context(), "errors.server_error"), nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "SERVER_ERROR", "errors.server_error", nil)
 		return
 	}
 	SendAPIResponseOK(w, response, nil)
@@ -2781,7 +2797,13 @@ func (h *PagesHandler) ServerSecurityReportHandler(w http.ResponseWriter, r *htt
 		h.renderErrorPage(w, r, http.StatusNotFound, i18n.T(r.Context(), "errors.not_found"))
 		return
 	}
-	status, err := security.ConsumeSecurityAccessToken(h.DB, trackingID, r.URL.Query().Get("token"), time.Now())
+	var status security.SecurityReportStatus
+	var err error
+	if r.Method == http.MethodHead {
+		status, err = security.ValidateSecurityAccessToken(h.DB, trackingID, r.URL.Query().Get("token"), time.Now())
+	} else {
+		status, err = security.ConsumeSecurityAccessToken(h.DB, trackingID, r.URL.Query().Get("token"), time.Now())
+	}
 	if err != nil {
 		h.renderErrorPage(w, r, http.StatusNotFound, i18n.T(r.Context(), "errors.not_found"))
 		return
@@ -3275,12 +3297,7 @@ func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWrite
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
-	tokenHash := sha256.Sum256([]byte(token))
-	var tokenID string
-	var ownerID, prefix string
-	err := h.DB.QueryRowContext(r.Context(), `SELECT id, owner_id, token_prefix FROM api_tokens
-		WHERE token_hash = ? AND kind = 'primary' AND revoked_at IS NULL
-	AND (expires_at IS NULL OR expires_at > strftime('%s', 'now'))`, hex.EncodeToString(tokenHash[:])).Scan(&tokenID, &ownerID, &prefix)
+	identity, err := h.findOwnerToken(r.Context(), token, "kind = 'primary'")
 	if errors.Is(err, sql.ErrNoRows) && h.TokenRestoreFailed != nil {
 		h.TokenRestoreFailed(r)
 	}
@@ -3288,9 +3305,8 @@ func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWrite
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
-	h.DB.MarkOwnerUsage(tokenID, ownerID, time.Now())
 	if h.TokenAuditLogger != nil {
-		h.TokenAuditLogger("token.restored", "web", ownerID, prefix)
+		h.TokenAuditLogger("token.restored", "web", identity.OwnerID, identity.Prefix)
 	}
 	h.setOwnerTokenCookie(w, r, token)
 	http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
@@ -3430,7 +3446,7 @@ func (h *PagesHandler) APIV1ServerPreferencesUpdateHandler(w http.ResponseWriter
 		}
 	}
 	if len(appliedNames) == 0 {
-		SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", "No valid preference values were supplied", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	SendAPIResponseOK(w, PreferencesResponse{

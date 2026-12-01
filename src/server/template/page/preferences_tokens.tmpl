@@ -12,7 +12,7 @@
   {{if eq .TokenAction "revoked"}}<p class="alert alert-success" role="status">{{t .Lang "preferences.tokens_revoke_primary_success"}}</p>{{end}}
   <h2 id="new-owner-token">{{t .Lang "preferences.tokens_new_heading"}}</h2>
   {{if eq .TokenAction "created"}}
-  <p class="alert alert-success" role="status">{{t .Lang "preferences.tokens_created_primary"}} <code class="copy-value">{{.NewToken}}</code><button type="button" class="copy-btn" data-copy="{{.NewToken}}" data-copied-label="{{t .Lang "common.copied"}}">{{t .Lang "common.copy"}}</button></p>
+  <p class="alert alert-success" role="status">{{t .Lang "preferences.tokens_created_primary"}} <code class="copy-value">{{.NewToken}}</code><button type="button" class="copy-btn" data-js-copy data-copy="{{.NewToken}}" data-copied-label="{{t .Lang "common.copied"}}">{{t .Lang "common.copy"}}</button></p>
   {{end}}
   <form method="POST" action="/server/preferences/token/create">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -36,11 +36,11 @@
 <section class="section-card" id="primary" data-token-section="primary" aria-labelledby="primary-token-heading">
     <h2 id="primary-token-heading">{{t .Lang "preferences.tokens_primary_heading"}} <span class="badge">{{t .Lang "preferences.tokens_active"}}</span></h2>
     {{if and .NewToken (or (eq .TokenAction "created") (eq .TokenAction "rotated"))}}
-    <p class="alert alert-success" role="status">{{t .Lang "preferences.tokens_created_primary"}} <code class="copy-value">{{.NewToken}}</code><button type="button" class="copy-btn" data-copy="{{.NewToken}}" data-copied-label="{{t .Lang "common.copied"}}">{{t .Lang "common.copy"}}</button></p>
+    <p class="alert alert-success" role="status">{{t .Lang "preferences.tokens_created_primary"}} <code class="copy-value">{{.NewToken}}</code><button type="button" class="copy-btn" data-js-copy data-copy="{{.NewToken}}" data-copied-label="{{t .Lang "common.copied"}}">{{t .Lang "common.copy"}}</button></p>
     {{end}}
     <p><code class="copy-value">{{if and .RevealToken (eq .RevealTokenID "")}}{{.RevealToken}}{{else}}{{.PrimaryMasked}}{{end}}</code></p>
     {{if and .RevealToken (eq .RevealTokenID "")}}
-    <button type="button" class="copy-btn" data-copy="{{.RevealToken}}" data-copied-label="{{t .Lang "common.copied"}}">{{t .Lang "common.copy"}}</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{.RevealToken}}" data-copied-label="{{t .Lang "common.copied"}}">{{t .Lang "common.copy"}}</button>
     <p class="alert alert-info" role="status">{{t .Lang "preferences.tokens_shown_once"}}</p>
     {{end}}
     <p>{{tf .Lang "preferences.tokens_primary_help" "resources" .ResourceLabelPlural}}</p>
@@ -69,10 +69,10 @@
       <p><span class="badge">{{t $.Lang (printf "preferences.tokens_status_%s" .Status)}}</span></p>
       {{if eq $.RevealTokenID .ID}}
       <p><code class="copy-value">{{$.RevealToken}}</code></p>
-      <button type="button" class="copy-btn" data-copy="{{$.RevealToken}}" data-copied-label="{{t $.Lang "common.copied"}}">{{t $.Lang "common.copy"}}</button>
+      <button type="button" class="copy-btn" data-js-copy data-copy="{{$.RevealToken}}" data-copied-label="{{t $.Lang "common.copied"}}">{{t $.Lang "common.copy"}}</button>
       <p class="alert alert-info" role="status">{{t $.Lang "preferences.tokens_shown_once"}}</p>
       {{else if eq $.NewTokenID .ID}}
-      <p class="alert alert-success" role="status">{{t $.Lang "preferences.tokens_created_linked"}} <code class="copy-value">{{$.NewToken}}</code><button type="button" class="copy-btn" data-copy="{{$.NewToken}}" data-copied-label="{{t $.Lang "common.copied"}}">{{t $.Lang "common.copy"}}</button></p>
+      <p class="alert alert-success" role="status">{{t $.Lang "preferences.tokens_created_linked"}} <code class="copy-value">{{$.NewToken}}</code><button type="button" class="copy-btn" data-js-copy data-copy="{{$.NewToken}}" data-copied-label="{{t $.Lang "common.copied"}}">{{t $.Lang "common.copy"}}</button></p>
       {{else}}
       <p><code class="copy-value">{{.Masked}}</code></p>
       {{end}}

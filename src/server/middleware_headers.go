@@ -27,7 +27,7 @@ func SecurityHeaderConfigFromApp(cfg *config.AppConfig) SecurityHeaderConfig {
 
 	applyHSTSConfig(&headerCfg, cfg.Web.HSTS)
 	applyCSPConfig(&headerCfg, cfg.Web.CSP)
-	applyContactCaptchaCSP(&headerCfg, cfg.Pages.Contact.Captcha)
+	applyContactCaptchaCSP(&headerCfg, cfg.Server.Pages.Contact.Captcha)
 	applyMiscHeaderConfig(&headerCfg, cfg.Web.Headers)
 	applyNELConfig(&headerCfg, cfg.Web.Headers.NEL)
 

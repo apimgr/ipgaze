@@ -10,11 +10,11 @@
   <h2 id="preferences-sync-export">{{t .Lang "preferences.export_heading"}}</h2>
   <div class="form-group">
     <label class="form-group-label" for="preferences-export-url">{{t .Lang "preferences.export_url_label"}}</label>
-    <div class="code-block"><pre><code class="copy-value" id="preferences-export-url">{{.PreferencesExportURL}}</code></pre><button type="button" class="copy-btn" data-copy="{{.PreferencesExportURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "preferences.copy_url_aria"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+    <div class="code-block"><pre><code class="copy-value" id="preferences-export-url">{{.PreferencesExportURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="{{.PreferencesExportURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "preferences.copy_url_aria"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
   </div>
   <div class="form-group">
     <label class="form-group-label" for="preferences-export-code">{{t .Lang "preferences.export_code_label"}}</label>
-    <div class="code-block"><pre><code class="copy-value" id="preferences-export-code">{{.PreferencesExportCode}}</code></pre><button type="button" class="copy-btn" data-copy="{{.PreferencesExportCode}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "preferences.copy_code_aria"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
+    <div class="code-block"><pre><code class="copy-value" id="preferences-export-code">{{.PreferencesExportCode}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="{{.PreferencesExportCode}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "preferences.copy_code_aria"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
   </div>
 </section>
 <section class="section-card" aria-labelledby="preferences-sync-import">

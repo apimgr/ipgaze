@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">CasjaysDev IPGaze icon</title>
+  <desc id="desc">A cyan technical globe with a faceted C emblem and an amber location pin, framed by CasjaysDev and IPGAZE lettering.</desc>
+  <defs>
+    <radialGradient id="field" cx="50%" cy="46%" r="70%">
+      <stop offset="0" stop-color="#071b36"/>
+      <stop offset=".72" stop-color="#030b1c"/>
+      <stop offset="1" stop-color="#01030b"/>
+    </radialGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9af2ff"/>
+      <stop offset=".42" stop-color="#19c4f2"/>
+      <stop offset="1" stop-color="#0870cf"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#26b4ed"/>
+      <stop offset="1" stop-color="#07529e"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#ffe3a2"/>
+      <stop offset=".45" stop-color="#ffb84f"/>
+      <stop offset="1" stop-color="#ee7a22"/>
+    </linearGradient>
+    <filter id="glow" x="-.4" y="-.4" width="1.8" height="1.8">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <circle cx="512" cy="512" r="486" fill="url(#field)" stroke="#11608f" stroke-width="8"/>
+  <circle cx="512" cy="512" r="463" fill="none" stroke="#0a2949" stroke-width="16"/>
+  <circle cx="512" cy="512" r="448" fill="none" stroke="#2386b5" stroke-width="3"/>
+  <circle cx="512" cy="512" r="428" fill="none" stroke="#123653" stroke-width="9"/>
+  <circle cx="512" cy="512" r="401" fill="none" stroke="#31536d" stroke-width="2"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M 90 384 A 446 446 0 0 1 163 210" stroke="#11c5f2" stroke-width="7"/>
+    <path d="M 861 211 A 446 446 0 0 1 934 384" stroke="#11c5f2" stroke-width="7"/>
+    <path d="M 90 640 A 446 446 0 0 0 163 814" stroke="#ffad43" stroke-width="6"/>
+    <path d="M 861 813 A 446 446 0 0 0 934 640" stroke="#ffad43" stroke-width="6"/>
+  </g>
+  <g fill="#25c6f2">
+    <circle cx="88" cy="512" r="9"/><circle cx="936" cy="512" r="9"/>
+    <circle cx="212" cy="212" r="7"/><circle cx="812" cy="212" r="7"/>
+    <circle cx="212" cy="812" r="7"/><circle cx="812" cy="812" r="7"/>
+  </g>
+  <g fill="#ffb64e">
+    <circle cx="212" cy="300" r="8"/><circle cx="812" cy="300" r="8"/>
+    <circle cx="212" cy="724" r="8"/><circle cx="812" cy="724" r="8"/>
+  </g>
+  <circle cx="512" cy="512" r="307" fill="#04152e" stroke="#155983" stroke-width="5"/>
+  <circle cx="512" cy="512" r="261" fill="none" stroke="#12466e" stroke-width="3"/>
+  <g fill="none" stroke="#16739f" stroke-width="4" opacity=".8">
+    <circle cx="512" cy="512" r="220"/>
+    <ellipse cx="512" cy="512" rx="147" ry="220"/>
+    <ellipse cx="512" cy="512" rx="87" ry="220"/>
+    <path d="M 292 512h440 M 315 430c114 78 280 78 394 0 M 315 594c114-78 280-78 394 0"/>
+  </g>
+  <g fill="none" stroke="#15a9dc" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 294 500h-44l-20-20 M 730 572h44l20 20 M 340 690l-24 24h-26 M 686 330l24-24h28"/>
+  </g>
+  <g fill="#70e8ff">
+    <circle cx="230" cy="480" r="7"/><circle cx="794" cy="592" r="7"/>
+    <circle cx="290" cy="714" r="7"/><circle cx="738" cy="306" r="7"/>
+  </g>
+  <path d="M 594 392 A 145 145 0 1 0 594 632" fill="none" stroke="#020917" stroke-width="104" stroke-linecap="round"/>
+  <path d="M 594 392 A 145 145 0 1 0 594 632" fill="none" stroke="url(#cyan)" stroke-width="76" stroke-linecap="round" filter="url(#glow)"/>
+  <path d="M 589 401 A 132 132 0 1 0 589 623" fill="none" stroke="#b5f6ff" stroke-width="8" stroke-linecap="round" opacity=".9"/>
+  <g stroke="#e5fbff" stroke-width="3" stroke-linejoin="round">
+    <path d="M 470 450 512 426 554 450 512 475Z" fill="#d7f8ff"/>
+    <path d="M 470 450 512 475 512 531 470 507Z" fill="#218fd0"/>
+    <path d="M 512 475 554 450 554 507 512 531Z" fill="#075ba8"/>
+  </g>
+  <path d="M 646 410c-34 0-58 25-58 57 0 43 58 109 58 109s58-66 58-109c0-32-24-57-58-57Z" fill="url(#amber)" stroke="#ffe3aa" stroke-width="5" filter="url(#glow)"/>
+  <circle cx="646" cy="467" r="26" fill="#061b35" stroke="#fff0c9" stroke-width="4"/>
+  <circle cx="646" cy="467" r="9" fill="#35c9f2"/>
+  <g fill="#f4fbff" stroke="#031126" stroke-width="5" paint-order="stroke" font-family="DejaVu Sans, Arial, sans-serif" font-weight="700">
+    <text x="340.63" y="117.62" transform="rotate(-23.49 340.63 117.62)" font-size="54">C</text>
+    <text x="380.89" y="102.48" transform="rotate(-17.75 380.89 102.48)" font-size="54">a</text>
+    <text x="418.80" y="92.22" transform="rotate(-12.52 418.80 92.22)" font-size="54">s</text>
+    <text x="448.61" y="86.70" transform="rotate(-8.48 448.61 86.70)" font-size="54">j</text>
+    <text x="480.89" y="83.13" transform="rotate(-4.15 480.89 83.13)" font-size="54">a</text>
+    <text x="521.68" y="82.11" transform="rotate(1.29 521.68 82.11)" font-size="54">y</text>
+    <text x="560.25" y="84.72" transform="rotate(6.44 560.25 84.72)" font-size="54">s</text>
+    <text x="603.14" y="91.77" transform="rotate(12.24 603.14 91.77)" font-size="54">D</text>
+    <text x="647.23" y="103.82" transform="rotate(18.33 647.23 103.82)" font-size="54">e</text>
+    <text x="685.40" y="118.51" transform="rotate(23.78 685.40 118.51)" font-size="54">v</text>
+    <text x="387.38" y="923.54" transform="rotate(16.85 387.38 923.54)" font-size="61">I</text>
+    <text x="424.87" y="933.08" transform="rotate(11.69 424.87 933.08)" font-size="61">P</text>
+    <text x="476.69" y="940.55" transform="rotate(4.71 476.69 940.55)" font-size="61">G</text>
+    <text x="530.28" y="941.61" transform="rotate(-2.44 530.28 941.61)" font-size="61">A</text>
+    <text x="580.70" y="936.48" transform="rotate(-9.19 580.70 936.48)" font-size="61">Z</text>
+    <text x="627.52" y="926.19" transform="rotate(-15.58 627.52 926.19)" font-size="61">E</text>
+  </g>
+</svg>

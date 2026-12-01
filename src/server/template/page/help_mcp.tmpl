@@ -15,12 +15,12 @@
   <p>{{t .Lang "api_help.mcp_endpoint_body"}}</p>
   <div class="code-block">
     <pre><code class="copy-value">{{.URL}}</code></pre>
-    <button type="button" class="copy-btn" data-copy="{{.URL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}">{{t .Lang "common.copy"}}</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{.URL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}">{{t .Lang "common.copy"}}</button>
   </div>
   {{range .Aliases}}
   <div class="code-block">
     <pre><code class="copy-value">{{.}}</code></pre>
-    <button type="button" class="copy-btn" data-copy="{{.}}" data-copied-label="{{t $.Lang "common.copied"}}" aria-label="{{t $.Lang "common.copy"}}">{{t $.Lang "common.copy"}}</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{.}}" data-copied-label="{{t $.Lang "common.copied"}}" aria-label="{{t $.Lang "common.copy"}}">{{t $.Lang "common.copy"}}</button>
   </div>
   {{end}}
   <p>{{t .Lang "api_help.mcp_select_url"}}</p>
@@ -35,7 +35,7 @@
   <h3>{{t .Lang "api_help.mcp_claude_code"}}</h3>
   <div class="code-block">
     <pre><code>claude mcp add --transport http {{.ProjectName}} {{.URL}} --header "Authorization: Bearer $MCP_TOKEN"</code></pre>
-    <button type="button" class="copy-btn" data-copy="claude mcp add --transport http {{.ProjectName}} {{.URL}} --header &quot;Authorization: Bearer $MCP_TOKEN&quot;" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}">{{t .Lang "common.copy"}}</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="claude mcp add --transport http {{.ProjectName}} {{.URL}} --header &quot;Authorization: Bearer $MCP_TOKEN&quot;" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}">{{t .Lang "common.copy"}}</button>
   </div>
   <h3>{{t .Lang "api_help.mcp_generic_config"}}</h3>
   <div class="code-block">
@@ -50,7 +50,7 @@
     }
   }
 }</code></pre>
-    <button type="button" class="copy-btn" data-copy="{&#34;mcpServers&#34;:{&#34;{{.ProjectName}}&#34;:{&#34;type&#34;:&#34;http&#34;,&#34;url&#34;:&#34;{{.URL}}&#34;,&#34;headers&#34;:{&#34;Authorization&#34;:&#34;Bearer $MCP_TOKEN&#34;}}}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}">{{t .Lang "common.copy"}}</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{&#34;mcpServers&#34;:{&#34;{{.ProjectName}}&#34;:{&#34;type&#34;:&#34;http&#34;,&#34;url&#34;:&#34;{{.URL}}&#34;,&#34;headers&#34;:{&#34;Authorization&#34;:&#34;Bearer $MCP_TOKEN&#34;}}}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}">{{t .Lang "common.copy"}}</button>
   </div>
   <h3>{{t .Lang "api_help.mcp_verify"}}</h3>
   <div class="code-block">
@@ -59,9 +59,9 @@
   -H 'Accept: application/json, text/event-stream' \
   -H "Authorization: Bearer $MCP_TOKEN" \
   -H 'MCP-Protocol-Version: 2026-07-28' \
-  -H 'Mcp-Method: initialize' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"ipgaze-check","version":"1.0.0"}}}'</code></pre>
-    <button type="button" class="copy-btn" data-copy="curl -q -LSsf -X POST '{{.URL}}' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H &quot;Authorization: Bearer $MCP_TOKEN&quot; -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: initialize' --data '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;initialize&quot;,&quot;params&quot;:{&quot;protocolVersion&quot;:&quot;2026-07-28&quot;,&quot;capabilities&quot;:{},&quot;clientInfo&quot;:{&quot;name&quot;:&quot;ipgaze-check&quot;,&quot;version&quot;:&quot;1.0.0&quot;}}}'" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}">{{t .Lang "common.copy"}}</button>
+  -H 'Mcp-Method: tools/list' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}'</code></pre>
+    <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -X POST '{{.URL}}' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H &quot;Authorization: Bearer $MCP_TOKEN&quot; -H 'MCP-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/list' --data '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;tools/list&quot;,&quot;_meta&quot;:{&quot;io.modelcontextprotocol/protocolVersion&quot;:&quot;2026-07-28&quot;,&quot;io.modelcontextprotocol/clientCapabilities&quot;:{}}}}}'" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}">{{t .Lang "common.copy"}}</button>
   </div>
 </section>
 <section class="section-card" aria-labelledby="tools">

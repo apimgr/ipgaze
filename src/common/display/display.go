@@ -1,6 +1,7 @@
 package display
 
 import (
+	"io"
 	"os"
 	"runtime"
 	"strconv"
@@ -230,21 +231,15 @@ func (e *DisplayEnv) IsHeadless() bool {
 	return e.Mode == DisplayModeHeadless
 }
 
-// IsDumbTerminal returns true when TERM=dumb, meaning no ANSI support.
+// IsDumbTerminal returns true when TERM=dumb, meaning terminal controls are unavailable.
 func (e *DisplayEnv) IsDumbTerminal() bool {
 	return e.TerminalType == "dumb"
 }
 
-// CanUseANSI returns true when ANSI escape sequences (cursor movement, clear screen, etc.)
-// are safe to use. Returns false for dumb terminals, NO_COLOR, and non-interactive stdout.
+// CanUseANSI returns true when terminal-control sequences are safe to use.
+// Color and emoji preferences are resolved separately.
 func CanUseANSI(e *DisplayEnv) bool {
-	if e.IsDumbTerminal() {
-		return false
-	}
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-	return e.IsTerminal
+	return e.IsTerminal && !e.IsDumbTerminal()
 }
 
 // SupportsTUI returns true if terminal supports TUI features.
@@ -254,17 +249,19 @@ func (e *DisplayEnv) SupportsTUI() bool {
 
 // SupportsColor returns true if terminal supports ANSI colors
 func (e *DisplayEnv) SupportsColor() bool {
-	if e.Mode == DisplayModeHeadless || e.Mode == DisplayModeCLI {
+	if !e.IsTerminal {
 		return false
 	}
 	if e.TerminalType == "dumb" {
 		return false
 	}
-	// Check NO_COLOR environment variable (https://no-color.org/)
+	if cfgColor, _ := configPrefs(); cfgColor != nil {
+		return *cfgColor
+	}
 	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
-	return e.IsTerminal
+	return true
 }
 
 // outputPrefs holds the config-file `output.color` / `output.emoji` values,
@@ -295,31 +292,51 @@ func configPrefs() (color, emoji *bool) {
 
 // ColorEnabled returns true when ANSI color output should be used.
 // colorFlag is the value of the --color CLI flag: "yes", "no", or "auto" (default).
-// Priority order: CLI flag > config file > NO_COLOR env > auto-detect.
+// Priority: non-terminal, CLI no, TERM=dumb, CLI yes, config, NO_COLOR, auto.
 func ColorEnabled(colorFlag string) bool {
-	switch colorFlag {
-	case "yes", "always":
-		return true
-	case "no", "never":
+	return ColorEnabledFor(colorFlag, os.Stdout)
+}
+
+// ColorEnabledFor applies the color preference to the terminal attached to w.
+// Non-file writers use stdout's terminal state because their destination is
+// not directly detectable.
+func ColorEnabledFor(colorFlag string, w io.Writer) bool {
+	file, ok := w.(*os.File)
+	if !ok {
+		return ColorEnabled(colorFlag)
+	}
+	return colorEnabled(colorFlag, term.IsTerminal(int(file.Fd())))
+}
+
+func colorEnabled(colorFlag string, isTerminal bool) bool {
+	if !isTerminal {
 		return false
+	}
+	if colorFlag == "no" {
+		return false
+	}
+	if os.Getenv("TERM") == "dumb" {
+		return colorFlag == "yes"
+	}
+	if colorFlag == "yes" {
+		return true
 	}
 	if cfgColor, _ := configPrefs(); cfgColor != nil {
 		return *cfgColor
 	}
-	// NO_COLOR (any non-empty value) and TERM=dumb disable color output
-	if os.Getenv("NO_COLOR") != "" {
-		return false
-	}
-	if os.Getenv("TERM") == "dumb" {
-		return false
-	}
-	// Auto-detect: color only when stdout is a real terminal
-	return term.IsTerminal(int(os.Stdout.Fd()))
+	return os.Getenv("NO_COLOR") == ""
 }
 
 // EmojiEnabled returns true when emoji/Unicode extended characters should be used.
 // TERM=dumb always disables emoji; an explicit config value overrides NO_COLOR.
 func EmojiEnabled() bool {
+	return emojiEnabled(term.IsTerminal(int(os.Stdout.Fd())))
+}
+
+func emojiEnabled(isTerminal bool) bool {
+	if !isTerminal {
+		return false
+	}
 	if os.Getenv("TERM") == "dumb" {
 		return false
 	}

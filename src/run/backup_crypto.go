@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/term"
@@ -240,7 +241,7 @@ func resolveBackupEncryptionPassword(cfg *config.AppConfig, interactive bool) (s
 	case encConfigured && interactive:
 		// The CLI always prompts interactively when encryption is configured;
 		// per AI.md PART 21 there is no password flag.
-		pw, err := promptBackupPassword("Backup encryption password: ")
+		pw, err := promptBackupPassword(i18n.Translate(activeOutputLanguage, "cli.backup_encryption_password_prompt"))
 		if err != nil {
 			return "", err
 		}

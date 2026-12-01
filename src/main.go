@@ -4,18 +4,25 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/run"
 )
 
 func main() {
 	run.ConfigureBuildInfo(Version, CommitID, BuildDate, BuildEpoch, OfficialSite)
 	run.RegisterFlags(flag.CommandLine)
+	flag.CommandLine.SetOutput(io.Discard)
 	args := run.RewriteBareUpdateArgs(os.Args[1:])
 	if err := flag.CommandLine.Parse(args); err != nil {
-		fmt.Fprintf(os.Stderr, "invalid command line: %v\n", err)
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_invalid_command", "error", err.Error()))
+		os.Exit(64)
+	}
+	if color := run.ColorMode(); !run.ValidColorMode(color) {
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.color_invalid", "value", color))
 		os.Exit(64)
 	}
 	if run.HandleEarlyFlags(filepath.Base(os.Args[0])) {
@@ -23,7 +30,7 @@ func main() {
 	}
 	cfg, err := run.BuildConfig()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "load configuration: %v\n", err)
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_load_configuration", "error", err.Error()))
 		os.Exit(78)
 	}
 	// Copy linker-provided values into the runtime config before startup.
@@ -35,7 +42,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := run.Run(ctx, cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "ipgaze: %v\n", err)
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_runtime", "error", err.Error()))
 		os.Exit(run.ExitCode(err, 1))
 	}
 }

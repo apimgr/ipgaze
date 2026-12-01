@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/blocklist"
@@ -30,6 +31,7 @@ func TestReloadRuntimeConfigRebuildsActiveHandler(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.BaseURL = "/nested"
 	cfg.Server.Token = "reload-token"
+	cfg.Server.Pages.Help.MCP = "Reloaded MCP project guidance."
 	srv.ReloadRuntimeConfig(cfg, cfg.Server.BaseURL)
 
 	if reflect.ValueOf(srv.router).Pointer() == previousRouter {
@@ -40,6 +42,14 @@ func TestReloadRuntimeConfigRebuildsActiveHandler(t *testing.T) {
 	}
 	if !srv.ValidateOperatorToken("reload-token") {
 		t.Fatal("runtime config reload did not refresh the operator token hash")
+	}
+	if srv.PagesHandler.Config != cfg {
+		t.Fatal("runtime config reload did not update public page configuration")
+	}
+	helpResponse := httptest.NewRecorder()
+	srv.PagesHandler.APIV1ServerMCPHelpHandler(helpResponse, httptest.NewRequest("GET", "/api/v1/server/help/mcp", nil))
+	if !strings.Contains(helpResponse.Body.String(), "Reloaded MCP project guidance.") {
+		t.Error("runtime config reload did not update MCP project help content")
 	}
 	if stableHandler == nil {
 		t.Fatal("Handler returned a nil stable dispatcher")

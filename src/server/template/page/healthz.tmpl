@@ -27,6 +27,21 @@
   <p class="auto-refresh">{{t .Lang "healthz.refreshing_in_prefix"}} <span id="healthz-countdown">30</span>s</p>
 </section>
 
+{{if .Health.Maintenance}}
+<section class="section-card" aria-labelledby="healthz-maintenance-heading">
+  <h2 id="healthz-maintenance-heading">{{t .Lang "healthz.maintenance_label"}}</h2>
+  <p>{{.Health.Maintenance.Message}}</p>
+  <dl class="info-list">
+    <dt>{{t .Lang "healthz.reason_label"}}:</dt><dd>{{.Health.Maintenance.Reason}}</dd>
+    <dt>{{t .Lang "healthz.since_label"}}:</dt><dd><time datetime="{{.Health.Maintenance.Since}}">{{.Health.Maintenance.Since}}</time></dd>
+    <dt>{{t .Lang "healthz.recovery_label"}}:</dt><dd>{{if .Health.Maintenance.SelfHealing.Exhausted}}{{t .Lang "healthz.recovery_exhausted"}}{{else}}{{t .Lang "healthz.recovery_retrying"}}{{end}}</dd>
+    <dt>{{t .Lang "healthz.attempts_label"}}:</dt><dd>{{.Health.Maintenance.SelfHealing.Attempts}}</dd>
+    {{with .Health.Maintenance.SelfHealing.LastAttempt}}<dt>{{t $.Lang "healthz.last_attempt_label"}}:</dt><dd>{{.}}</dd>{{end}}
+    {{with .Health.Maintenance.SelfHealing.NextAttempt}}<dt>{{t $.Lang "healthz.next_attempt_label"}}:</dt><dd>{{.}}</dd>{{end}}
+  </dl>
+</section>
+{{end}}
+
 <section class="section-card" aria-labelledby="healthz-section-1">
   <h2 id="healthz-section-1">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2>
   <dl class="info-list">
@@ -54,7 +69,7 @@
       {{if and .Health.Features.Tor.Enabled .Health.Features.Tor.Running}}
       <div class="code-block">
         <code class="code-content onion-address">{{.Health.Features.Tor.Hostname}}</code>
-        <button type="button" class="copy-btn" data-copy="{{.Health.Features.Tor.Hostname}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy_onion_aria"}}">
+        <button type="button" class="copy-btn" data-js-copy data-copy="{{.Health.Features.Tor.Hostname}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy_onion_aria"}}">
           <span class="copy-icon" aria-hidden="true">📋</span>
           <span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span>
         </button>
@@ -69,7 +84,7 @@
       {{if .Health.Features.I2P.Running}}
       <div class="code-block">
         <code class="code-content i2p-address">{{.Health.Features.I2P.Hostname}}</code>
-        <button type="button" class="copy-btn" data-copy="{{.Health.Features.I2P.Hostname}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy_i2p_aria"}}">
+        <button type="button" class="copy-btn" data-js-copy data-copy="{{.Health.Features.I2P.Hostname}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy_i2p_aria"}}">
           <span class="copy-icon" aria-hidden="true">📋</span>
           <span class="copy-text" aria-live="polite">{{t .Lang "common.copy"}}</span>
         </button>

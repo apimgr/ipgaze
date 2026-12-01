@@ -10,6 +10,14 @@ on:
 permissions:
   contents: read
 
+env:
+  PROJECT_NAME: ipgaze
+  PROJECT_ORG: apimgr
+  INTERNAL_NAME: ipgaze
+  PROJECT_TMP_DIR: /root/.local/tmp/apimgr/ipgaze
+  GOMODCACHE: /root/.local/tmp/apimgr/ipgaze/go/mod
+  GOCACHE: /root/.local/tmp/apimgr/ipgaze/go/build
+
 concurrency:
   group: ${{ forgejo.workflow }}-${{ forgejo.ref }}
   cancel-in-progress: true

@@ -34,7 +34,7 @@ type BannerPrintConfig struct {
 	// URLs (e.g. ["https://example.com", "http://abc.onion"]) — never a raw
 	// wildcard bind address such as 0.0.0.0 or [::].
 	URLs []string
-	// ColorFlag is the --color flag value: "always", "never", or "auto" (default)
+	// ColorFlag is the --color flag value: "yes", "no", or "auto" (default).
 	ColorFlag string
 	// StartedAt is the time the server started. Zero value prints the current time.
 	StartedAt time.Time

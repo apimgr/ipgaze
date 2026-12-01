@@ -49,8 +49,8 @@ func TestRobotsTxtHandler(t *testing.T) {
 	if !strings.Contains(body, "Allow: /") {
 		t.Errorf("body missing Allow: /: %q", body)
 	}
-	if !strings.Contains(body, "Disallow: /debug") {
-		t.Errorf("body missing Disallow: /debug: %q", body)
+	if strings.Contains(body, "Disallow:") {
+		t.Errorf("default robots policy must not disallow paths: %q", body)
 	}
 }
 
@@ -248,10 +248,14 @@ func TestServiceWorkerHandler_SpecContract(t *testing.T) {
 		"cache.addAll(PRECACHE_ASSETS)",
 		"response.headers.get('X-Offline-Cache') === 'public'",
 		"return cache.delete(event.request)",
+		"caches.open(CACHE_NAME).then(function(cache) { return cache.match(event.request); })",
 		"const STRINGS_CACHE = 'ipgaze-offline-strings'",
 		"cache.match('/offline-strings.json')",
 		"function offlineFallbackResponse()",
 		"new Response(",
+	}
+	if strings.Contains(body, "caches.match(event.request)") {
+		t.Error("service worker reads a request from a cache belonging to another version")
 	}
 	for _, want := range required {
 		if !strings.Contains(body, want) {

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/apimgr/ipgaze/src/tor"
@@ -171,8 +170,7 @@ func (s *Server) torControlEndpoint(method string, fn func(http.ResponseWriter, 
 
 // torControlNotFound writes the same generic 404 an unknown path produces.
 func torControlNotFound(w http.ResponseWriter, r *http.Request) {
-	handler.SendAPIResponseError(w, http.StatusNotFound, "NOT_FOUND",
-		i18n.T(r.Context(), "errors.not_found"), nil)
+	handler.SendAPIResponseErrorForRequest(w, r, http.StatusNotFound, "NOT_FOUND", "errors.not_found", nil)
 }
 
 // decodeTorControlRequest reads the optional JSON body of a control request.
@@ -206,22 +204,19 @@ func decodeTorControlRequest(r *http.Request) (torControlRequest, error) {
 }
 
 func torControlConfirmationRequired(w http.ResponseWriter, r *http.Request) {
-	handler.SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED",
-		i18n.T(r.Context(), "errors.required"), map[string]any{"field": "confirm"})
+	handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "confirm"})
 }
 
 // torControlBadRequest reports a malformed or rejected control request,
 // keeping the specific reason in details for the local CLI caller.
 func torControlBadRequest(w http.ResponseWriter, r *http.Request, reason string) {
-	handler.SendAPIResponseError(w, http.StatusBadRequest, "BAD_REQUEST",
-		i18n.T(r.Context(), "errors.bad_request"), map[string]any{"reason": reason})
+	handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", map[string]any{"reason": reason})
 }
 
 // torControlFailed reports a control operation that could not be completed,
 // keeping the specific reason in details for the local CLI caller.
 func torControlFailed(w http.ResponseWriter, r *http.Request, reason string) {
-	handler.SendAPIResponseError(w, http.StatusInternalServerError, "SERVER_ERROR",
-		i18n.T(r.Context(), "errors.server_error"), map[string]any{"reason": reason})
+	handler.SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "SERVER_ERROR", "errors.server_error", map[string]any{"reason": reason})
 }
 
 // torStatusHandler serves GET /server/tor/status.
@@ -319,18 +314,17 @@ func torVanityStartHandler(w http.ResponseWriter, r *http.Request, tc TorControl
 	}
 	prefix := strings.TrimSpace(req.Prefix)
 	if err := tor.ValidateVanityPrefix(prefix); err != nil {
-		handler.SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.T(r.Context(), "errors.bad_request"), map[string]any{"field": "prefix", "reason": err.Error()})
+		handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "prefix", "reason": err.Error()})
 		return
 	}
 	if err := tc.StartVanitySearch(prefix, req.Workers); err != nil {
 		// One search at a time (AI.md PART 31.1): a second start is a
 		// conflict, not a malformed request.
 		if errors.Is(err, tor.ErrVanitySearchRunning) {
-			handler.SendAPIResponseError(w, http.StatusConflict, "CONFLICT",
-				i18n.T(r.Context(), "errors.conflict"), map[string]any{"prefix": tc.VanitySearchStatus().Prefix})
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", map[string]any{"prefix": tc.VanitySearchStatus().Prefix})
 			return
 		}
-		handler.SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.T(r.Context(), "errors.bad_request"), map[string]any{"field": "prefix", "reason": err.Error()})
+		handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "prefix", "reason": err.Error()})
 		return
 	}
 	status := tc.VanitySearchStatus()
@@ -372,11 +366,11 @@ func torVanityApplyHandler(w http.ResponseWriter, r *http.Request, tc TorControl
 					candidates = append(candidates, candidate)
 				}
 			}
-			handler.SendAPIResponseError(w, http.StatusConflict, "CONFLICT", i18n.T(r.Context(), "errors.conflict"), map[string]any{"candidates": candidates})
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", map[string]any{"candidates": candidates})
 			return
 		}
 		if strings.Contains(err.Error(), "no vanity candidates") || strings.Contains(err.Error(), "no vanity candidate matches") || (strings.Contains(err.Error(), "candidate") && strings.Contains(err.Error(), "not found")) {
-			handler.SendAPIResponseError(w, http.StatusNotFound, "NOT_FOUND", i18n.T(r.Context(), "errors.not_found"), nil)
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusNotFound, "NOT_FOUND", "errors.not_found", nil)
 			return
 		}
 		torControlFailed(w, r, err.Error())
@@ -398,12 +392,12 @@ func torImportKeysHandler(w http.ResponseWriter, r *http.Request, tc TorControll
 	}
 	path := strings.TrimSpace(req.Path)
 	if path == "" || !filepath.IsAbs(path) {
-		handler.SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.T(r.Context(), "errors.bad_request"), map[string]any{"field": "path", "reason": "import path must be absolute"})
+		handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "path", "reason": "import path must be absolute"})
 		return
 	}
 	address, err := tc.ImportKeys(path)
 	if err != nil {
-		handler.SendAPIResponseError(w, http.StatusBadRequest, "VALIDATION_FAILED", i18n.T(r.Context(), "errors.bad_request"), map[string]any{"field": "path", "reason": err.Error()})
+		handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "path", "reason": err.Error()})
 		return
 	}
 	handler.SendAPIResponseOK(w, torActionResponse{OnionAddress: address}, nil)

@@ -17,7 +17,7 @@ import (
 
 // restartRequiredPrefixes lists dot-notation config key prefixes that require
 // a full process restart. Other changed keys are classified as hot or graceful
-// reloads by categorizeReloadChanges. Only the TLS listener fields and database
+// reloads by categorizeReloadChanges. Listener and database
 // settings require restart; ACME settings are read on the next issuance or renewal.
 // The unrooted aliases retain the spec's documented key forms. Tor is hot-reloaded
 // by restarting only its child process in the run callback.
@@ -457,7 +457,7 @@ func requiresGracefulReload(setting string) bool {
 		return true
 	}
 	switch setting {
-	case "server.limits.read_timeout", "server.limits.write_timeout", "server.limits.idle_timeout",
+	case "server.limits.max_active_requests", "server.limits.read_timeout", "server.limits.write_timeout", "server.limits.idle_timeout",
 		"server.timeouts.read", "server.timeouts.write", "server.timeouts.idle":
 		return true
 	default:

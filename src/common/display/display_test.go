@@ -93,7 +93,7 @@ func TestCanUseANSI(t *testing.T) {
 		want    bool
 	}{
 		{"dumb terminal", &DisplayEnv{TerminalType: "dumb", IsTerminal: true}, "", false},
-		{"no_color set", &DisplayEnv{TerminalType: "xterm", IsTerminal: true}, "1", false},
+		{"no_color does not disable terminal controls", &DisplayEnv{TerminalType: "xterm", IsTerminal: true}, "1", true},
 		{"not a tty", &DisplayEnv{TerminalType: "xterm", IsTerminal: false}, "", false},
 		{"tty and no dumb/no_color", &DisplayEnv{TerminalType: "xterm", IsTerminal: true}, "", true},
 	}
@@ -128,21 +128,30 @@ func TestSupportsTUI(t *testing.T) {
 // TestSupportsColor exercises SupportsColor across mode, TERM, NO_COLOR, and
 // IsTerminal combinations.
 func TestSupportsColor(t *testing.T) {
+	SetOutputPreferences(nil, nil)
+	t.Cleanup(func() { SetOutputPreferences(nil, nil) })
 	tests := []struct {
 		name    string
 		env     DisplayEnv
 		noColor string
 		want    bool
 	}{
-		{"headless mode", DisplayEnv{Mode: DisplayModeHeadless, IsTerminal: true}, "", false},
-		{"cli mode", DisplayEnv{Mode: DisplayModeCLI, IsTerminal: true}, "", false},
+		{"headless mode", DisplayEnv{Mode: DisplayModeHeadless, IsTerminal: false}, "", false},
+		{"cli mode", DisplayEnv{Mode: DisplayModeCLI, IsTerminal: true}, "", true},
 		{"tui dumb term", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: true, TerminalType: "dumb"}, "", false},
 		{"tui no-color env", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: true, TerminalType: "xterm"}, "1", false},
+		{"configured color overrides no-color", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: true, TerminalType: "xterm"}, "1", true},
 		{"tui not a tty", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: false, TerminalType: "xterm"}, "", false},
 		{"gui not a tty", DisplayEnv{Mode: DisplayModeGUI, IsTerminal: false, TerminalType: "xterm"}, "", false},
 	}
 	for _, tt := range tests {
 		t.Setenv("NO_COLOR", tt.noColor)
+		if tt.name == "configured color overrides no-color" {
+			forceColor := true
+			SetOutputPreferences(&forceColor, nil)
+		} else {
+			SetOutputPreferences(nil, nil)
+		}
 		env := tt.env
 		if got := env.SupportsColor(); got != tt.want {
 			t.Errorf("%s: SupportsColor() = %v, want %v", tt.name, got, tt.want)
@@ -150,47 +159,37 @@ func TestSupportsColor(t *testing.T) {
 	}
 }
 
-// TestColorEnabled covers the colorFlag priority chain and NO_COLOR / TERM=dumb
-// environment variables. Tests avoid relying on whether stdout is a TTY in CI.
+// TestColorEnabled covers terminal, flag, config and environment precedence.
 func TestColorEnabled(t *testing.T) {
+	SetOutputPreferences(nil, nil)
+	t.Cleanup(func() { SetOutputPreferences(nil, nil) })
+	forceOn := true
+	forceOff := false
 	tests := []struct {
-		name      string
-		colorFlag string
-		noColor   string
-		term      string
-		want      bool
+		name        string
+		colorFlag   string
+		noColor     string
+		term        string
+		isTerminal  bool
+		configColor *bool
+		want        bool
 	}{
-		{"flag yes", "yes", "", "", true},
-		{"flag always", "always", "", "", true},
-		{"flag no", "no", "", "", false},
-		{"flag never", "never", "", "", false},
-		// NO_COLOR and TERM=dumb override auto-detect
-		{"auto no_color set", "auto", "1", "", false},
-		{"auto term dumb", "auto", "", "dumb", false},
-		// Both set — NO_COLOR wins over auto
-		{"auto both inhibitors", "auto", "1", "dumb", false},
+		{"non-terminal remains plain", "yes", "", "xterm", false, &forceOn, false},
+		{"explicit no wins", "no", "", "xterm", true, &forceOn, false},
+		{"explicit yes overrides dumb and no-color", "yes", "1", "dumb", true, nil, true},
+		{"dumb disables config color", "auto", "", "dumb", true, &forceOn, false},
+		{"config overrides no-color", "auto", "1", "xterm", true, &forceOn, true},
+		{"config no disables color", "auto", "", "xterm", true, &forceOff, false},
+		{"no-color disables auto", "auto", "1", "xterm", true, nil, false},
+		{"auto enables on terminal", "auto", "", "xterm", true, nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("NO_COLOR", tt.noColor)
 			t.Setenv("TERM", tt.term)
-			got := ColorEnabled(tt.colorFlag)
-			// When flag explicitly forces, result must match regardless of TTY.
-			// For auto mode with inhibitors set, result must be false.
-			// We only assert the false cases here because "auto" without
-			// inhibitors depends on whether the test runner has a TTY.
-			if tt.want == false && got != false {
-				t.Errorf("ColorEnabled(%q) = true, want false (NO_COLOR=%q, TERM=%q)", tt.colorFlag, tt.noColor, tt.term)
-			}
-			if tt.colorFlag == "yes" || tt.colorFlag == "always" {
-				if !got {
-					t.Errorf("ColorEnabled(%q) = false, want true", tt.colorFlag)
-				}
-			}
-			if tt.colorFlag == "no" || tt.colorFlag == "never" {
-				if got {
-					t.Errorf("ColorEnabled(%q) = true, want false", tt.colorFlag)
-				}
+			SetOutputPreferences(tt.configColor, nil)
+			if got := colorEnabled(tt.colorFlag, tt.isTerminal); got != tt.want {
+				t.Errorf("colorEnabled(%q, %v) = %v, want %v", tt.colorFlag, tt.isTerminal, got, tt.want)
 			}
 		})
 	}
@@ -204,35 +203,38 @@ func TestEmojiEnabled(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
 	// With TERM=dumb, emoji must be false even when color flag is "yes".
 	t.Setenv("TERM", "dumb")
-	if EmojiEnabled() {
+	if emojiEnabled(true) {
 		t.Error("EmojiEnabled with TERM=dumb = true, want false")
 	}
 
 	// With a usable terminal, emoji is enabled by default regardless of color flags.
 	t.Setenv("TERM", "xterm-256color")
-	if !EmojiEnabled() {
+	if !emojiEnabled(true) {
 		t.Error("EmojiEnabled with xterm-256color = false, want true")
+	}
+	if emojiEnabled(false) {
+		t.Error("EmojiEnabled for non-terminal output = true, want false")
 	}
 
 	// NO_COLOR disables emoji.
 	t.Setenv("NO_COLOR", "1")
-	if EmojiEnabled() {
+	if emojiEnabled(true) {
 		t.Error("EmojiEnabled with NO_COLOR=1 = true, want false")
 	}
 	forceEmoji := true
 	SetOutputPreferences(nil, &forceEmoji)
-	if !EmojiEnabled() {
+	if !emojiEnabled(true) {
 		t.Error("configured emoji=true with NO_COLOR = false, want true")
 	}
 	t.Setenv("TERM", "dumb")
-	if EmojiEnabled() {
+	if emojiEnabled(true) {
 		t.Error("configured emoji=true with TERM=dumb = true, want false")
 	}
 	forceEmoji = false
 	SetOutputPreferences(nil, &forceEmoji)
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("NO_COLOR", "")
-	if EmojiEnabled() {
+	if emojiEnabled(true) {
 		t.Error("configured emoji=false = true, want false")
 	}
 }

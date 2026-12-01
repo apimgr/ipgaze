@@ -203,8 +203,10 @@ func LangMiddleware(next http.Handler) http.Handler {
 		lang := i18n.DetectLocale(r)
 
 		// If ?lang= was present and valid, persist as cookie (1 year)
-		if q := r.URL.Query().Get("lang"); q != "" && i18n.IsSupported(q) {
-			i18n.SetLangCookie(w, r, q)
+		if r.Method != http.MethodHead {
+			if q := r.URL.Query().Get("lang"); q != "" && i18n.IsSupported(q) {
+				i18n.SetLangCookie(w, r, q)
+			}
 		}
 
 		ctx := context.WithValue(r.Context(), langContextKey{}, lang)

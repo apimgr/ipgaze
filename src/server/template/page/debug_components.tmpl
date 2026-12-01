@@ -1,154 +1,154 @@
 {{template "base" .}}
-{{define "title"}}Component gallery{{end}}
+{{define "title"}}{{t .Lang "debug.components.title"}}{{end}}
 {{define "content"}}
 <header class="page-header">
-  <h1 class="page-title">Component gallery</h1>
-  <p class="page-lead">Shared interface components and their visual states. Use <code>?theme=dark|light&amp;dir=ltr|rtl</code> to review theme and direction variants.</p>
+  <h1 class="page-title">{{t .Lang "debug.components.title"}}</h1>
+  <p class="page-lead">{{t .Lang "debug.components.lead_before"}} <code>?theme=dark|light&amp;dir=ltr|rtl</code> {{t .Lang "debug.components.lead_after"}}</p>
 </header>
 
 <section class="section-card" aria-labelledby="gallery-buttons">
-  <h2 id="gallery-buttons">Buttons</h2>
+  <h2 id="gallery-buttons">{{t .Lang "debug.components.buttons_heading"}}</h2>
   <div class="cluster">
-    <button class="btn" type="button">Default</button>
-    <button class="btn" type="button" autofocus>Focus</button>
-    <button class="btn" type="button" aria-pressed="true">Active</button>
-    <button class="btn btn-primary" type="button">Primary</button>
-    <button class="btn btn-secondary" type="button">Secondary</button>
-    <button class="btn btn-danger" type="button">Danger</button>
-    <button class="btn btn-ghost" type="button">Ghost</button>
-    <button class="btn btn-sm" type="button">Small</button>
-    <button class="btn btn-lg" type="button">Large</button>
-    <button class="btn btn-xl" type="button">Extra large</button>
-    <button class="btn" type="button" disabled aria-describedby="gallery-disabled-help">Disabled</button>
-    <span id="gallery-disabled-help">Unavailable in this example.</span>
-    <button class="btn btn-primary" type="button" aria-busy="true" disabled><span class="spinner" aria-hidden="true"></span>Loading</button>
-    <button class="btn btn-primary btn--block" type="button">Block</button>
+    <button class="btn" type="button">{{t .Lang "debug.components.default"}}</button>
+    <button class="btn" type="button" autofocus>{{t .Lang "debug.components.focus"}}</button>
+    <button class="btn" type="button" aria-pressed="true">{{t .Lang "debug.components.active"}}</button>
+    <button class="btn btn-primary" type="button">{{t .Lang "debug.components.primary"}}</button>
+    <button class="btn btn-secondary" type="button">{{t .Lang "debug.components.secondary"}}</button>
+    <button class="btn btn-danger" type="button">{{t .Lang "debug.components.danger"}}</button>
+    <button class="btn btn-ghost" type="button">{{t .Lang "debug.components.ghost"}}</button>
+    <button class="btn btn-sm" type="button">{{t .Lang "debug.components.small"}}</button>
+    <button class="btn btn-lg" type="button">{{t .Lang "debug.components.large"}}</button>
+    <button class="btn btn-xl" type="button">{{t .Lang "debug.components.extra_large"}}</button>
+    <button class="btn" type="button" disabled aria-describedby="gallery-disabled-help">{{t .Lang "debug.components.disabled"}}</button>
+    <span id="gallery-disabled-help">{{t .Lang "debug.components.unavailable"}}</span>
+    <button class="btn btn-primary" type="button" aria-busy="true" disabled><span class="spinner" aria-hidden="true"></span>{{t .Lang "debug.components.loading"}}</button>
+    <button class="btn btn-primary btn--block" type="button">{{t .Lang "debug.components.block"}}</button>
   </div>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-links">
-  <h2 id="gallery-links">Links and navigation</h2>
-  <p><a href="#gallery-links">Default link</a></p>
-  <p><a href="#gallery-links" aria-current="page">Current page</a></p>
-  <nav aria-label="Gallery navigation"><ul class="nav-links"><li><a class="nav-link" href="#gallery-links">Navigation link</a></li><li><a class="nav-link" href="#gallery-links" aria-current="page">Current navigation link</a></li></ul></nav>
+  <h2 id="gallery-links">{{t .Lang "debug.components.links_heading"}}</h2>
+  <p><a href="#gallery-links">{{t .Lang "debug.components.default_link"}}</a></p>
+  <p><a href="#gallery-links" aria-current="page">{{t .Lang "debug.components.current_page"}}</a></p>
+  <nav aria-label="{{t .Lang "debug.components.navigation_aria"}}"><ul class="nav-links"><li><a class="nav-link" href="#gallery-links">{{t .Lang "debug.components.navigation_link"}}</a></li><li><a class="nav-link" href="#gallery-links" aria-current="page">{{t .Lang "debug.components.current_navigation_link"}}</a></li></ul></nav>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-inputs">
-  <h2 id="gallery-inputs">Inputs and form groups</h2>
+  <h2 id="gallery-inputs">{{t .Lang "debug.components.inputs_heading"}}</h2>
   <div class="form-group">
-    <label class="form-group-label" for="gallery-input">Default input</label>
-    <input class="input" id="gallery-input" type="text" value="Example value">
+    <label class="form-group-label" for="gallery-input">{{t .Lang "debug.components.default_input"}}</label>
+    <input class="input" id="gallery-input" type="text" value="{{t .Lang "debug.components.example_value"}}">
   </div>
   <div class="form-group">
-    <label class="form-group-label" for="gallery-input-invalid">Invalid input</label>
-    <input class="input" id="gallery-input-invalid" type="text" aria-invalid="true" aria-describedby="gallery-input-error" value="Invalid value">
-    <span class="form-group-error" id="gallery-input-error">This value is invalid.</span>
+    <label class="form-group-label" for="gallery-input-invalid">{{t .Lang "debug.components.invalid_input"}}</label>
+    <input class="input" id="gallery-input-invalid" type="text" aria-invalid="true" aria-describedby="gallery-input-error" value="{{t .Lang "debug.components.invalid_value"}}">
+    <span class="form-group-error" id="gallery-input-error">{{t .Lang "debug.components.invalid_message"}}</span>
   </div>
   <div class="form-group">
-    <label class="form-group-label" for="gallery-input-disabled">Disabled input</label>
+    <label class="form-group-label" for="gallery-input-disabled">{{t .Lang "debug.components.disabled_input"}}</label>
     <input class="input" id="gallery-input-disabled" type="text" disabled aria-describedby="gallery-input-disabled-help">
-    <span class="form-group-help" id="gallery-input-disabled-help">Unavailable in this example.</span>
+    <span class="form-group-help" id="gallery-input-disabled-help">{{t .Lang "debug.components.unavailable"}}</span>
   </div>
   <div class="form-group">
-    <label class="form-group-label" for="gallery-input-readonly">Read-only input</label>
-    <input class="input" id="gallery-input-readonly" type="text" readonly value="Read only">
+    <label class="form-group-label" for="gallery-input-readonly">{{t .Lang "debug.components.readonly_input"}}</label>
+    <input class="input" id="gallery-input-readonly" type="text" readonly value="{{t .Lang "debug.components.readonly_value"}}">
   </div>
   <div class="form-group">
-    <label class="form-group-label" for="gallery-select">Select</label>
-    <select class="input" id="gallery-select"><option selected>Option one</option><option>Option two</option></select>
+    <label class="form-group-label" for="gallery-select">{{t .Lang "debug.components.select"}}</label>
+    <select class="input" id="gallery-select"><option selected>{{t .Lang "debug.components.option_one"}}</option><option>{{t .Lang "debug.components.option_two"}}</option></select>
   </div>
   <div class="form-group">
-    <label class="form-group-label" for="gallery-textarea">Textarea</label>
-    <textarea class="input" id="gallery-textarea" rows="3">Example text</textarea>
+    <label class="form-group-label" for="gallery-textarea">{{t .Lang "debug.components.textarea"}}</label>
+    <textarea class="input" id="gallery-textarea" rows="3">{{t .Lang "debug.components.example_text"}}</textarea>
   </div>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-toggles">
-  <h2 id="gallery-toggles">Toggles, checks and radios</h2>
+  <h2 id="gallery-toggles">{{t .Lang "debug.components.toggles_heading"}}</h2>
   <div class="form-group">
-    <label class="toggle"><input type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">Off toggle</span></label>
+    <label class="toggle"><input type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t .Lang "debug.components.off_toggle"}}</span></label>
   </div>
   <div class="form-group">
-    <label class="toggle"><input type="checkbox" role="switch" checked><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">On toggle</span></label>
+    <label class="toggle"><input type="checkbox" role="switch" checked><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t .Lang "debug.components.on_toggle"}}</span></label>
   </div>
   <div class="form-group">
-    <label class="toggle"><input type="checkbox" role="switch" disabled><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">Disabled toggle</span></label>
+    <label class="toggle"><input type="checkbox" role="switch" disabled><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t .Lang "debug.components.disabled_toggle"}}</span></label>
   </div>
   <div class="form-group">
-    <label class="toggle"><input type="checkbox" role="switch" checked disabled><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">Disabled on toggle</span></label>
+    <label class="toggle"><input type="checkbox" role="switch" checked disabled><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t .Lang "debug.components.disabled_on_toggle"}}</span></label>
   </div>
   <fieldset class="form-group">
-    <legend>Checkbox and radio examples</legend>
-    <label class="check"><input class="check-box" type="checkbox"><span class="check-label">Unchecked</span></label>
-    <label class="check"><input class="check-box" type="checkbox" checked><span class="check-label">Checked</span></label>
+    <legend>{{t .Lang "debug.components.checkbox_radio_examples"}}</legend>
+    <label class="check"><input class="check-box" type="checkbox"><span class="check-label">{{t .Lang "debug.components.unchecked"}}</span></label>
+    <label class="check"><input class="check-box" type="checkbox" checked><span class="check-label">{{t .Lang "debug.components.checked"}}</span></label>
     <label class="check"><input class="check-box" type="checkbox" disabled><span class="check-label">Disabled</span></label>
-    <label class="check"><input class="check-box" type="checkbox" checked disabled><span class="check-label">Checked and disabled</span></label>
-    <label class="check"><input class="check-box" type="checkbox" aria-checked="mixed"><span class="check-label">Indeterminate</span></label>
-    <label class="check"><input class="check-box" type="radio" name="gallery-radio"><span class="check-label">Radio option</span></label>
-    <label class="check"><input class="check-box" type="radio" name="gallery-radio" checked><span class="check-label">Selected radio</span></label>
+    <label class="check"><input class="check-box" type="checkbox" checked disabled><span class="check-label">{{t .Lang "debug.components.checked_disabled"}}</span></label>
+    <label class="check"><input class="check-box" type="checkbox" aria-checked="mixed"><span class="check-label">{{t .Lang "debug.components.indeterminate"}}</span></label>
+    <label class="check"><input class="check-box" type="radio" name="gallery-radio"><span class="check-label">{{t .Lang "debug.components.radio_option"}}</span></label>
+    <label class="check"><input class="check-box" type="radio" name="gallery-radio" checked><span class="check-label">{{t .Lang "debug.components.selected_radio"}}</span></label>
   </fieldset>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-tiles">
-  <h2 id="gallery-tiles">Tiles</h2>
+  <h2 id="gallery-tiles">{{t .Lang "debug.components.tiles_heading"}}</h2>
   <div class="cluster">
     <label class="tile tile-sm"><input type="radio" name="gallery-tile" aria-checked="false"><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">Small</span></label>
-    <label class="tile tile-lg"><input type="radio" name="gallery-tile" checked aria-checked="true"><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">Selected</span></label>
+    <label class="tile tile-lg"><input type="radio" name="gallery-tile" checked aria-checked="true"><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">{{t .Lang "debug.components.selected"}}</span></label>
     <label class="tile tile-xl"><input type="radio" name="gallery-tile" disabled><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">Disabled</span></label>
   </div>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-badges">
-  <h2 id="gallery-badges">Badges and status</h2>
-  <p><span class="badge badge-ok">✓ OK</span> <span class="badge badge-warning">! Warning</span> <span class="badge badge-error">× Error</span> <span class="badge badge-info">i Info</span> <span class="badge badge-neutral">• Neutral</span></p>
+  <h2 id="gallery-badges">{{t .Lang "debug.components.badges_heading"}}</h2>
+  <p><span class="badge badge-ok">✓ {{t .Lang "debug.components.ok"}}</span> <span class="badge badge-warning">! {{t .Lang "debug.components.warning"}}</span> <span class="badge badge-error">× {{t .Lang "debug.components.error"}}</span> <span class="badge badge-info">i {{t .Lang "debug.components.info"}}</span> <span class="badge badge-neutral">• {{t .Lang "debug.components.neutral"}}</span></p>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-alerts">
-  <h2 id="gallery-alerts">Alerts and toasts</h2>
-  <div class="alert alert-info" role="status"><strong class="alert-title">Info</strong> Informational message.</div>
-  <div class="alert alert-success" role="status"><strong class="alert-title">Success</strong> Successful message.</div>
-  <div class="alert alert-warning" role="alert"><strong class="alert-title">Warning</strong> Warning message.</div>
-  <div class="alert alert-error" role="alert"><strong class="alert-title">Error</strong> Error message.</div>
-  <div class="toast toast-success" role="status"><span>Success toast</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="Close">×</button></div>
-  <div class="toast toast-info" role="status"><span>Info toast</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="Close">×</button></div>
-  <div class="toast toast-warning" role="alert"><span>Warning toast</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="Close">×</button></div>
-  <div class="toast toast-error" role="alert"><span>Error toast</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="Close">×</button></div>
+  <h2 id="gallery-alerts">{{t .Lang "debug.components.alerts_heading"}}</h2>
+  <div class="alert alert-info" role="status"><strong class="alert-title">{{t .Lang "debug.components.info"}}</strong> {{t .Lang "debug.components.informational_message"}}</div>
+  <div class="alert alert-success" role="status"><strong class="alert-title">{{t .Lang "debug.components.success"}}</strong> {{t .Lang "debug.components.successful_message"}}</div>
+  <div class="alert alert-warning" role="alert"><strong class="alert-title">{{t .Lang "debug.components.warning"}}</strong> {{t .Lang "debug.components.warning_message"}}</div>
+  <div class="alert alert-error" role="alert"><strong class="alert-title">{{t .Lang "debug.components.error"}}</strong> {{t .Lang "debug.components.error_message"}}</div>
+  <div class="toast toast-success" role="status"><span>{{t .Lang "debug.components.success_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
+  <div class="toast toast-info" role="status"><span>{{t .Lang "debug.components.info_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
+  <div class="toast toast-warning" role="alert"><span>{{t .Lang "debug.components.warning_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
+  <div class="toast toast-error" role="alert"><span>{{t .Lang "debug.components.error_toast"}}</span><span class="toast-progress" aria-hidden="true"></span><button class="toast-close" type="button" aria-label="{{t .Lang "common.close"}}">×</button></div>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-dialogs">
-  <h2 id="gallery-dialogs">Modal and popover</h2>
-  <button class="btn btn-secondary" type="button" popovertarget="gallery-popover">Open popover</button>
+  <h2 id="gallery-dialogs">{{t .Lang "debug.components.dialogs_heading"}}</h2>
+  <button class="btn btn-secondary" type="button" popovertarget="gallery-popover">{{t .Lang "debug.components.open_popover"}}</button>
   <div class="modal" id="gallery-popover" popover>
-    <h3>Popover</h3>
-    <p>Popover surface and backdrop state.</p>
+    <h3>{{t .Lang "debug.components.popover"}}</h3>
+    <p>{{t .Lang "debug.components.popover_description"}}</p>
     <button class="btn btn-secondary" type="button" popovertarget="gallery-popover" popovertargetaction="hide">Close</button>
   </div>
   <dialog class="modal" id="gallery-dialog" aria-labelledby="gallery-dialog-title" open>
-    <h3 id="gallery-dialog-title">Open dialog</h3>
-    <p>Open modal surface with keyboard-focusable content.</p>
+    <h3 id="gallery-dialog-title">{{t .Lang "debug.components.open_dialog"}}</h3>
+    <p>{{t .Lang "debug.components.dialog_description"}}</p>
     <form method="dialog"><button class="btn btn-secondary" type="submit">Close</button></form>
   </dialog>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-table">
-  <h2 id="gallery-table">Table states</h2>
-  <div class="table-wrapper"><table class="data-table"><caption>Empty state</caption><thead><tr><th scope="col">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td colspan="2">No rows</td></tr></tbody></table></div>
-  <div class="table-wrapper"><table class="data-table"><caption>One row</caption><thead><tr><th scope="col" aria-sort="ascending">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td>One</td><td>Active</td></tr></tbody></table></div>
-  <div class="table-wrapper"><table class="data-table"><caption>Many rows</caption><thead><tr><th scope="col">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td>One</td><td>Active</td></tr><tr><td>Two</td><td>Pending</td></tr><tr><td>Three</td><td>Inactive</td></tr></tbody></table></div>
+  <h2 id="gallery-table">{{t .Lang "debug.components.table_heading"}}</h2>
+  <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.empty_state"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td colspan="2">{{t .Lang "debug.components.no_rows"}}</td></tr></tbody></table></div>
+  <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.one_row"}}</caption><thead><tr><th scope="col" aria-sort="ascending">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr></tbody></table></div>
+  <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.many_rows"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr><tr><td>{{t .Lang "debug.components.two"}}</td><td>{{t .Lang "debug.components.pending"}}</td></tr><tr><td>{{t .Lang "debug.components.three"}}</td><td>{{t .Lang "debug.components.inactive"}}</td></tr></tbody></table></div>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-hubs">
-  <h2 id="gallery-hubs">Hub entries</h2>
-  <ul class="hub-list"><li class="hub-item"><a class="hub-link" href="#gallery-hubs"><span class="hub-title">Preferences</span><span class="hub-desc">Manage personal settings and consent choices.</span></a></li></ul>
+  <h2 id="gallery-hubs">{{t .Lang "debug.components.hubs_heading"}}</h2>
+  <ul class="hub-list"><li class="hub-item"><a class="hub-link" href="#gallery-hubs"><span class="hub-title">{{t .Lang "debug.components.preferences"}}</span><span class="hub-desc">{{t .Lang "debug.components.preferences_description"}}</span></a></li></ul>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-other">
-  <h2 id="gallery-other">Other shared components</h2>
-  <header class="site-header"><span>Header</span></header>
-  <footer class="site-footer"><span>Footer</span></footer>
-  <dl class="info-list"><dt class="info-label">Label</dt><dd class="info-value">Value</dd></dl>
-  <div class="empty-state"><h3 class="empty-state-title">No results</h3><p>There is nothing to display.</p></div>
-  <aside class="site-banner site-banner-info" role="status">Informational site banner.</aside>
+  <h2 id="gallery-other">{{t .Lang "debug.components.other_heading"}}</h2>
+  <header class="site-header"><span>{{t .Lang "debug.components.header"}}</span></header>
+  <footer class="site-footer"><span>{{t .Lang "debug.components.footer"}}</span></footer>
+  <dl class="info-list"><dt class="info-label">{{t .Lang "debug.components.label"}}</dt><dd class="info-value">{{t .Lang "debug.components.value"}}</dd></dl>
+  <div class="empty-state"><h3 class="empty-state-title">{{t .Lang "debug.components.no_results"}}</h3><p>{{t .Lang "debug.components.no_results_description"}}</p></div>
+  <aside class="site-banner site-banner-info" role="status">{{t .Lang "debug.components.informational_banner"}}</aside>
   <span class="icon icon-sm" aria-hidden="true">●</span>
   <span class="icon icon-lg" aria-hidden="true">●</span>
   <span class="icon icon-xl" aria-hidden="true">●</span>

@@ -1,22 +1,21 @@
 {{define "footer"}}
+{{ if .FooterCustomHTML }}
+<div>{{ .FooterCustomHTML }}</div>
+{{ end }}
 <footer class="site-footer" role="contentinfo">
-  {{ if .FooterCustomHTML }}
-  <div class="footer-custom">{{ .FooterCustomHTML }}</div>
-  {{ end }}
-
-  {{ if and .TorEnabled .TorRunning }}
+  {{ if and .TorEnabled .TorRunning .OnionAddress }}
   <p class="footer-onion">
     <a href="/server/help#tor-access" aria-label="{{t .Lang "help.tor_access"}}">🧅</a>
     <code class="onion-address">{{.OnionAddress}}</code>
-    <button type="button" class="copy-btn" data-copy="{{.OnionAddress}}" aria-live="polite" aria-label="{{t .Lang "common.copy_onion_aria"}}">📋</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{.OnionAddress}}" aria-live="polite" aria-label="{{t .Lang "common.copy_onion_aria"}}">📋</button>
   </p>
   {{ end }}
 
-  {{ if and .I2PEnabled .I2PRunning }}
+  {{ if and .I2PEnabled .I2PRunning .I2PAddress }}
   <p class="footer-i2p">
     <a href="/server/help#i2p-access" aria-label="{{t .Lang "help.i2p_access"}}">🔗</a>
     <code class="i2p-address">{{.I2PAddress}}</code>
-    <button type="button" class="copy-btn" data-copy="{{.I2PAddress}}" aria-live="polite" aria-label="{{t .Lang "common.copy_i2p_aria"}}">📋</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{.I2PAddress}}" aria-live="polite" aria-label="{{t .Lang "common.copy_i2p_aria"}}">📋</button>
   </p>
   {{ end }}
 
@@ -25,24 +24,22 @@
     <span>&bull;</span>
     <a href="/server/privacy">{{t .Lang "nav.privacy"}}</a>
     <span>&bull;</span>
+    <a href="/server/terms">{{t .Lang "nav.terms"}}</a>
+    <span>&bull;</span>
     <a href="/server/help">{{t .Lang "nav.help"}}</a>
+    <span>&bull;</span>
+    <a href="/server/docs/swagger">{{t .Lang "nav.api_docs"}}</a>
     <span>&bull;</span>
     <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a>
     <span>&bull;</span>
     <a href="/server/preferences#language">{{.LanguageName}}</a>
   </p>
 
-  <p class="pwa-install-section">
-    <button type="button" id="pwa-install-btn" class="btn btn-secondary" data-action="pwa-install" hidden>{{t .Lang "pwa.install"}}</button>
-  </p>
-
-  {{ if .FooterShowDefaultBranding }}
   <p>
     <a href="{{.RepoURL}}" target="_blank" rel="noopener noreferrer">{{t .Lang "common.made_with"}}</a> &#10084;&#65039;
     <span>&bull;</span>
-    <span>{{.Version}}</span>
+    <span>&copy; {{.CurrentYear}} {{.ProjectName}} &bull; {{.Version}}</span>
   </p>
-  {{ end }}
 
   <p>
     <a href="/server/healthz">{{tf .Lang "common.last_updated" "datetime" .BuildDate}}</a>

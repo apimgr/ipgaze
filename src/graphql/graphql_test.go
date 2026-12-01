@@ -474,6 +474,45 @@ func TestResolveLookupIP_EchosIPAndGeoData(t *testing.T) {
 	}
 }
 
+func TestGeoIPContentRestrictionFilterRunsForGraphQLResolvers(t *testing.T) {
+	filterCalls := 0
+	setResolverDeps(t, Deps{
+		ClientIP: func(r *http.Request, allowOverride bool) (net.IP, error) {
+			return net.ParseIP("203.0.113.7"), nil
+		},
+		LookupIP: fakeLookupIP,
+		FilterLookup: func(r *http.Request, response model.IPLookupResponse) model.IPLookupResponse {
+			if r == nil {
+				t.Error("content restriction filter received nil request")
+			}
+			filterCalls++
+			response.Country = ""
+			return response
+		},
+	})
+	r := httptest.NewRequest(http.MethodPost, "/graphql", nil)
+	for _, query := range []string{
+		`{ myIP { country } }`,
+		`{ lookupIP(ip: "1.2.3.4") { country } }`,
+	} {
+		result := doQueryWithRequest(t, r, query, nil)
+		if len(result.Errors) > 0 {
+			t.Fatalf("query %s errors: %v", query, result.Errors)
+		}
+		data := result.Data.(map[string]interface{})
+		var value map[string]interface{}
+		for _, raw := range data {
+			value = raw.(map[string]interface{})
+		}
+		if value["country"] != "" {
+			t.Fatalf("query %s returned restricted country %v", query, value["country"])
+		}
+	}
+	if filterCalls != 2 {
+		t.Fatalf("restriction filter calls = %d, want 2", filterCalls)
+	}
+}
+
 func TestResolveLookupIP_IPv6(t *testing.T) {
 	setResolverDeps(t, Deps{LookupIP: fakeLookupIP})
 	result := doQuery(t, `{ lookupIP(ip: "2001:db8::1") { ip } }`, nil)

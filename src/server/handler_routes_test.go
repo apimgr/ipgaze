@@ -3,14 +3,20 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"html"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/config"
+	applog "github.com/apimgr/ipgaze/src/log"
+	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
+	"github.com/apimgr/ipgaze/src/server/model"
 )
 
 func TestIPLookupHandler(t *testing.T) {
@@ -40,6 +46,52 @@ func TestIPLookupHandler(t *testing.T) {
 			t.Logf("response: %s", out)
 		}
 	})
+}
+
+func TestHeadMatchesPublicGetRoutesWithoutBodyOrCookieMutation(t *testing.T) {
+	log.SetOutput(io.Discard)
+	ts := httptest.NewServer(testServer().Handler())
+	defer ts.Close()
+
+	for _, path := range []string{"/", "/contact", "/api/v1/server/contact", "/api/v1/ip", "/8.8.8.8", "/server/preferences/tokens"} {
+		t.Run(path, func(t *testing.T) {
+			getResponse, err := http.Get(ts.URL + path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, getResponse.Body)
+			_ = getResponse.Body.Close()
+
+			headRequest, err := http.NewRequest(http.MethodHead, ts.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path == "/server/preferences/tokens" {
+				headRequest.AddCookie(&http.Cookie{Name: serverhandler.OwnerTokenCookieName, Value: "invalid"})
+			}
+			headResponse, err := http.DefaultClient.Do(headRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(headResponse.Body)
+			_ = headResponse.Body.Close()
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if headResponse.StatusCode != getResponse.StatusCode {
+				t.Errorf("HEAD status = %d, GET status = %d", headResponse.StatusCode, getResponse.StatusCode)
+			}
+			if headResponse.Header.Get("Content-Type") != getResponse.Header.Get("Content-Type") {
+				t.Errorf("HEAD content type = %q, GET content type = %q", headResponse.Header.Get("Content-Type"), getResponse.Header.Get("Content-Type"))
+			}
+			if len(body) != 0 {
+				t.Errorf("HEAD returned body of %d bytes", len(body))
+			}
+			if path == "/server/preferences/tokens" && len(headResponse.Header.Values("Set-Cookie")) != 0 {
+				t.Errorf("HEAD mutated token cookies: %v", headResponse.Header.Values("Set-Cookie"))
+			}
+		})
+	}
 }
 
 func TestAPItV1InfoHandler(t *testing.T) {
@@ -73,6 +125,59 @@ func TestAPIV1IPHandler(t *testing.T) {
 	}
 	if !strings.Contains(out, "127.0.0.1") {
 		t.Errorf("response missing IP: %s", out)
+	}
+}
+
+func TestAPIV1HomepageReturnsCanonicalHomepageData(t *testing.T) {
+	log.SetOutput(io.Discard)
+	ts := httptest.NewServer(testServer().Handler())
+	defer ts.Close()
+
+	homepage, status, err := httpGet(ts.URL+"/api/v1/homepage", jsonMediaType, "ipgaze-cli/1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK {
+		t.Fatalf("homepage API status = %d, want 200: %s", status, homepage)
+	}
+
+	var response struct {
+		OK   bool               `json:"ok"`
+		Data model.HomepageData `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(homepage), &response); err != nil {
+		t.Fatalf("decode homepage API response: %v", err)
+	}
+	if !response.OK {
+		t.Fatal("homepage API response is not a success envelope")
+	}
+	if response.Data.Title == "" || response.Data.Description == "" {
+		t.Errorf("homepage title and description must be populated: %#v", response.Data)
+	}
+	if len(response.Data.Sections) != 1 || response.Data.Sections[0].ID != "lookup" {
+		t.Fatalf("homepage sections = %#v, want the lookup section", response.Data.Sections)
+	}
+	if got := len(response.Data.Sections[0].Items); got != 3 {
+		t.Errorf("homepage lookup items = %d, want 3", got)
+	}
+
+	rootJSON, status, err := httpGet(ts.URL+"/", jsonMediaType, "Mozilla/5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK {
+		t.Fatalf("root JSON status = %d, want 200: %s", status, rootJSON)
+	}
+	if homepage != rootJSON {
+		t.Errorf("homepage API data differs from the root JSON response:\nhomepage: %s\nroot JSON: %s", homepage, rootJSON)
+	}
+
+	lookup, status, err := httpGet(ts.URL+"/json", jsonMediaType, "ipgaze-cli/1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK || !strings.Contains(lookup, `"ip"`) {
+		t.Errorf("/json must retain IP lookup behavior; status = %d, body = %s", status, lookup)
 	}
 }
 
@@ -211,9 +316,6 @@ func TestReportsHandler(t *testing.T) {
 	endpoints := []string{
 		"/api/v1/server/reports/csp",
 		"/api/v1/server/reports/nel",
-		"/api/v1/server/reports/deprecation",
-		"/api/v1/server/reports/intervention",
-		"/api/v1/server/reports/crash",
 		"/api/v1/server/reports/default",
 	}
 	for _, ep := range endpoints {
@@ -237,12 +339,33 @@ func TestReportsHandler(t *testing.T) {
 			t.Errorf("%s: status = %d, want 204", ep, res.StatusCode)
 		}
 	}
-	res, _, err := httpPost(ts.URL+"/api/v1/server/reports/unknown", `{}`)
+	res, body, err := httpPost(ts.URL+"/api/v1/server/reports/unknown", `{}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.StatusCode != http.StatusNotFound {
 		t.Errorf("unknown report type status = %d, want 404", res.StatusCode)
+	}
+	var notFound map[string]interface{}
+	if err := json.Unmarshal([]byte(body), &notFound); err != nil || notFound["error"] != "NOT_FOUND" {
+		t.Errorf("unknown report error = %q (%v), want canonical NOT_FOUND envelope", body, err)
+	}
+	methodRequest, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/server/reports/default", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	methodRequest.Header.Set("Accept", "text/plain")
+	methodResponse, err := http.DefaultClient.Do(methodRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = methodResponse.Body.Close() }()
+	var methodError map[string]interface{}
+	if err := json.NewDecoder(methodResponse.Body).Decode(&methodError); err != nil {
+		t.Fatalf("method error is not JSON: %v", err)
+	}
+	if methodResponse.StatusCode != http.StatusMethodNotAllowed || methodResponse.Header.Get("Content-Type") != jsonMediaType || methodError["error"] != "METHOD_NOT_ALLOWED" {
+		t.Errorf("method error = %d %q %#v, want canonical JSON 405", methodResponse.StatusCode, methodResponse.Header.Get("Content-Type"), methodError)
 	}
 }
 
@@ -250,7 +373,7 @@ func TestReportsHandlerRejectsUnsupportedMediaAndCountsMalformedAttempts(t *test
 	srv := testServer()
 	shared := &RateLimiter{windows: make(map[string]rateLimitWindow), maxWindows: maxRateLimitWindows}
 	shared.SetIdentitySecret(bytes.Repeat([]byte{0x27}, 32))
-	srv.reportLimiter = NewReportRateLimiter(1, 1)
+	srv.reportLimiter = NewReportRateLimiter(2, 2)
 	defer srv.reportLimiter.Stop()
 	srv.reportLimiter.SetRateLimiter(shared)
 	handler := srv.reportsHandler("default")
@@ -264,6 +387,14 @@ func TestReportsHandlerRejectsUnsupportedMediaAndCountsMalformedAttempts(t *test
 	}
 	if response := request("application/json", `{}`); response.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("unsupported media response = %d, want 415", response.Code)
+	} else {
+		var envelope map[string]interface{}
+		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+			t.Fatalf("415 error response is not JSON: %v (%q)", err, response.Body.String())
+		}
+		if envelope["ok"] != false || envelope["error"] != "UNSUPPORTED_MEDIA_TYPE" {
+			t.Fatalf("415 error response = %#v, want canonical UNSUPPORTED_MEDIA_TYPE envelope", envelope)
+		}
 	}
 	if response := request("application/reports+json", `{`); response.Code != http.StatusNoContent || response.Body.Len() != 0 {
 		t.Fatalf("malformed report response = %d %q, want empty 204", response.Code, response.Body.String())
@@ -271,6 +402,71 @@ func TestReportsHandlerRejectsUnsupportedMediaAndCountsMalformedAttempts(t *test
 	response := request("application/reports+json", `[]`)
 	if response.Code != http.StatusTooManyRequests || response.Body.Len() != 0 || response.Header().Get("Retry-After") == "" {
 		t.Fatalf("limited report response = %d %q Retry-After=%q", response.Code, response.Body.String(), response.Header().Get("Retry-After"))
+	}
+}
+
+func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
+	logDir := t.TempDir()
+	manager, err := applog.NewManager(logDir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := testServer()
+	srv.SetLogManager(manager)
+	defer manager.Close()
+
+	request := func(path, contentType, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", contentType)
+		req.RemoteAddr = "198.51.100.24:1234"
+		response := httptest.NewRecorder()
+		name := strings.TrimPrefix(path, "/api/v1/server/reports/")
+		srv.reportsHandler(name)(response, req)
+		return response
+	}
+	defaultBody := `[{"type":"deprecation","url":"https://example.test/private?token=report-secret","body":{"detail":"private report body"}}]`
+	if response := request("/api/v1/server/reports/default", "application/reports+json", defaultBody); response.Code != http.StatusNoContent {
+		t.Fatalf("default report status = %d, want 204", response.Code)
+	}
+	cspBody := `{"csp-report":{"blocked-uri":"https://example.test/private/path?token=report-secret#fragment","violated-directive":"script-src-elem https://example.test"}}`
+	if response := request("/api/v1/server/reports/csp", "application/csp-report", cspBody); response.Code != http.StatusNoContent {
+		t.Fatalf("CSP report status = %d, want 204", response.Code)
+	}
+	modernCSPBody := `[{"type":"csp-violation","body":{"blockedURL":"https://modern.example/private/path?token=modern-secret#fragment","effectiveDirective":"style-src"}}]`
+	if response := request("/api/v1/server/reports/default", "application/reports+json", modernCSPBody); response.Code != http.StatusNoContent {
+		t.Fatalf("modern CSP report status = %d, want 204", response.Code)
+	}
+	for _, report := range []struct {
+		path, mediaType, body string
+	}{
+		{"/api/v1/server/reports/default", "application/reports+json", `[{"type":"deprecation"}]`},
+		{"/api/v1/server/reports/default", "application/reports+json", `[{"type":"csp-violation","body":{}}]`},
+		{"/api/v1/server/reports/csp", "application/csp-report", `{"csp-report":{}}`},
+	} {
+		if response := request(report.path, report.mediaType, report.body); response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+			t.Errorf("malformed report %s status = %d body=%q, want empty 204", report.path, response.Code, response.Body.String())
+		}
+	}
+	content, err := os.ReadFile(filepath.Join(logDir, "security.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := string(content)
+	for _, want := range []string{"security.browser_report", "route=default", "media_type=application/reports+json", "report_count=1", "security.csp_violation", "blocked_uri=https://example.test", "violated_directive=script-src-elem", "blocked_uri=https://modern.example", "violated_directive=style-src", "198.51.100.24"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("security log missing %q: %s", want, logs)
+		}
+	}
+	for _, forbidden := range []string{"private report body", "report-secret", "modern-secret", "/private/path", "#fragment"} {
+		if strings.Contains(logs, forbidden) {
+			t.Errorf("security log contains report payload %q: %s", forbidden, logs)
+		}
+	}
+	if count := strings.Count(logs, "security.browser_report"); count != 1 {
+		t.Errorf("browser-report events = %d, want 1 valid event", count)
+	}
+	if count := strings.Count(logs, "security.csp_violation"); count != 2 {
+		t.Errorf("CSP-violation events = %d, want 2 valid events", count)
 	}
 }
 
@@ -302,6 +498,71 @@ func TestDefaultHandler(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `data-widget="city"`) {
 		t.Errorf("landing page did not honor the widget preference: %s", string(body)[:min(500, len(body))])
+	}
+}
+
+func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
+	log.SetOutput(io.Discard)
+	srv := testServer()
+	cfg := config.DefaultConfig()
+	cfg.Server.Branding.Title = "Example IP Service"
+	cfg.Server.Branding.Tagline = "Find your address"
+	cfg.Server.Branding.Description = "A branded public IP lookup service."
+	cfg.Server.SEO.TitleSeparator = " | "
+	srv.SetConfig(cfg)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible browser)")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(body)
+	for _, want := range []string{
+		"<title>Example IP Service | Find your address</title>",
+		"<meta name=\"description\" content=\"A branded public IP lookup service.\">",
+		"<p class=\"page-lead\">Find your address</p>",
+		"<h1 class=\"page-title\">Example IP Service — your public IP</h1>",
+		"<p>Check your public IP address and explore the network details available for it.</p>",
+		`<img class="site-brand-logo" src="/branding/logo?size=200" srcset="/branding/logo?size=50 50w, /branding/logo?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="Example IP Service">`,
+		`<pre class="code-content"><code id="command">curl -q -LSsf -4 &#39;` + ts.URL + `&#39;</code></pre>`,
+		`<a href="/server/terms">Terms of Service</a>`,
+		`<a href="/server/docs/swagger">API Documentation</a>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("homepage missing branded content %q", want)
+		}
+	}
+	for _, unwanted := range []string{"This site is hosted by", "www.openstreetmap.org/export/embed.html"} {
+		if strings.Contains(page, unwanted) {
+			t.Errorf("homepage contains misplaced or blocking content %q", unwanted)
+		}
+	}
+}
+
+func TestHomepageCommandShellQuotesRequestHost(t *testing.T) {
+	srv := testServer()
+	srv.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "example.test'$(touch injected)"
+	response := httptest.NewRecorder()
+	if appErr := srv.DefaultHandler(response, req); appErr != nil {
+		t.Fatalf("homepage handler returned an error: %v", appErr)
+	}
+	command := "curl -q -LSsf -4 " + shellQuote("http://"+req.Host)
+	if want := html.EscapeString(command); !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("homepage command output does not contain shell-quoted %q", want)
 	}
 }
 
@@ -482,6 +743,13 @@ func TestRootHandlerJSONAccept(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &data); err != nil {
 		t.Fatalf("expected JSON: %v\nbody: %s", err, out)
 	}
+	if data["ok"] != true {
+		t.Errorf("root JSON response is not a success envelope: %#v", data)
+	}
+	homepage, ok := data["data"].(map[string]interface{})
+	if !ok || homepage["title"] == nil || homepage["description"] == nil || homepage["sections"] == nil {
+		t.Errorf("root JSON response is missing canonical homepage fields: %#v", data)
+	}
 }
 
 func TestMiddlewareContextHelpers(t *testing.T) {
@@ -521,6 +789,12 @@ func TestMiddlewareContextHelpers(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		if capturedLang == "" {
 			t.Error("expected lang to be set in context")
+		}
+		headReq := httptest.NewRequest(http.MethodHead, "/?lang=es", nil)
+		headRec := httptest.NewRecorder()
+		handler.ServeHTTP(headRec, headReq)
+		if cookies := headRec.Result().Cookies(); len(cookies) != 0 {
+			t.Errorf("HEAD set a language cookie: %#v", cookies)
 		}
 	})
 

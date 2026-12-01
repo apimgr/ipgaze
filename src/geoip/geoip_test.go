@@ -1,15 +1,12 @@
 package geoip
 
 import (
-	"crypto/sha256"
-	"fmt"
-	"io"
+	"bytes"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +59,24 @@ var minimalMMDB = []byte{
 	0x73, 0x69, 0x7A, 0x65, 0xC1, 0x18,
 }
 
+func validTestMMDB(databaseType string) []byte {
+	content := append([]byte(nil), minimalMMDB...)
+	oldType := []byte("\x4Ddatabase_type\x44test")
+	newType := append([]byte("\x4Ddatabase_type"), byte(0x40+len(databaseType)))
+	newType = append(newType, databaseType...)
+	index := bytes.Index(content, oldType)
+	if index < 0 {
+		panic("minimal MMDB database_type metadata not found")
+	}
+	content = append(content[:index], append(newType, content[index+len(oldType):]...)...)
+	epoch := bytes.Index(content, []byte("\x4Bbuild_epoch\xC1\x00"))
+	if epoch < 0 {
+		panic("minimal MMDB build_epoch metadata not found")
+	}
+	content[epoch+len("\x4Bbuild_epoch\xC1")] = 1
+	return content
+}
+
 // mustMMDBReader opens minimalMMDB via FromBytes and panics on error.
 // Used in tests that need a non-nil *maxminddb.Reader without real data.
 func mustMMDBReader(t *testing.T) *maxminddb.Reader {
@@ -76,6 +91,28 @@ func mustMMDBReader(t *testing.T) *maxminddb.Reader {
 // allFiles returns all four database file paths for a manager.
 func allFiles(m *GeoIPManager) []string {
 	return []string{m.asnFile, m.countryFile, m.cityV4File, m.cityV6File}
+}
+
+func writeFreshTestDatabases(t *testing.T, m *GeoIPManager) {
+	t.Helper()
+	if err := os.MkdirAll(m.dataDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	types := map[string]string{
+		"iptoasn-asn.mmdb":     "asn ipv4",
+		"iptoasn-country.mmdb": "country ipvAll",
+		"dbip-city-ipv4.mmdb":  "city ipv4",
+		"dbip-city-ipv6.mmdb":  "city ipv6",
+	}
+	for _, file := range allFiles(m) {
+		if err := os.WriteFile(file, validTestMMDB(types[filepath.Base(file)]), 0644); err != nil {
+			t.Fatal(err)
+		}
+		marker := databaseMarkerPath(file)
+		if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // --- NewGeoIPManager ---
@@ -157,6 +194,26 @@ func TestDatabasesExist_AllPresent(t *testing.T) {
 
 // --- ShouldUpdate / LastUpdate ---
 
+func TestDatabaseMarkerPathUsesStableDatabaseIDs(t *testing.T) {
+	tests := []struct {
+		name string
+		want string
+	}{
+		{"iptoasn-asn.mmdb", "asn.last_updated"},
+		{"iptoasn-country.mmdb", "country.last_updated"},
+		{"dbip-city-ipv4.mmdb", "city_ipv4.last_updated"},
+		{"dbip-city-ipv6.mmdb", "city_ipv6.last_updated"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := filepath.Base(databaseMarkerPath(filepath.Join("/data", test.name)))
+			if got != test.want {
+				t.Errorf("database marker = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestShouldUpdate_NeverUpdated(t *testing.T) {
 	m := NewGeoIPManager(t.TempDir())
 	// lastUpdate is zero value — should report that update is needed
@@ -167,7 +224,7 @@ func TestShouldUpdate_NeverUpdated(t *testing.T) {
 
 func TestShouldUpdate_JustUpdated(t *testing.T) {
 	m := NewGeoIPManager(t.TempDir())
-	m.lastUpdate = time.Now()
+	writeFreshTestDatabases(t, m)
 	if m.ShouldUpdate() {
 		t.Error("expected ShouldUpdate() == false immediately after update")
 	}
@@ -175,8 +232,12 @@ func TestShouldUpdate_JustUpdated(t *testing.T) {
 
 func TestShouldUpdate_UpdateIntervalExceeded(t *testing.T) {
 	m := NewGeoIPManager(t.TempDir())
-	// Simulate a lastUpdate older than the interval
-	m.lastUpdate = time.Now().Add(-(updateInterval + time.Second))
+	writeFreshTestDatabases(t, m)
+	marker := databaseMarkerPath(m.asnFile)
+	old := time.Now().Add(-(updateInterval + time.Second))
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
 	if !m.ShouldUpdate() {
 		t.Error("expected ShouldUpdate() == true when interval exceeded")
 	}
@@ -266,25 +327,22 @@ func TestReader_IsEmptyWithNoDatabases(t *testing.T) {
 func TestHealthChecksReportsLoadedStaleAndMissingDatabases(t *testing.T) {
 	dir := t.TempDir()
 	m := NewGeoIPManager(dir)
-	if got := m.HealthChecks(); len(got) != 4 || got["geoip_asn"] != "error" {
+	if got := m.HealthChecks(); len(got) != 4 || got["geoip_asn"] != "degraded" {
 		t.Fatalf("uninitialized health checks = %#v", got)
 	}
-	if err := os.MkdirAll(m.dataDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range allFiles(m) {
-		if err := os.WriteFile(file, minimalMMDB, 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeFreshTestDatabases(t, m)
 	if err := m.loadDatabases(); err != nil {
 		t.Fatal(err)
 	}
 	if got := m.HealthChecks(); got["geoip_asn"] != "ok" || got["geoip_city_ipv6"] != "ok" {
 		t.Fatalf("loaded health checks = %#v", got)
 	}
-	old := time.Now().Add(-8 * 24 * time.Hour)
-	if err := os.Chtimes(m.asnFile, old, old); err != nil {
+	old := time.Now().Add(-22 * 24 * time.Hour)
+	marker := databaseMarkerPath(m.asnFile)
+	if err := os.WriteFile(marker, []byte("stale\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(marker, old, old); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(m.cityV6File); err != nil {
@@ -324,6 +382,9 @@ func TestLoadDatabases_InvalidFile_OthersStillLoad(t *testing.T) {
 		if err := os.WriteFile(f, minimalMMDB, 0644); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(databaseMarkerPath(f), []byte("fresh\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := m.loadDatabases(); err != nil {
 		t.Fatalf("expected loadDatabases to succeed with 3/4 valid files, got: %v", err)
@@ -331,7 +392,7 @@ func TestLoadDatabases_InvalidFile_OthersStillLoad(t *testing.T) {
 	if m.asnDB != nil {
 		t.Error("expected asnDB to remain nil after failing to load")
 	}
-	if got := m.HealthChecks(); got["geoip_asn"] != "error" || got["geoip_country"] != "ok" {
+	if got := m.HealthChecks(); got["geoip_asn"] != "degraded" || got["geoip_country"] != "ok" {
 		t.Errorf("per-database health checks = %#v, want invalid ASN error and loaded country ok", got)
 	}
 	if m.countryDB == nil || m.cityV4DB == nil || m.cityV6DB == nil {
@@ -445,6 +506,24 @@ func TestInitialize_CorruptAsnFile_FailsOpen(t *testing.T) {
 func TestUpdate_SkipsWhenRecentlyUpdated(t *testing.T) {
 	m := NewGeoIPManager(t.TempDir())
 	m.lastUpdate = time.Now()
+	if err := os.MkdirAll(m.dataDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range allFiles(m) {
+		databaseType := map[string]string{
+			"iptoasn-asn.mmdb":     "asn ipv4",
+			"iptoasn-country.mmdb": "country ipvAll",
+			"dbip-city-ipv4.mmdb":  "city ipv4",
+			"dbip-city-ipv6.mmdb":  "city ipv6",
+		}[filepath.Base(file)]
+		if err := os.WriteFile(file, validTestMMDB(databaseType), 0644); err != nil {
+			t.Fatal(err)
+		}
+		marker := databaseMarkerPath(file)
+		if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Should not attempt download or load — returns nil immediately
 	if err := m.Update(); err != nil {
 		t.Fatalf("Update() should be no-op when recently updated: %v", err)
@@ -454,7 +533,7 @@ func TestUpdate_SkipsWhenRecentlyUpdated(t *testing.T) {
 // --- downloadFile ---
 
 func TestDownloadFile_Success(t *testing.T) {
-	content := []byte("fake mmdb content for test")
+	content := validTestMMDB("asn ipv4")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		if _, err := w.Write(content); err != nil {
@@ -465,7 +544,7 @@ func TestDownloadFile_Success(t *testing.T) {
 
 	dir := t.TempDir()
 	m := NewGeoIPManager(dir)
-	dest := filepath.Join(dir, "test.mmdb")
+	dest := filepath.Join(dir, "iptoasn-asn.mmdb")
 
 	if err := m.downloadFile(srv.URL, dest); err != nil {
 		t.Fatalf("downloadFile failed: %v", err)
@@ -504,44 +583,6 @@ func TestDownloadFile_HTTP500(t *testing.T) {
 	err := m.downloadFile(srv.URL, filepath.Join(dir, "out.mmdb"))
 	if err == nil {
 		t.Fatal("expected error for HTTP 500")
-	}
-}
-
-func TestDownloadVerifiedFile_ChecksumAndAtomicReplacement(t *testing.T) {
-	content := []byte("verified database")
-	digest := sha256.Sum256(content)
-	var badChecksum bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".sha256") {
-			if badChecksum {
-				_, _ = io.WriteString(w, strings.Repeat("0", sha256.Size*2)+"\n")
-				return
-			}
-			_, _ = fmt.Fprintf(w, "%x  database.mmdb\n", digest)
-			return
-		}
-		_, _ = w.Write(content)
-	}))
-	defer srv.Close()
-
-	dest := filepath.Join(t.TempDir(), "database.mmdb")
-	m := NewGeoIPManager(t.TempDir())
-	if err := m.downloadVerifiedFile(srv.URL+"/database.mmdb", srv.URL+"/database.mmdb.sha256", dest); err != nil {
-		t.Fatalf("downloadVerifiedFile() error = %v", err)
-	}
-	badChecksum = true
-	if err := os.WriteFile(dest, []byte("old database"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.downloadVerifiedFile(srv.URL+"/database.mmdb", srv.URL+"/database.mmdb.sha256", dest); err == nil {
-		t.Fatal("downloadVerifiedFile() accepted an invalid checksum")
-	}
-	got, err := os.ReadFile(dest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "old database" {
-		t.Fatalf("live file after failed verification = %q, want old database", got)
 	}
 }
 

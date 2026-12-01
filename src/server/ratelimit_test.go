@@ -231,15 +231,30 @@ func TestRateLimitWindowMapExpiresAndCapsActiveKeys(t *testing.T) {
 		t.Fatal("expected active-window capacity to reject another key")
 	}
 	limiter.windowMu.Lock()
-	limiter.pruneRateWindowsLocked(start.Add(2 * time.Minute))
+	limiter.pruneRateWindowsLocked(start.Add(limiter.retentionDuration()))
 	limiter.windowMu.Unlock()
-	if _, _, err := limiter.rateWindow("c", start.Add(2*time.Minute), time.Minute, true); err != nil {
+	if _, _, err := limiter.rateWindow("c", start.Add(limiter.retentionDuration()), time.Minute, true); err != nil {
 		t.Fatalf("record after expiry pruning: %v", err)
 	}
 	limiter.windowMu.Lock()
 	defer limiter.windowMu.Unlock()
 	if len(limiter.windows) > limiter.maxWindows {
 		t.Fatalf("window count = %d, cap %d", len(limiter.windows), limiter.maxWindows)
+	}
+}
+
+func TestRateLimitRetentionUsesTwiceLongestConfiguredWindow(t *testing.T) {
+	cfg := DefaultRateLimitConfig()
+	limiter := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	defer limiter.Stop()
+	if got, want := limiter.retentionDuration(), 48*time.Hour; got != want {
+		t.Fatalf("default retention = %s, want %s", got, want)
+	}
+	cfg.Read.Window = 24 * time.Hour
+	limiter = NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	defer limiter.Stop()
+	if got, want := limiter.retentionDuration(), 48*time.Hour; got != want {
+		t.Fatalf("maximum retention = %s, want %s", got, want)
 	}
 }
 
@@ -340,7 +355,7 @@ func TestRateLimiterCleanup(t *testing.T) {
 	rl.getLimiter("192.0.2.1", rateClassRead)
 
 	rl.mu.Lock()
-	rl.limiters[key].lastSeen = time.Now().Add(-20 * time.Minute)
+	rl.limiters[key].lastSeen = time.Now().Add(-72 * time.Hour)
 	rl.mu.Unlock()
 
 	rl.cleanup()

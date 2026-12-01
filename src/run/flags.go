@@ -78,3 +78,16 @@ func RewriteBareUpdateArgs(args []string) []string {
 	}
 	return args
 }
+
+// ColorMode returns the parsed --color value.
+func ColorMode() string {
+	if colorMode == nil {
+		return "auto"
+	}
+	return *colorMode
+}
+
+// ValidColorMode reports whether a color preference is supported.
+func ValidColorMode(value string) bool {
+	return value == "auto" || value == "yes" || value == "no"
+}

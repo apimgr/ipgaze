@@ -44,7 +44,8 @@ type Deps struct {
 	ClientIP func(r *http.Request, allowOverride bool) (net.IP, error)
 	// LookupIP resolves GeoIP/ASN/hostname/threat info for ip; shared with
 	// REST /json and /{ip}.
-	LookupIP func(ip net.IP) (model.IPLookupResponse, error)
+	LookupIP     func(ip net.IP) (model.IPLookupResponse, error)
+	FilterLookup func(r *http.Request, response model.IPLookupResponse) model.IPLookupResponse
 	// CheckPort attempts a live TCP connection check; shared with REST /port/{port}.
 	CheckPort func(ip net.IP, port uint64) (bool, error)
 	// Health returns the same model.HealthResponse the REST health endpoints
@@ -161,6 +162,9 @@ func resolveMyIP(p gql.ResolveParams) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	if resolverDeps.FilterLookup != nil {
+		resp = resolverDeps.FilterLookup(r, resp)
+	}
 	var uaPtr *useragent.UserAgent
 	if raw := r.UserAgent(); raw != "" {
 		ua := useragent.Parse(raw)
@@ -183,6 +187,9 @@ func resolveLookupIP(p gql.ResolveParams) (interface{}, error) {
 	resp, err := resolverDeps.LookupIP(ip)
 	if err != nil {
 		return nil, err
+	}
+	if r := requestFromContext(p.Context); r != nil && resolverDeps.FilterLookup != nil {
+		resp = resolverDeps.FilterLookup(r, resp)
 	}
 	return ipResponseToMap(resp, nil), nil
 }
@@ -235,6 +242,21 @@ func healthResponseToMap(h model.HealthResponse) map[string]interface{} {
 		reasons = append(reasons, reason)
 	}
 
+	var maintenance interface{}
+	if h.Maintenance != nil {
+		maintenance = map[string]interface{}{
+			"reason": h.Maintenance.Reason,
+			"message": h.Maintenance.Message,
+			"since": h.Maintenance.Since,
+			"selfHealing": map[string]interface{}{
+				"enabled": h.Maintenance.SelfHealing.Enabled,
+				"exhausted": h.Maintenance.SelfHealing.Exhausted,
+				"attempts": h.Maintenance.SelfHealing.Attempts,
+				"lastAttempt": h.Maintenance.SelfHealing.LastAttempt,
+				"nextAttempt": h.Maintenance.SelfHealing.NextAttempt,
+			},
+		}
+	}
 	return map[string]interface{}{
 		"project": map[string]interface{}{
 			"name":        h.Project.Name,
@@ -244,6 +266,7 @@ func healthResponseToMap(h model.HealthResponse) map[string]interface{} {
 		"status":         h.Status,
 		"pendingRestart": h.PendingRestart,
 		"restartReason":  reasons,
+		"maintenance":    maintenance,
 		"version":        h.Version,
 		"goVersion":      h.GoVersion,
 		"build": map[string]interface{}{

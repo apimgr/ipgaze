@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">IPGaze micro-icon</title>
+  <desc id="desc">A faceted cyan C emblem and amber location pin inside a circular technical ring.</desc>
+  <defs>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a8f3ff"/><stop offset=".48" stop-color="#1bc4f2"/><stop offset="1" stop-color="#0871cf"/></linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#ffe4a5"/><stop offset=".55" stop-color="#ffb84f"/><stop offset="1" stop-color="#ed7922"/></linearGradient>
+    <filter id="glow" x="-.4" y="-.4" width="1.8" height="1.8"><feGaussianBlur stdDeviation="4" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <rect width="512" height="512" rx="64" fill="#030c1e"/>
+  <circle cx="256" cy="256" r="232" fill="#051732" stroke="#0eafe7" stroke-width="12"/>
+  <circle cx="256" cy="256" r="204" fill="none" stroke="#1b6191" stroke-width="5"/>
+  <path d="M 335 151 A 141 141 0 1 0 335 361" fill="none" stroke="#020917" stroke-width="102" stroke-linecap="round"/>
+  <path d="M 335 151 A 141 141 0 1 0 335 361" fill="none" stroke="url(#cyan)" stroke-width="78" stroke-linecap="round" filter="url(#glow)"/>
+  <path d="M 329 160 A 129 129 0 1 0 329 352" fill="none" stroke="#b5f6ff" stroke-width="8" stroke-linecap="round"/>
+  <g stroke="#e5fbff" stroke-width="3" stroke-linejoin="round">
+    <path d="M 212 199 256 173 300 199 256 226Z" fill="#d7f8ff"/>
+    <path d="M 212 199 256 226 256 285 212 259Z" fill="#218fd0"/>
+    <path d="M 256 226 300 199 300 259 256 285Z" fill="#075ba8"/>
+  </g>
+  <path d="M 344 169c-25 0-42 18-42 41 0 31 42 78 42 78s42-47 42-78c0-23-17-41-42-41Z" fill="url(#amber)" stroke="#ffe3aa" stroke-width="4" filter="url(#glow)"/>
+  <circle cx="344" cy="210" r="19" fill="#061b35" stroke="#fff0c9" stroke-width="3"/>
+  <circle cx="344" cy="210" r="7" fill="#35c9f2"/>
+</svg>

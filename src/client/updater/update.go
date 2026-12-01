@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/ipgaze/src/client/api"
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	projectpaths "github.com/apimgr/ipgaze/src/paths"
 )
 
@@ -106,17 +107,26 @@ func CheckForUpdates(ctx context.Context, client *api.APIClient, currentVersion 
 // Do downloads, verifies, and installs the update. Calls re-exec on success.
 // Emits audit events to stderr per AI.md PART 32.
 func Do(ctx context.Context, client *api.APIClient, projectName, serverBase, currentVersion string, audit ...AuditLogger) error {
+	return DoWithLanguage(ctx, client, projectName, serverBase, currentVersion, "en", audit...)
+}
+
+// DoWithLanguage downloads, verifies, and installs an update using the selected
+// locale for all user-facing output.
+func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, serverBase, currentVersion, lang string, audit ...AuditLogger) error {
+	if !i18n.IsSupported(lang) {
+		lang = "en"
+	}
 	result, err := CheckForUpdates(ctx, client, currentVersion, audit...)
 	if err != nil {
 		return err
 	}
 
 	if !result.NeedsUpdate() {
-		fmt.Println("Already up to date.")
+		fmt.Println(i18n.Translate(lang, "client.updater_already"))
 		return nil
 	}
 
-	fmt.Printf("Updating %s-cli from %s to %s...\n", projectName, result.Current, result.Available)
+	fmt.Println(i18n.TranslateFormat(lang, "client.updater_progress", "project", projectName, "current", result.Current, "available", result.Available))
 
 	// Create a unique project-scoped directory for the unverified download.
 	tmpDir, err := projectpaths.CreateProjectTempDir()
@@ -125,7 +135,7 @@ func Do(ctx context.Context, client *api.APIClient, projectName, serverBase, cur
 	}
 	defer func() {
 		if err := os.RemoveAll(tmpDir); err != nil {
-			fmt.Fprintf(os.Stderr, "remove temporary update directory: %v\n", err)
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "client.updater_cleanup_error", "error", err.Error()))
 		}
 	}()
 
@@ -143,7 +153,7 @@ func Do(ctx context.Context, client *api.APIClient, projectName, serverBase, cur
 	if result.SHA256 == "" {
 		fmt.Fprintln(os.Stderr, "audit: cli.update_checksum_invalid expected=(none)")
 		recordAudit(audit, "cli.update_checksum_invalid", map[string]string{"current_version": result.Current, "available_version": result.Available, "os_arch": PlatformKey()})
-		return errors.Join(fmt.Errorf("checksum not available for this platform — aborting update"), removeTemp(tmpPath))
+		return errors.Join(errors.New(i18n.Translate(lang, "client.updater_checksum_missing")), removeTemp(tmpPath))
 	}
 	if err := verifyChecksum(tmpPath, result.SHA256); err != nil {
 		// Audit event: cli.update_checksum_invalid
@@ -171,7 +181,7 @@ func Do(ctx context.Context, client *api.APIClient, projectName, serverBase, cur
 
 	// Check write permission on install path
 	if err := checkWritable(currentPath); err != nil {
-		return errors.Join(fmt.Errorf("you do not have permission to update %s; ask your admin or move the binary to a writable path", currentPath), removeTemp(tmpPath))
+		return errors.Join(errors.New(i18n.TranslateFormat(lang, "client.updater_permission", "path", currentPath)), removeTemp(tmpPath))
 	}
 
 	// Atomic swap (platform-specific)
@@ -185,7 +195,7 @@ func Do(ctx context.Context, client *api.APIClient, projectName, serverBase, cur
 	// Audit event: cli.update_completed
 	fmt.Fprintf(os.Stderr, "audit: cli.update_completed version=%s\n", result.Available)
 	recordAudit(audit, "cli.update_completed", map[string]string{"old_version": result.Current, "new_version": result.Available, "os_arch": PlatformKey()})
-	fmt.Printf("Update complete. Restarting...\n")
+	fmt.Println(i18n.Translate(lang, "client.updater_complete"))
 
 	// Re-exec with original argv to continue the in-progress command
 	return restartSelf()

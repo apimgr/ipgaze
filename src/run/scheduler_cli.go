@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
 	applog "github.com/apimgr/ipgaze/src/log"
@@ -22,40 +24,44 @@ import (
 // handleSchedulerMaintenance implements the scheduler inspection commands.
 // A scheduler with registered task functions may be supplied by the server
 // startup path to support the run command in this short-lived CLI process.
-func handleSchedulerMaintenance(args []string, configDir, logsDir, pidFile string, cfg *config.AppConfig, portFlag string) {
-	handleSchedulerMaintenanceWithScheduler(args, configDir, logsDir, pidFile, cfg, nil, portFlag, false)
+func handleSchedulerMaintenance(args []string, configDir, logsDir, pidFile string, cfg *config.AppConfig, portFlag, lang string) {
+	handleSchedulerMaintenanceWithScheduler(args, configDir, logsDir, pidFile, cfg, nil, portFlag, false, lang)
 }
 
-func handleSchedulerMaintenanceWithScheduler(args []string, configDir, logsDir, pidFile string, cfg *config.AppConfig, taskScheduler *scheduler.Scheduler, portFlag string, authorizationChecked bool) {
+func handleSchedulerMaintenanceWithScheduler(args []string, configDir, logsDir, pidFile string, cfg *config.AppConfig, taskScheduler *scheduler.Scheduler, portFlag string, authorizationChecked bool, lang string) {
 	if len(args) == 0 {
-		fmt.Println("Usage: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]")
+		fmt.Println(i18n.Translate(lang, "cli.scheduler_usage"))
 		os.Exit(exUsage)
 	}
 	command := strings.ToLower(args[0])
 	needsID := command != "list"
 	if (needsID && len(args) != 2) || (!needsID && len(args) != 1) {
-		fmt.Println("Usage: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]")
+		fmt.Println(i18n.Translate(lang, "cli.scheduler_usage"))
 		os.Exit(exUsage)
 	}
 	if command != "list" && command != "show" && command != "history" && command != "enable" && command != "disable" && command != "run" {
-		fmt.Printf("Unknown scheduler command: %s\n", command)
+		fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_unknown", "command", command))
 		os.Exit(exUsage)
 	}
-	if !authorizationChecked && !requireOperatorAuth(cfg, "Scheduler maintenance requires authorization. Enter operator token to confirm: ") {
-		fmt.Println("Authorization required: run as root/administrator, or provide a valid operator token.")
+	if !authorizationChecked && !requireOperatorAuth(cfg, i18n.Translate(lang, "cli.scheduler_auth_prompt")) {
+		fmt.Println(i18n.Translate(lang, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 	dbConn, err := openMaintenanceDB(cfg, paths.GetDirectories())
 	if err != nil {
-		fmt.Printf("scheduler: open database: %v\n", err)
+		fmt.Println(schedulerCLIError(lang, "open_database", err))
 		os.Exit(exIoErr)
 	}
-	defer dbConn.Close()
+	defer func() {
+		if closeErr := dbConn.Close(); closeErr != nil {
+			log.Printf("scheduler CLI: close database: %v", closeErr)
+		}
+	}()
 	stateScheduler := taskScheduler
 	if stateScheduler == nil {
 		stateScheduler, err = scheduler.NewScheduler(dbConn, schedulerConfigFromConfig(cfg.Server.Schedule))
 		if err != nil {
-			fmt.Printf("scheduler: initialize: %v\n", err)
+			fmt.Println(schedulerCLIError(lang, "initialize", err))
 			os.Exit(exIoErr)
 		}
 	}
@@ -63,27 +69,27 @@ func handleSchedulerMaintenanceWithScheduler(args []string, configDir, logsDir, 
 		setEnabled := command == "enable"
 		id := args[1]
 		if !setEnabled && !schedulerCLITaskSkippable(id) {
-			fmt.Printf("Task cannot be disabled: %s\n", id)
+			fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_task_cannot_disable", "task", id))
 			os.Exit(exNoPerm)
 		}
 		old, found, getErr := schedulerCLIEnabled(dbConn, id)
 		if getErr != nil {
-			fmt.Printf("scheduler: %v\n", getErr)
+			fmt.Println(schedulerCLIError(lang, "read_task", getErr))
 			os.Exit(exIoErr)
 		}
 		if !found {
-			fmt.Printf("Task not found: %s\n", id)
+			fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_task_not_found", "task", id))
 			os.Exit(exUsage)
 		}
 		if err := writeSchedulerEnabled(configDir, id, setEnabled); err != nil {
-			fmt.Printf("scheduler: update maintenance.yml: %v\n", err)
+			fmt.Println(schedulerCLIError(lang, "update_config", err))
 			os.Exit(exIoErr)
 		}
 		if _, updateErr := dbConn.Exec(`UPDATE scheduler_tasks SET enabled=? WHERE id=?`, setEnabled, id); updateErr != nil {
 			if rollbackErr := writeSchedulerEnabled(configDir, id, old); rollbackErr != nil {
-				fmt.Printf("scheduler: rollback maintenance.yml: %v\n", rollbackErr)
+				fmt.Println(schedulerCLIError(lang, "rollback_config", rollbackErr))
 			}
-			fmt.Printf("scheduler: update database state: %v\n", updateErr)
+			fmt.Println(schedulerCLIError(lang, "update_database", updateErr))
 			os.Exit(exIoErr)
 		}
 		if manager, logErr := newSchedulerAuditManager(logsDir, cfg); logErr == nil {
@@ -94,44 +100,52 @@ func handleSchedulerMaintenanceWithScheduler(args []string, configDir, logsDir, 
 			manager.WriteAuditEvent("", event, "scheduler", "info", "success", maintenanceOperatorIP(), map[string]any{"task": id, "source": "cli", "old_enabled": old, "new_enabled": setEnabled})
 			manager.Close()
 		} else {
-			fmt.Printf("scheduler: audit logger: %v\n", logErr)
+			fmt.Println(schedulerCLIError(lang, "audit_logger", logErr))
 			os.Exit(exIoErr)
 		}
-		fmt.Printf("Task %s %s.\n", id, map[bool]string{true: "enabled", false: "disabled"}[setEnabled])
+		statusKey := "cli.scheduler_status_disabled"
+		if setEnabled {
+			statusKey = "cli.scheduler_status_enabled"
+		}
+		fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_task_status", "task", id, "status", i18n.Translate(lang, statusKey)))
 		return
 	}
 
 	if command == "list" {
 		states, stateErr := stateScheduler.GetTaskStates()
 		if stateErr != nil {
-			fmt.Printf("scheduler: list tasks: %v\n", stateErr)
+			fmt.Println(schedulerCLIError(lang, "list_tasks", stateErr))
 			os.Exit(exIoErr)
 		}
-		fmt.Printf("%-24s %-24s %-8s %-20s %-20s %s\n", "TASK", "SCHEDULE", "STATUS", "LAST RUN", "NEXT RUN", "RUNS/FAILURES")
+		fmt.Printf("%-24s %-24s %-12s %-20s %-20s %s\n", i18n.Translate(lang, "cli.scheduler_col_task"), i18n.Translate(lang, "cli.scheduler_col_schedule"), i18n.Translate(lang, "cli.scheduler_col_status"), i18n.Translate(lang, "cli.scheduler_col_last_run"), i18n.Translate(lang, "cli.scheduler_col_next_run"), i18n.Translate(lang, "cli.scheduler_col_runs_failures"))
 		for _, state := range states {
-			fmt.Printf("%-24s %-24s %-8s %-20s %-20s %d/%d\n", state.ID, state.Schedule, schedulerCLIStatus(state), schedulerCLITime(state.LastRun), schedulerCLITime(state.NextRun), state.RunCount, state.FailCount)
+			fmt.Printf("%-24s %-24s %-12s %-20s %-20s %d/%d\n", state.ID, state.Schedule, schedulerCLIStatus(lang, state), schedulerCLITime(state.LastRun), schedulerCLITime(state.NextRun), state.RunCount, state.FailCount)
 		}
 		return
 	}
 	if command == "show" {
 		state, ok, stateErr := schedulerCLIState(dbConn, args[1])
 		if stateErr != nil {
-			fmt.Printf("scheduler: show task: %v\n", stateErr)
+			fmt.Println(schedulerCLIError(lang, "show_task", stateErr))
 			os.Exit(exIoErr)
 		}
 		if !ok {
-			fmt.Printf("Task not found: %s\n", args[1])
+			fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_task_not_found", "task", args[1]))
 			os.Exit(exUsage)
 		}
-		fmt.Printf("Task: %s (%s)\nEnabled: %t\nSchedule: %s\nStatus: %s\nLast run: %s\nNext run: %s\nRuns: %d successful, %d failed\n", state.Name, state.ID, state.Enabled, state.Schedule, schedulerCLIStatus(state), schedulerCLITime(state.LastRun), schedulerCLITime(state.NextRun), state.RunCount, state.FailCount)
+		enabledLabel := i18n.Translate(lang, "cli.scheduler_status_disabled")
+		if state.Enabled {
+			enabledLabel = i18n.Translate(lang, "cli.scheduler_status_enabled")
+		}
+		fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_details", "name", state.Name, "id", state.ID, "enabled", enabledLabel, "schedule", state.Schedule, "status", schedulerCLIStatus(lang, state), "last_run", schedulerCLITime(state.LastRun), "next_run", schedulerCLITime(state.NextRun), "successes", fmt.Sprint(state.RunCount), "failures", fmt.Sprint(state.FailCount)))
 		if state.LastError != "" {
-			fmt.Printf("Last error: %s\n", state.LastError)
+			fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_last_error", "error", state.LastError))
 		}
 		return
 	}
 	if command == "history" {
-		if err := schedulerCLIHistory(dbConn, args[1]); err != nil {
-			fmt.Printf("scheduler: history: %v\n", err)
+		if err := schedulerCLIHistory(dbConn, args[1], lang); err != nil {
+			fmt.Println(schedulerCLIError(lang, "history", err))
 			os.Exit(exIoErr)
 		}
 		return
@@ -139,51 +153,51 @@ func handleSchedulerMaintenanceWithScheduler(args []string, configDir, logsDir, 
 	if command == "run" {
 		var previousHistoryID int64
 		if err := dbConn.QueryRow(`SELECT COALESCE(MAX(id),0) FROM scheduler_history WHERE task_id=?`, args[1]).Scan(&previousHistoryID); err != nil {
-			fmt.Printf("scheduler: read task history: %v\n", err)
+			fmt.Println(schedulerCLIError(lang, "read_history", err))
 			os.Exit(exIoErr)
 		}
 		if taskScheduler != nil {
 			taskScheduler.SetLockOwner(fmt.Sprintf("cli:%d", os.Getpid()))
 			if err := taskScheduler.RunNow(args[1]); err != nil {
-				fmt.Printf("scheduler: run task: %v\n", err)
+				fmt.Println(schedulerCLIError(lang, "run_task", err))
 				os.Exit(exUsage)
 			}
 		} else {
 			if !maintenanceServerRunning(pidFile, cfg, portFlag) {
-				fmt.Println("scheduler: run requires the server to be running so its registered task can execute")
+				fmt.Println(i18n.Translate(lang, "cli.scheduler_run_requires_server"))
 				os.Exit(exIoErr)
 			}
 			result, queueErr := dbConn.Exec(`UPDATE scheduler_tasks SET next_run=? WHERE id=? AND enabled=1 AND locked_by IS NULL`, time.Now().Unix(), args[1])
 			if queueErr != nil {
-				fmt.Printf("scheduler: queue task run: %v\n", queueErr)
+				fmt.Println(schedulerCLIError(lang, "queue_run", queueErr))
 				os.Exit(exIoErr)
 			}
 			changed, rowsErr := result.RowsAffected()
 			if rowsErr != nil {
-				fmt.Printf("scheduler: queue task run: %v\n", rowsErr)
+				fmt.Println(schedulerCLIError(lang, "queue_run", rowsErr))
 				os.Exit(exIoErr)
 			}
 			if changed != 1 {
 				state, found, stateErr := schedulerCLIState(dbConn, args[1])
 				if stateErr != nil {
-					fmt.Printf("scheduler: read task: %v\n", stateErr)
+					fmt.Println(schedulerCLIError(lang, "read_task", stateErr))
 					os.Exit(exIoErr)
 				}
 				if !found {
-					fmt.Printf("Task not found: %s\n", args[1])
+					fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_task_not_found", "task", args[1]))
 					os.Exit(exUsage)
 				}
 				if !state.Enabled {
-					fmt.Printf("Task is disabled: %s\n", args[1])
+					fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_task_disabled", "task", args[1]))
 					os.Exit(exUsage)
 				}
-				fmt.Printf("Task is already running: %s\n", args[1])
+				fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_task_running", "task", args[1]))
 				os.Exit(exTempFail)
 			}
 		}
 		status, err := waitSchedulerCLIRun(dbConn, args[1], previousHistoryID)
 		if err != nil {
-			fmt.Printf("scheduler: run task: %v\n", err)
+			fmt.Println(schedulerCLIError(lang, "run_task", err))
 			os.Exit(exIoErr)
 		}
 		if manager, logErr := newSchedulerAuditManager(logsDir, cfg); logErr == nil {
@@ -194,10 +208,10 @@ func handleSchedulerMaintenanceWithScheduler(args []string, configDir, logsDir, 
 			manager.WriteAuditEvent("", "scheduler.task_run", "scheduler", "info", result, maintenanceOperatorIP(), map[string]any{"task": args[1], "source": "cli", "status": status})
 			manager.Close()
 		} else {
-			fmt.Printf("scheduler: audit logger: %v\n", logErr)
+			fmt.Println(schedulerCLIError(lang, "audit_logger", logErr))
 			os.Exit(exIoErr)
 		}
-		fmt.Printf("Task %s finished with status %s.\n", args[1], status)
+		fmt.Println(i18n.TranslateFormat(lang, "cli.scheduler_finished", "task", args[1], "status", schedulerCLITranslateStatus(lang, status)))
 	}
 }
 
@@ -219,7 +233,7 @@ func maintenanceServerRunning(pidFile string, cfg *config.AppConfig, portFlag st
 	return port != "" && checkHealth(port) == nil
 }
 
-func checkSchedulerFeatureHealth(portFlag string, cfg *config.AppConfig, feature string) error {
+func checkSchedulerFeatureHealth(portFlag string, cfg *config.AppConfig, feature string) (retErr error) {
 	port, _ := parsePortSpec(resolveServerPort(portFlag, cfg))
 	if port == "" {
 		return errors.New("server health endpoint is unavailable")
@@ -229,7 +243,11 @@ func checkSchedulerFeatureHealth(portFlag string, cfg *config.AppConfig, feature
 	if requestErr != nil {
 		return fmt.Errorf("read server health: %w", requestErr)
 	}
-	defer response.Body.Close()
+	defer func() {
+		if closeErr := response.Body.Close(); closeErr != nil && retErr == nil {
+			retErr = fmt.Errorf("close server health response: %w", closeErr)
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("server health returned HTTP %d", response.StatusCode)
 	}
@@ -283,13 +301,17 @@ func schedulerCLIEnabled(dbConn *db.Store, id string) (bool, bool, error) {
 	return enabled, err == nil, err
 }
 
-func schedulerCLIHistory(dbConn *db.Store, id string) error {
+func schedulerCLIHistory(dbConn *db.Store, id, lang string) (retErr error) {
 	rows, err := dbConn.Query(`SELECT started_at,finished_at,status,error,duration_ms FROM scheduler_history WHERE task_id=? ORDER BY started_at DESC LIMIT 50`, id)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	fmt.Printf("%-20s %-14s %-10s %s\n", "STARTED", "DURATION", "STATUS", "DETAILS")
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && retErr == nil {
+			retErr = closeErr
+		}
+	}()
+	fmt.Printf("%-20s %-14s %-12s %s\n", i18n.Translate(lang, "cli.scheduler_col_started"), i18n.Translate(lang, "cli.scheduler_col_duration"), i18n.Translate(lang, "cli.scheduler_col_status"), i18n.Translate(lang, "cli.scheduler_col_details"))
 	for rows.Next() {
 		var started int64
 		var finished, duration sql.NullInt64
@@ -306,22 +328,35 @@ func schedulerCLIHistory(dbConn *db.Store, id string) error {
 		if detail.Valid {
 			message = detail.String
 		}
-		fmt.Printf("%-20s %-14s %-10s %s\n", time.Unix(started, 0).Format(time.RFC3339), elapsed, status, message)
+		fmt.Printf("%-20s %-14s %-12s %s\n", time.Unix(started, 0).Format(time.RFC3339), elapsed, schedulerCLITranslateStatus(lang, status), message)
 	}
 	return rows.Err()
 }
 
-func schedulerCLIStatus(state scheduler.TaskState) string {
+func schedulerCLIStatus(lang string, state scheduler.TaskState) string {
 	if state.LastStatus == scheduler.TaskStatusRunning {
-		return "running"
+		return i18n.Translate(lang, "cli.scheduler_status_running")
 	}
 	if !state.Enabled {
-		return "disabled"
+		return i18n.Translate(lang, "cli.scheduler_status_disabled")
 	}
 	if state.LastStatus == "" {
-		return "pending"
+		return i18n.Translate(lang, "cli.scheduler_status_pending")
 	}
-	return string(state.LastStatus)
+	return schedulerCLITranslateStatus(lang, string(state.LastStatus))
+}
+
+func schedulerCLITranslateStatus(lang, status string) string {
+	switch scheduler.TaskStatus(status) {
+	case scheduler.TaskStatusRunning, scheduler.TaskStatusSuccess, scheduler.TaskStatusFailed, scheduler.TaskStatusSkipped, scheduler.TaskStatusInterrupted:
+		return i18n.Translate(lang, "cli.scheduler_status_"+status)
+	default:
+		return i18n.Translate(lang, "cli.scheduler_status_unknown")
+	}
+}
+
+func schedulerCLIError(lang, operation string, err error) string {
+	return i18n.TranslateFormat(lang, "cli.scheduler_error", "operation", i18n.Translate(lang, "cli.scheduler_op_"+operation), "error", err.Error())
 }
 
 func schedulerCLITime(value *time.Time) string {
@@ -353,7 +388,7 @@ func waitSchedulerCLIRun(dbConn *db.Store, id string, previousHistoryID int64) (
 	return "", fmt.Errorf("timed out waiting for task lock to be released")
 }
 
-func writeSchedulerEnabled(configDir, taskID string, enabled bool) error {
+func writeSchedulerEnabled(configDir, taskID string, enabled bool) (retErr error) {
 	path := filepath.Join(configDir, "yaml.d", "maintenance.yml")
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -391,7 +426,11 @@ func writeSchedulerEnabled(configDir, taskID string, enabled bool) error {
 		return err
 	}
 	tempPath := tmp.Name()
-	defer os.Remove(tempPath)
+	defer func() {
+		if removeErr := os.Remove(tempPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			retErr = errors.Join(retErr, fmt.Errorf("remove temporary scheduler config: %w", removeErr))
+		}
+	}()
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
 		return err

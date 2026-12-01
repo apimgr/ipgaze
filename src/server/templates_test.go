@@ -2,6 +2,8 @@ package server
 
 import (
 	"html/template"
+	"io/fs"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -18,6 +20,25 @@ func TestTemplateFuncMap_MarkdownToHTML(t *testing.T) {
 	if got != `<p>We collect <strong>IP addresses</strong>.</p>
 ` {
 		t.Errorf("markdownToHTML() = %q, want rendered <strong> markup", got)
+	}
+}
+
+func TestMarkdownSections_GroupsHeadingsAndEscapesRawHTML(t *testing.T) {
+	sections := markdownSections("Preamble.\n\n## First Section\n\nText <script>alert(1)</script>.\n\n## Second Section\n\nMore text.", "Help")
+	if len(sections) != 3 {
+		t.Fatalf("markdownSections() returned %d sections, want preamble plus two headings", len(sections))
+	}
+	if sections[0].Title != "Help" || sections[0].ID != "help-help" {
+		t.Errorf("preamble section = %#v, want fallback Help heading", sections[0])
+	}
+	if sections[1].Title != "First Section" || sections[1].ID != "help-first-section" {
+		t.Errorf("first markdown section = %#v", sections[1])
+	}
+	if strings.Contains(string(sections[1].Content), "<script>") || strings.Contains(string(sections[1].Content), "</script>") {
+		t.Errorf("raw HTML was not removed from section content: %s", sections[1].Content)
+	}
+	if sections[2].Title != "Second Section" || sections[2].ID != "help-second-section" {
+		t.Errorf("second markdown section = %#v", sections[2])
 	}
 }
 
@@ -73,6 +94,49 @@ func TestInitTemplates_Parses(t *testing.T) {
 	}
 }
 
+func TestCopyButtonsUseDedicatedJavaScriptHook(t *testing.T) {
+	buttonPattern := regexp.MustCompile(`<button\b[^>]*\bclass="[^"]*\bcopy-btn\b[^"]*"[^>]*>`)
+	buttonCount := 0
+	err := fs.WalkDir(templateFS, "template", func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || !strings.HasSuffix(path, ".tmpl") {
+			return nil
+		}
+		content, err := templateFS.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, button := range buttonPattern.FindAll(content, -1) {
+			buttonCount++
+			if !strings.Contains(string(button), "data-js-copy") {
+				t.Errorf("%s has a copy button without data-js-copy", path)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk embedded templates: %v", err)
+	}
+	if buttonCount == 0 {
+		t.Fatal("no copy buttons found in embedded templates")
+	}
+
+	script, err := staticFS.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	for _, hook := range []string{
+		"document.querySelectorAll('[data-js-copy]')",
+		"e.target.closest('[data-js-copy]')",
+	} {
+		if !strings.Contains(string(script), hook) {
+			t.Errorf("copy handler does not use dedicated selector %q", hook)
+		}
+	}
+}
+
 func TestRequiredServerPageContracts(t *testing.T) {
 	tests := []struct {
 		name string
@@ -80,14 +144,30 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		need []string
 	}{
 		{
+			name: "homepage command blocks and attribution",
+			file: "template/index.tmpl",
+			need: []string{
+				`<td class="long-string">{{ .IP }}</td>`,
+				`<div class="code-block"><pre class="code-content"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre>`,
+				`<div class="code-block"><pre class="code-content"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre>`,
+				`<div class="code-block"><pre class="code-content"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre>`,
+				`<div class="code-block"><pre class="code-content"><code>curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}</code></pre>`,
+			},
+		},
+		{
 			name: "privacy contact",
 			file: "template/page/privacy.tmpl",
 			need: []string{`href="/server/security"`},
 		},
 		{
-			name: "help sections",
+			name: "configured help content and registered pages",
 			file: "template/page/help.tmpl",
-			need: []string{`id="features"`, `id="faq"`, `id="troubleshooting"`},
+			need: []string{
+				`class="page-lead"`, `range markdownSections .Content`, `aria-labelledby="{{.ID}}"`,
+				`range .HelpPages`, `href="{{.Path}}"`, `class="hub-desc"`,
+				`href="/server/docs/swagger"`, `href="/server/docs/graphql"`,
+				`id="tor-access"`, `id="i2p-access"`,
+			},
 		},
 		{
 			name: "MCP anchors and endpoint controls",
@@ -96,6 +176,7 @@ func TestRequiredServerPageContracts(t *testing.T) {
 				`id="overview"`, `id="endpoint"`, `id="authentication"`, `id="connect"`,
 				`id="tools"`, `id="limits"`, `id="troubleshooting"`,
 				`class="copy-value"`, `class="copy-btn"`,
+				`Mcp-Method: tools/list`, `io.modelcontextprotocol/protocolVersion`,
 			},
 		},
 	}
@@ -111,6 +192,69 @@ func TestRequiredServerPageContracts(t *testing.T) {
 				}
 			}
 		})
+	}
+	homepage, err := templateFS.ReadFile("template/index.tmpl")
+	if err != nil {
+		t.Fatalf("read homepage template: %v", err)
+	}
+	if strings.Contains(string(homepage), "This site is hosted by") {
+		t.Error("homepage must not contain the hosted-by attribution card")
+	}
+	if strings.Contains(string(homepage), "<p><code>curl -q -LSsf") {
+		t.Error("homepage curl commands must use the shared code-block component")
+	}
+	if got := strings.Count(string(homepage), `aria-labelledby="home-map-heading"`); got != 1 {
+		t.Errorf("homepage map section appears %d times, want exactly one", got)
+	}
+	if !strings.Contains(string(homepage), `href="https://db-ip.com/"`) {
+		t.Error("homepage must show the DB-IP attribution required by AI.md PART 19")
+	}
+	mcpGuide, err := templateFS.ReadFile("template/page/help_mcp.tmpl")
+	if err != nil {
+		t.Fatalf("read MCP help template: %v", err)
+	}
+	if strings.Contains(string(mcpGuide), "initialize") {
+		t.Error("MCP help template must not demonstrate an initialize handshake")
+	}
+}
+
+func TestPublicChromeTemplateOrder(t *testing.T) {
+	header, err := templateFS.ReadFile("template/partial/public/header.tmpl")
+	if err != nil {
+		t.Fatalf("read public header template: %v", err)
+	}
+	headerText := string(header)
+	headerParts := []string{`class="site-brand"`, `class="site-brand-logo"`, `<nav class="nav-links"`, `class="nav-toggle"`, `class="site-header-actions"`}
+	last := -1
+	for _, part := range headerParts {
+		at := strings.Index(headerText, part)
+		if at < 0 || at <= last {
+			t.Errorf("public header must place %q after the preceding header zone", part)
+		}
+		last = at
+	}
+
+	footer, err := templateFS.ReadFile("template/partial/public/footer.tmpl")
+	if err != nil {
+		t.Fatalf("read public footer template: %v", err)
+	}
+	footerText := string(footer)
+	customFooter := strings.Index(footerText, `<div>{{ .FooterCustomHTML }}</div>`)
+	applicationFooter := strings.Index(footerText, `<footer class="site-footer"`)
+	if customFooter < 0 || applicationFooter < 0 || customFooter >= applicationFooter {
+		t.Error("custom footer content must render above the application footer")
+	}
+	footerParts := []string{`class="footer-onion"`, `class="footer-i2p"`, `href="/server/about"`, `{{.RepoURL}}`, `common.made_with`, `{{.CurrentYear}} {{.ProjectName}}`, `{{.Version}}`, `common.last_updated`}
+	last = -1
+	for _, part := range footerParts {
+		at := strings.Index(footerText, part)
+		if at < 0 || at <= last {
+			t.Errorf("public footer must place %q after the preceding footer row", part)
+		}
+		last = at
+	}
+	if strings.Contains(footerText, `<br`) {
+		t.Error("public footer rows must use paragraph spacing, not br spacers")
 	}
 }
 
@@ -131,5 +275,17 @@ func TestTemplateFuncMap_NextTheme(t *testing.T) {
 		if got := fn(in); got != want {
 			t.Errorf("nextTheme(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestTemplateFuncMap_ShellQuote(t *testing.T) {
+	fn, ok := templateFuncMap("stamp")["shellQuote"].(func(string) string)
+	if !ok {
+		t.Fatal("shellQuote not registered or has unexpected signature")
+	}
+	input := "https://ifcfg.us/'$(touch /tmp/ipgaze-shell-quote-test)"
+	want := `'https://ifcfg.us/'\''$(touch /tmp/ipgaze-shell-quote-test)'`
+	if got := fn(input); got != want {
+		t.Errorf("shellQuote(%q) = %q, want %q", input, got, want)
 	}
 }

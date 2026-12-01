@@ -26,7 +26,7 @@ fi
 
 # Remove binary (the service uninstall keeps it per spec)
 echo "🗑️  Removing binary..."
-rm -f "$BINARY_PATH"
+rm -- "$BINARY_PATH"
 
 echo ""
 echo "✅ ipgaze uninstalled successfully!"

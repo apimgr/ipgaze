@@ -64,6 +64,7 @@ import (
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/apimgr/ipgaze/src/threat"
 	"github.com/apimgr/ipgaze/src/tor"
+	"github.com/apimgr/ipgaze/src/trivy"
 	"github.com/apimgr/ipgaze/src/updater"
 	_ "modernc.org/sqlite"
 )
@@ -264,10 +265,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Get binary name for user-facing output
 	binaryName := filepath.Base(os.Args[0])
+	configuredLang := ""
+	if runtimeCfg != nil && runtimeCfg.App != nil {
+		configuredLang = runtimeCfg.App.Lang
+	}
+	lang := getLanguage(*langFlag, configuredLang)
+	activeOutputLanguage = lang
 
 	// Handle -h/--help
 	if *showHelp || *showHelpShort {
-		printHelp(binaryName)
+		printHelp(binaryName, lang)
 		return nil
 	}
 
@@ -281,8 +288,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return nil
 	}
 
-	// Resolve output language before commands that can print translated errors.
-	lang := getLanguage(*langFlag)
 	// Handle --shell command
 	if *shellCmd != "" {
 		return handleShellCommand(*shellCmd, binaryName, lang)
@@ -462,17 +467,37 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// the system user, generating secrets, or daemonizing on their behalf is
 	// both wasted work and an unnecessary privileged side effect.
 
-	// Handle --status (health check) against the resolved configured port.
+	// Handle --status with the complete JSON health report. The endpoint's
+	// persisted update-check field is returned as stored; this request never
+	// initiates an update check.
 	if *showStatus {
 		checkPort, _ := parsePortSpec(resolveServerPort(*port, cfg))
 		if checkPort == "" {
-			return &ExitCodeError{Code: exGeneral, Err: fmt.Errorf("health check failed: no server port configured")}
+			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.Translate(lang, "cli.status_port_missing"))}
 		}
-		if err := checkHealth(checkPort); err != nil {
-			return &ExitCodeError{Code: exGeneral, Err: fmt.Errorf("health check failed: %w", err)}
+		report, body, err := fetchHealthReport(checkPort, lang)
+		if err != nil {
+			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_failed", "error", err.Error()))}
 		}
-		fmt.Println("OK")
-		return nil
+		body, err = addUpdateStatusToReport(body, cfg, dirs, Version)
+		if err != nil {
+			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_failed", "error", err.Error()))}
+		}
+		if _, err := os.Stdout.Write(body); err != nil {
+			return &ExitCodeError{Code: exIoErr, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_failed", "error", err.Error()))}
+		}
+		switch report.Status {
+		case "healthy", "restart_required":
+			return nil
+		case "degraded", "unhealthy", "maintenance", "shutting_down":
+			reason := report.Status
+			if report.PendingRestart && len(report.RestartReason) > 0 {
+				reason = strings.Join(report.RestartReason, ", ")
+			}
+			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_unhealthy", "status", report.Status, "reason", reason))}
+		default:
+			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_failed", "error", "unknown health status"))}
+		}
 	}
 
 	// Handle --update flag
@@ -491,8 +516,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// executes its task in this process under the persisted task lock.
 	maintenanceArgs := flag.Args()
 	schedulerRunInCLI := *maintenanceCmd == "scheduler" && len(maintenanceArgs) == 2 && strings.EqualFold(maintenanceArgs[0], "run")
-	if schedulerRunInCLI && !requireOperatorAuth(cfg, "Scheduler maintenance requires authorization. Enter operator token to confirm: ") {
-		return &ExitCodeError{Code: exNoPerm, Err: errors.New("authorization required: run as root/administrator, or provide a valid operator token")}
+	if schedulerRunInCLI && !requireOperatorAuth(cfg, i18n.Translate(lang, "cli.scheduler_auth_prompt")) {
+		return &ExitCodeError{Code: exNoPerm, Err: errors.New(i18n.Translate(lang, "cli.scheduler_auth"))}
 	}
 	schedulerServerAlreadyRunning := schedulerRunInCLI && maintenanceServerRunning(resolvePIDFilePath(*pidFileFlag, dirs.PID), cfg, *port)
 	// Handle maintenance commands
@@ -597,8 +622,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Auto-generate operator token on first run per AI.md PART 11.
 	// Format: adm_ prefix + 32 URL-safe random base62 chars.
-	// The raw token is shown once (startup log) and never retrievable again.
-	// The config file is saved immediately so the token persists across restarts.
+	// The raw token is disclosed once on stdout and persisted to secrets.yml.
 	if cfg.Server.Token == "" {
 		newToken, tokenErr := generateOperatorToken()
 		if tokenErr != nil {
@@ -614,7 +638,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if saveErr := config.SaveConfigToFile(); saveErr != nil {
 			log.Printf("Warning: Failed to save generated operator token: %v", saveErr)
 		}
-		log.Printf("Generated operator token: %s (shown once — save it now)", newToken)
+		fmt.Printf("Generated operator token: %s (shown once — save it now)\n", newToken)
 	}
 
 	// Auto-generate the AES-256-GCM at-rest encryption key on first run per AI.md
@@ -1005,9 +1029,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Initialize the built-in scheduler (AI.md PART 18: always-running, persistent state, catch-up).
 	// Uses Go's standard-library ticker per AI.md PART 18.
 	var blLookup *blocklist.Lookup
+	var cveMgr *cve.CVEManager
+	var trivyMgr *trivy.Manager
 	var srv *server.Server
 	var sched *scheduler.Scheduler
 	var schedulerErr error
+	cveMgr = cve.NewCVEManager(filepath.Join(*dataDir, "security", "cve"), cfg.Data.CVE.Source)
+	cveMgr.SetAPIKey(cfg.Data.CVE.APIKey)
+	trivyMgr = trivy.NewManager(filepath.Join(*dataDir, "security", "trivy"), cfg.Data.Trivy.Source, cfg.Data.Trivy.Enabled)
 	if serverDB != nil && serverDB.OfflineReadOnly() {
 		log.Printf("Scheduler paused while the remote database is unavailable; serving fresh cached reads only")
 	} else {
@@ -1199,19 +1228,25 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 
 		// cve_update: daily 05:00 (configurable)
-		cveMgr := cve.NewCVEManager(filepath.Join(*dataDir, "security", "cve"), cfg.Data.CVE.Source)
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "cve_update",
 			Name:        "CVE Database Update",
 			Schedule:    scheduleFor("0 5 * * *", cfg.Server.Schedule.Tasks.CVEUpdate),
 			Enabled:     enabledFor(true, cfg.Server.Schedule.Tasks.CVEUpdate),
 			RetryOnFail: retryEnabled(true, cfg.Server.Schedule.Tasks.CVEUpdate),
-			RetryDelay:  retryDelay(time.Hour, cfg.Server.Schedule.Tasks.CVEUpdate),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.CVEUpdate),
 			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.CVEUpdate),
 			Skippable:   true,
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running cve_update")
-				return cveMgr.Update()
+				err := cveMgr.Update()
+				if cfg.Data.Trivy.Enabled {
+					err = errors.Join(err, trivyMgr.Update())
+				}
+				if srv != nil && srv.HealthHandler != nil {
+					srv.HealthHandler.RefreshHealthChecks()
+				}
+				return err
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add cve_update task: %v", err)
@@ -1241,6 +1276,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				release, err := updater.CheckForScheduledUpdate(context.Background(), Version, branch, buildEpoch(), cfg.Server.Update.DeferDays)
 				if err != nil {
 					return fmt.Errorf("update_check: %w", err)
+				}
+				checkedVersion := Version
+				available := release != nil
+				if release != nil {
+					checkedVersion = strings.TrimPrefix(release.TagName, "v")
+				}
+				if stateErr := persistUpdateCheckState(context.Background(), serverDB, branch, Version, checkedVersion, available); stateErr != nil {
+					return fmt.Errorf("update_check: persist successful check: %w", stateErr)
 				}
 				if release == nil {
 					log.Println("DEBUG scheduler: update_check — already up to date")
@@ -1609,17 +1652,27 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.HealthHandler.DBRequired = true
 	srv.HealthHandler.SchedulerRequired = true
 	srv.HealthHandler.DiskRequired = true
-	if cfg.Server.GeoIP.Enabled {
-		for _, datasetKey := range []string{"geoip_asn", "geoip_country", "geoip_city_ipv4", "geoip_city_ipv6"} {
-			key := datasetKey
-			srv.HealthHandler.RegisterHealthCheck(key, false, func() string { return geoMgr.HealthChecks()[key] })
+	for _, datasetKey := range []string{"geoip_asn", "geoip_country", "geoip_city_ipv4", "geoip_city_ipv6"} {
+		key := datasetKey
+		srv.HealthHandler.RegisterHealthCheck(key, false, func() string { return geoMgr.HealthChecks()[key] })
+	}
+	srv.HealthHandler.RegisterHealthCheck("configuration_migration", false, func() string {
+		if config.ConfigurationMigrationDegraded() {
+			return "degraded"
 		}
+		return "ok"
+	})
+	if cveMgr != nil {
+		srv.HealthHandler.RegisterHealthCheck("cve_nvd", false, cveMgr.HealthStatus)
+	}
+	if cfg.Data.Trivy.Enabled {
+		srv.HealthHandler.RegisterHealthCheck("trivy_db", false, trivyMgr.HealthStatus)
 	}
 	srv.SetConfigManager(configMgr)
 	srv.SetConfig(cfg)
 	srv.SetEmailManager(emailMgr)
 	// Cache SHA-256 of operator token in memory per AI.md PART 11.
-	// Hash is never written to DB; raw token is stored only in server.yml (auto-generated above).
+	// Hash is never written to DB; raw token is stored only in secrets.yml.
 	srv.SetOperatorToken(cfg.Server.Token)
 	srv.DataDir = *dataDir
 	srv.ConfigDir = configDir
@@ -2107,6 +2160,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		srv.SetCacheBackend(appCache)
 	}
 	srv.SetDiskUsageFunc(diskFreeAndUsedPercent)
+	srv.SetMaintenanceCleanup(func() (uint64, error) {
+		return cleanupDiskPressure(
+			dirs.Logs,
+			dirs.Backup,
+			cfg.Server.Maintenance.Cleanup.LogRetentionDays,
+			cfg.Server.Backup.Retention,
+			cfg.Server.Backup.Encryption.EncryptionPassword,
+			logMgr,
+			time.Now().UTC(),
+		)
+	})
 
 	// Wire the log manager (opened earlier, before scheduler task registration)
 	// into the HTTP server and emit the startup audit event.
@@ -2161,7 +2225,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return recovered, nil
 	})
 	if schedulerRunInCLI {
-		handleSchedulerMaintenanceWithScheduler(maintenanceArgs, configDir, dirs.Logs, pidFile, cfg, sched, *port, true)
+		handleSchedulerMaintenanceWithScheduler(maintenanceArgs, configDir, dirs.Logs, pidFile, cfg, sched, *port, true, lang)
 		if sched != nil {
 			sched.Stop()
 		}
@@ -2309,12 +2373,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Build one stable handler dispatcher. Config reloads atomically replace its
 	// active router after in-flight requests complete.
-	appHandler := srv.Handler()
+	activeRequestLimiter := server.NewActiveRequestLimiter(srv.Handler(), cfg.Server.Limits.MaxActiveRequests.Value)
+	appHandler := http.Handler(activeRequestLimiter)
 	configMgr.SetReloadHandler(func(newCfg *config.AppConfig, changed []string) error {
-		var timeoutChanged bool
+		var httpSettingsChanged bool
 		for _, path := range changed {
-			if strings.Contains(path, "timeout") {
-				timeoutChanged = true
+			if strings.Contains(path, "timeout") || path == "server.limits.max_active_requests" {
+				httpSettingsChanged = true
 				break
 			}
 		}
@@ -2432,7 +2497,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			baseURL = "/"
 		}
 		srv.ReloadRuntimeConfig(newCfg, baseURL)
-		if timeoutChanged {
+		activeRequestLimiter.SetLimit(newCfg.Server.Limits.MaxActiveRequests.Value)
+		if httpSettingsChanged {
 			if err := reloadHTTPTimeouts(newCfg); err != nil {
 				return err
 			}
@@ -2589,6 +2655,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			if sched != nil {
 				if err := sched.Start(); err != nil {
 					log.Printf("Warning: start scheduler: %v", err)
+				} else {
+					trivyStatus := "ok"
+					if cfg.Data.Trivy.Enabled {
+						trivyStatus = trivyMgr.HealthStatus()
+					}
+					runInitialSecurityDataUpdate(sched, cveMgr.HealthStatus(), trivyStatus, cfg.Data.Trivy.Enabled)
 				}
 			}
 			// The banner follows successful Serve startup; overlay lookup never
@@ -2671,7 +2743,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				srv.HealthHandler.MarkShuttingDown()
 			}
 		},
-		cleanup: func(context.Context) error {
+		cleanup: func(ctx context.Context) error {
 			stopConfigWatch()
 			trustCancel()
 			var cleanupErr error
@@ -2871,54 +2943,9 @@ func bannerPortSuffix(proto, port string) string {
 	return ":" + port
 }
 
-func printHelp(binaryName string) {
+func printHelp(binaryName, lang string) {
 	locales := i18n.DefaultLocales()
-	fmt.Printf(`%s %s - IP address lookup service with GeoIP information
-
-Usage:
-  %s [flags]
-
-Information:
-  -h, --help                        Show help (--help for any command shows its help)
-  -v, --version                     Show version
-      --status                      Show server status and health
-
-Shell Integration:
-      --shell completions [SHELL]   Print shell completions
-      --shell init [SHELL]          Print shell init command
-      --shell --help                Show shell help
-
-Server Configuration:
-      --mode {production|development|debug}  Application mode (default: production)
-      --config DIR                  Config directory
-      --data DIR                    Data directory
-      --cache DIR                   Cache directory
-      --log DIR                     Log directory
-      --backup DIR                  Backup directory
-      --include-ssl                 Include SSL/TLS keys in backup (default: excluded)
-      --include-data                Include full data dir in backup (default: excluded)
-      --pid FILE                    PID file path
-	      --address ADDR                Listen address (default: [::], dual-stack; 0.0.0.0 if the host has no IPv6)
-      --port PORT                   Listen port (default: random 64xxx, 80 in container)
-      --baseurl PATH                URL path prefix (default: /)
-      --daemon                      Run as daemon (detach from terminal)
-      --debug                       Enable debug mode
-      --color {auto|yes|no}         Color output (default: auto)
-      --lang CODE                   Language for output (default: auto; supported (%d): %s)
-
-Additional Options:
-
-Service Management:
-      --service CMD                 Service management (--service --help for details)
-      --maintenance CMD             Maintenance operations (--maintenance --help for details)
-      --update [CMD]                Check/perform updates (--update --help for details)
-
-Detailed help:
-  %s --shell --help
-  %s --service --help
-  %s --maintenance --help
-  %s --update --help
-`, binaryName, Version, binaryName, len(locales), strings.Join(locales, ", "), binaryName, binaryName, binaryName, binaryName)
+	fmt.Println(i18n.TranslateFormat(lang, "cli.main_help", "binary", binaryName, "version", Version, "locales", strings.Join(locales, ", ")))
 }
 
 // applyI2PEnablement applies the I2P flag, environment, and configuration
@@ -2961,11 +2988,13 @@ func applyModeString(cfg *config.AppConfig, modeStr string) error {
 	return nil
 }
 
-// getLanguage resolves the output language using the priority chain from AI.md PART 30:
-// 1. --lang flag  2. config file  3. LC_ALL env  4. LANG env  5. default "en"
-func getLanguage(flagLang string) string {
+// getLanguage resolves the output language using the priority chain from AI.md PART 30.
+func getLanguage(flagLang, configuredLang string) string {
 	if flagLang != "" {
 		return validateLang(flagLang)
+	}
+	if configuredLang != "" && !strings.EqualFold(strings.TrimSpace(configuredLang), "auto") {
+		return validateLang(configuredLang)
 	}
 	if lang := os.Getenv("LC_ALL"); lang != "" {
 		return validateLang(strings.Split(lang, "_")[0])
@@ -3001,119 +3030,98 @@ func handleShellCommand(cmd, binaryName, lang string) error {
 	case "completions":
 		return printShellCompletions(binaryName, shell, lang)
 	case "init":
-		return printShellInit(binaryName, shell)
+		return printShellInit(binaryName, shell, lang)
 	case "--help", "-h", "help":
-		fmt.Printf(`Shell integration commands:
-
-  completions [SHELL]   Print shell completion script
-                        Auto-detects shell if SHELL omitted
-                        Supported: bash, zsh, fish, powershell, pwsh
-                        sh, dash and ksh have no programmable completion (exit 2)
-
-  init [SHELL]          Print shell init command for eval
-                        Auto-detects shell if SHELL omitted
-
-Usage:
-  %s --shell init >> ~/.bashrc
-  %s --shell init >> ~/.zshrc
-  %s --shell init >> ~/.config/fish/config.fish
-  eval "$(%s --shell init)"
-  %s --shell completions bash > /etc/bash_completion.d/%s
-`, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName)
+		fmt.Println(i18n.TranslateFormat(lang, "cli.shell_help", "binary", binaryName))
 		return nil
 	default:
-		return &ExitCodeError{Code: exUsage, Err: fmt.Errorf("unknown shell command %q; available: completions, init, --help", cmd)}
+		return &ExitCodeError{Code: exUsage, Err: errors.New(i18n.TranslateFormat(lang, "cli.shell_unknown", "shell", cmd))}
 	}
 }
 
 func printShellCompletions(binaryName, shell, lang string) error {
 	switch shell {
 	case "bash":
-		fmt.Printf(`# %s bash completions
-_%s_completions() {
+		fmt.Printf(`_%s_completions() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local opts="-h -v --help --version --status --config --data --cache --log --backup --pid --port --address --baseurl --mode --service --maintenance --update --shell --debug --i2p --color --lang --daemon --include-ssl --include-data"
     COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
 }
 complete -F _%s_completions %s
-`, binaryName, binaryName, binaryName, binaryName)
+`, binaryName, binaryName, binaryName)
 	case "zsh":
 		fmt.Printf(`#compdef %s
 _arguments \
-    '-h[Show help]' \
-    '--help[Show help]' \
-    '-v[Show version]' \
-    '--version[Show version]' \
-    '--status[Show server status]' \
-    '--config[Config directory]:directory:_files -/' \
-    '--data[Data directory]:directory:_files -/' \
-    '--port[Server port]:port:' \
-    '--address[Server address]:address:' \
-    '--mode[Application mode]:(production development debug)' \
-    '--debug[Enable debug mode]' \
-    '--daemon[Run as daemon]' \
-    '--color[Color output]:(auto yes no)' \
-		    '--service[Service command]:(start stop restart reload --install --uninstall --disable --help)' \
-		    '--maintenance[Maintenance command]:(backup restore update mode setup pgp secret security token data compliance scheduler email tor --help)' \
-    '--update[Update command]:(check yes branch --help)' \
-    '--shell[Shell command]:(completions init --help)' \
-    '--cache[Cache directory]:directory:_files -/' \
-    '--log[Log directory]:directory:_files -/' \
-    '--backup[Backup directory]:directory:_files -/' \
-    '--pid[PID file path]:file:_files' \
-    '--baseurl[URL path prefix]:path:' \
-    '--i2p[Enable the I2P eepsite]' \
-    '--lang[Language for output]:code:' \
-    '--include-ssl[Include SSL/TLS keys in backup]' \
-    '--include-data[Include full data directory in backup]'
+    '-h' \
+    '--help' \
+    '-v' \
+    '--version' \
+    '--status' \
+    '--config:directory:_files -/' \
+    '--data:directory:_files -/' \
+    '--port:port:' \
+    '--address:address:' \
+    '--mode:(production development debug)' \
+    '--debug' \
+    '--daemon' \
+    '--color:(auto yes no)' \
+		    '--service:(start stop restart reload --install --uninstall --disable --help)' \
+		    '--maintenance:(backup restore update mode setup pgp secret security token data compliance scheduler email tor --help)' \
+    '--update:(check yes branch --help)' \
+    '--shell:(completions init --help)' \
+    '--cache:directory:_files -/' \
+    '--log:directory:_files -/' \
+    '--backup:directory:_files -/' \
+    '--pid:file:_files' \
+    '--baseurl:path:' \
+    '--i2p' \
+    '--lang:code:' \
+    '--include-ssl' \
+    '--include-data'
 `, binaryName)
 	case "fish":
-		fmt.Print(strings.ReplaceAll(`# %s fish completions
-complete -c %s -l help -d 'Show help'
-complete -c %s -l version -d 'Show version'
-complete -c %s -l status -d 'Show server status'
-complete -c %s -l config -d 'Config directory' -ra '(__fish_complete_directories)'
-complete -c %s -l data -d 'Data directory' -ra '(__fish_complete_directories)'
-complete -c %s -l cache -d 'Cache directory' -ra '(__fish_complete_directories)'
-complete -c %s -l log -d 'Log directory' -ra '(__fish_complete_directories)'
-complete -c %s -l backup -d 'Backup directory' -ra '(__fish_complete_directories)'
-complete -c %s -l pid -d 'PID file path' -r
-complete -c %s -l port -d 'Server port'
-complete -c %s -l address -d 'Server address'
-complete -c %s -l baseurl -d 'URL path prefix' -r
-complete -c %s -l mode -d 'Application mode' -xa 'production development debug'
-complete -c %s -l debug -d 'Enable debug mode'
-complete -c %s -l daemon -d 'Run as daemon'
-complete -c %s -l color -d 'Color output' -xa 'auto yes no'
-complete -c %s -l i2p -d 'Enable the I2P eepsite'
-complete -c %s -l lang -d 'Language for output' -r
-complete -c %s -l service -d 'Service command' -xa 'start stop restart reload --install --uninstall --disable --help'
-complete -c %s -l maintenance -d 'Maintenance command' -xa 'backup restore update mode setup pgp secret security token data compliance scheduler email tor --help'
-complete -c %s -l update -d 'Update command' -xa 'check yes branch --help'
-complete -c %s -l shell -d 'Shell integration' -xa 'completions init --help'
-complete -c %s -l include-ssl -d 'Include SSL/TLS keys in backup'
-complete -c %s -l include-data -d 'Include full data directory in backup'
+		fmt.Print(strings.ReplaceAll(`complete -c %s -l help
+complete -c %s -l version
+complete -c %s -l status
+complete -c %s -l config -ra '(__fish_complete_directories)'
+complete -c %s -l data -ra '(__fish_complete_directories)'
+complete -c %s -l cache -ra '(__fish_complete_directories)'
+complete -c %s -l log -ra '(__fish_complete_directories)'
+complete -c %s -l backup -ra '(__fish_complete_directories)'
+complete -c %s -l pid -r
+complete -c %s -l port
+complete -c %s -l address
+complete -c %s -l baseurl -r
+complete -c %s -l mode -xa 'production development debug'
+complete -c %s -l debug
+complete -c %s -l daemon
+complete -c %s -l color -xa 'auto yes no'
+complete -c %s -l i2p
+complete -c %s -l lang -r
+complete -c %s -l service -xa 'start stop restart reload --install --uninstall --disable --help'
+complete -c %s -l maintenance -xa 'backup restore update mode setup pgp secret security token data compliance scheduler email tor --help'
+complete -c %s -l update -xa 'check yes branch --help'
+complete -c %s -l shell -xa 'completions init --help'
+complete -c %s -l include-ssl
+complete -c %s -l include-data
 `, "%s", binaryName))
 	case "sh", "dash", "ksh":
 		return &ExitCodeError{Code: 2, Err: errors.New(i18n.TranslateFormat(lang, "cli.error_no_completion_shell", "shell", shell))}
 	case "powershell", "pwsh":
-		fmt.Printf(`# %s PowerShell completions
-Register-ArgumentCompleter -Native -CommandName %s -ScriptBlock {
+		fmt.Printf(`Register-ArgumentCompleter -Native -CommandName %s -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     '-h','-v','--help','--version','--status','--config','--data','--cache','--log','--backup','--pid','--port','--address','--baseurl','--mode','--service','--maintenance','--update','--shell','--debug','--i2p','--color','--lang','--daemon','--include-ssl','--include-data' |
         Where-Object { $_ -like "$wordToComplete*" } |
         ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }
 }
-`, binaryName, binaryName)
+`, binaryName)
 	default:
-		fmt.Printf("Unknown shell: %s\n", shell)
-		fmt.Println("Supported: bash, zsh, fish, powershell, pwsh")
-		return &ExitCodeError{Code: exUsage, Err: fmt.Errorf("unsupported shell %q", shell)}
+		return &ExitCodeError{Code: exUsage, Err: errors.New(i18n.TranslateFormat(lang, "cli.shell_unknown", "shell", shell))}
 	}
 	return nil
 }
 
-func printShellInit(binaryName, shell string) error {
+func printShellInit(binaryName, shell, lang string) error {
 	switch shell {
 	case "bash":
 		fmt.Printf(`source <(%s --shell completions bash)
@@ -3125,14 +3133,47 @@ func printShellInit(binaryName, shell string) error {
 		fmt.Printf(`%s --shell completions fish | source
 `, binaryName)
 	case "sh", "dash", "ksh":
-		fmt.Printf("# %s: %s has no programmable completion, nothing to load\n", binaryName, shell)
+		fmt.Printf("# %s\n", i18n.TranslateFormat(lang, "cli.shell_init_no_completion", "shell", shell))
 	case "powershell", "pwsh":
 		fmt.Printf(`Invoke-Expression (& %s --shell completions %s)
 `, binaryName, shell)
 	default:
-		return &ExitCodeError{Code: exUsage, Err: fmt.Errorf("unsupported shell %q", shell)}
+		return &ExitCodeError{Code: exUsage, Err: errors.New(i18n.TranslateFormat(lang, "cli.shell_unknown", "shell", shell))}
 	}
 	return nil
+}
+
+func fetchHealthReport(port, lang string) (model.HealthResponse, []byte, error) {
+	url := fmt.Sprintf("http://127.0.0.1:%s/server/healthz", port)
+	request, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return model.HealthResponse{}, nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Accept-Language", lang)
+	request.Header.Set("User-Agent", "ipgaze-cli/1.0")
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		return model.HealthResponse{}, nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return model.HealthResponse{}, nil, fmt.Errorf("read health report: %w", err)
+	}
+	var report model.HealthResponse
+	if err := json.Unmarshal(body, &report); err != nil {
+		return model.HealthResponse{}, nil, fmt.Errorf("decode health report: %w", err)
+	}
+	if report.Status == "" {
+		return model.HealthResponse{}, nil, errors.New("health report has no status")
+	}
+	body = append(bytes.TrimSpace(body), '\n')
+	if response.StatusCode != http.StatusOK && report.Status == "healthy" {
+		return model.HealthResponse{}, nil, fmt.Errorf("health endpoint returned HTTP %d", response.StatusCode)
+	}
+	return report, body, nil
 }
 
 func checkHealth(port string) error {
@@ -3159,7 +3200,7 @@ func handleServiceCommand(cmd string, dirs paths.Directories) {
 	if (cmd == "--install" || cmd == "--uninstall") && !isElevated() {
 		if canEscalate() {
 			if err := execElevated(os.Args); err != nil {
-				fmt.Fprintf(os.Stderr, "Escalation failed: %v\n", err)
+				fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.escalation_failed", "error", err.Error()))
 				os.Exit(exNoPerm)
 			}
 			return
@@ -3187,27 +3228,16 @@ func handleServiceCommand(cmd string, dirs paths.Directories) {
 	case "--disable":
 		err = s.Disable()
 	case "--help", "-h", "help":
-		fmt.Println(`Service management commands:
-
-start                                 - Start the service
-stop                                  - Stop the service
-restart                               - Restart the service
-reload                                - Reload configuration without restart
-
---install                              - Install, enable, and start service
---disable                              - Stop and disable service (keeps data)
---uninstall                            - Stop, disable, and remove everything (keeps binary)
-
-Current status:`)
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.service_help"))
 		if statusErr := s.Status(); statusErr != nil {
-			fmt.Fprintf(os.Stderr, "Unable to read service status: %v\n", statusErr)
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_status_error", "error", statusErr.Error()))
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown service command: %s\n", cmd)
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_unknown", "command", cmd))
 		os.Exit(exUsage)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Service command %q failed: %v\n", cmd, err)
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_failed", "command", cmd, "error", err.Error()))
 		os.Exit(exOsErr)
 	}
 }
@@ -3373,14 +3403,14 @@ func (w runtimeLogWriter) Write(p []byte) (int, error) {
 // requireOperatorAuth implements the AI.md PART 5 "Sensitive Operations"
 // authorization gate: root/elevated processes pass automatically; anyone
 // else must supply the current server.token (constant-time compared).
-func requireOperatorAuth(cfg *config.AppConfig, prompt string) bool {
+func requireOperatorAuth(cfg *config.AppConfig, _ string) bool {
 	if isElevated() {
 		return true
 	}
 	if cfg.Server.Token == "" {
 		return false
 	}
-	fmt.Print(prompt)
+	fmt.Print(i18n.Translate(activeOutputLanguage, "cli.operator_auth_prompt"))
 	reader := bufio.NewReader(os.Stdin)
 	entered, _ := reader.ReadString('\n')
 	entered = strings.TrimSpace(entered)
@@ -3390,8 +3420,8 @@ func requireOperatorAuth(cfg *config.AppConfig, prompt string) bool {
 // requireTypedConfirmation prompts the operator to type an exact phrase
 // back, used to gate irreversible/high-impact maintenance actions (PGP
 // export private, import, delete).
-func requireTypedConfirmation(expected, prompt string) bool {
-	fmt.Print(prompt)
+func requireTypedConfirmation(expected, _ string) bool {
+	fmt.Print(i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", expected))
 	reader := bufio.NewReader(os.Stdin)
 	entered, _ := reader.ReadString('\n')
 	return strings.TrimSpace(entered) == expected
@@ -3476,12 +3506,12 @@ func pgpMarkExportTimestamp(configDir string) {
 // delete additionally require typed confirmation and are audit-logged.
 func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.AppConfig) {
 	if len(args) == 0 {
-		fmt.Println("Usage: ipgaze --maintenance pgp <generate|rotate|publish|export|import|delete>")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_usage"))
 		os.Exit(exUsage)
 	}
 
 	if !requireOperatorAuth(cfg, "This is a sensitive PGP key operation. Enter operator token to confirm: ") {
-		fmt.Println("Authorization required: run as root/administrator, or provide a valid operator token.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
@@ -3517,7 +3547,7 @@ func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.
 		pgpPublishKeyservers(conn, configDir, cfg, logMgr)
 	case "export":
 		if len(rest) == 0 {
-			fmt.Println("Usage: ipgaze --maintenance pgp export <public|private> [path]")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_export_usage"))
 			os.Exit(exUsage)
 		}
 		switch rest[0] {
@@ -3529,25 +3559,25 @@ func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.
 			pgpExportPublic(configDir, path)
 		case "private":
 			if len(rest) < 2 {
-				fmt.Println("Usage: ipgaze --maintenance pgp export private <path>")
+				fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_private_usage"))
 				os.Exit(exUsage)
 			}
 			pgpExportPrivate(conn, configDir, rest[1], cfg, logMgr)
 		default:
-			fmt.Printf("Unknown export target: %s (expected public or private)\n", rest[0])
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_unknown_export", "target", rest[0]))
 			os.Exit(exUsage)
 		}
 	case "import":
 		if len(rest) == 0 {
-			fmt.Println("Usage: ipgaze --maintenance pgp import <file>")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_import_usage"))
 			os.Exit(exUsage)
 		}
 		pgpImport(conn, configDir, rest[0], appName, securityContact, logMgr)
 	case "delete":
 		pgpDelete(conn, configDir, logMgr)
 	default:
-		fmt.Printf("Unknown pgp command: %s\n", action)
-		fmt.Println("Available: generate, rotate, publish, export, import, delete")
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_unknown_command", "command", action))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_available"))
 		os.Exit(exUsage)
 	}
 }
@@ -3578,8 +3608,8 @@ func pgpGenerate(conn *db.Store, configDir, appName, securityContact string, cfg
 			"expires_at":  kp.ExpiresAt.Format(time.RFC3339),
 		})
 	}
-	fmt.Printf("Generated PGP keypair: %s\n", kp.Fingerprint)
-	fmt.Printf("Expires: %s\n", kp.ExpiresAt.Format("2006-01-02"))
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_generated", "fingerprint", kp.Fingerprint))
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_expires", "date", kp.ExpiresAt.Format("2006-01-02")))
 
 	if len(cfg.Web.Security.Keyservers) > 0 {
 		publishToKeyservers(conn, configDir, kp.Fingerprint, kp.PublicArmor, cfg.Web.Security.Keyservers)
@@ -3639,9 +3669,9 @@ func pgpRotate(conn *db.Store, configDir, appName, securityContact string, cfg *
 			"previous_key_fp": oldRecFingerprint(oldRec),
 		})
 	}
-	fmt.Printf("Rotated PGP keypair: %s\n", kp.Fingerprint)
-	fmt.Printf("Expires: %s\n", kp.ExpiresAt.Format("2006-01-02"))
-	fmt.Printf("Previous key remains valid for %s (grace period) for in-flight reports.\n", pgp.RotationGrace)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_rotated", "fingerprint", kp.Fingerprint))
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_expires", "date", kp.ExpiresAt.Format("2006-01-02")))
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_grace", "duration", pgp.RotationGrace.String()))
 
 	if len(cfg.Web.Security.Keyservers) > 0 {
 		publishToKeyservers(conn, configDir, kp.Fingerprint, kp.PublicArmor, cfg.Web.Security.Keyservers)
@@ -3668,7 +3698,7 @@ func publishToKeyservers(conn *db.Store, configDir, fingerprint, publicArmor str
 				}
 			}
 		} else {
-			fmt.Printf("Published to %s\n", r.Host)
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_published", "host", r.Host))
 			if err := pgp.ClearKeyserverRetry(configDir, fingerprint, r.Host); err != nil {
 				log.Printf("pgp publish: clear retry for %s: %v", r.Host, err)
 			}
@@ -3711,11 +3741,11 @@ func pgpPublishKeyservers(conn *db.Store, configDir string, cfg *config.AppConfi
 		os.Exit(exSoftware)
 	}
 	if rec == nil {
-		fmt.Println("No active PGP keypair; run --maintenance pgp generate first.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_missing_active"))
 		os.Exit(exConfig)
 	}
 	if len(cfg.Web.Security.Keyservers) == 0 {
-		fmt.Println("No keyservers configured (web.security.keyservers).")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_no_keyservers"))
 		return
 	}
 	pubArmor, err := pgp.LoadPublic(configDir)
@@ -3746,7 +3776,7 @@ func pgpExportPublic(configDir, path string) {
 		log.Printf("pgp export public: write %s: %v", path, err)
 		os.Exit(exIoErr)
 	}
-	fmt.Printf("Public key written to %s\n", path)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_public_exported", "path", path))
 }
 
 // pgpExportPrivate implements `--maintenance pgp export private <path>`
@@ -3755,27 +3785,27 @@ func pgpExportPublic(configDir, path string) {
 // recording the operator's typed reason.
 func pgpExportPrivate(conn *db.Store, configDir, path string, cfg *config.AppConfig, logMgr *applog.Manager) {
 	if !requireTypedConfirmation("EXPORT PRIVATE KEY",
-		"WARNING: this exposes the raw, decrypted PGP private key.\n"+
-			"Type EXPORT PRIVATE KEY to confirm: ") {
-		fmt.Println("Export cancelled.")
+		i18n.Translate(activeOutputLanguage, "cli.pgp_warn_private_export")+"\n"+
+			i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "EXPORT PRIVATE KEY")) {
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_export_cancelled"))
 		return
 	}
 
 	if wait := pgpExportRateLimitRemaining(configDir); wait > 0 {
-		fmt.Printf("Rate limited: private key export is allowed once per hour. Try again in %s.\n", wait.Round(time.Second))
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_export_rate_limited", "duration", wait.Round(time.Second).String()))
 		os.Exit(exNoPerm)
 	}
 
-	fmt.Print("Reason for export (required, recorded to audit.log): ")
+	fmt.Print(i18n.Translate(activeOutputLanguage, "cli.pgp_export_reason_prompt"))
 	reader := bufio.NewReader(os.Stdin)
 	reason, _ := reader.ReadString('\n')
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		fmt.Println("A reason is required for this sensitive operation.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_reason_required"))
 		os.Exit(exUsage)
 	}
 	if !requireOperatorAuth(cfg, "Re-enter the operator token to authorize private-key export: ") {
-		fmt.Println("Authorization failed; private key was not exported.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_export_auth_failed"))
 		os.Exit(exNoPerm)
 	}
 
@@ -3808,7 +3838,7 @@ func pgpExportPrivate(conn *db.Store, configDir, path string, cfg *config.AppCon
 			"reason":            reason,
 		})
 	}
-	fmt.Printf("Private key exported to %s (mode 0600). This action has been logged.\n", path)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_private_exported", "path", path))
 }
 
 // pgpImport implements `--maintenance pgp import <file>` (AI.md PART 11
@@ -3817,9 +3847,9 @@ func pgpExportPrivate(conn *db.Store, configDir, path string, cfg *config.AppCon
 // persists it as the active keypair.
 func pgpImport(conn *db.Store, configDir, file, appName, securityContact string, logMgr *applog.Manager) {
 	if !requireTypedConfirmation("IMPORT PRIVATE KEY",
-		"WARNING: this replaces the current PGP keypair.\n"+
-			"Type IMPORT PRIVATE KEY to confirm: ") {
-		fmt.Println("Import cancelled.")
+		i18n.Translate(activeOutputLanguage, "cli.pgp_warn_import")+"\n"+
+			i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "IMPORT PRIVATE KEY")) {
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_import_cancelled"))
 		return
 	}
 
@@ -3843,9 +3873,9 @@ func pgpImport(conn *db.Store, configDir, file, appName, securityContact string,
 		}
 	}
 	if !matched {
-		fmt.Printf("Warning: imported key identity does not match expected %q.\n", expectedIdentity)
-		if !requireTypedConfirmation("OVERRIDE", "Type OVERRIDE to import anyway: ") {
-			fmt.Println("Import cancelled.")
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_warn_identity", "identity", expectedIdentity))
+		if !requireTypedConfirmation("OVERRIDE", i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "OVERRIDE")) {
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_import_cancelled"))
 			return
 		}
 	}
@@ -3886,17 +3916,16 @@ func pgpImport(conn *db.Store, configDir, file, appName, securityContact string,
 			"source_file": file,
 		})
 	}
-	fmt.Printf("Imported PGP keypair: %s\n", kp.Fingerprint)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_imported", "fingerprint", kp.Fingerprint))
 }
 
 // pgpDelete implements `--maintenance pgp delete` (AI.md PART 11 "Delete"):
 // removes the key files and marks the database record revoked.
 func pgpDelete(conn *db.Store, configDir string, logMgr *applog.Manager) {
 	if !requireTypedConfirmation("DELETE PGP KEY",
-		"WARNING: this permanently deletes the PGP keypair.\n"+
-			"In-flight encrypted security reports become un-decryptable.\n"+
-			"Type DELETE PGP KEY to confirm: ") {
-		fmt.Println("Delete cancelled.")
+		i18n.Translate(activeOutputLanguage, "cli.pgp_warn_delete")+"\n"+
+			i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "DELETE PGP KEY")) {
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_import_cancelled"))
 		return
 	}
 
@@ -3916,7 +3945,7 @@ func pgpDelete(conn *db.Store, configDir string, logMgr *applog.Manager) {
 			"fingerprint": oldRecFingerprint(rec),
 		})
 	}
-	fmt.Println("PGP keypair deleted.")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_deleted"))
 }
 
 // handleSecretMaintenance implements `--maintenance secret rotate <name>`
@@ -3925,7 +3954,7 @@ func pgpDelete(conn *db.Store, configDir string, logMgr *applog.Manager) {
 // cookie_signing_key and csrf_token_secret are auto-rotated only.
 func handleSecretMaintenance(args []string, configDir, logsDir string, cfg *config.AppConfig) {
 	if len(args) < 2 || args[0] != "rotate" {
-		fmt.Println("Usage: ipgaze --maintenance secret rotate <installation_secret|encryption_key>")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_usage"))
 		os.Exit(exUsage)
 	}
 
@@ -3934,22 +3963,21 @@ func handleSecretMaintenance(args []string, configDir, logsDir string, cfg *conf
 	case "installation_secret", "encryption_key":
 		// valid, handled below
 	case "cookie_signing_key", "csrf_token_secret":
-		fmt.Printf("%s is auto-rotated only and cannot be rotated manually.\n", name)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.secret_auto_only", "secret", name))
 		os.Exit(exUsage)
 	default:
-		fmt.Printf("Unknown secret: %s\n", name)
-		fmt.Println("Valid names: installation_secret, encryption_key")
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.secret_unknown", "secret", name))
 		os.Exit(exUsage)
 	}
 
 	if !requireOperatorAuth(cfg, "This is a sensitive secret-rotation operation. Enter operator token to confirm: ") {
-		fmt.Println("Authorization required: run as root/administrator, or provide a valid operator token.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 	confirmPhrase := "ROTATE " + strings.ToUpper(name)
-	if !requireTypedConfirmation(confirmPhrase,
-		fmt.Sprintf("WARNING: this rotates %s and re-encrypts dependent data.\nType %s to confirm: ", name, confirmPhrase)) {
-		fmt.Println("Rotation cancelled.")
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.secret_warning", "secret", name, "phrase", confirmPhrase))
+	if !requireTypedConfirmation(confirmPhrase, "") {
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_cancelled"))
 		return
 	}
 
@@ -4007,9 +4035,9 @@ func rotateInstallationSecret(conn *db.Store, configDir string, logMgr *applog.M
 			"grace_period": "7d",
 		})
 	}
-	fmt.Println("Rotated installation_secret.")
-	fmt.Println("PGP private key re-encrypted with the new value.")
-	fmt.Println("Previous value remains valid for 7 days (grace period) for in-flight validation.")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_installation_rotated"))
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_pgp_reencrypted"))
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_installation_grace"))
 }
 
 // rotateEncryptionKey implements the encryption_key branch of
@@ -4089,22 +4117,18 @@ func rotateEncryptionKey(conn *db.Store, configDir string, cfg *config.AppConfig
 			"grace_period": "30d",
 		})
 	}
-	fmt.Println("Rotated encryption_key.")
-	fmt.Println("DNS-01 provider credentials re-encrypted with the new value.")
-	fmt.Println("Previous value remains valid for 30 days (grace period).")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_encryption_rotated"))
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_dns_reencrypted"))
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_encryption_grace"))
 }
 
-func handleSecurityMaintenance(args []string, logsDir string, cfg *config.AppConfig) {
+func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *config.AppConfig) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Println("Usage: ipgaze --maintenance security <list|show|update|export>")
-		fmt.Println("  list [--status STATUS]: list report metadata without report content")
-		fmt.Println("  show <tracking_id>: show metadata, researcher comment, and disclosure date")
-		fmt.Println("  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]")
-		fmt.Println("  export <tracking_id> [--output FILE]: write the encrypted notification payload")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_help"))
 		return
 	}
 	if !requireOperatorAuth(cfg, "This is a sensitive security operation. Enter operator token to confirm: ") {
-		fmt.Println("Authorization required: run as root/administrator, or provide a valid operator token.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 	conn, err := openMaintenanceDB(cfg, paths.GetDirectories())
@@ -4117,7 +4141,8 @@ func handleSecurityMaintenance(args []string, logsDir string, cfg *config.AppCon
 	case "list":
 		statusFilter, err := parseSecurityListArgs(args[1:])
 		if err != nil {
-			fmt.Println(err)
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_invalid_filter"))
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_usage"))
 			os.Exit(exUsage)
 		}
 		if err := listSecurityReports(conn, os.Stdout, statusFilter); err != nil {
@@ -4127,7 +4152,7 @@ func handleSecurityMaintenance(args []string, logsDir string, cfg *config.AppCon
 		return
 	case "show":
 		if len(args) != 2 {
-			fmt.Println("Usage: ipgaze --maintenance security show <tracking_id>")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_show_usage"))
 			os.Exit(exUsage)
 		}
 		if err := showSecurityReport(conn, os.Stdout, args[1]); err != nil {
@@ -4137,19 +4162,19 @@ func handleSecurityMaintenance(args []string, logsDir string, cfg *config.AppCon
 		return
 	case "update":
 		if len(args) < 2 {
-			fmt.Println("Usage: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_update_usage"))
 			os.Exit(exUsage)
 		}
 	case "export":
 		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance security export <tracking_id> [--output FILE]")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_export_usage"))
 			os.Exit(exUsage)
 		}
 		flags := flag.NewFlagSet("maintenance security export", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		output := flags.String("output", args[1]+".asc", "Encrypted payload output path, or - for stdout")
 		if err := flags.Parse(args[2:]); err != nil || flags.NArg() != 0 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance security export <tracking_id> [--output FILE]")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_export_usage"))
 			os.Exit(exUsage)
 		}
 		payload, encryption, err := security.LoadSecurityReportPayload(conn, args[1])
@@ -4187,16 +4212,17 @@ func handleSecurityMaintenance(args []string, logsDir string, cfg *config.AppCon
 			logMgr.Close()
 		}
 		if *output != "-" {
-			fmt.Printf("Exported encrypted %s report payload to %s.\n", encryption, *output)
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.security_exported", "encryption", encryption, "path", *output))
 		}
 		return
 	default:
-		fmt.Println("Usage: ipgaze --maintenance security <list|show|update|export>")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_usage"))
 		os.Exit(exUsage)
 	}
 	trackingID, status, comment, disclosureDate, err := parseSecurityReportUpdateArgs(args[1:])
 	if err != nil {
-		fmt.Println(err)
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_invalid_update"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_update_usage"))
 		os.Exit(exUsage)
 	}
 	oldStatus, newStatus, err := security.UpdateSecurityReport(conn, trackingID, status, comment, disclosureDate, time.Now())
@@ -4205,7 +4231,7 @@ func handleSecurityMaintenance(args []string, logsDir string, cfg *config.AppCon
 		os.Exit(exSoftware)
 	}
 	if oldStatus != newStatus {
-		notifySecurityReportStatus(conn, cfg, trackingID, newStatus)
+		notifySecurityReportStatus(conn, cfg, configDir, trackingID, newStatus)
 	}
 	logMgr, logErr := applog.NewManager(logsDir, buildLogConfig(cfg))
 	if logErr == nil {
@@ -4215,7 +4241,7 @@ func handleSecurityMaintenance(args []string, logsDir string, cfg *config.AppCon
 		logMgr.WriteSecurity(fmt.Sprintf("security.report_updated tracking_id=%s old_status=%s new_status=%s", safeSecurityLogField(trackingID), oldStatus, newStatus), "")
 		logMgr.Close()
 	}
-	fmt.Printf("Updated security report %s (%s → %s).\n", trackingID, oldStatus, newStatus)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.security_updated", "tracking_id", trackingID, "old_status", localizedSecurityReportStatus(oldStatus), "new_status", localizedSecurityReportStatus(newStatus)))
 }
 
 func safeSecurityLogField(value string) string {
@@ -4227,7 +4253,7 @@ func safeSecurityLogField(value string) string {
 	}, value)
 }
 
-func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, trackingID, status string) {
+func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir, trackingID, status string) {
 	if conn == nil || cfg == nil {
 		return
 	}
@@ -4260,22 +4286,28 @@ func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, trackingI
 		return
 	}
 	smtpCfg.Enabled = true
-	manager := email.NewEmailManager(smtpCfg, "")
+	manager := email.NewEmailManager(smtpCfg, configDir)
 	lang := contact.Language
 	if !i18n.IsSupported(lang) {
 		lang = "en"
 	}
-	subject := i18n.Translate(lang, "security.report_status_email_subject")
-	body := i18n.Translate(lang, "security.report_status_email_body")
-	if subject == "security.report_status_email_subject" || subject == "" {
-		subject = "Security report status updated"
+	appName := strings.TrimSpace(cfg.Server.Branding.Title)
+	if appName == "" {
+		appName = "IPGaze"
 	}
-	if body == "security.report_status_email_body" || body == "" {
-		body = "The status of your security report {tracking_id} changed to {status}."
+	message := i18n.Translate(lang, "security.report_status_email_body")
+	if message == "security.report_status_email_body" || message == "" {
+		message = "The status of your security report {tracking_id} changed to {status}."
 	}
-	subject = strings.ReplaceAll(subject, "{tracking_id}", trackingID)
-	body = strings.NewReplacer("{tracking_id}", trackingID, "{status}", status).Replace(body)
-	if err := manager.SendDirect(&email.Message{To: []string{contact.Email}, Subject: subject, Body: body}); err != nil {
+	message = strings.NewReplacer("{tracking_id}", trackingID, "{status}", status).Replace(message)
+	subject, body, err := manager.RenderLocalizedTemplate("security_report_status", lang, map[string]string{
+		"app_name": appName, "tracking_id": trackingID, "status": status, "message": message,
+	})
+	if err != nil {
+		log.Printf("security: status notification template failed for %s: %v", trackingID, err)
+		return
+	}
+	if err := manager.SendDirect(&email.Message{To: []string{contact.Email}, Subject: subject, Body: body, PlainTextOnly: true}); err != nil {
 		log.Printf("security: status notification failed for %s: %v", trackingID, err)
 	}
 }
@@ -4295,7 +4327,7 @@ func listSecurityReports(conn *db.Store, out io.Writer, statusFilter string) err
 		return err
 	}
 	defer func() { _ = rows.Close() }()
-	if _, err := fmt.Fprintf(out, "%-22s %-12s %-14s %-24s %-20s %s\n", "TRACKING_ID", "STATUS", "SEVERITY", "COMPONENT", "CREATED_UTC", "UPDATED_UTC"); err != nil {
+	if _, err := fmt.Fprintln(out, i18n.Translate(activeOutputLanguage, "cli.security_list_header")); err != nil {
 		return err
 	}
 	for rows.Next() {
@@ -4304,7 +4336,7 @@ func listSecurityReports(conn *db.Store, out io.Writer, statusFilter string) err
 		if err := rows.Scan(&trackingID, &status, &severity, &component, &created, &updated); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(out, "%-22s %-12s %-14s %-24s %-20s %s\n", trackingID, status, severity, component, time.Unix(created, 0).UTC().Format(time.RFC3339), time.Unix(updated, 0).UTC().Format(time.RFC3339)); err != nil {
+		if _, err := fmt.Fprintf(out, "%-22s %-12s %-14s %-24s %-20s %s\n", trackingID, localizedSecurityReportStatus(status), localizedSecurityReportSeverity(severity), component, time.Unix(created, 0).UTC().Format(time.RFC3339), time.Unix(updated, 0).UTC().Format(time.RFC3339)); err != nil {
 			return err
 		}
 	}
@@ -4393,16 +4425,35 @@ func showSecurityReport(conn *db.Store, out io.Writer, trackingID string) error 
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "Tracking ID: %s\nStatus: %s\nSeverity: %s\nComponent: %s\nCreated: %s\nUpdated: %s\nResearcher comment: %s\n",
-		trackingID, status, severity, component, time.Unix(created, 0).UTC().Format(time.RFC3339), time.Unix(updated, 0).UTC().Format(time.RFC3339), comment); err != nil {
+	if _, err := fmt.Fprintln(out, i18n.TranslateFormat(activeOutputLanguage, "cli.security_report_details",
+		"tracking_id", trackingID, "status", localizedSecurityReportStatus(status), "severity", localizedSecurityReportSeverity(severity), "component", component,
+		"created", time.Unix(created, 0).UTC().Format(time.RFC3339), "updated", time.Unix(updated, 0).UTC().Format(time.RFC3339), "comment", comment)); err != nil {
 		return err
 	}
 	if disclosure.Valid {
-		_, err = fmt.Fprintf(out, "Disclosure date: %s\n", disclosure.String)
+		_, err = fmt.Fprintln(out, i18n.TranslateFormat(activeOutputLanguage, "cli.security_disclosure_date", "date", disclosure.String))
 	} else {
-		_, err = fmt.Fprintln(out, "Disclosure date: (not set)")
+		_, err = fmt.Fprintln(out, i18n.Translate(activeOutputLanguage, "cli.security_disclosure_unset"))
 	}
 	return err
+}
+
+func localizedSecurityReportSeverity(severity string) string {
+	key := "security.severity_" + strings.ToLower(severity)
+	translated := i18n.Translate(activeOutputLanguage, key)
+	if translated == key {
+		return severity
+	}
+	return translated
+}
+
+func localizedSecurityReportStatus(status string) string {
+	switch status {
+	case "received", "triaged", "confirmed", "patching", "disclosed", "wont_fix":
+		return i18n.Translate(activeOutputLanguage, "security.status_"+status)
+	default:
+		return status
+	}
 }
 
 func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath string, cfg *config.AppConfig, includeSSL, includeData bool, lang, pidFile, portFlag string) {
@@ -4411,45 +4462,7 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 
 	switch cmd {
 	case "--help", "-h", "help":
-		fmt.Println(`Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor
-
-Backup:
-  --maintenance backup [file]     Create a backup archive
-  --maintenance backup test       Decrypt-check the backed-up PGP key
-      --include-ssl                Include SSL/TLS private keys (default: excluded)
-      --include-data               Include the full data directory (default: excluded)
-
-  By default a backup contains only server.yml, server.db, template/, and
-  theme/ — it is safe to move off-host without exposing credentials.
-
-  Examples:
-    ipgaze --maintenance backup
-    ipgaze --maintenance backup /path/to/backup.tar.gz
-    ipgaze --include-ssl --maintenance backup
-    ipgaze --include-ssl --include-data --maintenance backup
-
-Restore:
-  --maintenance restore <file>    Restore from a backup archive
-
-  Archives created without --include-ssl or --include-data are partial by
-  design: restoring one leaves the existing SSL certs and/or data directory
-  untouched rather than failing.
-
-  Example:
-    ipgaze --maintenance restore /path/to/backup.tar.gz`)
-		fmt.Println(`Security reports:
-  --maintenance security list [--status STATUS]
-      Lists tracking IDs, status, severity, component, and timestamps.
-  --maintenance security show <tracking_id>
-      Shows metadata, researcher comment, and disclosure date (never the report body).
-  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]
-      Updates researcher-visible triage fields.
-      Requires operator authorization.
-
-Email:
-  --maintenance email test [--to ADDRESS] [--dry-run]
-      Send a test email or preview and validate all configured templates.
-      Requires operator authorization.`)
+		fmt.Println(i18n.TranslateFormat(lang, "cli.maintenance_help", "binary", projectName))
 		return
 	case "backup":
 		if len(args) > 0 && args[0] == "test" {
@@ -4487,6 +4500,15 @@ Email:
 		}
 		applyBackupRetention(dirs.Backup, cfg.Server.Backup.Retention, cliLogMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
 	case "restore":
+		running, runningErr := restoreServiceIsRunning(pidFile, cfg, portFlag)
+		if runningErr != nil {
+			log.Printf("Restore: cannot verify that the service is stopped: %v", runningErr)
+			os.Exit(exIoErr)
+		}
+		if running {
+			fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.restore_service_running"))
+			os.Exit(exConfig)
+		}
 		backupFile := ""
 		if len(args) > 0 {
 			backupFile = args[0]
@@ -4525,7 +4547,7 @@ Email:
 	case "secret":
 		handleSecretMaintenance(args, configDir, logsDir, cfg)
 	case "security":
-		handleSecurityMaintenance(args, logsDir, cfg)
+		handleSecurityMaintenance(args, configDir, logsDir, cfg)
 	case "token":
 		maintenanceToken(args, cfg, configDir, logsDir, dirs)
 	case "data":
@@ -4539,14 +4561,14 @@ Email:
 		defer func() { _ = conn.Close() }()
 		maintenanceCompliance(args, cfg, logsDir, conn)
 	case "scheduler":
-		handleSchedulerMaintenance(args, configDir, logsDir, pidFile, cfg, portFlag)
+		handleSchedulerMaintenance(args, configDir, logsDir, pidFile, cfg, portFlag, lang)
 	case "email":
 		handleEmailMaintenance(args, configDir, logsDir, cfg, lang)
 	case "tor":
 		handleTorCommand(args, configDir, dataDir, logsDir, pidFile, cfg)
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown maintenance command: %s\n", cmd)
-		fmt.Fprintln(os.Stderr, "Available commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor")
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.maintenance_unknown", "command", cmd))
+		fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.maintenance_available"))
 		os.Exit(exUsage)
 	}
 }
@@ -4644,7 +4666,7 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 				i18n.TranslateFormat(lang, "cli.email_preview_subject", "subject", preview.Subject), preview.Body)
 		}
 		for _, validationErr := range validationErrors {
-			fmt.Fprintln(os.Stderr, validationErr)
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.email_template_validation_failed", "error", validationErr.Error()))
 		}
 		if len(validationErrors) > 0 {
 			os.Exit(65)
@@ -4724,19 +4746,19 @@ func maintenanceMode(args []string, cfg *config.AppConfig) {
 		if mode == "" {
 			mode = "production"
 		}
-		fmt.Printf("Current mode: %s\n", mode)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.mode_current", "mode", mode))
 		return
 	}
 
 	if !requireOperatorAuth(cfg, "Changing the application mode requires authorization. Enter operator token to confirm: ") {
-		fmt.Println("Authorization required: run as root/administrator, or provide a valid operator token.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
 	newMode := args[0]
 	if newMode != "production" && newMode != "development" && newMode != "debug" {
-		fmt.Printf("Invalid mode: %s\n", newMode)
-		fmt.Println("Valid modes: production, development, debug")
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.mode_invalid", "mode", newMode))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.mode_valid"))
 		os.Exit(exUsage)
 	}
 	cfg.Server.Mode = newMode
@@ -4744,60 +4766,92 @@ func maintenanceMode(args []string, cfg *config.AppConfig) {
 		log.Printf("Failed to save config: %v", err)
 		os.Exit(exIoErr)
 	}
-	fmt.Printf("Application mode set to: %s\n", newMode)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.mode_saved", "mode", newMode))
 }
 
-// maintenanceSetup implements `--maintenance setup` per AI.md PART 5 "Setup
-// authorization flow": allowed on first-run (empty database) or when
-// root/elevated (with typed confirmation); otherwise rejected with the exact
-// operator-facing message from AI.md.
-func maintenanceSetup(configPath string, cfg *config.AppConfig, dirs paths.Directories) {
-	conn, err := openMaintenanceDB(cfg, dirs)
-	if err != nil {
-		log.Printf("setup: failed to open database: %v", err)
-		os.Exit(exIoErr)
+func maintenanceDatabaseEmptyReadOnly(cfg *config.AppConfig, dirs paths.Directories) bool {
+	if cfg == nil {
+		return false
 	}
-	firstRun := isDatabaseEmpty(conn)
-	_ = conn.Close()
-
-	if !firstRun && !isElevated() {
-		fmt.Println("Setup already completed. To reconfigure:")
-		fmt.Println(" 1. Edit server.yml directly and restart the server")
-		fmt.Printf(" 2. Run as root: sudo %s --maintenance setup\n", projectName)
-		os.Exit(exNoPerm)
-	}
-	if !firstRun {
-		if !requireTypedConfirmation("RESET SETUP", "Running as root will reset server configuration to defaults.\nType RESET SETUP to confirm: ") {
-			fmt.Println("Setup cancelled.")
-			return
+	if cfg.Server.Database.NormalizedDriver() == "sqlite" && cfg.Server.Database.URL == "" {
+		if _, err := os.Stat(filepath.Join(dirs.DB, "server.db")); os.IsNotExist(err) {
+			return true
 		}
 	}
+	handle, err := db.ReadOnlyHandle(&cfg.Server.Database, dirs.DB)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = handle.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), simpleSelectTimeout)
+	defer cancel()
+	for _, query := range []string{
+		`SELECT COUNT(*) FROM audit_log`,
+		`SELECT COUNT(*) FROM api_tokens`,
+		`SELECT COUNT(*) FROM owners WHERE id <> 'system'`,
+		`SELECT COUNT(*) FROM security_reports`,
+		`SELECT COUNT(*) FROM backups`,
+	} {
+		var count int
+		if err := handle.QueryRowContext(ctx, query).Scan(&count); err != nil || count != 0 {
+			return false
+		}
+	}
+	return true
+}
 
-	fmt.Println("IPGaze Initial Setup")
-	fmt.Println("====================")
-	token := cfg.Server.Token
-	def := config.DefaultConfig()
-	def.Server.Token = token
-	*cfg = *def
-	if err := config.SaveConfigToFile(); err != nil {
-		log.Printf("Failed to save config: %v", err)
+// maintenanceSetup implements the PART 5 first-run and root-only recovery
+// behavior without changing existing configuration or runtime state.
+func writeCLIStdoutLine(message string) {
+	if _, err := fmt.Fprintln(os.Stdout, message); err != nil {
 		os.Exit(exIoErr)
 	}
-	fmt.Printf("Config: %s\n", configPath)
-	fmt.Printf("Port: %s\n", cfg.Server.Port)
-	fmt.Printf("Mode: %s\n", cfg.Server.Mode)
-	fmt.Println("Setup complete. Configuration reset to defaults.")
+}
+
+func maintenanceSetup(configPath string, cfg *config.AppConfig, dirs paths.Directories) {
+	_, statErr := os.Stat(configPath)
+	configExists := statErr == nil
+	if statErr != nil && !os.IsNotExist(statErr) {
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.setup_failed", "error", statErr.Error()))
+		os.Exit(exIoErr)
+	}
+	firstRun := maintenanceDatabaseEmptyReadOnly(cfg, dirs)
+	elevated := isElevated()
+	if !elevated && !firstRun {
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.setup_denied"))
+		os.Exit(exNoPerm)
+	}
+	if configExists {
+		writeCLIStdoutLine(i18n.Translate(activeOutputLanguage, "cli.setup_recovery"))
+		writeCLIStdoutLine(i18n.TranslateFormat(activeOutputLanguage, "cli.setup_present", "path", configPath))
+		return
+	}
+	if elevated && !requireTypedConfirmation("CREATE CONFIG", i18n.TranslateFormat(activeOutputLanguage, "cli.setup_create_prompt", "phrase", "CREATE CONFIG")) {
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.setup_cancelled"))
+		return
+	}
+	if cfg == nil {
+		if _, err := config.LoadConfigFromFile(configPath); err != nil {
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.setup_failed", "error", err.Error()))
+			os.Exit(exIoErr)
+		}
+	}
+	if err := config.SaveConfigToFile(); err != nil {
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.setup_failed", "error", err.Error()))
+		os.Exit(exIoErr)
+	}
+	writeCLIStdoutLine(i18n.TranslateFormat(activeOutputLanguage, "cli.setup_created", "path", configPath))
 }
 
 // maintenanceToken implements `--maintenance token <list|revoke>` per AI.md
 // PART 11 "Operator revocation" — operator-only via CLI (server.token OR root).
 func maintenanceToken(args []string, cfg *config.AppConfig, configDir, logsDir string, dirs paths.Directories) {
 	if len(args) == 0 {
-		fmt.Println("Usage: ipgaze --maintenance token <list|revoke> [prefix]")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.token_usage"))
 		os.Exit(exUsage)
 	}
 	if !requireOperatorAuth(cfg, "Token management requires authorization. Enter operator token to confirm: ") {
-		fmt.Println("Authorization required: run as root/administrator, or provide a valid operator token.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
@@ -4813,12 +4867,12 @@ func maintenanceToken(args []string, cfg *config.AppConfig, configDir, logsDir s
 		maintenanceTokenList(conn)
 	case "revoke":
 		if len(args) < 2 {
-			fmt.Println("Usage: ipgaze --maintenance token revoke <prefix>")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.token_revoke_usage"))
 			os.Exit(exUsage)
 		}
 		maintenanceTokenRevoke(conn, args[1], logsDir, cfg)
 	default:
-		fmt.Printf("Unknown token command: %s\n", args[0])
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.token_unknown", "command", args[0]))
 		os.Exit(exUsage)
 	}
 }
@@ -4835,7 +4889,7 @@ func maintenanceTokenList(conn *db.Store) {
 	}
 	defer func() { _ = rows.Close() }()
 
-	fmt.Printf("%-14s %-9s %-18s %-36s %-20s %-10s\n", "PREFIX", "KIND", "NAME", "OWNER", "CREATED", "STATUS")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.token_list_header"))
 	count := 0
 	for rows.Next() {
 		var prefix, kind, name, ownerID string
@@ -4844,18 +4898,24 @@ func maintenanceTokenList(conn *db.Store) {
 		if err := rows.Scan(&prefix, &kind, &name, &ownerID, &createdAt, &expiresAt, &revokedAt); err != nil {
 			continue
 		}
-		status := "active"
+		statusKey := "cli.token_status_active"
 		if revokedAt.Valid {
-			status = "revoked"
+			statusKey = "cli.token_status_revoked"
 		} else if expiresAt.Valid && expiresAt.Int64 <= time.Now().Unix() {
-			status = "expired"
+			statusKey = "cli.token_status_expired"
+		}
+		status := i18n.Translate(activeOutputLanguage, statusKey)
+		kindKey := "cli.token_kind_" + strings.ToLower(kind)
+		localizedKind := i18n.Translate(activeOutputLanguage, kindKey)
+		if localizedKind == kindKey {
+			localizedKind = kind
 		}
 		fmt.Printf("%-14s %-9s %-18s %-36s %-20s %-10s\n",
-			prefix, kind, name, ownerID, time.Unix(createdAt, 0).Format(time.RFC3339), status)
+			prefix, localizedKind, name, ownerID, time.Unix(createdAt, 0).Format(time.RFC3339), status)
 		count++
 	}
 	if count == 0 {
-		fmt.Println("No tokens found.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.token_empty"))
 	}
 }
 
@@ -4881,11 +4941,11 @@ func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.
 	}
 	_ = rows.Close()
 	if len(matches) == 0 {
-		fmt.Printf("No active token found with prefix %q.\n", prefix)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.token_none_active", "prefix", prefix))
 		return
 	}
 	if len(matches) > 1 {
-		fmt.Printf("Token prefix %q is ambiguous; provide a longer prefix.\n", prefix)
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.token_ambiguous", "prefix", prefix))
 		os.Exit(exUsage)
 	}
 	match := matches[0]
@@ -4907,17 +4967,17 @@ func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.
 		})
 		logMgr.Close()
 	}
-	fmt.Printf("Token %s revoked.\n", prefix)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.token_revoked", "prefix", prefix))
 }
 
 // maintenanceData implements owner-scoped data subject export and deletion.
 func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs paths.Directories) {
 	if len(args) == 0 {
-		fmt.Println("Usage: ipgaze --maintenance data <export|delete> --owner <prefix> [--output FILE] [--yes]")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.data_usage"))
 		os.Exit(exUsage)
 	}
 	if !requireOperatorAuth(cfg, "Data operations require authorization. Enter operator token to confirm: ") {
-		fmt.Println("Authorization required: run as root/administrator, or provide a valid operator token.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
@@ -4935,7 +4995,7 @@ func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs 
 		switch args[i] {
 		case "--owner", "--output":
 			if i+1 >= len(args) {
-				fmt.Printf("%s requires a value.\n", args[i])
+				fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.data_option_value", "option", args[i]))
 				os.Exit(exUsage)
 			}
 			value := args[i+1]
@@ -4948,17 +5008,17 @@ func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs 
 		case "--yes":
 			yes = true
 		default:
-			fmt.Printf("Unknown data option: %s\n", args[i])
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.data_unknown_option", "option", args[i]))
 			os.Exit(exUsage)
 		}
 	}
 	if (command != "export" && command != "delete") || ownerPrefix == "" || (command == "delete" && output != "") || (command == "export" && yes) {
-		fmt.Println("A token prefix is required with --owner; --output is only valid for export.")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.data_owner_required"))
 		os.Exit(exUsage)
 	}
 	ownerID, err := resolveDataOwner(conn, ownerPrefix)
 	if err != nil {
-		fmt.Println(err)
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.data_owner_resolution_failed", "prefix", ownerPrefix))
 		os.Exit(exUsage)
 	}
 	switch command {
@@ -4969,7 +5029,7 @@ func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs 
 		}
 	case "delete":
 		if !yes && !requireTypedConfirmation(ownerID, fmt.Sprintf("Delete owner %s and its tokens? Type the owner id to confirm: ", ownerID)) {
-			fmt.Println("Data delete cancelled.")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.data_cancelled"))
 			return
 		}
 		if err := maintenanceDataDelete(conn, ownerID, logsDir, cfg); err != nil {
@@ -4977,7 +5037,7 @@ func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs 
 			os.Exit(exIoErr)
 		}
 	default:
-		fmt.Printf("Unknown data command: %s\n", args[0])
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.data_unknown_command", "command", args[0]))
 		os.Exit(exUsage)
 	}
 }
@@ -5082,7 +5142,7 @@ func maintenanceDataExport(conn *db.Store, ownerID, outputPath, logsDir string, 
 		if err := file.Close(); err != nil {
 			return err
 		}
-		fmt.Printf("Data export written to %s (mode 0600).\n", outputPath)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.data_exported", "path", outputPath))
 	}
 	logMgr.WriteOwnerAuditEvent(ownerID, "compliance.data_export_completed", "compliance", "info", "success", map[string]any{"request_id": requestID, "file_size": len(out) + 1})
 	return nil
@@ -5129,16 +5189,23 @@ func maintenanceDataDelete(conn *db.Store, ownerID, logsDir string, cfg *config.
 		return err
 	}
 	logMgr.WriteOwnerAuditEvent(ownerID, "compliance.data_deletion_completed", "compliance", "info", "success", map[string]any{"deleted": tokenCount + 1, "anonymized": 0, "tokens": tokenCount, "resources": 0})
-	fmt.Printf("Owner data deleted: %d items deleted, 0 anonymized.\n", tokenCount+1)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.data_deleted", "count", fmt.Sprint(tokenCount+1)))
 	return nil
 }
 
 // maintenanceCompliance implements `--maintenance compliance report` per
 // AI.md PART 11: a read-only summary of configured standards and controls.
+func localizedCLIBoolean(value bool) string {
+	if value {
+		return i18n.Translate(activeOutputLanguage, "cli.boolean_true")
+	}
+	return i18n.Translate(activeOutputLanguage, "cli.boolean_false")
+}
+
 func maintenanceCompliance(args []string, cfg *config.AppConfig, logsDir string, conn *db.Store) {
 	if len(args) > 0 && args[0] != "report" {
-		fmt.Printf("Unknown compliance command: %s\n", args[0])
-		fmt.Println("Usage: ipgaze --maintenance compliance report")
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.compliance_unknown", "command", args[0]))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.compliance_usage"))
 		os.Exit(exUsage)
 	}
 	if logMgr, err := applog.NewManager(logsDir, buildLogConfig(cfg)); err == nil {
@@ -5148,41 +5215,22 @@ func maintenanceCompliance(args []string, cfg *config.AppConfig, logsDir string,
 		logMgr.Close()
 	}
 
-	fmt.Println("IPGaze Compliance Report")
-	fmt.Println("========================")
-	fmt.Printf("Compliance mode enabled:  %t\n", cfg.Server.Compliance.IsEnabled())
 	standards := cfg.Server.Compliance.EnabledStandards()
+	standardsText := strings.Join(standards, ", ")
 	if len(standards) == 0 {
-		fmt.Println("Enabled standards:       none")
-	} else {
-		fmt.Printf("Enabled standards:       %s\n", strings.Join(standards, ", "))
+		standardsText = i18n.Translate(activeOutputLanguage, "cli.compliance_none")
 	}
-	fmt.Println("Note: this report summarizes configuration; it is not a certification.")
-	fmt.Printf("Data sold to third parties: %t\n", cfg.Server.Privacy.Data.Sold)
-	fmt.Printf("Data stored on server:      %t\n", cfg.Server.Privacy.Data.StoredOnServer)
-	fmt.Printf("Retention period:  %s\n", cfg.Server.Privacy.Retention.Period)
-	fmt.Printf("Retention export:  %t\n", cfg.Server.Privacy.Retention.ExportAvailable)
-	fmt.Printf("Retention deletion: %t\n", cfg.Server.Privacy.Retention.DeletionAvailable)
-	fmt.Printf("Consent banner shown until acknowledged: %t\n", cfg.Server.Privacy.Consent.ShowUntilAcknowledged)
-	fmt.Printf("TLS enabled:       %t\n", cfg.Server.SSL.Enabled)
-	fmt.Printf("Let's Encrypt:     %t\n", cfg.Server.SSL.LetsEncrypt.Enabled)
-	fmt.Printf("PGP keyservers configured: %t\n", len(cfg.Web.Security.Keyservers) > 0)
-	fmt.Printf("Audit logging level: %s\n", cfg.Server.Logging.Level)
 	owners, activeTokens, openReports, err := complianceCounts(conn)
 	if err != nil {
 		log.Printf("compliance report counts: %v", err)
 	}
-	fmt.Printf("Owners: %d\n", owners)
-	fmt.Printf("Active tokens: %d\n", activeTokens)
-	fmt.Printf("Open security reports: %d\n", openReports)
-	fmt.Printf("Resources: %d\n", 0)
 	events, eventErr := recentComplianceEvents(filepath.Join(logsDir, configuredAuditFilename(cfg)), time.Now().UTC().Add(-30*24*time.Hour))
 	if eventErr != nil {
 		log.Printf("compliance report events: %v", eventErr)
 	}
-	fmt.Println("Compliance events (last 30 days):")
+	var eventLines []string
 	if len(events) == 0 {
-		fmt.Println("  none")
+		eventLines = append(eventLines, i18n.Translate(activeOutputLanguage, "cli.compliance_none"))
 	} else {
 		names := make([]string, 0, len(events))
 		for name := range events {
@@ -5190,32 +5238,44 @@ func maintenanceCompliance(args []string, cfg *config.AppConfig, logsDir string,
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			fmt.Printf("  %s: %d\n", name, events[name])
+			eventLines = append(eventLines, fmt.Sprintf("  %s: %d", name, events[name]))
 		}
 	}
+	backupText := i18n.Translate(activeOutputLanguage, "cli.compliance_backup_unavailable")
 	if conn != nil {
 		var lastBackup sql.NullInt64
 		if err := conn.QueryRow(`SELECT MAX(created_at) FROM backups`).Scan(&lastBackup); err != nil {
 			log.Printf("compliance report last backup: %v", err)
 		}
 		if lastBackup.Valid {
-			fmt.Printf("Last backup: %s\n", time.Unix(lastBackup.Int64, 0).UTC().Format(time.RFC3339))
+			backupText = time.Unix(lastBackup.Int64, 0).UTC().Format(time.RFC3339)
 		} else {
-			fmt.Println("Last backup: none")
+			backupText = i18n.Translate(activeOutputLanguage, "cli.compliance_backup_none")
 		}
-	} else {
-		fmt.Println("Last backup: unavailable")
 	}
 	entries, brokenLine, integrityErr := verifyAuditLogIntegrity(filepath.Join(logsDir, configuredAuditFilename(cfg)))
 	if integrityErr != nil {
 		brokenLine = 1
 		log.Printf("compliance report audit verification failed: %v", integrityErr)
 	}
+	integrityText := i18n.TranslateFormat(activeOutputLanguage, "cli.compliance_integrity_intact", "entries", strconv.Itoa(entries))
 	if brokenLine > 0 {
-		fmt.Printf("Audit log integrity: broken at %s:%d\n", configuredAuditFilename(cfg), brokenLine)
-	} else {
-		fmt.Printf("Audit log integrity: intact (%d entries)\n", entries)
+		integrityText = i18n.TranslateFormat(activeOutputLanguage, "cli.compliance_integrity_broken", "file", configuredAuditFilename(cfg), "line", strconv.Itoa(brokenLine))
 	}
+	report := i18n.TranslateFormat(activeOutputLanguage, "cli.compliance_report",
+		"enabled", localizedCLIBoolean(cfg.Server.Compliance.IsEnabled()), "standards", standardsText,
+		"sold", localizedCLIBoolean(cfg.Server.Privacy.Data.Sold),
+		"stored", localizedCLIBoolean(cfg.Server.Privacy.Data.StoredOnServer),
+		"retention", cfg.Server.Privacy.Retention.Period,
+		"export", localizedCLIBoolean(cfg.Server.Privacy.Retention.ExportAvailable),
+		"deletion", localizedCLIBoolean(cfg.Server.Privacy.Retention.DeletionAvailable),
+		"consent", localizedCLIBoolean(cfg.Server.Privacy.Consent.ShowUntilAcknowledged),
+		"tls", localizedCLIBoolean(cfg.Server.SSL.Enabled),
+		"letsencrypt", localizedCLIBoolean(cfg.Server.SSL.LetsEncrypt.Enabled),
+		"keyservers", localizedCLIBoolean(len(cfg.Web.Security.Keyservers) > 0), "log_level", cfg.Server.Logging.Level,
+		"owners", strconv.FormatInt(owners, 10), "tokens", strconv.FormatInt(activeTokens, 10), "reports", strconv.FormatInt(openReports, 10),
+		"events", strings.Join(eventLines, "\n"), "backup", backupText, "integrity", integrityText)
+	writeCLIStdoutLine(report)
 }
 
 func complianceCounts(conn *db.Store) (owners, activeTokens, openReports int64, err error) {
@@ -5456,7 +5516,7 @@ func maintenanceBackupAt(cfg *config.AppConfig, configDir, dataDir, dbDir, backu
 }
 
 func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, dbDir, backupFile string, includeSSL, includeData, interactive bool, snapshotAt time.Time, baseBackupFile string, snapshotFiles []backupFileRecord, logMgr *applog.Manager) (backupErr error) {
-	fmt.Printf("Creating backup: %s\n", backupFile)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.backup_creating", "path", backupFile))
 	if snapshotFiles == nil {
 		var err error
 		snapshotFiles, err = prepareScheduledBackupSnapshot(cfg, configDir, dataDir, dbDir, includeSSL, includeData)
@@ -5634,7 +5694,7 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 		})
 	}
 
-	fmt.Printf("Backup created and verified: %s\n", finalFile)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.backup_done", "path", finalFile))
 	return nil
 }
 
@@ -6255,6 +6315,7 @@ func importBackupAppSecrets(store *db.Store, secrets []backupSecretRecord) error
 func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *config.AppConfig, dirs paths.Directories, logMgr *applog.Manager) {
 	restoreLimits := backupRestoreLimits(cfg)
 	targetOperatorToken := cfg.Server.Token
+	generatedTargetOperatorToken := false
 	// Authorization per AI.md PART 5 "Restore authorization flow": allowed on
 	// first-run (nothing to protect), otherwise requires server.token OR root
 	// (requireOperatorAuth already grants root a bypass via isElevated()).
@@ -6266,8 +6327,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 	}
 	if !firstRun && !requireOperatorAuth(cfg, "This will OVERWRITE all data. Enter operator token to confirm: ") {
-		fmt.Println("Restore requires administrator authorization.")
-		fmt.Println(" Run as root or provide the operator token.")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.restore_auth"))
 		os.Exit(exNoPerm)
 	}
 
@@ -6296,7 +6356,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	archiveBytes := raw
 	backupPassword := ""
 	if strings.HasSuffix(backupFile, ".enc") {
-		password, pwErr := promptBackupPassword("Backup password: ")
+		password, pwErr := promptBackupPassword(i18n.Translate(activeOutputLanguage, "cli.backup_password_prompt"))
 		if pwErr != nil {
 			log.Printf("Restore: %v", pwErr)
 			os.Exit(exIoErr)
@@ -6385,13 +6445,13 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 	}
 
-	fmt.Printf("WARNING: Restoring from %s will overwrite current data in:\n", backupFile)
-	fmt.Printf("  Config: %s\n", configDir)
-	fmt.Printf("  Data:   %s\n", dataDir)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_warning", "path", backupFile))
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_config", "config", configDir))
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_data", "data", dataDir))
 	var answer string
-	fmt.Print("This operation cannot be undone. Continue? [y/N]: ")
+	fmt.Print(i18n.Translate(activeOutputLanguage, "cli.restore_prompt"))
 	if _, err := fmt.Scanln(&answer); err != nil || strings.ToLower(strings.TrimSpace(answer)) != "y" {
-		fmt.Println("Restore cancelled.")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.restore_cancelled"))
 		return
 	}
 	if targetOperatorToken == "" {
@@ -6401,6 +6461,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: generate target operator token: %v", tokenErr)
 			os.Exit(exIoErr)
 		}
+		generatedTargetOperatorToken = true
 		cfg.Server.Token = targetOperatorToken
 		if err := config.SaveGeneratedOperatorToken(); err != nil {
 			log.Printf("Restore: persist target operator token: %v", err)
@@ -6410,7 +6471,6 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: audit generated target operator token: %v", err)
 			os.Exit(exIoErr)
 		}
-		fmt.Printf("Generated operator token: %s (shown once — save it now)\n", targetOperatorToken)
 	}
 
 	// Extract to a controlled temp directory — NEVER to the filesystem root.
@@ -6426,7 +6486,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	}
 	defer cleanupTempDir()
 
-	fmt.Printf("Restoring from backup: %s\n", backupFile)
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_progress", "path", backupFile))
 	archives := [][]byte{archiveBytes}
 	if backupType == "incremental" {
 		archives = [][]byte{baseArchiveBytes, archiveBytes}
@@ -6487,11 +6547,11 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 	}
 	if sslRestored {
-		fmt.Println("  ssl:    restored from archive")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_ssl_restored"))
 	} else {
-		fmt.Println("  ssl:    not in archive — existing SSL certs left untouched")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_ssl_missing"))
 	}
-	fmt.Println("  server.token: preserved from target host")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_token_preserved"))
 
 	// Restore the database. Newer archives carry it as a fixed top-level "db"
 	// entry (independent of --include-data); older archives nested it inside
@@ -6507,9 +6567,9 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		dbRestored = true
 	}
 	if dbRestored {
-		fmt.Println("  db:     restored from archive")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_db_restored"))
 	} else {
-		fmt.Println("  db:     no dedicated db/ entry in archive — left as extracted via config/data (if any)")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_db_missing"))
 	}
 
 	// Move extracted data dir to its canonical location. Per AI.md PART 21,
@@ -6526,9 +6586,9 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		dataRestored = true
 	}
 	if dataRestored {
-		fmt.Println("  data:   restored from archive")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_data_restored"))
 	} else {
-		fmt.Println("  data:   not in archive — existing data directory left untouched")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_data_missing"))
 	}
 	restoredConfig := cfg
 	if loadedConfig, loadErr := config.LoadConfigFromFile(filepath.Join(configDir, "server.yml")); loadErr == nil {
@@ -6600,8 +6660,27 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			"filename": filepath.Base(backupFile),
 		})
 	}
+	if generatedTargetOperatorToken {
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_token", "token", targetOperatorToken))
+	}
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_start_command", "command", svc.StartCommand()))
 
-	fmt.Println("Restore completed successfully")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_done"))
+}
+
+func restoreServiceIsRunning(pidFile string, cfg *config.AppConfig, portFlag string) (bool, error) {
+	running, _, err := paths.CheckPIDFile(pidFile)
+	if err != nil {
+		return false, err
+	}
+	if running {
+		return true, nil
+	}
+	port, _ := parsePortSpec(resolveServerPort(portFlag, cfg))
+	if port == "" {
+		return false, nil
+	}
+	return checkHealth(port) == nil, nil
 }
 
 func remoteDatabaseHasData(store *db.Store) (bool, error) {
@@ -6653,9 +6732,32 @@ func backupRestoreLimits(cfg *config.AppConfig) BackupRestoreLimits {
 // reportBackupTestSkipped reports every dependent check that could not run,
 // so an operator receives a complete result list even when an earlier stage fails.
 func reportBackupTestSkipped(reason string, checks ...string) {
+	log.Printf("backup test checks skipped: %s", reason)
 	for _, check := range checks {
-		fmt.Printf("%s: NOT CHECKED (%s)\n", check, reason)
+		printBackupTestResult(check, "not_checked", errors.New(reason))
 	}
+}
+
+func printBackupTestResult(check, status string, resultErr error) {
+	checkKeys := map[string]string{
+		"Archive exists": "archive_exists", "Archive size": "archive_size",
+		"Archive integrity, manifest, checksum, and extraction": "archive_integrity",
+		"Manifest": "manifest", "Manifest checksums": "manifest_checksums",
+		"Archive extraction": "archive_extraction", "Restored database integrity": "restored_database_integrity",
+		"Installation secret": "installation_secret", "Encrypted PGP private key": "encrypted_pgp_private",
+		"PGP public key": "pgp_public", "PGP fingerprint match": "pgp_fingerprint_match",
+		"Incremental base": "incremental_base", "Incremental base decrypt": "incremental_base_decrypt",
+		"Incremental base extraction": "incremental_base_extraction",
+	}
+	if key := checkKeys[check]; key != "" {
+		check = i18n.Translate(activeOutputLanguage, "cli.backup_check_"+key)
+	}
+	status = i18n.Translate(activeOutputLanguage, "cli.backup_status_"+status)
+	if resultErr != nil {
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.backup_test_error", "check", check, "status", status, "error", resultErr.Error()))
+		return
+	}
+	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.backup_test_status", "check", check, "status", status))
 }
 
 var backupTestAfterDecryptChecks = []string{"Manifest", "Manifest checksums", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match"}
@@ -6671,19 +6773,19 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 	}
 	info, statErr := os.Stat(archivePath)
 	if statErr != nil {
-		fmt.Printf("Archive exists: FAIL (%v)\n", statErr)
+		printBackupTestResult("Archive exists", "fail", statErr)
 		return statErr
 	}
-	fmt.Println("Archive exists: PASS")
+	printBackupTestResult("Archive exists", "pass", nil)
 	if info.Size() <= 0 {
 		err := errors.New("backup archive is empty")
-		fmt.Printf("Archive size: FAIL (%v)\n", err)
+		printBackupTestResult("Archive size", "fail", err)
 		return err
 	}
-	fmt.Println("Archive size: PASS")
+	printBackupTestResult("Archive size", "pass", nil)
 	password := ""
 	if strings.HasSuffix(archivePath, ".enc") {
-		password, err = promptBackupPassword("Backup password: ")
+		password, err = promptBackupPassword(i18n.Translate(activeOutputLanguage, "cli.backup_password_prompt"))
 		if err != nil {
 			return err
 		}
@@ -6691,10 +6793,10 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 	liveLayout := backupArchiveLayout{configDir: configDir, dataDir: dirs.Data, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), includeSSL: true, includeData: true}
 	failures := make([]error, 0, 4)
 	if verifyErr := verifyBackup(archivePath, password, liveLayout); verifyErr != nil {
-		fmt.Printf("Archive integrity, manifest, checksum, and extraction: FAIL (%v)\n", verifyErr)
+		printBackupTestResult("Archive integrity, manifest, checksum, and extraction", "fail", verifyErr)
 		failures = append(failures, verifyErr)
 	} else {
-		fmt.Println("Archive integrity, manifest, checksum, and extraction: PASS")
+		printBackupTestResult("Archive integrity, manifest, checksum, and extraction", "pass", nil)
 	}
 	raw, err := os.ReadFile(archivePath)
 	if err != nil {
@@ -6707,11 +6809,11 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 	}
 	manifest, err := readBackupManifest(archive)
 	if err != nil {
-		fmt.Printf("Manifest: FAIL (%v)\n", err)
+		printBackupTestResult("Manifest", "fail", err)
 		reportBackupTestSkipped("manifest could not be read", backupTestAfterDecryptChecks[1:]...)
 		return errors.Join(append(failures, err)...)
 	}
-	fmt.Println("Manifest: PASS")
+	printBackupTestResult("Manifest", "pass", nil)
 	tmpDir, err := paths.CreateProjectTempDir()
 	if err != nil {
 		reportBackupTestSkipped("temporary restore directory unavailable", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
@@ -6726,29 +6828,29 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 		baseName, _ := manifest["base_backup"].(string)
 		baseRaw, err := os.ReadFile(filepath.Join(filepath.Dir(archivePath), baseName))
 		if err != nil {
-			fmt.Printf("Incremental base: FAIL (%v)\n", err)
+			printBackupTestResult("Incremental base", "fail", err)
 			reportBackupTestSkipped("incremental base is unavailable", "Incremental base decrypt", "Incremental base extraction", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 			return errors.Join(append(failures, err)...)
 		}
 		baseArchive, err := decryptBackupPayload(baseName, baseRaw, password)
 		if err != nil {
-			fmt.Printf("Incremental base decrypt: FAIL (%v)\n", err)
+			printBackupTestResult("Incremental base decrypt", "fail", err)
 			reportBackupTestSkipped("incremental base decryption failed", "Incremental base extraction", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 			return errors.Join(append(failures, err)...)
 		}
 		if err := extractBackupArchiveWithLimits(baseArchive, tmpDir, backupRestoreLimits(cfg)); err != nil {
-			fmt.Printf("Incremental base extraction: FAIL (%v)\n", err)
+			printBackupTestResult("Incremental base extraction", "fail", err)
 			reportBackupTestSkipped("incremental base extraction failed", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 			return errors.Join(append(failures, err)...)
 		}
-		fmt.Println("Incremental base: PASS")
+		printBackupTestResult("Incremental base", "pass", nil)
 	}
 	if err := extractBackupArchiveWithLimits(archive, tmpDir, backupRestoreLimits(cfg)); err != nil {
-		fmt.Printf("Archive extraction: FAIL (%v)\n", err)
+		printBackupTestResult("Archive extraction", "fail", err)
 		reportBackupTestSkipped("archive extraction failed", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 		return errors.Join(append(failures, err)...)
 	}
-	fmt.Println("Archive extraction: PASS")
+	printBackupTestResult("Archive extraction", "pass", nil)
 	restoredDirs := dirs
 	restoredDirs.DB = filepath.Join(tmpDir, "db")
 	restoredCfg := *cfg
@@ -6761,55 +6863,55 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 	defer func() { _ = restoredDB.Close() }()
 	backupSecrets, err := readBackupAppSecrets(filepath.Join(tmpDir, "app_secrets.json"))
 	if err != nil {
-		fmt.Printf("Installation secret: FAIL (%v)\n", err)
+		printBackupTestResult("Installation secret", "fail", err)
 		failures = append(failures, err)
 		return errors.Join(failures...)
 	}
 	if err := importBackupAppSecrets(restoredDB, backupSecrets); err != nil {
 		wrapped := fmt.Errorf("restore app_secrets.json into verification database: %w", err)
-		fmt.Printf("Installation secret: FAIL (%v)\n", wrapped)
+		printBackupTestResult("Installation secret", "fail", wrapped)
 		failures = append(failures, wrapped)
 		return errors.Join(failures...)
 	}
 	restoredConfigDir := filepath.Join(tmpDir, filepath.Base(configDir))
 	publicArmor, publicErr := pgp.LoadPublic(restoredConfigDir)
 	if publicErr != nil {
-		fmt.Printf("PGP public key: FAIL (%v)\n", publicErr)
+		printBackupTestResult("PGP public key", "fail", publicErr)
 		failures = append(failures, publicErr)
 	} else {
-		fmt.Println("PGP public key: PASS")
+		printBackupTestResult("PGP public key", "pass", nil)
 	}
 	secret, secretErr := security.GetOrCreateSecret(restoredDB, security.SecretInstallationSecret)
 	if secretErr != nil {
-		fmt.Printf("Installation secret: FAIL (%v)\n", secretErr)
+		printBackupTestResult("Installation secret", "fail", secretErr)
 		failures = append(failures, secretErr)
-		fmt.Println("Encrypted PGP private key: NOT CHECKED (installation secret unavailable)")
-		fmt.Println("PGP fingerprint match: NOT CHECKED (private key unavailable)")
+		printBackupTestResult("Encrypted PGP private key", "not_checked", nil)
+		printBackupTestResult("PGP fingerprint match", "not_checked", nil)
 		return errors.Join(failures...)
 	}
-	fmt.Println("Installation secret: PASS")
+	printBackupTestResult("Installation secret", "pass", nil)
 	armor, privateErr := pgp.LoadPrivateArmor(restoredConfigDir, secret)
 	if errors.Is(privateErr, os.ErrNotExist) {
-		fmt.Println("Encrypted PGP private key: NOT PRESENT")
-		fmt.Println("PGP fingerprint match: NOT APPLICABLE (no private key in backup)")
+		printBackupTestResult("Encrypted PGP private key", "not_present", nil)
+		printBackupTestResult("PGP fingerprint match", "not_applicable", nil)
 		return errors.Join(failures...)
 	}
 	if privateErr != nil {
-		fmt.Printf("Encrypted PGP private key: FAIL (%v)\n", privateErr)
+		printBackupTestResult("Encrypted PGP private key", "fail", privateErr)
 		failures = append(failures, privateErr)
-		fmt.Println("PGP fingerprint match: NOT CHECKED (private key decryption failed)")
+		printBackupTestResult("PGP fingerprint match", "not_checked", nil)
 		return errors.Join(failures...)
 	}
 	if strings.TrimSpace(armor) == "" {
 		privateErr = errors.New("decrypted PGP private key is empty")
-		fmt.Printf("Encrypted PGP private key: FAIL (%v)\n", privateErr)
+		printBackupTestResult("Encrypted PGP private key", "fail", privateErr)
 		failures = append(failures, privateErr)
-		fmt.Println("PGP fingerprint match: NOT CHECKED (private key is empty)")
+		printBackupTestResult("PGP fingerprint match", "not_checked", nil)
 		return errors.Join(failures...)
 	}
-	fmt.Println("Encrypted PGP private key: PASS")
+	printBackupTestResult("Encrypted PGP private key", "pass", nil)
 	if publicErr != nil {
-		fmt.Println("PGP fingerprint match: NOT CHECKED (public key unavailable)")
+		printBackupTestResult("PGP fingerprint match", "not_checked", nil)
 		return errors.Join(failures...)
 	}
 	privateKeys, privateParseErr := openpgp.ReadArmoredKeyRing(strings.NewReader(armor))
@@ -6819,10 +6921,10 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 		if matchErr == nil {
 			matchErr = errors.New("private and public PGP fingerprints do not match")
 		}
-		fmt.Printf("PGP fingerprint match: FAIL (%v)\n", matchErr)
+		printBackupTestResult("PGP fingerprint match", "fail", matchErr)
 		failures = append(failures, matchErr)
 	} else {
-		fmt.Println("PGP fingerprint match: PASS")
+		printBackupTestResult("PGP fingerprint match", "pass", nil)
 	}
 	return errors.Join(failures...)
 }
@@ -7119,6 +7221,97 @@ func generateEncryptionKey() (string, error) {
 	return base64.StdEncoding.EncodeToString(b), nil
 }
 
+func persistUpdateCheckState(ctx context.Context, store *db.Store, channel, currentVersion, latestVersion string, available bool) error {
+	if store == nil {
+		return errors.New("update-check state database is unavailable")
+	}
+	return db.SaveUpdateCheckState(ctx, store, db.UpdateCheckState{
+		Channel: channel, CurrentVersion: currentVersion, LatestVersion: latestVersion,
+		Available: available, CheckedAt: time.Now().UTC(),
+	})
+}
+
+func persistManualUpdateCheck(cfg *config.AppConfig, channel, currentVersion, latestVersion string, available bool) error {
+	conn, err := openMaintenanceDB(cfg, paths.GetDirectories())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	return persistUpdateCheckState(context.Background(), conn, channel, currentVersion, latestVersion, available)
+}
+
+type cliUpdateStatus struct {
+	Status         string `json:"status"`
+	LastSuccessful string `json:"last_successful,omitempty"`
+	Channel        string `json:"channel,omitempty"`
+	CurrentVersion string `json:"current_version,omitempty"`
+	LatestVersion  string `json:"latest_version,omitempty"`
+	CheckedAt      string `json:"checked_at,omitempty"`
+	TaskStatus     string `json:"task_status,omitempty"`
+	TaskFailure    string `json:"task_failure,omitempty"`
+}
+
+func persistedCLIUpdateStatus(cfg *config.AppConfig, dirs paths.Directories, version string, now time.Time) cliUpdateStatus {
+	result := cliUpdateStatus{Status: "unknown"}
+	if cfg == nil {
+		return result
+	}
+	handle, err := db.ReadOnlyHandle(&cfg.Server.Database, dirs.DB)
+	if err != nil {
+		return result
+	}
+	defer func() { _ = handle.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), simpleSelectTimeout)
+	defer cancel()
+	state, err := db.LoadUpdateCheckState(ctx, handle)
+	if err == nil {
+		result.Channel = state.Channel
+		result.CurrentVersion = state.CurrentVersion
+		result.LatestVersion = state.LatestVersion
+		result.CheckedAt = state.CheckedAt.UTC().Format(time.RFC3339)
+		if now.Sub(state.CheckedAt) <= 48*time.Hour && now.Sub(state.CheckedAt) >= 0 && state.CurrentVersion == version {
+			if state.Available {
+				result.Status = "available"
+			} else {
+				result.Status = "current"
+			}
+			result.LastSuccessful = result.Status
+		} else if state.Available {
+			result.LastSuccessful = "available"
+		} else {
+			result.LastSuccessful = "current"
+		}
+	}
+	var lastStatus, lastError sql.NullString
+	if err := handle.QueryRowContext(ctx, `SELECT last_status, last_error FROM scheduler_tasks WHERE id = 'update_check'`).Scan(&lastStatus, &lastError); err == nil {
+		result.TaskStatus = lastStatus.String
+		if strings.EqualFold(lastStatus.String, "failed") {
+			result.TaskFailure = lastError.String
+		}
+	}
+	return result
+}
+
+func addUpdateStatusToReport(body []byte, cfg *config.AppConfig, dirs paths.Directories, version string) ([]byte, error) {
+	var report map[string]json.RawMessage
+	if err := json.Unmarshal(body, &report); err != nil {
+		return nil, err
+	}
+	if report == nil {
+		return nil, errors.New("health report is not a JSON object")
+	}
+	update, err := json.Marshal(persistedCLIUpdateStatus(cfg, dirs, version, time.Now().UTC()))
+	if err != nil {
+		return nil, err
+	}
+	report["update"] = update
+	encoded, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(encoded, '\n'), nil
+}
+
 func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 	args := flag.Args()
 	branch := cfg.Server.Update.Branch
@@ -7138,83 +7331,75 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 
 	switch cmd {
 	case "--help", "-h", "help":
-		fmt.Println(`Update management:
-
-check                                 - Check for available updates
-                                        Compares current version with latest release
-
-yes                                   - Download and install update
-                                        Downloads latest release, replaces binary, restarts
-
-branch <name>                         - Switch update branch
-  stable                              - Stable releases (default)
-  beta                                - Beta/preview releases
-  devel                               - Devel builds (development)
-
-Examples:
-  ipgaze --update check
-  ipgaze --update yes
-  ipgaze --update branch beta`)
-		fmt.Printf("\nCurrent:\n  Version:  %s\n  Branch:   %s\n", Version, branch)
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_help"))
+		fmt.Printf("\n%s\n  %s %s\n  %s %s\n", i18n.Translate(activeOutputLanguage, "cli.update_current"), i18n.Translate(activeOutputLanguage, "cli.update_version"), Version, i18n.Translate(activeOutputLanguage, "cli.update_branch"), branch)
 		release, err := updater.CheckForUpdate(ctx, Version, branch, buildEpoch())
 		if err != nil {
-			fmt.Printf("  Latest:   unavailable (%v)\n", err)
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_latest") + " " + i18n.TranslateFormat(activeOutputLanguage, "cli.update_unavailable", "error", err.Error()))
 		} else if release == nil {
-			fmt.Printf("  Latest:   %s\n", strings.TrimPrefix(Version, "v"))
+			fmt.Printf("  %s %s\n", i18n.Translate(activeOutputLanguage, "cli.update_latest"), strings.TrimPrefix(Version, "v"))
 		} else {
-			fmt.Printf("  Latest:   %s\n", strings.TrimPrefix(release.TagName, "v"))
+			fmt.Printf("  %s %s\n", i18n.Translate(activeOutputLanguage, "cli.update_latest"), strings.TrimPrefix(release.TagName, "v"))
 		}
 	case "check":
 		release, err := updater.CheckForUpdate(ctx, Version, branch, buildEpoch())
 		if err != nil {
-			fmt.Printf("Update check failed: %v\n", err)
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_check_failed", "error", err.Error()))
 			os.Exit(exGeneral)
 		}
-		fmt.Printf("Current version:  %s\n", Version)
-		fmt.Printf("Update branch:    %s\n", branch)
+		latestVersion := Version
+		available := release != nil
+		if release != nil {
+			latestVersion = strings.TrimPrefix(release.TagName, "v")
+		}
+		if err := persistManualUpdateCheck(cfg, branch, Version, latestVersion, available); err != nil {
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_check_failed", "error", err.Error()))
+			os.Exit(exIoErr)
+		}
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_current_version", "version", Version))
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_branch_label", "branch", branch))
 		if release == nil {
-			fmt.Println("Already up to date.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_uptodate"))
 			return
 		}
-		latestVersion := strings.TrimPrefix(release.TagName, "v")
-		fmt.Printf("Latest version:   %s\n", latestVersion)
-		fmt.Printf("Update available: %s\n", release.HTMLURL)
-		fmt.Println("Run 'ipgaze --update yes' to install.")
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_latest_version", "version", latestVersion))
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_available", "url", release.HTMLURL))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_install_hint"))
 	case "yes":
 		release, err := updater.CheckForUpdate(ctx, Version, branch, buildEpoch())
 		if err != nil {
-			fmt.Printf("Update check failed: %v\n", err)
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_check_failed", "error", err.Error()))
 			os.Exit(exGeneral)
 		}
 		if release == nil {
-			fmt.Println("Already up to date.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_uptodate"))
 			return
 		}
 		latestVersion := strings.TrimPrefix(release.TagName, "v")
-		fmt.Printf("Updating from %s to %s...\n", Version, latestVersion)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_progress", "current", Version, "latest", latestVersion))
 		if err := updater.DoUpdate(ctx, release); err != nil {
-			fmt.Printf("Update failed: %v\n", err)
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", err.Error()))
 			os.Exit(exGeneral)
 		}
-		fmt.Printf("Updated to %s successfully.\n", latestVersion)
-		fmt.Println("Restarting...")
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_success", "version", latestVersion))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_restarting"))
 		restart := updater.RestartSelf
 		if svc.IsRunningAsService() {
 			restart = updater.RestartService
 		}
 		if err := restart(); err != nil {
-			fmt.Printf("Restart failed: %v\nPlease restart the server manually.\n", err)
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_restart_failed", "error", err.Error()))
 			os.Exit(0)
 		}
 	case "branch":
 		if len(args) == 0 {
-			fmt.Printf("Current branch: %s\n", branch)
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_current_branch", "branch", branch))
 			return
 		}
 		canonical, ok := updatechannel.Normalize(args[0])
 		if !ok {
-			fmt.Printf("Invalid branch: %s\n", args[0])
-			fmt.Println("Valid branches: stable, beta, devel")
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_invalid_branch", "branch", args[0]))
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_valid_branches"))
 			os.Exit(exUsage)
 		}
 		cfg.Server.Update.Branch = canonical
@@ -7222,10 +7407,10 @@ Examples:
 		if err := config.SaveConfigToFile(); err != nil {
 			log.Printf("Failed to save config: %v", err)
 		}
-		fmt.Printf("Branch set to: %s\n", canonical)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_branch_set", "branch", canonical))
 	default:
-		fmt.Printf("Unknown update command: %s\n", cmd)
-		fmt.Println("Available commands: check, yes, branch")
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_unknown_command", "command", cmd))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_available_commands"))
 		os.Exit(exUsage)
 	}
 }
@@ -7352,6 +7537,9 @@ func torControlCall(port, method, endpoint string, body map[string]interface{}) 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if activeOutputLanguage != "" {
+		req.Header.Set("Accept-Language", activeOutputLanguage)
+	}
 	client := &http.Client{Timeout: torControlTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -7378,7 +7566,7 @@ func torControlRequire(port, method, endpoint string, body map[string]interface{
 		os.Exit(1)
 	}
 	if !env.OK {
-		fmt.Fprintf(os.Stderr, "Error: %s\n", env.failure())
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.error_runtime", "error", env.failure()))
 		os.Exit(exOsErr)
 	}
 	return env
@@ -7394,30 +7582,20 @@ func torRequireServer(pidFile, port string) {
 
 // printTorUsage prints the `ipgaze tor` help text.
 func printTorUsage() {
-	fmt.Println("Usage: ipgaze --maintenance tor <subcommand>")
-	fmt.Println("")
-	fmt.Println("Tor is owned by the running server; these subcommands drive it")
-	fmt.Println("through the server's loopback-only control channel.")
-	fmt.Println("")
-	fmt.Println("Subcommands:")
-	fmt.Println("  status                        Show Tor hidden service status")
-	fmt.Println("  validate                      Validate the Tor configuration")
-	fmt.Println("  restart                       Restart the Tor hidden service")
-	fmt.Println("  regenerate                    Regenerate the .onion address (destroys the current one)")
-	fmt.Println("  vanity start <prefix> [-w N]  Search for an address starting with <prefix> (1-6 chars)")
-	fmt.Println("  vanity stop                   Cancel the running vanity search")
-	fmt.Println("  vanity apply [address]        Install a found vanity address (destroys the current one)")
-	fmt.Println("  import-keys <path>            Import existing hidden service keys")
-	fmt.Println("")
-	fmt.Println("status and validate read on-disk state when no server is running;")
-	fmt.Println("every other subcommand requires a running server.")
-	fmt.Println("")
-	fmt.Println("Examples:")
-	fmt.Println("  ipgaze --maintenance tor status")
-	fmt.Println("  ipgaze --maintenance tor vanity start news -w 4")
-	fmt.Println("  ipgaze --maintenance tor vanity stop")
-	fmt.Println("  ipgaze --maintenance tor vanity apply newsxyz")
-	fmt.Println("  ipgaze --maintenance tor import-keys /path/to/keys/")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+}
+
+func cliOperatorStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "started", "active":
+		return i18n.Translate(activeOutputLanguage, "cli.scheduler_status_running")
+	case "disabled", "stopped", "inactive":
+		return i18n.Translate(activeOutputLanguage, "common.disabled")
+	case "starting":
+		return i18n.Translate(activeOutputLanguage, "cli.i2p_starting")
+	default:
+		return status
+	}
 }
 
 // printTorVanityStatus renders the vanity search section of `tor status`.
@@ -7429,37 +7607,37 @@ func printTorVanityStatus(v torVanityData) {
 		return
 	}
 	fmt.Println("")
-	fmt.Println("Vanity Search")
-	fmt.Printf("  State:    %s\n", v.State)
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.vanity_title"))
+	fmt.Printf("  %s:    %s\n", i18n.Translate(activeOutputLanguage, "nav.status"), v.State)
 	if running {
-		fmt.Printf("  Prefix:   %s\n", v.Prefix)
-		fmt.Printf("  Workers:  %d\n", v.Workers)
-		fmt.Printf("  Attempts: %d\n", v.Attempts)
-		fmt.Printf("  Rate:     %.2f/sec\n", v.Rate)
-		fmt.Printf("  Elapsed:  %.0fs\n", v.ElapsedSeconds)
+		fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "cli.vanity_prefix"), v.Prefix)
+		fmt.Printf("  %s:  %d\n", i18n.Translate(activeOutputLanguage, "cli.vanity_workers"), v.Workers)
+		fmt.Printf("  %s: %d\n", i18n.Translate(activeOutputLanguage, "cli.vanity_attempts"), v.Attempts)
+		fmt.Printf("  %s:     %.2f/sec\n", i18n.Translate(activeOutputLanguage, "cli.vanity_rate"), v.Rate)
+		fmt.Printf("  %s:  %.0fs\n", i18n.Translate(activeOutputLanguage, "cli.vanity_elapsed"), v.ElapsedSeconds)
 	}
 	for _, addr := range v.Candidates {
-		fmt.Printf("  Found:    %s\n", addr)
+		fmt.Printf("  %s:    %s\n", i18n.Translate(activeOutputLanguage, "cli.vanity_found"), addr)
 	}
 	if v.LastError != "" {
-		fmt.Printf("  Error:    %s\n", v.LastError)
+		fmt.Printf("  %s:    %s\n", i18n.Translate(activeOutputLanguage, "common.error"), v.LastError)
 	}
 }
 
 // torStatusFromDisk renders `tor status` from on-disk state, the read-only
 // fallback AI.md PART 31.1 permits when no server is running.
 func torStatusFromDisk(configDir, dataDir, logDir string) {
-	fmt.Println("Tor Hidden Service")
-	fmt.Println("  Status:   server not running")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_header"))
+	fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "nav.status"), i18n.Translate(activeOutputLanguage, "cli.tor_offline"))
 	hostnameFile := filepath.Join(dataDir, "tor", "site", "hostname")
 	if data, err := os.ReadFile(hostnameFile); err == nil {
-		fmt.Printf("  Address:  %s\n", strings.TrimSpace(string(data)))
+		fmt.Printf("  %s:  %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), strings.TrimSpace(string(data)))
 	} else {
-		fmt.Println("  Address:  (not yet generated)")
+		fmt.Printf("  %s:  %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), i18n.Translate(activeOutputLanguage, "cli.not_generated"))
 	}
-	fmt.Printf("  Config:   %s\n", filepath.Join(configDir, "tor", "torrc"))
-	fmt.Printf("  Data:     %s\n", filepath.Join(dataDir, "tor"))
-	fmt.Printf("  Log:      %s\n", filepath.Join(logDir, "tor.log"))
+	fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "cli.config_label"), filepath.Join(configDir, "tor", "torrc"))
+	fmt.Printf("  %s:     %s\n", i18n.Translate(activeOutputLanguage, "cli.data_label"), filepath.Join(dataDir, "tor"))
+	fmt.Printf("  %s:      %s\n", i18n.Translate(activeOutputLanguage, "cli.log_label"), filepath.Join(logDir, "tor.log"))
 }
 
 // torValidateFromDisk validates the on-disk Tor configuration without a
@@ -7470,14 +7648,14 @@ func torValidateFromDisk(configDir, dataDir string, cfg *config.AppConfig) {
 		DataDir:   dataDir,
 		Binary:    cfg.Server.Tor.Binary,
 	})
-	fmt.Println("Tor configuration (server not running)")
-	fmt.Printf("  Config:   %s\n", mgr.TorrcPath())
-	fmt.Printf("  Site:     %s\n", mgr.SiteDir())
+	fmt.Printf("%s (%s)\n", i18n.Translate(activeOutputLanguage, "cli.tor_configuration"), i18n.Translate(activeOutputLanguage, "cli.tor_offline"))
+	fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "cli.config_label"), mgr.TorrcPath())
+	fmt.Printf("  %s:     %s\n", i18n.Translate(activeOutputLanguage, "cli.site_label"), mgr.SiteDir())
 	if err := mgr.Validate(); err != nil {
-		fmt.Printf("  Result:   invalid — %v\n", err)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.result_invalid", "error", err.Error()))
 		os.Exit(exOsErr)
 	}
-	fmt.Println("  Result:   valid")
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.result_valid"))
 }
 
 // torVanityStartArgs parses `vanity start <prefix> [-w N | --workers N]`.
@@ -7488,26 +7666,26 @@ func torVanityStartArgs(args []string) (string, int) {
 		switch args[i] {
 		case "-w", "--workers":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "Error: --workers requires a value")
+				fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 				os.Exit(exUsage)
 			}
 			n, err := strconv.Atoi(args[i+1])
 			if err != nil || n < 1 {
-				fmt.Fprintf(os.Stderr, "Error: invalid worker count %q\n", args[i+1])
+				fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 				os.Exit(exUsage)
 			}
 			workers = n
 			i++
 		default:
 			if prefix != "" {
-				fmt.Fprintf(os.Stderr, "Error: unexpected argument %q\n", args[i])
+				fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 				os.Exit(exUsage)
 			}
 			prefix = args[i]
 		}
 	}
 	if prefix == "" {
-		fmt.Fprintln(os.Stderr, "Usage: ipgaze tor vanity start <prefix> [--workers N]")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 		os.Exit(exUsage)
 	}
 	return prefix, workers
@@ -7523,7 +7701,7 @@ func torVanityCall(port, endpoint string, body map[string]interface{}) *torContr
 		os.Exit(1)
 	}
 	if !env.OK {
-		fmt.Fprintf(os.Stderr, "Error: %s\n", env.failure())
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.error_runtime", "error", env.failure()))
 		os.Exit(1)
 	}
 	return env
@@ -7532,7 +7710,7 @@ func torVanityCall(port, endpoint string, body map[string]interface{}) *torContr
 // handleTorVanityCommand dispatches `ipgaze tor vanity <start|stop|apply>`.
 func handleTorVanityCommand(args []string, pidFile, port string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: ipgaze tor vanity <start|stop|apply>")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 		os.Exit(exUsage)
 	}
 	switch args[0] {
@@ -7544,25 +7722,25 @@ func handleTorVanityCommand(args []string, pidFile, port string) {
 			body["workers"] = workers
 		}
 		env := torVanityCall(port, "/server/tor/vanity/start", body)
-		fmt.Printf("Vanity search started for prefix %q\n", prefix)
-		fmt.Println("Check progress with: ipgaze tor status")
-		fmt.Printf("  Workers: %d\n", env.Data.Workers)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.vanity_started", "prefix", prefix))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.vanity_progress_hint"))
+		fmt.Printf("  %s: %d\n", i18n.Translate(activeOutputLanguage, "cli.vanity_workers"), env.Data.Workers)
 	case "stop":
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance tor vanity stop")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		torRequireServer(pidFile, port)
 		env := torVanityCall(port, "/server/tor/vanity/stop", nil)
 		if env.Data.Stopped {
-			fmt.Println("Vanity search cancelled.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.operation_cancelled"))
 		} else {
-			fmt.Println("No vanity search was running.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.vanity_not_running"))
 		}
-		fmt.Println("Candidates already written to disk are kept.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.vanity_candidates_kept"))
 	case "apply":
 		if len(args) > 2 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance tor vanity apply [address]")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		address := ""
@@ -7570,21 +7748,21 @@ func handleTorVanityCommand(args []string, pidFile, port string) {
 			address = args[1]
 		}
 		torRequireServer(pidFile, port)
-		fmt.Println("WARNING: This will destroy the current .onion address and replace it with the vanity address.")
-		fmt.Println("Any bookmarks or links to the current address will stop working.")
-		fmt.Print("Type 'yes' to confirm: ")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_warning_replace"))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_links_broken"))
+		fmt.Print(i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "yes"))
 		var confirm string
 		fmt.Scanln(&confirm) //nolint:errcheck
 		if confirm != "yes" {
-			fmt.Println("Vanity apply cancelled.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.operation_cancelled"))
 			return
 		}
 		env := torVanityCall(port, "/server/tor/vanity/apply",
 			map[string]interface{}{"address": address, "confirm": true})
-		fmt.Println("Vanity address applied")
-		fmt.Printf("  Address: %s\n", env.Data.OnionAddress)
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.vanity_applied"))
+		fmt.Printf("  %s: %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), env.Data.OnionAddress)
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown vanity subcommand: %s\n", args[0])
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.vanity_unknown", "command", args[0]))
 		os.Exit(exUsage)
 	}
 }
@@ -7599,7 +7777,7 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 		return
 	}
 	if !requireOperatorAuth(cfg, "Tor maintenance requires authorization. Enter operator token to confirm: ") {
-		fmt.Fprintln(os.Stderr, "Authorization required: run as root/administrator, or provide a valid operator token.")
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
@@ -7610,7 +7788,7 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 	switch sub {
 	case "status":
 		if len(subArgs) != 0 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance tor status")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		if !torServerRunning(pidFile, port) {
@@ -7618,24 +7796,29 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 			return
 		}
 		env := torControlRequire(port, http.MethodGet, "/server/tor/status", nil)
-		fmt.Println("Tor Hidden Service")
-		fmt.Printf("  Running:  %t\n", env.Data.Running)
-		fmt.Printf("  Version:  %s\n", env.Data.Version)
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_header"))
+		pid := "-"
 		if env.Data.PID != nil {
-			fmt.Printf("  PID:      %d\n", *env.Data.PID)
+			pid = strconv.Itoa(*env.Data.PID)
 		}
-		if env.Data.OnionAddress != "" {
-			fmt.Printf("  Address:  %s\n", env.Data.OnionAddress)
-		} else {
-			fmt.Println("  Address:  (not yet generated)")
+		address := env.Data.OnionAddress
+		if address == "" {
+			address = i18n.Translate(activeOutputLanguage, "cli.not_generated")
 		}
-		fmt.Printf("  Bootstrap: %d%%\n", env.Data.BootstrapPercent)
-		fmt.Printf("  Circuit:   %t\n", env.Data.CircuitEstablished)
+		runningLabel := i18n.Translate(activeOutputLanguage, "common.disabled")
+		if env.Data.Running {
+			runningLabel = i18n.Translate(activeOutputLanguage, "common.enabled")
+		}
+		circuitLabel := i18n.Translate(activeOutputLanguage, "common.no")
+		if env.Data.CircuitEstablished {
+			circuitLabel = i18n.Translate(activeOutputLanguage, "common.yes")
+		}
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.tor_status_details", "running", runningLabel, "version", env.Data.Version, "pid", pid, "address", address, "bootstrap", strconv.Itoa(env.Data.BootstrapPercent), "circuit", circuitLabel))
 		printTorVanityStatus(env.Data.Vanity)
 
 	case "validate":
 		if len(subArgs) != 0 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance tor validate")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		if !torServerRunning(pidFile, port) {
@@ -7643,72 +7826,72 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 			return
 		}
 		env := torControlRequire(port, http.MethodPost, "/server/tor/validate", nil)
-		fmt.Println("Tor configuration")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_configuration"))
 		if !env.Data.Valid {
 			for _, item := range env.Data.Errors {
 				fmt.Printf("  %s: %s\n", item.Field, item.Message)
 			}
 			os.Exit(exOsErr)
 		}
-		fmt.Println("  Result:   valid")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.result_valid"))
 
 	case "restart":
 		if len(subArgs) != 0 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance tor restart")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		torRequireServer(pidFile, port)
 		env := torControlRequire(port, http.MethodPost, "/server/tor/restart", nil)
-		fmt.Println("Tor restarted successfully")
-		fmt.Printf("  Address:  %s\n", env.Data.OnionAddress)
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_restart_success"))
+		fmt.Printf("  %s:  %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), env.Data.OnionAddress)
 
 	case "regenerate":
 		if len(subArgs) != 0 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance tor regenerate")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		torRequireServer(pidFile, port)
-		fmt.Println("WARNING: This will destroy the current .onion address and generate a new one.")
-		fmt.Println("Any bookmarks or links to the current address will stop working.")
-		fmt.Print("Type 'yes' to confirm: ")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_warning_regenerate"))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_links_broken"))
+		fmt.Print(i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "yes"))
 		var confirm string
 		fmt.Scanln(&confirm) //nolint:errcheck
 		if confirm != "yes" {
-			fmt.Println("Regeneration cancelled.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.operation_cancelled"))
 			return
 		}
 		env := torControlRequire(port, http.MethodPost, "/server/tor/regenerate", map[string]interface{}{"confirm": true})
-		fmt.Println("New .onion address generated")
-		fmt.Printf("  Address:  %s\n", env.Data.OnionAddress)
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_regenerate_success"))
+		fmt.Printf("  %s:  %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), env.Data.OnionAddress)
 
 	case "vanity":
 		handleTorVanityCommand(subArgs, pidFile, port)
 
 	case "import-keys":
 		if len(subArgs) != 1 {
-			fmt.Fprintln(os.Stderr, "Usage: ipgaze --maintenance tor import-keys <path>")
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		srcDir, err := filepath.Abs(subArgs[0])
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.error_runtime", "error", err.Error()))
 			os.Exit(exUsage)
 		}
-		fmt.Println("WARNING: This replaces the current .onion address with imported keys.")
-		fmt.Println("Any bookmarks or links to the current address may stop working.")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_warning_replace"))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_links_broken"))
 		if !requireTypedConfirmation("yes", "Type 'yes' to confirm: ") {
-			fmt.Println("Key import cancelled.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.operation_cancelled"))
 			return
 		}
 		torRequireServer(pidFile, port)
 		env := torControlRequire(port, http.MethodPost, "/server/tor/import-keys",
 			map[string]interface{}{"path": srcDir, "confirm": true})
-		fmt.Printf("Imported hidden service keys from %s\n", srcDir)
-		fmt.Printf("  Address:  %s\n", env.Data.OnionAddress)
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.tor_import_success", "path", srcDir))
+		fmt.Printf("  %s:  %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), env.Data.OnionAddress)
 
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown tor subcommand: %s\n", sub)
-		fmt.Fprintln(os.Stderr, "Run 'ipgaze tor help' for usage.")
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.unknown_command", "command", sub))
+		printTorUsage()
 		os.Exit(exUsage)
 	}
 }
@@ -7717,16 +7900,7 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 // Subcommands: status, restart, regenerate
 func handleI2PCommand(args []string, configDir, dataDir, logDir string, cfg *config.AppConfig) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Println("Usage: ipgaze i2p <subcommand>")
-		fmt.Println("")
-		fmt.Println("Subcommands:")
-		fmt.Println("  status              Show I2P eepsite status")
-		fmt.Println("  restart             Restart the I2P eepsite")
-		fmt.Println("  regenerate          Regenerate the .b32.i2p address (destroys current address)")
-		fmt.Println("")
-		fmt.Println("Examples:")
-		fmt.Println("  ipgaze i2p status")
-		fmt.Println("  ipgaze i2p regenerate")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_usage"))
 		return
 	}
 
@@ -7751,66 +7925,63 @@ func handleI2PCommand(args []string, configDir, dataDir, logDir string, cfg *con
 	switch sub {
 	case "status":
 		if !cfg.Server.I2P.Enabled {
-			fmt.Println("I2P Eepsite: Disabled")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_disabled"))
 			return
 		}
 		if !mgr.IsAvailable() {
-			fmt.Println("I2P Eepsite: No Provider (no i2pd binary or reachable SAM bridge)")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_no_provider"))
 			return
 		}
 		info := mgr.GetInfo()
-		fmt.Printf("I2P Eepsite: %s (%s)\n", info.Status, info.Provider)
-		if info.Hostname != "" {
-			fmt.Printf("  Address:  %s\n", info.Hostname)
-		} else {
-			fmt.Println("  Address:  (not yet generated)")
+		address := info.Hostname
+		if address == "" {
+			address = i18n.Translate(activeOutputLanguage, "cli.not_generated")
 		}
-		fmt.Printf("  Config:   %s\n", filepath.Join(configDir, "i2p"))
-		fmt.Printf("  Data:     %s\n", filepath.Join(dataDir, "i2p"))
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.i2p_status_details", "status", cliOperatorStatus(info.Status), "provider", info.Provider, "address", address, "config", filepath.Join(configDir, "i2p"), "data", filepath.Join(dataDir, "i2p")))
 
 	case "restart":
 		if !mgr.IsAvailable() {
-			fmt.Fprintln(os.Stderr, "no I2P provider found — cannot restart")
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.i2p_provider_missing", "action", i18n.Translate(activeOutputLanguage, "cli.action_restart")))
 			os.Exit(exOsErr)
 		}
-		fmt.Println("Stopping I2P eepsite...")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_stopping"))
 		_ = mgr.Stop()
-		fmt.Println("Starting I2P eepsite...")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_starting"))
 		if err := mgr.Start(); err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to start I2P eepsite: %v\n", err)
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.error_runtime", "error", err.Error()))
 			os.Exit(exOsErr)
 		}
-		fmt.Println("I2P eepsite restarted successfully")
-		fmt.Printf("  Address: %s\n", mgr.GetHostname())
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_restart_success"))
+		fmt.Printf("  %s: %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), mgr.GetHostname())
 
 	case "regenerate":
 		if !mgr.IsAvailable() {
-			fmt.Fprintln(os.Stderr, "no I2P provider found — cannot regenerate")
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.i2p_provider_missing", "action", i18n.Translate(activeOutputLanguage, "cli.action_regenerate")))
 			os.Exit(exOsErr)
 		}
-		fmt.Println("WARNING: This will destroy the current .b32.i2p address and generate a new one.")
-		fmt.Println("Any bookmarks or links to the current address will stop working.")
-		fmt.Print("Type 'yes' to confirm: ")
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_warning_regenerate"))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_links_broken"))
+		fmt.Print(i18n.TranslateFormat(activeOutputLanguage, "cli.confirm_typed", "phrase", "yes"))
 		var confirm string
 		if _, err := fmt.Scanln(&confirm); err != nil {
-			fmt.Println("Regeneration cancelled.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.operation_cancelled"))
 			return
 		}
 		if confirm != "yes" {
-			fmt.Println("Regeneration cancelled.")
+			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.operation_cancelled"))
 			return
 		}
 		hostname, err := mgr.RegenerateAddress()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to regenerate address: %v\n", err)
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.error_runtime", "error", err.Error()))
 			os.Exit(exIoErr)
 		}
-		fmt.Println("New I2P eepsite address generated.")
-		fmt.Printf("  Address: %s\n", hostname)
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_regenerate_success"))
+		fmt.Printf("  %s: %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), hostname)
 
 	default:
-		fmt.Fprintf(os.Stderr, "Unknown i2p subcommand: %s\n", sub)
-		fmt.Fprintln(os.Stderr, "Run 'ipgaze i2p help' for usage.")
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.unknown_command", "command", sub))
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_usage"))
 		os.Exit(exUsage)
 	}
 }

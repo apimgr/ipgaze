@@ -10,7 +10,7 @@ import (
 
 // newOutputTo builds an Output that writes to provided buffers.
 func newOutputTo(out, errBuf *bytes.Buffer, color bool) *Output {
-	return &Output{out: out, err: errBuf, colors: color, palette: theme.TerminalPaletteDark}
+	return &Output{out: out, err: errBuf, colors: color, colorsOut: color, colorsErr: color, lang: "en", palette: theme.TerminalPaletteDark}
 }
 
 // ---------------------------------------------------------------------------
@@ -24,10 +24,10 @@ func TestNewOutput_NeverColor(t *testing.T) {
 	}
 }
 
-func TestNewOutput_AlwaysColor(t *testing.T) {
+func TestNewOutput_AlwaysColorOnNonTerminal(t *testing.T) {
 	o := NewOutput("yes")
-	if !o.colors {
-		t.Error("NewOutput(yes): colors should be true")
+	if o.colors {
+		t.Error("NewOutput(yes): colors should remain disabled on a non-terminal")
 	}
 }
 
@@ -169,5 +169,29 @@ func TestPrint_WritesMessageWithNewline(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "\n") {
 		t.Errorf("Print: output should end with newline, got %q", got)
+	}
+}
+
+func TestOutputUsesDestinationColorDecision(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	o := &Output{out: &out, err: &errBuf, colorsOut: true, colorsErr: false, lang: "en", palette: theme.TerminalPaletteDark}
+	o.PrintSuccess("stdout")
+	o.PrintError("stderr")
+	if !strings.Contains(out.String(), "\033[") {
+		t.Errorf("TTY stdout should retain ANSI color, got %q", out.String())
+	}
+	if strings.Contains(errBuf.String(), "\033[") {
+		t.Errorf("piped stderr must not contain ANSI color, got %q", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	o.colorsOut, o.colorsErr = false, true
+	o.PrintSuccess("stdout")
+	o.PrintError("stderr")
+	if strings.Contains(out.String(), "\033[") {
+		t.Errorf("piped stdout must not contain ANSI color, got %q", out.String())
+	}
+	if !strings.Contains(errBuf.String(), "\033[") {
+		t.Errorf("TTY stderr should retain ANSI color, got %q", errBuf.String())
 	}
 }

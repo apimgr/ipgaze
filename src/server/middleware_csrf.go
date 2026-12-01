@@ -118,7 +118,12 @@ func CSRFMiddleware(cfg CSRFConfig, sslEnabled bool, lm *applog.Manager) func(ht
 
 			// Bypass: Safe methods (GET, HEAD, OPTIONS) per RFC 9110
 			method := strings.ToUpper(r.Method)
-			if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+			if method == http.MethodHead {
+				ctx := withCSRFToken(r.Context(), "")
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+			if method == http.MethodGet || method == http.MethodOptions {
 				// Still set/refresh the token cookie for subsequent form submissions,
 				// and store the token in the request context so a page rendered on
 				// THIS same response (GetCSRFToken -> NewPageData -> nav/contact/
@@ -286,7 +291,6 @@ func csrfMAC(secret []byte, ownerToken string, nonce []byte) ([]byte, error) {
 	}
 	return mac.Sum(nil), nil
 }
-
 
 func writeLengthPrefixed(mac hash.Hash, value []byte) error {
 	if uint64(len(value)) > uint64(^uint32(0)) {

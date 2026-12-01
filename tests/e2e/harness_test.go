@@ -32,6 +32,8 @@ import (
 // negotiation returns plain text to recognized non-interactive HTTP tools
 // (curl, wget, Go's default client), so every Tier 1 request that expects
 // HTML must present a browser UA.
+const e2eOperatorToken = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+
 const browserUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 // perTestBrowserTimeout bounds any single browser-driven test so a hung
@@ -119,7 +121,7 @@ func runSuite(m *testing.M) (int, error) {
 }
 
 // suiteTempRoot creates the per-run scratch root under the tempdir structure
-// mandated by AI.md PART 28 — ${TMPDIR}/{project_org}/{internal_name}-XXXXXX.
+// mandated by AI.md PART 28 — ${TMPDIR}/{project_org}/{internal_name}/runs/{run-id}.
 func suiteTempRoot() (string, error) {
 	if explicit := os.Getenv("IPGAZE_E2E_TMPDIR"); explicit != "" {
 		if err := os.MkdirAll(explicit, 0o711); err != nil {
@@ -265,7 +267,7 @@ func writeE2EServerConfig(configDir string) error {
 	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		return fmt.Errorf("create E2E config drop-in directory: %w", err)
 	}
-	content := []byte("server:\n  token: e2e-debug-token\n  debug:\n    runtime_endpoints: true\n  healthz:\n    root:\n      enabled: true\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    write:\n      requests: 10000\n      window: 60\n    health:\n      requests: 10000\n      window: 60\n    strict:\n      requests: 10000\n      window: 60\n    global_burst: 20000\n")
+	content := []byte(fmt.Sprintf("server:\n  token: %s\n  debug:\n    runtime_endpoints: true\n  healthz:\n    root:\n      enabled: true\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    write:\n      requests: 10000\n      window: 60\n    health:\n      requests: 10000\n      window: 60\n    strict:\n      requests: 10000\n      window: 60\n    global_burst: 20000\n", e2eOperatorToken))
 	if err := os.WriteFile(filepath.Join(dropInDir, "e2e.yml"), content, 0o600); err != nil {
 		return fmt.Errorf("write E2E server config: %w", err)
 	}
@@ -338,7 +340,7 @@ func newBrowserContext(t *testing.T) context.Context {
 	return timeoutCtx
 }
 
-// saveArtifact writes a failure artifact (page HTML, a screenshot) into the
+// saveArtifact writes a browser artifact (page HTML, a screenshot) into the
 // run's artifact directory and reports where it landed.
 func saveArtifact(t *testing.T, name string, content []byte) {
 	t.Helper()
@@ -347,7 +349,7 @@ func saveArtifact(t *testing.T, name string, content []byte) {
 		t.Logf("could not write artifact %s: %v", path, err)
 		return
 	}
-	t.Logf("failure artifact written to %s", path)
+	t.Logf("browser artifact written to %s", path)
 }
 
 // browserRequest performs a plain HTTP request that looks like a browser:

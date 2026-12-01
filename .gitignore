@@ -141,8 +141,6 @@ volumes/
 .claude/history.jsonl
 .cursor/settings.json
 .windsurf/settings.json
-.aider/
-.ai/
 CLAUDE.local.md
 
 # Coverage and generated license scan output

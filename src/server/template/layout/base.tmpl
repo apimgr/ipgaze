@@ -34,6 +34,9 @@
   <main id="main-content" role="main" class="{{.PageClass}}">
     <div class="container {{.ContainerWidthClass}}">
       {{block "content" .}}{{end}}
+      <p class="pwa-install-section">
+        <button type="button" id="pwa-install-btn" class="btn btn-secondary" data-action="pwa-install" hidden>{{t .Lang "pwa.install"}}</button>
+      </p>
     </div>
   </main>
   {{template "nav_drawer" .}}

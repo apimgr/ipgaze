@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,30 @@ import (
 
 func lookupAddr(net.IP) (string, error) { return "localhost", nil }
 func lookupPort(net.IP, uint64) error   { return nil }
+
+func TestCORSPreflightAllowsHead(t *testing.T) {
+	log.SetOutput(io.Discard)
+	ts := httptest.NewServer(testServer().Handler())
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodOptions, ts.URL+"/api/v1/ip", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "https://example.test")
+	req.Header.Set("Access-Control-Request-Method", http.MethodHead)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("preflight status = %d, want %d", resp.StatusCode, http.StatusNoContent)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Methods"); !strings.Contains(got, http.MethodHead) {
+		t.Fatalf("allowed methods = %q, want HEAD", got)
+	}
+}
 
 func TestTrustedProxyCORSOriginLearning(t *testing.T) {
 	t.Setenv("DOMAIN", "")
@@ -393,7 +418,6 @@ func TestJSONHandlers(t *testing.T) {
 		out    string
 		status int
 	}{
-		{s.URL, "{\n  \"ip\": \"127.0.0.1\",\n  \"ip_decimal\": 2130706433,\n  \"country\": \"Elbonia\",\n  \"country_iso\": \"EB\",\n  \"country_eu\": false,\n  \"region_name\": \"North Elbonia\",\n  \"region_code\": \"1234\",\n  \"metro_code\": 1234,\n  \"zip_code\": \"1234\",\n  \"city\": \"Bornyasherk\",\n  \"latitude\": 63.416667,\n  \"longitude\": 10.416667,\n  \"time_zone\": \"Europe/Bornyasherk\",\n  \"asn\": \"AS59795\",\n  \"asn_org\": \"Hosting4Real\",\n  \"hostname\": \"localhost\",\n  \"user_agent\": {\n    \"product\": \"curl\",\n    \"version\": \"7.2.6.0\",\n    \"raw_value\": \"curl/7.2.6.0\"\n  }\n}\n", 200},
 		{s.URL + "/port/foo", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
 		{s.URL + "/port/0", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
 		{s.URL + "/port/65537", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
@@ -797,6 +821,17 @@ func TestServerOperatorTokenSetAndValidate(t *testing.T) {
 func TestAPIV1AuthCheckEndpoint(t *testing.T) {
 	srv := testServer()
 	srv.SetOperatorToken("test-operator-token")
+	db := newAbuseTestDB(t)
+	ownerToken := "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	digest := sha256.Sum256([]byte(ownerToken))
+	if _, err := db.Exec(`INSERT INTO owners(id) VALUES ('auth-check-owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO api_tokens(id, owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc)
+		VALUES ('auth-check-token', 'auth-check-owner', 'primary', 'read', ?, ?, 'QRST', 'encrypted')`, hex.EncodeToString(digest[:]), ownerToken[:12]); err != nil {
+		t.Fatal(err)
+	}
+	srv.SetDB(db)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -846,6 +881,29 @@ func TestAPIV1AuthCheckEndpoint(t *testing.T) {
 	encoded, _ := json.Marshal(body)
 	if strings.Contains(string(encoded), "test-operator-token") {
 		t.Fatal("auth check echoed the bearer token")
+	}
+
+	ownerRequest, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/server/auth/check", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerRequest.Header.Set("Authorization", "Bearer "+ownerToken)
+	ownerRequest.Header.Set("Accept", "application/json")
+	ownerResponse, err := http.DefaultClient.Do(ownerRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ownerResponse.Body.Close() }()
+	if ownerResponse.StatusCode != http.StatusOK {
+		t.Fatalf("valid owner token status = %d, want 200", ownerResponse.StatusCode)
+	}
+	var ownerBody map[string]interface{}
+	if err := json.NewDecoder(ownerResponse.Body).Decode(&ownerBody); err != nil {
+		t.Fatal(err)
+	}
+	ownerData, ok := ownerBody["data"].(map[string]interface{})
+	if !ok || ownerData["kind"] != "owner" {
+		t.Errorf("valid owner token data = %#v, want kind owner", ownerBody["data"])
 	}
 }
 
@@ -970,6 +1028,38 @@ func TestFindOwnerTokenCachesHashedLookup(t *testing.T) {
 	}
 	if _, _, _, ok := srv.findOwnerToken(token); ok {
 		t.Fatal("cached token remained valid after its database row was revoked")
+	}
+}
+
+func TestValidateAPITokenHeadDoesNotRecordOwnerUsage(t *testing.T) {
+	db := newAbuseTestDB(t)
+	token := "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	digest := sha256.Sum256([]byte(token))
+	if _, err := db.Exec(`INSERT INTO owners(id) VALUES ('head-owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO api_tokens(id, owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc)
+		VALUES ('head-token', 'head-owner', 'primary', 'global', ?, ?, 'QRST', 'encrypted')`, hex.EncodeToString(digest[:]), token[:12]); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{}
+	srv.SetDB(db)
+	var initialOwnerUsage sql.NullInt64
+	if err := db.QueryRow(`SELECT last_seen_at FROM owners WHERE id = 'head-owner'`).Scan(&initialOwnerUsage); err != nil {
+		t.Fatal(err)
+	}
+	if !srv.ValidateAPITokenScopeForMethod(token, serverhandler.OwnerTokenScopeRead, http.MethodHead) {
+		t.Fatal("HEAD validation rejected a valid owner token")
+	}
+	var tokenUsage, ownerUsage sql.NullInt64
+	if err := db.QueryRow(`SELECT last_used_at FROM api_tokens WHERE id = 'head-token'`).Scan(&tokenUsage); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT last_seen_at FROM owners WHERE id = 'head-owner'`).Scan(&ownerUsage); err != nil {
+		t.Fatal(err)
+	}
+	if tokenUsage.Valid || ownerUsage != initialOwnerUsage {
+		t.Fatalf("HEAD changed usage timestamps: token=%v owner=%v (initial owner=%v)", tokenUsage, ownerUsage, initialOwnerUsage)
 	}
 }
 

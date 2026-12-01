@@ -154,6 +154,8 @@ type HealthHandler struct {
 	// MaintenanceActive reports whether maintenance mode is currently active
 	// (AI.md PART 13: status "maintenance", HTTP 503). Nil means never active.
 	MaintenanceActive func() bool
+	// MaintenanceInfo reports retry timing only while maintenance is active.
+	MaintenanceInfo func() *model.MaintenanceInfo
 
 	healthChecksMu sync.RWMutex
 	healthChecks   []registeredHealthCheck
@@ -282,11 +284,12 @@ func NewHealthHandler(version, commitID, buildDate, mode string, startTime time.
 		mode = "production"
 	}
 	return &HealthHandler{
-		Version:   version,
-		CommitID:  commitID,
-		BuildDate: buildDate,
-		Mode:      mode,
-		StartTime: startTime,
+		Version:      version,
+		CommitID:     commitID,
+		BuildDate:    buildDate,
+		Mode:         mode,
+		StartTime:    startTime,
+		GeoIPEnabled: true,
 	}
 }
 
@@ -325,6 +328,9 @@ func (h *HealthHandler) checkDatabase() string {
 	defer cancel()
 	if err := h.DB.PingContext(ctx); err != nil {
 		return "error"
+	}
+	if dbstore.SchemaMigrationDegraded() {
+		return "degraded"
 	}
 	return "ok"
 }
@@ -558,6 +564,9 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 		Checks: checks,
 		Stats:  model.StatsInfo{},
 	}
+	if h.MaintenanceInfo != nil {
+		resp.Maintenance = h.MaintenanceInfo()
+	}
 	for _, dataset := range checks.Datasets {
 		if dataset.Status == "error" && dataset.Critical {
 			resp.Status = statusUnhealthy
@@ -597,6 +606,9 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 	}
 	if h.isShuttingDown() {
 		resp.Status = statusShuttingDown
+	}
+	if resp.Status != statusMaintenance {
+		resp.Maintenance = nil
 	}
 
 	return resp
@@ -840,6 +852,21 @@ func writeAPIHealthText(w http.ResponseWriter, health model.HealthResponse, code
 	if health.PendingRestart {
 		_, _ = fmt.Fprintf(w, "pending_restart: true\nrestart_reason: %s\n", strings.Join(health.RestartReason, ","))
 	}
+	if maintenance := health.Maintenance; maintenance != nil {
+		_, _ = fmt.Fprintf(w, "maintenance.reason: %s\nmaintenance.message: %s\nmaintenance.since: %s\nmaintenance.self_healing.enabled: %t\nmaintenance.self_healing.exhausted: %t\nmaintenance.self_healing.attempts: %d\n",
+			maintenance.Reason, maintenance.Message, maintenance.Since,
+			maintenance.SelfHealing.Enabled, maintenance.SelfHealing.Exhausted, maintenance.SelfHealing.Attempts)
+		if maintenance.SelfHealing.LastAttempt != nil {
+			_, _ = fmt.Fprintf(w, "maintenance.self_healing.last_attempt: %s\n", *maintenance.SelfHealing.LastAttempt)
+		} else {
+			_, _ = fmt.Fprintln(w, "maintenance.self_healing.last_attempt: null")
+		}
+		if maintenance.SelfHealing.NextAttempt != nil {
+			_, _ = fmt.Fprintf(w, "maintenance.self_healing.next_attempt: %s\n", *maintenance.SelfHealing.NextAttempt)
+		} else {
+			_, _ = fmt.Fprintln(w, "maintenance.self_healing.next_attempt: null")
+		}
+	}
 	_, _ = fmt.Fprintf(w, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\nuptime: %s\nmode: %s\ntimestamp: %s\n", health.Version, health.GoVersion, health.Build.Commit, health.Build.Date, health.Uptime, health.Mode, health.Timestamp.Format(time.RFC3339))
 	_, _ = fmt.Fprintf(w, "features.tor: %s", health.Features.Tor.Status)
 	if health.Features.Tor.Hostname != "" {
@@ -888,6 +915,24 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	_, _ = fmt.Fprintf(w, "%s - %s\n\n%s: %s\n%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s %s\n\n%s\n", health.Project.Name, health.Project.Tagline, i18n.Translate(lang, "health.status"), statusLabel, i18n.Translate(lang, "health.version"), health.Version, i18n.Translate(lang, "health.build"), health.Build.Commit, frontendTimestampString(health.Build.Date), i18n.Translate(lang, "health.go_version"), health.GoVersion, i18n.Translate(lang, "health.uptime"), frontendDuration(health.Uptime), i18n.Translate(lang, "health.mode"), health.Mode, i18n.Translate(lang, "health.last_checked"), frontendTimestamp(health.Timestamp), i18n.Translate(lang, "health.features"))
 	if health.PendingRestart {
 		_, _ = fmt.Fprintf(w, "  %s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(health.RestartReason, ", "))
+	}
+	if maintenance := health.Maintenance; maintenance != nil {
+		recoveryState := i18n.Translate(lang, "healthz.recovery_retrying")
+		if maintenance.SelfHealing.Exhausted {
+			recoveryState = i18n.Translate(lang, "healthz.recovery_exhausted")
+		}
+		_, _ = fmt.Fprintf(w, "  %s\n  %s: %s\n  %s: %s\n  %s: %s\n  %s: %d\n",
+			i18n.Translate(lang, "healthz.maintenance_label"),
+			i18n.Translate(lang, "healthz.reason_label"), maintenance.Reason,
+			i18n.Translate(lang, "healthz.since_label"), frontendTimestampString(maintenance.Since),
+			i18n.Translate(lang, "healthz.recovery_label"), recoveryState,
+			i18n.Translate(lang, "healthz.attempts_label"), maintenance.SelfHealing.Attempts)
+		if maintenance.SelfHealing.LastAttempt != nil {
+			_, _ = fmt.Fprintf(w, "  %s: %s\n", i18n.Translate(lang, "healthz.last_attempt_label"), frontendTimestampString(*maintenance.SelfHealing.LastAttempt))
+		}
+		if maintenance.SelfHealing.NextAttempt != nil {
+			_, _ = fmt.Fprintf(w, "  %s: %s\n", i18n.Translate(lang, "healthz.next_attempt_label"), frontendTimestampString(*maintenance.SelfHealing.NextAttempt))
+		}
 	}
 	if health.Features.Tor.Enabled {
 		_, _ = fmt.Fprintf(w, "  %s: %s", i18n.Translate(lang, "healthz.check_tor"), healthFeatureStatus(lang, health.Features.Tor.Status))

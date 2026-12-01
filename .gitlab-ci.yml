@@ -10,6 +10,12 @@ variables:
   CGO_ENABLED: "0"
   GOFLAGS: "-buildvcs=false"
   PROJECT_NAME: ipgaze
+  PROJECT_ORG: apimgr
+  INTERNAL_NAME: ipgaze
+  TMPDIR: .ci-tmp
+  PROJECT_TMP_DIR: .ci-tmp/apimgr/ipgaze
+  GO_CACHE: .ci-tmp/apimgr/ipgaze/go/mod
+  GO_BUILD: .ci-tmp/apimgr/ipgaze/go/build
   SCAN_IMAGE: local/ipgaze-ci:$CI_COMMIT_SHA
 
 default:
@@ -38,22 +44,28 @@ devel-version:
 build:
   stage: build
   script:
-    - docker run --rm --name "ipgaze-build-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest go build -trimpath ./...
+    - mkdir -p "$GO_CACHE" "$GO_BUILD"
+    - docker run --rm --name "ipgaze-build-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -v "$CI_PROJECT_DIR/$GO_CACHE:/usr/local/share/go/pkg/mod" -v "$CI_PROJECT_DIR/$GO_BUILD:/usr/local/share/go/cache" -w /app -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest go build -trimpath ./...
 lint:
   stage: build
   script:
-    - docker run --rm --name "ipgaze-lint-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest sh -ec 'shellcheck tests/*.sh && shfmt -d tests/*.sh && go vet ./... && staticcheck ./...'
+    - mkdir -p "$GO_CACHE" "$GO_BUILD"
+    - docker run --rm --name "ipgaze-lint-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -v "$CI_PROJECT_DIR/$GO_CACHE:/usr/local/share/go/pkg/mod" -v "$CI_PROJECT_DIR/$GO_BUILD:/usr/local/share/go/cache" -w /app -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest sh -ec 'shellcheck tests/*.sh && shfmt -d tests/*.sh && go vet ./... && staticcheck ./...'
 test:
   stage: test
   script:
-    - PROJECT_ORG="$(awk '$1 == "project_org:" {print $2; exit}' IDEA.md)"
-    - INTERNAL_NAME="$(awk '$1 == "internal_name:" {print $2; exit}' IDEA.md)"
-    - mkdir -p "/tmp/$PROJECT_ORG"
-    - COVDIR="$(mktemp -d "/tmp/$PROJECT_ORG/$INTERNAL_NAME-XXXXXX")"
+    - mkdir -p "$GO_CACHE" "$GO_BUILD" "$PROJECT_TMP_DIR/runs"
+    - COVDIR="$(mktemp -d "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-XXXXXX")"
     - chmod 700 "$COVDIR"
-    - trap 'rm -rf -- "$COVDIR"' EXIT
     - |
-      docker run --rm --name "ipgaze-test-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -v "$COVDIR:/cov" -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest sh -ec 'mkdir -p /cov/data && go test -cover ./... -args -test.gocoverdir=/cov/data && go tool covdata textfmt -i=/cov/data -o=/cov/coverage.out'
+      cleanup() {
+        if [ -n "${COVDIR:-}" ] && [ -d "$COVDIR" ] && [ ! -L "$COVDIR" ]; then
+          case "$COVDIR" in "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-"*) rm -r -- "$COVDIR" ;; esac
+        fi
+      }
+      trap cleanup EXIT
+    - |
+      docker run --rm --name "ipgaze-test-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -v "$CI_PROJECT_DIR/$COVDIR:/cov" -v "$CI_PROJECT_DIR/$GO_CACHE:/usr/local/share/go/pkg/mod" -v "$CI_PROJECT_DIR/$GO_BUILD:/usr/local/share/go/cache" -w /app -e PROJECT_TMP_DIR="/app/$PROJECT_TMP_DIR" -e TMPDIR=/cov -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest sh -ec 'mkdir -p /cov/data && go test -cover ./... -args -test.gocoverdir=/cov/data && go tool covdata textfmt -i=/cov/data -o=/cov/coverage.out'
       COVERAGE="$(awk '$1 == "total:" {gsub("%", "", $3); print $3}' "$COVDIR/coverage.out")"
       if [ -z "$COVERAGE" ] || [ "$(awk -v coverage="$COVERAGE" 'BEGIN {print (coverage < 60)}')" -eq 1 ]; then
         printf 'ERROR: coverage %s%% < threshold 60%%\n' "${COVERAGE:-unknown}" >&2
@@ -62,7 +74,7 @@ test:
 license-check:
   stage: test
   script:
-    - docker run --rm --name "ipgaze-licenses-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest ./scripts/verify-licenses.sh
+    - docker run --rm --name "ipgaze-licenses-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -v "$CI_PROJECT_DIR/$GO_CACHE:/usr/local/share/go/pkg/mod" -v "$CI_PROJECT_DIR/$GO_BUILD:/usr/local/share/go/cache" -w /app -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest ./scripts/verify-licenses.sh
 secret-scan:
   stage: security
   script:
@@ -112,7 +124,7 @@ workflow-policy:
 vuln-scan:
   stage: security
   script:
-    - docker run --rm --name "ipgaze-vuln-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -w /app -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest govulncheck ./...
+    - docker run --rm --name "ipgaze-vuln-${CI_PIPELINE_ID}" -v "$CI_PROJECT_DIR:/app" -v "$CI_PROJECT_DIR/$GO_CACHE:/usr/local/share/go/pkg/mod" -v "$CI_PROJECT_DIR/$GO_BUILD:/usr/local/share/go/cache" -w /app -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false casjaysdev/go:latest govulncheck ./...
 
 image-scan:
   stage: security
@@ -215,10 +227,15 @@ docker:devel:
   script:
     - |
       set -euo pipefail
-      mkdir -p "/tmp/${CI_PROJECT_PATH%/*}"
-      RELDIR="$(mktemp -d "/tmp/${CI_PROJECT_PATH//\//-}-release-XXXXXX")"
+      mkdir -p "$PROJECT_TMP_DIR/go/release"
+      RELDIR="$(mktemp -d "$PROJECT_TMP_DIR/go/release/${INTERNAL_NAME}-${CI_PIPELINE_ID}-XXXXXX")"
       chmod 700 "$RELDIR"
-      trap 'rm -rf -- "$RELDIR"' EXIT
+      cleanup() {
+        if [ -n "${RELDIR:-}" ] && [ -d "$RELDIR" ] && [ ! -L "$RELDIR" ]; then
+          case "$RELDIR" in "$PROJECT_TMP_DIR/go/release/$INTERNAL_NAME-$CI_PIPELINE_ID-"*) rm -r -- "$RELDIR" ;; esac
+        fi
+      }
+      trap cleanup EXIT
       RELEASE_CHANNEL="${RELEASE_CHANNEL:-stable}"
       if [ "$RELEASE_CHANNEL" = stable ]; then
         if [ "$(git rev-parse "refs/tags/${CI_COMMIT_TAG}^{commit}")" != "$(git rev-parse HEAD)" ]; then
@@ -250,7 +267,7 @@ docker:devel:
       OFFICIAL_SITE="${OFFICIAL_SITE:-}"
       [ ! -f site.txt ] || OFFICIAL_SITE="$(cat site.txt)"
       docker run --rm --name "ipgaze-release-${CI_PIPELINE_ID}" \
-        -v "$CI_PROJECT_DIR:/app:ro" -v "$RELDIR:/release" -w /app \
+        -v "$CI_PROJECT_DIR:/app:ro" -v "$CI_PROJECT_DIR/$RELDIR:/release" -w /app \
         -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
         -e VERSION="$VERSION" -e COMMIT_ID="$COMMIT_ID" -e BUILD_EPOCH="$BUILD_EPOCH" \
         -e OFFICIAL_SITE="$OFFICIAL_SITE" casjaysdev/go:latest sh -ec "$(cat <<'CONTAINER_SCRIPT'

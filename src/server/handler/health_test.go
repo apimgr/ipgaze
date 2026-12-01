@@ -454,6 +454,46 @@ func TestHealthzHandler_JSON(t *testing.T) {
 	}
 }
 
+func TestHealthzHandler_EmitsMaintenanceSelfHealingState(t *testing.T) {
+	h := newTestHandler()
+	h.MaintenanceActive = func() bool { return true }
+	h.MaintenanceInfo = func() *model.MaintenanceInfo {
+		return &model.MaintenanceInfo{
+			Reason: "database_connection", Message: "Check database connectivity.", Since: "2026-01-02T03:04:05Z",
+			SelfHealing: model.SelfHealingInfo{Enabled: false, Exhausted: true, Attempts: 3},
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Header.Set("Accept", "application/json")
+	w := httptest.NewRecorder()
+	h.HealthzHandler(w, req)
+	var body model.HealthResponse
+	if err := json.NewDecoder(w.Result().Body).Decode(&body); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if body.Status != "maintenance" || body.Maintenance == nil || !body.Maintenance.SelfHealing.Exhausted || body.Maintenance.SelfHealing.NextAttempt != nil {
+		t.Fatalf("maintenance response = %+v, want exhausted self-healing state", body)
+	}
+}
+
+func TestFrontendHealthTextIncludesMaintenanceGuidance(t *testing.T) {
+	last := "2026-01-02T03:05:00Z"
+	health := model.HealthResponse{
+		Project: model.ProjectInfo{Name: "IPGaze", Tagline: "Lookup"},
+		Status: "maintenance", Version: "1.2.3", Build: model.BuildInfo{Commit: "abc1234", Date: "2026-01-02T03:00:00Z"},
+		Uptime: "1m", Mode: "production", Timestamp: time.Date(2026, 1, 2, 3, 6, 0, 0, time.UTC),
+		Maintenance: &model.MaintenanceInfo{Reason: "database_connection", Message: "Verify database connectivity.", Since: "2026-01-02T03:04:05Z", SelfHealing: model.SelfHealingInfo{Enabled: true, Attempts: 1, LastAttempt: &last}},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	w := httptest.NewRecorder()
+	writeFrontendHealthText(req, w, health, http.StatusServiceUnavailable)
+	for _, want := range []string{"Maintenance", "Reason: database_connection", "Recovery: Automatic recovery is retrying.", "Attempts: 1", "Last attempt:"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("frontend health text missing %q: %s", want, w.Body.String())
+		}
+	}
+}
+
 func TestHealthzHandler_HTML(t *testing.T) {
 	h := newTestHandler()
 	h.ProjectName = "IPGaze"

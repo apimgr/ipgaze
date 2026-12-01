@@ -11,6 +11,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -133,7 +134,7 @@ func TestBrowserEveryPageLoadsCleanly(t *testing.T) {
 	ctx := newBrowserContext(t)
 	watcher := watchPage(t, ctx)
 
-	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer e2e-debug-token"})); err != nil {
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
 		t.Fatalf("setting the isolated debug bearer token: %v", err)
 	}
 
@@ -178,7 +179,7 @@ func TestBrowserEveryPageLoadsCleanly(t *testing.T) {
 
 func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
 	ctx := newBrowserContext(t)
-	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer e2e-debug-token"})); err != nil {
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
 		t.Fatalf("setting the isolated debug bearer token: %v", err)
 	}
 	viewports := []struct {
@@ -358,17 +359,58 @@ func TestBrowserLandingPageRendersEnhancedContent(t *testing.T) {
 	ctx := newBrowserContext(t)
 
 	var heading, ipText string
+	var footerText string
 	var hasToastContainer bool
+	var homepageChecks map[string]bool
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/"),
 		chromedp.WaitVisible("#ip-address", chromedp.ByQuery),
 		chromedp.Text("h1", &heading, chromedp.ByQuery),
 		chromedp.Text("#ip-address", &ipText, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('footer.site-footer')?.textContent || ''`, &footerText),
 		chromedp.Evaluate(`document.getElementById('toast-container') !== null`, &hasToastContainer),
+		chromedp.Evaluate(`(() => {
+		  const footer = document.querySelector('footer.site-footer');
+		  const footerRows = footer ? Array.from(footer.querySelectorAll(':scope > p')) : [];
+		  const lastRow = footerRows[footerRows.length - 1];
+		  const brand = document.querySelector('.site-brand');
+			const logo = brand && brand.querySelector('.site-brand-logo');
+			const brandName = logo ? logo.getAttribute('alt') : '';
+		  const main = document.querySelector('main');
+		  const widgetOutput = document.querySelector('#output > pre > code');
+			const rowIndex = predicate => footerRows.findIndex(predicate);
+			const onionRow = rowIndex(row => row.classList.contains('footer-onion'));
+			const i2pRow = rowIndex(row => row.classList.contains('footer-i2p'));
+			const linksRow = rowIndex(row => !!row.querySelector('a[href="/server/terms"]'));
+			const brandingRow = rowIndex(row => row.textContent.includes('Made with'));
+			const updatedRow = rowIndex(row => !!row.querySelector('a[href="/server/healthz"]'));
+			const footerOrder = [onionRow, i2pRow, linksRow, brandingRow, updatedRow].filter(index => index >= 0);
+			const curlCommands = Array.from(document.querySelectorAll('main *')).filter(node => node.children.length === 0 && /curl -q -LSsf/.test(node.textContent));
+			const overlayRowsHaveAddresses = ['.footer-onion .onion-address', '.footer-i2p .i2p-address'].every(selector => {
+			  const row = document.querySelector(selector);
+			  return !row || row.textContent.trim().length > 0;
+			});
+		  return {
+			  logoInHeader: !!(brand && logo && brand.getAttribute('href') === '/' && logo.complete && logo.naturalWidth > 0),
+			  logoOutsideMain: !!(logo && main && !main.contains(logo)),
+		    commandUsesCodeBlock: Array.from(document.querySelectorAll('.code-block pre code')).some(node => node.textContent.startsWith('curl -q -LSsf')),
+		    widgetOutputUsesCodeBlock: !!(widgetOutput && widgetOutput.textContent.trim()),
+			  allCommandsUseCodeBlocks: curlCommands.length > 0 && curlCommands.every(node => !!(node.closest('pre') && node.closest('.code-block'))),
+		    footerHasTerms: !!(footer && footer.querySelector('a[href="/server/terms"]')),
+		    footerHasAPIDocs: !!(footer && footer.querySelector('a[href="/server/docs/swagger"]')),
+		    footerHasBranding: footerRows.some(row => row.textContent.includes('Made with')),
+		    footerHasCopyright: !!(footer && brandName && footer.textContent.includes('©') && footer.textContent.toLowerCase().includes(brandName.toLowerCase()) && footer.textContent.includes(String(new Date().getFullYear()))),
+		    footerLastUpdateIsLast: !!(lastRow && lastRow.querySelector('a[href="/server/healthz"]')),
+			  footerRowsFollowAIOrder: footerOrder.every((index, position) => position === 0 || footerOrder[position - 1] < index),
+			  overlayRowsHaveAddresses,
+			  pwaPromptIsOutsideFooter: !!(main && document.getElementById('pwa-install-btn') && main.contains(document.getElementById('pwa-install-btn'))),
+		    headerPrecedesMain: !!(brand && main && (brand.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING))
+		  };
+		})()`, &homepageChecks),
 	); err != nil {
 		t.Fatalf("loading the landing page: %v", err)
 	}
-	if strings.TrimSpace(heading) != "What is my IP address?" {
+	if strings.TrimSpace(heading) != "ipgaze — your public IP" {
 		t.Errorf("landing heading is %q", heading)
 	}
 	if strings.TrimSpace(ipText) == "" {
@@ -376,6 +418,24 @@ func TestBrowserLandingPageRendersEnhancedContent(t *testing.T) {
 	}
 	if !hasToastContainer {
 		t.Error("toast container is missing, so JavaScript enhancements have nowhere to render")
+	}
+	for check, passed := range homepageChecks {
+		if !passed {
+			t.Errorf("landing page regression check failed: %s", check)
+		}
+	}
+	if !homepageChecks["footerHasCopyright"] {
+		t.Errorf("landing page footer text is missing required branding: %q", strings.TrimSpace(footerText))
+	}
+	if os.Getenv("IPGAZE_E2E_CAPTURE_HOME") == "1" {
+		var screenshot []byte
+		if err := chromedp.Run(ctx,
+			emulation.SetDeviceMetricsOverride(1440, 900, 1, false),
+			chromedp.FullScreenshot(&screenshot, 90),
+		); err != nil {
+			t.Fatalf("capturing the desktop landing page: %v", err)
+		}
+		saveArtifact(t, "homepage.png", screenshot)
 	}
 }
 
@@ -404,7 +464,8 @@ func TestBrowserSpecificIPLookupRendersAddress(t *testing.T) {
 func TestBrowserCopyButtonGivesFeedback(t *testing.T) {
 	ctx := newBrowserContext(t)
 
-	var expectedLabel, labelAfter string
+	var expectedLabel, labelAfter, ariaLive string
+	var copiedClass bool
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/"),
 		chromedp.WaitVisible(".copy-btn", chromedp.ByQuery),
@@ -412,11 +473,19 @@ func TestBrowserCopyButtonGivesFeedback(t *testing.T) {
 		chromedp.Click(".copy-btn", chromedp.ByQuery),
 		chromedp.Sleep(300*time.Millisecond),
 		chromedp.Text(".copy-btn", &labelAfter, chromedp.ByQuery),
+		chromedp.AttributeValue(".copy-btn", "aria-live", &ariaLive, nil, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('.copy-btn').classList.contains('copied')`, &copiedClass),
 	); err != nil {
 		t.Fatalf("clicking the copy button: %v", err)
 	}
 	if !strings.Contains(strings.TrimSpace(labelAfter), strings.TrimSpace(expectedLabel)) {
 		t.Errorf("copy button label after click is %q, want %q", labelAfter, expectedLabel)
+	}
+	if ariaLive != "polite" {
+		t.Errorf("copy button aria-live = %q, want polite", ariaLive)
+	}
+	if !copiedClass {
+		t.Error("copy button is missing its success class during feedback")
 	}
 }
 
@@ -496,7 +565,7 @@ func TestBrowserLanguageSwitchingChangesRenderedStrings(t *testing.T) {
 	if langAttr != "es" {
 		t.Errorf("<html lang> is %q after switching to Spanish", langAttr)
 	}
-	if strings.TrimSpace(spanish) != "¿Cuál es mi dirección IP?" {
+	if strings.TrimSpace(spanish) != "ipgaze — tu IP pública" {
 		t.Errorf("Spanish landing heading is %q", spanish)
 	}
 }
@@ -642,7 +711,7 @@ func TestBrowserErrorPageIsThemedNotBlank(t *testing.T) {
 
 func TestBrowserDebug500UsesThemedErrorPage(t *testing.T) {
 	ctx := newBrowserContext(t)
-	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer e2e-debug-token"})); err != nil {
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
 		t.Fatalf("setting the isolated debug bearer token: %v", err)
 	}
 	var title, body string
@@ -664,7 +733,7 @@ func TestBrowserDebug500UsesThemedErrorPage(t *testing.T) {
 
 func TestBrowserToggleTracksFitAtRequiredViewports(t *testing.T) {
 	ctx := newBrowserContext(t)
-	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer e2e-debug-token"})); err != nil {
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
 		t.Fatalf("setting the isolated debug bearer token: %v", err)
 	}
 

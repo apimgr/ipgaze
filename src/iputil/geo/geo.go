@@ -54,6 +54,9 @@ type asnRecord struct {
 }
 
 type countryRecord struct {
+	Country struct {
+		ISOCode string `maxminddb:"iso_code"`
+	} `maxminddb:"country"`
 	CountryCode string `maxminddb:"country_code"`
 }
 
@@ -187,7 +190,10 @@ func (g *geoip) Country(ip net.IP) (Country, error) {
 	if err := g.country.Lookup(ip, &record); err != nil {
 		return country, err
 	}
-	country.ISO = record.CountryCode
+	country.ISO = record.Country.ISOCode
+	if country.ISO == "" {
+		country.ISO = record.CountryCode
+	}
 	// Resolve the full country name from a static ISO 3166-1 alpha-2 table —
 	// the MMDB source (AI.md PART 19) exposes only country_code, no name.
 	if country.ISO != "" {

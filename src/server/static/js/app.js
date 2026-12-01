@@ -378,13 +378,18 @@ document.addEventListener('click', function(e) {
 });
 
 // ============================================================================
-// Copy buttons — .copy-btn class with data-copy attribute
+// Copy buttons use a dedicated JavaScript hook alongside their visual class.
 // In-button feedback: icon/text swap for 2s
 // ============================================================================
 
 function initCopyButtons() {
+  const copiedLabel = i18nStr('i18nCopied', 'Copied!');
+  document.querySelectorAll('[data-js-copy]').forEach(function(btn) {
+    btn.setAttribute('aria-live', 'polite');
+    if (!btn.dataset.copiedLabel) { btn.dataset.copiedLabel = copiedLabel; }
+  });
   document.addEventListener('click', function(e) {
-    const btn = e.target.closest('.copy-btn');
+    const btn = e.target.closest('[data-js-copy]');
     if (!btn) { return; }
     e.preventDefault();
     const text = btn.dataset.copy;
@@ -392,13 +397,15 @@ function initCopyButtons() {
     const doFeedback = function() {
       const icon = btn.querySelector('.copy-icon');
       const label = btn.querySelector('.copy-text');
-      const copied = btn.dataset.copiedLabel || 'Copied!';
+      const copied = btn.dataset.copiedLabel || copiedLabel;
       const restore = [];
       if (icon) { restore.push([icon, icon.textContent]); icon.textContent = '✓'; }
       if (label) { restore.push([label, label.textContent]); label.textContent = copied; }
       if (!icon && !label) { restore.push([btn, btn.textContent]); btn.textContent = '✓ ' + copied; }
+      btn.classList.add('copied');
       setTimeout(function() {
         restore.forEach(function(pair) { pair[0].textContent = pair[1]; });
+        btn.classList.remove('copied');
       }, 2000);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -416,13 +423,18 @@ function fallbackCopy(text, onSuccess) {
   ta.style.opacity = '0';
   document.body.appendChild(ta);
   ta.select();
+  let copied = false;
   try {
-    document.execCommand('copy');
-    if (onSuccess) { onSuccess(); }
+    copied = document.execCommand('copy');
   } catch (_) {
-    showToast(i18nStr('i18nCopyFailed', 'Copy failed'), 'error');
+    copied = false;
   }
   document.body.removeChild(ta);
+  if (copied && onSuccess) {
+    onSuccess();
+  } else if (!copied) {
+    showToast(i18nStr('i18nCopyFailed', 'Copy failed'), 'error');
+  }
 }
 
 // ============================================================================
@@ -432,7 +444,7 @@ function fallbackCopy(text, onSuccess) {
 // "ONE file only"). initWidget() no-ops on any other page (elements absent).
 // ============================================================================
 
-var landingWidgetState = { commandBox: null, widgetBox: null, portInput: null, path: '', ipQuery: '', portQuery: '' };
+var landingWidgetState = { commandBox: null, commandCopy: null, widgetContainer: null, widgetBox: null, portInput: null, path: '', ipQuery: '', portQuery: '' };
 
 function landingDisplayValue(value, notAvailable) {
   return value === undefined || value === null || value === '' ? notAvailable : value;
@@ -441,8 +453,11 @@ function landingDisplayValue(value, notAvailable) {
 function landingSetCommandStr(host, notAvailable) {
   var s = landingWidgetState;
   var compositePath = '' + s.path + s.portQuery + s.ipQuery;
-  s.commandBox.innerText = 'curl -q -LSsf -4 ' + host + '/' + compositePath;
-  return compositePath;
+  var url = host + '/' + compositePath;
+  var command = "curl -q -LSsf -4 '" + url.replace(/'/g, "'\\''") + "'";
+  s.commandBox.textContent = command;
+  if (s.commandCopy) { s.commandCopy.dataset.copy = command; }
+  return url;
 }
 
 function landingChangeInput(input, button, host, data, jsonObj, notAvailable) {
@@ -488,7 +503,7 @@ function landingUpdatePort(value, host, notAvailable) {
 }
 
 function landingUpdateIP(value, host, data, jsonObj, notAvailable) {
-  landingWidgetState.ipQuery = '?ip=' + value;
+  landingWidgetState.ipQuery = '?ip=' + encodeURIComponent(value);
   landingSetCommandStr(host, notAvailable);
   var defaultWidget = document.body.dataset.widget || 'ip';
   var defaultButton = Array.from(document.querySelectorAll('[data-js-widget]')).find(function(btn) {
@@ -500,9 +515,18 @@ function landingUpdateIP(value, host, data, jsonObj, notAvailable) {
 function initWidget() {
   var s = landingWidgetState;
   s.commandBox = document.getElementById('command');
-  s.widgetBox = document.getElementById('output');
+  s.commandCopy = document.querySelector('[data-copy-command]');
+  s.widgetContainer = document.getElementById('output');
+  s.widgetBox = s.widgetContainer && s.widgetContainer.querySelector('pre > code');
   s.portInput = document.getElementById('portInput');
-  if (!s.commandBox || !s.widgetBox || !s.portInput) { return; }
+  if (!s.commandBox || !s.widgetContainer || !s.widgetBox || !s.portInput) { return; }
+
+  document.querySelectorAll('[data-js-controls]').forEach(function(control) { control.hidden = false; });
+  s.widgetContainer.hidden = false;
+  var ipInput = document.getElementById('ipInput');
+  if (ipInput) { ipInput.hidden = false; }
+  var openBtn = document.getElementById('widget-open');
+  if (openBtn) { openBtn.hidden = false; }
 
   var host = document.body.dataset.host || '';
   var jsonObj = document.body.dataset.json || '{}';
@@ -513,9 +537,7 @@ function initWidget() {
     btn.addEventListener('click', function() { landingChangeInput(btn.dataset.widget, btn, host, data, jsonObj, notAvailable); });
   });
   s.portInput.addEventListener('change', function() { landingUpdatePort(s.portInput.value, host, notAvailable); });
-  var openBtn = document.getElementById('widget-open');
   if (openBtn) { openBtn.addEventListener('click', function() { landingNavigate(host, notAvailable); }); }
-  var ipInput = document.getElementById('ipInput');
   if (ipInput) { ipInput.addEventListener('keyup', function() { landingUpdateIP(ipInput.value, host, data, jsonObj, notAvailable); }); }
   landingChangeInput('ip', null, host, data, jsonObj, notAvailable);
 }

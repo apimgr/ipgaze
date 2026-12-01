@@ -8,8 +8,8 @@ import (
 // Route is the shared API route contract. Runtime registration attaches the
 // handler to a copy; documentation and discovery consume the same metadata.
 type Route struct {
-	Method       string
-	Path         string
+	Method string
+	Path   string
 	// PathParams is the schema for required path placeholders. Its property
 	// names must exactly match the placeholders in Path.
 	PathParams   any
@@ -63,7 +63,7 @@ type APIHandlers struct {
 	CountryRoot, CountryTxtRoot, CountryISORoot, CountryISOTxtRoot                                                    http.HandlerFunc
 	CityRoot, CityTxtRoot, CoordinatesRoot, CoordinatesTxtRoot                                                        http.HandlerFunc
 	ASNRoot, ASNTxtRoot, ASNOrgRoot, ASNOrgTxtRoot                                                                    http.HandlerFunc
-	Info, JSON, IP, IPLookup                                                                                          http.HandlerFunc
+	Info, JSON, Homepage, IP, IPLookup                                                                                http.HandlerFunc
 	Country, City, ASN, CountryISO, Coordinates, ASNOrg, PortCheck                                                    http.HandlerFunc
 	Health, HealthText, Version                                                                                       http.HandlerFunc
 	About, Help, HelpMCP, Privacy, DPO, Terms, Security, SecurityPolicy, SecurityThanks                               http.HandlerFunc
@@ -74,7 +74,6 @@ type APIHandlers struct {
 	Swagger, GraphQLGet, GraphQLPost, Consent, CCPA, Dismiss, MCP                                                     http.HandlerFunc
 	Healthz, HealthzText, SwaggerAlias, GraphQLGetAlias, GraphQLPostAlias, Autodiscover                               http.HandlerFunc
 	MCPAlias, MCPRootAlias                                                                                            http.HandlerFunc
-	ReportCSP, ReportNEL, ReportDeprecation, ReportIntervention, ReportCrash, ReportDefault                           http.HandlerFunc
 	Report                                                                                                            http.HandlerFunc
 	ServerIndex, ServerAbout, ServerHelp, ServerHelpMCP, ServerPrivacy, ServerDPO                                     http.HandlerFunc
 	ServerContactGet, ServerContactPost, ServerTrackingScript, ServerTerms, ServerSecurity                            http.HandlerFunc
@@ -149,7 +148,7 @@ func (r *Registry) Add(route Route) {
 	if route.Internal {
 		route.Listed = false
 	} else if !route.listedSet {
-		route.Listed = route.id != "v1_auth_check" && route.Auth != "operator" && route.Auth != "service"
+		route.Listed = route.Auth != "operator" && route.Auth != "service"
 	}
 	route.listedSet = true
 	if route.Request == nil {

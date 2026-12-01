@@ -516,8 +516,9 @@ func (rl *RateLimiter) rateWindow(key string, now time.Time, window time.Duratio
 }
 
 func (rl *RateLimiter) pruneRateWindowsLocked(now time.Time) {
+	cutoff := now.Add(-rl.retentionDuration()).Unix()
 	for key, state := range rl.windows {
-		if state.windowSeconds <= 0 || state.start+2*state.windowSeconds <= now.Unix() {
+		if state.windowSeconds <= 0 || state.start <= cutoff {
 			delete(rl.windows, key)
 		}
 	}
@@ -672,25 +673,18 @@ func (rl *RateLimiter) cleanup() {
 }
 
 func (rl *RateLimiter) retentionDuration() time.Duration {
-	retention := time.Minute
+	maxWindow := time.Minute
 	for _, bucket := range []RateLimitBucket{rl.config.Read, rl.config.Write, rl.config.Health, rl.config.Strict, rl.config.AuthFailures, rl.config.Global} {
 		window := bucket.effectiveWindow()
-		burst := time.Duration(bucket.effectiveBurst()) * window / time.Duration(maxInt(bucket.Limit, 1))
-		if window > retention {
-			retention = window
+		if window > maxWindow {
+			maxWindow = window
 		}
-		if burst > retention {
-			retention = burst
-		}
+	}
+	retention := 2 * maxWindow
+	if retention < 48*time.Hour {
+		return 48 * time.Hour
 	}
 	return retention
-}
-
-func maxInt(left, right int) int {
-	if left > right {
-		return left
-	}
-	return right
 }
 
 // Stop stops the rate limiter cleanup goroutine

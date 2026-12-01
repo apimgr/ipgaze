@@ -66,12 +66,12 @@ func BodyLimitMiddleware(maxBytes int64) func(http.Handler) http.Handler {
 // reserved for renderer failures.
 func writePayloadTooLarge(w http.ResponseWriter, r *http.Request) {
 	if detectClientType(r) == "html" {
-		writeNegotiatedError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "The request body exceeds the maximum allowed size.")
+		writeNegotiatedError(w, r, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE", "Request body exceeds the maximum allowed size")
 		return
 	}
 	w.Header().Set("Content-Type", jsonMediaType)
 	w.WriteHeader(http.StatusRequestEntityTooLarge)
-	_, _ = fmt.Fprint(w, `{"ok":false,"error":"PAYLOAD_TOO_LARGE","message":"Request body exceeds the maximum allowed size"}`+"\n")
+	_, _ = fmt.Fprint(w, `{"ok":false,"error":"CONTENT_TOO_LARGE","message":"Request body exceeds the maximum allowed size"}`+"\n")
 }
 
 // gzipResponseWriter defers the compress-or-not decision to the first

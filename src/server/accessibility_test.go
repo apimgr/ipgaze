@@ -758,7 +758,9 @@ func TestAccessibility(t *testing.T) {
 				data = struct {
 					handler.PageData
 					HelpPages []handler.HubPage
-				}{PageData: testPageData(), HelpPages: []handler.HubPage{{Path: "/server/help/mcp", Title: "MCP connection guide", Description: "Connect AI clients to IPGaze through the public MCP endpoint."}}}
+					Title     string
+					Content   string
+				}{PageData: testPageData(), HelpPages: []handler.HubPage{{Path: "/server/help/mcp", Title: "MCP connection guide", Description: "Connect AI clients to IPGaze through the public MCP endpoint."}}, Title: "Help", Content: "## Getting started\n\nHelp content."}
 			}
 			if page == "help_mcp.tmpl" {
 				data = struct {

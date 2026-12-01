@@ -25,27 +25,27 @@ type ThemePalette struct {
 }
 
 // ThemePaletteDark is the default dark-mode color palette (Dracula-based),
-// the literal values given in AI.md PART 16 "Themes (NON-NEGOTIABLE)" and
-// matched by the "CSS Variable Reference" section.
+// accessible values given in AI.md PART 16 "CSS Variable Reference" and
+// matched by the shared browser-facing CSS variables.
 var ThemePaletteDark = ThemePalette{
 	Background: "#282a36",
 	Foreground: "#f8f8f2",
-	Primary:    "#bd93f9",
+	Primary:    "#e0c7ff",
 	Secondary:  "#50fa7b",
-	Accent:     "#ff79c6",
+	Accent:     "#ffb3d9",
 	Success:    "#50fa7b",
 	Warning:    "#ffb86c",
-	Error:      "#ff5555",
+	Error:      "#ffb3b3",
 	Info:       "#8be9fd",
 	Surface:    "#2b2d3a",
 	SurfaceAlt: "#21222c",
-	Border:     "#44475a",
-	Muted: "#939fcc",
+	Border:     "#959bad",
+	Muted:      "#b8c0e0",
 }
 
 // ThemePaletteLight is the light-mode color palette (GitHub-Light-based),
-// the exact literal values given verbatim in AI.md PART 16 "Themes
-// (NON-NEGOTIABLE)" and matched by the "CSS Variable Reference" section.
+// the exact accessible literal values given in AI.md PART 16 "CSS Variable
+// Reference" and matched by the shared browser-facing CSS variables.
 var ThemePaletteLight = ThemePalette{
 	Background: "#ffffff",
 	Foreground: "#1f2328",
@@ -58,7 +58,7 @@ var ThemePaletteLight = ThemePalette{
 	Info:       "#0969da",
 	Surface:    "#f6f8fa",
 	SurfaceAlt: "#eff2f5",
-	Border:     "#d1d9e0",
+	Border:     "#818b98",
 	Muted:      "#59636e",
 }
 

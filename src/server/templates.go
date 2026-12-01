@@ -7,13 +7,17 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/theme"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/yuin/goldmark"
+	xhtml "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 //go:embed all:template
@@ -35,6 +39,7 @@ var staticFS embed.FS
 // browser cache never survives a deploy.
 func templateFuncMap(assetStamp string) template.FuncMap {
 	return template.FuncMap{
+		"shellQuote": shellQuote,
 		"t": func(lang, key string) string {
 			return i18n.Translate(lang, key)
 		},
@@ -94,6 +99,7 @@ func templateFuncMap(assetStamp string) template.FuncMap {
 			}
 			return template.HTML(buf.String())
 		},
+		"markdownSections": markdownSections,
 		// humanize converts a snake_case identifier (e.g. a
 		// SharingCondition.Condition value like "user_initiated") into a
 		// human-readable, title-cased label ("User Initiated") for
@@ -110,6 +116,102 @@ func templateFuncMap(assetStamp string) template.FuncMap {
 			return strings.Join(words, " ")
 		},
 	}
+}
+
+// shellQuote escapes one value for use as a POSIX shell argument.
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+type helpMarkdownSection struct {
+	ID      string
+	Title   string
+	Content template.HTML
+}
+
+func markdownSections(src, fallbackTitle string) []helpMarkdownSection {
+	var rendered strings.Builder
+	if err := goldmark.Convert([]byte(src), &rendered); err != nil {
+		return []helpMarkdownSection{{ID: "help-overview", Title: fallbackTitle, Content: template.HTML(template.HTMLEscapeString(src))}}
+	}
+	context := &xhtml.Node{Type: xhtml.ElementNode, Data: "div", DataAtom: atom.Div}
+	nodes, err := xhtml.ParseFragment(strings.NewReader(rendered.String()), context)
+	if err != nil {
+		return []helpMarkdownSection{{ID: "help-overview", Title: fallbackTitle, Content: template.HTML(rendered.String())}}
+	}
+	sections := make([]helpMarkdownSection, 0, 4)
+	title := fallbackTitle
+	sawHeading := false
+	var body strings.Builder
+	ids := make(map[string]int)
+	flush := func() {
+		if body.Len() == 0 && len(sections) > 0 {
+			return
+		}
+		base := markdownID(title)
+		ids[base]++
+		id := base
+		if ids[base] > 1 {
+			id += "-" + strconv.Itoa(ids[base])
+		}
+		sections = append(sections, helpMarkdownSection{ID: id, Title: title, Content: template.HTML(body.String())})
+		body.Reset()
+	}
+	for _, node := range nodes {
+		if node.Type == xhtml.ElementNode && (node.DataAtom == atom.H1 || node.DataAtom == atom.H2) {
+			if body.Len() > 0 || sawHeading {
+				flush()
+			}
+			title = strings.TrimSpace(markdownText(node))
+			if title == "" {
+				title = fallbackTitle
+			}
+			sawHeading = true
+			continue
+		}
+		if err := xhtml.Render(&body, node); err != nil {
+			return []helpMarkdownSection{{ID: "help-overview", Title: fallbackTitle, Content: template.HTML(template.HTMLEscapeString(src))}}
+		}
+	}
+	if body.Len() > 0 || !sawHeading {
+		flush()
+	}
+	return sections
+}
+
+func markdownID(value string) string {
+	var id strings.Builder
+	separator := false
+	for _, r := range strings.ToLower(value) {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			if separator && id.Len() > 0 {
+				id.WriteByte('-')
+			}
+			id.WriteRune(r)
+			separator = false
+		} else {
+			separator = true
+		}
+	}
+	if id.Len() == 0 {
+		return "help-section"
+	}
+	return "help-" + id.String()
+}
+
+func markdownText(node *xhtml.Node) string {
+	var text strings.Builder
+	var visit func(*xhtml.Node)
+	visit = func(current *xhtml.Node) {
+		if current.Type == xhtml.TextNode {
+			text.WriteString(current.Data)
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			visit(child)
+		}
+	}
+	visit(node)
+	return text.String()
 }
 
 // InitTemplates validates that the embedded template FS is parseable.

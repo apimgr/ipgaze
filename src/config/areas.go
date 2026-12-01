@@ -107,6 +107,11 @@ func migrateConfigAreas(path string, content []byte) []byte {
 		return content
 	}
 	sourceRoot := sourceDoc.Content[0]
+	dropInValues, err := configDropInValues(path)
+	if err != nil {
+		log.Printf("config: area migration for %s skipped: inspect drop-ins: %v", path, err)
+		return content
+	}
 	areas := make(map[string]*yaml.Node)
 	changed := false
 	for _, area := range configAreas {
@@ -119,7 +124,10 @@ func migrateConfigAreas(path string, content []byte) []byte {
 				continue
 			}
 			changed = true
-			mergeAreaDropIns(path, keyPath, node)
+			node = filterAreaNodeByDropIns(node, keyPath, dropInValues)
+			if node == nil {
+				continue
+			}
 			areaRoot := ensureAreaRoot(areas, area.file)
 			setConfigNode(areaRoot, keyPath, node)
 		}
@@ -133,7 +141,10 @@ func migrateConfigAreas(path string, content []byte) []byte {
 				remaining = append(remaining, key, value)
 				continue
 			}
-			webArea.Content = append(webArea.Content, cloneYAMLNode(key), cloneYAMLNode(value))
+			path := "web." + key.Value
+			if filtered := filterAreaNodeByDropIns(value, path, dropInValues); filtered != nil {
+				webArea.Content = append(webArea.Content, cloneYAMLNode(key), filtered)
+			}
 		}
 		if len(webArea.Content) > 0 {
 			changed = true
@@ -153,7 +164,10 @@ func migrateConfigAreas(path string, content []byte) []byte {
 				remaining = append(remaining, key, value)
 				continue
 			}
-			appServer.Content = append(appServer.Content, cloneYAMLNode(key), cloneYAMLNode(value))
+			path := "server." + key.Value
+			if filtered := filterAreaNodeByDropIns(value, path, dropInValues); filtered != nil {
+				appServer.Content = append(appServer.Content, cloneYAMLNode(key), filtered)
+			}
 		}
 		if len(appServer.Content) > 0 {
 			changed = true
@@ -173,7 +187,9 @@ func migrateConfigAreas(path string, content []byte) []byte {
 			continue
 		}
 		changed = true
-		setConfigNode(appRoot, key.Value, cloneYAMLNode(value))
+		if filtered := filterAreaNodeByDropIns(value, key.Value, dropInValues); filtered != nil {
+			setConfigNode(appRoot, key.Value, filtered)
+		}
 		sourceRoot.Content = append(sourceRoot.Content[:index], sourceRoot.Content[index+2:]...)
 	}
 	if !changed {
@@ -185,24 +201,69 @@ func migrateConfigAreas(path string, content []byte) []byte {
 	return writeConfigAreas(path, content, sourceDoc, areas)
 }
 
-func mergeAreaDropIns(path, keyPath string, destination *yaml.Node) {
+func configDropInValues(path string) (map[string]bool, error) {
 	dropins, err := configDropInPaths(filepath.Join(filepath.Dir(path), "yaml.d"))
 	if err != nil {
+		return nil, err
+	}
+	values := make(map[string]bool)
+	for _, dropin := range dropins {
+		source, readErr := readConfigSource(dropin)
+		if readErr != nil {
+			return nil, readErr
+		}
+		collectConfigLeafPaths(source.node.Content[0], "", values)
+	}
+	return values, nil
+}
+
+func collectConfigLeafPaths(node *yaml.Node, prefix string, values map[string]bool) {
+	if node.Kind == yaml.MappingNode && len(node.Content) > 0 {
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key := node.Content[index].Value
+			path := key
+			if prefix != "" {
+				path = prefix + "." + key
+			}
+			collectConfigLeafPaths(node.Content[index+1], path, values)
+		}
 		return
 	}
-	for _, dropin := range dropins {
-		data, readErr := os.ReadFile(dropin)
-		if readErr != nil {
-			continue
+	if prefix != "" {
+		values[prefix] = true
+	}
+}
+
+func filterAreaNodeByDropIns(node *yaml.Node, path string, dropInValues map[string]bool) *yaml.Node {
+	for candidate := path; candidate != ""; {
+		if dropInValues[candidate] {
+			return nil
 		}
-		var document yaml.Node
-		if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
-			continue
+		index := strings.LastIndex(candidate, ".")
+		if index < 0 {
+			break
 		}
-		if source := findConfigNode(document.Content[0], keyPath); source != nil && source.Kind == yaml.MappingNode && destination.Kind == yaml.MappingNode {
-			mergeConfigNodes(destination, source, keyPath, dropin, map[string]string{}, &[]configOverride{})
+		candidate = candidate[:index]
+	}
+	if node.Kind != yaml.MappingNode {
+		return cloneYAMLNode(node)
+	}
+	filtered := cloneYAMLNode(node)
+	filtered.Content = nil
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key, value := node.Content[index], node.Content[index+1]
+		childPath := key.Value
+		if path != "" {
+			childPath = path + "." + key.Value
+		}
+		if child := filterAreaNodeByDropIns(value, childPath, dropInValues); child != nil {
+			filtered.Content = append(filtered.Content, cloneYAMLNode(key), child)
 		}
 	}
+	if len(filtered.Content) == 0 {
+		return nil
+	}
+	return filtered
 }
 
 func containsDeferredDatabaseSecrets(node *yaml.Node) bool {

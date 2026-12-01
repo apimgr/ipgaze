@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -97,6 +98,16 @@ var createStatements = []string{
 
 	`CREATE INDEX IF NOT EXISTS idx_scheduler_history_task    ON scheduler_history(task_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_scheduler_history_started ON scheduler_history(started_at)`,
+
+	// Last successful release-channel check, consumed by --status without an updater request.
+	`CREATE TABLE IF NOT EXISTS update_check_state (
+    id              TEXT PRIMARY KEY,
+    channel         TEXT NOT NULL,
+    current_version TEXT NOT NULL,
+    latest_version  TEXT NOT NULL,
+    available       INTEGER NOT NULL,
+    checked_at      INTEGER NOT NULL
+)`,
 
 	// ----------------------------------------------------------------------------
 	// Backups — backup history and metadata
@@ -245,6 +256,21 @@ var schemaUpdates = []string{
 	`ALTER TABLE api_tokens ADD COLUMN token_last4 TEXT NOT NULL DEFAULT ''`,
 }
 
+type schemaExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func addSchemaColumn(ctx context.Context, execer schemaExecer, statement string) error {
+	if _, err := execer.ExecContext(ctx, statement); err != nil {
+		if isAlreadyExistsError(err) {
+			return nil
+		}
+		markSchemaMigrationDegraded(statement, err)
+		return fmt.Errorf("db: schema migration statement %q failed: %w", statement, err)
+	}
+	return nil
+}
+
 // migrationTimeout is the AI.md PART 10 "Query Timeouts" ceiling for schema
 // changes: migrations get 5 minutes.
 const migrationTimeout = 5 * time.Minute
@@ -263,6 +289,7 @@ func EnsureSchema(store *Store) error {
 // EnsureSchemaContext is EnsureSchema bound to a caller-supplied context, so a
 // shutdown signal or an outer deadline can abort a migration in progress.
 func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
+	schemaMigrationDegraded.Store(false)
 	if err := store.Write(ctx, func(tx *sql.Tx) error {
 		if store.remoteDB {
 			if err := adoptLegacyRemoteNames(ctx, tx); err != nil {
@@ -283,12 +310,26 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 		}
 		for _, stmt := range createStatements {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				if schemaMigrationDegraded.Load() && isCreateIndexStatement(stmt) && isMissingSchemaColumnError(err) {
+					slog.Error("database schema index creation deferred because a column migration failed", "statement", stmt, "error", err)
+					continue
+				}
 				return fmt.Errorf("db: migration statement %q failed: %w", stmt, err)
 			}
 		}
 		for _, stmt := range schemaUpdates {
+			if isAddColumnStatement(stmt) {
+				if err := addSchemaColumn(ctx, tx, stmt); err != nil {
+					return err
+				}
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				if isAlreadyExistsError(err) {
+					continue
+				}
+				if schemaMigrationDegraded.Load() && isMissingSchemaColumnError(err) {
+					slog.Error("database schema index creation deferred because a column migration failed", "statement", stmt, "error", err)
 					continue
 				}
 				return fmt.Errorf("db: migration statement %q failed: %w", stmt, err)
@@ -323,6 +364,21 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 		}
 	}
 	return rows.Err()
+}
+
+func isAddColumnStatement(statement string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(statement))
+	return strings.HasPrefix(upper, "ALTER TABLE ") && strings.Contains(upper, " ADD COLUMN ")
+}
+
+func isMissingSchemaColumnError(err error) bool {
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "no such column") || strings.Contains(message, "has no column named")
+}
+
+func isCreateIndexStatement(statement string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE INDEX ") ||
+		strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), "CREATE UNIQUE INDEX ")
 }
 
 // adoptLegacyRemoteNames preserves data created before the required srv_ prefix
@@ -386,7 +442,8 @@ func upgradeAppSecretsSchema(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if !columns["previous_value"] || !columns["previous_until"] || !columns["rotated_at"] {
-		if _, err := tx.ExecContext(ctx, `ALTER TABLE app_secrets ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`); err != nil {
+		statement := `ALTER TABLE app_secrets ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`
+		if err := addSchemaColumn(ctx, tx, statement); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE app_secrets SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE updated_at = ''`)
@@ -494,8 +551,8 @@ func renameCanonicalSchedulerColumns(ctx context.Context, tx *sql.Tx) error {
 				continue
 			}
 			statement := `ALTER TABLE ` + table.name + ` ADD COLUMN ` + name + ` ` + declaration
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
-				return fmt.Errorf("db: migration statement %q failed: %w", statement, err)
+			if err := addSchemaColumn(ctx, tx, statement); err != nil {
+				return err
 			}
 		}
 	}
@@ -585,13 +642,14 @@ func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) error {
 			continue
 		}
 		statement := `ALTER TABLE api_tokens ADD COLUMN ` + addition.name + ` ` + addition.definition
-		if _, err := db.ExecContext(ctx, statement); err != nil && !isAlreadyExistsError(err) {
-			return fmt.Errorf("db: migration statement %q failed: %w", statement, err)
+		if err := addSchemaColumn(ctx, db, statement); err != nil {
+			return err
 		}
 	}
 	if legacyID {
 		if !columns["public_id"] {
-			if _, err := db.ExecContext(ctx, `ALTER TABLE api_tokens ADD COLUMN public_id TEXT`); err != nil && !isAlreadyExistsError(err) {
+			statement := `ALTER TABLE api_tokens ADD COLUMN public_id TEXT`
+			if err := addSchemaColumn(ctx, db, statement); err != nil {
 				return err
 			}
 		}
@@ -680,8 +738,8 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 			continue
 		}
 		statement := `ALTER TABLE security_reports ADD COLUMN ` + addition.name + ` ` + addition.definition
-		if _, err := db.ExecContext(ctx, statement); err != nil && !isAlreadyExistsError(err) {
-			return fmt.Errorf("db: migration statement %q failed: %w", statement, err)
+		if err := addSchemaColumn(ctx, db, statement); err != nil {
+			return err
 		}
 	}
 	{

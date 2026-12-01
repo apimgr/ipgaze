@@ -6,10 +6,13 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCreateProjectTempDirUsesFrozenNamespace(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
+	tmpBase := t.TempDir()
+	t.Setenv("TMPDIR", tmpBase)
+	t.Setenv("PROJECT_TMP_DIR", "")
 
 	dir, err := CreateProjectTempDir()
 	if err != nil {
@@ -21,7 +24,7 @@ func TestCreateProjectTempDirUsesFrozenNamespace(t *testing.T) {
 		}
 	})
 
-	wantParent := filepath.Join(os.TempDir(), OrgName)
+	wantParent := filepath.Join(tmpBase, OrgName, internalName, "runs")
 	if filepath.Dir(dir) != wantParent {
 		t.Errorf("CreateProjectTempDir() parent = %q, want %q", filepath.Dir(dir), wantParent)
 	}
@@ -34,6 +37,45 @@ func TestCreateProjectTempDirUsesFrozenNamespace(t *testing.T) {
 	}
 	if got := info.Mode().Perm(); got != 0o700 {
 		t.Errorf("CreateProjectTempDir() permissions = %04o, want 0700", got)
+	}
+}
+
+func TestCleanupProjectTempFilesRemovesOnlyExpiredFiles(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PROJECT_TMP_DIR", root)
+	now := time.Now().UTC()
+	runs := filepath.Join(root, "runs")
+	oldDir := filepath.Join(runs, "ipgaze-old")
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldFile := filepath.Join(oldDir, "payload")
+	if err := os.WriteFile(oldFile, []byte("expired"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newFile := filepath.Join(oldDir, "recent")
+	if err := os.WriteFile(newFile, []byte("recent"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(oldFile, now.Add(-25*time.Hour), now.Add(-25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newFile, now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	freed, err := CleanupProjectTempFiles(now, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("CleanupProjectTempFiles: %v", err)
+	}
+	if freed != uint64(len("expired")) {
+		t.Fatalf("freed bytes = %d, want %d", freed, len("expired"))
+	}
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Fatalf("expired temp file still exists; err=%v", err)
+	}
+	if _, err := os.Stat(newFile); err != nil {
+		t.Fatalf("recent temp file was removed: %v", err)
 	}
 }
 

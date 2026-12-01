@@ -73,7 +73,7 @@ func minimalConfig() BannerPrintConfig {
 		AppMode:   "production",
 		Debug:     false,
 		URLs:      []string{"http://0.0.0.0:8080"},
-		ColorFlag: "never",
+		ColorFlag: "no",
 	}
 }
 

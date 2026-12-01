@@ -369,6 +369,26 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 		},
 	})
 
+	selfHealingInfoType := gql.NewObject(gql.ObjectConfig{
+		Name: "SelfHealingInfo",
+		Fields: gql.Fields{
+			"enabled":     &gql.Field{Type: gql.Boolean},
+			"exhausted":   &gql.Field{Type: gql.Boolean},
+			"attempts":    &gql.Field{Type: gql.Int},
+			"lastAttempt": &gql.Field{Type: gql.String},
+			"nextAttempt": &gql.Field{Type: gql.String},
+		},
+	})
+	maintenanceInfoType := gql.NewObject(gql.ObjectConfig{
+		Name: "MaintenanceInfo",
+		Fields: gql.Fields{
+			"reason":      &gql.Field{Type: gql.String},
+			"message":     &gql.Field{Type: gql.String},
+			"since":       &gql.Field{Type: gql.String},
+			"selfHealing": &gql.Field{Type: selfHealingInfoType},
+		},
+	})
+
 	// Define the HealthResponse type — mirrors model.HealthResponse field for
 	// field so GraphQL health is functionally equivalent to REST health.
 	healthResponseType := gql.NewObject(gql.ObjectConfig{
@@ -391,6 +411,7 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 				Type:        gql.NewList(gql.String),
 				Description: tr(lang, "graphql.types.HealthResponse.fields.restartReason"),
 			},
+			"maintenance": &gql.Field{Type: maintenanceInfoType, Description: "Active maintenance and self-healing status"},
 			"version": &gql.Field{
 				Type:        gql.String,
 				Description: tr(lang, "graphql.types.HealthResponse.fields.version"),

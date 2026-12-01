@@ -20,6 +20,7 @@ func TestHTTPStatusToErrorCode(t *testing.T) {
 		{http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED"},
 		{http.StatusConflict, "CONFLICT"},
 		{http.StatusUnprocessableEntity, "UNPROCESSABLE_ENTITY"},
+		{http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE"},
 		{http.StatusTooManyRequests, "RATE_LIMITED"},
 		{http.StatusInternalServerError, "SERVER_ERROR"},
 		{http.StatusBadGateway, "BAD_GATEWAY"},

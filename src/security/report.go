@@ -626,6 +626,60 @@ func ConsumeSecurityAccessToken(db *dbstore.Store, trackingID, token string, now
 	return status, nil
 }
 
+// ValidateSecurityAccessToken checks report access without consuming the
+// daily allowance. It is used for HEAD responses, which must not mutate state.
+func ValidateSecurityAccessToken(db *dbstore.Store, trackingID, token string, now time.Time) (SecurityReportStatus, error) {
+	if db == nil {
+		return SecurityReportStatus{}, errors.New("security: report database unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var status SecurityReportStatus
+	var rawStatus, hash string
+	var lastAccessDay, disclosure sql.NullString
+	var closed sql.NullInt64
+	var comment sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT tracking_id, status, researcher_comment, strftime('%Y-%m-%d', disclosure_date),
+		closed_at, token_hash, strftime('%Y-%m-%d', token_last_used) FROM security_reports WHERE tracking_id = ?`, trackingID).
+		Scan(&status.TrackingID, &rawStatus, &comment, &disclosure, &closed, &hash, &lastAccessDay)
+	if err != nil {
+		return SecurityReportStatus{}, err
+	}
+	suppliedHash := sha256.Sum256([]byte(token))
+	if !hmac.Equal([]byte(hash), []byte(hex.EncodeToString(suppliedHash[:]))) {
+		return SecurityReportStatus{}, errors.New("security: invalid report access token")
+	}
+	day := now.UTC().Unix() / 86400
+	if lastAccessDay.Valid {
+		last, parseErr := time.Parse("2006-01-02", lastAccessDay.String)
+		if parseErr != nil {
+			return SecurityReportStatus{}, errors.New("security: invalid report access date")
+		}
+		if last.Unix()/86400 >= day {
+			return SecurityReportStatus{}, errors.New("security: report token already used today")
+		}
+	}
+	if closed.Valid && now.Unix() > closed.Int64+int64(30*24*time.Hour/time.Second) {
+		return SecurityReportStatus{}, errors.New("security: report access expired")
+	}
+	status.Status = securityReportStatusTitle(rawStatus)
+	if comment.Valid {
+		status.ResearcherComment = comment.String
+	}
+	if disclosure.Valid {
+		t, parseErr := time.Parse("2006-01-02", disclosure.String)
+		if parseErr != nil {
+			return SecurityReportStatus{}, fmt.Errorf("security: parse disclosure date: %w", parseErr)
+		}
+		status.DisclosureDate = &t
+	}
+	if closed.Valid {
+		t := time.Unix(closed.Int64, 0).UTC()
+		status.ClosedAt = &t
+	}
+	return status, nil
+}
+
 func consumeSecurityAccessTokenTx(ctx context.Context, tx *sql.Tx, trackingID, token string, now time.Time, status *SecurityReportStatus) error {
 	var hash string
 	var lastAccessDay sql.NullString

@@ -68,7 +68,7 @@ var swaggerDefaults = map[string]string{
 	"swagger.params.lang_path":                   "BCP 47 locale code, for example en, fr or ja",
 	"swagger.params.asset_path":                  "Path of the asset below /static/",
 	"swagger.params.filename_path":               "Command-line client file name, for example ipgaze-linux-amd64",
-	"swagger.params.report_name":                 "Browser reporting group: csp, nel, deprecation, intervention, crash or default",
+	"swagger.params.report_name":                 "Browser reporting group: csp, nel or default",
 	"swagger.params.theme_query":                 "Theme to apply: dark, light or auto",
 	"swagger.params.ipgaze_pref_widget_query":    "Default lookup example: ip, country, country-iso, city, asn, json or port",
 	"swagger.params.lang_query":                  "Locale to apply, as a BCP 47 code",
@@ -111,8 +111,8 @@ var swaggerDefaults = map[string]string{
 	"swagger.common.api_mirror":   "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
 	"swagger.common.report_intro": "Accepts a browser-generated report and records it in the server log.",
 
-	"swagger.paths.root.summary":               "Get your IP address",
-	"swagger.paths.root.description":           "Returns the caller's IP address. The response format is negotiated: JSON for Accept: application/json, HTML for browsers, and plain text for command-line clients.",
+	"swagger.paths.root.summary":               "View the homepage",
+	"swagger.paths.root.description":           "Renders the localized homepage and caller lookup details as HTML. The response format is negotiated: the canonical homepage data envelope for Accept: application/json, HTML for browsers, and the echoip-compatible caller IP as plain text for command-line clients.",
 	"swagger.paths.json.summary":               "Get full IP info as JSON",
 	"swagger.paths.json.description":           "Returns the complete IP record including GeoIP, ASN, reverse DNS and threat classification fields.",
 	"swagger.paths.ip.summary":                 "Get your IP as plain text",
@@ -242,6 +242,8 @@ var swaggerDefaults = map[string]string{
 
 	"swagger.paths.v1_info.summary":                        "Get full IP info (API v1)",
 	"swagger.paths.v1_info.description":                    "Returns the complete IP record as JSON, identical to /json.",
+	"swagger.paths.v1_homepage.summary":                    "Get homepage content (API v1)",
+	"swagger.paths.v1_homepage.description":                "Returns the localized title, description and sections rendered by the homepage.",
 	"swagger.paths.v1_ip.summary":                          "Get your IP (API v1)",
 	"swagger.paths.v1_ip.description":                      "Returns only the caller's IP address.",
 	"swagger.paths.v1_ip_lookup.summary":                   "Look up a specific IP (API v1)",
@@ -269,8 +271,8 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.v1_contact.description":                 "Validates and delivers a contact message, returning the result as JSON.",
 	"swagger.paths.v1_contact_get.summary":                 "Get contact form definition (API v1)",
 	"swagger.paths.v1_contact_get.description":             "Returns the public contact form fields, captcha descriptor, security URL and abuse contact address.",
-	"swagger.paths.v1_auth_check.summary":                  "Validate operator token (API v1)",
-	"swagger.paths.v1_auth_check.description":              "Requires an Authorization: Bearer token. Returns its kind when valid and 401 otherwise; the token is never returned.",
+	"swagger.paths.v1_auth_check.summary":                  "Validate bearer token (API v1)",
+	"swagger.paths.v1_auth_check.description":              "Accepts an operator or active owner Authorization: Bearer token. Returns kind operator or owner when valid and 401 otherwise; the token is never returned.",
 	"swagger.paths.v1_mcp.summary":                         "Connect to the MCP endpoint",
 	"swagger.paths.v1_mcp.description":                     "Authenticated JSON-RPC 2.0 endpoint for Model Context Protocol clients.",
 	"swagger.paths.v1_preferences.summary":                 "Get preferences (API v1)",
@@ -304,15 +306,11 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.sitemap.summary":                        "Sitemap",
 	"swagger.paths.sitemap.description":                    "Returns the search-engine sitemap listing every public page of this server.",
 
-	"swagger.paths.report_csp.summary":          "Content Security Policy report",
-	"swagger.paths.report_nel.summary":          "Network Error Logging report",
-	"swagger.paths.report_deprecation.summary":  "Deprecation report",
-	"swagger.paths.report_intervention.summary": "Intervention report",
-	"swagger.paths.report_crash.summary":        "Crash report",
-	"swagger.paths.report_error.summary":        "Error report",
-	"swagger.paths.report_default.summary":      "Default reporting endpoint",
-	"swagger.paths.report_browser.summary":      "Browser report intake",
-	"swagger.paths.report_browser.description":  "Accepts browser-generated CSP, NEL, deprecation, intervention, crash and default reports, logs the sanitized report, and returns 204 without a response body.",
+	"swagger.paths.report_csp.summary":         "Content Security Policy report",
+	"swagger.paths.report_nel.summary":         "Network Error Logging report",
+	"swagger.paths.report_default.summary":     "Default reporting endpoint",
+	"swagger.paths.report_browser.summary":     "Browser report intake",
+	"swagger.paths.report_browser.description": "Accepts CSP reports at csp, NEL reports at nel, and modern default-group reports (including deprecation, intervention, crash and other report types) at default. Logs sanitized metadata only and returns 204 without a response body.",
 }
 
 // tr returns the localized string for key, falling back to the English default
@@ -404,9 +402,6 @@ func routeSummary(doc routeDoc) string {
 
 func routeAuth(doc routeDoc) string {
 	if doc.requiresAuth {
-		if doc.id == "v1_auth_check" {
-			return "operator"
-		}
 		return "token"
 	}
 	return "none"
@@ -478,11 +473,9 @@ func negotiatedHealth() map[string]MediaType {
 	}
 }
 
-// negotiatedIP returns the content map for the root endpoint, which answers
-// with JSON, HTML or plain text depending on the client and Accept header.
-func negotiatedIP() map[string]MediaType {
+func negotiatedHomepage() map[string]MediaType {
 	return map[string]MediaType{
-		"application/json": {Schema: &Schema{Ref: "#/components/schemas/IPResponse"}},
+		"application/json": {Schema: &Schema{Ref: "#/components/schemas/HomepageEnvelope"}},
 		"text/plain":       {Schema: &Schema{Type: "string", Example: "203.0.113.42"}},
 		"text/html":        {Schema: &Schema{Type: "string"}},
 	}
@@ -552,7 +545,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 	}
 
 	docs := []routeDoc{
-		{path: "/", method: "get", id: "root", tagSlug: "ip_lookup", okSlug: "ip_info", content: negotiatedIP(), Handler: h.Root},
+		{path: "/", method: "get", id: "root", tagSlug: "ip_lookup", okSlug: "json_object", content: negotiatedHomepage(), Response: model.HomepageEnvelope{}, Handler: h.Root},
 		{path: "/json", method: "get", id: "json", tagSlug: "ip_lookup", params: ipQuery, okSlug: "ip_info", content: jsonRef("IPResponse"), Handler: h.JSONRoot},
 		{path: "/ip", method: "get", id: "ip", tagSlug: "ip_lookup", okSlug: "text_value", content: textPlain("203.0.113.42"), Handler: h.IPRoot},
 		{path: "/ip.txt", method: "get", id: "ip_txt", descKey: txtVariantKey, tagSlug: "ip_lookup", okSlug: "text_value", content: textPlain("203.0.113.42"), Handler: h.IPTxtRoot},
@@ -642,6 +635,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/announcements/dismiss", method: "post", id: "announcements_dismiss", tagSlug: "pages", okSlug: "redirect", content: htmlPage(), statusOK: "303", bodySlug: "dismiss", bodySchema: &Schema{Type: "object"}, Handler: h.Dismiss},
 
 		{path: "/api/v1", runtimePath: "/api/v1/", method: "get", id: "v1_info", tagSlug: "api_v1", params: ipQuery, okSlug: "ip_info", content: jsonRef("IPResponse"), Response: model.IPLookupResponse{}, Handler: h.Info},
+		{path: "/api/v1/homepage", method: "get", id: "v1_homepage", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.HomepageEnvelope{}, Handler: h.Homepage},
 		{path: "/api/v1/ip", method: "get", id: "v1_ip", tagSlug: "api_v1", okSlug: "text_value", content: textPlain("203.0.113.42"), Primary: "ip", GraphQLField: "myIP", Response: model.IPLookupResponse{}, Handler: h.IP},
 		{path: "/api/v1/ip/{ip}", runtimePath: "/api/v1/ip/*", method: "get", id: "v1_ip_lookup", tagSlug: "api_v1", params: ipPath, okSlug: "ip_info", content: jsonRef("IPResponse"), errs: []apiErr{{"400", "invalid_ip"}}, Response: model.IPLookupResponse{}, GraphQLField: "lookupIP", Handler: h.IPLookup},
 		{path: "/api/v1/country", method: "get", id: "v1_country", tagSlug: "api_v1", okSlug: "text_value", content: textPlain("United States"), Primary: "country", Response: map[string]any{"country": ""}, Handler: h.Country},
@@ -694,7 +688,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		id:         "report_browser",
 		descKey:    reportIntroKey,
 		tagSlug:    "reports",
-		params:     []Parameter{param(lang, "name", "path", "report_name", true, stringSchema())},
+		params:     []Parameter{param(lang, "name", "path", "report_name", true, &Schema{Type: "string", Enum: []string{"csp", "nel", "default"}})},
 		okSlug:     "accepted",
 		statusOK:   "204",
 		bodySlug:   "report",

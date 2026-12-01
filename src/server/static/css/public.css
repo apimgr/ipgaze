@@ -1,4 +1,13 @@
 @layer pages {
+  main + div {
+    padding: var(--space-3) var(--space-4);
+    text-align: center;
+  }
+
+  main + div p {
+    margin-block: var(--space-1);
+  }
+
   .site-footer {
     padding: var(--space-4);
     border-block-start: var(--border-width) solid var(--color-border);
@@ -44,7 +53,7 @@
   .page-preferences-tokens [data-token-page-layout] > * { min-inline-size: 0; }
 
   /* md */
-  @media (min-width: 768px) and (max-width: 1023px) {
+  @media (min-width: 768px) {
     .page-preferences-tokens [data-token-section="linked-list"] ul:has(> li:nth-child(2)) {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));

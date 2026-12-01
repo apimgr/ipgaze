@@ -40,6 +40,36 @@ type Service struct{}
 // NewSystemServiceManager returns a ready-to-use Service.
 func NewSystemServiceManager() *Service { return &Service{} }
 
+// StartCommand reports the command an operator can use to start this service.
+func StartCommand() string {
+	switch DetectServiceManager() {
+	case ServiceSystemd:
+		if shouldUseUserSystemd() {
+			return "systemctl --user start ipgaze"
+		}
+		return "systemctl start ipgaze"
+	case ServiceOpenRC:
+		return "rc-service ipgaze start"
+	case ServiceSysVinit, ServiceBSDRC:
+		return "service ipgaze start"
+	case ServiceRunit:
+		return "sv up ipgaze"
+	case ServiceS6:
+		return "s6-svc -u /run/service/ipgaze"
+	case ServiceLaunchd:
+		if shouldUseUserLaunchAgent() {
+			return "launchctl kickstart -k gui/$(id -u)/org.apimgr.ipgaze"
+		}
+		return "launchctl kickstart -k system/org.apimgr.ipgaze"
+	case ServiceWindows:
+		return "sc start ipgaze"
+	case ServiceContainer:
+		return "docker compose up -d"
+	default:
+		return "ipgaze"
+	}
+}
+
 // DetectServiceManager detects init systems before classifying system containers as application containers.
 func DetectServiceManager() ServiceType {
 	ppid := os.Getppid()
@@ -1162,7 +1192,7 @@ case "$1" in
     stop)
         echo "Stopping $NAME..."
         start-stop-daemon --stop --quiet --pidfile $PIDFILE --retry 30
-        rm -f $PIDFILE
+        rm -- "$PIDFILE"
         ;;
     restart)
         $0 stop

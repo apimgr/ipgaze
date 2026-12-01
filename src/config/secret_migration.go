@@ -1,9 +1,11 @@
 package config
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -53,8 +55,34 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		secretDoc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
 	secretRoot := secretDoc.Content[0]
+	combined := cloneYAMLNode(merged)
+	mergeConfigNodes(combined, secretRoot, "", secretPath, map[string]string{}, &[]configOverride{})
+	legacyDNS, legacyErr := prepareLegacyDNSCredentials(combined)
+	if legacyErr != nil {
+		configurationMigrationDegraded.Store(true)
+		preserveLegacyDNSBackup(path, primary)
+		log.Printf("config: legacy DNS credential migration failed; preserving source values: %v", legacyErr)
+		return primary
+	}
+	combinedBytes, err := yaml.Marshal(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{combined}})
+	if err != nil {
+		log.Printf("config: secret migration skipped: encode merged credentials: %v", err)
+		return primary
+	}
+	cfg := DefaultConfig()
+	if err := yaml.Unmarshal(combinedBytes, cfg); err != nil {
+		log.Printf("config: secret migration skipped: read merged credentials: %v", err)
+		return primary
+	}
+	changedDNS, normalizeErr := normalizeDNSCredentials(cfg)
+	if normalizeErr != nil {
+		configurationMigrationDegraded.Store(true)
+		preserveLegacyDNSBackup(path, primary)
+		log.Printf("config: DNS credential migration failed; preserving source values: %v", normalizeErr)
+		return primary
+	}
 	newSecrets := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	if !extractConfigSecrets(merged, newSecrets, "") {
+	if !extractConfigSecrets(combined, newSecrets, "") {
 		return primary
 	}
 	if err := validateSecretKeys(newSecrets, "", secretPath); err != nil {
@@ -62,29 +90,13 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		return primary
 	}
 	mergeMissingConfigNodes(secretRoot, newSecrets)
-	if findConfigNode(secretRoot, "server.ssl.letsencrypt.dns_credentials") != nil {
-		combined := cloneYAMLNode(merged)
-		mergeConfigNodes(combined, secretRoot, "", secretPath, map[string]string{}, &[]configOverride{})
-		combinedBytes, marshalErr := yaml.Marshal(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{combined}})
-		if marshalErr != nil {
-			log.Printf("config: secret migration skipped: encode merged DNS credentials: %v", marshalErr)
-			return primary
+	if changedDNS && cfg.Server.Security.EncryptionKey != "" {
+		setConfigNode(secretRoot, "server.security.encryption_key", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: cfg.Server.Security.EncryptionKey})
+		if findConfigNode(secretRoot, "server.security.encryption_key_version") == nil {
+			setConfigNode(secretRoot, "server.security.encryption_key_version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "1"})
 		}
-		cfg := DefaultConfig()
-		if unmarshalErr := yaml.Unmarshal(combinedBytes, cfg); unmarshalErr != nil {
-			log.Printf("config: secret migration skipped: read merged DNS credentials: %v", unmarshalErr)
-			return primary
-		}
-		if _, normalizeErr := normalizeDNSCredentials(cfg); normalizeErr != nil {
-			log.Printf("config: secret migration skipped: encrypt DNS credentials: %v", normalizeErr)
-			return primary
-		}
-		if cfg.Server.Security.EncryptionKey != "" {
-			setConfigNode(secretRoot, "server.security.encryption_key", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: cfg.Server.Security.EncryptionKey})
-			if findConfigNode(secretRoot, "server.security.encryption_key_version") == nil {
-				setConfigNode(secretRoot, "server.security.encryption_key_version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "1"})
-			}
-		}
+	}
+	if changedDNS || legacyDNS {
 		dnsBytes, marshalErr := yaml.Marshal(cfg.Server.SSL.LetsEncrypt.DNSCredentials)
 		if marshalErr != nil {
 			log.Printf("config: secret migration skipped: encode encrypted DNS credentials: %v", marshalErr)
@@ -108,7 +120,12 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	}
 	var newPrimary []byte
 	for _, source := range sources {
+		for _, providerPath := range []string{"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider"} {
+			moveLegacyNode(source.root, providerPath, "server.ssl.letsencrypt.dns_provider")
+		}
 		removed := removeConfigSecrets(source.root, "")
+		removed = removeLegacyNode(source.root, "server.ssl.dns01.credentials_encrypted") || removed
+		removed = removeLegacyNode(source.root, "server.ssl.letsencrypt.credentials_encrypted") || removed
 		if !removed {
 			continue
 		}
@@ -144,6 +161,63 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		return newPrimary
 	}
 	return primary
+}
+
+func preserveLegacyDNSBackup(path string, primary []byte) {
+	if err := atomicPrivateWrite(path+".bak", primary); err != nil {
+		log.Printf("config: could not preserve server.yml.bak after DNS credential migration failure: %v", err)
+	}
+}
+
+func prepareLegacyDNSCredentials(root *yaml.Node) (bool, error) {
+	for _, providerPath := range []string{"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider"} {
+		if provider := findConfigNode(root, providerPath); provider != nil {
+			if findConfigNode(root, "server.ssl.letsencrypt.dns_provider") == nil {
+				setConfigNode(root, "server.ssl.letsencrypt.dns_provider", cloneYAMLNode(provider))
+			}
+			removeLegacyNode(root, providerPath)
+		}
+	}
+	var encrypted *yaml.Node
+	for _, credentialsPath := range []string{
+		"server.ssl.dns01.credentials_encrypted",
+		"server.ssl.letsencrypt.credentials_encrypted",
+	} {
+		if value := findConfigNode(root, credentialsPath); value != nil {
+			if encrypted != nil {
+				return false, fmt.Errorf("multiple legacy DNS credential ciphertexts are configured")
+			}
+			encrypted = cloneYAMLNode(value)
+			removeLegacyNode(root, credentialsPath)
+		}
+	}
+	if encrypted == nil {
+		return false, nil
+	}
+	if encrypted.Kind != yaml.ScalarNode || encrypted.Tag != "!!str" || encrypted.Value == "" {
+		return false, fmt.Errorf("legacy DNS credential ciphertext is malformed")
+	}
+	if strings.TrimSpace(nodeString(findConfigNode(root, "server.ssl.letsencrypt.dns_provider"))) == "" {
+		return false, fmt.Errorf("legacy DNS credentials have no provider")
+	}
+	credentialsPath := "server.ssl.letsencrypt.dns_credentials"
+	credentials := findConfigNode(root, credentialsPath)
+	if credentials == nil {
+		credentials = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		setConfigNode(root, credentialsPath, credentials)
+	}
+	if credentials.Kind != yaml.MappingNode || findConfigNode(credentials, "credentials_encrypted") != nil {
+		return false, fmt.Errorf("legacy DNS credential destination is malformed or already occupied")
+	}
+	setConfigNode(credentials, "credentials_encrypted", encrypted)
+	return true, nil
+}
+
+func nodeString(node *yaml.Node) string {
+	if node == nil || node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+		return ""
+	}
+	return node.Value
 }
 
 func extractConfigSecrets(source, destination *yaml.Node, prefix string) bool {

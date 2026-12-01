@@ -209,10 +209,12 @@ func ErrorCodeForStatus(code int) string {
 		return "CONFLICT"
 	case http.StatusUnprocessableEntity:
 		return "UNPROCESSABLE_ENTITY"
+	case http.StatusUnsupportedMediaType:
+		return "UNSUPPORTED_MEDIA_TYPE"
 	case http.StatusTooManyRequests:
 		return "RATE_LIMITED"
 	case http.StatusRequestEntityTooLarge:
-		return "PAYLOAD_TOO_LARGE"
+		return "CONTENT_TOO_LARGE"
 	case http.StatusInternalServerError:
 		return "SERVER_ERROR"
 	case http.StatusBadGateway:

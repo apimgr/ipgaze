@@ -19,7 +19,7 @@ func TestContactCaptchaCSPAddsOnlySelectedProviderHosts(t *testing.T) {
 		{provider: "hcaptcha", want: "*.hcaptcha.com", reject: "www.google.com/recaptcha"},
 		{provider: "simple", reject: "hcaptcha.com"},
 	} {
-		header := SecurityHeaderConfigFromApp(&config.AppConfig{Pages: config.PagesConfig{Contact: config.ContactPageConfig{Captcha: tt.provider}}})
+		header := SecurityHeaderConfigFromApp(&config.AppConfig{Server: config.ServerConfig{Pages: config.PagesConfig{Contact: config.ContactPageConfig{Captcha: tt.provider}}}})
 		var policy strings.Builder
 		for _, directive := range header.CSP.Directives {
 			if directive.Name == "script-src" || directive.Name == "frame-src" || directive.Name == "connect-src" {

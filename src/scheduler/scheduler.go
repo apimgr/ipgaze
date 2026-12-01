@@ -958,7 +958,9 @@ WHERE id = ? AND locked_by = ?
 
 func (s *Scheduler) releaseTimedOutTaskLock(taskID, lockOwner string, result <-chan error, stateWritten <-chan struct{}) {
 	if result != nil {
-		<-result
+		if taskErr := <-result; taskErr != nil {
+			log.Printf("Scheduler: timed-out task %s returned after its lock state was recorded", taskID)
+		}
 	}
 	<-stateWritten
 	db := s.database()
