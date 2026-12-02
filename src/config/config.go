@@ -2187,10 +2187,8 @@ type WebUINotificationsConfig struct {
 
 // EmailNotificationsConfig holds email/SMTP configuration per AI.md PART 17.
 type EmailNotificationsConfig struct {
-	// Enabled is set automatically when SMTP is configured and reachable.
-	Enabled bool           `yaml:"enabled"`
-	SMTP    SMTPSubConfig  `yaml:"smtp"`
-	From    SMTPFromConfig `yaml:"from"`
+	SMTP SMTPSubConfig  `yaml:"smtp"`
+	From SMTPFromConfig `yaml:"from"`
 	// ReplyTo is the Reply-To address. Empty means no Reply-To header.
 	ReplyTo string `yaml:"reply_to"`
 	// Events controls which system events trigger email notifications per AI.md PART 17.
@@ -2207,9 +2205,12 @@ type EmailEventsConfig struct {
 	SSLRenewed       bool `yaml:"ssl_renewed"`
 	SSLRenewalFailed bool `yaml:"ssl_renewal_failed"`
 	SecurityAlert    bool `yaml:"security_alert"`
+	IPBlocked        bool `yaml:"ip_blocked"`
 	SchedulerError   bool `yaml:"scheduler_error"`
 	UpdateAvailable  bool `yaml:"update_available"`
 	UpdateInstalled  bool `yaml:"update_installed"`
+	UpdateFailed     bool `yaml:"update_failed"`
+	UpdateStaged     bool `yaml:"update_staged"`
 }
 
 // SMTPSubConfig holds SMTP connection settings per AI.md PART 17.
@@ -2669,7 +2670,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 					WarningDuration: 5,
 				},
 				Email: EmailNotificationsConfig{
-					Enabled: false,
 					SMTP: SMTPSubConfig{
 						Port: 587,
 						TLS:  "auto",
@@ -2683,9 +2683,12 @@ GeoIP fields are returned when their local databases are available. Port checks 
 						SSLRenewed:       false,
 						SSLRenewalFailed: true,
 						SecurityAlert:    true,
+						IPBlocked:        false,
 						SchedulerError:   true,
 						UpdateAvailable:  false,
 						UpdateInstalled:  true,
+						UpdateFailed:     true,
+						UpdateStaged:     true,
 					},
 				},
 			},
@@ -3125,6 +3128,19 @@ func validateConfig(cfg *AppConfig) {
 	if compression.Level < 1 || compression.Level > 9 {
 		warnConfigReplaced("server.compression.level", compression.Level, def.Server.Compression.Level)
 		compression.Level = def.Server.Compression.Level
+	}
+	smtp := &cfg.Server.Notifications.Email.SMTP
+	if smtp.Port < 1 || smtp.Port > 65535 {
+		warnConfigReplaced("server.notifications.email.smtp.port", smtp.Port, def.Server.Notifications.Email.SMTP.Port)
+		smtp.Port = def.Server.Notifications.Email.SMTP.Port
+	}
+	smtp.TLS = strings.ToLower(strings.TrimSpace(smtp.TLS))
+	if smtp.TLS == "" {
+		smtp.TLS = def.Server.Notifications.Email.SMTP.TLS
+	}
+	if smtp.TLS != "auto" && smtp.TLS != "starttls" && smtp.TLS != "tls" && smtp.TLS != "none" {
+		warnConfigReplaced("server.notifications.email.smtp.tls", smtp.TLS, def.Server.Notifications.Email.SMTP.TLS)
+		smtp.TLS = def.Server.Notifications.Email.SMTP.TLS
 	}
 	webuiNotifications := &cfg.Server.Notifications.WebUI
 	if webuiNotifications.Position == "" {
@@ -5073,9 +5089,12 @@ server:
         ssl_renewed: %t
         ssl_renewal_failed: %t
         security_alert: %t
+        ip_blocked: %t
         scheduler_error: %t
         update_available: %t
         update_installed: %t
+        update_failed: %t
+        update_staged: %t
 
   backup:
     encryption:
@@ -5517,9 +5536,12 @@ data:
 		cfg.Server.Notifications.Email.Events.SSLRenewed,
 		cfg.Server.Notifications.Email.Events.SSLRenewalFailed,
 		cfg.Server.Notifications.Email.Events.SecurityAlert,
+		cfg.Server.Notifications.Email.Events.IPBlocked,
 		cfg.Server.Notifications.Email.Events.SchedulerError,
 		cfg.Server.Notifications.Email.Events.UpdateAvailable,
 		cfg.Server.Notifications.Email.Events.UpdateInstalled,
+		cfg.Server.Notifications.Email.Events.UpdateFailed,
+		cfg.Server.Notifications.Email.Events.UpdateStaged,
 		cfg.Server.Backup.Encryption.Enabled,
 		cfg.Server.Backup.Retention.MaxBackups,
 		cfg.Server.Backup.Retention.KeepWeekly,

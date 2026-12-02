@@ -155,21 +155,21 @@ func TestApplyEnvOverrides_Port(t *testing.T) {
 	}
 }
 
-func TestApplyEnvOverrides_InvalidPort_Ignored(t *testing.T) {
+func TestApplyEnvOverrides_InvalidPort_UsesDefault(t *testing.T) {
 	t.Setenv("SMTP_PORT", "notanumber")
-	cfg := &SMTPConfig{Port: 587}
+	cfg := &SMTPConfig{Port: 465}
 	ApplyEnvOverrides(cfg)
 	if cfg.Port != 587 {
-		t.Errorf("Port = %d, invalid env should be ignored, want 587", cfg.Port)
+		t.Errorf("Port = %d, invalid env should use default 587", cfg.Port)
 	}
 }
 
-func TestApplyEnvOverrides_ZeroPort_Ignored(t *testing.T) {
+func TestApplyEnvOverrides_ZeroPort_UsesDefault(t *testing.T) {
 	t.Setenv("SMTP_PORT", "0")
-	cfg := &SMTPConfig{Port: 587}
+	cfg := &SMTPConfig{Port: 465}
 	ApplyEnvOverrides(cfg)
 	if cfg.Port != 587 {
-		t.Errorf("Port = %d, zero port should be ignored, want 587", cfg.Port)
+		t.Errorf("Port = %d, zero port should use default 587", cfg.Port)
 	}
 }
 
@@ -208,6 +208,15 @@ func TestApplyEnvOverrides_TLS_Empty_NoChange(t *testing.T) {
 	ApplyEnvOverrides(cfg)
 	if cfg.TLS != "starttls" {
 		t.Errorf("TLS changed when env is empty: %q", cfg.TLS)
+	}
+}
+
+func TestApplyEnvOverrides_InvalidTLS_UsesAuto(t *testing.T) {
+	t.Setenv("SMTP_TLS", "plaintext")
+	cfg := &SMTPConfig{TLS: "tls"}
+	ApplyEnvOverrides(cfg)
+	if cfg.TLS != "auto" {
+		t.Fatalf("TLS = %q, invalid env should use default auto", cfg.TLS)
 	}
 }
 

@@ -169,8 +169,11 @@ func ApplyEnvOverrides(cfg *SMTPConfig) {
 		cfg.Host = v
 	}
 	if v := os.Getenv("SMTP_PORT"); v != "" {
-		if p, err := strconv.Atoi(v); err == nil && p > 0 {
+		if p, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && p > 0 && p <= 65535 {
 			cfg.Port = p
+		} else {
+			log.Printf("Warning: invalid SMTP_PORT; using default 587")
+			cfg.Port = 587
 		}
 	}
 	if v := os.Getenv("SMTP_USERNAME"); v != "" {
@@ -181,7 +184,14 @@ func ApplyEnvOverrides(cfg *SMTPConfig) {
 	}
 	// TLS mode: auto | starttls | tls | none (AI.md PART 17).
 	if v := os.Getenv("SMTP_TLS"); v != "" {
-		cfg.TLS = v
+		mode := strings.ToLower(strings.TrimSpace(v))
+		switch mode {
+		case "auto", "starttls", "tls", "none":
+			cfg.TLS = mode
+		default:
+			log.Printf("Warning: invalid SMTP_TLS; using default auto")
+			cfg.TLS = "auto"
+		}
 	}
 	// SMTP_FROM_EMAIL is the spec name (AI.md PART 17 → from.email);
 	// SMTP_FROM is accepted as a backward-compatible alias.

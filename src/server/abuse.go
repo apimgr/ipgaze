@@ -130,15 +130,15 @@ func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.Trust
 							"class": string(class), "count": count, "block_duration": policy.BlockDuration.String(),
 						})
 					}
-					if policy.AutoAlert && onAlert != nil {
-						onAlert(ip.String())
-					}
 				}
 				if flood && policy.AutoBlockIP {
 					expires := time.Now().Add(policy.BlockDuration)
 					if err := persistTemporaryIPBlock(r.Context(), db, ip.String(), expires, count); err != nil {
 						writeAbuseStorageError(w, r, logs, err)
 						return
+					}
+					if policy.AutoAlert && onAlert != nil {
+						onAlert(ip.String())
 					}
 					writeSecurityBlocked(w, r)
 					return

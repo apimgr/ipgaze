@@ -208,14 +208,15 @@ func recoverAndRespond(lm *applog.Manager, rw *recoverResponseWriter, w http.Res
 }
 
 // LangMiddleware detects the request locale using the priority chain from AI.md PART 30:
-// ?lang= query param (sets cookie) → lang cookie → Accept-Language → "en".
+// ?lang= query param → lang cookie → Accept-Language → "en".
 // The resolved locale is stored in the request context for downstream handlers.
 func LangMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lang := i18n.DetectLocale(r)
 
-		// If ?lang= was present and valid, persist as cookie (1 year)
-		if r.Method != http.MethodHead {
+		// A query language is per-response unless this device already accepted
+		// the Preferences cookie category (AI.md PART 16 rule 18).
+		if r.Method != http.MethodHead && preferencesCookieConsent(r) {
 			if q := r.URL.Query().Get("lang"); q != "" && i18n.IsSupported(q) {
 				i18n.SetLangCookie(w, r, q)
 			}
@@ -224,6 +225,21 @@ func LangMiddleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), langContextKey{}, lang)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func preferencesCookieConsent(r *http.Request) bool {
+	cookie, err := r.Cookie("cookie_consent")
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	value, err := url.PathUnescape(cookie.Value)
+	if err != nil {
+		return false
+	}
+	var consent struct {
+		Preferences bool `json:"preferences"`
+	}
+	return json.Unmarshal([]byte(value), &consent) == nil && consent.Preferences
 }
 
 // LangFromContext retrieves the locale resolved by LangMiddleware.

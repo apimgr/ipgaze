@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,10 +184,9 @@ func TestAPIV1HomepageReturnsCanonicalHomepageData(t *testing.T) {
 
 func TestAPIV1CountryHandler(t *testing.T) {
 	log.SetOutput(io.Discard)
-	ts := httptest.NewServer(testServer().Handler())
-	defer ts.Close()
+	handler := testServer().Handler()
 
-	out, status, err := httpGet(ts.URL+"/api/v1/country", "", "curl/1.0")
+	out, status, err := httpGetFromPublicIP(handler, "/api/v1/country", "", "curl/1.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,10 +200,9 @@ func TestAPIV1CountryHandler(t *testing.T) {
 
 func TestAPIV1CityHandler(t *testing.T) {
 	log.SetOutput(io.Discard)
-	ts := httptest.NewServer(testServer().Handler())
-	defer ts.Close()
+	handler := testServer().Handler()
 
-	out, status, err := httpGet(ts.URL+"/api/v1/city", "", "curl/1.0")
+	out, status, err := httpGetFromPublicIP(handler, "/api/v1/city", "", "curl/1.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,10 +216,9 @@ func TestAPIV1CityHandler(t *testing.T) {
 
 func TestAPIV1ASNHandler(t *testing.T) {
 	log.SetOutput(io.Discard)
-	ts := httptest.NewServer(testServer().Handler())
-	defer ts.Close()
+	handler := testServer().Handler()
 
-	out, status, err := httpGet(ts.URL+"/api/v1/asn", "", "curl/1.0")
+	out, status, err := httpGetFromPublicIP(handler, "/api/v1/asn", "", "curl/1.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,8 +235,7 @@ func TestAPIV1ASNHandler(t *testing.T) {
 // for /api/** and reserves raw text for text clients.
 func TestAPIV1ScalarHandlersNegotiate(t *testing.T) {
 	log.SetOutput(io.Discard)
-	ts := httptest.NewServer(testServer().Handler())
-	defer ts.Close()
+	handler := testServer().Handler()
 
 	cases := []struct {
 		path string
@@ -249,7 +246,7 @@ func TestAPIV1ScalarHandlersNegotiate(t *testing.T) {
 		{"/api/v1/asn", `"asn": "AS59795"`},
 	}
 	for _, tc := range cases {
-		out, status, err := httpGet(ts.URL+tc.path, "application/json", "Mozilla/5.0")
+		out, status, err := httpGetFromPublicIP(handler, tc.path, "application/json", "Mozilla/5.0")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -789,6 +786,16 @@ func TestMiddlewareContextHelpers(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		if capturedLang == "" {
 			t.Error("expected lang to be set in context")
+		}
+		if cookies := rec.Result().Cookies(); len(cookies) != 0 {
+			t.Errorf("query language without Preferences consent wrote cookies: %#v", cookies)
+		}
+		consentedReq := httptest.NewRequest(http.MethodGet, "/?lang=es", nil)
+		consentedReq.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
+		consentedRec := httptest.NewRecorder()
+		handler.ServeHTTP(consentedRec, consentedReq)
+		if cookies := consentedRec.Result().Cookies(); len(cookies) != 1 || cookies[0].Name != "lang" || cookies[0].Value != "es" {
+			t.Errorf("query language with Preferences consent cookies = %#v, want lang=es", cookies)
 		}
 		headReq := httptest.NewRequest(http.MethodHead, "/?lang=es", nil)
 		headRec := httptest.NewRecorder()

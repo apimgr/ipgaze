@@ -230,6 +230,10 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	if got := cfg.Server.Notifications.WebUI; got.Position != "top-right" || got.Duration != 3 || got.WarningDuration != 5 {
 		t.Errorf("WebUI notification defaults = %+v, want top-right/3/5", got)
 	}
+	emailEvents := cfg.Server.Notifications.Email.Events
+	if emailEvents.IPBlocked || !emailEvents.UpdateFailed || !emailEvents.UpdateStaged {
+		t.Errorf("email event defaults = %+v, want ip_blocked off and update failure/staging on", emailEvents)
+	}
 	if got := cfg.Server.Database.Cache; got.Enabled || got.Path != "" || got.SyncInterval != "30s" || !got.OfflineMode || got.MaxAge != "1h" {
 		t.Errorf("database cache defaults = %+v, want disabled/auto-path/30s/offline/1h", got)
 	}
@@ -382,6 +386,16 @@ func TestDefaultConfig_I18nDefaults(t *testing.T) {
 	}
 	if strings.Contains(yaml, "fallback_language:") || strings.Contains(yaml, "i18n:\n    enabled:") {
 		t.Error("generated config includes unsupported i18n settings")
+	}
+}
+
+func TestValidateConfig_SMTPPortAndTLS(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Notifications.Email.SMTP.Port = 65536
+	cfg.Server.Notifications.Email.SMTP.TLS = "plaintext"
+	validateConfig(cfg)
+	if got := cfg.Server.Notifications.Email.SMTP; got.Port != 587 || got.TLS != "auto" {
+		t.Fatalf("invalid SMTP settings normalized to %+v, want port 587 and auto TLS", got)
 	}
 }
 
@@ -2362,6 +2376,14 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		if !strings.Contains(yaml, key) {
 			t.Errorf("generateConfigYAML: missing key %q in output", key)
 		}
+	}
+	for _, key := range []string{"ip_blocked: false", "update_failed: true", "update_staged: true"} {
+		if !strings.Contains(yaml, key) {
+			t.Errorf("generated config missing email event setting %q", key)
+		}
+	}
+	if strings.Contains(yaml, "    email:\n      enabled:") {
+		t.Error("generated config contains a global email enabled switch")
 	}
 	for _, obsolete := range []string{"permissions_policy:", "access_format:", "filename:", "server:\n  mcp:", "      enabled: true\n      retry_interval:", "    enabled: true\n    read:"} {
 		if strings.Contains(yaml, obsolete) {

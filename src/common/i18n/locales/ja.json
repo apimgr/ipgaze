@@ -606,6 +606,7 @@
     "save": "保存",
     "consent_heading": "Cookie の同意",
     "consent_intro": "このブラウザーで許可する Cookie のカテゴリーを選択してください。必須 Cookie は常に有効です。",
+    "consent_required": "テーマ、言語、表示設定を保存またはインポートする前に、設定 Cookie を許可してください。",
     "consent_essential_label": "必須 Cookie",
     "consent_preferences_label": "設定 Cookie",
     "consent_analytics_label": "分析 Cookie",

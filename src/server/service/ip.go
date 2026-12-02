@@ -57,9 +57,14 @@ func (s *IPLookupService) Lookup(ip net.IP) (model.IPLookupResponse, error) {
 	}
 
 	ipDecimal := iputil.ToDecimal(ip)
-	country, _ := s.reader.Country(ip)
-	city, _ := s.reader.City(ip)
-	asn, _ := s.reader.ASN(ip)
+	var country geo.Country
+	var city geo.City
+	var asn geo.ASN
+	if !isPrivateOrInternalIP(ip) {
+		country, _ = s.reader.Country(ip)
+		city, _ = s.reader.City(ip)
+		asn, _ = s.reader.ASN(ip)
+	}
 
 	var hostname string
 	if s.lookupAddr != nil {
@@ -103,4 +108,14 @@ func (s *IPLookupService) Lookup(ip net.IP) (model.IPLookupResponse, error) {
 
 	s.cache.Set(ip, resp)
 	return resp, nil
+}
+
+func isPrivateOrInternalIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ipv4 := ip.To4(); ipv4 != nil {
+		ip = ipv4
+	}
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
 }

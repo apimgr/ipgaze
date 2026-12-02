@@ -606,6 +606,7 @@
     "save": "保存",
     "consent_heading": "Cookie 同意",
     "consent_intro": "选择此浏览器允许的 Cookie 类别。必要 Cookie 始终启用。",
+    "consent_required": "请先接受偏好 Cookie，再保存或导入主题、语言或显示设置。",
     "consent_essential_label": "必要 Cookie",
     "consent_preferences_label": "偏好 Cookie",
     "consent_analytics_label": "分析 Cookie",

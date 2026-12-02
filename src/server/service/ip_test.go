@@ -16,11 +16,12 @@ type stubReader struct {
 	city    geo.City
 	asn     geo.ASN
 	empty   bool
+	lookups int
 }
 
-func (s *stubReader) Country(_ net.IP) (geo.Country, error) { return s.country, nil }
-func (s *stubReader) City(_ net.IP) (geo.City, error)       { return s.city, nil }
-func (s *stubReader) ASN(_ net.IP) (geo.ASN, error)         { return s.asn, nil }
+func (s *stubReader) Country(_ net.IP) (geo.Country, error) { s.lookups++; return s.country, nil }
+func (s *stubReader) City(_ net.IP) (geo.City, error)       { s.lookups++; return s.city, nil }
+func (s *stubReader) ASN(_ net.IP) (geo.ASN, error)         { s.lookups++; return s.asn, nil }
 func (s *stubReader) IsEmpty() bool                         { return s.empty }
 
 // stubCache satisfies IPCache in memory.
@@ -140,6 +141,25 @@ func TestLookup_ASNZero(t *testing.T) {
 	}
 	if resp.ASN != "" {
 		t.Errorf("ASN = %q, want empty string when ASN number is 0", resp.ASN)
+	}
+}
+
+func TestLookup_SkipsGeoIPForPrivateAndInternalAddresses(t *testing.T) {
+	for _, value := range []string{"10.1.2.3", "192.168.1.2", "172.20.0.1", "fc00::1", "127.0.0.1", "::1", "169.254.1.2", "fe80::1"} {
+		t.Run(value, func(t *testing.T) {
+			reader := &stubReader{country: geo.Country{Name: "unexpected", ISO: "ZZ"}}
+			svc := NewIPLookupService(reader, newStubCache(), nil)
+			resp, err := svc.Lookup(net.ParseIP(value))
+			if err != nil {
+				t.Fatalf("Lookup error: %v", err)
+			}
+			if reader.lookups != 0 {
+				t.Errorf("GeoIP database lookups = %d, want 0", reader.lookups)
+			}
+			if resp.Country != "" || resp.CountryISO != "" || resp.ASN != "" || resp.City != "" {
+				t.Errorf("private IP GeoIP fields = %#v, want empty", resp)
+			}
+		})
 	}
 }
 

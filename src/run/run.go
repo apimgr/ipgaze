@@ -1004,7 +1004,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Initialize email manager per AI.md PART 17.
 	// Build SMTPConfig from server.notifications.email; apply env var overrides; auto-detect if no host.
 	smtpCfg := email.SMTPConfig{
-		Enabled:  cfg.Server.Notifications.Email.Enabled,
 		Host:     cfg.Server.Notifications.Email.SMTP.Host,
 		Port:     cfg.Server.Notifications.Email.SMTP.Port,
 		Username: cfg.Server.Notifications.Email.SMTP.Username,
@@ -1015,8 +1014,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 	email.ApplyEnvOverrides(&smtpCfg)
 	if smtpCfg.Host == "" {
+		fqdn := cfg.Server.FQDN
+		if fqdn == "" {
+			fqdn = netutil.GetFQDN()
+		}
 		globalIPv4, _ := netutil.FetchPublicIP()
-		if probe, probErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), cfg.Server.FQDN, globalIPv4); probErr == nil {
+		if probe, probErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probErr == nil {
 			smtpCfg.Host = probe.Host
 			smtpCfg.Port = probe.Port
 			log.Printf("email: auto-detected SMTP at %s:%d", probe.Host, probe.Port)
@@ -1031,12 +1034,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			defer emailMgr.Stop()
 			log.Printf("email.configured=true smtp=%s:%d", smtpCfg.Host, smtpCfg.Port)
 		} else {
-			log.Printf("email.configured=false smtp_test_failed=%v", connErr)
+			log.Printf("Warning: email notifications unavailable: SMTP test failed: %v", connErr)
 		}
 	} else {
-		log.Println("email.configured=false no_smtp")
+		log.Println("Warning: email notifications unavailable: no SMTP server found")
 	}
-	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() {
+	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
 			"app_name": projectName, "app_url": cfg.Server.BaseURL,
 			"current_version": Version, "error": startupUpdateErr.Error(),
@@ -1161,7 +1164,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 							"fqdn":     fqdn,
 							"expiry":   notAfter.Format("2006-01-02"),
 						}
-						if daysLeft <= 30 && cfg.Server.Notifications.Email.Events.SSLExpiring {
+						if (daysLeft == 7 || daysLeft == 3 || daysLeft == 1) && cfg.Server.Notifications.Email.Events.SSLExpiring {
 							vars["days"] = fmt.Sprintf("%d", daysLeft)
 							sendOperatorEmail(cfg, emailMgr, "ssl_expiring", vars)
 						} else if daysLeft > 30 && cfg.Server.Notifications.Email.Events.SSLRenewed {
@@ -1360,13 +1363,19 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						if logMgr != nil {
 							logMgr.WriteAuditEvent("", "update.failed", "update", "error", "failure", "", map[string]any{"version": latestVersion, "error": stageErr.Error()})
 						}
-						if emailMgr != nil && emailMgr.IsEnabled() {
+						if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
 							sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{"app_name": projectName, "app_url": cfg.Server.BaseURL, "current_version": Version, "new_version": latestVersion, "channel": branch, "error": stageErr.Error()})
 						}
 						return fmt.Errorf("update staging failed: %w", stageErr)
 					}
 					if logMgr != nil {
 						logMgr.WriteAuditEvent("", "update.staged", "update", "info", "success", "", map[string]any{"version": stagedVersion})
+					}
+					if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateStaged {
+						sendOperatorEmail(cfg, emailMgr, "update_staged", map[string]string{
+							"app_name": projectName, "app_url": cfg.Server.BaseURL,
+							"current_version": Version, "new_version": stagedVersion, "channel": branch,
+						})
 					}
 					_ = os.Remove(failedVersionPath)
 					manager := svc.DetectServiceManager()
@@ -1697,6 +1706,19 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.SetConfigManager(configMgr)
 	srv.SetConfig(cfg)
 	srv.SetEmailManager(emailMgr)
+	srv.SetAbuseAlertHandler(func(clientIP string) {
+		currentCfg := config.Get()
+		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil || !currentCfg.Server.Notifications.Email.Events.IPBlocked {
+			return
+		}
+		sendOperatorEmail(currentCfg, emailMgr, "security_alert", map[string]string{
+			"app_name": projectName,
+			"app_url":  currentCfg.Server.BaseURL,
+			"message":  "IP blocked after detected request flood",
+			"ip":       clientIP,
+			"time":     time.Now().UTC().Format(time.RFC3339),
+		})
+	})
 	// Cache SHA-256 of operator token in memory per AI.md PART 11.
 	// Hash is never written to DB; raw token is stored only in secrets.yml.
 	srv.SetOperatorToken(cfg.Server.Token)
@@ -2104,33 +2126,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if logMgr != nil {
 		limiter.SetLogManager(logMgr)
 	}
-	// AI.md PART 17: security_alert on rate-limit blocks. Debounce per-IP so a
-	// sustained flood doesn't send one email per rejected request.
-	var securityAlertMu sync.Mutex
-	securityAlertLast := make(map[string]time.Time)
-	onRateLimitBlocked := func(clientIP string) {
-		currentCfg := config.Get()
-		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil || !currentCfg.Server.Notifications.Email.Events.SecurityAlert {
-			return
-		}
-		securityAlertMu.Lock()
-		last, seen := securityAlertLast[clientIP]
-		now := time.Now()
-		if seen && now.Sub(last) < 15*time.Minute {
-			securityAlertMu.Unlock()
-			return
-		}
-		securityAlertLast[clientIP] = now
-		securityAlertMu.Unlock()
-		sendOperatorEmail(currentCfg, emailMgr, "security_alert", map[string]string{
-			"app_name": projectName,
-			"app_url":  currentCfg.Server.BaseURL,
-			"message":  "Rate limit exceeded for " + clientIP,
-			"ip":       clientIP,
-			"time":     now.Format(time.RFC3339),
-		})
-	}
-	limiter.OnBlocked = onRateLimitBlocked
+	// AI.md PART 17: rate-limit rejections are logged, never emailed.
 	srv.SetRateLimiter(limiter)
 
 	// Allowlist: trusted IPs that bypass blocklist/rate-limit/geoip (not auth)
@@ -2456,7 +2452,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				newRateConfig.Global = server.RateLimitBucket{Limit: newCfg.Server.RateLimit.GlobalBurst, Window: time.Minute}
 			}
 			newLimiter := server.NewRateLimiter(newRateConfig, trust)
-			newLimiter.OnBlocked = onRateLimitBlocked
 			if logMgr != nil {
 				newLimiter.SetLogManager(logMgr)
 			}
@@ -4366,7 +4361,6 @@ func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir
 		return
 	}
 	smtpCfg := email.SMTPConfig{
-		Enabled:  cfg.Server.Notifications.Email.Enabled,
 		Host:     cfg.Server.Notifications.Email.SMTP.Host,
 		Port:     cfg.Server.Notifications.Email.SMTP.Port,
 		Username: cfg.Server.Notifications.Email.SMTP.Username,
@@ -4377,8 +4371,12 @@ func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir
 	}
 	email.ApplyEnvOverrides(&smtpCfg)
 	if smtpCfg.Host == "" {
+		fqdn := cfg.Server.FQDN
+		if fqdn == "" {
+			fqdn = netutil.GetFQDN()
+		}
 		globalIPv4, _ := netutil.FetchPublicIP()
-		if probe, probeErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), cfg.Server.FQDN, globalIPv4); probeErr == nil {
+		if probe, probeErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probeErr == nil {
 			smtpCfg.Host, smtpCfg.Port = probe.Host, probe.Port
 		}
 	}
@@ -4776,14 +4774,24 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 
 	emailConfig := cfg.Server.Notifications.Email
 	smtpConfig := email.SMTPConfig{
-		Enabled: emailConfig.Enabled, Host: emailConfig.SMTP.Host, Port: emailConfig.SMTP.Port,
+		Host: emailConfig.SMTP.Host, Port: emailConfig.SMTP.Port,
 		Username: emailConfig.SMTP.Username, Password: emailConfig.SMTP.Password, TLS: emailConfig.SMTP.TLS,
 		From: emailConfig.From.Email, FromName: emailConfig.From.Name,
 	}
 	email.ApplyEnvOverrides(&smtpConfig)
 	if smtpConfig.Host == "" {
-		fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.email_smtp_required"))
-		os.Exit(exConfig)
+		fqdn := cfg.Server.FQDN
+		if fqdn == "" {
+			fqdn = netutil.GetFQDN()
+		}
+		globalIPv4, _ := netutil.FetchPublicIP()
+		if probe, probeErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probeErr == nil {
+			smtpConfig.Host, smtpConfig.Port = probe.Host, probe.Port
+			fmt.Printf("SMTP auto-detected at %s:%d\n", probe.Host, probe.Port)
+		} else {
+			fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.email_smtp_required"))
+			os.Exit(exConfig)
+		}
 	}
 	if err := email.TestConnection(smtpConfig); err != nil {
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.email_smtp_failed", "error", err.Error()))

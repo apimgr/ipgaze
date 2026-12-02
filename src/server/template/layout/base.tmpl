@@ -9,6 +9,7 @@
   {{if ne .RequestPath "/server/preferences"}}{{template "consent_banner" .}}{{end}}
   {{template "announcement_banner" .}}
   {{template "header" .}}
+  {{if .ConsentRequired}}<div class="site-banner site-banner-warning" role="status">{{t .Lang "preferences.consent_required"}} <a href="/server/preferences#consent-preferences">{{t .Lang "preferences.consent_preferences_label"}}</a></div>{{end}}
   <div id="offline-indicator" data-js-offline-indicator class="site-banner site-banner-warning" aria-live="polite" hidden></div>
   <!-- iOS Safari never fires beforeinstallprompt (AI.md PART 16 "iOS-Specific
        Considerations"), so #pwa-install-btn opens this native <dialog> with

@@ -606,6 +606,7 @@
     "save": "Salva",
     "consent_heading": "Consenso ai cookie",
     "consent_intro": "Scegli quali categorie di cookie consente questo browser. I cookie essenziali sono sempre attivi.",
+    "consent_required": "Accetta i cookie di preferenza prima di salvare o importare il tema, la lingua o le impostazioni di visualizzazione.",
     "consent_essential_label": "Cookie essenziali",
     "consent_preferences_label": "Cookie di preferenza",
     "consent_analytics_label": "Cookie analitici",

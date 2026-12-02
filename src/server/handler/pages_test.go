@@ -2131,6 +2131,7 @@ func TestServerPreferencesUpdateHandlerClearsLanguageForAutomatic(t *testing.T) 
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("lang=auto"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 	h.ServerPreferencesUpdateHandler(w, req)
 	for _, cookie := range w.Result().Cookies() {
@@ -2150,6 +2151,7 @@ func TestServerPreferencesSyncPostImportsCodeAndRedirects(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences/sync", strings.NewReader("code="+url.QueryEscape(code)))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Referer", "https://example.com/server/preferences/sync")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 	h.ServerPreferencesSyncHandler(w, req)
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/server/preferences/sync" {
@@ -2208,15 +2210,15 @@ func TestServerPreferencesUpdateHandler_IgnoresSyncCodeAndWritesConsent(t *testi
 	w := httptest.NewRecorder()
 	h.ServerPreferencesUpdateHandler(w, req)
 	res := w.Result()
-	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/about" {
-		t.Fatalf("response = %d, location %q; want 303 to /about", res.StatusCode, res.Header.Get("Location"))
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/about?consent_required=1" {
+		t.Fatalf("response = %d, location %q; want 303 with consent notice", res.StatusCode, res.Header.Get("Location"))
 	}
 	cookies := map[string]*http.Cookie{}
 	for _, cookie := range res.Cookies() {
 		cookies[cookie.Name] = cookie
 	}
-	if cookies["theme"] == nil || cookies["theme"].Value != "dark" || cookies[lookupWidgetPreferenceCookie] == nil || cookies[lookupWidgetPreferenceCookie].Value != "asn" {
-		t.Errorf("save did not apply submitted fields independently of code: %#v", cookies)
+	if cookies["theme"] != nil || cookies[lookupWidgetPreferenceCookie] != nil {
+		t.Errorf("preference save bypassed existing-consent gate: %#v", cookies)
 	}
 	if cookies["cookie_consent"] == nil || cookies["ccpa_opt_out"] == nil || cookies["ccpa_opt_out"].Value != "true" {
 		t.Errorf("consent fields were not applied: %#v", cookies)
@@ -2272,6 +2274,7 @@ func TestServerPreferencesUpdateHandler_SetsWidgetPreference(t *testing.T) {
 	h := newTestPagesHandler()
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("ipgaze_pref_widget=city"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 
 	h.ServerPreferencesUpdateHandler(w, req)
@@ -2291,6 +2294,7 @@ func TestAPIV1ServerPreferencesUpdateHandler_AppliesWidgetPreference(t *testing.
 	h := newTestPagesHandler()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"prefs":{"widget":"json"}}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 
 	h.APIV1ServerPreferencesUpdateHandler(w, req)
@@ -2400,6 +2404,7 @@ func TestServerPreferencesImportHandler_ValidValues_SetsCookiesAndRedirects(t *t
 	h.ValidateTheme = testValidateTheme
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?theme=light&lang=fr", nil)
 	req.Header.Set("Referer", "/server/preferences")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 
 	h.ServerPreferencesSyncImportHandler(w, req)
@@ -2452,6 +2457,7 @@ func TestServerPreferencesImportHandler_ViaShortCode(t *testing.T) {
 	h.ValidateTheme = testValidateTheme
 	code := base64.RawURLEncoding.EncodeToString([]byte("theme=light&lang=ja"))
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?code="+code, nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 
 	h.ServerPreferencesSyncImportHandler(w, req)
@@ -2474,6 +2480,7 @@ func TestServerPreferencesImportHandler_PaddedCodeAndDirectValuesWin(t *testing.
 	h := newTestPagesHandler()
 	code := base64.URLEncoding.EncodeToString([]byte("theme=light&ipgaze_pref_widget=city"))
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?code="+url.QueryEscape(code)+"&theme=dark&ipgaze_pref_widget=asn", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 
 	h.ServerPreferencesSyncImportHandler(w, req)
@@ -2490,6 +2497,7 @@ func TestServerPreferencesImportHandler_PaddedCodeAndDirectValuesWin(t *testing.
 func TestServerPreferencesImportHandler_AppliesWidgetPreference(t *testing.T) {
 	h := newTestPagesHandler()
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?ipgaze_pref_widget=asn", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 
 	h.ServerPreferencesSyncImportHandler(w, req)
@@ -2545,6 +2553,7 @@ func TestAPIV1ServerPreferencesSyncImportHandler_ReturnsAppliedValues(t *testing
 func TestAPIV1ServerPreferencesSyncImportHandler_AppliesWidgetAndIgnoresConsent(t *testing.T) {
 	h := newTestPagesHandler()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/sync/import?ipgaze_pref_widget=port&cookie_consent=accepted", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 
 	h.APIV1ServerPreferencesSyncImportHandler(w, req)
@@ -2560,6 +2569,28 @@ func TestAPIV1ServerPreferencesSyncImportHandler_AppliesWidgetAndIgnoresConsent(
 	}
 	if !containsPreference(response.Data.Ignored, "cookie_consent") {
 		t.Errorf("ignored = %#v, want cookie_consent", response.Data.Ignored)
+	}
+}
+
+func TestPreferencesWritesRequireExistingPreferenceConsent(t *testing.T) {
+	h := newTestPagesHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"theme":"light","lang":"fr","prefs":{"widget":"city"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.APIV1ServerPreferencesUpdateHandler(w, req)
+	var response struct {
+		Data PreferencesResponse `json:"data"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || !response.Data.ConsentRequired || len(response.Data.Applied) != 0 || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("response=%d %#v cookies=%#v, want no writes and consent_required", w.Code, response.Data, w.Result().Cookies())
+	}
+	for _, key := range []string{"theme", "lang", lookupWidgetPreferenceCookie} {
+		if !containsPreference(response.Data.Ignored, key) {
+			t.Errorf("ignored=%#v, want %q", response.Data.Ignored, key)
+		}
 	}
 }
 

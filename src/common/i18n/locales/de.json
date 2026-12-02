@@ -606,6 +606,7 @@
     "save": "Speichern",
     "consent_heading": "Cookie-Einwilligung",
     "consent_intro": "Wählen Sie, welche Cookie-Kategorien dieser Browser zulässt. Essenzielle Cookies sind immer aktiv.",
+    "consent_required": "Akzeptieren Sie Präferenz-Cookies, bevor Sie Design, Sprache oder Anzeigeeinstellungen speichern oder importieren.",
     "consent_essential_label": "Essenzielle Cookies",
     "consent_preferences_label": "Präferenz-Cookies",
     "consent_analytics_label": "Analyse-Cookies",

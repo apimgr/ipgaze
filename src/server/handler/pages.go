@@ -170,6 +170,7 @@ type PageData struct {
 	Announcements []config.AnnouncementMessage
 	// ShowConsentBanner is true when the user has not yet acknowledged the cookie consent.
 	ShowConsentBanner bool
+	ConsentRequired   bool
 	// ConsentMessage is the consent banner message text.
 	ConsentMessage string
 	// ConsentPolicyURL is the link shown in the consent banner.
@@ -432,6 +433,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		LanguageName:         nativeLanguageName(lang),
 		Dir:                  dir,
 		RequestPath:          r.URL.Path,
+		ConsentRequired:      r.URL.Query().Get("consent_required") == "1",
 		PageClass:            pageCSSClass(r.URL.Path),
 		ToastPosition:        "top-right",
 		ToastDuration:        3,
@@ -3035,18 +3037,36 @@ func (h *PagesHandler) ServerPreferencesUpdateHandler(w http.ResponseWriter, r *
 		w.WriteHeader(http.StatusSeeOther)
 		return
 	}
+	consentPreferences, _ := consentCategories(r)
+	consentRequired := false
 	if submitted := r.FormValue("theme"); isValidTheme(submitted) {
-		setThemeCookie(w, r, h.Trust, normalizeThemeValue(submitted))
+		if !consentPreferences {
+			consentRequired = true
+		} else {
+			setThemeCookie(w, r, h.Trust, normalizeThemeValue(submitted))
+		}
 	}
 	if submitted := r.FormValue("lang"); submitted != "" {
 		if submitted == "auto" {
-			clearLangPreferenceCookie(w, r, h.Trust)
+			if consentPreferences {
+				clearLangPreferenceCookie(w, r, h.Trust)
+			} else {
+				consentRequired = true
+			}
 		} else if canonical := canonicalPreferenceLanguage(submitted); canonical != "" {
-			setLangPreferenceCookie(w, r, h.Trust, canonical)
+			if consentPreferences {
+				setLangPreferenceCookie(w, r, h.Trust, canonical)
+			} else {
+				consentRequired = true
+			}
 		}
 	}
-	if submitted := r.FormValue(lookupWidgetPreferenceCookie); submitted != "" {
-		setLookupWidgetPreference(w, r, h.Trust, submitted)
+	if submitted := r.FormValue(lookupWidgetPreferenceCookie); validLookupWidget(submitted) {
+		if consentPreferences {
+			setLookupWidgetPreference(w, r, h.Trust, submitted)
+		} else {
+			consentRequired = true
+		}
 	}
 	if r.FormValue("consent_form") == "1" {
 		preferences := isCheckboxChecked(r.FormValue("consent_preferences"))
@@ -3058,9 +3078,23 @@ func (h *PagesHandler) ServerPreferencesUpdateHandler(w http.ResponseWriter, r *
 		}
 	}
 	ref := preferencesRedirectTarget(r, h.Trust)
+	if consentRequired {
+		ref = addRedirectQuery(ref, "consent_required", "1")
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Location", ref)
 	w.WriteHeader(http.StatusSeeOther)
+}
+
+func addRedirectQuery(target, key, value string) string {
+	u, err := url.Parse(target)
+	if err != nil {
+		return target
+	}
+	query := u.Query()
+	query.Set(key, value)
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 func (h *PagesHandler) logConsentUpdated(r *http.Request, preferences, analytics bool) {
@@ -3397,11 +3431,12 @@ func preferencePageRegistry(ctx context.Context) []HubPage {
 // PreferencesResponse is the JSON shape for GET
 // /api/{api_version}/server/preferences.
 type PreferencesResponse struct {
-	Theme   string            `json:"theme"`
-	Lang    string            `json:"lang"`
-	Prefs   map[string]string `json:"prefs"`
-	Applied []string          `json:"applied,omitempty"`
-	Ignored []string          `json:"ignored,omitempty"`
+	Theme           string            `json:"theme"`
+	Lang            string            `json:"lang"`
+	Prefs           map[string]string `json:"prefs"`
+	Applied         []string          `json:"applied,omitempty"`
+	Ignored         []string          `json:"ignored,omitempty"`
+	ConsentRequired bool              `json:"consent_required,omitempty"`
 }
 
 // APIV1ServerPreferencesHandler serves /api/{api_version}/server/preferences (JSON).
@@ -3454,39 +3489,56 @@ func (h *PagesHandler) APIV1ServerPreferencesUpdateHandler(w http.ResponseWriter
 	prefs := currentLookupPreferences(r)
 	appliedNames := []string{}
 	ignored := []string{}
+	consentPreferences, _ := consentCategories(r)
+	consentRequired := false
 	if submitted.Theme != "" {
 		if isValidTheme(submitted.Theme) {
-			theme = submitted.Theme
-			setThemeCookie(w, r, h.Trust, theme)
-			appliedNames = append(appliedNames, "theme")
+			if consentPreferences {
+				theme = submitted.Theme
+				setThemeCookie(w, r, h.Trust, theme)
+				appliedNames = append(appliedNames, "theme")
+			} else {
+				ignored = append(ignored, "theme")
+				consentRequired = true
+			}
 		} else {
 			ignored = append(ignored, "theme")
 		}
 	}
 	if submitted.Lang != "" {
 		if canonical := canonicalPreferenceLanguage(submitted.Lang); canonical != "" {
-			lang = canonical
-			setLangPreferenceCookie(w, r, h.Trust, lang)
-			appliedNames = append(appliedNames, "lang")
+			if consentPreferences {
+				lang = canonical
+				setLangPreferenceCookie(w, r, h.Trust, lang)
+				appliedNames = append(appliedNames, "lang")
+			} else {
+				ignored = append(ignored, "lang")
+				consentRequired = true
+			}
 		} else {
 			ignored = append(ignored, "lang")
 		}
 	}
 	for key, value := range submitted.Prefs {
 		if key == "widget" && validLookupWidget(value) {
-			prefs[key] = value
-			setLookupWidgetPreference(w, r, h.Trust, value)
-			appliedNames = append(appliedNames, lookupWidgetPreferenceCookie)
+			if consentPreferences {
+				prefs[key] = value
+				setLookupWidgetPreference(w, r, h.Trust, value)
+				appliedNames = append(appliedNames, lookupWidgetPreferenceCookie)
+			} else {
+				ignored = append(ignored, lookupWidgetPreferenceCookie)
+				consentRequired = true
+			}
 		} else {
 			ignored = append(ignored, "ipgaze_pref_"+key)
 		}
 	}
-	if len(appliedNames) == 0 {
+	if len(appliedNames) == 0 && !consentRequired {
 		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	SendAPIResponseOK(w, PreferencesResponse{
-		Theme: theme, Lang: lang, Prefs: prefs, Applied: appliedNames, Ignored: ignored,
+		Theme: theme, Lang: lang, Prefs: prefs, Applied: appliedNames, Ignored: ignored, ConsentRequired: consentRequired,
 	}, nil)
 }
 
@@ -3695,14 +3747,21 @@ func (h *PagesHandler) ServerPreferencesSyncHandler(w http.ResponseWriter, r *ht
 			}
 			r.URL.RawQuery = query.Encode()
 			theme, lang, prefs, applied, _ := h.resolvePreferencesImport(r)
-			if containsPreference(applied, "theme") {
+			consentPreferences, _ := consentCategories(r)
+			consentRequired := len(applied) > 0 && !consentPreferences
+			if consentPreferences && containsPreference(applied, "theme") {
 				setThemeCookie(w, r, h.Trust, theme)
 			}
-			if containsPreference(applied, "lang") {
+			if consentPreferences && containsPreference(applied, "lang") {
 				setLangPreferenceCookie(w, r, h.Trust, lang)
 			}
-			if containsPreference(applied, lookupWidgetPreferenceCookie) {
+			if consentPreferences && containsPreference(applied, lookupWidgetPreferenceCookie) {
 				setLookupWidgetPreference(w, r, h.Trust, prefs["widget"])
+			}
+			if consentRequired {
+				query := r.URL.Query()
+				query.Set("consent_required", "1")
+				r.URL.RawQuery = query.Encode()
 			}
 		}
 		target := preferencesRedirectTarget(r, h.Trust)
@@ -3719,8 +3778,10 @@ func (h *PagesHandler) ServerPreferencesSyncHandler(w http.ResponseWriter, r *ht
 
 func (h *PagesHandler) ServerPreferencesSyncImportHandler(w http.ResponseWriter, r *http.Request) {
 	theme, lang, prefs, applied, _ := h.resolvePreferencesImport(r)
+	consentPreferences, _ := consentCategories(r)
+	consentRequired := len(applied) > 0 && !consentPreferences
 	secure := isSecurePreferenceRequest(r, h.Trust)
-	if containsPreference(applied, "theme") {
+	if consentPreferences && containsPreference(applied, "theme") {
 		http.SetCookie(w, &http.Cookie{
 			Name:     "theme",
 			Value:    theme,
@@ -3731,15 +3792,18 @@ func (h *PagesHandler) ServerPreferencesSyncImportHandler(w http.ResponseWriter,
 			Secure:   secure,
 		})
 	}
-	if containsPreference(applied, "lang") {
+	if consentPreferences && containsPreference(applied, "lang") {
 		setLangPreferenceCookie(w, r, h.Trust, lang)
 	}
-	if containsPreference(applied, lookupWidgetPreferenceCookie) {
+	if consentPreferences && containsPreference(applied, lookupWidgetPreferenceCookie) {
 		if value := prefs["widget"]; value != "" {
 			setLookupWidgetPreference(w, r, h.Trust, value)
 		}
 	}
 	ref := preferencesRedirectTarget(r, h.Trust)
+	if consentRequired {
+		ref = addRedirectQuery(ref, "consent_required", "1")
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Location", ref)
 	w.WriteHeader(http.StatusSeeOther)
@@ -3750,11 +3814,12 @@ func (h *PagesHandler) ServerPreferencesSyncImportHandler(w http.ResponseWriter,
 // actually applied (empty string means the corresponding param was missing,
 // unknown, or malformed and was dropped).
 type PreferencesImportResponse struct {
-	Theme   string            `json:"theme"`
-	Lang    string            `json:"lang"`
-	Prefs   map[string]string `json:"prefs"`
-	Applied []string          `json:"applied"`
-	Ignored []string          `json:"ignored"`
+	Theme           string            `json:"theme"`
+	Lang            string            `json:"lang"`
+	Prefs           map[string]string `json:"prefs"`
+	Applied         []string          `json:"applied"`
+	Ignored         []string          `json:"ignored"`
+	ConsentRequired bool              `json:"consent_required,omitempty"`
 }
 
 // APIV1ServerPreferencesSyncImportHandler applies a validated import and
@@ -3762,8 +3827,14 @@ type PreferencesImportResponse struct {
 func (h *PagesHandler) APIV1ServerPreferencesSyncImportHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	theme, lang, prefs, applied, ignored := h.resolvePreferencesImport(r)
+	consentPreferences, _ := consentCategories(r)
+	consentRequired := len(applied) > 0 && !consentPreferences
+	if consentRequired {
+		ignored = append(ignored, applied...)
+		applied = []string{}
+	}
 	secure := isSecurePreferenceRequest(r, h.Trust)
-	if containsPreference(applied, "theme") {
+	if consentPreferences && containsPreference(applied, "theme") {
 		http.SetCookie(w, &http.Cookie{
 			Name:     "theme",
 			Value:    theme,
@@ -3774,15 +3845,15 @@ func (h *PagesHandler) APIV1ServerPreferencesSyncImportHandler(w http.ResponseWr
 			Secure:   secure,
 		})
 	}
-	if containsPreference(applied, "lang") {
+	if consentPreferences && containsPreference(applied, "lang") {
 		setLangPreferenceCookie(w, r, h.Trust, lang)
 	}
-	if containsPreference(applied, lookupWidgetPreferenceCookie) {
+	if consentPreferences && containsPreference(applied, lookupWidgetPreferenceCookie) {
 		if value := prefs["widget"]; value != "" {
 			setLookupWidgetPreference(w, r, h.Trust, value)
 		}
 	}
-	SendAPIResponseOK(w, PreferencesImportResponse{Theme: theme, Lang: lang, Prefs: prefs, Applied: applied, Ignored: ignored}, nil)
+	SendAPIResponseOK(w, PreferencesImportResponse{Theme: theme, Lang: lang, Prefs: prefs, Applied: applied, Ignored: ignored, ConsentRequired: consentRequired}, nil)
 }
 
 func (h *PagesHandler) APIV1ServerPreferencesSyncHandler(w http.ResponseWriter, r *http.Request) {

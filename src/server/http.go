@@ -146,6 +146,7 @@ type Server struct {
 	// source IP (AI.md PART 11 "Reports Endpoint"); nil means unlimited.
 	reportLimiter       *ReportRateLimiter
 	rateLimiter         *RateLimiter
+	abuseAlertHandler   func(string)
 	allowlistLookup     *AllowlistLookup
 	blocklistLookup     *blocklist.Lookup
 	threatLookup        *threat.Lookup
@@ -588,6 +589,12 @@ func (s *Server) SetRateLimiter(rl *RateLimiter) {
 			return "token:" + hex.EncodeToString(hash[:]), true
 		})
 	}
+}
+
+// SetAbuseAlertHandler attaches the optional callback for detected floods
+// that trigger automatic IP blocking. Rate-limit rejections do not use it.
+func (s *Server) SetAbuseAlertHandler(handler func(string)) {
+	s.abuseAlertHandler = handler
 }
 
 func (s *Server) setRateLimitIdentitySecret(rl *RateLimiter) {
@@ -1258,12 +1265,12 @@ func (s *Server) buildHandler() http.Handler {
 	if s.rateLimiter != nil {
 		limits = s.rateLimiter.config
 	}
-	var rateLimiterAlertCallback func(string)
-	if s.rateLimiter != nil {
-		rateLimiterAlertCallback = s.rateLimiter.OnBlocked
-	}
 	policy := AbusePolicyFromConfig(s.config, limits)
-	r.Use(AbuseMiddleware(s.database(), policy, s.getTrust(), s.allowlistLookup, s.logManager, rateLimiterAlertCallback))
+	var abuseBlockedCallback func(string)
+	if policy.AutoBlockIP {
+		abuseBlockedCallback = s.abuseAlertHandler
+	}
+	r.Use(AbuseMiddleware(s.database(), policy, s.getTrust(), s.allowlistLookup, s.logManager, abuseBlockedCallback))
 	r.Use(BlocklistMiddleware(s.blocklistLookup, s.logManager, maxBody))
 	if s.rateLimiter != nil {
 		r.Use(RateLimitMiddleware(s.rateLimiter))

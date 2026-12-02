@@ -281,6 +281,20 @@ func httpGet(url string, acceptMediaType string, userAgent string) (string, int,
 	return string(data), res.StatusCode, nil
 }
 
+func httpGetFromPublicIP(handler http.Handler, path, acceptMediaType, userAgent string) (string, int, error) {
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.RemoteAddr = "198.51.100.8:1234"
+	if acceptMediaType != "" {
+		req.Header.Set("Accept", acceptMediaType)
+	}
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec.Body.String(), rec.Code, nil
+}
+
 func httpGetBearer(url, acceptMediaType, userAgent, token string) (string, int, error) {
 	r, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -340,7 +354,7 @@ func httpPost(url, body string) (*http.Response, string, error) {
 
 func TestCLIHandlers(t *testing.T) {
 	log.SetOutput(io.Discard)
-	s := httptest.NewServer(testServer().Handler())
+	handler := testServer().Handler()
 
 	var tests = []struct {
 		url             string
@@ -349,20 +363,20 @@ func TestCLIHandlers(t *testing.T) {
 		userAgent       string
 		acceptMediaType string
 	}{
-		{s.URL, "127.0.0.1\n", 200, "curl/7.43.0", ""},
-		{s.URL, "127.0.0.1\n", 200, "foo/bar", textMediaType},
-		{s.URL + "/ip", "127.0.0.1\n", 200, "", ""},
-		{s.URL + "/country", "Elbonia\n", 200, "", ""},
-		{s.URL + "/country-iso", "EB\n", 200, "", ""},
-		{s.URL + "/coordinates", "63.416667,10.416667\n", 200, "", ""},
-		{s.URL + "/city", "Bornyasherk\n", 200, "", ""},
-		{s.URL + "/foo", "Not found", 404, "", ""},
-		{s.URL + "/asn", "AS59795\n", 200, "", ""},
-		{s.URL + "/asn-org", "Hosting4Real\n", 200, "", ""},
+		{"/", "198.51.100.8\n", 200, "curl/7.43.0", ""},
+		{"/", "198.51.100.8\n", 200, "foo/bar", textMediaType},
+		{"/ip", "198.51.100.8\n", 200, "", ""},
+		{"/country", "Elbonia\n", 200, "", ""},
+		{"/country-iso", "EB\n", 200, "", ""},
+		{"/coordinates", "63.416667,10.416667\n", 200, "", ""},
+		{"/city", "Bornyasherk\n", 200, "", ""},
+		{"/foo", "Not found", 404, "", ""},
+		{"/asn", "AS59795\n", 200, "", ""},
+		{"/asn-org", "Hosting4Real\n", 200, "", ""},
 	}
 
 	for _, tt := range tests {
-		out, status, err := httpGet(tt.url, tt.acceptMediaType, tt.userAgent)
+		out, status, err := httpGetFromPublicIP(handler, tt.url, tt.acceptMediaType, tt.userAgent)
 		if err != nil {
 			t.Fatal(err)
 		}
