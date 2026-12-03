@@ -99,6 +99,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 | Aqua Security Trivy database registry | Optional OCI vulnerability database source | Disabled by default; when enabled, the last good database remains available if an update fails |
 | Operator-selected mail service | Sends operator notifications and report acknowledgments | Email delivery may be delayed or unavailable while the service is unreachable |
 | Official service | A compatible service available to CLI users | The CLI can be configured to use another compatible server |
+| OpenStreetMap | Shows the approximate GeoIP location on the homepage; when the map loads, the visitor's browser IP address and approximate coordinates are sent to OpenStreetMap | The homepage keeps showing the coordinates without the map; policy: https://operations.osmfoundation.org/policies/tiles/ |
 
 ### Threat model & abuse cases
 
@@ -133,7 +134,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 |----------|----------------|
 | Preserve echoip-compatible request and response behavior | Existing echoip integrations continue to work without changes |
 | Treat GeoIP as a deny-only risk signal | GeoIP is approximate and can be bypassed, so it cannot grant access or replace authentication |
-| Show the OpenStreetMap preview directly on the homepage without a disclosure | The map is an expected GeoIP feature; lazy loading limits the third-party request until the map approaches the viewport |
+| Show the OpenStreetMap preview directly on the homepage without a separate homepage notice | The map is an expected GeoIP feature; the service and data sent are listed on `/server/privacy`, the frame is lazy-loaded, and overlay visitors receive the coordinate fallback |
 | Accept forwarded client addresses only from configured trusted proxies | Untrusted request headers must not let callers impersonate another address |
 | Keep security reports private and support coordinated disclosure | Researchers can report vulnerabilities without publishing sensitive details prematurely |
 
