@@ -225,3 +225,9 @@ follow AI.md PARTS 14 and 32.
 IPGaze does not store public content records. `server.geoip.content_restrictions`
 therefore remains empty; lookup fields are response data, not content IDs, and
 are never masked by country-based content restrictions.
+
+### Page routes
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/server/announcements/dismiss` | `POST` | Dismiss a visible site announcement using a preference cookie and return to the current page. |
