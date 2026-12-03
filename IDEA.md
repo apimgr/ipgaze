@@ -99,7 +99,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 | Aqua Security Trivy database registry | Optional OCI vulnerability database source | Disabled by default; when enabled, the last good database remains available if an update fails |
 | Operator-selected mail service | Sends operator notifications and report acknowledgments | Email delivery may be delayed or unavailable while the service is unreachable |
 | Official service | A compatible service available to CLI users | The CLI can be configured to use another compatible server |
-| OpenStreetMap | Shows the approximate GeoIP location on the homepage; when the map loads, the visitor's browser IP address and approximate coordinates are sent to OpenStreetMap | The homepage keeps showing the coordinates without the map; policy: https://operations.osmfoundation.org/policies/tiles/ |
+| OpenStreetMap | Shows the approximate GeoIP location on the homepage; when its map tile loads, the visitor's browser IP address and origin referrer are sent to OpenStreetMap along with the requested tile coordinates | The homepage keeps showing the coordinates without the map; policy: https://operations.osmfoundation.org/policies/tiles/ |
 
 ### Threat model & abuse cases
 
@@ -134,7 +134,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 |----------|----------------|
 | Preserve echoip-compatible request and response behavior | Existing echoip integrations continue to work without changes |
 | Treat GeoIP as a deny-only risk signal | GeoIP is approximate and can be bypassed, so it cannot grant access or replace authentication |
-| Show the OpenStreetMap preview directly on the homepage without a separate homepage notice | The map is an expected GeoIP feature; the service and data sent are listed on `/server/privacy`, the frame is lazy-loaded, and overlay visitors receive the coordinate fallback |
+| Show the OpenStreetMap preview directly on the homepage without a separate homepage notice | The map is an expected GeoIP feature; the service and data sent are listed on `/server/privacy`, its map tile is lazy-loaded, and overlay visitors receive the coordinate fallback |
 | Accept forwarded client addresses only from configured trusted proxies | Untrusted request headers must not let callers impersonate another address |
 | Keep security reports private and support coordinated disclosure | Researchers can report vulnerabilities without publishing sensitive details prematurely |
 
@@ -226,6 +226,12 @@ follow AI.md PARTS 14 and 32.
 IPGaze does not store public content records. `server.geoip.content_restrictions`
 therefore remains empty; lookup fields are response data, not content IDs, and
 are never masked by country-based content restrictions.
+
+### UI components
+
+| Component | Classes (block and elements) | Variants | States |
+|-----------|------------------------------|----------|--------|
+| GeoIP map preview | `.map-preview`, `.map-tile`, `.map-marker-overlay` | Homepage map tile with location marker; coordinates and view-larger link remain available if the tile fails, while Tor/I2P shows coordinates only | Tile loading, loaded, unavailable; coordinates remain visible when available |
 
 ### Page routes
 
