@@ -1047,6 +1047,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 
 	var updateRestartRequested atomic.Bool
+	var gracefulShutdownRequested atomic.Bool
 	restartRequests := make(chan struct{}, 1)
 	// Initialize the built-in scheduler (AI.md PART 18: always-running, persistent state, catch-up).
 	// Uses Go's standard-library ticker per AI.md PART 18.
@@ -2673,6 +2674,19 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		errChan:          errChan,
 		restartRequested: restartRequests,
 		onReady: func() {
+			hostname, _ := os.Hostname()
+			fqdn := strings.TrimSpace(cfg.Server.FQDN)
+			if fqdn == "" {
+				fqdn = netutil.GetFQDN()
+			}
+			log.Printf("INFO: startup event version=%s mode=%s", Version, cfg.Server.Mode)
+			if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.Startup {
+				sendOperatorEmail(cfg, emailMgr, "startup", map[string]string{
+					"app_name": projectName, "app_url": cfg.Server.BaseURL, "fqdn": fqdn,
+					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
+					"timestamp": time.Now().UTC().Format(time.RFC3339),
+				})
+			}
 			if sched != nil {
 				if err := sched.Start(); err != nil {
 					log.Printf("Warning: start scheduler: %v", err)
@@ -2753,7 +2767,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				}
 			}
 		},
-		onShutdown: func() {
+		onShutdown: func(cause error) {
+			gracefulShutdownRequested.Store(cause == nil)
 			log.Println("Received shutdown signal or cancellation; draining server gracefully...")
 			if logMgr != nil {
 				logMgr.WriteServer("info", "received shutdown signal or cancellation")
@@ -2765,6 +2780,25 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		},
 		cleanup: func(ctx context.Context) error {
+			hostname, _ := os.Hostname()
+			fqdn := strings.TrimSpace(cfg.Server.FQDN)
+			if fqdn == "" {
+				fqdn = netutil.GetFQDN()
+			}
+			reason := "signal"
+			if updateRestartRequested.Load() {
+				reason = "update restart"
+			}
+			if gracefulShutdownRequested.Load() {
+				log.Printf("INFO: shutdown event reason=%s version=%s", reason, Version)
+			}
+			if gracefulShutdownRequested.Load() && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.Shutdown {
+				sendOperatorEmailWithTimeout(cfg, emailMgr, "shutdown", map[string]string{
+					"app_name": projectName, "app_url": cfg.Server.BaseURL, "fqdn": fqdn,
+					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
+					"reason": reason, "timestamp": time.Now().UTC().Format(time.RFC3339),
+				}, 5*time.Second)
+			}
 			stopConfigWatch()
 			trustCancel()
 			var cleanupErr error
@@ -7235,6 +7269,20 @@ func sendOperatorEmail(cfg *config.AppConfig, emailMgr *email.EmailManager, temp
 		return false
 	}
 	return true
+}
+
+func sendOperatorEmailWithTimeout(cfg *config.AppConfig, emailMgr *email.EmailManager, templateName string, vars map[string]string, timeout time.Duration) bool {
+	result := make(chan bool, 1)
+	go func() { result <- sendOperatorEmail(cfg, emailMgr, templateName, vars) }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case sent := <-result:
+		return sent
+	case <-timer.C:
+		log.Printf("Warning: %s notification exceeded %s send timeout", templateName, timeout)
+		return false
+	}
 }
 
 // readUpdateNotifiedVersion returns the version the update_available event was

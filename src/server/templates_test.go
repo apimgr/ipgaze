@@ -8,6 +8,22 @@ import (
 	"testing"
 )
 
+func TestTemplateFuncMap_LocationMapURL(t *testing.T) {
+	fn, ok := templateFuncMap("stamp")["locationMapURL"].(func(float64, float64) string)
+	if !ok {
+		t.Fatal("locationMapURL not registered or has unexpected signature")
+	}
+	got := fn(0, -73.5)
+	want := "https://www.openstreetmap.org/export/embed.html?bbox=-73.600000,-0.100000,-73.400000,0.100000&layer=mapnik&marker=0.000000,-73.500000"
+	if got != want {
+		t.Fatalf("locationMapURL() = %q, want %q", got, want)
+	}
+	got = fn(90, 180)
+	if !strings.Contains(got, "bbox=179.900000,89.900000,180.000000,90.000000") {
+		t.Fatalf("locationMapURL() did not clamp bounds: %q", got)
+	}
+}
+
 // TestTemplateFuncMap_MarkdownToHTML covers the markdownToHTML template func
 // used by privacy.tmpl (AI.md PART 16 "/server/privacy") to render
 // operator-supplied Markdown content blocks.

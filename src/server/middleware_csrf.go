@@ -66,7 +66,7 @@ func DefaultCSRFConfig() CSRFConfig {
 			"/server/consent",
 			// Announcement dismiss — public endpoint, sets only a non-sensitive preference
 			// cookie. Cross-site forging this has no impact.
-			"/announcements/dismiss",
+			"/server/announcements/dismiss",
 		},
 	}
 }

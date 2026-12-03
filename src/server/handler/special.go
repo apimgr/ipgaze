@@ -31,8 +31,8 @@ type SpecialHandler struct {
 	// TorContactEmail is the contact email from server.tor.contact_email (AI.md PART 12).
 	// Shown only on Tor responses; never falls back to the clearnet contact email.
 	TorContactEmail string
-	// SecurityContact is web.security.contact (AI.md PART 11): the mailto: CC
-	// address used in security.txt's Contact: line.
+	// SecurityContact is the public security contact resolved from
+	// server.contact.security.email. Empty omits the mailto Contact line.
 	SecurityContact string
 	// SecurityReportURL is the repository's private vulnerability reporting URL.
 	SecurityReportURL   string
@@ -185,9 +185,6 @@ func (h *SpecialHandler) SecurityTxtHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	contact := h.SecurityContact
-	if contact == "" {
-		contact = "security@apimgr.us"
-	}
 	if h.SecurityReportURL != "" {
 		_, _ = fmt.Fprintln(w, "Contact: "+h.SecurityReportURL)
 	}
@@ -196,7 +193,9 @@ func (h *SpecialHandler) SecurityTxtHandler(w http.ResponseWriter, r *http.Reque
 			_, _ = fmt.Fprintf(w, "Contact: %s/server/contact?security_id=%s\n", h.OfficialSite, securityID)
 		}
 	}
-	_, _ = fmt.Fprintln(w, "Contact: mailto:"+contact)
+	if contact != "" {
+		_, _ = fmt.Fprintln(w, "Contact: mailto:"+contact)
+	}
 	_, _ = fmt.Fprintln(w, "Expires: "+expires)
 	if h.hasPGPKey() {
 		_, _ = fmt.Fprintf(w, "Encryption: %s/.well-known/pgp-key.asc\n", h.OfficialSite)
@@ -548,7 +547,11 @@ Authentication: None required for public endpoints
 	cfg := config.Get()
 	if cfg != nil {
 		apiContact := cfg.Server.Contact.General.Email
-		securityContact := cfg.Server.Contact.Security.Email
+		fqdn := strings.TrimSpace(cfg.Server.FQDN)
+		if fqdn == "" {
+			fqdn = netutil.GetFQDN()
+		}
+		securityContact := config.ResolvePublicSecurityContact(cfg, fqdn)
 		content += "Read rate limit: " + llmsReadRateLimit(cfg) + "\n"
 		content += "MCP: " + strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/") + "/mcp (Streamable HTTP; Bearer token required)\n\n"
 		content += "## Contact\nAPI issues: " + llmsContact(apiContact) + "\nSecurity: " + llmsContact(securityContact) + "\n"

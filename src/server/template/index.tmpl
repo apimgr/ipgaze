@@ -233,12 +233,15 @@
       {{ if or .Latitude .Longitude }}
       <section class="section-card" aria-labelledby="home-map-heading">
         <h2 id="home-map-heading">{{ t .Lang "index.map_title" }}</h2>
-        <a
-          href="https://www.openstreetmap.org/?mlat={{ .Latitude }}&amp;mlon={{ .Longitude }}#map=10/{{ .Latitude }}/{{ .Longitude }}"
-          target="_blank"
-          rel="noopener noreferrer"
-          >{{ t .Lang "index.map_view_larger" }}</a
-        >
+        <iframe
+          title="{{ t .Lang "index.map_title" }}"
+          src="{{ locationMapURL .Latitude .Longitude }}"
+          loading="lazy"
+          referrerpolicy="no-referrer"
+          width="100%"
+          height="280"
+        ></iframe>
+        <p><a href="https://www.openstreetmap.org/?mlat={{ .Latitude }}&amp;mlon={{ .Longitude }}#map=10/{{ .Latitude }}/{{ .Longitude }}" target="_blank" rel="noopener noreferrer">{{ t .Lang "index.map_view_larger" }}</a></p>
       </section>
       {{ end }}
       {{range .Homepage.Sections}}

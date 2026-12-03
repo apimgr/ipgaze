@@ -217,7 +217,7 @@ func LangMiddleware(next http.Handler) http.Handler {
 		// A query language is per-response unless this device already accepted
 		// the Preferences cookie category (AI.md PART 16 rule 18).
 		if r.Method != http.MethodHead && preferencesCookieConsent(r) {
-			if q := r.URL.Query().Get("lang"); q != "" && i18n.IsSupported(q) {
+			if q := r.URL.Query().Get("lang"); q != "" && i18n.IsEnabled(q) {
 				i18n.SetLangCookie(w, r, q)
 			}
 		}

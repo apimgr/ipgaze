@@ -133,7 +133,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 |----------|----------------|
 | Preserve echoip-compatible request and response behavior | Existing echoip integrations continue to work without changes |
 | Treat GeoIP as a deny-only risk signal | GeoIP is approximate and can be bypassed, so it cannot grant access or replace authentication |
-| Show the OpenStreetMap preview directly on the homepage | The map is an expected GeoIP feature; lazy loading limits the third-party request until the map approaches the viewport |
+| Show the OpenStreetMap preview directly on the homepage without a disclosure | The map is an expected GeoIP feature; lazy loading limits the third-party request until the map approaches the viewport |
 | Accept forwarded client addresses only from configured trusted proxies | Untrusted request headers must not let callers impersonate another address |
 | Keep security reports private and support coordinated disclosure | Researchers can report vulnerabilities without publishing sensitive details prematurely |
 

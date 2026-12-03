@@ -469,32 +469,29 @@ func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 
 func TestDefaultHandler(t *testing.T) {
 	log.SetOutput(io.Discard)
-	ts := httptest.NewServer(testServer().Handler())
-	defer ts.Close()
-
-	req, err := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	app := testServer()
+	handler := app.Handler()
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	req.RemoteAddr = "198.51.100.10:12345"
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible browser)")
 	req.AddCookie(&http.Cookie{Name: "ipgaze_pref_widget", Value: "city"})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	body := response.Body.Bytes()
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("status = %d, want 200", resp.StatusCode)
+	if response.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", response.Code)
 	}
 	if !strings.Contains(string(body), "html") {
 		t.Errorf("expected HTML response, got: %s", string(body)[:min(200, len(body))])
 	}
 	if !strings.Contains(string(body), `data-widget="city"`) {
 		t.Errorf("landing page did not honor the widget preference: %s", string(body)[:min(500, len(body))])
+	}
+	mapURL := `src="https://www.openstreetmap.org/export/embed.html?bbox=10.316667,63.316667,10.516667,63.516667&amp;layer=mapnik&amp;marker=63.416667,10.416667"`
+	if !strings.Contains(string(body), mapURL) || !strings.Contains(string(body), `loading="lazy"`) {
+		t.Errorf("landing page did not render the lazy GeoIP map preview: %s", string(body)[:min(1200, len(body))])
 	}
 }
 

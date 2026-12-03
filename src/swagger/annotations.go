@@ -632,7 +632,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/server/preferences/sync", method: "get", id: "server_preferences_sync", tagSlug: "pages", okSlug: "html_page", content: negotiatedPreferences(), Handler: h.ServerPreferencesSync},
 		{path: "/server/preferences/sync", method: "post", id: "server_preferences_sync_post", tagSlug: "pages", okSlug: "redirect", statusOK: "303", bodySlug: "preferences_sync", bodySchema: &Schema{Type: "object", Properties: map[string]Schema{"code": {Type: "string"}}}, bodyMediaType: "application/x-www-form-urlencoded", bodyOptional: true, Handler: h.ServerPreferencesSyncPost},
 		{path: "/server/preferences/sync/import", method: "get", id: "server_preferences_sync_import", tagSlug: "pages", params: prefsQuery, okSlug: "redirect", statusOK: "303", Handler: h.ServerPreferencesSyncImport},
-		{path: "/announcements/dismiss", method: "post", id: "announcements_dismiss", tagSlug: "pages", okSlug: "redirect", content: htmlPage(), statusOK: "303", bodySlug: "dismiss", bodySchema: &Schema{Type: "object"}, Handler: h.Dismiss},
+		{path: "/server/announcements/dismiss", method: "post", id: "announcements_dismiss", tagSlug: "pages", okSlug: "redirect", content: htmlPage(), statusOK: "303", bodySlug: "dismiss", bodySchema: &Schema{Type: "object"}, Handler: h.Dismiss},
 
 		{path: "/api/v1", runtimePath: "/api/v1/", method: "get", id: "v1_info", tagSlug: "api_v1", params: ipQuery, okSlug: "ip_info", content: jsonRef("IPResponse"), Response: model.IPLookupResponse{}, Handler: h.Info},
 		{path: "/api/v1/homepage", method: "get", id: "v1_homepage", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.HomepageEnvelope{}, Handler: h.Homepage},
@@ -958,7 +958,7 @@ func generatePathsForRegistry(lang string, registeredRoutes func() []Route) map[
 	}
 	var routes []Route
 	for _, route := range routeRegistry(lang) {
-		managedRuntime := strings.HasPrefix(route.Path, "/api/") || route.OperationID == "mcpRootAlias" || route.Path == "/server" || strings.HasPrefix(route.Path, "/server/") || route.Path == "/announcements/dismiss" || route.OperationID == "healthzRoot" || route.tagSlug == "ip_lookup" || route.tagSlug == "geoip" || route.tagSlug == "port_check"
+		managedRuntime := strings.HasPrefix(route.Path, "/api/") || route.OperationID == "mcpRootAlias" || route.Path == "/server" || strings.HasPrefix(route.Path, "/server/") || route.OperationID == "healthzRoot" || route.tagSlug == "ip_lookup" || route.tagSlug == "geoip" || route.tagSlug == "port_check"
 		switch route.OperationID {
 		case "locales", "static", "themeCss", "brandingLogo", "cliBinary", "robotsTxt", "sitemap", "atomFeed", "rssFeed", "favicon", "wkSecurityTxt", "wkPgpKey", "llmsTxt", "wkLlmsTxt", "manifest", "serviceWorker":
 			managedRuntime = true

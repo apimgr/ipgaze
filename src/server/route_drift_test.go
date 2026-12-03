@@ -206,7 +206,7 @@ func readRouteInventory(filename string, idea bool) (routes map[string]bool, ret
 			continue
 		}
 		if idea && strings.HasPrefix(line, "### ") {
-			inIdeaRoutes = line == "### API routes"
+			inIdeaRoutes = line == "### API routes" || line == "### Page routes"
 			continue
 		}
 		if !idea && strings.HasPrefix(line, "#") {
@@ -217,7 +217,7 @@ func readRouteInventory(filename string, idea bool) (routes map[string]bool, ret
 		}
 		if !idea {
 			for _, operation := range []string{
-				"POST /announcements/dismiss", "POST /server/ccpa", "POST /server/consent", "POST /server/contact",
+				"POST /server/announcements/dismiss", "POST /server/ccpa", "POST /server/consent", "POST /server/contact",
 			} {
 				if strings.Contains(line, operation) {
 					addInlineOperations(routes, operation)

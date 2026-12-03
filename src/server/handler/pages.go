@@ -144,6 +144,28 @@ func NewPagesHandler(version, buildDate string, trust *netutil.TrustResolver, re
 	}
 }
 
+func (h *PagesHandler) resolveContactRole(role string) config.ResolvedContact {
+	if h.Config == nil {
+		return config.ResolvedContact{}
+	}
+	fqdn := strings.TrimSpace(h.Config.Server.FQDN)
+	if fqdn == "" {
+		fqdn = netutil.GetFQDN()
+	}
+	return config.ResolveContactRoleForFQDN(h.Config, role, fqdn)
+}
+
+func (h *PagesHandler) publicSecurityContact() string {
+	if h.Config == nil {
+		return ""
+	}
+	fqdn := strings.TrimSpace(h.Config.Server.FQDN)
+	if fqdn == "" {
+		fqdn = netutil.GetFQDN()
+	}
+	return config.ResolvePublicSecurityContact(h.Config, fqdn)
+}
+
 // PageData is the template context for simple public pages.
 type PageData struct {
 	Lang                 string
@@ -548,8 +570,8 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		}
 	}
 	if h.Config != nil {
-		data.ContactEmail = config.ResolveContactRole(h.Config, "general").Email
-		data.SecurityEmail = config.ResolveContactRole(h.Config, "security").Email
+		data.ContactEmail = h.resolveContactRole("general").Email
+		data.SecurityEmail = h.publicSecurityContact()
 		abuse := h.Config.Server.Contact.Abuse.Email
 		if abuse == "" {
 			abuse = h.Config.Server.Contact.General.Email
@@ -2234,7 +2256,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	if err != nil {
 		return "", err
 	}
-	resolved := config.ResolveContactRole(h.Config, "security")
+	resolved := h.resolveContactRole("security")
 	appURL := strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/")
 	statusURL := appURL + "/server/security/report/" + url.PathEscape(trackingID) + "?token=" + url.QueryEscape(accessToken)
 	ackSubject, ackBody := "", ""
@@ -2438,13 +2460,13 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 		return
 	}
 	role := "abuse"
-	resolved := config.ResolveContactRole(h.Config, role)
+	resolved := h.resolveContactRole(role)
 	if req.Type == "privacy" {
 		role = "dpo"
 		resolved = config.ResolvedContact{Email: strings.TrimSpace(h.Config.Server.Contact.DPO.Email)}
 		if resolved.Email == "" {
 			role = "general"
-			resolved = config.ResolveContactRole(h.Config, role)
+			resolved = h.resolveContactRole(role)
 		}
 	}
 	appURL := "https://" + h.Config.Server.FQDN
@@ -3861,7 +3883,7 @@ func (h *PagesHandler) APIV1ServerPreferencesSyncHandler(w http.ResponseWriter, 
 	SendAPIResponseOK(w, PreferencesExportResponse(h.buildPreferencesExport(r)), nil)
 }
 
-// DismissAnnouncementHandler handles POST /announcements/dismiss.
+// DismissAnnouncementHandler handles POST /server/announcements/dismiss.
 // Appends the given announcement ID to the "dismissed_announcements" cookie.
 // JS path: responds 204 No Content so JS can remove the banner without a page reload.
 // No-JS path: detects text/html Accept header and redirects (PRG pattern) back to referrer.

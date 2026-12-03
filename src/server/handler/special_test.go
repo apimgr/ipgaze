@@ -56,6 +56,7 @@ func TestRobotsTxtHandler(t *testing.T) {
 
 func TestSecurityTxtHandler(t *testing.T) {
 	h := NewSpecialHandler("https://mysite.example")
+	h.SecurityContact = "security@mysite.example"
 	req := httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil)
 	w := httptest.NewRecorder()
 
@@ -78,6 +79,15 @@ func TestSecurityTxtHandler(t *testing.T) {
 	}
 	if !strings.Contains(body, "https://mysite.example") {
 		t.Errorf("body missing canonical URL with OfficialSite: %q", body)
+	}
+}
+
+func TestSecurityTxtHandlerOmitsEmptySecurityContact(t *testing.T) {
+	h := NewSpecialHandler("https://mysite.example")
+	w := httptest.NewRecorder()
+	h.SecurityTxtHandler(w, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
+	if strings.Contains(w.Body.String(), "Contact: mailto:") {
+		t.Fatalf("security.txt published a mailto contact when the public security email is empty: %s", w.Body.String())
 	}
 }
 

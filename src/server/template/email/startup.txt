@@ -9,6 +9,8 @@ Subject: {subject}
 
 {label_current_version} {version}
 {label_mode} {mode}
+FQDN: {fqdn}
+Hostname: {hostname}
 
 {action}
 

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/email"
@@ -1902,7 +1903,7 @@ func TestCCPAHandler_HTMLAccept_RedirectsToReferer(t *testing.T) {
 
 func TestDismissAnnouncementHandler_NewID(t *testing.T) {
 	h := newTestPagesHandler()
-	req := httptest.NewRequest(http.MethodPost, "/announcements/dismiss", strings.NewReader("id=ann-1"))
+	req := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader("id=ann-1"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w := httptest.NewRecorder()
 
@@ -1929,7 +1930,7 @@ func TestDismissAnnouncementHandler_NewID(t *testing.T) {
 
 func TestDismissAnnouncementHandler_AppendsToPrior(t *testing.T) {
 	h := newTestPagesHandler()
-	req := httptest.NewRequest(http.MethodPost, "/announcements/dismiss", strings.NewReader("id=ann-2"))
+	req := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader("id=ann-2"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "ann-1"})
 	w := httptest.NewRecorder()
@@ -1954,7 +1955,7 @@ func TestDismissAnnouncementHandler_AppendsToPrior(t *testing.T) {
 
 func TestDismissAnnouncementHandler_NoDuplicates(t *testing.T) {
 	h := newTestPagesHandler()
-	req := httptest.NewRequest(http.MethodPost, "/announcements/dismiss", strings.NewReader("id=ann-1"))
+	req := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader("id=ann-1"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "ann-1"})
 	w := httptest.NewRecorder()
@@ -1980,7 +1981,7 @@ func TestDismissAnnouncementHandler_NoDuplicates(t *testing.T) {
 
 func TestDismissAnnouncementHandler_EmptyID(t *testing.T) {
 	h := newTestPagesHandler()
-	req := httptest.NewRequest(http.MethodPost, "/announcements/dismiss", strings.NewReader("id="))
+	req := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader("id="))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w := httptest.NewRecorder()
 
@@ -1994,7 +1995,7 @@ func TestDismissAnnouncementHandler_EmptyID(t *testing.T) {
 
 func TestDismissAnnouncementHandler_MethodNotAllowed(t *testing.T) {
 	h := newTestPagesHandler()
-	req := httptest.NewRequest(http.MethodGet, "/announcements/dismiss", nil)
+	req := httptest.NewRequest(http.MethodGet, "/server/announcements/dismiss", nil)
 	w := httptest.NewRecorder()
 
 	h.DismissAnnouncementHandler(w, req)
@@ -2453,6 +2454,8 @@ func TestServerPreferencesImportHandler_InvalidValues_DroppedNotDefaulted(t *tes
 }
 
 func TestServerPreferencesImportHandler_ViaShortCode(t *testing.T) {
+	i18n.SetLanguageConfig("en", i18n.SupportedLocales)
+	t.Cleanup(func() { i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"}) })
 	h := newTestPagesHandler()
 	h.ValidateTheme = testValidateTheme
 	code := base64.RawURLEncoding.EncodeToString([]byte("theme=light&lang=ja"))
@@ -2527,6 +2530,8 @@ func TestServerPreferencesImportHandler_MalformedCode_NoCookiesSet(t *testing.T)
 }
 
 func TestAPIV1ServerPreferencesSyncImportHandler_ReturnsAppliedValues(t *testing.T) {
+	i18n.SetLanguageConfig("en", i18n.SupportedLocales)
+	t.Cleanup(func() { i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"}) })
 	h := newTestPagesHandler()
 	h.ValidateTheme = testValidateTheme
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/sync/import?theme=auto&lang=zh", nil)

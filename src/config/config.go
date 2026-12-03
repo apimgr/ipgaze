@@ -604,6 +604,9 @@ type WebhookTransport struct {
 // applying the fallback chains in AI.md PART 12 → "Resolution Order Per
 // Role". Each field falls back independently, not the entry as a whole.
 func ResolveContactRole(cfg *AppConfig, role string) ResolvedContact {
+	if cfg == nil {
+		return ResolvedContact{}
+	}
 	c := cfg.Server.Contact
 	switch role {
 	case "admin":
@@ -617,6 +620,46 @@ func ResolveContactRole(cfg *AppConfig, role string) ResolvedContact {
 	default:
 		return ResolvedContact{}
 	}
+}
+
+// ResolveContactRoleForFQDN resolves a contact role and expands the canonical
+// security mailbox default with the effective public hostname.
+func ResolveContactRoleForFQDN(cfg *AppConfig, role, fqdn string) ResolvedContact {
+	resolved := ResolveContactRole(cfg, role)
+	if role != "security" || resolved.Email != "security@{fqdn}" {
+		return resolved
+	}
+	fqdn = strings.TrimSpace(fqdn)
+	if fqdn == "" && cfg != nil {
+		fqdn = strings.TrimSpace(cfg.Server.FQDN)
+	}
+	if fqdn != "" {
+		resolved.Email = "security@" + fqdn
+		return resolved
+	}
+	copy := *cfg
+	copy.Server.Contact.Security.Email = ""
+	return ResolveContactRole(&copy, role)
+}
+
+// ResolvePublicSecurityContact returns the configured public security contact.
+// An explicitly empty address remains empty and never exposes the admin role.
+func ResolvePublicSecurityContact(cfg *AppConfig, fqdn string) string {
+	if cfg == nil {
+		return ""
+	}
+	email := strings.TrimSpace(cfg.Server.Contact.Security.Email)
+	if email != "security@{fqdn}" {
+		return email
+	}
+	fqdn = strings.TrimSpace(fqdn)
+	if fqdn == "" {
+		fqdn = strings.TrimSpace(cfg.Server.FQDN)
+	}
+	if fqdn == "" {
+		return ""
+	}
+	return "security@" + fqdn
 }
 
 // resolveContactChain walks entries in priority order, filling each field of
@@ -2566,7 +2609,7 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"},
 				AutoBlockIP:  true, AutoAlert: true,
 			}},
-			Contact:  ContactConfig{},
+			Contact:  ContactConfig{Security: ContactEntry{Email: "security@{fqdn}"}},
 			Tracking: TrackingConfig{},
 			Privacy: PrivacyConfig{
 				Content: builtinPrivacy,

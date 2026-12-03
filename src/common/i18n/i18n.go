@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -48,6 +49,53 @@ var localeRegistry = []LocaleSpec{
 
 var translationPlaceholderPattern = regexp.MustCompile(`\{[a-zA-Z][a-zA-Z0-9_]*\}`)
 var forbiddenTranslationFormatPattern = regexp.MustCompile(`%(?:[-+#0 ]*)?[0-9]*(?:\.[0-9]+)?[sd]|\{[0-9]+\}`)
+
+var languageConfig = struct {
+	sync.RWMutex
+	available       map[string]struct{}
+	defaultLanguage string
+}{
+	available:       map[string]struct{}{"en": {}, "es": {}, "fr": {}, "de": {}, "it": {}, "ar": {}},
+	defaultLanguage: "en",
+}
+
+// SetLanguageConfig applies the server's runtime language settings. Unknown
+// locales are discarded, and English remains the final fallback.
+func SetLanguageConfig(defaultLanguage string, available []string) {
+	allowed := make(map[string]struct{}, len(available))
+	for _, code := range available {
+		if IsSupported(code) {
+			allowed[code] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		allowed = map[string]struct{}{"en": {}, "es": {}, "fr": {}, "de": {}, "it": {}, "ar": {}}
+	}
+	if !IsSupported(defaultLanguage) {
+		defaultLanguage = "en"
+	}
+	if _, ok := allowed[defaultLanguage]; !ok {
+		defaultLanguage = "en"
+	}
+	languageConfig.Lock()
+	languageConfig.available = allowed
+	languageConfig.defaultLanguage = defaultLanguage
+	languageConfig.Unlock()
+}
+
+// IsEnabled reports whether a compiled locale is enabled by server config.
+func IsEnabled(code string) bool {
+	languageConfig.RLock()
+	defer languageConfig.RUnlock()
+	_, ok := languageConfig.available[code]
+	return ok
+}
+
+func defaultLanguage() string {
+	languageConfig.RLock()
+	defer languageConfig.RUnlock()
+	return languageConfig.defaultLanguage
+}
 
 // SupportedLocales lists all locales compiled into the binary, derived from
 // the registry so consumers do not maintain an independent language list.
@@ -196,7 +244,9 @@ type LanguageOption struct {
 func AvailableLanguages() []LanguageOption {
 	opts := make([]LanguageOption, 0, len(SupportedLocales))
 	for _, locale := range localeRegistry {
-		opts = append(opts, LanguageOption{Code: locale.Code, NativeName: locale.NativeName})
+		if IsEnabled(locale.Code) {
+			opts = append(opts, LanguageOption{Code: locale.Code, NativeName: locale.NativeName})
+		}
 	}
 	return opts
 }
@@ -204,38 +254,89 @@ func AvailableLanguages() []LanguageOption {
 // ParseLocale parses an Accept-Language header or language tag and returns
 // the best matching supported locale, defaulting to "en".
 func ParseLocale(s string) string {
+	if locale, ok := parseLocaleCandidate(s); ok {
+		return locale
+	}
+	return "en"
+}
+
+func parseLocaleCandidate(s string) (string, bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	// Normalise region subtags: en-US → en, zh-Hant → zh
 	if idx := strings.IndexAny(s, "-_"); idx > 0 {
 		s = s[:idx]
 	}
 	if IsSupported(s) {
-		return s
+		return s, true
 	}
-	return "en"
+	return "", false
 }
 
 // DetectLocale resolves the locale from the HTTP request using the
 // fallback chain: ?lang= → lang cookie → Accept-Language → "en".
 func DetectLocale(r *http.Request) string {
 	// 1. Query parameter
-	if q := r.URL.Query().Get("lang"); q != "" && IsSupported(q) {
+	if q := r.URL.Query().Get("lang"); q != "" && IsEnabled(q) {
 		return q
 	}
 	// 2. Cookie
-	if c, err := r.Cookie("lang"); err == nil && IsSupported(c.Value) {
+	if c, err := r.Cookie("lang"); err == nil && IsEnabled(c.Value) {
 		return c.Value
 	}
 	// 3. Accept-Language header
-	if al := r.Header.Get("Accept-Language"); al != "" {
-		for _, part := range strings.Split(al, ",") {
-			lang := strings.TrimSpace(strings.SplitN(part, ";", 2)[0])
-			if parsed := ParseLocale(lang); parsed != "en" || strings.HasPrefix(lang, "en") {
-				return parsed
-			}
-		}
+	if lang := bestAcceptLanguage(r.Header.Get("Accept-Language")); lang != "" {
+		return lang
+	}
+	if IsEnabled(defaultLanguage()) {
+		return defaultLanguage()
 	}
 	return "en"
+}
+
+func bestAcceptLanguage(header string) string {
+	type candidate struct {
+		lang  string
+		q     float64
+		order int
+	}
+	var candidates []candidate
+	for order, part := range strings.Split(header, ",") {
+		pieces := strings.Split(part, ";")
+		lang := strings.TrimSpace(pieces[0])
+		if lang == "" || lang == "*" {
+			continue
+		}
+		quality := 1.0
+		for _, parameter := range pieces[1:] {
+			name, value, ok := strings.Cut(strings.TrimSpace(parameter), "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(name), "q") {
+				continue
+			}
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil || parsed < 0 || parsed > 1 {
+				quality = 0
+			} else {
+				quality = parsed
+			}
+		}
+		if quality == 0 {
+			continue
+		}
+		locale, supported := parseLocaleCandidate(lang)
+		if supported && IsEnabled(locale) {
+			candidates = append(candidates, candidate{lang: locale, q: quality, order: order})
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].q == candidates[j].q {
+			return candidates[i].order < candidates[j].order
+		}
+		return candidates[i].q > candidates[j].q
+	})
+	if len(candidates) == 0 {
+		return ""
+	}
+	return candidates[0].lang
 }
 
 // SetLangCookie writes the lang cookie to the response.

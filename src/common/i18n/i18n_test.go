@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -320,6 +321,26 @@ func TestDetectLocale_Default(t *testing.T) {
 	}
 }
 
+func TestDetectLocaleUsesConfiguredLanguagesAndQuality(t *testing.T) {
+	i18n.SetLanguageConfig("ar", []string{"en", "ar"})
+	t.Cleanup(func() { i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"}) })
+
+	r := httptest.NewRequest("GET", "/?lang=es", nil)
+	r.Header.Set("Accept-Language", "en;q=0.2, ar;q=0.9")
+	if got := i18n.DetectLocale(r); got != "ar" {
+		t.Fatalf("DetectLocale() = %q, want highest enabled quality language ar", got)
+	}
+	if got := len(i18n.AvailableLanguages()); got != 2 {
+		t.Fatalf("AvailableLanguages() returned %d entries, want 2", got)
+	}
+
+	r = httptest.NewRequest("GET", "/", nil)
+	r.AddCookie(&http.Cookie{Name: "lang", Value: "es"})
+	if got := i18n.DetectLocale(r); got != "ar" {
+		t.Fatalf("DetectLocale() = %q, want configured default ar for disabled cookie", got)
+	}
+}
+
 func TestDetectLocale_AcceptLanguageEnglish(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.Header.Set("Accept-Language", "en-US,en;q=0.9")
@@ -368,6 +389,7 @@ func TestLanguageMiddleware_QueryParam(t *testing.T) {
 	handler := i18n.LanguageMiddleware(next)
 
 	r := httptest.NewRequest("GET", "/?lang=de", nil)
+	r.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 
@@ -405,6 +427,8 @@ func TestLanguageMiddleware_Cookie(t *testing.T) {
 }
 
 func TestLanguageMiddleware_AcceptLanguage(t *testing.T) {
+	i18n.SetLanguageConfig("en", i18n.SupportedLocales)
+	t.Cleanup(func() { i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"}) })
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lang := i18n.LangFromContext(r.Context())
 		w.Header().Set("X-Lang", lang)

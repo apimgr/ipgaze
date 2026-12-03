@@ -60,7 +60,7 @@ func registeredByRouteRegistry(path string) bool {
 	if strings.HasPrefix(path, "/api/") || path == "/mcp" {
 		return true
 	}
-	if path == "/" || path == "/json" || path == "/ip" || path == "/ip.txt" || path == "/country" || path == "/country.txt" || path == "/country-iso" || path == "/country-iso.txt" || path == "/city" || path == "/city.txt" || path == "/coordinates" || path == "/coordinates.txt" || path == "/asn" || path == "/asn.txt" || path == "/asn-org" || path == "/asn-org.txt" || path == "/port/{port}" || path == "/{ip}" || path == "/healthz" || path == "/server" || strings.HasPrefix(path, "/server/") || path == "/announcements/dismiss" {
+	if path == "/" || path == "/json" || path == "/ip" || path == "/ip.txt" || path == "/country" || path == "/country.txt" || path == "/country-iso" || path == "/country-iso.txt" || path == "/city" || path == "/city.txt" || path == "/coordinates" || path == "/coordinates.txt" || path == "/asn" || path == "/asn.txt" || path == "/asn-org" || path == "/asn-org.txt" || path == "/port/{port}" || path == "/{ip}" || path == "/healthz" || path == "/server" || strings.HasPrefix(path, "/server/") {
 		return true
 	}
 	return false

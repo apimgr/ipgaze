@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,6 +41,17 @@ var staticFS embed.FS
 func templateFuncMap(assetStamp string) template.FuncMap {
 	return template.FuncMap{
 		"shellQuote": shellQuote,
+		"locationMapURL": func(latitude, longitude float64) string {
+			latBottom := math.Max(-90, latitude-0.1)
+			latTop := math.Min(90, latitude+0.1)
+			lonLeft := math.Max(-180, longitude-0.1)
+			lonRight := math.Min(180, longitude+0.1)
+			format := func(value float64) string { return strconv.FormatFloat(value, 'f', 6, 64) }
+			return "https://www.openstreetmap.org/export/embed.html?bbox=" +
+				format(lonLeft) + "," + format(latBottom) + "," +
+				format(lonRight) + "," + format(latTop) + "&layer=mapnik&marker=" +
+				format(latitude) + "," + format(longitude)
+		},
 		"t": func(lang, key string) string {
 			return i18n.Translate(lang, key)
 		},

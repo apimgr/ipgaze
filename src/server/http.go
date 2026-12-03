@@ -301,6 +301,7 @@ func (s *Server) SetConfig(cfg interface{}) {
 	s.cfg = cfg
 	if c, ok := cfg.(*config.AppConfig); ok {
 		s.config = c
+		i18n.SetLanguageConfig(c.Server.I18n.DefaultLanguage, c.Server.I18n.AvailableLanguages)
 		// The browser-report endpoints are unauthenticated, so their per-IP
 		// ceiling must exist as soon as config is known (AI.md PART 11
 		// "Reports Endpoint" -> "Rate-limit per-IP to prevent flooding").
@@ -1343,7 +1344,11 @@ func (s *Server) buildHandler() http.Handler {
 		if site != "" {
 			s.SpecialHandler.OfficialSite = strings.TrimRight(site, "/")
 		}
-		s.SpecialHandler.SecurityContact = config.ResolveContactRole(s.config, "security").Email
+		fqdn := strings.TrimSpace(s.config.Server.FQDN)
+		if fqdn == "" {
+			fqdn = netutil.GetFQDN()
+		}
+		s.SpecialHandler.SecurityContact = config.ResolvePublicSecurityContact(s.config, fqdn)
 		s.SpecialHandler.SecurityReportURL = "https://github.com/apimgr/ipgaze/security/advisories/new"
 		s.SpecialHandler.PGPPublicKeyPath = filepath.Join(s.ConfigDir, "security", "pgp.pub.asc")
 	}

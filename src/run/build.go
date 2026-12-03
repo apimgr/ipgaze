@@ -55,7 +55,7 @@ type serverRuntime struct {
 	onReady          func()
 	onLogReopen      func()
 	onStatusDump     func()
-	onShutdown       func()
+	onShutdown       func(error)
 	markShuttingDown func()
 	cleanup          func(context.Context) error
 	restartRequested <-chan struct{}
@@ -261,7 +261,7 @@ func run(ctx context.Context, cfg *Config) error {
 	defer signal.Stop(signals)
 	shutdown := func(cause error) error {
 		if runtime.onShutdown != nil {
-			runtime.onShutdown()
+			runtime.onShutdown(cause)
 		}
 		if runtime.markShuttingDown != nil {
 			runtime.markShuttingDown()
