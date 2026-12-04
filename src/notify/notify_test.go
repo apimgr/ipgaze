@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -252,6 +253,32 @@ func TestDiscordNotifier_Send_HTTP4xx_ReturnsError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "400") {
 		t.Errorf("expected HTTP 400 in error, got: %v", err)
+	}
+	var responseErr *WebhookHTTPError
+	if !errors.As(err, &responseErr) || responseErr.StatusCode != http.StatusBadRequest {
+		t.Errorf("HTTP response error = %#v, want status %d", responseErr, http.StatusBadRequest)
+	}
+}
+
+func TestPostBytesDoesNotFollowRedirects(t *testing.T) {
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer source.Close()
+
+	err := postBytes(context.Background(), source.URL, nil, "")
+	var responseErr *WebhookHTTPError
+	if !errors.As(err, &responseErr) || responseErr.StatusCode != http.StatusFound {
+		t.Fatalf("response error = %v, want HTTP %d", err, http.StatusFound)
+	}
+	if targetHits != 0 {
+		t.Errorf("redirect target received %d requests, want none", targetHits)
 	}
 }
 

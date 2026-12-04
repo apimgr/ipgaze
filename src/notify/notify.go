@@ -83,6 +83,17 @@ type Message struct {
 	TrackingID     string
 }
 
+// WebhookHTTPError preserves the response status and Retry-After value so the
+// dispatcher can distinguish permanent failures from retryable responses.
+type WebhookHTTPError struct {
+	StatusCode int
+	RetryAfter string
+}
+
+func (e *WebhookHTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d", e.StatusCode)
+}
+
 // Notifier sends a notification message.
 type Notifier interface {
 	Send(ctx context.Context, msg Message) error
@@ -145,6 +156,9 @@ func postBytes(ctx context.Context, url string, b []byte, contentType string, si
 		applySigningHeaders(req, sign[0], b)
 	}
 	client := tor.NewHTTPClient(10 * time.Second)
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("do request: %w", err)
@@ -152,8 +166,8 @@ func postBytes(ctx context.Context, url string, b []byte, contentType string, si
 	defer func() { _ = resp.Body.Close() }()
 	// Drain the body so the connection can be reused; a drain error is not actionable here.
 	io.Copy(io.Discard, resp.Body) //nolint:errcheck
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return &WebhookHTTPError{StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	return nil
 }

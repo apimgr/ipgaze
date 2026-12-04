@@ -1,8 +1,11 @@
 package notify
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -181,6 +184,76 @@ func TestLogWebhookFailure_RateLimited(t *testing.T) {
 	logWebhookFailure("test-transport-ratelimit", errTest("boom again"))
 }
 
+func TestRetryableWebhookError(t *testing.T) {
+	cases := []struct {
+		status int
+		want   bool
+	}{
+		{http.StatusMovedPermanently, false},
+		{http.StatusBadRequest, false},
+		{http.StatusRequestTimeout, true},
+		{http.StatusTooManyRequests, true},
+		{http.StatusInternalServerError, true},
+	}
+	for _, tc := range cases {
+		err := &WebhookHTTPError{StatusCode: tc.status}
+		if got := retryableWebhookError(err); got != tc.want {
+			t.Errorf("retryableWebhookError(HTTP %d) = %t, want %t", tc.status, got, tc.want)
+		}
+	}
+	if !retryableWebhookError(&url.Error{Op: "Post", URL: "https://hooks.example.test", Err: context.DeadlineExceeded}) {
+		t.Error("network timeout should be retryable")
+	}
+	if !retryableWebhookError(&url.Error{Op: "Post", URL: "https://hooks.example.test", Err: io.EOF}) {
+		t.Error("connection close should be retryable")
+	}
+}
+
+func TestDispatchWithRetryDoesNotRetryPermanentHTTPError(t *testing.T) {
+	n := &failingNotifier{err: &WebhookHTTPError{StatusCode: http.StatusForbidden}}
+	done := make(chan struct{})
+	go func() {
+		dispatchWithRetry("security.generic", n, Message{})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("permanent HTTP error was retried")
+	}
+	if n.calls != 1 {
+		t.Errorf("send calls = %d, want 1", n.calls)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC)
+	if got := parseRetryAfter("90", now); got != 90*time.Second {
+		t.Errorf("delta Retry-After = %s, want 1m30s", got)
+	}
+	if got := parseRetryAfter(now.Add(2*time.Minute).Format(http.TimeFormat), now); got != 2*time.Minute {
+		t.Errorf("date Retry-After = %s, want 2m", got)
+	}
+	if got := parseRetryAfter("invalid", now); got != 0 {
+		t.Errorf("invalid Retry-After = %s, want 0", got)
+	}
+	if got := parseRetryAfter("9223372036854775807", now); got != time.Duration(1<<63-1) {
+		t.Errorf("oversized Retry-After = %s, want maximum duration", got)
+	}
+}
+
 type errTest string
 
 func (e errTest) Error() string { return string(e) }
+
+type failingNotifier struct {
+	err   error
+	calls int
+}
+
+func (n *failingNotifier) Name() string { return "failing" }
+
+func (n *failingNotifier) Send(context.Context, Message) error {
+	n.calls++
+	return n.err
+}

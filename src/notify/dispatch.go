@@ -5,9 +5,14 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,12 +74,12 @@ var failureLog = struct {
 }{last: make(map[string]time.Time)}
 
 // logWebhookFailure logs a notify.webhook_failed line, rate-limited to once
-// per 5 minutes per transport name so a permanently-broken receiver can't
+// per minute per role and transport so a permanently-broken receiver can't
 // flood the logs (AI.md PART 12).
 func logWebhookFailure(name string, err error) {
 	failureLog.mu.Lock()
 	defer failureLog.mu.Unlock()
-	if t, ok := failureLog.last[name]; ok && time.Since(t) < 5*time.Minute {
+	if t, ok := failureLog.last[name]; ok && time.Since(t) < time.Minute {
 		return
 	}
 	failureLog.last[name] = time.Now()
@@ -205,7 +210,11 @@ func Dispatch(targets DispatchTargets, ev Event) {
 			ProjectName: ev.ProjectName, ProjectVersion: ev.ProjectVersion,
 			AppURL: ev.AppURL, TrackingID: ev.TrackingID,
 		}
-		go dispatchWithRetry(name, n, msg)
+		failureName := name
+		if ev.Role != "" {
+			failureName = ev.Role + "." + name
+		}
+		go dispatchWithRetry(failureName, n, msg)
 	}
 	send("telegram", targets.Telegram)
 	send("discord", targets.Discord)
@@ -229,10 +238,48 @@ func dispatchWithRetry(name string, n Notifier, msg Message) {
 		return
 	}
 	for _, delay := range backoffSchedule {
+		if !retryableWebhookError(err) {
+			logWebhookFailure(name, err)
+			return
+		}
+		var responseErr *WebhookHTTPError
+		if errors.As(err, &responseErr) {
+			if retryAfter := parseRetryAfter(responseErr.RetryAfter, time.Now()); retryAfter > delay {
+				delay = retryAfter
+			}
+		}
 		time.Sleep(delay)
 		if err = n.Send(ctx, msg); err == nil {
 			return
 		}
 	}
 	logWebhookFailure(name, fmt.Errorf("all retries exhausted: %w", err))
+}
+
+func retryableWebhookError(err error) bool {
+	var responseErr *WebhookHTTPError
+	if errors.As(err, &responseErr) {
+		return responseErr.StatusCode == 408 || responseErr.StatusCode == 429 || responseErr.StatusCode >= 500
+	}
+	var requestErr *url.Error
+	if errors.As(err, &requestErr) {
+		var networkErr net.Error
+		return errors.As(requestErr.Err, &networkErr) || errors.Is(requestErr.Err, context.DeadlineExceeded) || errors.Is(requestErr.Err, io.EOF) || errors.Is(requestErr.Err, io.ErrUnexpectedEOF)
+	}
+	var networkErr net.Error
+	return errors.As(err, &networkErr) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func parseRetryAfter(value string, now time.Time) time.Duration {
+	if seconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64); err == nil && seconds > 0 {
+		const maxDuration = time.Duration(1<<63 - 1)
+		if seconds > int64(maxDuration/time.Second) {
+			return maxDuration
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if retryAt, err := http.ParseTime(value); err == nil && retryAt.After(now) {
+		return retryAt.Sub(now)
+	}
+	return 0
 }
