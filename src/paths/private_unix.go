@@ -12,9 +12,8 @@ import (
 // EnforcePrivate repairs every configured private tree before configuration is read.
 func EnforcePrivate(configDir, dataDir string) error {
 	for _, path := range []string{
-		filepath.Join(configDir, "assets"),
 		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
-		filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
+		filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
 	} {
 		if err := enforcePrivatePath(path); err != nil {
 			return err

@@ -13,9 +13,8 @@ func TestEnforcePrivateRepairsPrivateTrees(t *testing.T) {
 	configDir := filepath.Join(root, "config")
 	dataDir := filepath.Join(root, "data")
 	for _, dir := range []string{
-		filepath.Join(configDir, "assets"),
 		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor", "site"),
-		filepath.Join(configDir, "i2p"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
+		filepath.Join(configDir, "i2p"), filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -25,9 +24,8 @@ func TestEnforcePrivateRepairsPrivateTrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
-		filepath.Join(configDir, "assets"),
 		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"),
-		filepath.Join(configDir, "tor", "site"), filepath.Join(configDir, "i2p"),
+		filepath.Join(configDir, "tor", "site"), filepath.Join(configDir, "i2p"), filepath.Join(dataDir, "assets"),
 		filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
 	} {
 		info, err := os.Stat(path)

@@ -48,20 +48,26 @@ func TestReadBrandingImageSupportsDataURIAndAssetFile(t *testing.T) {
 		t.Fatalf("data URI image = %q, %v; want valid PNG", contentType, err)
 	}
 
-	configDir := t.TempDir()
-	assetsDir := filepath.Join(configDir, "assets")
+	dataDir := t.TempDir()
+	assetsDir := filepath.Join(dataDir, "assets")
 	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(assetsDir, "logo.png"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, contentType, err = readBrandingImage(context.Background(), configDir, "logo.png")
+	got, contentType, err = readBrandingImage(context.Background(), dataDir, "logo.png")
 	if err != nil || contentType != "image/png" || !bytes.Equal(got, data) {
 		t.Fatalf("asset image = %q, %v; want valid PNG", contentType, err)
 	}
-	if _, _, err := readBrandingImage(context.Background(), configDir, "../logo.png"); err == nil {
+	if _, _, err := readBrandingImage(context.Background(), dataDir, "../logo.png"); err == nil {
 		t.Fatal("asset path traversal was accepted")
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "large.png"), make([]byte, (256<<10)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readBrandingImage(context.Background(), dataDir, "large.png"); err == nil || !strings.Contains(err.Error(), "256 KiB") {
+		t.Fatalf("oversized branding asset error = %v, want 256 KiB limit", err)
 	}
 }
 

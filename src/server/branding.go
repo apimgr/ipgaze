@@ -185,7 +185,7 @@ func resizeBrandingLogo(data []byte, width int) ([]byte, error) {
 	return encoded.Bytes(), nil
 }
 
-func readBrandingImage(ctx context.Context, configDir, source string) ([]byte, string, error) {
+func readBrandingImage(ctx context.Context, dataDir, source string) ([]byte, string, error) {
 	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
 		cfg := urlutil.DefaultFetchRemoteImageConfig()
 		data, contentType, err := urlutil.FetchRemoteImage(ctx, source, cfg)
@@ -227,7 +227,7 @@ func readBrandingImage(ctx context.Context, configDir, source string) ([]byte, s
 		}
 		return validateBrandingImage(data, mediaType)
 	}
-	if configDir == "" || source == "" || filepath.Base(source) != source || strings.ContainsAny(source, `/\\`) {
+	if dataDir == "" || source == "" || filepath.Base(source) != source || strings.ContainsAny(source, `/\\`) {
 		return nil, "", errors.New("branding image must be an HTTPS URL, data URI, or asset filename")
 	}
 	assetTypes := map[string]string{
@@ -238,7 +238,7 @@ func readBrandingImage(ctx context.Context, configDir, source string) ([]byte, s
 	if !ok {
 		return nil, "", errors.New("branding asset extension is not supported")
 	}
-	assetsDir := filepath.Join(configDir, "assets")
+	assetsDir := filepath.Join(dataDir, "assets")
 	resolvedDir, err := filepath.EvalSymlinks(assetsDir)
 	if err != nil {
 		return nil, "", err
@@ -256,12 +256,12 @@ func readBrandingImage(ctx context.Context, configDir, source string) ([]byte, s
 		return nil, "", err
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, (2<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(file, (256<<10)+1))
 	if err != nil {
 		return nil, "", err
 	}
-	if len(data) > 2<<20 {
-		return nil, "", errors.New("branding asset exceeds 2 MiB")
+	if len(data) > 256<<10 {
+		return nil, "", errors.New("branding asset exceeds 256 KiB")
 	}
 	return validateBrandingImage(data, contentType)
 }
@@ -340,12 +340,8 @@ func validateBrandingSVG(data []byte) error {
 // fetchAndCacheBrandingLogo fetches logoURL via the SSRF-safe urlutil helper
 // (AI.md "Remote URL Fetching") and persists it to DataDir/branding/, per
 // "Scaling Rules" → "Cache scaled versions locally".
-func fetchAndCacheBrandingLogo(ctx context.Context, dataDir, logoURL string, configDirs ...string) (data []byte, contentType string, err error) {
-	configDir := ""
-	if len(configDirs) > 0 {
-		configDir = configDirs[0]
-	}
-	data, contentType, err = readBrandingImage(ctx, configDir, logoURL)
+func fetchAndCacheBrandingLogo(ctx context.Context, dataDir, logoURL string) (data []byte, contentType string, err error) {
+	data, contentType, err = readBrandingImage(ctx, dataDir, logoURL)
 	if err != nil {
 		return nil, "", err
 	}
@@ -404,7 +400,7 @@ func persistBrandingLogoVariants(dataDir, sourceURL string, data []byte, content
 // refreshBrandingLogo fetches logoURL (falling back to any on-disk cache on
 // failure) and stores the result in cache. Errors are logged but never
 // propagated — callers always have the embedded default as a last resort.
-func refreshBrandingLogo(cache *brandingLogoCache, dataDir, logoURL string, configDirs ...string) {
+func refreshBrandingLogo(cache *brandingLogoCache, dataDir, logoURL string) {
 	if !cache.beginFetch() {
 		return
 	}
@@ -413,7 +409,7 @@ func refreshBrandingLogo(cache *brandingLogoCache, dataDir, logoURL string, conf
 	ctx, cancel := context.WithTimeout(context.Background(), urlutil.DefaultFetchRemoteImageConfig().Timeout)
 	defer cancel()
 
-	data, contentType, err := fetchAndCacheBrandingLogo(ctx, dataDir, logoURL, configDirs...)
+	data, contentType, err := fetchAndCacheBrandingLogo(ctx, dataDir, logoURL)
 	if err != nil {
 		slog.Warn("branding logo fetch failed, using cached/default", "url", sanitizeLogURL(logoURL))
 		if diskData, diskCT, ok := loadBrandingLogoFromDisk(dataDir, logoURL); ok {
@@ -460,12 +456,12 @@ func (s *Server) brandingLogoHandler() http.HandlerFunc {
 		if needsRefresh {
 			if data == nil {
 				// Serve immediately while the configured remote image is fetched.
-				go refreshBrandingLogo(cache, s.DataDir, logoURL, s.ConfigDir)
+				go refreshBrandingLogo(cache, s.DataDir, logoURL)
 				serveEmbeddedBrandingLogo(w, r, size)
 				return
 			} else {
 				// Serve the stale copy now, refresh in the background.
-				go refreshBrandingLogo(cache, s.DataDir, logoURL, s.ConfigDir)
+				go refreshBrandingLogo(cache, s.DataDir, logoURL)
 			}
 		}
 
