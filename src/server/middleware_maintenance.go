@@ -167,12 +167,10 @@ func (s *Server) ExitMaintenance() {
 	if s.logManager != nil {
 		s.logManager.WriteServer("info", "issue resolved, exiting maintenance mode: "+sanitizeLogValue(code)+" after "+duration)
 	}
-	if s.config == nil || s.config.Server.Maintenance.Notify.OnExit {
-		if s.hasMaintenanceExhaustionMarker() {
-			s.notifyMaintenanceRecovered()
-		} else {
-			s.sendMaintenanceRecoveredEmail("self_healing")
-		}
+	if s.hasMaintenanceExhaustionMarker() {
+		s.notifyMaintenanceRecovered()
+	} else {
+		s.sendMaintenanceRecoveredEmail("self_healing")
 	}
 }
 

@@ -59,12 +59,6 @@ func (s *Server) notifyMaintenanceRecovered() {
 		log.Printf("maintenance: could not read exhausted state: %v", err)
 		return
 	}
-	if s.config != nil && !s.config.Server.Maintenance.Notify.OnExit {
-		if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("maintenance: could not clear exhausted state: %v", removeErr)
-		}
-		return
-	}
 	if !s.sendMaintenanceRecoveredEmail("operator_restart") {
 		return
 	}

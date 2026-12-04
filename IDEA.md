@@ -42,7 +42,7 @@ repository:        https://github.com/apimgr/ipgaze
 - Reverse DNS hostname lookup
 - TCP port reachability testing
 - Automatic maintenance that keeps lookup data, threat data, certificates, tokens, logs, backups, and service health current
-- Operator notifications by email
+- Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available
 - IPv4/IPv6 allowlists and permanent blocks, with temporary protections against request floods and optional security alerts
 - IP/domain threat intelligence that informs request protection
 - Blocklist health degrades after 72 hours without a successful source update;

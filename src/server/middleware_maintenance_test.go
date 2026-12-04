@@ -1,18 +1,127 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
+	"github.com/apimgr/ipgaze/src/email"
 	applog "github.com/apimgr/ipgaze/src/log"
 	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
 )
+
+func TestMaintenanceRecoveryEmailIgnoresOnExitToggle(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		cause  string
+		marker bool
+	}{
+		{name: "self healing", cause: "self_healing"},
+		{name: "operator restart", cause: "operator_restart", marker: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen for SMTP: %v", err)
+			}
+			defer func() { _ = listener.Close() }()
+			messages := make(chan string, 1)
+			go serveMaintenanceTestSMTP(listener, messages)
+
+			host, portText, err := net.SplitHostPort(listener.Addr().String())
+			if err != nil {
+				t.Fatalf("split SMTP address: %v", err)
+			}
+			port, err := strconv.Atoi(portText)
+			if err != nil {
+				t.Fatalf("parse SMTP port: %v", err)
+			}
+			dataDir := t.TempDir()
+			cfg := config.DefaultConfig()
+			cfg.Server.Maintenance.Notify.OnExit = false
+			cfg.Server.Contact.Admin.Email = "admin@example.test"
+			srv := &Server{
+				DataDir: dataDir,
+				config:  cfg,
+				emailMgr: email.NewEmailManager(email.SMTPConfig{
+					Enabled: true, Host: host, Port: port, From: "no-reply@example.test", TLS: "none",
+				}, ""),
+			}
+			srv.maintenance.active.Store(true)
+			srv.maintenance.since = time.Now().Add(-time.Minute)
+			if test.marker {
+				if err := os.WriteFile(srv.maintenanceExhaustedPath(), []byte("attempts=1\n"), 0o600); err != nil {
+					t.Fatalf("write exhausted marker: %v", err)
+				}
+			}
+			srv.ExitMaintenance()
+
+			select {
+			case message := <-messages:
+				if !strings.Contains(message, test.cause) {
+					t.Fatalf("recovery email missing cause %q: %s", test.cause, message)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("recovery email was not sent while notify.on_exit was false")
+			}
+			if test.marker && srv.hasMaintenanceExhaustionMarker() {
+				t.Fatal("operator-restart marker remains after successful recovery email")
+			}
+		})
+	}
+}
+
+func serveMaintenanceTestSMTP(listener net.Listener, messages chan<- string) {
+	conn, err := listener.Accept()
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	reader := bufio.NewReader(conn)
+	write := func(response string) { _, _ = fmt.Fprint(conn, response) }
+	write("220 test.smtp.local ESMTP\r\n")
+	var message strings.Builder
+	inData := false
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		command := strings.ToUpper(strings.TrimSpace(line))
+		switch {
+		case inData:
+			if strings.TrimRight(line, "\r\n") == "." {
+				messages <- message.String()
+				inData = false
+				write("250 OK queued\r\n")
+			} else {
+				message.WriteString(line)
+			}
+		case strings.HasPrefix(command, "EHLO"):
+			write("250-test.smtp.local\r\n250 OK\r\n")
+		case strings.HasPrefix(command, "MAIL FROM"), strings.HasPrefix(command, "RCPT TO"):
+			write("250 OK\r\n")
+		case command == "DATA":
+			inData = true
+			message.Reset()
+			write("354 Start mail input\r\n")
+		case command == "QUIT":
+			write("221 Bye\r\n")
+			return
+		default:
+			write("500 unrecognized command\r\n")
+		}
+	}
+}
 
 func TestProbeCriticalSubsystemsTreatsMissingRequiredDatabaseAsFailure(t *testing.T) {
 	srv := &Server{HealthHandler: &serverhandler.HealthHandler{DBRequired: true}}
