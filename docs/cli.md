@@ -39,7 +39,7 @@ ipgaze [flags]
 | `--maintenance scheduler list` | List scheduled tasks and their persisted state (operator authorization required) |
 | `--maintenance scheduler show <id>` | Show one task's schedule, status, and run counts |
 | `--maintenance scheduler run <id>` | Run an enabled task immediately in the CLI process under the shared task lock |
-| `--maintenance scheduler enable <id>` / `--maintenance scheduler disable <id>` | Enable or disable a skippable task; writes `yaml.d/maintenance.yml` and updates live state |
+| `--maintenance scheduler enable <id>` / `--maintenance scheduler disable <id>` | Enable or disable a skippable task; updates the file supplying the setting and live state |
 | `--maintenance scheduler history <id>` | Show recent persisted runs and results |
 
 | `--maintenance email test [--to ADDRESS]` | Send an authenticated SMTP test email; `--dry-run` previews and validates configured templates without sending |
@@ -161,8 +161,8 @@ NO_COLOR=1 ipgaze
 PORT=9090 ipgaze
 ```
 
-The full server runtime and first-run environment-variable reference,
-including directory paths and host IP overrides, is in the
+The complete server environment-variable reference, including the distinction
+between every-start, command-scoped, and first-run-only values, is in the
 [configuration guide](configuration.md#environment-variables).
 
 ## Client Binary
@@ -229,14 +229,18 @@ ipgaze-cli --update check
 
 ### Client Environment Variables
 
-Each overrides `cli.yml` and is in turn overridden by the matching flag.
+The client reads exactly these environment variables; there is no generic
+`IPGAZE_*` mapping. Flags override environment variables, which override
+`cli.yml` values, which override compiled defaults.
 
-| Variable | Description |
-|----------|-------------|
-| `IPGAZE_DEBUG` | Enable client debug output; accepts any truthy value (`true`, `1`, `yes`, `on`). Overridden by `--debug` |
-| `IPGAZE_SERVER_TIMEOUT` | HTTP request timeout, as a Go duration (`5s`, `1m`) or a bare number of seconds (`12`). Invalid values fall back to the built-in default |
-| `IPGAZE_TOKEN` | API token. Resolved after `--token`/`--token-file` and before `auth.token`/`auth.token_file` in `cli.yml` |
-| `IPGAZE_OUTPUT_FORMAT` | Output format. Overridden by `--output`; falls back to `output.format` in `cli.yml` |
+| Variable | Config key |
+|----------|------------|
+| `IPGAZE_SERVER_PRIMARY` | `server.primary` |
+| `IPGAZE_SERVER_TIMEOUT` | `server.timeout` |
+| `IPGAZE_TOKEN` | `auth.token` (never saved to `cli.yml`) |
+| `IPGAZE_OUTPUT_FORMAT` | `output.format` |
+| `IPGAZE_OUTPUT_COLOR` | `output.color` |
+| `IPGAZE_DEBUG` | `debug` |
 
 ### Configuration File
 
@@ -275,7 +279,7 @@ The server serves operator-provisioned client release artifacts from
 binary against its listed SHA-256 before advertising it through
 `/api/autodiscover`; unmatched or missing artifacts are not offered to clients.
 The default directory and optional download authentication are configured in
-`yaml.d/maintenance.yml` under `cli.binary_download` (see the
+`server.yml` or a `server.d/` drop-in under `cli.binary_download` (see the
 [configuration guide](configuration.md#cli-release-distribution)).
 
 The client checks `/api/autodiscover` at startup and supports explicit update

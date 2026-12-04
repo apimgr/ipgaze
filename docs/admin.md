@@ -8,19 +8,23 @@ The CLI commands below are operator actions on the deployed service. Run on the 
 
 ## Overview
 
-Configuration is split between `server.yml`, ordered `yaml.d/*.yml` drop-ins,
-and credential-only `secrets.yml`. The server watches these files and reloads
-settings that support live changes. Settings bound at startup, such as the
-listen address or port, require a restart; the health endpoint reports when a
-restart is required.
+Configuration is merged from built-in defaults, `server.yml`, ordered
+`server.d/*.yml` and `server.d/*.yaml` drop-ins, and credential-only
+`secrets.yml`. Every-start environment variables and command-line flags have
+higher precedence. The server watches these files and reloads settings that
+support live changes. Settings bound at startup, such as the listen address
+or port, require a restart; the health endpoint reports when a restart is
+required. Older `{config_dir}/yaml.d/` directories are renamed to `server.d/`
+on startup when the new directory does not exist.
 
 ## Configuration
 
-Edit the appropriate file with any text editor. Put node-local settings in
-`server.yml`, application settings in the matching `yaml.d/` drop-in, and
-credentials in `secrets.yml`. Live-changeable settings take effect after the
-file is saved; restart-required settings are applied after restarting the
-service.
+Edit `server.yml` or add an override in a `server.d/` drop-in. Settings remain
+in the file that supplies their effective value; credentials belong in
+`secrets.yml`. Live-changeable settings take effect after the file is saved;
+restart-required settings are applied after restarting the service. Init-only
+environment variables seed configuration on first run and are ignored on
+later starts.
 
 See the [Configuration](configuration.md) reference for all available settings.
 

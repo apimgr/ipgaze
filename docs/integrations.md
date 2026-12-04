@@ -138,7 +138,7 @@ The Loki status response contains exactly `enabled`, `state`, `queue_depth`,
 handler does not expose log entries, the Loki URL, tenant IDs, credentials, or
 raw error text.
 
-**Enable in `yaml.d/metrics.yml`:**
+**Enable in `server.yml` or a `server.d/` drop-in:**
 ```yaml
 server:
   metrics:

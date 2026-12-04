@@ -144,8 +144,8 @@ default trigger is more than 10 times the endpoint-class rate limit in a
 60-second window, and the default block lasts one hour. Invalid entries and
 overly broad allowlist ranges are skipped with a warning. Allowlist entries are
 configuration-only and have no API. Operators can tune the threshold,
-duration, alerts, and permanent blocks under `server.security` in the ordered
-`yaml.d/security.yml` drop-in; see the
+duration, alerts, and permanent blocks under `server.security` in `server.yml`
+or a `server.d/` drop-in; see the
 [configuration reference](configuration.md#request-flood-detection-and-permanent-ip-blocks).
 
 The built-in contact CAPTCHA stores only a keyed answer hash, expires after 10
@@ -199,7 +199,7 @@ encrypted at rest. Public credit is displayed only after a report is marked
 disclosed and the researcher opted in.
 
 The disclosure policy can be customized in `web.security.policy` using
-Markdown in the `yaml.d/web.yml` drop-in. Security report records are stored
+Markdown in `server.yml` or a `server.d/` drop-in. Security report records are stored
 encrypted before email delivery; if SMTP is unavailable or delivery fails, the
 submission still returns its tracking ID and skips the researcher
 acknowledgment. Invalid `security_id` values are logged only as an eight-character

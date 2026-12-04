@@ -4,12 +4,13 @@ Complete configuration reference for **ipgaze**.
 
 ## Configuration File
 
-ipgaze creates `server.yml` with sane defaults on first run. Ordered files in
-`yaml.d/` override it, and `secrets.yml` is merged last for credentials. The
-database stores operational state and issued API token records; `audit.log` is
-the authoritative audit record, with database rows as a queryable mirror.
-Operator settings never live in the database. Optional public-page content lives in
-`yaml.d/branding.yml`.
+ipgaze creates `server.yml` on first run. The effective configuration is merged
+from built-in defaults, `server.yml`, ordered `server.d/*.yml` and
+`server.d/*.yaml` drop-ins, `secrets.yml`, every-start environment variables,
+and command-line flags, in that order. `server.yml` is the base; drop-ins
+override it by key; `secrets.yml` contains credentials. Settings remain in the
+file that supplies them. The database stores operational state and issued API
+token records; operator settings do not live in the database.
 
 ### Default Location
 
@@ -25,31 +26,47 @@ environment variable.
 
 ### Drop-in Files
 
-For large configurations, place `*.yml` or `*.yaml` files in
-`{config_dir}/yaml.d/`. The server reads them after `server.yml` in
-byte-wise filename order, so a later file overrides an earlier value.
-Mappings merge recursively; later scalar and list values replace earlier
-values, and lists are never appended. Explicit `null` values, duplicate keys,
-and drop-ins writable by group or other users are rejected.
+For optional overrides, place `*.yml` or `*.yaml` files in
+`{config_dir}/server.d/`. Drop-ins are read in byte-wise filename order.
+Mappings merge recursively; a scalar or list replaces the lower-layer value,
+and lists are never appended. Hidden files, backups (`*.bak`, `*~`, `*.orig`),
+other extensions, and subdirectories are ignored. Symlinks are followed only
+when their targets remain inside `server.d/`.
 
-Hidden files, backups (`*.bak`, `*~`, `*.orig`), other file extensions, and
-subdirectories are ignored. Symlinks are read only when their target remains
-inside `yaml.d/`. Changes to `server.yml`, this directory, or `secrets.yml` are
-merged and reloaded. An invalid individual value resets to its built-in
-default; a file that cannot be parsed keeps its last known-good copy, or built-in
-defaults when no good copy exists. Generated settings are written to `server.yml`; generated credentials
-are written only to `secrets.yml`. Backups include `yaml.d/` and `secrets.yml`
-when they exist. The archived copy blanks `server.token` and
-`server.backup.encryption_password`; restore keeps the target host's operator
-token.
+Missing and `null` values do not override lower layers. Empty values also fall
+through unless that setting explicitly defines an empty value. Invalid values
+are ignored with one warning naming the source file, line, and key. Files that
+cannot be parsed are skipped at startup; during a reload, the last good
+configuration stays active. Changes to `server.yml`, `server.d/`, or
+`secrets.yml` are hot-reloaded, except the settings documented as requiring a
+restart.
+
+The first run does not create files in `server.d/`. A setting changed by the
+server is written to the file that currently supplies it; a setting supplied
+only by its built-in default is written to `server.yml`. Credentials are always
+written to `secrets.yml`. Files are updated atomically. `--config` prints the
+merged settings and their supplying layer, with secret values masked.
+
+The files `server.yml`, `secrets.yml`, and each drop-in use mode `0600`;
+`server.d/` uses `0700`. The server repairs modes when possible. If a
+read-only file cannot be changed, a file that is not group- or world-writable
+is used with one warning; an unsecurable group- or world-writable drop-in is
+ignored, while an unusable `server.yml` or `secrets.yml` stops startup. Backups
+include `server.d/` and `secrets.yml` when they exist. The archived copy blanks
+`server.token` and `server.backup.encryption_password`; restore keeps the target
+host's operator token.
+
+Older releases used `{config_dir}/yaml.d/`. If `server.d/` is absent, startup
+renames `yaml.d/` to `server.d/` once without changing the files. If both
+directories exist, `server.d/` is used and a warning is logged; a read-only
+configuration directory keeps `yaml.d/` and reads it as `server.d/`.
 
 ### Operator Page Content
 
-Optional `server.branding.content` entries in
-`{config_dir}/yaml.d/branding.yml` customize About, privacy, terms, header,
-and footer content. Markdown, HTML, and text are supported where specified;
-HTML output is sanitized, each body is limited to 256 KiB, and edits are
-hot-reloaded.
+Optional `server.branding.content.*` settings in `server.yml` or any
+`server.d/` drop-in customize About, privacy, terms, header, and footer
+content. Markdown, HTML, and text are supported where specified; HTML output
+is sanitized, each body is limited to 256 KiB, and edits are hot-reloaded.
 
 Startup logs list loaded drop-ins at info level. Debug logs identify the source
 files when a later setting overrides an earlier one; configuration values are
@@ -203,61 +220,77 @@ first run and are ignored on later starts; see the table below.
 
 ## Environment Variables
 
-### Runtime Variables (always checked)
+The server reads only the variables listed here. Every-start variables override
+file settings and are never saved. Init-only variables seed the configuration
+on the first run and are ignored afterward. Command-scoped variables are read
+only by the named command. There is no generic `{PROJECT_NAME}_*` override;
+`${NAME}` references inside configured connection strings are the documented
+exception.
 
-These are re-read on every start and take priority over `server.yml`:
-
-| Variable | Description |
-|----------|-------------|
-| `CONFIG_DIR` | Configuration directory; overridden by `--config` |
-| `DATA_DIR` | Data directory; overridden by `--data` |
-| `LOG_DIR` | Log directory; overridden by `--log` |
-| `DATABASE_DIR` | SQLite database directory |
-| `BACKUP_DIR` | Backup directory; overridden by `--backup` |
-| `DOMAIN` | FQDN override (highest priority for hostname resolution) |
-| `MODE` | `production` (default), `development` or explicit `debug`; `prod`/`dev`/`devel` accepted. Development keeps sanitization enforced; debug behavior follows PART 6 and never exposes credentials |
-| `PORT` | Listener port; `--port` wins, then `PORT`, then config/default according to the server startup precedence |
-| `LISTEN` | Listener address; `--address` wins, then `LISTEN`, then config/default according to the server startup precedence |
-| `PID_FILE` | PID file path; `--pid` wins, then `PID_FILE`, then the platform default |
-| `I2P_ENABLED` | I2P eepsite activation; `--i2p` wins, then `I2P_ENABLED`, then config/computed default (on in containers, off elsewhere) |
-| `CACHE_DIR` | Cache directory; environment value overrides the platform default on every start |
-| `SMTP_HOST` | SMTP server hostname (skips autodetect when set) |
-| `SMTP_PORT` | SMTP server port (default: `587`) |
-| `SMTP_USERNAME` | SMTP authentication username |
-| `SMTP_PASSWORD` | SMTP authentication password |
-| `SMTP_FROM_NAME` | Sender display name (default: app title; `SMTP_FROM` also accepted) |
-| `SMTP_FROM_EMAIL` | Sender email (default: `no-reply@{fqdn}`) |
-| `SMTP_TLS` | TLS mode: `auto`, `starttls`, `tls`, `none` (default: `auto`) |
-| `DEBUG` | Enable debug mode (truthy value); unlocks `/debug/*`, `/debug/pprof/*`, and `/debug/vars` only — never bypasses auth. Overridden by `--debug` |
-| `NO_COLOR` | Disable ANSI color output when set to any non-empty value |
-| `TERM` | Terminal type; `TERM=dumb` disables ANSI escapes and forces CLI mode |
-| `HOST_IPV4` | Host's public IPv4 address, reported instead of the container's internal address when the server runs behind Docker NAT |
-| `HOST_IPV6` | Host's public IPv6 address, same purpose as `HOST_IPV4` |
-| `LANG` / `LC_ALL` | Locale used to auto-detect the output language when `--lang` is not passed (`LC_ALL` wins) |
-| `TZ` | Timezone used for log timestamps and scheduler run times |
-
-CLI output language is selected in this order: `--lang`, the top-level
-`lang` setting in `server.yml`, `LC_ALL`, `LANG`, then English. Set
-`lang: es` in `server.yml` to make Spanish the operator CLI language by
-default; `lang: auto` uses the environment locale.
-
-Boolean-like values from any of these are parsed via the server's own
-truthy-value parser (`config.ParseBool` / `config.IsTruthy`), not Go's
-`strconv.ParseBool` — accepted truthy values include `true`, `1`, `yes`,
-`on` (case-insensitive), and their falsy counterparts.
-
-### Init-Only Variables (first run only)
-
-These seed their owning configuration or secrets file on the first run and
-are ignored on subsequent starts:
+### Every-Start Variables
 
 | Variable | Description |
 |----------|-------------|
-| `APPLICATION_NAME` | Application title |
-| `APPLICATION_TAGLINE` | Application description |
+| `NO_COLOR` | Disable ANSI color output when set and non-empty |
+| `TERM` | Terminal type; `TERM=dumb` disables ANSI color/control sequences and forces CLI mode |
+| `DOMAIN` | FQDN override for hostname resolution |
+| `PORT` | Listener port; precedence is `--port`, `PORT`, merged config, then default |
+| `LISTEN` | Listener address; precedence is `--address`, `LISTEN`, merged config, then `[::]` |
+| `MODE` | `production` (default; `prod`), `development` (`dev`, `devel`), or explicit `debug` |
+| `DEBUG` | Truthy value enables the debug flag; `--debug` takes precedence |
+| `PID_FILE` | PID file path; `--pid` takes precedence |
+| `TZ` | Server timezone; defaults to `America/New_York` |
+
+### Directory Variables
+
+Directory variables apply on every start. Precedence is the corresponding
+command-line flag, then the environment variable, then the platform default.
+
+| Variable | Flag | Description |
+|----------|------|-------------|
+| `CONFIG_DIR` | `--config` | Configuration directory containing `server.yml` |
+| `DATA_DIR` | `--data` | Application data directory |
+| `LOG_DIR` | `--log` | Log directory |
+| `DATABASE_DIR` | None | SQLite database directory |
+| `BACKUP_DIR` | `--backup` | Backup directory |
+| `CACHE_DIR` | None | Cache directory |
+
+### Command-Scoped Variables
+
+These are not read by the running server and are never saved:
+
+| Variable | Read by | Description |
+|----------|---------|-------------|
+| `IPGAZE_BACKUP_PASSWORD` | `--maintenance restore`, `--maintenance backup test` | Archive password; never logged |
+| `IPGAZE_BACKUP_PASSWORD_NEW` | `--maintenance restore` | New scheduled-backup password for encrypted restores; never logged |
+| `IPGAZE_OUTPUT_COLOR` | Binary terminal output | Output color setting |
+| `IPGAZE_OUTPUT_EMOJI` | Binary terminal output | Output emoji setting |
+| `IPGAZE_UPDATE_ATTEMPT` | Re-executed update candidate only | Internal self-update marker, not an operator setting |
+
+### Init-Only Variables (First Run Only)
+
+These seed `server.yml` on the first run, then are ignored. Credentials are
+saved to `secrets.yml`:
+
+| Variable | Seeds |
+|----------|-------|
+| `APPLICATION_NAME` | `server.branding.title` |
+| `APPLICATION_TAGLINE` | `server.branding.tagline` |
 | `DATABASE_DRIVER` | Database driver when `DATABASE_URL` is not set |
-| `DATABASE_URL` | Database connection string |
-| `CACHE_URL` | Cache backend connection string |
+| `DATABASE_URL` | Database connection string; credential-bearing URLs are saved in `secrets.yml` |
+| `CACHE_URL` | Cache connection string; credential-bearing URLs are saved in `secrets.yml` |
+| `I2P_ENABLED` | `server.i2p.enabled`; the `--i2p` flag applies on every start |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | SMTP host, port, username, and TLS mode |
+| `SMTP_PASSWORD` | SMTP password in `secrets.yml` |
+| `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | SMTP sender name and address |
+
+The database and cache variables are init-only so a saved connection is not
+overridden on later starts. Change those settings in the files or through the
+supported CLI command. `PORT` and `LISTEN` are every-start variables and are
+never written to configuration files.
+
+Boolean-like values are parsed via the server's truthy-value parser
+(`config.ParseBool` / `config.IsTruthy`), not Go's `strconv.ParseBool`.
 
 ### Port and Address Resolution
 
@@ -390,7 +423,7 @@ empty version map, so clients see no available update. Directory changes are
 picked up on the next autodiscover request.
 
 The default directory is `{data_dir}/cli`. These settings belong in
-`yaml.d/maintenance.yml`:
+`server.yml` or a `server.d/` drop-in:
 
 ```yaml
 cli:
@@ -652,7 +685,7 @@ enforcing limits.
 ## Request Limits and Concurrency
 
 Request body and timeout limits, plus active request capacity, are configured
-under `server.limits` in `yaml.d/security.yml`:
+under `server.limits` in `server.yml` or a `server.d/` drop-in:
 
 ```yaml
 server:
@@ -889,7 +922,7 @@ continue and mark the database health check as degraded.
 ## Server Administration
 
 ipgaze has no admin web UI and no runtime configuration API. Settings are
-managed by editing `server.yml` and the appropriate `yaml.d/` drop-in;
+managed by editing `server.yml` or an appropriate `server.d/` drop-in;
 credentials are stored in `secrets.yml`. See
 [Server Administration](admin.md) for details.
 
