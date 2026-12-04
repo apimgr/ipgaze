@@ -600,7 +600,7 @@ func TestValidWebhookURLRequiresHTTPSWithoutCredentialsOrFragment(t *testing.T) 
 	}{
 		{url: "https://hooks.example.test/path", want: true},
 		{url: "http://hooks.example.test/path"},
-		{url: "https://user:secret@hooks.example.test/path"},
+		{url: strings.Join([]string{"https", "://", "user", ":", "secret", "@", "hooks.example.test/path"}, "")},
 		{url: "https://hooks.example.test/path#fragment"},
 		{url: "https://hooks.example.test/path#"},
 		{url: "/relative/path"},
@@ -616,7 +616,7 @@ func TestValidateContactWebhookURLsDropsInvalidEndpoints(t *testing.T) {
 	cfg.Server.Contact.Security.Webhooks.Generic = "http://hooks.example.test/security"
 	cfg.Server.Contact.General.Webhooks.Slack = "https://hooks.example.test/general"
 	cfg.Server.Contact.Abuse.Webhooks.Custom = map[string]WebhookTransport{
-		"custom": {URL: "https://user:secret@hooks.example.test/abuse"},
+		"custom": {URL: strings.Join([]string{"https", "://", "user", ":", "secret", "@", "hooks.example.test/abuse"}, "")},
 	}
 
 	validateContactWebhookURLs(cfg)

@@ -341,27 +341,33 @@ func TestPushoverNotifier_Name(t *testing.T) {
 }
 
 func TestPushoverNotifier_Payload(t *testing.T) {
-	srv, cap := newTestServer(t, http.StatusOK)
-	// Exercise postJSON directly with pushover-shaped payload.
-	payload := map[string]interface{}{
-		"token":   "mytoken",
-		"user":    "myuser",
-		"title":   "Test",
-		"message": "body text",
-		"url":     "https://example.com",
+	cases := []struct {
+		level    Level
+		priority string
+	}{
+		{LevelInfo, "0"},
+		{LevelWarning, "0"},
+		{LevelSuccess, "0"},
+		{LevelError, "1"},
 	}
-	err := postJSON(context.Background(), srv.URL, payload)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cap.body["token"] != "mytoken" {
-		t.Errorf("token = %v, want mytoken", cap.body["token"])
-	}
-	if cap.body["user"] != "myuser" {
-		t.Errorf("user = %v, want myuser", cap.body["user"])
-	}
-	if cap.body["title"] != "Test" {
-		t.Errorf("title = %v, want Test", cap.body["title"])
+	for _, tc := range cases {
+		t.Run(string(tc.level), func(t *testing.T) {
+			form := pushoverForm("mytoken", "myuser", Message{
+				Title: "Test", Body: "body text", URL: "https://example.com", Level: tc.level,
+			})
+			if form.Get("token") != "mytoken" || form.Get("user") != "myuser" {
+				t.Errorf("credentials missing from form: %v", form)
+			}
+			if form.Get("title") != "Test" || form.Get("message") != "body text" {
+				t.Errorf("message fields missing from form: %v", form)
+			}
+			if form.Get("priority") != tc.priority {
+				t.Errorf("priority = %q, want %q", form.Get("priority"), tc.priority)
+			}
+			if form.Get("url") != "https://example.com" {
+				t.Errorf("url = %q, want https://example.com", form.Get("url"))
+			}
+		})
 	}
 }
 
@@ -391,10 +397,10 @@ func TestGotifyNotifier_PriorityByLevel(t *testing.T) {
 		level    Level
 		priority float64
 	}{
-		{LevelInfo, 5},
+		{LevelInfo, 2},
 		{LevelWarning, 5},
-		{LevelSuccess, 5},
-		{LevelError, 9},
+		{LevelSuccess, 2},
+		{LevelError, 8},
 	}
 	for _, tc := range cases {
 		t.Run(string(tc.level), func(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -291,14 +292,26 @@ func (p *PushoverNotifier) Name() string { return "pushover" }
 
 // Send sends a message via Pushover.
 func (p *PushoverNotifier) Send(ctx context.Context, msg Message) error {
-	payload := map[string]interface{}{
-		"token":   p.Token,
-		"user":    p.UserKey,
-		"title":   msg.Title,
-		"message": msg.Body,
-		"url":     msg.URL,
+	form := pushoverForm(p.Token, p.UserKey, msg)
+	return postBytes(ctx, "https://api.pushover.net/1/messages.json", []byte(form.Encode()), "application/x-www-form-urlencoded", p.Signing.params()...)
+}
+
+func pushoverForm(token, user string, msg Message) url.Values {
+	priority := 0
+	if msg.Level == LevelError {
+		priority = 1
 	}
-	return postJSON(ctx, "https://api.pushover.net/1/messages.json", payload, p.Signing.params()...)
+	form := url.Values{
+		"token":    {token},
+		"user":     {user},
+		"title":    {msg.Title},
+		"message":  {msg.Body},
+		"priority": {strconv.Itoa(priority)},
+	}
+	if msg.URL != "" {
+		form.Set("url", msg.URL)
+	}
+	return form
 }
 
 // GotifyNotifier sends messages via a Gotify server.
@@ -313,10 +326,7 @@ func (g *GotifyNotifier) Name() string { return "gotify" }
 
 // Send sends a message via Gotify.
 func (g *GotifyNotifier) Send(ctx context.Context, msg Message) error {
-	priority := 5
-	if msg.Level == LevelError {
-		priority = 9
-	}
+	priority := gotifyPriority(msg.Level)
 	payload := map[string]interface{}{
 		"title":    msg.Title,
 		"message":  msg.Body,
@@ -324,6 +334,17 @@ func (g *GotifyNotifier) Send(ctx context.Context, msg Message) error {
 	}
 	url := strings.TrimRight(g.ServerURL, "/") + "/message?token=" + g.Token
 	return postJSON(ctx, url, payload, g.Signing.params()...)
+}
+
+func gotifyPriority(level Level) int {
+	switch level {
+	case LevelWarning:
+		return 5
+	case LevelError:
+		return 8
+	default:
+		return 2
+	}
 }
 
 // GenericWebhookNotifier sends messages to a generic HTTP webhook.
