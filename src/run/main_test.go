@@ -1048,23 +1048,25 @@ func TestHandleI2PCommand_StatusEnabledNoProvider(t *testing.T) {
 	}
 }
 
-func TestBannerDisplayHost(t *testing.T) {
+func TestBuildStartupBannerURL(t *testing.T) {
+	t.Setenv("DOMAIN", "example.test,other.test")
 	tests := []struct {
-		name           string
-		configuredFQDN string
-		bindAddress    string
-		want           string
+		proto   string
+		port    string
+		baseURL string
+		want    string
 	}{
-		{name: "configured hostname", configuredFQDN: " example.test ", bindAddress: "0.0.0.0", want: "example.test"},
-		{name: "specific bind address", bindAddress: "192.0.2.10", want: "192.0.2.10"},
-		{name: "IPv6 address is bracketed", configuredFQDN: "2001:db8::10", want: "[2001:db8::10]"},
+		{proto: "http", port: "80", baseURL: "/", want: "http://example.test"},
+		{proto: "https", port: "8443", baseURL: "/mounted/", want: "https://example.test:8443/mounted"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := bannerDisplayHost(tt.configuredFQDN, tt.bindAddress); got != tt.want {
-				t.Errorf("bannerDisplayHost(%q, %q) = %q, want %q", tt.configuredFQDN, tt.bindAddress, got, tt.want)
-			}
-		})
+		got, ok := buildStartupBannerURL(tt.proto, tt.port, tt.baseURL)
+		if !ok || got != tt.want {
+			t.Errorf("buildStartupBannerURL(%q, %q, %q) = %q, %t; want %q, true", tt.proto, tt.port, tt.baseURL, got, ok, tt.want)
+		}
+	}
+	if got := appendStartupBaseURL("http://service.onion", "/mounted"); got != "http://service.onion/mounted" {
+		t.Errorf("appendStartupBaseURL() = %q, want http://service.onion/mounted", got)
 	}
 }
 

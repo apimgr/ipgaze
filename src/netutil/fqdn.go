@@ -18,35 +18,50 @@ import (
 //  5. First global unicast IPv4 address
 //  6. "localhost" as last resort
 func getFQDN() string {
+	if host, ok := resolveFQDN(); ok {
+		return host
+	}
+	return "localhost"
+}
+
+// ResolveStartupFQDN returns the best host for a startup URL, or false when
+// configured and discoverable host sources are exhausted.
+func ResolveStartupFQDN() (string, bool) {
+	return resolveFQDN()
+}
+
+func resolveFQDN() (string, bool) {
 	// 1. DOMAIN env var — explicit user override, comma-separated list
 	if domain := os.Getenv("DOMAIN"); domain != "" {
 		if idx := strings.Index(domain, ","); idx > 0 {
-			return strings.TrimSpace(domain[:idx])
+			domain = domain[:idx]
 		}
-		return strings.TrimSpace(domain)
+		if host := strings.TrimSpace(domain); host != "" {
+			return host, true
+		}
 	}
 
 	// 2. os.Hostname()
 	if hostname, err := os.Hostname(); err == nil && hostname != "" && !isLoopback(hostname) {
-		return hostname
+		return hostname, true
 	}
 
 	// 3. $HOSTNAME env var
 	if hostname := os.Getenv("HOSTNAME"); hostname != "" && !isLoopback(hostname) {
-		return hostname
+		return hostname, true
 	}
 
 	// 4. Global IPv6 (preferred for modern dual-stack networks)
 	if ipv6 := getGlobalIPv6(); ipv6 != "" {
-		return ipv6
+		return ipv6, true
 	}
 
 	// 5. Global IPv4
 	if ipv4 := getGlobalIPv4(); ipv4 != "" {
-		return ipv4
+		return ipv4, true
 	}
 
-	return "localhost"
+	return "", false
 }
 
 // isLoopback returns true when host is a loopback address or "localhost".

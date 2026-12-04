@@ -2875,16 +2875,15 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					bannerPort = httpsPort
 				}
 			}
-			bannerURL := bannerProto + "://" + bannerDisplayHost(cfg.Server.FQDN, serverAddress) + bannerPortSuffix(bannerProto, bannerPort)
-			if strings.TrimSpace(cfg.Server.FQDN) == "" {
-				bannerURL = netutil.GetDisplayURL(projectName, bannerPort, bannerProto == "https")
+			bannerURLs := make([]string, 0, 3)
+			if bannerURL, ok := buildStartupBannerURL(bannerProto, bannerPort, cfg.Server.BaseURL); ok {
+				bannerURLs = append(bannerURLs, bannerURL)
 			}
-			bannerURLs := []string{bannerURL}
 			addressWaitDeadline := time.Now().Add(5 * time.Second)
 			torAddress := torMgr.WaitForAddress(time.Until(addressWaitDeadline))
 			i2pAddress := i2pMgr.WaitForAddress(time.Until(addressWaitDeadline))
 			if torAddress != "" {
-				bannerURLs = append(bannerURLs, "http://"+torAddress)
+				bannerURLs = append(bannerURLs, appendStartupBaseURL("http://"+torAddress, cfg.Server.BaseURL))
 			} else {
 				torMgr.AddAddressHandler(func(address string) {
 					if address != "" {
@@ -2893,7 +2892,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				})
 			}
 			if i2pAddress != "" {
-				bannerURLs = append(bannerURLs, "http://"+i2pAddress)
+				bannerURLs = append(bannerURLs, appendStartupBaseURL("http://"+i2pAddress, cfg.Server.BaseURL))
 			} else {
 				i2pMgr.AddAddressHandler(func(address string) {
 					if address != "" {
@@ -3142,36 +3141,28 @@ func parseDurationOrDefault(s string, fallback time.Duration) time.Duration {
 	return d
 }
 
-// isWildcardBindAddress reports whether host is an "any address" bind value
-// that must never be shown to a user (AI.md PART 8 URL Display Rules).
-func isWildcardBindAddress(host string) bool {
-	switch strings.TrimSpace(host) {
-	case "", "0.0.0.0", "::", "[::]", "[::0]", "0:0:0:0:0:0:0:0":
-		return true
-	}
-	return false
-}
-
-// bannerDisplayHost resolves the host shown in the startup banner: the
-// configured FQDN when set, else the bind address when it is a real address,
-// else the FQDN resolved from the environment (DOMAIN, hostname, public IP,
-// localhost). IPv6 literals are returned bracketed so they concatenate into a
-// valid URL with a port suffix.
-func bannerDisplayHost(configuredFQDN, bindAddress string) string {
-	host := strings.TrimSpace(configuredFQDN)
-	if isWildcardBindAddress(host) {
-		host = strings.TrimSpace(bindAddress)
-	}
-	if isWildcardBindAddress(host) {
-		host = netutil.GetFQDN()
-	}
-	if strings.HasPrefix(host, "[") {
-		return host
+// buildStartupBannerURL uses the resolved startup host and configured base path.
+func buildStartupBannerURL(proto, port, baseURL string) (string, bool) {
+	host, ok := netutil.ResolveStartupFQDN()
+	if !ok {
+		return "", false
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return "[" + host + "]"
+		host = "[" + host + "]"
 	}
-	return host
+	url := proto + "://" + host + bannerPortSuffix(proto, port)
+	return appendStartupBaseURL(url, baseURL), true
+}
+
+func appendStartupBaseURL(url, baseURL string) string {
+	baseURL = strings.TrimSpace(baseURL)
+	if baseURL != "" && baseURL != "/" {
+		if !strings.HasPrefix(baseURL, "/") {
+			baseURL = "/" + baseURL
+		}
+		url += strings.TrimRight(baseURL, "/")
+	}
+	return url
 }
 
 // bannerPortSuffix returns ":{port}" unless port is the default for proto,
