@@ -1,10 +1,11 @@
-// Package config — ConfigManager watches server.yml and yaml.d/ for changes and applies
+// Package config — ConfigManager watches server.yml and server.d/ for changes and applies
 // hot-reload or signals restart-required per AI.md PART 12.
 package config
 
 import (
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -38,7 +39,7 @@ var restartRequiredPrefixes = []string{
 	"server.database.",
 }
 
-// ConfigManager watches server.yml and yaml.d/ for changes and applies hot-reload or
+// ConfigManager watches server.yml and server.d/ for changes and applies hot-reload or
 // signals restart-required. Configuration is file-only — no runtime mutation.
 type ConfigManager struct {
 	configPath      string
@@ -60,7 +61,7 @@ func (m *ConfigManager) SetReloadHandler(handler func(*AppConfig, []string) erro
 	m.mu.Unlock()
 }
 
-// NewConfigManager creates a ConfigManager for the given server.yml path and adjacent yaml.d/ directory.
+// NewConfigManager creates a ConfigManager for the given server.yml path and adjacent server.d/ directory.
 // Call Start() to begin watching for file changes.
 func NewConfigManager(path string) *ConfigManager {
 	var modTime time.Time
@@ -74,7 +75,7 @@ func NewConfigManager(path string) *ConfigManager {
 	}
 }
 
-// Start launches a background goroutine that polls server.yml and yaml.d/ every 5 s.
+// Start launches a background goroutine that polls server.yml and server.d/ every 5 s.
 // Returns a stop function; call it to halt polling (e.g. on graceful shutdown).
 func (m *ConfigManager) Start() (stop func()) {
 	done := make(chan struct{})
@@ -122,7 +123,7 @@ func (m *ConfigManager) checkFileChanges() {
 	m.lastFingerprint = fingerprint
 }
 
-// loadConfigFromFile merges server.yml and ordered yaml.d/ overlays into an
+// loadConfigFromFile merges server.yml and ordered server.d/ overlays into an
 // AppConfig seeded with embedded defaults.
 func loadConfigFromFile(path string) (*AppConfig, error) {
 	return loadConfigFromFileMode(path, false)
@@ -137,7 +138,7 @@ func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig,
 	if err != nil {
 		return nil, err
 	}
-	dropins, err := configDropInPaths(filepath.Join(filepath.Dir(path), "yaml.d"))
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +239,32 @@ func applyHotReloadSettings(newCfg *AppConfig) {
 	mu.Unlock()
 	// output.color / output.emoji are hot-reloadable: terminal output must
 	// follow the new server.yml values without a restart (AI.md PART 8).
-	display.SetOutputPreferences(newCfg.Output.Color, newCfg.Output.Emoji)
+	ApplyOutputPreferences(newCfg)
+}
+
+// ApplyOutputPreferences resolves the file and every-start environment tiers
+// for the shared terminal color and emoji policy.
+func ApplyOutputPreferences(cfg *AppConfig) {
+	if cfg == nil {
+		display.SetOutputPreferences(nil, nil)
+		return
+	}
+	color := outputPreferenceFromEnvironment("IPGAZE_OUTPUT_COLOR", cfg.Output.Color)
+	emoji := outputPreferenceFromEnvironment("IPGAZE_OUTPUT_EMOJI", cfg.Output.Emoji)
+	display.SetOutputPreferences(color, emoji)
+}
+
+func outputPreferenceFromEnvironment(name string, fallback *bool) *bool {
+	raw, exists := os.LookupEnv(name)
+	if !exists || strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	value, err := ParseBool(raw, false)
+	if err != nil {
+		slog.Warn("invalid output preference environment value; using configuration", "variable", name)
+		return fallback
+	}
+	return &value
 }
 
 // compareConfigs returns every changed setting using its YAML-tag path.

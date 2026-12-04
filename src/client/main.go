@@ -125,6 +125,25 @@ func envOr(value, envName string) string {
 	return os.Getenv(envName)
 }
 
+func resolveServerPrimary(flagValue string, cfg *setup.CLIConfig) string {
+	return stringOrDefault(envOr(flagValue, "IPGAZE_SERVER_PRIMARY"), cfg.Server.Primary)
+}
+
+func resolveOutputColor(flagValue string, cfg *setup.CLIConfig) string {
+	return stringOrDefault(envOr(flagValue, "IPGAZE_OUTPUT_COLOR"), cfg.OutputColor())
+}
+
+func resolveOutputEmoji(cfg *setup.CLIConfig) (*bool, error) {
+	if raw, exists := os.LookupEnv("IPGAZE_OUTPUT_EMOJI"); exists && strings.TrimSpace(raw) != "" {
+		value, err := config.ParseBool(raw, false)
+		if err != nil {
+			return cfg.Output.Emoji, err
+		}
+		return &value, nil
+	}
+	return cfg.Output.Emoji, nil
+}
+
 // stdinIsTerminal reports whether stdin is an interactive terminal.
 func validClientColorMode(value string) bool {
 	return value == "auto" || value == "yes" || value == "no"
@@ -247,12 +266,22 @@ func main() {
 	logger := newClientLogger(cfg, debug)
 
 	// Color: --color flag > output.color.
-	colorFlag = stringOrDefault(colorFlag, cfg.OutputColor())
+	colorFlag = resolveOutputColor(colorFlag, cfg)
 	if !validClientColorMode(colorFlag) {
 		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.err_invalid_color", "value", colorFlag))
 		os.Exit(exitUsage)
 	}
 	out := cliout.NewOutput(colorFlag, lang)
+	emojiPreference, emojiErr := resolveOutputEmoji(cfg)
+	if emojiErr != nil {
+		fmt.Fprintln(os.Stderr, "Warning: invalid IPGAZE_OUTPUT_EMOJI; using cli.yml preference")
+	}
+	var colorPreference *bool
+	if colorFlag == "yes" || colorFlag == "no" {
+		value := colorFlag == "yes"
+		colorPreference = &value
+	}
+	display.SetOutputPreferences(colorPreference, emojiPreference)
 
 	// Output format: --output flag > IPGAZE_OUTPUT_FORMAT env > output.format.
 	outputFormat := envOr(outputFlag, "IPGAZE_OUTPUT_FORMAT")
@@ -282,8 +311,8 @@ func main() {
 		os.Exit(exitSuccess)
 	}
 
-	// Server URL priority: flag > config > compiled default (AI.md PART 32).
-	serverURL = stringOrDefault(serverURL, cfg.Server.Primary)
+	// Server URL priority: flag > IPGAZE_SERVER_PRIMARY > config (AI.md PART 32).
+	serverURL = resolveServerPrimary(serverURL, cfg)
 	serverURL = stringOrDefault(serverURL, cfg.Defaults.Server)
 	serverURL = stringOrDefault(serverURL, OfficialSite)
 	// --version exits before first-run setup and does not require a server.

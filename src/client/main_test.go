@@ -196,6 +196,56 @@ func TestEnvOr(t *testing.T) {
 	}
 }
 
+func TestResolveServerPrimaryPriority(t *testing.T) {
+	cfg := &setup.CLIConfig{Server: setup.ServerConfig{Primary: "https://config.example"}}
+	t.Setenv("IPGAZE_SERVER_PRIMARY", "https://env.example")
+	if got := resolveServerPrimary("https://flag.example", cfg); got != "https://flag.example" {
+		t.Fatalf("flag server = %q, want flag value", got)
+	}
+	if got := resolveServerPrimary("", cfg); got != "https://env.example" {
+		t.Fatalf("environment server = %q, want environment value", got)
+	}
+	t.Setenv("IPGAZE_SERVER_PRIMARY", "")
+	if got := resolveServerPrimary("", cfg); got != "https://config.example" {
+		t.Fatalf("configured server = %q, want config value", got)
+	}
+}
+
+func TestResolveOutputColorPriority(t *testing.T) {
+	cfg := &setup.CLIConfig{Output: setup.OutputConfig{Color: "no"}}
+	t.Setenv("IPGAZE_OUTPUT_COLOR", "yes")
+	if got := resolveOutputColor("auto", cfg); got != "auto" {
+		t.Fatalf("flag color = %q, want flag value", got)
+	}
+	if got := resolveOutputColor("", cfg); got != "yes" {
+		t.Fatalf("environment color = %q, want environment value", got)
+	}
+	t.Setenv("IPGAZE_OUTPUT_COLOR", "")
+	if got := resolveOutputColor("", cfg); got != "no" {
+		t.Fatalf("configured color = %q, want config value", got)
+	}
+}
+
+func TestResolveOutputEmojiPriority(t *testing.T) {
+	configured := false
+	cfg := &setup.CLIConfig{Output: setup.OutputConfig{Emoji: &configured}}
+	t.Setenv("IPGAZE_OUTPUT_EMOJI", "yes")
+	got, err := resolveOutputEmoji(cfg)
+	if err != nil || got == nil || !*got {
+		t.Fatalf("environment emoji preference = %v, %v; want true", got, err)
+	}
+	t.Setenv("IPGAZE_OUTPUT_EMOJI", "")
+	got, err = resolveOutputEmoji(cfg)
+	if err != nil || got == nil || *got {
+		t.Fatalf("configured emoji preference = %v, %v; want false", got, err)
+	}
+	t.Setenv("IPGAZE_OUTPUT_EMOJI", "invalid")
+	got, err = resolveOutputEmoji(cfg)
+	if err == nil || got == nil || *got {
+		t.Fatalf("invalid environment fallback = %v, %v; want configured false and error", got, err)
+	}
+}
+
 func TestResolveTimeout_EnvOverridesConfig(t *testing.T) {
 	cfg := &setup.CLIConfig{Server: setup.ServerConfig{Timeout: "45s"}}
 	if got := resolveTimeout(cfg); got != 45*time.Second {

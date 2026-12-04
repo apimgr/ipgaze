@@ -5,9 +5,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/apimgr/ipgaze/src/paths"
 )
+
+var configReadOnlyWarnings sync.Map
 
 func ensureConfigDirectory(dir string) error {
 	mode := os.FileMode(0o700)
@@ -37,10 +40,19 @@ func ensureConfigDirectory(dir string) error {
 	}
 	if info.Mode().Perm() != mode {
 		if err := os.Chmod(dir, mode); err != nil {
-			return fmt.Errorf("set config directory permissions: %w", err)
+			if info.Mode().Perm()&0o022 != 0 {
+				return fmt.Errorf("set config directory permissions: %w", err)
+			}
+			warnConfigReadOnlyOnce(dir, "configuration directory permissions could not be repaired; using the existing safe mode")
 		}
 	}
 	return nil
+}
+
+func warnConfigReadOnlyOnce(path, message string) {
+	if _, loaded := configReadOnlyWarnings.LoadOrStore(filepath.Clean(path), struct{}{}); !loaded {
+		slog.Warn(message, "path", path)
+	}
 }
 
 func configDirectoryWritable(dir string) bool {
@@ -64,7 +76,7 @@ func configDirectoryWritable(dir string) bool {
 }
 
 func ensureConfigFileDirectory(dir string) error {
-	if filepath.Base(dir) != "yaml.d" {
+	if filepath.Base(dir) != "server.d" && filepath.Base(dir) != "yaml.d" {
 		return ensureConfigDirectory(dir)
 	}
 	if err := ensureConfigDirectory(filepath.Dir(dir)); err != nil {

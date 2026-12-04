@@ -37,7 +37,6 @@ import (
 	"github.com/apimgr/ipgaze/src/blocklist"
 	"github.com/apimgr/ipgaze/src/cache"
 	"github.com/apimgr/ipgaze/src/common/banner"
-	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
 	"github.com/apimgr/ipgaze/src/config"
@@ -432,14 +431,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			i2pFlagSet = true
 		}
 	})
-	if err := applyI2PEnablement(cfg, *i2pEnabledFlag, i2pFlagSet, os.Getenv("I2P_ENABLED")); err != nil {
+	if err := applyI2PEnablement(cfg, *i2pEnabledFlag, i2pFlagSet, ""); err != nil {
 		log.Printf("Warning: invalid I2P_ENABLED value, ignoring: %v", err)
 	}
 
 	// Config-file tier of the NO_COLOR priority table (AI.md PART 8): the
 	// --color flag still wins, but output.color / output.emoji rank above
 	// the NO_COLOR env var and autodetection.
-	display.SetOutputPreferences(cfg.Output.Color, cfg.Output.Emoji)
+	config.ApplyOutputPreferences(cfg)
 
 	// Resolve MODE env var per AI.md PART 5 (Runtime env vars re-checked
 	// every start, MODE listed explicitly) and PART 6 mode priority
@@ -707,12 +706,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 	}
 
-	// Determine address (flag > config). LISTEN is an Init-Only env var
-	// (AI.md PART 5): config.LoadConfigFromFile already seeds
-	// cfg.Server.Address from LISTEN on first run only, so it must not be
-	// re-read here on every start — only the persisted config (or an
-	// explicit per-run --address flag) governs this after first run.
+	// Determine address per AI.md PART 8: --address > LISTEN > merged config.
 	serverAddress := cfg.Server.Address
+	if envAddress := strings.TrimSpace(os.Getenv("LISTEN")); envAddress != "" {
+		serverAddress = envAddress
+	}
 	if *address != "" {
 		serverAddress = *address
 	}
@@ -1740,10 +1738,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	var stopConfigWatch func()
 
 	r := geoMgr.Reader()
-	// Initialise the cache backend from config (type: none|memory|valkey|redis|memcache).
-	// CACHE_URL (Runtime env var, e.g. from docker-compose.yml's valkey sidecar)
-	// overrides server.yml's cache.url per AI.md PART 12.
-	cache.ApplyEnvOverrides(&cfg.Server.Cache)
+	// Initialize the cache backend from the persisted configuration.
 	appCache, cacheErr := cache.NewCache(cfg.Server.Cache)
 	cacheStartupFailed := cacheErr != nil
 	if cacheErr != nil {
@@ -2534,7 +2529,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		if smtpSettingsChanged || smtpCfg.Host != "" || !smtpCfg.Enabled {
 			newSMTPConfig := smtpConfigFromAppConfig(newCfg)
-			if newSMTPConfig.From != "" && newSMTPConfig.Host == "" && os.Getenv("SMTP_HOST") == "" {
+			if newSMTPConfig.From != "" && newSMTPConfig.Host == "" {
 				fqdn := newCfg.Server.FQDN
 				if fqdn == "" {
 					fqdn = netutil.GetFQDN()
@@ -3753,7 +3748,7 @@ func effectiveLogLevel(cfg *config.AppConfig) string {
 }
 
 func detectSMTPForReload(cfg *email.SMTPConfig, gatewayIP, fqdn, globalIPv4 string, detect func(string, string, string) (*email.ProbeResult, error)) bool {
-	if cfg == nil || cfg.Host != "" || os.Getenv("SMTP_HOST") != "" || detect == nil {
+	if cfg == nil || cfg.Host != "" || detect == nil {
 		return false
 	}
 	probe, err := detect(gatewayIP, fqdn, globalIPv4)
@@ -7635,7 +7630,6 @@ func smtpConfigFromAppConfig(cfg *config.AppConfig) email.SMTPConfig {
 		From:     fromEmail,
 		FromName: fromName,
 	}
-	email.ApplyEnvOverrides(&smtpCfg)
 	return smtpCfg
 }
 

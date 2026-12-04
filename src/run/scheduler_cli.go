@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -18,7 +17,6 @@ import (
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/scheduler"
-	"gopkg.in/yaml.v3"
 )
 
 // handleSchedulerMaintenance implements the scheduler inspection commands.
@@ -388,93 +386,9 @@ func waitSchedulerCLIRun(dbConn *db.Store, id string, previousHistoryID int64) (
 	return "", fmt.Errorf("timed out waiting for task lock to be released")
 }
 
-func writeSchedulerEnabled(configDir, taskID string, enabled bool) (retErr error) {
-	path := filepath.Join(configDir, "yaml.d", "maintenance.yml")
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	doc := yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
-	if len(data) > 0 {
-		if err := yaml.Unmarshal(data, &doc); err != nil {
-			return err
-		}
-		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-			return fmt.Errorf("maintenance config root must be a mapping")
-		}
-	}
-	root := doc.Content[0]
-	server := schedulerYAMLMap(root, "server")
-	sched := schedulerYAMLMap(server, "scheduler")
-	tasks := schedulerYAMLMap(sched, "tasks")
-	task := schedulerYAMLMap(tasks, taskID)
-	value := "false"
-	if enabled {
-		value = "true"
-	}
-	schedulerYAMLSet(task, "enabled", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: value})
-	encoded, err := yaml.Marshal(&doc)
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".maintenance.yml-*")
-	if err != nil {
-		return err
-	}
-	tempPath := tmp.Name()
-	defer func() {
-		if removeErr := os.Remove(tempPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-			retErr = errors.Join(retErr, fmt.Errorf("remove temporary scheduler config: %w", removeErr))
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempPath, path)
-}
-
-func schedulerYAMLMap(parent *yaml.Node, key string) *yaml.Node {
-	if child := schedulerYAMLGet(parent, key); child != nil && child.Kind == yaml.MappingNode {
-		return child
-	}
-	child := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	schedulerYAMLSet(parent, key, child)
-	return child
-}
-
-func schedulerYAMLGet(parent *yaml.Node, key string) *yaml.Node {
-	for i := 0; i+1 < len(parent.Content); i += 2 {
-		if parent.Content[i].Value == key {
-			return parent.Content[i+1]
-		}
-	}
-	return nil
-}
-
-func schedulerYAMLSet(parent *yaml.Node, key string, value *yaml.Node) {
-	for i := 0; i+1 < len(parent.Content); i += 2 {
-		if parent.Content[i].Value == key {
-			parent.Content[i+1] = value
-			return
-		}
-	}
-	parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)
+func writeSchedulerEnabled(configDir, taskID string, enabled bool) error {
+	key := "server.scheduler.tasks." + taskID + ".enabled"
+	return config.SetBooleanConfigValue(configDir, key, enabled)
 }
 
 func newSchedulerAuditManager(logsDir string, cfg *config.AppConfig) (*applog.Manager, error) {

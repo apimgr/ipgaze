@@ -119,6 +119,8 @@ type OutputConfig struct {
 	Format string `yaml:"format,omitempty"`
 	// Color is the default --color value: auto, yes, no.
 	Color string `yaml:"color,omitempty"`
+	// Emoji explicitly enables or disables decorative emoji output.
+	Emoji *bool `yaml:"emoji,omitempty"`
 	// Pager controls paging of long output: auto, always, never.
 	Pager string `yaml:"pager,omitempty"`
 	// Quiet suppresses non-essential output when truthy.
@@ -432,6 +434,8 @@ output:
   format: table
   # auto, yes, no
   color: auto
+  # true or false forces emojis (overrides NO_COLOR, never TERM=dumb); leave unset for automatic
+  # emoji: true
   # auto, always, never
   pager: auto
   # Suppress non-essential output

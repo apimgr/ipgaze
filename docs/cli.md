@@ -240,6 +240,7 @@ The client reads exactly these environment variables; there is no generic
 | `IPGAZE_TOKEN` | `auth.token` (never saved to `cli.yml`) |
 | `IPGAZE_OUTPUT_FORMAT` | `output.format` |
 | `IPGAZE_OUTPUT_COLOR` | `output.color` |
+| `IPGAZE_OUTPUT_EMOJI` | `output.emoji` |
 | `IPGAZE_DEBUG` | `debug` |
 
 ### Configuration File

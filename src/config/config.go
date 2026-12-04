@@ -2877,6 +2877,9 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	// Migrate .yaml to .yml if needed
 	path = migrateYamlToYml(path)
 	configPath = path
+	if err := prepareConfigDropInDirectory(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
 	if err := secureConfigPermissions(path); err != nil {
 		return nil, err
 	}
@@ -2885,30 +2888,12 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		cfg := DefaultConfig()
 		seedConnectionEnvironment(cfg)
-		// APPLICATION_NAME/APPLICATION_TAGLINE/PORT/LISTEN are Init-Only env vars
-		// (PART 5): they seed server.yml on first run only and are never
-		// re-read afterward — once persisted here, only the file (or an
-		// explicit per-run flag) governs these settings.
-		if envName := os.Getenv("APPLICATION_NAME"); envName != "" {
-			cfg.Server.Branding.Title = envName
-		}
-		if envTagline := os.Getenv("APPLICATION_TAGLINE"); envTagline != "" {
-			cfg.Server.Branding.Tagline = envTagline
-		}
-		if envPort := os.Getenv("PORT"); envPort != "" {
-			cfg.Server.Port = envPort
-		}
-		if envListen := os.Getenv("LISTEN"); envListen != "" {
-			cfg.Server.Address = envListen
-		}
+		seedFirstRunEnvironment(cfg)
 		if err := validateOperatorSecurityConfig(cfg); err != nil {
 			return nil, configValidationError(path, err)
 		}
 		if err := saveConfig(cfg, path); err != nil {
 			return nil, fmt.Errorf("failed to create default config: %w", err)
-		}
-		if err := saveInitialBranding(path, cfg.Server.Branding.Title, cfg.Server.Branding.Tagline); err != nil {
-			return nil, fmt.Errorf("failed to persist initial branding: %w", err)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -2916,7 +2901,6 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		}
 		data = migrateLegacyKeys(path, data)
 		data = migrateConfiguredSecrets(path, data)
-		data = migrateConfigAreas(path, data)
 		cfg, err = parseMergedConfig(path, data)
 		if err != nil {
 			return nil, err
@@ -2950,7 +2934,6 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 			return nil, err
 		}
 		data = migrateConfiguredSecrets(path, data)
-		data = migrateConfigAreas(path, data)
 	} else {
 		slog.Warn("configuration directory is read-only; automatic migration skipped for this start", "directory", filepath.Dir(path))
 	}
@@ -3152,6 +3135,48 @@ func seedConnectionEnvironment(cfg *AppConfig) {
 		case "valkey", "valkeys":
 			cfg.Server.Cache.Type = "valkey"
 		}
+	}
+}
+
+func seedFirstRunEnvironment(cfg *AppConfig) {
+	if value := strings.TrimSpace(os.Getenv("APPLICATION_NAME")); value != "" {
+		cfg.Server.Branding.Title = value
+	}
+	if value := strings.TrimSpace(os.Getenv("APPLICATION_TAGLINE")); value != "" {
+		cfg.Server.Branding.Tagline = value
+	}
+	if value := strings.TrimSpace(os.Getenv("I2P_ENABLED")); value != "" {
+		if enabled, err := ParseBool(value, cfg.Server.I2P.Enabled); err == nil {
+			cfg.Server.I2P.Enabled = enabled
+		} else {
+			slog.Warn("invalid init-only environment value; using default", "variable", "I2P_ENABLED")
+		}
+	}
+	smtp := &cfg.Server.Notifications.Email
+	if value := strings.TrimSpace(os.Getenv("SMTP_HOST")); value != "" {
+		smtp.SMTP.Host = value
+	}
+	if value := strings.TrimSpace(os.Getenv("SMTP_USERNAME")); value != "" {
+		smtp.SMTP.Username = value
+	}
+	if value := strings.TrimSpace(os.Getenv("SMTP_PASSWORD")); value != "" {
+		smtp.SMTP.Password = value
+	}
+	if value := strings.TrimSpace(os.Getenv("SMTP_FROM_NAME")); value != "" {
+		smtp.From.Name = value
+	}
+	if value := strings.TrimSpace(os.Getenv("SMTP_FROM_EMAIL")); value != "" {
+		smtp.From.Email = value
+	}
+	if value := strings.TrimSpace(os.Getenv("SMTP_PORT")); value != "" {
+		if port, err := strconv.Atoi(value); err == nil && port > 0 && port <= 65535 {
+			smtp.SMTP.Port = port
+		} else {
+			slog.Warn("invalid init-only environment value; using default", "variable", "SMTP_PORT")
+		}
+	}
+	if value := strings.TrimSpace(os.Getenv("SMTP_TLS")); value != "" {
+		smtp.SMTP.TLS = strings.ToLower(value)
 	}
 }
 
@@ -4009,6 +4034,52 @@ func SaveConfigToFile() error {
 	return saveConfig(current, configPath)
 }
 
+// SetBooleanConfigValue updates one boolean in the file that currently
+// supplies it, preserving the surrounding YAML node comments and key order.
+func SetBooleanConfigValue(configDir, key string, value bool) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if current == nil || configPath == "" {
+		return fmt.Errorf("no configuration loaded")
+	}
+	path := configPath
+	if location, ok := current.sourceLocations[key]; ok && location.file != "" {
+		path = location.file
+	}
+	relativeDir, relativeErr := filepath.Rel(filepath.Clean(configDir), filepath.Clean(filepath.Dir(path)))
+	if relativeErr != nil || relativeDir == ".." || strings.HasPrefix(relativeDir, ".."+string(os.PathSeparator)) || filepath.IsAbs(relativeDir) {
+		return fmt.Errorf("configuration source %s is outside %s", path, configDir)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read configuration source %s: %w", path, err)
+	}
+	doc := yaml.Node{Kind: yaml.DocumentNode}
+	if err := yaml.Unmarshal(content, &doc); err != nil {
+		return fmt.Errorf("parse configuration source %s: %w", path, err)
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("configuration source %s root must be a mapping", path)
+	}
+	boolValue := "false"
+	if value {
+		boolValue = "true"
+	}
+	if node := findConfigNode(doc.Content[0], key); node != nil {
+		node.Kind = yaml.ScalarNode
+		node.Tag = "!!bool"
+		node.Value = boolValue
+		node.Content = nil
+	} else {
+		setConfigNode(doc.Content[0], key, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: boolValue})
+	}
+	updated, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("encode configuration source %s: %w", path, err)
+	}
+	return atomicPrivateWrite(path, updated)
+}
+
 func SaveGeneratedOperatorToken() error {
 	mu.RLock()
 	defer mu.RUnlock()
@@ -4164,6 +4235,9 @@ func saveConfig(cfg *AppConfig, path string) error {
 	if _, err := normalizeDNSCredentials(cfg); err != nil {
 		return err
 	}
+	if err := persistSMTPPasswordSecret(cfg, path); err != nil {
+		return fmt.Errorf("persist SMTP credential: %w", err)
+	}
 	if err := persistConnectionURLSecrets(cfg, path); err != nil {
 		return fmt.Errorf("persist connection credentials: %w", err)
 	}
@@ -4188,7 +4262,6 @@ func saveConfig(cfg *AppConfig, path string) error {
 	if err != nil {
 		return fmt.Errorf("remove generated secrets from server config: %w", err)
 	}
-	content = string(serverConfigOnly([]byte(content)))
 	tmp, err := os.CreateTemp(dir, ".server.yml-*")
 	if err != nil {
 		return fmt.Errorf("create temporary config file: %w", err)
@@ -4647,6 +4720,31 @@ func persistLokiCredentialSecrets(cfg *AppConfig, configFile string) error {
 	return atomicPrivateWrite(secretPath, content)
 }
 
+func persistSMTPPasswordSecret(cfg *AppConfig, configFile string) error {
+	password := cfg.Server.Notifications.Email.SMTP.Password
+	if password == "" {
+		return nil
+	}
+	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
+	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	if content, err := os.ReadFile(secretPath); err == nil {
+		if err := yaml.Unmarshal(content, doc); err != nil {
+			return fmt.Errorf("parse existing secrets file: %w", err)
+		}
+		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+			return fmt.Errorf("existing secrets file root must be a mapping")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	setConfigNode(doc.Content[0], "server.notifications.email.smtp.password", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: password})
+	content, err := yaml.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("encode SMTP credential: %w", err)
+	}
+	return atomicPrivateWrite(secretPath, content)
+}
+
 func removeConfigNode(root *yaml.Node, path string) bool {
 	parts := strings.Split(path, ".")
 	parent := root
@@ -5077,8 +5175,7 @@ func formatLoggingFiles(l LoggingConfig) string {
 
 // generateConfigYAML generates YAML content with comments
 func generateConfigYAML(cfg *AppConfig) string {
-	generated := fmt.Sprintf(`# IPGaze Server Configuration
-# Documentation: https://ifcfg.us/docs
+	generated := fmt.Sprintf(`# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.
 
 lang: "%s"
 

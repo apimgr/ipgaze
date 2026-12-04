@@ -15,7 +15,7 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	if err := yaml.Unmarshal(primary, &primaryDoc); err != nil || len(primaryDoc.Content) == 0 || primaryDoc.Content[0].Kind != yaml.MappingNode {
 		return primary
 	}
-	dropins, err := configDropInPaths(filepath.Join(filepath.Dir(path), "yaml.d"))
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
 	if err != nil {
 		log.Printf("config: secret migration skipped: %v", err)
 		return primary

@@ -303,7 +303,7 @@ caller, while the operator token authorizes operator-only operations.
 
 ## Configuration
 
-ipgaze creates `server.yml` with node-local settings on first run. Ordered YAML files in `yaml.d/` hold application settings, including branding and operator-authored page content in `branding.yml`; `secrets.yml` is merged last for credentials. The database stores operational state, issued API token records, and the audit log.
+ipgaze creates `server.yml` as the base configuration on first run. Optional, byte-wise ordered `server.d/*.yml` and `server.d/*.yaml` files override it; `secrets.yml` holds credentials. Any setting may live in `server.yml` or a drop-in, and the server does not split settings between files. Older `yaml.d/` directories are renamed to `server.d/` at startup when possible. The database stores operational state, issued API token records, and the audit log.
 
 ### Location
 
@@ -313,8 +313,8 @@ ipgaze creates `server.yml` with node-local settings on first run. Ordered YAML 
 | Regular user | `~/.config/apimgr/ipgaze/server.yml` (`$XDG_CONFIG_HOME` honored) |
 | Docker container | `/config/ipgaze/server.yml` |
 
-`secrets.yml` stores credentials. `yaml.d/branding.yml` holds optional About,
-privacy, terms, header, and footer content alongside branding settings.
+`secrets.yml` stores credentials. Optional files in `server.d/` can override
+branding and other settings from `server.yml`.
 
 Override the config directory at any startup with `--config` or `CONFIG_DIR`;
 the flag takes precedence over the environment variable.
@@ -379,9 +379,12 @@ The listener port and address are resolved on every startup (highest wins):
 3. Early config peek (`server.port` or `server.address`)
 4. Built-in default
 
-Directory variables (`CONFIG_DIR`, `DATA_DIR`, `LOG_DIR`, `DATABASE_DIR`, and
-`BACKUP_DIR`) are also applied on every startup, with CLI flags taking
-precedence over environment variables and platform defaults.
+Directory variables (`CONFIG_DIR`, `DATA_DIR`, `LOG_DIR`, `DATABASE_DIR`,
+`CACHE_DIR`, and `BACKUP_DIR`) are also applied on every startup, with CLI
+flags taking precedence over environment variables and platform defaults.
+`APPLICATION_NAME`, `APPLICATION_TAGLINE`, database and cache connection
+variables, `I2P_ENABLED`, and `SMTP_*` values seed configuration only on the
+first run; credentials are stored in `secrets.yml`.
 
 ### Key Settings
 
@@ -389,7 +392,7 @@ precedence over environment variables and platform defaults.
 |---------|---------|
 | `server.port` / `server.address` | Listen port/address (default: random `64xxx`, `[::]`) |
 | `server.mode` | `production` (default) or `development` |
-| `server.database` | `sqlite` (default) or `libsql`/Turso; optional local SQLite read replica for remote mode |
+| `server.database` | `sqlite` (default) or `libsql`/Turso; remote mode maintains a local SQLite mirror |
 | `server.geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
 | `server.rate_limit` | Per-class (read/write/health) request limits |
 | `server.cache` | `none`, `memory` (default), `valkey`, `redis`, or `memcache` |
@@ -398,7 +401,7 @@ precedence over environment variables and platform defaults.
 | `server.trusted_proxies` | Additional trusted proxy CIDRs (private ranges always trusted) |
 | `server.cors.allowed_origins` | CORS origin list; `DOMAIN` entries and trusted-proxy hosts are also included |
 
-Environment variables (`DOMAIN`, `MODE`, `DEBUG`, `DATABASE_DRIVER`, `SMTP_*`, and more), the full GeoIP/cache/rate-limit/logging schema, reverse-proxy examples, and the complete key reference live in [docs/configuration.md](docs/configuration.md).
+Environment variables (`DOMAIN`, `MODE`, `DEBUG`, `PORT`, `LISTEN`, directory overrides, first-run database/cache setup, and `SMTP_*`), the full GeoIP/cache/rate-limit/logging schema, reverse-proxy examples, and the complete key reference live in [docs/configuration.md](docs/configuration.md).
 
 ## API
 

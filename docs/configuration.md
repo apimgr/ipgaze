@@ -240,6 +240,8 @@ exception.
 | `DEBUG` | Truthy value enables the debug flag; `--debug` takes precedence |
 | `PID_FILE` | PID file path; `--pid` takes precedence |
 | `TZ` | Server timezone; defaults to `America/New_York` |
+| `IPGAZE_OUTPUT_COLOR` | Terminal color preference for each binary; overrides `output.color` |
+| `IPGAZE_OUTPUT_EMOJI` | Terminal emoji preference for each binary; overrides `output.emoji` |
 
 ### Directory Variables
 
@@ -263,8 +265,6 @@ These are not read by the running server and are never saved:
 |----------|---------|-------------|
 | `IPGAZE_BACKUP_PASSWORD` | `--maintenance restore`, `--maintenance backup test` | Archive password; never logged |
 | `IPGAZE_BACKUP_PASSWORD_NEW` | `--maintenance restore` | New scheduled-backup password for encrypted restores; never logged |
-| `IPGAZE_OUTPUT_COLOR` | Binary terminal output | Output color setting |
-| `IPGAZE_OUTPUT_EMOJI` | Binary terminal output | Output emoji setting |
 | `IPGAZE_UPDATE_ATTEMPT` | Re-executed update candidate only | Internal self-update marker, not an operator setting |
 
 ### Init-Only Variables (First Run Only)

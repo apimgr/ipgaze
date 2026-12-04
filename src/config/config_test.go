@@ -447,8 +447,8 @@ func TestLoadConfigInvalidI18nValuesUseSupportedDefaults(t *testing.T) {
 	if got, want := cfg.Server.I18n.AvailableLanguages, []string{"en", "ar"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("available languages = %v, want %v", got, want)
 	}
-	webDropin := filepath.Join(filepath.Dir(path), "yaml.d", "web.yml")
-	for _, want := range []string{"key=server.i18n.default_language", "file=" + webDropin, "line=3", "key=server.i18n.available_languages", "line=4", "unsupported language"} {
+	configSource := path
+	for _, want := range []string{"key=server.i18n.default_language", "file=" + configSource, "line=3", "key=server.i18n.available_languages", "line=4", "unsupported language"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("validation warning %q missing %q", output.String(), want)
 		}
@@ -1758,7 +1758,7 @@ func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 	if err := os.WriteFile(path, []byte("server:\n  branding:\n    title: Base\n  trusted_proxies:\n    additional: [192.0.2.0/24]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropinDir := filepath.Join(dir, "yaml.d")
+	dropinDir := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1797,7 +1797,7 @@ func TestLoadConfigDropInsDefaultNullDuplicateAndInvalidTypes(t *testing.T) {
 			if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			dropinDir := filepath.Join(dir, "yaml.d")
+			dropinDir := filepath.Join(dir, "server.d")
 			if err := os.Mkdir(dropinDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -1836,7 +1836,7 @@ func TestLoadConfigDropInsDefaultNullDuplicateAndInvalidTypes(t *testing.T) {
 		if err := os.Chmod(path, 0o666); err != nil {
 			t.Fatal(err)
 		}
-		dropinDir := filepath.Join(dir, "yaml.d")
+		dropinDir := filepath.Join(dir, "server.d")
 		if err := os.Mkdir(dropinDir, 0o777); err != nil {
 			t.Fatal(err)
 		}
@@ -1872,7 +1872,7 @@ func TestLoadConfigPagesDropInDefaultsIncompleteContactCaptcha(t *testing.T) {
 	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropinDir := filepath.Join(dir, "yaml.d")
+	dropinDir := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1895,7 +1895,7 @@ func TestLoadConfigDropInsIgnoreExcludedFilesAndExternalSymlinks(t *testing.T) {
 	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dropinDir := filepath.Join(dir, "yaml.d")
+	dropinDir := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1945,7 +1945,7 @@ func TestConfigManagerReloadsDropInAdditions(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewConfigManager(path)
-	dropinDir := filepath.Join(dir, "yaml.d")
+	dropinDir := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

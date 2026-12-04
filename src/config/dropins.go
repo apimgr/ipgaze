@@ -25,6 +25,76 @@ type configSource struct {
 }
 
 var insecureDropInDirs sync.Map
+var legacyConfigWarnings sync.Map
+
+func configDropInDirectory(configDir string) string {
+	current := filepath.Join(configDir, "server.d")
+	legacy := filepath.Join(configDir, "yaml.d")
+	if _, err := os.Lstat(current); err == nil {
+		return current
+	}
+	if _, err := os.Lstat(legacy); err == nil {
+		return legacy
+	}
+	return current
+}
+
+// ConfigDropInDirectory returns the active drop-in directory, including the
+// read-only yaml.d compatibility path when the legacy directory cannot move.
+func ConfigDropInDirectory(configDir string) string {
+	return configDropInDirectory(configDir)
+}
+
+func prepareConfigDropInDirectory(configDir string) error {
+	current := filepath.Join(configDir, "server.d")
+	legacy := filepath.Join(configDir, "yaml.d")
+	_, currentErr := os.Lstat(current)
+	_, legacyErr := os.Lstat(legacy)
+	currentExists := currentErr == nil
+	legacyExists := legacyErr == nil
+	if currentErr != nil && !os.IsNotExist(currentErr) {
+		return fmt.Errorf("%s: inspect configuration drop-in directory: %w", current, currentErr)
+	}
+	if legacyErr != nil && !os.IsNotExist(legacyErr) {
+		return fmt.Errorf("%s: inspect legacy configuration directory: %w", legacy, legacyErr)
+	}
+	if currentExists && legacyExists {
+		warnLegacyConfigOnce(configDir, "both server.d and yaml.d exist; using server.d and ignoring yaml.d")
+		return nil
+	}
+	if !legacyExists {
+		return nil
+	}
+	legacyInfo, err := os.Lstat(legacy)
+	if err != nil {
+		return err
+	}
+	if !legacyInfo.IsDir() {
+		return fmt.Errorf("%s: legacy configuration path must be a directory", legacy)
+	}
+	if !configDirectoryWritable(configDir) {
+		warnLegacyConfigOnce(configDir, "configuration directory is read-only; using yaml.d as server.d")
+		return nil
+	}
+	if err := os.Rename(legacy, current); err != nil {
+		if os.IsPermission(err) {
+			warnLegacyConfigOnce(configDir, "configuration directory is read-only; using yaml.d as server.d")
+			return nil
+		}
+		return fmt.Errorf("rename legacy configuration directory %s to %s: %w", legacy, current, err)
+	}
+	if err := syncDirectory(configDir); err != nil {
+		return fmt.Errorf("sync configuration directory after drop-in migration: %w", err)
+	}
+	log.Printf("config: migrated %s to %s", legacy, current)
+	return nil
+}
+
+func warnLegacyConfigOnce(configDir, message string) {
+	if _, loaded := legacyConfigWarnings.LoadOrStore(filepath.Clean(configDir), struct{}{}); !loaded {
+		slog.Warn(message, "directory", configDir)
+	}
+}
 
 type invalidConfigSourceError struct{ err error }
 
@@ -355,7 +425,7 @@ func configDropInPaths(dir string) ([]string, error) {
 
 func secureConfigPermissions(path string) error {
 	dir := filepath.Dir(path)
-	dropinDir := filepath.Join(dir, "yaml.d")
+	dropinDir := configDropInDirectory(dir)
 	insecureDropInDirs.Delete(filepath.Clean(dropinDir))
 	if err := ensureConfigDirectory(dir); err != nil {
 		return fmt.Errorf("%s: %w", dir, err)
@@ -366,7 +436,10 @@ func secureConfigPermissions(path string) error {
 		}
 		if info.Mode().Perm() != 0o600 {
 			if err := os.Chmod(path, 0o600); err != nil {
-				return fmt.Errorf("%s: secure configuration file: %w", path, err)
+				if info.Mode().Perm()&0o022 != 0 {
+					return fmt.Errorf("%s: secure configuration file: %w", path, err)
+				}
+				warnConfigReadOnlyOnce(path, "configuration file permissions could not be repaired; using the existing safe mode")
 			}
 		}
 	} else if !os.IsNotExist(err) {
@@ -378,8 +451,12 @@ func secureConfigPermissions(path string) error {
 		}
 		if info.Mode().Perm() != 0o700 {
 			if err := os.Chmod(dropinDir, 0o700); err != nil {
-				slog.Error("ignoring configuration drop-ins because the directory cannot be secured", "directory", dropinDir, "error", err)
-				insecureDropInDirs.Store(filepath.Clean(dropinDir), struct{}{})
+				if info.Mode().Perm()&0o022 != 0 {
+					slog.Error("ignoring configuration drop-ins because the directory cannot be secured", "directory", dropinDir, "error", err)
+					insecureDropInDirs.Store(filepath.Clean(dropinDir), struct{}{})
+				} else {
+					warnConfigReadOnlyOnce(dropinDir, "configuration drop-in directory permissions could not be repaired; using the existing safe mode")
+				}
 			}
 		}
 		paths, err := configDropInPaths(dropinDir)
@@ -393,7 +470,11 @@ func secureConfigPermissions(path string) error {
 			}
 			if info.Mode().Perm() != 0o600 {
 				if err := os.Chmod(dropin, 0o600); err != nil {
-					slog.Error("configuration drop-in cannot be secured; it will be ignored", "file", dropin, "error", err)
+					if info.Mode().Perm()&0o022 != 0 {
+						slog.Error("configuration drop-in cannot be secured; it will be ignored", "file", dropin, "error", err)
+					} else {
+						warnConfigReadOnlyOnce(dropin, "configuration drop-in permissions could not be repaired; using the existing safe mode")
+					}
 				}
 			}
 		}
@@ -407,7 +488,10 @@ func secureConfigPermissions(path string) error {
 		}
 		if info.Mode().Perm() != 0o600 {
 			if err := os.Chmod(secretPath, 0o600); err != nil {
-				return fmt.Errorf("%s: secure secrets file: %w", secretPath, err)
+				if info.Mode().Perm()&0o022 != 0 {
+					return fmt.Errorf("%s: secure secrets file: %w", secretPath, err)
+				}
+				warnConfigReadOnlyOnce(secretPath, "secrets file permissions could not be repaired; using the existing safe mode")
 			}
 		}
 	} else if !os.IsNotExist(err) {
@@ -491,7 +575,7 @@ func markConfigWinners(node *yaml.Node, prefix, source string, line int, winners
 func mergedConfigFingerprint(path string) string {
 	var value strings.Builder
 	appendFingerprint(&value, path)
-	dir := filepath.Join(filepath.Dir(path), "yaml.d")
+	dir := configDropInDirectory(filepath.Dir(path))
 	info, err := os.Stat(path)
 	if err == nil {
 		fmt.Fprintf(&value, "%d:%d:%d;", info.ModTime().UnixNano(), info.Size(), info.Mode())
@@ -535,7 +619,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 		return nil, nil, nil, nil, fmt.Errorf("%s:%d: configuration root must be a mapping", path, primaryDoc.Content[0].Line)
 	}
 	sources := []configSource{{path: path, node: &primaryDoc}}
-	dropins, err := configDropInPaths(filepath.Join(filepath.Dir(path), "yaml.d"))
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -759,7 +843,7 @@ func configValidationError(path string, validationErr error) error {
 		return validationErr
 	}
 	wanted := strings.TrimRight(key[0], ":")
-	paths, err := configDropInPaths(filepath.Join(filepath.Dir(path), "yaml.d"))
+	paths, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
 	if err != nil {
 		return validationErr
 	}

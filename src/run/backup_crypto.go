@@ -299,10 +299,15 @@ func (l backupArchiveLayout) dbNestedInData() bool {
 // configExcludes returns subtrees of configDir to skip when hashing/archiving
 // it: the ssl/ directory, unless --include-ssl was passed.
 func (l backupArchiveLayout) configExcludes() []string {
-	if l.includeSSL {
-		return nil
+	var excludes []string
+	if !l.includeSSL {
+		excludes = append(excludes, l.sslDir())
 	}
-	return []string{l.sslDir()}
+	activeDropIns := config.ConfigDropInDirectory(l.configDir)
+	if filepath.Base(activeDropIns) == "server.d" {
+		excludes = append(excludes, filepath.Join(l.configDir, "yaml.d"))
+	}
+	return excludes
 }
 
 func (l backupArchiveLayout) connectionTLSFiles() []string {
@@ -458,8 +463,9 @@ func backupArchiveContents(layout backupArchiveLayout) []string {
 	if fileExists(filepath.Join(layout.configDir, "secrets.yml")) {
 		contents = append(contents, "secrets.yml")
 	}
-	if dirExists(filepath.Join(layout.configDir, "yaml.d")) {
-		contents = append(contents, "yaml.d/")
+	dropInDir := config.ConfigDropInDirectory(layout.configDir)
+	if dirExists(dropInDir) {
+		contents = append(contents, filepath.Base(dropInDir)+"/")
 	}
 	if fileExists(filepath.Join(layout.dbDir, "server.db")) || (layout.cacheDBPath != "" && fileExists(layout.cacheDBPath)) {
 		contents = append(contents, "server.db")

@@ -15,8 +15,7 @@ func EnforcePrivate(configDir, dataDir string) error {
 		return nil
 	}
 	for _, path := range []string{
-		filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"),
-		filepath.Join(configDir, "yaml.d"), filepath.Join(configDir, "assets"),
+		filepath.Join(configDir, "assets"),
 		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
 		filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
 	} {

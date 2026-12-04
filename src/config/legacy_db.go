@@ -64,6 +64,5 @@ func ImportLegacyDatabaseSecrets(db legacySecretStore, path string) error {
 	if err := backupAndWriteConfig(path, migrated); err != nil {
 		return err
 	}
-	migrateConfigAreas(path, migrated)
 	return nil
 }
