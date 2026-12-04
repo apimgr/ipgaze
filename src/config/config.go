@@ -939,6 +939,9 @@ func ValidateTracking(cfg *TrackingConfig) error {
 	}
 	switch cfg.Type {
 	case "google":
+		if cfg.URL != "" {
+			return fmt.Errorf("google analytics does not use a URL")
+		}
 		if !regexp.MustCompile(`^(UA-[0-9]+-[0-9]+|G-[A-Z0-9]+)$`).MatchString(cfg.ID) {
 			return fmt.Errorf("invalid google analytics ID format")
 		}

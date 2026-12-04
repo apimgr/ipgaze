@@ -11,6 +11,7 @@ func TestValidateTrackingProviders(t *testing.T) {
 		{"disabled", TrackingConfig{}, false},
 		{"google ga4", TrackingConfig{Type: "google", ID: "G-AB12CD34"}, false},
 		{"google legacy", TrackingConfig{Type: "google", ID: "UA-12345-6"}, false},
+		{"google rejects unused URL", TrackingConfig{Type: "google", ID: "G-AB12CD34", URL: "https://analytics.example.com"}, true},
 		{"matomo", TrackingConfig{Type: "matomo", ID: "1", URL: "https://analytics.example.com"}, false},
 		{"piwik", TrackingConfig{Type: "piwik", ID: "2", URL: "https://analytics.example.com/piwik"}, false},
 		{"owa", TrackingConfig{Type: "owa", ID: "site", URL: "https://owa.example.com"}, false},
