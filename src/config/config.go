@@ -3186,6 +3186,7 @@ func validateConfigValues(cfg *AppConfig) {
 	validateRateLimitConfig(&cfg.Server.RateLimit, def.Server.RateLimit)
 	validatePrivacyConfig(&cfg.Server.Privacy, def.Server.Privacy)
 	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
+	validateContactWebhookURLs(cfg)
 	for _, item := range []struct {
 		key    string
 		values *[]float64
@@ -3753,6 +3754,60 @@ func validateRateLimitConfig(rateLimit *RateLimitConfig, defaults RateLimitConfi
 		warnConfigReplaced("server.rate_limit.auth_failures.global_requests", rateLimit.AuthFailures.GlobalRequests, 1000)
 		rateLimit.AuthFailures.GlobalRequests = 1000
 	}
+}
+
+func validateContactWebhookURLs(cfg *AppConfig) {
+	if cfg == nil {
+		return
+	}
+	roles := []struct {
+		name    string
+		webhook *WebhooksConfig
+	}{
+		{name: "admin", webhook: &cfg.Server.Contact.Admin.Webhooks},
+		{name: "security", webhook: &cfg.Server.Contact.Security.Webhooks},
+		{name: "abuse", webhook: &cfg.Server.Contact.Abuse.Webhooks},
+		{name: "general", webhook: &cfg.Server.Contact.General.Webhooks},
+	}
+	for _, role := range roles {
+		fields := []struct {
+			name string
+			url  *string
+		}{
+			{name: "telegram", url: &role.webhook.Telegram},
+			{name: "discord", url: &role.webhook.Discord},
+			{name: "slack", url: &role.webhook.Slack},
+			{name: "mattermost", url: &role.webhook.Mattermost},
+			{name: "pushover", url: &role.webhook.Pushover},
+			{name: "gotify", url: &role.webhook.Gotify},
+			{name: "generic", url: &role.webhook.Generic},
+		}
+		for _, field := range fields {
+			if *field.url != "" && !validWebhookURL(*field.url) {
+				warnConfigReplaced("server.contact."+role.name+".webhooks."+field.name, "invalid HTTPS URL", "")
+				*field.url = ""
+			}
+		}
+		customNames := make([]string, 0, len(role.webhook.Custom))
+		for name := range role.webhook.Custom {
+			customNames = append(customNames, name)
+		}
+		sort.Strings(customNames)
+		for _, name := range customNames {
+			transport := role.webhook.Custom[name]
+			if transport.URL != "" && !validWebhookURL(transport.URL) {
+				warnConfigReplaced("server.contact."+role.name+".webhooks."+name, "invalid HTTPS URL", "")
+				transport.URL = ""
+				role.webhook.Custom[name] = transport
+			}
+		}
+	}
+}
+
+func validWebhookURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && parsed.IsAbs() && strings.EqualFold(parsed.Scheme, "https") &&
+		parsed.Hostname() != "" && parsed.User == nil && parsed.Fragment == "" && !strings.Contains(raw, "#")
 }
 
 func validateRemoteLogging(remote *RemoteLoggingConfig, defaults RemoteLoggingConfig) {

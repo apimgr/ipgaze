@@ -593,6 +593,45 @@ func TestValidateContactCaptcha(t *testing.T) {
 	}
 }
 
+func TestValidWebhookURLRequiresHTTPSWithoutCredentialsOrFragment(t *testing.T) {
+	for _, test := range []struct {
+		url  string
+		want bool
+	}{
+		{url: "https://hooks.example.test/path", want: true},
+		{url: "http://hooks.example.test/path"},
+		{url: "https://user:secret@hooks.example.test/path"},
+		{url: "https://hooks.example.test/path#fragment"},
+		{url: "https://hooks.example.test/path#"},
+		{url: "/relative/path"},
+	} {
+		if got := validWebhookURL(test.url); got != test.want {
+			t.Errorf("validWebhookURL(%q) = %t, want %t", test.url, got, test.want)
+		}
+	}
+}
+
+func TestValidateContactWebhookURLsDropsInvalidEndpoints(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Contact.Security.Webhooks.Generic = "http://hooks.example.test/security"
+	cfg.Server.Contact.General.Webhooks.Slack = "https://hooks.example.test/general"
+	cfg.Server.Contact.Abuse.Webhooks.Custom = map[string]WebhookTransport{
+		"custom": {URL: "https://user:secret@hooks.example.test/abuse"},
+	}
+
+	validateContactWebhookURLs(cfg)
+
+	if got := cfg.Server.Contact.Security.Webhooks.Generic; got != "" {
+		t.Errorf("invalid generic URL = %q, want empty", got)
+	}
+	if got := cfg.Server.Contact.General.Webhooks.Slack; got != "https://hooks.example.test/general" {
+		t.Errorf("valid Slack URL = %q, want unchanged", got)
+	}
+	if got := cfg.Server.Contact.Abuse.Webhooks.Custom["custom"].URL; got != "" {
+		t.Errorf("invalid custom webhook URL = %q, want empty", got)
+	}
+}
+
 func TestValidateConfigDefaultsInvalidContactCaptcha(t *testing.T) {
 	for _, contact := range []ContactPageConfig{
 		{Captcha: "recaptcha", CaptchaSecretKey: "secret"},

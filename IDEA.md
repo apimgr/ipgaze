@@ -57,7 +57,7 @@ repository:        https://github.com/apimgr/ipgaze
 - CLI client (`ipgaze-cli`) for querying ipgaze-compatible servers with token-based access
 - Optional onion and I2P addresses for reaching the service through privacy networks
 - About, privacy, terms, contact, DPO, and security information pages
-- Public abuse, DMCA, privacy, and security reporting, including private status tracking and researcher acknowledgments; privacy submissions use the configured DPO email with general-role webhook delivery, and webhook notifications contain summaries without submission content
+- Public abuse, DMCA, privacy, and security reporting, including private status tracking and researcher acknowledgments; privacy submissions use the configured DPO email with general-role webhook delivery, and webhook notifications use HTTPS and contain summaries without submission content
 - Privacy-respecting analytics that loads only after visitor consent
 
 **Non-goals:**
