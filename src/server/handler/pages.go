@@ -2488,11 +2488,12 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 	role := "abuse"
 	resolved := h.resolveContactRole(role)
 	if req.Type == "privacy" {
-		role = "dpo"
-		resolved = config.ResolvedContact{Email: strings.TrimSpace(h.Config.Server.Contact.DPO.Email)}
-		if resolved.Email == "" {
-			role = "general"
-			resolved = h.resolveContactRole(role)
+		// DPO is a contact-only recipient. Privacy submissions use the
+		// general role's webhook transports, with DPO email taking priority.
+		role = "general"
+		resolved = h.resolveContactRole(role)
+		if dpoEmail := strings.TrimSpace(h.Config.Server.Contact.DPO.Email); dpoEmail != "" {
+			resolved.Email = dpoEmail
 		}
 	}
 	appURL := "https://" + h.Config.Server.FQDN

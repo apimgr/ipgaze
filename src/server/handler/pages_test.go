@@ -1217,6 +1217,43 @@ func TestDispatchContactSubmissionUsesConfiguredFromAndReplyTo(t *testing.T) {
 	}
 }
 
+func TestPrivacyContactSubmissionUsesGeneralWebhooksWithDPOEmail(t *testing.T) {
+	requests := make(chan map[string]any, 1)
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode webhook payload: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requests <- payload
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Server.Contact.DPO.Email = "dpo@example.test"
+	cfg.Server.Contact.General.Webhooks.Generic = webhook.URL
+	cfg.Server.Contact.General.Webhooks.GenericSecret = "test-secret"
+	h := newTestPagesHandler()
+	h.Config = cfg
+	h.dispatchContactSubmission(httptest.NewRequest(http.MethodPost, "https://example.test/server/contact", nil), ContactRequest{
+		Type: "privacy", Name: "Reporter", Email: "reporter@example.net", Subject: "Access request", Message: "Export my data",
+	})
+
+	select {
+	case payload := <-requests:
+		if payload["role"] != "general" {
+			t.Errorf("webhook role = %v, want general", payload["role"])
+		}
+		if payload["event"] != "contact.privacy_submitted" {
+			t.Errorf("webhook event = %v, want contact.privacy_submitted", payload["event"])
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("privacy submission did not use the general webhook")
+	}
+}
+
 func TestSecurityReportRateLimitsEmailAndGlobal(t *testing.T) {
 	contactRateState.Lock()
 	contactRateState.events = make(map[string][]time.Time)
