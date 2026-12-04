@@ -2504,6 +2504,8 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 		appName = "IPGaze"
 	}
 	subject := fmt.Sprintf("[%s contact] %s", appName, req.Subject)
+	webhookSubject := fmt.Sprintf("[%s contact] submission received", appName)
+	webhookBody := "A contact form submission was received. Full content is omitted from webhook delivery."
 	body := fmt.Sprintf("Type: %s\nFrom: %s <%s>\nSubject: %s\n", req.Type, req.Name, req.Email, req.Subject)
 	if req.ReportedURL != "" {
 		body += "Reported URL: " + req.ReportedURL + "\n"
@@ -2534,8 +2536,8 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 		Custom:     customTargets,
 	}, notify.Event{
 		Name:           "contact." + req.Type + "_submitted",
-		Subject:        subject,
-		Body:           body,
+		Subject:        webhookSubject,
+		Body:           webhookBody,
 		Level:          notify.LevelInfo,
 		UserAgent:      userAgent,
 		Role:           role,

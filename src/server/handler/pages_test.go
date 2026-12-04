@@ -1232,6 +1232,7 @@ func TestPrivacyContactSubmissionUsesGeneralWebhooksWithDPOEmail(t *testing.T) {
 	defer webhook.Close()
 
 	cfg := config.DefaultConfig()
+	cfg.Server.Branding.Title = "Example App"
 	cfg.Server.Contact.DPO.Email = "dpo@example.test"
 	cfg.Server.Contact.General.Webhooks.Generic = webhook.URL
 	cfg.Server.Contact.General.Webhooks.GenericSecret = "test-secret"
@@ -1248,6 +1249,21 @@ func TestPrivacyContactSubmissionUsesGeneralWebhooksWithDPOEmail(t *testing.T) {
 		}
 		if payload["event"] != "contact.privacy_submitted" {
 			t.Errorf("webhook event = %v, want contact.privacy_submitted", payload["event"])
+		}
+		if payload["subject"] != "[Example App contact] submission received" {
+			t.Errorf("webhook subject = %v, want fixed summary", payload["subject"])
+		}
+		if payload["body"] != "A contact form submission was received. Full content is omitted from webhook delivery." {
+			t.Errorf("webhook body = %v, want fixed summary", payload["body"])
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("encode webhook payload: %v", err)
+		}
+		for _, privateValue := range []string{"Reporter", "reporter@example.net", "Access request", "Export my data"} {
+			if strings.Contains(string(encoded), privateValue) {
+				t.Errorf("webhook payload contains private contact content %q: %s", privateValue, encoded)
+			}
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("privacy submission did not use the general webhook")
