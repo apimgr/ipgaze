@@ -41,6 +41,22 @@ func TestRuntimeLogWriterKeepsNormalActivityOffConsole(t *testing.T) {
 	}
 }
 
+func TestMaintenanceUsageErrorOutputIncludesHint(t *testing.T) {
+	got := maintenanceUsageErrorOutput("en", "ipgaze", "Usage: ipgaze command\nMore details")
+	want := "Usage: ipgaze command\nRun ipgaze --help for usage."
+	if got != want {
+		t.Fatalf("maintenanceUsageErrorOutput() = %q, want %q", got, want)
+	}
+}
+
+func TestMaintenanceUsageErrorOutputIncludesHintAndOnlyFirstUsageLine(t *testing.T) {
+	got := maintenanceUsageErrorOutput("en", "ipgaze", "Usage: ipgaze command\nMore details", "Available: one, two")
+	want := "Usage: ipgaze command\nAvailable: one, two\nRun ipgaze --help for usage."
+	if got != want {
+		t.Fatalf("maintenanceUsageErrorOutput() = %q, want %q", got, want)
+	}
+}
+
 func TestConfiguredBlocklistSourcesHonorEnabledSettings(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Security.Blocklists.ExtraSources = []config.BlocklistSourceConfig{
@@ -244,6 +260,55 @@ func TestApplyModeString(t *testing.T) {
 	}
 	if os.Getenv("DEBUG") != "true" {
 		t.Errorf("DEBUG = %q, want true for debug alias", os.Getenv("DEBUG"))
+	}
+	t.Setenv("DEBUG", "")
+	if err := applyModeString(debug, "debug"); err != nil {
+		t.Fatalf("apply debug mode with empty DEBUG: %v", err)
+	}
+	if os.Getenv("DEBUG") != "true" {
+		t.Errorf("empty DEBUG = %q, want true for debug alias", os.Getenv("DEBUG"))
+	}
+	t.Setenv("DEBUG", "false")
+	if err := applyModeString(debug, "debug"); err != nil {
+		t.Fatalf("apply debug mode with explicit DEBUG=false: %v", err)
+	}
+	if os.Getenv("DEBUG") != "false" {
+		t.Errorf("explicit DEBUG = %q, want false for debug alias", os.Getenv("DEBUG"))
+	}
+}
+
+func TestApplyResolvedDebugModeUsesFinalModeAndPrecedence(t *testing.T) {
+	tests := []struct {
+		name          string
+		mode          string
+		debugFlagSet  bool
+		debugFlag     bool
+		debugEnvValue string
+		debugEnvSet   bool
+		want          string
+		wantSet       bool
+	}{
+		{name: "debug mode defaults on", mode: "debug", want: "true", wantSet: true},
+		{name: "production mode clears implied debug", mode: "production"},
+		{name: "explicit environment false", mode: "debug", debugEnvValue: "false", debugEnvSet: true, want: "false", wantSet: true},
+		{name: "explicit environment true", mode: "production", debugEnvValue: "yes", debugEnvSet: true, want: "yes", wantSet: true},
+		{name: "flag false wins", mode: "debug", debugFlagSet: true, want: "false", wantSet: true},
+		{name: "flag true wins", mode: "production", debugFlagSet: true, debugFlag: true, want: "true", wantSet: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.Unsetenv("DEBUG"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Unsetenv("DEBUG") })
+			if err := applyResolvedDebugMode(test.mode, test.debugFlagSet, test.debugFlag, test.debugEnvValue, test.debugEnvSet); err != nil {
+				t.Fatalf("applyResolvedDebugMode: %v", err)
+			}
+			got, gotSet := os.LookupEnv("DEBUG")
+			if gotSet != test.wantSet || got != test.want {
+				t.Errorf("DEBUG = (%q, %t), want (%q, %t)", got, gotSet, test.want, test.wantSet)
+			}
+		})
 	}
 }
 
@@ -643,6 +708,100 @@ func TestWarnMissingAdminEmail(t *testing.T) {
 	}
 }
 
+func TestVersionHeaderIncludesShortCommit(t *testing.T) {
+	if got, want := versionHeader("ipgaze-custom", "1.2.3", "123456789abcdef"), "ipgaze-custom 1.2.3 (1234567)"; got != want {
+		t.Fatalf("version header = %q, want %q", got, want)
+	}
+}
+
+func TestEarlyUsageErrorIncludesLocalizedHint(t *testing.T) {
+	err := &ExitCodeError{Code: exUsage, Err: fmt.Errorf("unknown shell: zshx")}
+	got := earlyUsageErrorMessage("ipgaze", "en", err)
+	want := "ipgaze: unknown shell: zshx\nRun ipgaze --help for usage."
+	if got != want {
+		t.Fatalf("earlyUsageErrorMessage() = %q, want %q", got, want)
+	}
+}
+
+func TestSMTPFromDefaultsUsePublicApplicationIdentity(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.FQDN = "app.example.test"
+	cfg.Server.Branding.Title = "Example"
+	from, name := smtpFromDefaults(cfg)
+	if from != "no-reply@app.example.test" || name != "Example" {
+		t.Fatalf("SMTP identity = (%q, %q), want (%q, %q)", from, name, "no-reply@app.example.test", "Example")
+	}
+}
+
+func TestSMTPDefaultFromAddressRequiresResolvedFQDN(t *testing.T) {
+	if got := smtpDefaultFromAddress("", ""); got != "" {
+		t.Fatalf("SMTP default sender without FQDN = %q, want empty", got)
+	}
+	if got, want := smtpDefaultFromAddress("alerts@example.test", ""), "alerts@example.test"; got != want {
+		t.Fatalf("configured sender without FQDN = %q, want %q", got, want)
+	}
+	if got, want := smtpDefaultFromAddress("", "app.example.test"), "no-reply@app.example.test"; got != want {
+		t.Fatalf("SMTP default sender = %q, want %q", got, want)
+	}
+}
+
+func TestValidateStartupDNSCredentialsWhenDNSChallengeSelected(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.SSL.LetsEncrypt.Challenge = "dns-01"
+	if err := validateStartupDNSCredentials(cfg); err == nil || !strings.Contains(err.Error(), "no dns_provider configured") {
+		t.Fatalf("DNS-01 startup validation error = %v, want missing-provider error", err)
+	}
+
+	cfg.Server.SSL.LetsEncrypt.Challenge = "http-01"
+	if err := validateStartupDNSCredentials(cfg); err != nil {
+		t.Fatalf("HTTP-01 startup should not validate DNS credentials: %v", err)
+	}
+}
+
+func TestOperatorEmailUsesAdminOnlyAndAddsApplicationFQDN(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.FQDN = "app.example.test"
+	cfg.Server.BaseURL = "/ipgaze/"
+	cfg.Server.SSL.Enabled = true
+	cfg.Server.Notifications.Email.From.Email = "no-reply@app.example.test"
+	if got := operatorRecipients(cfg); len(got) != 0 {
+		t.Fatalf("recipients without configured admin = %v, want none", got)
+	}
+	cfg.Server.Contact.Admin.Email = "admin@example.test"
+	if got := operatorRecipients(cfg); len(got) != 1 || got[0] != "admin@example.test" {
+		t.Fatalf("recipients = %v, want configured admin", got)
+	}
+	vars := operatorEmailVars(cfg, map[string]string{"fqdn": "certificate.example.test", "app_url": "/wrong", "event": "test"})
+	if vars["fqdn"] != "app.example.test" || vars["app_url"] != "https://app.example.test/ipgaze" || vars["event"] != "test" {
+		t.Fatalf("operator email vars = %v, want public FQDN and event preserved", vars)
+	}
+	for _, key := range []string{"app_name", "onion_url", "onion_address", "i2p_url", "i2p_address", "notification_reply_to", "timestamp", "year"} {
+		if _, ok := vars[key]; !ok {
+			t.Errorf("operator email vars omit global template variable %q", key)
+		}
+	}
+}
+
+func TestCriticalTaskNotificationSuppressesSchedulerEmailOnlyAfterDelivery(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		sent bool
+	}{
+		{name: "delivery failed", sent: false},
+		{name: "delivered", sent: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			taskID := "test_ssl_renewal_" + strings.ReplaceAll(test.name, " ", "_")
+			if got := notifyCriticalTaskEmail(taskID, func() bool { return test.sent }); got != test.sent {
+				t.Fatalf("notifyCriticalTaskEmail() = %v, want %v", got, test.sent)
+			}
+			if got := consumeCriticalTaskEmail(taskID); got != test.sent {
+				t.Fatalf("consumeCriticalTaskEmail() = %v, want %v", got, test.sent)
+			}
+		})
+	}
+}
+
 func TestCommandHelpIsDetectedBeforeMainFlagParsing(t *testing.T) {
 	tests := []struct {
 		args []string
@@ -705,7 +864,7 @@ func TestSchedulerCLIStatusUsesRequestedLanguage(t *testing.T) {
 
 func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 	keys := []string{
-		"cli.main_help", "cli.scheduler_usage", "cli.scheduler_auth_prompt",
+		"cli.main_help", "cli.server_help_extra", "cli.scheduler_usage", "cli.scheduler_auth_prompt",
 		"cli.scheduler_status_enabled", "cli.scheduler_status_skipped",
 		"cli.scheduler_status_interrupted", "cli.error_invalid_command",
 		"cli.error_load_configuration", "cli.error_runtime", "cli.status_ok",
@@ -735,7 +894,7 @@ func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 
 func TestPrintHelp_ContainsFlags(t *testing.T) {
 	out := captureStdout(func() { printHelp("ipgaze", "en") })
-	flags := []string{"--port", "--address", "--config", "--debug", "--service", "--version", "--shell --help", "--service --help", "--maintenance --help", "--update --help"}
+	flags := []string{"--port", "--address", "--config", "--debug", "--i2p", "--service", "--version", "--shell --help", "--service --help", "--maintenance --help", "--update --help", "65 invalid data", "78 configuration error"}
 	for _, f := range flags {
 		if !strings.Contains(out, f) {
 			t.Errorf("printHelp() missing flag %q", f)
@@ -975,6 +1134,9 @@ func TestSchedulerConfigFromConfig(t *testing.T) {
 
 func TestFetchHealthReportReturnsCompleteJSONForDegradedHealth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got, want := r.Header.Get("User-Agent"), fmt.Sprintf("%s/%s", projectName, Version); got != want {
+			t.Errorf("User-Agent = %q, want %q", got, want)
+		}
 		if r.Header.Get("Accept-Language") != "es" {
 			t.Errorf("Accept-Language = %q, want es", r.Header.Get("Accept-Language"))
 		}
@@ -997,6 +1159,20 @@ func TestFetchHealthReportReturnsCompleteJSONForDegradedHealth(t *testing.T) {
 	}
 	if payload["status"] != "degraded" || payload["version"] != "1.0" {
 		t.Fatalf("health report output is incomplete JSON: %s", body)
+	}
+}
+
+func TestCheckHealthUsesServerIdentity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got, want := r.Header.Get("User-Agent"), fmt.Sprintf("%s/%s", projectName, Version); got != want {
+			t.Errorf("User-Agent = %q, want %q", got, want)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	if err := checkHealth(fmt.Sprint(port)); err != nil {
+		t.Fatalf("checkHealth() error: %v", err)
 	}
 }
 

@@ -456,6 +456,8 @@ func isBusyError(err error) bool {
 // ExecContext is a convenience for one-statement writes. It still delegates
 // to Write, so application callers cannot bypass immediate transactions.
 func (s *Store) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	ctx, cancel := context.WithTimeout(nonNilContext(ctx, nil), writeTimeout)
+	defer cancel()
 	var result sql.Result
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -497,6 +499,36 @@ func (s *Store) PingContext(ctx context.Context) error {
 		s.replica.setOffline(err != nil)
 	}
 	return err
+}
+
+// ProbeContext verifies the live read and write handles with trivial queries.
+// Each handle receives its own two-second deadline, matching the health probe.
+func (s *Store) ProbeContext(ctx context.Context) error {
+	if s == nil || s.readDB == nil || s.writeDB == nil {
+		return errors.New("db: database handles are unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for _, probe := range []struct {
+		name   string
+		handle *sql.DB
+	}{{name: "read", handle: s.readDB}, {name: "write", handle: s.writeDB}} {
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		var one int
+		err := probe.handle.QueryRowContext(probeCtx, "SELECT 1").Scan(&one)
+		cancel()
+		if err != nil {
+			if s.replica != nil {
+				s.replica.setOffline(true)
+			}
+			return fmt.Errorf("db: %s handle probe: %w", probe.name, err)
+		}
+	}
+	if s.replica != nil {
+		s.replica.setOffline(false)
+	}
+	return nil
 }
 
 // MarkOwnerUsage queues token and owner activity for the next hot-counter

@@ -369,7 +369,7 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 			return nil, err
 		}
 		m.audit.onRotate = m.auditRotationHandler()
-		if brokenLine, reason := verifyAuditChainStatus(logDir, filepath.Join(logDir, cfg.Audit.Filename), ""); brokenLine > 0 {
+		if brokenLine, reason := verifyAuditChainStatus(logDir, filepath.Join(logDir, cfg.Audit.Filename), cfg.Audit.Filename, ""); brokenLine > 0 {
 			if markAuditChainBrokenOnce(logDir, cfg.Audit.Filename, brokenLine) {
 				m.WriteAudit(AuditEvent{
 					Event: "security.audit_chain_broken", Category: "security", Severity: "critical", Result: "failure",
@@ -378,7 +378,7 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 				})
 			}
 		} else {
-			_ = os.Remove(filepath.Join(logDir, ".audit_chain_broken"))
+			_ = os.Remove(auditChainMarkerPath(logDir, cfg.Audit.Filename))
 		}
 	}
 	if m.security, err = openWriter(logDir, cfg.Security, "fail2ban", false); err != nil {
@@ -668,12 +668,12 @@ func (m *Manager) flushPendingAuditChainLocked() {
 func (m *Manager) auditRotationHandler() func(string, string) error {
 	return func(archivePath, lastHash string) error {
 		archiveName := filepath.Base(archivePath)
-		if line, reason := verifyAuditChainStatus(m.logDir, archivePath, lastHash); line > 0 {
-			if markAuditChainBrokenOnce(m.logDir, archiveName, line) {
+		if line, reason := verifyAuditChainStatus(m.logDir, archivePath, m.audit.filename, lastHash); line > 0 {
+			if markAuditChainBrokenOnce(m.logDir, m.audit.filename, line) {
 				m.pendingAuditChain = &auditChainBreak{filename: archiveName, line: line, reason: reason}
 			}
 		}
-		return writeAuditAnchor(m.logDir, lastHash)
+		return writeAuditAnchor(m.logDir, m.audit.filename, lastHash)
 	}
 }
 

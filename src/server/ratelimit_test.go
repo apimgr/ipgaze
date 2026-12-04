@@ -94,6 +94,35 @@ func TestRateLimiterUsesExternalSlidingWindowCounter(t *testing.T) {
 	}
 }
 
+func TestRateLimiterSharedAuthenticationBudgets(t *testing.T) {
+	cfg := DefaultRateLimitConfig()
+	cfg.AuthFailures = RateLimitBucket{Limit: 10, Window: time.Minute}
+	cfg.AuthFailurePrefixRequests = 2
+	cfg.AuthFailureGlobalRequests = 3
+	limiter := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	defer limiter.Stop()
+	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x51}, 32))
+	limiter.RecordAuthFailure("192.0.2.1", "own_abcd1234")
+	limiter.RecordAuthFailure("192.0.2.2", "own_abcd1234")
+	if blocked, _ := limiter.AuthFailureBudgetBlocked("own_abcd1234"); !blocked {
+		t.Fatal("shared prefix budget should block after two failures across IPs")
+	}
+	if blocked, _ := limiter.AuthFailureBudgetBlocked(""); blocked {
+		t.Fatal("global budget should remain available before its third failure")
+	}
+	limiter.RecordAuthFailure("192.0.2.3")
+	if blocked, _ := limiter.AuthFailureBudgetBlocked(""); !blocked {
+		t.Fatal("global budget should block after three failures across IPs")
+	}
+	limiter.mu.RLock()
+	defer limiter.mu.RUnlock()
+	for key := range limiter.authFailures {
+		if strings.Contains(key, "192.0.2.") || strings.Contains(key, "own_abcd1234") {
+			t.Fatalf("auth-failure counter key contains a raw identity: %q", key)
+		}
+	}
+}
+
 func TestRateLimiterFallsBackToMemoryAndRestoresFromDatabase(t *testing.T) {
 	database := newAbuseTestDB(t)
 	cfg := DefaultRateLimitConfig()
@@ -185,6 +214,7 @@ func TestAuthFailureLockoutUsesConfiguredSlidingWindow(t *testing.T) {
 	rateConfig.AuthFailures = RateLimitBucket{Limit: 2, Window: time.Hour}
 	limiter := NewRateLimiter(rateConfig, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
 	defer limiter.Stop()
+	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x52}, 32))
 	if blocked, _ := limiter.AuthFailureBlocked("192.0.2.5"); blocked {
 		t.Fatal("new client is unexpectedly locked out")
 	}
@@ -415,6 +445,7 @@ func TestRateLimiterCleanup(t *testing.T) {
 func TestRateLimitMiddlewareAllows(t *testing.T) {
 	cfg := RateLimitConfig{Read: RateLimitBucket{Limit: 100, Window: time.Second, Burst: 100}}
 	rl := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	rl.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	defer rl.Stop()
 
 	called := false
@@ -440,6 +471,7 @@ func TestRateLimitMiddlewareAllows(t *testing.T) {
 func TestRateLimitMiddlewareAllowsAllowlistedRequests(t *testing.T) {
 	cfg := RateLimitConfig{Read: RateLimitBucket{Limit: 1, Window: time.Hour, Burst: 1}}
 	rl := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	rl.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	defer rl.Stop()
 	allowlist := NewAllowlistLookup([]AllowlistEntry{{CIDR: "192.0.2.5/32"}})
 	handler := AllowlistMiddleware(allowlist)(RateLimitMiddleware(rl)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -460,6 +492,7 @@ func TestRateLimitMiddlewareAllowsAllowlistedRequests(t *testing.T) {
 func TestRateLimitMiddlewareBlocks(t *testing.T) {
 	cfg := RateLimitConfig{Read: RateLimitBucket{Limit: 1, Window: time.Hour, Burst: 1}}
 	rl := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	rl.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	defer rl.Stop()
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -490,6 +523,7 @@ func TestRateLimitMiddlewareBlocks(t *testing.T) {
 func TestRateLimitMiddlewareBlocks_InvokesOnBlocked(t *testing.T) {
 	cfg := RateLimitConfig{Read: RateLimitBucket{Limit: 1, Window: time.Hour, Burst: 1}}
 	rl := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	rl.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	defer rl.Stop()
 
 	var gotIP string
@@ -529,6 +563,7 @@ func TestRateLimitMiddlewareUsesOneGlobalI2PBucket(t *testing.T) {
 	limits := DefaultRateLimitConfig()
 	limits.Global = RateLimitBucket{Limit: 1, Window: time.Minute, Burst: 1}
 	rl := NewRateLimiter(limits, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	rl.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	defer rl.Stop()
 	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
 	trust.I2PAddress = "test.b32.i2p"
@@ -556,6 +591,7 @@ func TestRateLimitMiddlewareUsesOneGlobalI2PBucket(t *testing.T) {
 func TestRateLimitBodyOmitsRetryAfter(t *testing.T) {
 	cfg := RateLimitConfig{Read: RateLimitBucket{Limit: 1, Window: time.Hour, Burst: 1}}
 	rl := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	rl.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	defer rl.Stop()
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -591,6 +627,7 @@ func TestRateLimitBodyOmitsRetryAfter(t *testing.T) {
 // write bucket (10/min) while GETs still pass on the far larger read bucket.
 func TestRateLimitWriteClassExhaustsFirst(t *testing.T) {
 	rl := NewRateLimiter(DefaultRateLimitConfig(), netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	rl.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
 	defer rl.Stop()
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})

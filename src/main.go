@@ -14,19 +14,22 @@ import (
 
 func main() {
 	run.ConfigureBuildInfo(Version, CommitID, BuildDate, BuildEpoch, OfficialSite)
+	flag.CommandLine = newCommandFlagSet(filepath.Base(os.Args[0]))
 	run.RegisterFlags(flag.CommandLine)
-	flag.CommandLine.SetOutput(io.Discard)
 	args := os.Args[1:]
 	if run.HandleCommandHelp(args, filepath.Base(os.Args[0])) {
 		return
 	}
 	args = run.RewriteBareUpdateArgs(args)
 	if err := flag.CommandLine.Parse(args); err != nil {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_invalid_command", "error", err.Error()))
+		fmt.Fprintln(os.Stderr, usageErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err))
 		os.Exit(2)
 	}
 	if color := run.ColorMode(); !run.ValidColorMode(color) {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.color_invalid", "value", color))
+		fmt.Fprintln(os.Stderr, usageHintMessage(
+			run.OutputLanguage(), filepath.Base(os.Args[0]),
+			i18n.TranslateFormat(run.OutputLanguage(), "cli.color_invalid", "value", color),
+		))
 		os.Exit(2)
 	}
 	if run.HandleEarlyFlags(filepath.Base(os.Args[0])) {
@@ -49,4 +52,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_runtime", "error", err.Error()))
 		os.Exit(run.ExitCode(err, 1))
 	}
+}
+
+func newCommandFlagSet(binary string) *flag.FlagSet {
+	flags := flag.NewFlagSet(binary, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	return flags
+}
+
+func usageErrorMessage(language, binary string, err error) string {
+	return usageHintMessage(language, binary, i18n.TranslateFormat(language, "cli.error_invalid_command", "error", err.Error()))
+}
+
+func usageHintMessage(language, binary, message string) string {
+	return message + "\n" + i18n.TranslateFormat(language, "cli.usage_hint", "binary", binary)
 }

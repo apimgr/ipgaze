@@ -21,10 +21,12 @@ type TrustResolver struct {
 	listenCIDR netip.Prefix
 	// additional holds the raw config entries: IPs, CIDRs, and DNS names.
 	additional []string
-	mu         sync.RWMutex
+	// BaseURLPath is the configured mount prefix used when no trusted proxy provides one.
+	BaseURLPath string
+	mu          sync.RWMutex
 	// dnsCache maps DNS names to their last-resolved IPs.
 	dnsCache map[string][]net.IP
-	// OnionAddress is the .onion hostname configured via tor.onion_address (AI.md PART 12).
+	// OnionAddress is the live .onion hostname published by the Tor manager (AI.md PART 12).
 	// When non-empty, requests whose Host header matches this value are Tor requests (priority 0).
 	OnionAddress string
 	// I2PAddress is the .b32.i2p hostname derived from the I2P eepsite destination
@@ -62,6 +64,16 @@ func NewTrustResolver(cfg config.TrustedProxiesConfig, listenAddr string) *Trust
 	}
 	tr.refreshDNS()
 	return tr
+}
+
+// SetBaseURLPath updates the configured mount prefix used by URL generation.
+func (tr *TrustResolver) SetBaseURLPath(path string) {
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	tr.BaseURLPath = path
+	tr.mu.Unlock()
 }
 
 // Start begins the 5-minute DNS refresh goroutine per AI.md PART 12.

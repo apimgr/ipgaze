@@ -700,6 +700,15 @@
   },
   "pwa": {
     "install": "アプリをインストール",
+    "install_intro": "IPGazeをインストールすると、独立したウィンドウで開き、起動アイコンを追加できます。キャッシュ済みのページはオフラインでも利用できる場合がありますが、IP検索にはネットワーク接続が必要です。",
+    "install_details": "インストールにはブラウザーの組み込み機能を使用します。アカウントやアプリストアは不要で、追加の権限も求めません。削除するには、ブラウザーまたはシステムの通常のアンインストール操作を使ってください。",
+    "install_steps_heading": "インストール方法",
+    "install_chrome_edge": "ChromeとEdge：アドレスバーのインストールアイコンを使うか、ブラウザーメニューからインストールを選択します。",
+    "install_safari_ios": "iOSのSafari：共有を選び、「ホーム画面に追加」を選択します。",
+    "install_safari_macos": "macOSのSafari：「ファイル」から「Dockに追加」を選択します。",
+    "install_firefox_android": "AndroidのFirefox：メニューを開き、インストールを選択します。",
+    "install_firefox_desktop": "デスクトップ版Firefox：インストールには対応していません。",
+    "install_action": "インストール",
     "installed": "アプリがインストールされました",
     "ios_install_title": "{app}をインストール",
     "ios_install_step1": "Safariのツールバーにある共有ボタンをタップします。",
@@ -762,6 +771,37 @@
     },
     "minutes": {
       "other": "{count} 分"
+    },
+    "duration": {
+      "seconds": {
+        "other": "{count} 秒"
+      },
+      "minutes": {
+        "other": "{count} 分"
+      },
+      "hours": {
+        "other": "{count} 時間"
+      },
+      "days": {
+        "other": "{count} 日"
+      }
+    },
+    "size": {
+      "bytes": {
+        "other": "{count} バイト"
+      },
+      "kilobytes": {
+        "other": "{count} キロバイト"
+      },
+      "megabytes": {
+        "other": "{count} メガバイト"
+      },
+      "gigabytes": {
+        "other": "{count} ギガバイト"
+      },
+      "terabytes": {
+        "other": "{count} テラバイト"
+      }
     }
   },
   "app": {
@@ -813,6 +853,7 @@
     "reload": "設定を再読み込み"
   },
   "cli": {
+    "server_help_extra": "追加のサーバーオプション:\n  --i2p                            I2P サイトを有効化（コンテナーでは既定で有効）\n\n終了コード（>2）: 65 入力データ不正、70 ソフトウェアエラー、71 システムエラー、73 出力作成失敗、74 I/O エラー、75 一時的な失敗、77 権限拒否、78 設定エラー。",
     "main_help": "{binary} {version} - GeoIP 情報を提供する IP アドレス検索サービス\n\n使い方:\n  {binary} [オプション]\n\n情報:\n  -h, --help                        ヘルプを表示（各コマンドには専用のヘルプがあります）\n  -v, --version                     バージョンを表示\n      --status                      サーバーの状態と稼働状況を表示\n\nシェル統合:\n      --shell completions [SHELL]   シェル補完を表示\n      --shell init [SHELL]          シェル初期化コマンドを表示\n      --shell --help                シェルのヘルプを表示\n\nサーバー設定:\n      --mode {production|development|debug}  アプリケーションモード（既定: production）\n      --config DIR                  設定ディレクトリ\n      --data DIR                    データディレクトリ\n      --cache DIR                   キャッシュディレクトリ\n      --log DIR                     ログディレクトリ\n      --backup DIR                  バックアップディレクトリ\n      --include-ssl                 バックアップに SSL/TLS キーを含める（既定: 含めない）\n      --include-data                全データをバックアップに含める（既定: 含めない）\n      --pid FILE                    PID ファイルのパス\n      --address ADDR                待受アドレス（既定: [::]）\n      --port PORT                   待受ポート（既定: ランダムな 64xxx、コンテナー内は 80）\n      --baseurl PATH                URL パスのプレフィックス（既定: /）\n      --daemon                      デーモンとして実行\n      --debug                       デバッグモードを有効化\n      --color {auto|yes|no}         色付き出力（既定: auto）\n      --lang CODE                   出力言語（既定: auto、対応: {locales}）\n\nサービス管理:\n      --service CMD                 サービス管理（詳細: --service --help）\n      --maintenance CMD             メンテナンス操作（詳細: --maintenance --help）\n      --update [CMD]                更新を確認/実行（詳細: --update --help）\n\n詳細ヘルプ:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "使い方: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "不明な scheduler コマンド: {command}",
@@ -893,6 +934,7 @@
     "scheduler_col_duration": "所要時間",
     "scheduler_col_details": "詳細",
     "error_invalid_command": "コマンドラインが無効です: {error}",
+    "usage_hint": "使用方法は {binary} --help で確認できます。",
     "error_load_configuration": "設定を読み込めません: {error}",
     "error_runtime": "ipgaze が失敗しました: {error}",
     "status_port_missing": "ヘルスチェック用のサーバーポートが設定されていません。",
@@ -1017,7 +1059,7 @@
     "secret_encryption_rotated": "暗号化キーをローテーションしました。",
     "secret_dns_reencrypted": "新しい値で DNS-01 プロバイダーの資格情報を再暗号化しました。",
     "secret_encryption_grace": "古い暗号化キーは 30 日間有効です。",
-    "security_help": "セキュリティレポート:\n  list [--status STATUS] - レポート本文を含めずメタデータを一覧表示\n  show <tracking_id> - メタデータを表示\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  export <tracking_id> [--output FILE] - 暗号化通知データを書き出す",
+    "security_help": "セキュリティレポート:\n  list [--status STATUS] - レポート本文を含めずメタデータを一覧表示\n  show <tracking_id> - メタデータを表示\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  export <tracking_id> [--output FILE] - 暗号化通知データを書き出す",
     "security_list_header": "追跡 ID | 状態 | 重大度 | コンポーネント | 作成 UTC | 更新 UTC",
     "security_report_details": "追跡 ID: {tracking_id}\n状態: {status}\n重大度: {severity}\nコンポーネント: {component}\n作成: {created}\n更新: {updated}\n研究者コメント: {comment}",
     "security_disclosure_date": "開示日: {date}",
@@ -1026,7 +1068,7 @@
     "security_exported": "暗号化された {encryption} レポートデータを {path} に書き出しました。",
     "security_usage": "使用法: ipgaze --maintenance security <list|show|update|export>",
     "security_show_usage": "使用法: ipgaze --maintenance security show <tracking_id>",
-    "security_update_usage": "使用法: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]",
+    "security_update_usage": "使用法: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]",
     "security_export_usage": "使用法: ipgaze --maintenance security export <tracking_id> [--output FILE]",
     "status_unhealthy": "ヘルス状態 {status}: {reason}。",
     "setup_denied": "セットアップは完了しています。server.yml を直接編集してサーバーを再起動してください。\nroot 専用の復旧または設定不足の案内を表示するには、次を実行してください:\nsudo ipgaze --maintenance setup",
@@ -1096,7 +1138,7 @@
     "shell_help": "Shell 統合コマンド:\n\n  completions [SHELL]   Shell 補完スクリプトを出力\n                        対応: bash、zsh、fish、powershell、pwsh\n                        sh、dash、ksh はプログラム可能な補完に非対応\n\n  init [SHELL]          Shell 初期化コマンドを出力\n\n使用法:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} はプログラム可能な補完に非対応のため、読み込む内容はありません",
     "shell_unknown": "不明な shell: {shell}。対応: bash、zsh、fish、powershell、pwsh",
-    "maintenance_help": "メンテナンスコマンド: backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor\n\nバックアップ:\n  --maintenance backup [file]     バックアップアーカイブを作成\n  --maintenance backup test       アーカイブと保存済み PGP キーを検証\n      --include-ssl                SSL/TLS 秘密鍵を含める（既定では除外）\n      --include-data               データディレクトリ全体を含める（既定では除外）\n\n  既定の内容: server.yml、server.db、template/、theme/。\n  例: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\n復元:\n  --maintenance restore <file>    バックアップアーカイブから復元\n復元前にサービスを停止してください。CLI はサービスを操作しません。成功後、表示された起動コマンドを実行してください。\n  部分アーカイブでは除外された SSL 鍵とデータを変更しません。\n\nセキュリティレポート:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  list と show はレポート本文を表示しません。変更にはオペレーター認証が必要です。\n\nメール:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  テストメールを送信するか、テンプレートをプレビューして検証します。認証が必要です。",
+    "maintenance_help": "メンテナンスコマンド: backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor\n\nバックアップ:\n  --maintenance backup [file]     バックアップアーカイブを作成\n  --maintenance backup test       アーカイブと保存済み PGP キーを検証\n      --include-ssl                SSL/TLS 秘密鍵を含める（既定では除外）\n      --include-data               データディレクトリ全体を含める（既定では除外）\n\n  既定の内容: server.yml、server.db、template/、theme/。\n  例: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\n復元:\n  --maintenance restore <file>    バックアップアーカイブから復元\n復元前にサービスを停止してください。CLI はサービスを操作しません。成功後、表示された起動コマンドを実行してください。\n  部分アーカイブでは除外された SSL 鍵とデータを変更しません。\n\nセキュリティレポート:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list と show はレポート本文を表示しません。変更にはオペレーター認証が必要です。\n\nメール:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  テストメールを送信するか、テンプレートをプレビューして検証します。認証が必要です。",
     "maintenance_unknown": "不明なメンテナンスコマンド: {command}",
     "maintenance_available": "使用可能なコマンド: backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor",
     "backup_check_archive_exists": "アーカイブの存在",
@@ -1477,7 +1519,10 @@
       "shutdown": "サーバーが停止しました - {app_name}",
       "disk_low": "ディスク容量不足 - {app_name}",
       "database_error": "データベース接続の問題 - {app_name}",
-      "update_staged": "更新を準備しました - {app_name}"
+      "update_staged": "更新を準備しました - {app_name}",
+      "security_report_ack": "セキュリティ報告を受信しました - {app_name}",
+      "security_report_status": "セキュリティ報告の状態 - {app_name}",
+      "maintenance_recovered": "メンテナンスから復旧しました - {app_name}"
     },
     "body": {
       "from": "差出人: {app_name} ({fqdn})",
@@ -1494,6 +1539,18 @@
       "update_installed_heading": "アップデートを適用しました",
       "update_failed_heading": "アップデートに失敗しました",
       "test_heading": "テストメール",
+      "security_report_ack_heading": "セキュリティ報告を受信しました",
+      "security_report_ack_intro": "セキュリティ報告を受け付けました。安全に確認します。",
+      "security_report_status_heading": "セキュリティ報告の状態",
+      "security_report_status_intro": "セキュリティ報告の状態が変更されました。",
+      "maintenance_recovered_heading": "メンテナンスから復旧しました",
+      "maintenance_recovered_intro": "サーバーは正常で、メンテナンスモードを終了しました。",
+      "label_tracking_id": "追跡 ID:",
+      "label_status_link": "状態リンク:",
+      "label_cause": "復旧理由:",
+      "label_recovery_time": "復旧時刻:",
+      "label_status": "状態:",
+      "label_cve_id": "CVE ID:",
       "label_time": "日時:",
       "label_event": "イベント:",
       "label_ip": "IPアドレス:",

@@ -7,9 +7,9 @@ Subject: {subject}
 
 {intro}
 
-{label_domain} {domain}
+{label_domain} {certificate_domain}
 {label_error} {error}
-{label_days_until_expiry} {days_until_expiry}
+{label_days_until_expiry} {expires_in}
 {label_next_retry} {next_retry}
 
 {action}

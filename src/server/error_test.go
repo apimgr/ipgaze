@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -99,6 +101,31 @@ func TestAppErrorServeHTTP_JSON(t *testing.T) {
 	}
 	if !strings.Contains(body, `"Invalid request format"`) {
 		t.Errorf("body missing message: %s", body)
+	}
+}
+
+func TestAppErrorServeHTTP_LogsClientErrorsWithContext(t *testing.T) {
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	handler := appHandler(func(http.ResponseWriter, *http.Request) *appError {
+		return badRequest(fmt.Errorf("invalid email: private@example.test"))
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/contact", nil)
+	req.Header.Set("X-Request-ID", "request-123")
+	rec := httptest.NewRecorder()
+	RequestIDMiddleware(handler).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+	for _, want := range []string{"WARN:", "request_id=request-123", "error_code=BAD_REQUEST", "http_status=400", "method=POST", "path=/api/v1/contact"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("warning log %q missing %q", output.String(), want)
+		}
+	}
+	if strings.Contains(output.String(), "private@example.test") {
+		t.Errorf("client input leaked into warning log: %s", output.String())
 	}
 }
 

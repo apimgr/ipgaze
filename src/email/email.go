@@ -2,6 +2,7 @@ package email
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,12 +45,10 @@ type SMTPConfig struct {
 
 // EmailManager handles email sending per AI.md PART 17.
 type EmailManager struct {
-	config    SMTPConfig
-	queue     chan *Message
-	mu        sync.RWMutex
-	started   bool
-	stopCh    chan struct{}
-	configDir string
+	config          SMTPConfig
+	mu              sync.RWMutex
+	configDir       string
+	templateGlobals map[string]string
 }
 
 // Message represents an email message.
@@ -82,10 +82,43 @@ type Template struct {
 // configDir is the application config directory for template overrides.
 func NewEmailManager(cfg SMTPConfig, configDir string) *EmailManager {
 	return &EmailManager{
-		config:    cfg,
-		queue:     make(chan *Message, 100),
-		configDir: configDir,
+		config:          cfg,
+		configDir:       configDir,
+		templateGlobals: make(map[string]string),
 	}
+}
+
+// SetTemplateGlobals updates values available to every rendered template.
+func (m *EmailManager) SetTemplateGlobals(vars map[string]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, value := range vars {
+		m.templateGlobals[key] = value
+	}
+}
+
+// SetTemplateGlobal updates one value available to every rendered template.
+func (m *EmailManager) SetTemplateGlobal(key, value string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.templateGlobals[key] = value
+}
+
+func (m *EmailManager) templateVars(vars map[string]string) map[string]string {
+	now := time.Now().UTC()
+	merged := map[string]string{
+		"timestamp": now.Format(time.RFC3339),
+		"year":      strconv.Itoa(now.Year()),
+	}
+	for key, value := range vars {
+		merged[key] = value
+	}
+	m.mu.RLock()
+	for key, value := range m.templateGlobals {
+		merged[key] = value
+	}
+	m.mu.RUnlock()
+	return merged
 }
 
 // IsEnabled returns true if SMTP is configured and email is active.
@@ -95,18 +128,23 @@ func (m *EmailManager) IsEnabled() bool {
 	return m.config.Enabled && m.config.Host != ""
 }
 
-// Send queues an email for delivery. Returns an error if SMTP is not configured.
-func (m *EmailManager) Send(msg *Message) error {
-	if !m.IsEnabled() {
-		return fmt.Errorf("email not configured")
-	}
+// UpdateSMTPConfig replaces the live transport configuration after a successful
+// or failed SMTP probe during config reload.
+func (m *EmailManager) UpdateSMTPConfig(cfg SMTPConfig) {
+	m.mu.Lock()
+	m.config = cfg
+	m.mu.Unlock()
+}
 
-	select {
-	case m.queue <- msg:
-		return nil
-	default:
-		return fmt.Errorf("email queue full")
-	}
+func (m *EmailManager) smtpConfig() SMTPConfig {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.config
+}
+
+// Send delivers an email synchronously so transport failures reach the caller.
+func (m *EmailManager) Send(msg *Message) error {
+	return m.SendDirect(msg)
 }
 
 // SendDirect sends an email immediately as a multipart MIME message (HTML + plain text).
@@ -114,15 +152,16 @@ func (m *EmailManager) Send(msg *Message) error {
 // setup is shared with the startup connection probe so both use the same TLS
 // verification and EHLO policy.
 func (m *EmailManager) SendDirect(msg *Message) error {
-	if !m.IsEnabled() {
+	cfg := m.smtpConfig()
+	if !cfg.Enabled || cfg.Host == "" {
 		return fmt.Errorf("email not configured")
 	}
 
 	// The envelope sender (client.Mail) uses the bare address; the From
 	// header may carry a display name when configured (AI.md PART 17).
-	headerFrom := m.config.From
-	if m.config.FromName != "" {
-		headerFrom = fmt.Sprintf("%s <%s>", m.config.FromName, m.config.From)
+	headerFrom, err := formatFromHeader(cfg.From, cfg.FromName)
+	if err != nil {
+		return err
 	}
 	if strings.ContainsAny(msg.ReplyTo, "\r\n") {
 		return fmt.Errorf("email: invalid reply-to address")
@@ -133,32 +172,41 @@ func (m *EmailManager) SendDirect(msg *Message) error {
 			return fmt.Errorf("email: invalid reply-to address")
 		}
 	}
-	var body []byte
-	var err error
-	if msg.PlainTextOnly && len(msg.Attachments) == 0 {
-		body, err = buildPlainTextBody(msg.Subject, msg.Body, headerFrom, msg.To, msg.ReplyTo)
-	} else {
-		body, err = buildMultipartBodyWithAttachments(msg.Subject, msg.Body, headerFrom, msg.To, msg.Attachments, msg.ReplyTo)
+	if len(msg.To) == 0 {
+		return fmt.Errorf("email: at least one recipient is required")
 	}
-	if err != nil {
-		return fmt.Errorf("email: failed to build message body: %w", err)
+	for _, recipient := range msg.To {
+		body, err := buildMultipartBodyWithAttachments(msg.Subject, msg.Body, headerFrom, []string{recipient}, msg.Attachments, msg.ReplyTo)
+		if err != nil {
+			return fmt.Errorf("email: failed to build message body: %w", err)
+		}
+		if err := sendWithTLSMode(cfg, []string{recipient}, body); err != nil {
+			return err
+		}
 	}
-
-	return sendWithTLSMode(m.config, msg.To, body)
+	return nil
 }
 
 func buildPlainTextBody(subject, plainText, from string, to []string, replyTo string) ([]byte, error) {
-	if strings.ContainsAny(subject+from+strings.Join(to, ","), "\r\n") {
-		return nil, fmt.Errorf("email: invalid header value")
+	if err := validateMessageHeaders(subject, plainText, from, to, replyTo); err != nil {
+		return nil, err
+	}
+	fromAddress, _ := mail.ParseAddress(from)
+	messageID, err := newMessageID(fromAddress.Address)
+	if err != nil {
+		return nil, err
 	}
 	var message bytes.Buffer
-	fmt.Fprintf(&message, "From: %s\r\n", from)
-	fmt.Fprintf(&message, "To: %s\r\n", strings.Join(to, ", "))
+	fmt.Fprintf(&message, "From: %s\r\n", fromAddress.String())
+	fmt.Fprintf(&message, "To: %s\r\n", to[0])
 	if replyTo != "" {
 		fmt.Fprintf(&message, "Reply-To: %s\r\n", replyTo)
 	}
-	fmt.Fprintf(&message, "Subject: %s\r\n", subject)
-	fmt.Fprint(&message, "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	fmt.Fprintf(&message, "Subject: %s\r\n", mime.QEncoding.Encode("UTF-8", subject))
+	fmt.Fprintf(&message, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
+	fmt.Fprintf(&message, "Message-ID: %s\r\n", messageID)
+	fmt.Fprint(&message, "Auto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"plain-text-only\"\r\n\r\n")
+	fmt.Fprint(&message, "--plain-text-only\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 	writer := quotedprintable.NewWriter(&message)
 	if _, err := writer.Write([]byte(plainText)); err != nil {
 		return nil, err
@@ -166,7 +214,105 @@ func buildPlainTextBody(subject, plainText, from string, to []string, replyTo st
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
-	return message.Bytes(), nil
+	fmt.Fprint(&message, "\r\n--plain-text-only\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	writer = quotedprintable.NewWriter(&message)
+	if _, err := writer.Write([]byte(plainToHTML(plainText))); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	fmt.Fprint(&message, "\r\n--plain-text-only--\r\n")
+	return foldMessageHeaders(message.Bytes())
+}
+
+func validateMessageHeaders(subject, plainText, from string, to []string, replyTo string) error {
+	if strings.TrimSpace(subject) == "" {
+		return fmt.Errorf("email: subject is required")
+	}
+	if strings.TrimSpace(plainText) == "" {
+		return fmt.Errorf("email: plain-text body is required")
+	}
+	if strings.ContainsAny(subject+from+replyTo, "\r\n") {
+		return fmt.Errorf("email: invalid header value")
+	}
+	fromAddress, err := mail.ParseAddress(from)
+	if err != nil || fromAddress.Address == "" {
+		return fmt.Errorf("email: invalid From address")
+	}
+	if len(to) != 1 {
+		return fmt.Errorf("email: exactly one recipient is required per message")
+	}
+	if strings.ContainsAny(to[0], "\r\n") {
+		return fmt.Errorf("email: invalid recipient address")
+	}
+	toAddress, err := mail.ParseAddress(to[0])
+	if err != nil || toAddress.Address != to[0] {
+		return fmt.Errorf("email: invalid recipient address")
+	}
+	if replyTo != "" {
+		replyAddress, err := mail.ParseAddress(replyTo)
+		if err != nil || replyAddress.Address != replyTo {
+			return fmt.Errorf("email: invalid reply-to address")
+		}
+	}
+	return nil
+}
+
+func formatFromHeader(from, name string) (string, error) {
+	if strings.ContainsAny(from+name, "\r\n") {
+		return "", fmt.Errorf("email: invalid From header")
+	}
+	address, err := mail.ParseAddress(from)
+	if err != nil || address.Address != from {
+		return "", fmt.Errorf("email: From must be an addr-spec")
+	}
+	return (&mail.Address{Name: name, Address: from}).String(), nil
+}
+
+func newMessageID(from string) (string, error) {
+	address, err := mail.ParseAddress(from)
+	if err != nil {
+		return "", fmt.Errorf("email: invalid message sender")
+	}
+	_, domain, ok := strings.Cut(address.Address, "@")
+	if !ok || domain == "" || strings.ContainsAny(domain, "<> \t\r\n") {
+		return "", fmt.Errorf("email: sender must have a valid domain for Message-ID")
+	}
+	var randomID [16]byte
+	if _, err := rand.Read(randomID[:]); err != nil {
+		return "", fmt.Errorf("email: generate Message-ID: %w", err)
+	}
+	return fmt.Sprintf("<%x@%s>", randomID, domain), nil
+}
+
+func foldMessageHeaders(message []byte) ([]byte, error) {
+	separator := bytes.Index(message, []byte("\r\n\r\n"))
+	if separator < 0 {
+		return nil, fmt.Errorf("email: malformed message headers")
+	}
+	var folded bytes.Buffer
+	for _, line := range bytes.Split(message[:separator], []byte("\r\n")) {
+		for len(line) > 78 {
+			cut := bytes.LastIndexByte(line[:79], ' ')
+			if cut <= 0 {
+				if len(line) > 998 {
+					return nil, fmt.Errorf("email: header exceeds 998 octets")
+				}
+				break
+			}
+			folded.Write(line[:cut])
+			folded.WriteString("\r\n ")
+			line = line[cut+1:]
+		}
+		if len(line) > 998 {
+			return nil, fmt.Errorf("email: header exceeds 998 octets")
+		}
+		folded.Write(line)
+		folded.WriteString("\r\n")
+	}
+	folded.Write(message[separator+2:])
+	return folded.Bytes(), nil
 }
 
 // sendWithTLSMode connects to the configured SMTP server and sends msg,
@@ -223,8 +369,16 @@ func buildMultipartBody(subject, plainText, from string, to []string) ([]byte, e
 }
 
 func buildMultipartBodyWithAttachments(subject, plainText, from string, to []string, attachments []Attachment, replyTo string) ([]byte, error) {
+	if err := validateMessageHeaders(subject, plainText, from, to, replyTo); err != nil {
+		return nil, err
+	}
 	if len(attachments) > 0 {
 		return buildMultipartMixedBody(subject, plainText, from, to, attachments, replyTo)
+	}
+	fromAddress, _ := mail.ParseAddress(from)
+	messageID, err := newMessageID(fromAddress.Address)
+	if err != nil {
+		return nil, err
 	}
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
@@ -232,12 +386,15 @@ func buildMultipartBodyWithAttachments(subject, plainText, from string, to []str
 
 	// Write headers
 	buf.Reset()
-	fmt.Fprintf(&buf, "From: %s\r\n", from)
-	fmt.Fprintf(&buf, "To: %s\r\n", strings.Join(to, ", "))
+	fmt.Fprintf(&buf, "From: %s\r\n", fromAddress.String())
+	fmt.Fprintf(&buf, "To: %s\r\n", to[0])
 	if replyTo != "" {
 		fmt.Fprintf(&buf, "Reply-To: %s\r\n", replyTo)
 	}
-	fmt.Fprintf(&buf, "Subject: %s\r\n", subject)
+	fmt.Fprintf(&buf, "Subject: %s\r\n", mime.QEncoding.Encode("UTF-8", subject))
+	fmt.Fprintf(&buf, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
+	fmt.Fprintf(&buf, "Message-ID: %s\r\n", messageID)
+	fmt.Fprint(&buf, "Auto-Submitted: auto-generated\r\n")
 	fmt.Fprintf(&buf, "MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&buf, "Content-Type: multipart/alternative; boundary=%q\r\n", boundary)
 	fmt.Fprintf(&buf, "\r\n")
@@ -279,10 +436,18 @@ func buildMultipartBodyWithAttachments(subject, plainText, from string, to []str
 		return nil, err
 	}
 
-	return buf.Bytes(), nil
+	return foldMessageHeaders(buf.Bytes())
 }
 
 func buildMultipartMixedBody(subject, plainText, from string, to []string, attachments []Attachment, replyTo string) ([]byte, error) {
+	if err := validateMessageHeaders(subject, plainText, from, to, replyTo); err != nil {
+		return nil, err
+	}
+	fromAddress, _ := mail.ParseAddress(from)
+	messageID, err := newMessageID(fromAddress.Address)
+	if err != nil {
+		return nil, err
+	}
 	var alternative bytes.Buffer
 	altWriter := multipart.NewWriter(&alternative)
 	altBoundary := altWriter.Boundary()
@@ -311,12 +476,15 @@ func buildMultipartMixedBody(subject, plainText, from string, to []string, attac
 
 	var message bytes.Buffer
 	writer := multipart.NewWriter(&message)
-	fmt.Fprintf(&message, "From: %s\r\n", from)
-	fmt.Fprintf(&message, "To: %s\r\n", strings.Join(to, ", "))
+	fmt.Fprintf(&message, "From: %s\r\n", fromAddress.String())
+	fmt.Fprintf(&message, "To: %s\r\n", to[0])
 	if replyTo != "" {
 		fmt.Fprintf(&message, "Reply-To: %s\r\n", replyTo)
 	}
-	fmt.Fprintf(&message, "Subject: %s\r\n", subject)
+	fmt.Fprintf(&message, "Subject: %s\r\n", mime.QEncoding.Encode("UTF-8", subject))
+	fmt.Fprintf(&message, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
+	fmt.Fprintf(&message, "Message-ID: %s\r\n", messageID)
+	fmt.Fprint(&message, "Auto-Submitted: auto-generated\r\n")
 	fmt.Fprint(&message, "MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&message, "Content-Type: multipart/mixed; boundary=%q\r\n\r\n", writer.Boundary())
 	altHeader := make(textproto.MIMEHeader)
@@ -353,7 +521,7 @@ func buildMultipartMixedBody(subject, plainText, from string, to []string, attac
 	if err := writer.Close(); err != nil {
 		return nil, err
 	}
-	return message.Bytes(), nil
+	return foldMessageHeaders(message.Bytes())
 }
 
 // plainToHTML converts a plain text email body to a simple styled HTML version.
@@ -372,62 +540,22 @@ func plainToHTML(plain string) string {
 	return sb.String()
 }
 
-// Start begins processing the email queue.
-func (m *EmailManager) Start() {
-	m.mu.Lock()
-	if m.started {
-		m.mu.Unlock()
-		return
-	}
-	m.started = true
-	stopCh := make(chan struct{})
-	m.stopCh = stopCh
-	m.mu.Unlock()
-
-	go m.processQueue(stopCh)
-}
-
-// Stop halts the email queue processor. Closing stopCh immediately unblocks
-// processQueue's select even while it is waiting on an empty m.queue, so a
-// worker goroutine started by Start() never outlives Stop() and a
-// subsequent Start() never ends up with two goroutines racing to consume
-// the same queue.
-func (m *EmailManager) Stop() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.started {
-		return
-	}
-	m.started = false
-	close(m.stopCh)
-}
-
-// processQueue drains the queue and sends each message until stopCh is
-// closed by Stop().
-func (m *EmailManager) processQueue(stopCh chan struct{}) {
-	for {
-		select {
-		case <-stopCh:
-			return
-		case msg := <-m.queue:
-			if err := m.SendDirect(msg); err != nil {
-				fmt.Printf("email: failed to send: %v\n", err)
-			}
-		}
-	}
-}
-
 // LoadTemplate loads a named template. Checks {config_dir}/template/email/ first,
 // then falls back to the embedded default templates.
 func (m *EmailManager) LoadTemplate(name string) (*Template, error) {
 	template, err := m.loadTemplateForPreview(name)
 	if err == nil {
+		logTemplateWarnings(template)
 		return template, nil
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		log.Printf("email template %q override invalid; using embedded default: %v", name, err)
 	}
-	return loadEmbeddedTemplate(name)
+	template, err = loadEmbeddedTemplate(name)
+	if err == nil {
+		logTemplateWarnings(template)
+	}
+	return template, err
 }
 
 func (m *EmailManager) loadTemplateForPreview(name string) (*Template, error) {
@@ -458,7 +586,14 @@ func loadEmbeddedTemplate(name string) (*Template, error) {
 	if err != nil {
 		return nil, fmt.Errorf("template %q not found: %w", name, err)
 	}
-	return parseTemplate(name, data)
+	template, err := parseTemplate(name, data)
+	if err != nil {
+		return nil, err
+	}
+	if validationErrs := ValidateTemplate(template); len(validationErrs) > 0 {
+		return nil, fmt.Errorf("template %q is invalid: %w", name, errors.Join(validationErrs...))
+	}
+	return template, nil
 }
 
 // parseTemplate parses a template file with "Subject: ..." + "---" + body format.
@@ -517,7 +652,7 @@ func (m *EmailManager) SendTemplate(templateName string, to []string, vars map[s
 		return fmt.Errorf("email: %w", err)
 	}
 
-	subject, body := tmpl.Render(vars)
+	subject, body := tmpl.Render(m.templateVars(vars))
 	return m.SendDirect(&Message{
 		To:      to,
 		Subject: subject,
@@ -539,7 +674,8 @@ func (m *EmailManager) RenderLocalizedTemplate(templateName, lang string, vars m
 	if validationErrs := ValidateTemplate(template); len(validationErrs) > 0 {
 		return "", "", errors.Join(validationErrs...)
 	}
-	subject, body := template.Render(localizedTemplateVars(templateName, lang, vars))
+	prepared := m.templateVars(vars)
+	subject, body := template.Render(localizedTemplateVars(templateName, lang, prepared))
 	return subject, body, nil
 }
 
@@ -553,28 +689,32 @@ var localizedLabelKeys = []string{
 	"label_channel", "label_current_version", "label_new_version",
 	"label_previous_version",
 	"label_mode", "label_reason", "label_path", "label_used_percent", "label_free_space", "label_threshold",
+	"label_tracking_id", "label_status_link", "label_cause", "label_recovery_time", "label_status", "label_cve_id",
 }
 
 // emailLocaleStem maps a template file name to the stem the locale files use
 // for its subject/heading/intro/action keys. The two namespaces were named
 // independently, so the mapping is explicit rather than derived.
 var emailLocaleStem = map[string]string{
-	"security_alert":     "security_alert",
-	"startup":            "startup",
-	"shutdown":           "shutdown",
-	"disk_low":           "disk_low",
-	"database_error":     "database_error",
-	"backup_complete":    "backup_completed",
-	"backup_failed":      "backup_failed",
-	"ssl_expiring":       "ssl_expiring",
-	"ssl_renewed":        "ssl_renewed",
-	"ssl_renewal_failed": "ssl_renewal_failed",
-	"scheduler_error":    "task_failed",
-	"update_available":   "update_available",
-	"update_installed":   "update_installed",
-	"update_failed":      "update_failed",
-	"update_staged":      "update_staged",
-	"test":               "test",
+	"security_alert":         "security_alert",
+	"startup":                "startup",
+	"shutdown":               "shutdown",
+	"disk_low":               "disk_low",
+	"database_error":         "database_error",
+	"backup_complete":        "backup_completed",
+	"backup_failed":          "backup_failed",
+	"ssl_expiring":           "ssl_expiring",
+	"ssl_renewed":            "ssl_renewed",
+	"ssl_renewal_failed":     "ssl_renewal_failed",
+	"scheduler_error":        "task_failed",
+	"update_available":       "update_available",
+	"update_installed":       "update_installed",
+	"update_failed":          "update_failed",
+	"update_staged":          "update_staged",
+	"security_report_ack":    "security_report_ack",
+	"security_report_status": "security_report_status",
+	"maintenance_recovered":  "maintenance_recovered",
+	"test":                   "test",
 }
 
 // expandLocalizedVars substitutes {name} placeholders inside a translated
@@ -594,10 +734,13 @@ func expandLocalizedVars(s string, vars map[string]string) string {
 // localized variable from the email.subjects.* / email.body.* locale
 // namespaces before falling through to the caller's data vars.
 func (m *EmailManager) SendLocalizedTemplate(templateName, lang string, to []string, vars map[string]string) error {
-	return m.SendTemplate(templateName, to, localizedTemplateVars(templateName, lang, vars))
+	return m.SendTemplate(templateName, to, localizedTemplateVars(templateName, lang, m.templateVars(vars)))
 }
 
 func localizedTemplateVars(templateName, lang string, vars map[string]string) map[string]string {
+	if !i18n.IsEnabled(lang) {
+		lang = "en"
+	}
 	stem := emailLocaleStem[templateName]
 	if stem == "" {
 		stem = templateName

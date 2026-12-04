@@ -13,6 +13,29 @@ import (
 	"github.com/apimgr/ipgaze/src/server/handler"
 )
 
+func TestServerRuntimeResolvesCurrentServersAfterReload(t *testing.T) {
+	originalHTTP := &http.Server{}
+	originalHTTPS := &http.Server{}
+	currentHTTP := &http.Server{}
+	currentHTTPS := &http.Server{}
+	runtime := &serverRuntime{
+		httpServer:  originalHTTP,
+		httpsServer: originalHTTPS,
+		currentHTTPServer: func() *http.Server {
+			return currentHTTP
+		},
+		currentHTTPSServer: func() *http.Server {
+			return currentHTTPS
+		},
+	}
+	if runtime.activeHTTPServer() != currentHTTP {
+		t.Fatal("activeHTTPServer() did not resolve the replacement HTTP server")
+	}
+	if runtime.activeHTTPSServer() != currentHTTPS {
+		t.Fatal("activeHTTPSServer() did not resolve the replacement HTTPS server")
+	}
+}
+
 func TestRunServesHealthRouteAndShutsDownOnContextCancellation(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

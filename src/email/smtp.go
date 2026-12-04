@@ -165,10 +165,10 @@ func openSMTPClient(cfg SMTPConfig, timeout time.Duration) (*smtp.Client, error)
 // ApplyEnvOverrides copies SMTP_* env vars onto cfg in place.
 // Env vars override config file settings (AI.md PART 17).
 func ApplyEnvOverrides(cfg *SMTPConfig) {
-	if v := os.Getenv("SMTP_HOST"); v != "" {
+	if v, ok := os.LookupEnv("SMTP_HOST"); ok {
 		cfg.Host = v
 	}
-	if v := os.Getenv("SMTP_PORT"); v != "" {
+	if v, ok := os.LookupEnv("SMTP_PORT"); ok {
 		if p, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && p > 0 && p <= 65535 {
 			cfg.Port = p
 		} else {
@@ -176,14 +176,14 @@ func ApplyEnvOverrides(cfg *SMTPConfig) {
 			cfg.Port = 587
 		}
 	}
-	if v := os.Getenv("SMTP_USERNAME"); v != "" {
+	if v, ok := os.LookupEnv("SMTP_USERNAME"); ok {
 		cfg.Username = v
 	}
-	if v := os.Getenv("SMTP_PASSWORD"); v != "" {
+	if v, ok := os.LookupEnv("SMTP_PASSWORD"); ok {
 		cfg.Password = v
 	}
 	// TLS mode: auto | starttls | tls | none (AI.md PART 17).
-	if v := os.Getenv("SMTP_TLS"); v != "" {
+	if v, ok := os.LookupEnv("SMTP_TLS"); ok {
 		mode := strings.ToLower(strings.TrimSpace(v))
 		switch mode {
 		case "auto", "starttls", "tls", "none":
@@ -195,13 +195,13 @@ func ApplyEnvOverrides(cfg *SMTPConfig) {
 	}
 	// SMTP_FROM_EMAIL is the spec name (AI.md PART 17 → from.email);
 	// SMTP_FROM is accepted as a backward-compatible alias.
-	if v := os.Getenv("SMTP_FROM_EMAIL"); v != "" {
+	if v, ok := os.LookupEnv("SMTP_FROM_EMAIL"); ok {
 		cfg.From = v
-	} else if v := os.Getenv("SMTP_FROM"); v != "" {
+	} else if v, ok := os.LookupEnv("SMTP_FROM"); ok {
 		cfg.From = v
 	}
 	// SMTP_FROM_NAME sets the From header display name (AI.md PART 17 → from.name).
-	if v := os.Getenv("SMTP_FROM_NAME"); v != "" {
+	if v, ok := os.LookupEnv("SMTP_FROM_NAME"); ok {
 		cfg.FromName = v
 	}
 }

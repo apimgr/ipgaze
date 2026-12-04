@@ -1,15 +1,14 @@
 {{define "header"}}
-<header id="navigation" class="site-header" role="banner">
-  <a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}"><img class="site-brand-logo" src="{{.BrandingLogoURL}}?size=200" srcset="{{.BrandingLogoURL}}?size=50 50w, {{.BrandingLogoURL}}?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="{{.ProjectName}}"></a>
-  <nav class="nav-links" role="navigation" aria-label="{{t .Lang "nav.main_navigation"}}">
+<header class="site-header" role="banner">
+  <a href="{{path "/"}}" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}"><img class="site-brand-logo" src="{{path .BrandingLogoURL}}?size=200" srcset="{{path .BrandingLogoURL}}?size=50 50w, {{path .BrandingLogoURL}}?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="{{.ProjectName}}"></a>
+  <nav id="navigation" class="nav-links" role="navigation" aria-label="{{t .Lang "nav.main_navigation"}}">
     {{template "site_navigation_links" .}}
   </nav>
-  <label for="nav-toggle" class="nav-toggle" aria-label="{{t .Lang "nav.toggle_navigation"}}" title="{{t .Lang "nav.toggle_navigation"}}">☰</label>
   <div class="site-header-actions">
-    <a href="/server/preferences" class="site-header-link" aria-label="{{t .Lang "nav.preferences"}}" title="{{t .Lang "nav.preferences"}}">
+    <a href="{{path "/server/preferences"}}" class="site-header-link" aria-label="{{t .Lang "nav.preferences"}}" title="{{t .Lang "nav.preferences"}}">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm9 4a7.9 7.9 0 0 0-.1-1.2l2-1.5-2-3.5-2.4 1a8.6 8.6 0 0 0-2-1.2L16.1 3h-4.2l-.4 2.6a8.6 8.6 0 0 0-2 1.2l-2.4-1-2 3.5 2 1.5a7.9 7.9 0 0 0 0 2.4l-2 1.5 2 3.5 2.4-1a8.6 8.6 0 0 0 2 1.2l.4 2.6h4.2l.4-2.6a8.6 8.6 0 0 0 2-1.2l2.4 1 2-3.5-2-1.5A7.9 7.9 0 0 0 21 12Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
     </a>
-    <form action="/server/preferences" method="post" class="theme-toggle-form">
+    <form action="{{path "/server/preferences"}}" method="post" class="theme-toggle-form">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <input type="hidden" name="theme" value="{{nextTheme .Theme}}">
       <button type="submit" class="btn btn-icon theme-button" title="{{t .Lang "theme.toggle"}}" aria-label="{{tf .Lang "theme.toggle_aria" "theme" (t .Lang (printf "theme.%s" .Theme))}}">

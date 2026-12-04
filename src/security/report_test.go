@@ -203,6 +203,27 @@ func TestUpdateDisclosedSecurityReportPreservesDisclosureYear(t *testing.T) {
 	}
 }
 
+func TestUpdateSecurityReportAssignsValidatedCVE(t *testing.T) {
+	db := openMemDB(t)
+	defer func() { _ = db.Close() }()
+	if err := StoreSecurityReport(db, SecurityReportMetadata{TrackingID: "sec_cve", Ciphertext: []byte("encrypted"), Encryption: "aes-256-gcm", Severity: "high", ResearcherLanguage: "fr"}); err != nil {
+		t.Fatal(err)
+	}
+	cve := "CVE-2026-12345"
+	severity := "critical"
+	if _, _, err := UpdateSecurityReport(db, "sec_cve", nil, nil, nil, time.Now(), &cve, &severity); err != nil {
+		t.Fatal(err)
+	}
+	var stored, storedSeverity, language string
+	if err := db.QueryRow(`SELECT cve_id, severity, researcher_language FROM security_reports WHERE tracking_id = ?`, "sec_cve").Scan(&stored, &storedSeverity, &language); err != nil || stored != cve || storedSeverity != severity || language != "fr" {
+		t.Fatalf("stored CVE/severity/language = %q/%q/%q, %v", stored, storedSeverity, language, err)
+	}
+	bad := "CVE-26-1"
+	if _, _, err := UpdateSecurityReport(db, "sec_cve", nil, nil, nil, time.Now(), &bad); err == nil {
+		t.Fatal("malformed CVE was accepted")
+	}
+}
+
 func TestValidateSecurityIDWindowsAndRotation(t *testing.T) {
 	now := time.Unix(4*securityIDWindow+123, 0)
 	current := []byte("current installation secret")

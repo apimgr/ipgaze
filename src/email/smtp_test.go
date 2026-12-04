@@ -202,12 +202,12 @@ func TestApplyEnvOverrides_TLS_Mode(t *testing.T) {
 	}
 }
 
-func TestApplyEnvOverrides_TLS_Empty_NoChange(t *testing.T) {
+func TestApplyEnvOverrides_TLS_Empty_UsesDefault(t *testing.T) {
 	t.Setenv("SMTP_TLS", "")
 	cfg := &SMTPConfig{TLS: "starttls"}
 	ApplyEnvOverrides(cfg)
-	if cfg.TLS != "starttls" {
-		t.Errorf("TLS changed when env is empty: %q", cfg.TLS)
+	if cfg.TLS != "auto" {
+		t.Errorf("TLS = %q, want default auto for empty override", cfg.TLS)
 	}
 }
 
@@ -229,17 +229,39 @@ func TestApplyEnvOverrides_From(t *testing.T) {
 	}
 }
 
-func TestApplyEnvOverrides_EmptyVars_NoChange(t *testing.T) {
-	for _, key := range []string{"SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_TLS", "SMTP_FROM"} {
+func TestApplyEnvOverrides_ExplicitlyEmptyVarsOverrideConfig(t *testing.T) {
+	for _, key := range []string{"SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_TLS", "SMTP_FROM_EMAIL", "SMTP_FROM", "SMTP_FROM_NAME"} {
 		t.Setenv(key, "")
 	}
-	cfg := &SMTPConfig{Host: "original.host", Port: 587}
+	cfg := &SMTPConfig{
+		Host: "original.host", Port: 465, Username: "user", Password: "password",
+		TLS: "starttls", From: "sender@example.com", FromName: "Sender",
+	}
 	ApplyEnvOverrides(cfg)
-	if cfg.Host != "original.host" {
-		t.Errorf("Host changed when env is empty: %q", cfg.Host)
+	if cfg.Host != "" {
+		t.Errorf("Host = %q, want empty override to request autodetection", cfg.Host)
 	}
 	if cfg.Port != 587 {
-		t.Errorf("Port changed when env is empty: %d", cfg.Port)
+		t.Errorf("Port = %d, want default 587 for empty invalid override", cfg.Port)
+	}
+	if cfg.Username != "" || cfg.Password != "" {
+		t.Errorf("credentials were not cleared by empty overrides: username=%q password=%q", cfg.Username, cfg.Password)
+	}
+	if cfg.TLS != "auto" {
+		t.Errorf("TLS = %q, want default auto for empty override", cfg.TLS)
+	}
+	if cfg.From != "" || cfg.FromName != "" {
+		t.Errorf("sender fields were not cleared by empty overrides: from=%q name=%q", cfg.From, cfg.FromName)
+	}
+}
+
+func TestApplyEnvOverrides_EmptyCanonicalFromEmailOverridesAlias(t *testing.T) {
+	t.Setenv("SMTP_FROM_EMAIL", "")
+	t.Setenv("SMTP_FROM", "legacy@example.com")
+	cfg := &SMTPConfig{From: "config@example.com"}
+	ApplyEnvOverrides(cfg)
+	if cfg.From != "" {
+		t.Fatalf("From = %q, want empty canonical override to take precedence over alias", cfg.From)
 	}
 }
 

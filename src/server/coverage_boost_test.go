@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/handler"
 )
 
@@ -291,5 +292,37 @@ func TestNewPageRenderer(t *testing.T) {
 	})
 	if err != nil {
 		t.Errorf("PageRenderer(about.tmpl) error: %v", err)
+	}
+
+	baseURLTrust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	baseURLTrust.SetBaseURLPath("/mounted")
+	baseURLRenderer := NewPageRenderer("build", baseURLTrust)
+	baseURLResponse := httptest.NewRecorder()
+	if err := baseURLRenderer(baseURLResponse, req, "about.tmpl", handler.PageData{Lang: "en", Dir: "ltr", Theme: "dark", BrandingLogoURL: "/branding/logo"}); err != nil {
+		t.Fatalf("PageRenderer with base URL path: %v", err)
+	}
+	for _, want := range []string{`href="/mounted/server/preferences"`, `href="/mounted/static/css/common.css?v=build"`, `src="/mounted/branding/logo?size=200"`} {
+		if !strings.Contains(baseURLResponse.Body.String(), want) {
+			t.Errorf("base URL page is missing %q", want)
+		}
+	}
+
+	i2pTrust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	i2pTrust.I2PAddress = "example.b32.i2p"
+	i2pRenderer := NewPageRenderer("new-build", i2pTrust)
+	i2pRequest := httptest.NewRequest(http.MethodGet, "http://example.b32.i2p/server/about", nil)
+	i2pRequest.Header.Set("Sec-Fetch-Dest", "document")
+	i2pRequest.Header.Set("Sec-Fetch-Mode", "navigate")
+	i2pRequest.AddCookie(&http.Cookie{Name: versionCookieName, Value: "old-build"})
+	i2pResponse := httptest.NewRecorder()
+	if err := i2pRenderer(i2pResponse, i2pRequest, "about.tmpl", handler.PageData{Lang: "en", Dir: "ltr"}); err != nil {
+		t.Fatalf("PageRenderer(/server/about) error: %v", err)
+	}
+	if got := i2pResponse.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
+		t.Errorf("Clear-Site-Data = %q, want version purge", got)
+	}
+	cookies := i2pResponse.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != versionCookieName || cookies[0].Secure {
+		t.Errorf("I2P build cookies = %#v, want one non-Secure build cookie", cookies)
 	}
 }

@@ -14,9 +14,23 @@
 <section class="section-card" aria-labelledby="api-documentation">
   <h2 id="api-documentation">{{t .Lang "help.api_documentation"}}</h2>
   <ul class="hub-list">
-    <li class="hub-item"><a class="hub-link" href="/server/docs/swagger"><span class="hub-title">Swagger</span><span class="hub-desc">{{t .Lang "help.swagger_description"}}</span></a></li>
-    <li class="hub-item"><a class="hub-link" href="/server/docs/graphql"><span class="hub-title">GraphQL</span><span class="hub-desc">{{t .Lang "help.graphql_description"}}</span></a></li>
+    <li class="hub-item"><a class="hub-link" href="{{path "/server/docs/swagger"}}"><span class="hub-title">Swagger</span><span class="hub-desc">{{t .Lang "help.swagger_description"}}</span></a></li>
+    <li class="hub-item"><a class="hub-link" href="{{path "/server/docs/graphql"}}"><span class="hub-title">GraphQL</span><span class="hub-desc">{{t .Lang "help.graphql_description"}}</span></a></li>
   </ul>
+</section>
+<section class="section-card" id="install" aria-labelledby="install-heading">
+  <h2 id="install-heading">{{t .Lang "pwa.install"}}</h2>
+  <p>{{t .Lang "pwa.install_intro"}}</p>
+  <p>{{t .Lang "pwa.install_details"}}</p>
+  <h3>{{t .Lang "pwa.install_steps_heading"}}</h3>
+  <ul class="install-steps">
+    <li>{{t .Lang "pwa.install_chrome_edge"}}</li>
+    <li>{{t .Lang "pwa.install_safari_ios"}}</li>
+    <li>{{t .Lang "pwa.install_safari_macos"}}</li>
+    <li>{{t .Lang "pwa.install_firefox_android"}}</li>
+    <li>{{t .Lang "pwa.install_firefox_desktop"}}</li>
+  </ul>
+  <button type="button" class="btn btn-primary" data-install-action hidden>{{t .Lang "pwa.install_action"}}</button>
 </section>
 {{if .TorEnabled}}
 <section class="section-card" aria-labelledby="tor-access">

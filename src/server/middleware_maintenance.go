@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/server/model"
 )
 
@@ -164,13 +165,13 @@ func (s *Server) ExitMaintenance() {
 	s.maintenance.mu.Unlock()
 
 	if s.logManager != nil {
-		s.logManager.WriteServer("info", "issue resolved, exiting maintenance mode: critical condition recovered")
+		s.logManager.WriteServer("info", "issue resolved, exiting maintenance mode: "+sanitizeLogValue(code)+" after "+duration)
 	}
 	if s.config == nil || s.config.Server.Maintenance.Notify.OnExit {
 		if s.hasMaintenanceExhaustionMarker() {
 			s.notifyMaintenanceRecovered()
 		} else {
-			s.notifyMaintenanceEvent("server.maintenance_recovered", fmt.Sprintf("The server recovered from maintenance mode after %s. Cause: %s.", duration, code))
+			s.sendMaintenanceRecoveredEmail("self_healing")
 		}
 	}
 }
@@ -265,6 +266,12 @@ func (s *Server) maintenanceInterval() time.Duration {
 // error so both the log line and the maintenance status carry actionable text.
 func (s *Server) probeCriticalSubsystems() (string, string, string, error) {
 	s.cleanupDiskPressure()
+	if dbstore.SchemaMigrationDegraded() {
+		return maintenanceCodeDatabase,
+			"database schema migration failed",
+			"Review the database migration error in the server logs and restart after resolving it.",
+			errors.New("database schema migration failed")
+	}
 	db := s.database()
 	var databaseErr error
 	if db != nil {

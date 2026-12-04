@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	commonformat "github.com/apimgr/ipgaze/src/common/format"
+	"github.com/apimgr/ipgaze/src/scheduler"
 	"github.com/apimgr/ipgaze/src/server/model"
 )
 
@@ -40,6 +42,17 @@ func (s *stubI2PStatus) IsRunning() bool      { return s.running }
 func (s *stubI2PStatus) Status() string       { return s.status }
 func (s *stubI2PStatus) GetHostname() string  { return s.hostname }
 func (s *stubI2PStatus) ProviderName() string { return s.provider }
+
+type stubSchedulerHeartbeat struct {
+	running   bool
+	heartbeat time.Time
+	maxAge    time.Duration
+}
+
+func (s *stubSchedulerHeartbeat) Status() map[string]scheduler.TaskState { return nil }
+func (s *stubSchedulerHeartbeat) IsRunning() bool                        { return s.running }
+func (s *stubSchedulerHeartbeat) LastHeartbeat() time.Time               { return s.heartbeat }
+func (s *stubSchedulerHeartbeat) HeartbeatMaxAge() time.Duration         { return s.maxAge }
 
 func newTestHandler() *HealthHandler {
 	return NewHealthHandler("1.2.3", "abc123", "2024-01-01", "production", time.Now().Add(-2*time.Hour))
@@ -93,7 +106,8 @@ func TestFormatUptime(t *testing.T) {
 		d    time.Duration
 		want string
 	}{
-		{30 * time.Second, "0m"},
+		{30 * time.Second, "30s"},
+		{59 * time.Second, "59s"},
 		{61 * time.Second, "1m"},
 		{90 * time.Minute, "1h 30m"},
 		{25 * time.Hour, "1d 1h 0m"},
@@ -275,9 +289,53 @@ func TestRequiredHealthProbesFailWhenUnavailable(t *testing.T) {
 	}
 }
 
+func TestCheckSchedulerRequiresFreshHeartbeat(t *testing.T) {
+	h := newTestHandler()
+	h.SchedulerRequired = true
+	probe := &stubSchedulerHeartbeat{running: true, heartbeat: time.Now(), maxAge: time.Minute}
+	h.Scheduler = probe
+	if got := h.checkScheduler(); got != "ok" {
+		t.Fatalf("fresh scheduler heartbeat = %q, want ok", got)
+	}
+	probe.heartbeat = time.Now().Add(-2 * time.Minute)
+	if got := h.checkScheduler(); got != "error" {
+		t.Fatalf("stale scheduler heartbeat = %q, want error", got)
+	}
+	probe.heartbeat = time.Now()
+	probe.running = false
+	if got := h.checkScheduler(); got != "error" {
+		t.Fatalf("stopped scheduler = %q, want error", got)
+	}
+}
+
+func TestHealthSnapshotUsesCachedCoreChecks(t *testing.T) {
+	h := newTestHandler()
+	cacheCalls := 0
+	h.CachePing = func(context.Context) error {
+		cacheCalls++
+		return nil
+	}
+	h.DiskPath = t.TempDir()
+	diskCalls := 0
+	h.DiskUsage = func(string) (uint64, int, error) {
+		diskCalls++
+		return 128 * 1024 * 1024, 10, nil
+	}
+	h.RefreshCoreChecks()
+	if cacheCalls != 1 || diskCalls != 1 {
+		t.Fatalf("initial core probe calls = cache %d, disk %d; want one each", cacheCalls, diskCalls)
+	}
+	if got := h.HealthSnapshot().Checks.Cache; got != "ok" {
+		t.Fatalf("cached cache status = %q, want ok", got)
+	}
+	if cacheCalls != 1 || diskCalls != 1 {
+		t.Fatalf("health request ran probes: cache %d, disk %d", cacheCalls, diskCalls)
+	}
+}
+
 func TestCheckDiskUsesAbsoluteFreeSpaceThreshold(t *testing.T) {
 	h := newTestHandler()
-	h.DiskPath = "/data"
+	h.DiskPath = t.TempDir()
 	h.DiskUsage = func(string) (uint64, int, error) {
 		return 128 * 1024 * 1024, 99, nil
 	}
@@ -329,10 +387,14 @@ func TestBuildHealthResponse_Basic(t *testing.T) {
 	if resp.Project.Name != "IPGaze" {
 		t.Errorf("Project.Name = %q, want %q", resp.Project.Name, "IPGaze")
 	}
+	if resp.Timestamp.Nanosecond() != 0 || resp.Timestamp.Location() != time.UTC {
+		t.Errorf("Timestamp = %s, want whole-second UTC timestamp", resp.Timestamp.Format(time.RFC3339Nano))
+	}
 }
 
 func TestBuildHealthResponse_WithTor(t *testing.T) {
 	h := newTestHandler()
+	h.TorExpose = true
 	h.TorStatus = &stubTorStatus{
 		available: true,
 		running:   true,
@@ -353,6 +415,16 @@ func TestBuildHealthResponse_WithTor(t *testing.T) {
 	}
 	if resp.Checks.Tor != "ok" {
 		t.Errorf("Checks.Tor = %q, want %q", resp.Checks.Tor, "ok")
+	}
+}
+
+func TestBuildHealthResponse_HidesOverlayAddressesByDefault(t *testing.T) {
+	h := newTestHandler()
+	h.TorStatus = &stubTorStatus{available: true, running: true, status: "healthy", hostname: "abc.onion"}
+	h.I2PStatus = &stubI2PStatus{available: true, running: true, status: "healthy", hostname: "abc.b32.i2p", provider: "sam"}
+	resp := h.buildHealthResponse()
+	if resp.Features.Tor.Hostname != "" || resp.Features.I2P.Hostname != "" {
+		t.Fatalf("overlay hostnames exposed by default: tor=%q i2p=%q", resp.Features.Tor.Hostname, resp.Features.I2P.Hostname)
 	}
 }
 
@@ -645,6 +717,7 @@ func TestHealthzHandler_FrontendNegotiation(t *testing.T) {
 // text format renders I2P as one feature line (AI.md PART 13).
 func TestHealthzHandler_TextIncludesI2P(t *testing.T) {
 	h := newTestHandler()
+	h.I2PExpose = true
 	h.I2PStatus = &stubI2PStatus{available: true, running: true, status: "healthy", hostname: "abc.b32.i2p", provider: "i2pd"}
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Header.Set("Accept", "text/plain")
@@ -685,16 +758,19 @@ func TestHealthzHandler_TextI2PDisabled(t *testing.T) {
 }
 
 func TestHealthzFrontendFormatting(t *testing.T) {
-	if got := frontendDuration("2d 5h 30m"); got != "2 days 5 hours" {
-		t.Errorf("frontendDuration() = %q, want %q", got, "2 days 5 hours")
+	if got := commonformat.Duration(healthUptimeDuration("2d 5h 30m"), "en"); got != "2 days 5 hours" {
+		t.Errorf("Duration() = %q, want %q", got, "2 days 5 hours")
 	}
-	if got := frontendDuration("45m"); got != "45 minutes" {
-		t.Errorf("frontendDuration() = %q, want %q", got, "45 minutes")
+	if got := commonformat.Duration(healthUptimeDuration("45m"), "en"); got != "45 minutes" {
+		t.Errorf("Duration() = %q, want %q", got, "45 minutes")
 	}
-	if got := formatHealthCount(1234567); got != "1,234,567" {
-		t.Errorf("formatHealthCount() = %q, want %q", got, "1,234,567")
+	if got := commonformat.Duration(healthUptimeDuration("45s"), "en"); got != "45 seconds" {
+		t.Errorf("Duration() = %q, want %q", got, "45 seconds")
 	}
-	page := healthzPageData(PageData{}, model.HealthResponse{
+	if got := commonformat.Count(1234567, "en"); got != "1,234,567" {
+		t.Errorf("Count() = %q, want %q", got, "1,234,567")
+	}
+	page := healthzPageData(PageData{Lang: "es"}, model.HealthResponse{
 		Status: statusRestartRequired,
 		Uptime: "2d 5h 30m",
 		Build:  model.BuildInfo{Date: "2024-01-10T10:00:00Z"},
@@ -703,7 +779,7 @@ func TestHealthzFrontendFormatting(t *testing.T) {
 	if page.StatusClass != "status-warning" || page.StatusIcon != "🔄" || page.StatusMessageKey != "healthz.restart_required" {
 		t.Errorf("restart-required display = (%q, %q, %q)", page.StatusClass, page.StatusIcon, page.StatusMessageKey)
 	}
-	if page.UptimeText != "2 days 5 hours" || page.BuildDateText != "January 10, 2024 at 10:00:00 UTC" || page.RequestsTotalText != "1,234,567" {
+	if page.UptimeText != "2 días 5 horas" || page.BuildDateText != "January 10, 2024 at 10:00:00 UTC" || page.RequestsTotalText != "1.234.567" {
 		t.Errorf("human-readable health fields = (%q, %q, %q)", page.UptimeText, page.BuildDateText, page.RequestsTotalText)
 	}
 }
@@ -712,6 +788,7 @@ func TestHealthzFrontendFormatting(t *testing.T) {
 // the I2P feature with a copyable address, not machine-only field names.
 func TestHealthzHandler_HTMLIncludesI2P(t *testing.T) {
 	h := newTestHandler()
+	h.I2PExpose = true
 	h.I2PStatus = &stubI2PStatus{available: true, running: true, status: "healthy", hostname: "abc.b32.i2p", provider: "sam"}
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Header.Set("Accept", "text/html")
@@ -739,6 +816,7 @@ func TestHealthStatusCodes(t *testing.T) {
 	failing := map[string]func(h *HealthHandler){
 		"unhealthy": func(h *HealthHandler) {
 			h.Scheduler = nil
+			h.DiskRequired = true
 			h.DiskPath = "/data"
 			h.DiskUsage = func(string) (uint64, int, error) { return 0, 99, nil }
 		},
@@ -768,6 +846,7 @@ func TestHealthStatusCodes(t *testing.T) {
 			t.Run(status+"/"+f.name, func(t *testing.T) {
 				h := newTestHandler()
 				apply(h)
+				h.RefreshCoreChecks()
 				req := httptest.NewRequest(http.MethodGet, f.path, nil)
 				if f.accept != "" {
 					req.Header.Set("Accept", f.accept)

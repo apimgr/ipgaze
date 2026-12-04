@@ -1,4 +1,20 @@
 @layer components {
+.site-footer {
+  padding: var(--space-4);
+  border-block-start: var(--border-width) solid var(--color-border);
+  background: var(--color-bg-secondary);
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+  text-align: center;
+}
+
+/* md */
+@media (min-width: 768px) {
+  .site-footer {
+    padding: var(--space-6);
+  }
+}
+
 /* Keep the first keyboard shortcuts reachable without occupying page space. */
 .skip-link {
   position: absolute;
@@ -127,14 +143,14 @@
   pointer-events: none;
 }
 
-body[data-toast-position="top-left"] .toast-container,
-body[data-toast-position="bottom-left"] .toast-container {
+.toast-container[data-toast-position="top-left"],
+.toast-container[data-toast-position="bottom-left"] {
   inset-inline-start: max(var(--space-4), env(safe-area-inset-left));
   inset-inline-end: auto;
 }
 
-body[data-toast-position="bottom-left"] .toast-container,
-body[data-toast-position="bottom-right"] .toast-container {
+.toast-container[data-toast-position="bottom-left"],
+.toast-container[data-toast-position="bottom-right"] {
   inset-block-end: max(var(--space-4), env(safe-area-inset-bottom));
   inset-block-start: auto;
 }
@@ -272,6 +288,15 @@ dialog.modal::backdrop,
    Site Banners (announcement, consent, updates)
    ============================================================================ */
 
+.banner-dock {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: var(--z-banner);
+  display: flex;
+  flex-direction: column;
+}
+
 .site-banner {
   display: flex;
   align-items: center;
@@ -341,10 +366,6 @@ dialog.modal::backdrop,
    ============================================================================ */
 
 .cookie-banner {
-  position: fixed;
-  inset-block-end: 0;
-  inset-inline: 0;
-  z-index: var(--z-banner);
   background: var(--color-primary);
   color: var(--color-on-primary);
   border-block-start: var(--border-width) solid var(--color-border-strong);
@@ -1150,7 +1171,7 @@ dialog.modal::backdrop,
 }
 
 .nav-links {
-  display: none;
+  display: flex;
   gap: var(--space-2);
   flex: 1;
   justify-content: center;
@@ -1172,115 +1193,9 @@ dialog.modal::backdrop,
   background: var(--color-bg-hover);
 }
 
-.nav-checkbox {
-  position: absolute;
-  inline-size: var(--space-px);
-  block-size: var(--space-px);
-  padding: var(--space-0);
-  margin: var(--space-0);
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border-width: var(--space-0);
-}
-
-.nav-checkbox:focus-visible ~ .site-header .nav-toggle {
-  outline: var(--border-width) solid var(--color-primary);
-  outline-offset: var(--border-width);
-}
-
-.nav-toggle {
-  display: flex;
-  min-width: var(--tap-target);
-  min-height: var(--tap-target);
-  align-items: center;
-  justify-content: center;
-  background: none;
-  border: none;
-  color: var(--color-text);
-  font-size: var(--font-size-xl);
-  cursor: pointer;
-  padding: var(--space-1);
-  line-height: 1;
-  user-select: none;
-}
-
-.nav-panel {
-  display: block;
-  position: fixed;
-  inset-block: 0;
-  inset-inline-end: 0;
-  width: min(var(--container-nav-drawer), var(--container-nav-drawer-viewport));
-  height: 100dvh;
-  overflow-y: auto;
-  padding-block: var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom));
-  padding-inline: var(--space-4) calc(var(--space-4) + max(env(safe-area-inset-left), env(safe-area-inset-right)));
-  background: var(--color-bg-card);
-  border-inline-start: var(--border-width) solid var(--color-border-strong);
-  clip-path: inset(0 0 0 100%);
-  visibility: hidden;
-  transition: clip-path var(--transition-base), visibility 0s linear var(--transition-base);
-  z-index: var(--z-drawer);
-}
-
-[dir="rtl"] .nav-panel {
-  border-inline-start: 0;
-  border-inline-end: var(--border-width) solid var(--color-border-strong);
-  clip-path: inset(0 100% 0 0);
-}
-
-body:has(.nav-checkbox:checked) {
-  overflow: hidden;
-}
-
-.nav-panel .nav-link {
-  display: block;
-  color: var(--color-muted);
-  text-decoration: none;
-  min-height: var(--tap-target);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-base);
-}
-
-.nav-panel .nav-link:hover {
-  color: var(--color-text);
-  background: var(--color-bg-hover);
-}
-
-.nav-close {
-  display: flex;
-  min-width: var(--tap-target);
-  min-height: var(--tap-target);
-  align-items: center;
-  justify-content: center;
-  margin-inline-start: auto;
-  color: var(--color-text);
-  cursor: pointer;
-}
-
 .nav-link[aria-current="page"] {
   color: var(--color-text);
   background: var(--color-bg-active);
-}
-
-.nav-overlay {
-  display: none;
-  position: fixed;
-  inset-block: 0;
-  inset-inline: 0;
-  z-index: var(--z-overlay);
-  background: var(--color-overlay);
-  cursor: pointer;
-}
-
-.nav-checkbox:checked ~ .nav-panel {
-  clip-path: inset(0);
-  visibility: visible;
-  transition: clip-path var(--transition-base);
-}
-
-.nav-checkbox:checked ~ .nav-overlay {
-  display: block;
 }
 
 /* Preferences and theme actions remain visible at every viewport. */
@@ -1327,14 +1242,43 @@ body:has(.nav-checkbox:checked) {
 .icon-lg { inline-size: var(--icon-lg); block-size: var(--icon-lg); }
 .icon-xl { inline-size: var(--icon-xl); block-size: var(--icon-xl); }
 
-/* md */
-@media (min-width: 768px) {
-  .nav-links { display: flex; }
-  .nav-toggle,
-  .nav-panel,
-  .nav-overlay,
-  .nav-checkbox { display: none; }
+.map-preview {
+  position: relative;
+  inline-size: min(100%, var(--ipgaze-map-preview-size));
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-base);
 }
 
+.map-tile {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  background-color: var(--color-bg-secondary);
+  visibility: hidden;
+}
+
+.map-preview[data-map-status="loaded"] .map-tile {
+  visibility: visible;
+}
+
+.map-marker-overlay {
+  position: absolute;
+  inset-block: 0;
+  inset-inline: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  fill: var(--color-primary);
+  stroke: var(--color-on-primary);
+  stroke-width: 2;
+  visibility: hidden;
+}
+
+.map-preview[data-map-status="loaded"] .map-marker-overlay {
+  visibility: visible;
+}
 
 }

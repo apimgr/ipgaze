@@ -30,6 +30,59 @@ import (
 func lookupAddr(net.IP) (string, error) { return "localhost", nil }
 func lookupPort(net.IP, uint64) error   { return nil }
 
+func TestBaseURLPrefixMiddleware(t *testing.T) {
+	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	trust.SetBaseURLPath("/myproject")
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.URL.Path)
+	})
+	h := baseURLPrefixMiddleware(next, trust)
+	for _, test := range []struct {
+		path string
+		want string
+		code int
+	}{
+		{path: "/myproject", want: "/", code: http.StatusOK},
+		{path: "/myproject/server/healthz", want: "/server/healthz", code: http.StatusOK},
+		{path: "/server/healthz", code: http.StatusNotFound},
+	} {
+		r := httptest.NewRequest(http.MethodGet, test.path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != test.code || test.code == http.StatusOK && w.Body.String() != test.want {
+			t.Errorf("%s: got status %d body %q, want status %d body %q", test.path, w.Code, w.Body.String(), test.code, test.want)
+		}
+	}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("X-Forwarded-Prefix", "/proxy")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || w.Body.String() != "/" {
+		t.Errorf("trusted proxy prefix: got status %d body %q, want 200 /", w.Code, w.Body.String())
+	}
+	redirect := baseURLPrefixMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/server/preferences", http.StatusSeeOther)
+	}), trust)
+	r = httptest.NewRequest(http.MethodGet, "/myproject/server/contact", nil)
+	w = httptest.NewRecorder()
+	redirect.ServeHTTP(w, r)
+	if got := w.Header().Get("Location"); got != "/myproject/server/preferences" {
+		t.Errorf("redirect Location = %q, want /myproject/server/preferences", got)
+	}
+}
+
+func TestCacheStartupUnavailableIsReportedAsFallback(t *testing.T) {
+	s := &Server{}
+	if s.cacheFallbackActive() {
+		t.Fatal("cache fallback is active before a startup failure")
+	}
+	s.SetCacheStartupUnavailable(true)
+	if !s.cacheFallbackActive() {
+		t.Fatal("cache fallback is not active after a startup failure")
+	}
+}
+
 func TestCORSPreflightAllowsHead(t *testing.T) {
 	log.SetOutput(io.Discard)
 	ts := httptest.NewServer(testServer().Handler())
@@ -142,7 +195,7 @@ func TestApplyVersionPurgeNavigationGate(t *testing.T) {
 			}
 			req.AddCookie(&http.Cookie{Name: versionCookieName, Value: "old-build"})
 			rec := httptest.NewRecorder()
-			applyVersionPurge(rec, req, "new-build")
+			applyVersionPurge(rec, req, "new-build", netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
 			if got := rec.Header().Get("Clear-Site-Data") != ""; got != tt.wantPurge {
 				t.Errorf("Clear-Site-Data present = %v, want %v", got, tt.wantPurge)
 			}
@@ -160,7 +213,7 @@ func (t *testDb) Country(net.IP) (geo.Country, error) {
 }
 
 func (t *testDb) City(net.IP) (geo.City, error) {
-	return geo.City{Name: "Bornyasherk", RegionName: "North Elbonia", RegionCode: "1234", MetroCode: 1234, PostalCode: "1234", Latitude: 63.416667, Longitude: 10.416667, Timezone: "Europe/Bornyasherk"}, nil
+	return geo.City{Name: "Bornyasherk", CoordinatesAvailable: true, RegionName: "North Elbonia", RegionCode: "1234", MetroCode: 1234, PostalCode: "1234", Latitude: 63.416667, Longitude: 10.416667, Timezone: "Europe/Bornyasherk"}, nil
 }
 
 func (t *testDb) ASN(net.IP) (geo.ASN, error) {
@@ -182,6 +235,19 @@ func testServer() *Server {
 		Mode:          "development",
 		// Enable root /healthz alias (default config has this enabled).
 		HealthzRootEnabled: true,
+	}
+}
+
+func TestBrowserReportLogIPPrivacySetting(t *testing.T) {
+	srv := testServer()
+	got := srv.browserReportLogIP("198.51.100.24")
+	if !strings.HasPrefix(got, "sha256:") || got == "198.51.100.24" {
+		t.Fatalf("default browser-report IP log value = %q, want a hash", got)
+	}
+	srv.config = config.DefaultConfig()
+	srv.config.Server.Privacy.HashReportIPs = false
+	if got := srv.browserReportLogIP("198.51.100.24"); got != "198.51.100.24" {
+		t.Fatalf("disabled browser-report IP hashing = %q, want raw address", got)
 	}
 }
 

@@ -119,6 +119,9 @@ func TestMCPHandlerRequiresOnlyConfiguredProtocolRevision(t *testing.T) {
 			if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Header().Get("Content-Type"), "application/json") {
 				t.Fatalf("status/content-type = %d/%q, want 400/application/json", recorder.Code, recorder.Header().Get("Content-Type"))
 			}
+			if !strings.Contains(recorder.Body.String(), "\n  \"jsonrpc\"") || !strings.HasSuffix(recorder.Body.String(), "\n") {
+				t.Errorf("JSON-RPC error is not indented JSON with a trailing newline: %q", recorder.Body.String())
+			}
 			var response struct {
 				Error struct {
 					Code int `json:"code"`
@@ -186,7 +189,13 @@ func TestMCPHandlerValidatesRequiredMetadataHeaders(t *testing.T) {
 	oldRequest := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`))
 	oldRequest.Header.Set("Authorization", "Bearer adm_test_mcp_operator_token")
 	handler.ServeHTTP(oldInitialize, oldRequest)
-	if oldInitialize.Code != http.StatusBadRequest || !strings.Contains(oldInitialize.Body.String(), `"code":-32022`) {
+	var oldResponse struct {
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	decodeErr := json.Unmarshal(oldInitialize.Body.Bytes(), &oldResponse)
+	if oldInitialize.Code != http.StatusBadRequest || decodeErr != nil || oldResponse.Error.Code != -32022 {
 		t.Errorf("old initialize response = %d %s, want unsupported protocol error", oldInitialize.Code, oldInitialize.Body.String())
 	}
 }

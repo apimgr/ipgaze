@@ -158,6 +158,23 @@ func TestAuditHashChainContinuesAcrossRotation(t *testing.T) {
 	}
 }
 
+func TestConfiguredAuditFilenameUsesMatchingAnchor(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeAuditAnchor(dir, "events.jsonl", emptyAuditHash); err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := os.ReadFile(filepath.Join(dir, "events.anchor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(anchor)) != emptyAuditHash {
+		t.Fatalf("anchor = %q, want %q", anchor, emptyAuditHash)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.anchor")); !os.IsNotExist(err) {
+		t.Fatalf("default audit anchor unexpectedly exists: err = %v", err)
+	}
+}
+
 func TestAuditRotationReportsTamperedClosedFile(t *testing.T) {
 	dir := t.TempDir()
 	cfg := DefaultConfig()

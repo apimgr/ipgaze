@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	commonformat "github.com/apimgr/ipgaze/src/common/format"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/email"
 )
@@ -333,21 +334,21 @@ func TestBackupDiskSpaceExceeded_InvalidThresholdDefaultsTo90(t *testing.T) {
 	}
 }
 
-func TestFormatByteSize(t *testing.T) {
+func TestFormatSize(t *testing.T) {
 	tests := []struct {
-		n    int64
+		n    uint64
 		want string
 	}{
-		{0, "0 B"},
-		{512, "512 B"},
-		{1024, "1.0 KiB"},
-		{1536, "1.5 KiB"},
-		{1 << 20, "1.0 MiB"},
-		{1 << 30, "1.0 GiB"},
+		{0, "0 bytes"},
+		{512, "512 bytes"},
+		{1024, "1 kilobyte"},
+		{1536, "1.5 kilobytes"},
+		{1 << 20, "1 megabyte"},
+		{1 << 30, "1 gigabyte"},
 	}
 	for _, tt := range tests {
-		if got := formatByteSize(tt.n); got != tt.want {
-			t.Errorf("formatByteSize(%d) = %q, want %q", tt.n, got, tt.want)
+		if got := commonformat.Size(tt.n, "en"); got != tt.want {
+			t.Errorf("Size(%d, en) = %q, want %q", tt.n, got, tt.want)
 		}
 	}
 }

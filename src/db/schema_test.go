@@ -103,6 +103,14 @@ func TestEnsureSchemaBackfillsSecurityReportIDWindowFromUTC(t *testing.T) {
 	if window != 2 {
 		t.Fatalf("id_window = %d, want floor(345600/172800)=2", window)
 	}
+	var cve sql.NullString
+	if err := db.QueryRow(`SELECT cve_id FROM security_reports WHERE tracking_id = ?`, "sec_legacy").Scan(&cve); err != nil {
+		t.Fatalf("cve_id additive migration failed: %v", err)
+	}
+	var researcherLanguage string
+	if err := db.QueryRow(`SELECT researcher_language FROM security_reports WHERE tracking_id = ?`, "sec_legacy").Scan(&researcherLanguage); err != nil || researcherLanguage != "en" {
+		t.Fatalf("researcher_language migration default = %q, %v; want en", researcherLanguage, err)
+	}
 	var legacyValue string
 	if err := db.QueryRow(`SELECT security_id_used FROM security_reports WHERE tracking_id = ?`, "sec_legacy").Scan(&legacyValue); err != nil || legacyValue != "opaque-legacy-hmac" {
 		t.Fatalf("legacy security ID changed: %q, %v", legacyValue, err)

@@ -13,7 +13,7 @@ import (
 func TestMigrateConfigAreasSplitsAndPreservesExistingValues(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	original := []byte("server:\n  port: \"8080\"\n  database:\n    driver: sqlite\n  branding:\n    title: Old title\n    tagline: Example\n  metrics:\n    enabled: true\n  cache:\n    type: memory\n  unknown_project_setting:\n    feature: true\nweb:\n  ui:\n    theme: dark\n    accent: \"#123456\"\n  csrf:\n    enabled: true\ntor:\n  onion_address: example.onion\ndata:\n  cve:\n    source: https://example.test/cve.json\ncustom:\n  enabled: true\n")
+	original := []byte("server:\n  port: \"8080\"\n  database:\n    driver: sqlite\n  branding:\n    title: Old title\n    tagline: Example\n  metrics:\n    enabled: true\n  cache:\n    type: memory\n  tor:\n    contact_email: contact@example.test\n  unknown_project_setting:\n    feature: true\nweb:\n  ui:\n    theme: dark\n    accent: \"#123456\"\n  csrf:\n    enabled: true\ndata:\n  cve:\n    source: https://example.test/cve.json\ncustom:\n  enabled: true\n")
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}

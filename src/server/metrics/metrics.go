@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"math"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -325,6 +328,89 @@ var (
 	GoGCRunsTotal   prometheus.Counter
 	GoGCPauseTotal  prometheus.Counter
 )
+
+var httpBucketsMu sync.Mutex
+
+// ConfigureHTTPHistogramBuckets replaces the startup-default HTTP histograms
+// before the server begins accepting requests. Histogram bucket changes are
+// not applied during config reload because replacement resets observations.
+func ConfigureHTTPHistogramBuckets(durationBuckets, sizeBuckets []float64) error {
+	if err := validateHistogramBuckets("duration", durationBuckets); err != nil {
+		return err
+	}
+	if err := validateHistogramBuckets("size", sizeBuckets); err != nil {
+		return err
+	}
+
+	httpBucketsMu.Lock()
+	defer httpBucketsMu.Unlock()
+
+	previousDuration, previousRequestSize, previousResponseSize := HTTPRequestDuration, HTTPRequestSize, HTTPResponseSize
+	registerer := prometheus.DefaultRegisterer
+	registerer.Unregister(previousDuration)
+	registerer.Unregister(previousRequestSize)
+	registerer.Unregister(previousResponseSize)
+
+	duration, requestSize, responseSize, err := registerHTTPHistogramCollectors(registerer, durationBuckets, sizeBuckets)
+	if err != nil {
+		restoredDuration, restoredRequestSize, restoredResponseSize, restoreErr := registerHTTPHistogramCollectors(registerer, defaultHTTPDurationBuckets, defaultHTTPSizeBuckets)
+		if restoreErr == nil {
+			HTTPRequestDuration = restoredDuration
+			HTTPRequestSize = restoredRequestSize
+			HTTPResponseSize = restoredResponseSize
+		} else {
+			HTTPRequestDuration, HTTPRequestSize, HTTPResponseSize = previousDuration, previousRequestSize, previousResponseSize
+			return fmt.Errorf("register HTTP histogram buckets: %w (restore defaults: %v)", err, restoreErr)
+		}
+		return err
+	}
+	HTTPRequestDuration, HTTPRequestSize, HTTPResponseSize = duration, requestSize, responseSize
+	return nil
+}
+
+var defaultHTTPDurationBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+var defaultHTTPSizeBuckets = []float64{100, 1000, 10000, 100000, 1000000, 10000000}
+
+func validateHistogramBuckets(name string, buckets []float64) error {
+	if len(buckets) == 0 {
+		return fmt.Errorf("%s histogram buckets must not be empty", name)
+	}
+	for i, bucket := range buckets {
+		if bucket <= 0 || math.IsNaN(bucket) || math.IsInf(bucket, 0) || (i > 0 && bucket <= buckets[i-1]) {
+			return fmt.Errorf("%s histogram buckets must be finite, positive, and strictly increasing", name)
+		}
+	}
+	return nil
+}
+
+func registerHTTPHistogramCollectors(registerer prometheus.Registerer, durationBuckets, sizeBuckets []float64) (*prometheus.HistogramVec, *prometheus.HistogramVec, *prometheus.HistogramVec, error) {
+	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ipgaze_http_request_duration_seconds",
+		Help:    "HTTP request duration in seconds.",
+		Buckets: append([]float64(nil), durationBuckets...),
+	}, []string{"method", "path"})
+	requestSize := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ipgaze_http_request_size_bytes",
+		Help:    "HTTP request size in bytes.",
+		Buckets: append([]float64(nil), sizeBuckets...),
+	}, []string{"method", "path"})
+	responseSize := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ipgaze_http_response_size_bytes",
+		Help:    "HTTP response size in bytes.",
+		Buckets: append([]float64(nil), sizeBuckets...),
+	}, []string{"method", "path"})
+	registered := make([]prometheus.Collector, 0, 3)
+	for _, collector := range []prometheus.Collector{duration, requestSize, responseSize} {
+		if err := registerer.Register(collector); err != nil {
+			for _, previous := range registered {
+				registerer.Unregister(previous)
+			}
+			return nil, nil, nil, err
+		}
+		registered = append(registered, collector)
+	}
+	return duration, requestSize, responseSize, nil
+}
 
 // InitAppInfo sets the app info gauge and start time. Call once at startup.
 func InitAppInfo(version, commit, buildDate string) {

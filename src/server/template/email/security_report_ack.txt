@@ -1,6 +1,10 @@
-Subject: Security Report Received - {app_name}
+Subject: {subject}
 ---
-{message}
+{heading}
 
-Tracking ID: {tracking_id}
-Status link: {status_url}
+{intro}
+
+{from_line}
+{app_url}
+{label_tracking_id} {tracking_id}
+{label_status_link} {status_url}

@@ -25,7 +25,7 @@ import (
 // SpecialHandler handles special file routes (robots.txt, security.txt, etc.)
 type SpecialHandler struct {
 	OfficialSite string
-	// OnionAddress is the .onion hostname from tor.onion_address (AI.md PART 12).
+	// OnionAddress is the live .onion hostname published by the Tor manager (AI.md PART 12).
 	// When non-empty, SecurityTxtHandler serves the Tor variant for matching requests.
 	OnionAddress string
 	// TorContactEmail is the contact email from server.tor.contact_email (AI.md PART 12).
@@ -125,14 +125,24 @@ func (h *SpecialHandler) isTorRequest(r *http.Request) bool {
 func (h *SpecialHandler) RobotsTxtHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain")
 	_, _ = fmt.Fprintln(w, "User-agent: *")
+	basePath := h.baseURLPath(r)
+	withBasePath := func(path string) string {
+		if basePath == "" {
+			return path
+		}
+		if path == "/" {
+			return basePath + "/"
+		}
+		return basePath + "/" + strings.TrimLeft(path, "/")
+	}
 	for _, path := range h.RobotsAllow {
 		if path = strings.TrimSpace(path); path != "" {
-			_, _ = fmt.Fprintln(w, "Allow: "+path)
+			_, _ = fmt.Fprintln(w, "Allow: "+withBasePath(path))
 		}
 	}
 	for _, path := range h.RobotsDeny {
 		if path = strings.TrimSpace(path); path != "" {
-			_, _ = fmt.Fprintln(w, "Disallow: "+path)
+			_, _ = fmt.Fprintln(w, "Disallow: "+withBasePath(path))
 		}
 	}
 	// AI.md PART 16 "robots.txt" requires the generated file to point crawlers
@@ -473,7 +483,7 @@ const STRINGS_CACHE = 'ipgaze-offline-strings';
 const DEFAULT_STRINGS = {
   lang: 'en', dir: 'ltr', title: 'Offline', heading: 'You are offline',
   message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
-  tryAgain: 'Try again'
+  reload: 'Reload'
 };
 function escapeHtml(text) {
   return String(text).replace(/[&<>\"]/g, function(c) {
@@ -496,7 +506,7 @@ function offlineFallbackResponse() {
       '<!doctype html><html lang="' + escapeHtml(strings.lang) + '" dir="' + escapeHtml(strings.dir) + '"><head><meta charset="utf-8">'
         + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escapeHtml(strings.title) + '</title>'
         + '<link rel="stylesheet" href="/static/css/common.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/theme.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/components.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/public.css?v=` + cacheVersion + `">'
-        + '</head><body class="offline-page"><main class="main-content"><div class="container container-sm"><div class="offline-card"><h1>' + escapeHtml(strings.heading) + '</h1><p>' + escapeHtml(strings.message) + '</p><a class="btn btn-primary" href="/">' + escapeHtml(strings.tryAgain) + '</a></div></div></main></body></html>',
+        + '</head><body class="offline-page"><main class="main-content"><div class="container container-sm"><div class="offline-card"><h1>' + escapeHtml(strings.heading) + '</h1><p>' + escapeHtml(strings.message) + '</p><a class="btn btn-primary" href="/">' + escapeHtml(strings.reload) + '</a></div></div></main></body></html>',
       { status: 503, statusText: 'Service Unavailable', headers: { 'Content-Type': 'text/html; charset=utf-8' } }
     );
   })();

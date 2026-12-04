@@ -122,7 +122,9 @@ func TestOwnerTokenViewCookieRevealsStoredTokenOnce(t *testing.T) {
 			token_prefix TEXT NOT NULL, token_last4 TEXT NOT NULL,
 			token_enc TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
 			last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER
-		);`)
+		);
+		CREATE TABLE app_secrets(name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+		CREATE TABLE token_view_nonces(nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +142,8 @@ func TestOwnerTokenViewCookieRevealsStoredTokenOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookies := post.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != ownerTokenViewCookieName || cookies[0].Value != "primary" {
-		t.Fatalf("token view cookie = %#v, want card name only", cookies)
+	if len(cookies) != 1 || cookies[0].Name != ownerTokenViewCookieName || strings.Contains(cookies[0].Value, token) {
+		t.Fatalf("token view cookie = %#v, want a signed card reference", cookies)
 	}
 	if bytes.Contains([]byte(cookies[0].Value), []byte(token)) {
 		t.Fatal("token view cookie contains the raw token")
@@ -161,6 +163,12 @@ func TestOwnerTokenViewCookieRevealsStoredTokenOnce(t *testing.T) {
 	}
 	if len(response.Result().Cookies()) == 0 || response.Result().Cookies()[0].MaxAge >= 0 {
 		t.Fatal("flash cookie was not cleared after the redirected page load")
+	}
+	rendered = OwnerTokensPageData{}
+	replay := httptest.NewRecorder()
+	handler.ServerPreferencesTokensHandler(replay, get)
+	if rendered.RevealToken != "" {
+		t.Fatal("replayed token view cookie revealed the token again")
 	}
 }
 

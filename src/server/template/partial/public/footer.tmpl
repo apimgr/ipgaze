@@ -1,11 +1,9 @@
 {{define "footer"}}
-{{ if .FooterCustomHTML }}
-<div>{{ .FooterCustomHTML }}</div>
-{{ end }}
 <footer class="site-footer" role="contentinfo">
+  {{if .FooterCustomHTML}}<div>{{.FooterCustomHTML}}</div>{{end}}
   {{ if and .TorEnabled .TorRunning .OnionAddress }}
   <p class="footer-onion">
-    <a href="/server/help#tor-access" aria-label="{{t .Lang "help.tor_access"}}">🧅</a>
+    <a href="{{path "/server/help#tor-access"}}" aria-label="{{t .Lang "help.tor_access"}}">🧅</a>
     <code class="onion-address">{{.OnionAddress}}</code>
     <button type="button" class="copy-btn" data-js-copy data-copy="{{.OnionAddress}}" aria-live="polite" aria-label="{{t .Lang "common.copy_onion_aria"}}">📋</button>
   </p>
@@ -13,26 +11,26 @@
 
   {{ if and .I2PEnabled .I2PRunning .I2PAddress }}
   <p class="footer-i2p">
-    <a href="/server/help#i2p-access" aria-label="{{t .Lang "help.i2p_access"}}">🔗</a>
+    <a href="{{path "/server/help#i2p-access"}}" aria-label="{{t .Lang "help.i2p_access"}}">🔗</a>
     <code class="i2p-address">{{.I2PAddress}}</code>
     <button type="button" class="copy-btn" data-js-copy data-copy="{{.I2PAddress}}" aria-live="polite" aria-label="{{t .Lang "common.copy_i2p_aria"}}">📋</button>
   </p>
   {{ end }}
 
   <p>
-    <a href="/server/about">{{t .Lang "nav.about"}}</a>
+    <a href="{{path "/server/about"}}">{{t .Lang "nav.about"}}</a>
     <span>&bull;</span>
-    <a href="/server/privacy">{{t .Lang "nav.privacy"}}</a>
+    <a href="{{path "/server/privacy"}}">{{t .Lang "nav.privacy"}}</a>
     <span>&bull;</span>
-    <a href="/server/terms">{{t .Lang "nav.terms"}}</a>
+    <a href="{{path "/server/terms"}}">{{t .Lang "nav.terms"}}</a>
     <span>&bull;</span>
-    <a href="/server/help">{{t .Lang "nav.help"}}</a>
+    <a href="{{path "/server/help"}}">{{t .Lang "nav.help"}}</a>
     <span>&bull;</span>
-    <a href="/server/docs/swagger">{{t .Lang "nav.api_docs"}}</a>
+    <a href="{{path "/server/docs/swagger"}}">{{t .Lang "nav.api_docs"}}</a>
     <span>&bull;</span>
-    <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a>
+    <a href="{{path "/server/preferences"}}">{{t .Lang "nav.preferences"}}</a>
     <span>&bull;</span>
-    <a href="/server/preferences#language" lang="{{.Lang}}">{{.LanguageName}}</a>
+    <a href="{{path "/server/preferences#language"}}" lang="{{.Lang}}">{{.LanguageName}}</a>
   </p>
 
   <p>
@@ -42,7 +40,7 @@
   </p>
 
   <p>
-    <a href="/server/healthz">{{tf .Lang "common.last_updated" "datetime" .BuildDate}}</a>
+    <a href="{{path "/server/healthz"}}">{{tf .Lang "common.last_updated" "datetime" .BuildDate}}</a>
   </p>
 </footer>
 {{end}}

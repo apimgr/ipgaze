@@ -1,3 +1,11 @@
-Subject: Security Report Status - {app_name}
+Subject: {subject}
 ---
-{message}
+{heading}
+
+{intro}
+
+{from_line}
+{app_url}
+{label_tracking_id} {tracking_id}
+{label_status} {status}
+{cve_line}

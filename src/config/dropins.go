@@ -425,7 +425,16 @@ func cloneYAMLNode(node *yaml.Node) *yaml.Node {
 	return &clone
 }
 
-func collectConfigWinners(node *yaml.Node, prefix, source string, winners map[string]string) {
+func collectConfigWinners(node *yaml.Node, prefix, source string, winners map[string]string, locations map[string]configSourceLocation) {
+	if node.Kind == yaml.SequenceNode {
+		for index, item := range node.Content {
+			path := fmt.Sprintf("%s.%d", prefix, index)
+			winners[path] = source
+			locations[path] = configSourceLocation{file: source, line: item.Line}
+			collectConfigWinners(item, path, source, winners, locations)
+		}
+		return
+	}
 	if node.Kind != yaml.MappingNode {
 		return
 	}
@@ -436,11 +445,12 @@ func collectConfigWinners(node *yaml.Node, prefix, source string, winners map[st
 			path = prefix + "." + key
 		}
 		winners[path] = source
-		collectConfigWinners(node.Content[i+1], path, source, winners)
+		locations[path] = configSourceLocation{file: source, line: node.Content[i].Line}
+		collectConfigWinners(node.Content[i+1], path, source, winners, locations)
 	}
 }
 
-func mergeConfigNodes(dst, src *yaml.Node, prefix, source string, winners map[string]string, overrides *[]configOverride) {
+func mergeConfigNodes(dst, src *yaml.Node, prefix, source string, winners map[string]string, locations map[string]configSourceLocation, overrides *[]configOverride) {
 	dstMap := yamlMapIndex(dst)
 	for i := 0; i+1 < len(src.Content); i += 2 {
 		keyNode, valueNode := src.Content[i], src.Content[i+1]
@@ -452,7 +462,7 @@ func mergeConfigNodes(dst, src *yaml.Node, prefix, source string, winners map[st
 		if index, exists := dstMap[key]; exists {
 			dstValue := dst.Content[index+1]
 			if dstValue.Kind == yaml.MappingNode && valueNode.Kind == yaml.MappingNode {
-				mergeConfigNodes(dstValue, valueNode, path, source, winners, overrides)
+				mergeConfigNodes(dstValue, valueNode, path, source, winners, locations, overrides)
 				continue
 			}
 			*overrides = append(*overrides, configOverride{key: path, oldSrc: winners[path], newSrc: source})
@@ -460,7 +470,7 @@ func mergeConfigNodes(dst, src *yaml.Node, prefix, source string, winners map[st
 		} else {
 			dst.Content = append(dst.Content, cloneYAMLNode(keyNode), cloneYAMLNode(valueNode))
 		}
-		markConfigWinners(valueNode, path, source, winners)
+		markConfigWinners(valueNode, path, source, keyNode.Line, winners, locations)
 	}
 }
 
@@ -472,9 +482,10 @@ func yamlMapIndex(node *yaml.Node) map[string]int {
 	return index
 }
 
-func markConfigWinners(node *yaml.Node, prefix, source string, winners map[string]string) {
+func markConfigWinners(node *yaml.Node, prefix, source string, line int, winners map[string]string, locations map[string]configSourceLocation) {
 	winners[prefix] = source
-	collectConfigWinners(node, prefix, source, winners)
+	locations[prefix] = configSourceLocation{file: source, line: line}
+	collectConfigWinners(node, prefix, source, winners, locations)
 }
 
 func mergedConfigFingerprint(path string) string {
@@ -506,63 +517,64 @@ func appendFingerprint(value *strings.Builder, part string) {
 	value.WriteByte(0)
 }
 
-func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string, map[int]string, error) {
+func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, error) {
 	var primaryDoc yaml.Node
 	if err := yaml.Unmarshal(data, &primaryDoc); err != nil {
-		return nil, nil, nil, fmt.Errorf("%s: parse configuration: %w", path, err)
+		return nil, nil, nil, nil, fmt.Errorf("%s: parse configuration: %w", path, err)
 	}
 	if len(primaryDoc.Content) == 0 {
 		primaryDoc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
 	}
 	if err := sanitizeConfigYAMLNode(primaryDoc.Content[0], "", path); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err := validateConfigYAMLNode(primaryDoc.Content[0], "", path); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if primaryDoc.Content[0].Kind != yaml.MappingNode {
-		return nil, nil, nil, fmt.Errorf("%s:%d: configuration root must be a mapping", path, primaryDoc.Content[0].Line)
+		return nil, nil, nil, nil, fmt.Errorf("%s:%d: configuration root must be a mapping", path, primaryDoc.Content[0].Line)
 	}
 	sources := []configSource{{path: path, node: &primaryDoc}}
 	dropins, err := configDropInPaths(filepath.Join(filepath.Dir(path), "yaml.d"))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	winners := map[string]string{}
-	collectConfigWinners(primaryDoc.Content[0], "", path, winners)
+	locations := map[string]configSourceLocation{}
+	collectConfigWinners(primaryDoc.Content[0], "", path, winners, locations)
 	var overrides []configOverride
 	for _, dropin := range dropins {
 		source, readErr := readConfigDropIn(dropin)
 		if readErr != nil {
-			return nil, nil, nil, readErr
+			return nil, nil, nil, nil, readErr
 		}
 		if source.ignored {
 			continue
 		}
-		mergeConfigNodes(primaryDoc.Content[0], source.node.Content[0], "", source.path, winners, &overrides)
+		mergeConfigNodes(primaryDoc.Content[0], source.node.Content[0], "", source.path, winners, locations, &overrides)
 		sources = append(sources, source)
 	}
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
 	if info, statErr := os.Lstat(secretPath); statErr == nil {
 		if !info.Mode().IsRegular() {
-			return nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
+			return nil, nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
 		}
 		if info.Mode().Perm() != 0o600 {
 			if chmodErr := os.Chmod(secretPath, 0o600); chmodErr != nil {
-				return nil, nil, nil, fmt.Errorf("%s: secure secrets file: %w", secretPath, chmodErr)
+				return nil, nil, nil, nil, fmt.Errorf("%s: secure secrets file: %w", secretPath, chmodErr)
 			}
 		}
 		secret, readErr := readConfigSource(secretPath)
 		if readErr != nil {
-			return nil, nil, nil, readErr
+			return nil, nil, nil, nil, readErr
 		}
 		if err := validateSecretKeys(secret.node.Content[0], "", secretPath); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
-		mergeConfigNodes(primaryDoc.Content[0], secret.node.Content[0], "", secretPath, winners, &overrides)
+		mergeConfigNodes(primaryDoc.Content[0], secret.node.Content[0], "", secretPath, winners, locations, &overrides)
 		sources = append(sources, secret)
 	} else if !os.IsNotExist(statErr) {
-		return nil, nil, nil, fmt.Errorf("%s: stat secrets: %w", secretPath, statErr)
+		return nil, nil, nil, nil, fmt.Errorf("%s: stat secrets: %w", secretPath, statErr)
 	}
 	for _, source := range sources[1:] {
 		log.Printf("config: loaded drop-in %s", source.path)
@@ -573,17 +585,17 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	normalizeConfigBooleanNodes(primaryDoc.Content[0], reflect.TypeOf(AppConfig{}), reflect.ValueOf(DefaultConfig()).Elem(), "", path, winners)
 	data, err = yaml.Marshal(&primaryDoc)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("%s: marshal merged configuration: %w", path, err)
+		return nil, nil, nil, nil, fmt.Errorf("%s: marshal merged configuration: %w", path, err)
 	}
 	var mergedDoc yaml.Node
 	if err := yaml.Unmarshal(data, &mergedDoc); err != nil {
-		return nil, nil, nil, fmt.Errorf("%s: inspect merged configuration: %w", path, err)
+		return nil, nil, nil, nil, fmt.Errorf("%s: inspect merged configuration: %w", path, err)
 	}
 	lineKeys := make(map[int]string)
 	if len(mergedDoc.Content) > 0 {
 		collectConfigLineKeys(mergedDoc.Content[0], "", lineKeys)
 	}
-	return data, winners, lineKeys, nil
+	return data, winners, lineKeys, locations, nil
 }
 
 func validateSecretKeys(node *yaml.Node, prefix, path string) error {
@@ -634,7 +646,7 @@ func validateSecretKeys(node *yaml.Node, prefix, path string) error {
 }
 
 func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
-	merged, winners, lineKeys, err := mergeYAMLForConfigFile(path, data)
+	merged, winners, lineKeys, locations, err := mergeYAMLForConfigFile(path, data)
 	if err != nil {
 		return nil, err
 	}
@@ -661,14 +673,22 @@ func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
 			if key == "" || removed[key] {
 				continue
 			}
-			source := winners[key]
+			location := locations[key]
+			source := location.file
+			if source == "" {
+				source = winners[key]
+			}
 			if source == "" {
 				source = path
 			}
-			if !removeLegacyNode(rootDoc.Content[0], key) {
-				return nil, fmt.Errorf("%s:%d: key %s: %s", source, line, key, detail)
+			sourceLine := location.line
+			if sourceLine == 0 {
+				sourceLine = line
 			}
-			slog.Warn("invalid configuration value; using default", "file", source, "line", line, "key", key, "error", detail)
+			if !removeLegacyNode(rootDoc.Content[0], key) {
+				return nil, fmt.Errorf("%s:%d: key %s: %s", source, sourceLine, key, detail)
+			}
+			slog.Warn("invalid configuration value; using default", "file", source, "line", sourceLine, "key", key, "error", detail)
 			removed[key] = true
 		}
 		if len(removed) == 0 {
@@ -687,45 +707,47 @@ func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
 			collectConfigLineKeys(normalized.Content[0], "", lineKeys)
 		}
 	}
-	if cfg.Server.Tor.ContactEmail == "" {
-		cfg.Server.Tor.ContactEmail = cfg.Tor.ContactEmail
-	}
 	if cfg.Server.Update.CLIMinVersion == "" {
 		cfg.Server.Update.CLIMinVersion = cfg.Server.CLIMinVersion
 	}
 	if cfg.Server.UpdateBranch != "" && cfg.Server.Update.Branch == "" {
 		cfg.Server.Update.Branch = cfg.Server.UpdateBranch
 	}
+	cfg.sourceLocations = locations
 	var mergedDoc yaml.Node
 	if err := yaml.Unmarshal(merged, &mergedDoc); err == nil && len(mergedDoc.Content) > 0 {
 		resolveDatabaseDriverFromURL(cfg, mergedDoc.Content[0])
-		resolveCacheTypeFromURL(cfg, mergedDoc.Content[0])
+		if err := resolveCacheTypeFromURL(cfg, mergedDoc.Content[0]); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }
 
-func resolveCacheTypeFromURL(cfg *AppConfig, root *yaml.Node) {
+func resolveCacheTypeFromURL(cfg *AppConfig, root *yaml.Node) error {
 	connection := strings.TrimSpace(cfg.Server.Cache.URL)
 	if connection == "" {
-		return
+		return nil
 	}
 	parsed, err := url.Parse(connection)
-	selected := "invalid-url"
-	if err == nil {
-		switch strings.ToLower(parsed.Scheme) {
-		case "valkey", "valkeys":
-			selected = "valkey"
-		case "redis", "rediss":
-			selected = "redis"
-		default:
-			selected = strings.ToLower(parsed.Scheme)
-		}
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return fmt.Errorf("server.cache.url: invalid connection string; use the URL form")
+	}
+	selected := ""
+	switch strings.ToLower(parsed.Scheme) {
+	case "valkey", "valkeys":
+		selected = "valkey"
+	case "redis", "rediss":
+		selected = "redis"
+	default:
+		return fmt.Errorf("server.cache.url: unsupported connection URL; use the URL form")
 	}
 	typeNode := findConfigNode(root, "server.cache.type")
 	if typeNode != nil && strings.ToLower(cfg.Server.Cache.Type) != selected {
 		slog.Warn("server.cache.url scheme overrides server.cache.type")
 	}
 	cfg.Server.Cache.Type = selected
+	return nil
 }
 
 func configValidationError(path string, validationErr error) error {

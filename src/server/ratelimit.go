@@ -88,7 +88,9 @@ type RateLimitConfig struct {
 	// Strict applies to token reveal, rotate, and restore attempts.
 	Strict RateLimitBucket
 	// AuthFailures controls the per-IP failed-authentication lockout.
-	AuthFailures RateLimitBucket
+	AuthFailures              RateLimitBucket
+	AuthFailurePrefixRequests int
+	AuthFailureGlobalRequests int
 	// Global is the absolute per-IP ceiling across all classes.
 	Global RateLimitBucket
 }
@@ -97,12 +99,14 @@ type RateLimitConfig struct {
 // read 120/min, write 10/min, health 120/min, global ceiling 240/min.
 func DefaultRateLimitConfig() RateLimitConfig {
 	return RateLimitConfig{
-		Read:         RateLimitBucket{Limit: 120, Window: time.Minute},
-		Write:        RateLimitBucket{Limit: 10, Window: time.Minute},
-		Health:       RateLimitBucket{Limit: 120, Window: time.Minute},
-		Strict:       RateLimitBucket{Limit: 10, Window: 15 * time.Minute},
-		AuthFailures: RateLimitBucket{Limit: 5, Window: 15 * time.Minute},
-		Global:       RateLimitBucket{Limit: 240, Window: time.Minute},
+		Read:                      RateLimitBucket{Limit: 120, Window: time.Minute},
+		Write:                     RateLimitBucket{Limit: 10, Window: time.Minute},
+		Health:                    RateLimitBucket{Limit: 120, Window: time.Minute},
+		Strict:                    RateLimitBucket{Limit: 10, Window: 15 * time.Minute},
+		AuthFailures:              RateLimitBucket{Limit: 5, Window: 15 * time.Minute},
+		AuthFailurePrefixRequests: 20,
+		AuthFailureGlobalRequests: 1000,
+		Global:                    RateLimitBucket{Limit: 240, Window: time.Minute},
 	}
 }
 
@@ -124,28 +128,29 @@ func (c RateLimitConfig) bucketFor(class rateClass) RateLimitBucket {
 
 // RateLimiter manages per-IP, per-class rate limiting with trusted proxy support.
 type RateLimiter struct {
-	limiters         map[string]*clientLimiter
-	lru              *list.List
-	config           RateLimitConfig
-	db               *dbstore.Store
-	counterMu        sync.RWMutex
-	windowCounter    rateLimitWindowCounter
-	counterVersion   uint64
-	cacheFallback    atomic.Bool
-	fallbackWarned   atomic.Bool
-	identityForToken func(string, bool) (string, bool)
-	identitySecret   []byte
-	authFailures     map[string][]time.Time
-	trust            *netutil.TrustResolver
-	mu               sync.RWMutex
-	cleanupInterval  time.Duration
-	stopCleanup      chan struct{}
-	stopOnce         sync.Once
-	flushDone        sync.WaitGroup
-	windowMu         sync.Mutex
-	windows          map[string]rateLimitWindow
-	flushNow         chan chan error
-	maxWindows       int
+	limiters                  map[string]*clientLimiter
+	lru                       *list.List
+	config                    RateLimitConfig
+	db                        *dbstore.Store
+	counterMu                 sync.RWMutex
+	windowCounter             rateLimitWindowCounter
+	counterVersion            uint64
+	cacheFallback             atomic.Bool
+	fallbackWarned            atomic.Bool
+	identityForToken          func(string, bool) (string, bool)
+	identitySecret            []byte
+	authFailures              map[string][]time.Time
+	authFailureSaturatedUntil time.Time
+	trust                     *netutil.TrustResolver
+	mu                        sync.RWMutex
+	cleanupInterval           time.Duration
+	stopCleanup               chan struct{}
+	stopOnce                  sync.Once
+	flushDone                 sync.WaitGroup
+	windowMu                  sync.Mutex
+	windows                   map[string]rateLimitWindow
+	flushNow                  chan chan error
+	maxWindows                int
 	// logManager receives a security.log entry for every rejection so
 	// Fail2ban can ban a sustained offender (AI.md PART 11).
 	logManager *applog.Manager
@@ -203,6 +208,12 @@ func NewRateLimiter(cfg RateLimitConfig, trust *netutil.TrustResolver) *RateLimi
 	if !cfg.Global.configured() {
 		cfg.Global = defaults.Global
 	}
+	if cfg.AuthFailurePrefixRequests < 1 {
+		cfg.AuthFailurePrefixRequests = defaults.AuthFailurePrefixRequests
+	}
+	if cfg.AuthFailureGlobalRequests < 1 {
+		cfg.AuthFailureGlobalRequests = defaults.AuthFailureGlobalRequests
+	}
 
 	rl := &RateLimiter{
 		limiters:        make(map[string]*clientLimiter),
@@ -236,33 +247,26 @@ func (rl *RateLimiter) AuthFailureBlocked(clientIP string) (bool, time.Duration)
 		}
 		return false, 0
 	}
-	if rl.db != nil {
-		now := time.Now()
-		count, start, err := rl.rateWindow("auth_failures|ip:"+clientIP, now, rl.config.AuthFailures.effectiveWindow(), false)
-		if err != nil {
-			return true, rl.config.AuthFailures.effectiveWindow()
-		}
-		if count >= int64(rl.config.AuthFailures.Limit) {
-			return true, rateLimitRetryAfter(start, rl.config.AuthFailures.effectiveWindow(), now)
-		}
-		return false, 0
+	key, ok := rl.storageKey("auth_failures|ip:" + clientIP)
+	if !ok {
+		return true, rl.config.AuthFailures.effectiveWindow()
 	}
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	now := time.Now()
 	window := rl.config.AuthFailures.effectiveWindow()
 	cutoff := now.Add(-window)
-	failures := rl.authFailures[clientIP]
+	failures := rl.authFailures[key]
 	first := 0
 	for first < len(failures) && failures[first].Before(cutoff) {
 		first++
 	}
 	failures = failures[first:]
 	if len(failures) == 0 {
-		delete(rl.authFailures, clientIP)
+		delete(rl.authFailures, key)
 		return false, 0
 	}
-	rl.authFailures[clientIP] = failures
+	rl.authFailures[key] = failures
 	if len(failures) < rl.config.AuthFailures.Limit {
 		return false, 0
 	}
@@ -270,26 +274,96 @@ func (rl *RateLimiter) AuthFailureBlocked(clientIP string) (bool, time.Duration)
 }
 
 // RecordAuthFailure adds one failed authentication to the per-IP window.
-func (rl *RateLimiter) RecordAuthFailure(clientIP string) {
-	if rl.hasWindowBackend() {
-		if _, _, err := rl.countWindow("auth_failures|ip:"+clientIP, time.Now(), rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit+1, true); err != nil {
-			log.Printf("rate-limit failed-auth counter update failed: %v", err)
-		}
-		return
+func (rl *RateLimiter) RecordAuthFailure(clientIP string, existingPrefix ...string) {
+	identities := []string{"ip:" + clientIP, "global"}
+	if len(existingPrefix) > 0 && existingPrefix[0] != "" {
+		identities = append(identities, "prefix:"+existingPrefix[0])
 	}
-	if rl.db != nil {
-		_, _, _ = rl.rateWindow("auth_failures|ip:"+clientIP, time.Now(), rl.config.AuthFailures.effectiveWindow(), true)
+	keys := make([]string, 0, len(identities))
+	for _, identity := range identities {
+		key, ok := rl.storageKey("auth_failures|" + identity)
+		if !ok {
+			rl.mu.Lock()
+			rl.authFailureSaturatedUntil = time.Now().Add(rl.config.AuthFailures.effectiveWindow())
+			rl.mu.Unlock()
+			return
+		}
+		keys = append(keys, key)
+	}
+	if rl.hasWindowBackend() {
+		for _, key := range identities {
+			if _, _, err := rl.countWindow("auth_failures|"+key, time.Now(), rl.config.AuthFailures.effectiveWindow(), rl.config.AuthFailures.Limit+1, true); err != nil {
+				log.Printf("rate-limit failed-auth counter update failed: %v", err)
+			}
+		}
 		return
 	}
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	if len(rl.authFailures) >= maxPerIPRateLimiters {
-		for ip := range rl.authFailures {
-			delete(rl.authFailures, ip)
-			break
+	now := time.Now()
+	for _, key := range keys {
+		if _, exists := rl.authFailures[key]; !exists && len(rl.authFailures) >= maxPerIPRateLimiters*2 {
+			rl.authFailureSaturatedUntil = now.Add(rl.config.AuthFailures.effectiveWindow())
+			continue
+		}
+		rl.authFailures[key] = append(rl.authFailures[key], now)
+	}
+}
+
+// AuthFailureBudgetBlocked checks the shared prefix/global budgets. Call it
+// only after authentication fails so valid credentials cannot be locked out.
+func (rl *RateLimiter) AuthFailureBudgetBlocked(existingPrefix string) (bool, time.Duration) {
+	type budget struct {
+		key   string
+		limit int
+	}
+	budgets := []budget{{key: "global", limit: rl.config.AuthFailureGlobalRequests}}
+	if existingPrefix != "" {
+		budgets = append(budgets, budget{key: "prefix:" + existingPrefix, limit: rl.config.AuthFailurePrefixRequests})
+	}
+	now := time.Now()
+	window := rl.config.AuthFailures.effectiveWindow()
+	rl.mu.Lock()
+	saturatedUntil := rl.authFailureSaturatedUntil
+	rl.mu.Unlock()
+	if saturatedUntil.After(now) {
+		return true, time.Until(saturatedUntil)
+	}
+	for _, item := range budgets {
+		var count int64
+		var start time.Time
+		var err error
+		key := "auth_failures|" + item.key
+		if rl.hasWindowBackend() {
+			count, start, err = rl.countWindow(key, now, window, item.limit, false)
+		} else {
+			storageKey, ok := rl.storageKey(key)
+			if !ok {
+				return true, window
+			}
+			rl.mu.Lock()
+			failures := rl.authFailures[storageKey]
+			cutoff := now.Add(-window)
+			first := 0
+			for first < len(failures) && failures[first].Before(cutoff) {
+				first++
+			}
+			failures = failures[first:]
+			rl.authFailures[storageKey] = failures
+			count = int64(len(failures))
+			if len(failures) > 0 {
+				start = failures[0]
+			}
+			rl.mu.Unlock()
+		}
+		if err != nil {
+			return true, window
+		}
+		if count >= int64(item.limit) {
+			return true, rateLimitRetryAfter(start, window, now)
 		}
 	}
-	rl.authFailures[clientIP] = append(rl.authFailures[clientIP], time.Now())
+	return false, 0
 }
 
 // SetLogManager attaches the log manager used to record rejections in

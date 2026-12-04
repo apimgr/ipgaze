@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -15,6 +16,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -63,7 +65,22 @@ func (h *PagesHandler) setOwnerTokenViewCookie(w http.ResponseWriter, r *http.Re
 			return errors.New("invalid owner token card")
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: ownerTokenViewCookieName, Value: card, Path: "/server/preferences/tokens", MaxAge: 60, HttpOnly: true, Secure: !netutil.IsI2PRequest(r, h.Trust), SameSite: http.SameSiteStrictMode})
+	if h.DB == nil {
+		return errors.New("owner token database is unavailable")
+	}
+	key, err := security.GetOrCreateSecret(h.DB, security.SecretCookieSigningKey)
+	if err != nil {
+		return err
+	}
+	nonceBytes := make([]byte, 24)
+	if _, err := rand.Read(nonceBytes); err != nil {
+		return err
+	}
+	payload := card + "." + base64.RawURLEncoding.EncodeToString(nonceBytes) + "." + fmt.Sprint(time.Now().Add(time.Minute).Unix())
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("v1." + payload))
+	value := base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	http.SetCookie(w, &http.Cookie{Name: ownerTokenViewCookieName, Value: value, Path: "/server/preferences/tokens", MaxAge: 60, HttpOnly: true, Secure: !netutil.IsI2PRequest(r, h.Trust), SameSite: http.SameSiteStrictMode})
 	return nil
 }
 
@@ -76,13 +93,60 @@ func (h *PagesHandler) consumeOwnerTokenViewCookie(w http.ResponseWriter, r *htt
 	if err != nil {
 		return ""
 	}
-	if cookie.Value == "primary" {
-		return cookie.Value
-	}
-	if _, err := uuid.Parse(cookie.Value); err != nil {
+	if h.DB == nil {
 		return ""
 	}
-	return cookie.Value
+	parts := strings.Split(cookie.Value, ".")
+	if len(parts) != 2 {
+		return ""
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return ""
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	fields := strings.Split(string(payloadBytes), ".")
+	if len(fields) != 3 {
+		return ""
+	}
+	card, nonce := fields[0], fields[1]
+	expiry, err := strconv.ParseInt(fields[2], 10, 64)
+	if err != nil || expiry <= time.Now().Unix() {
+		return ""
+	}
+	if card != "primary" {
+		if _, err := uuid.Parse(card); err != nil {
+			return ""
+		}
+	}
+	keys := [][]byte{}
+	if key, err := security.GetOrCreateSecret(h.DB, security.SecretCookieSigningKey); err == nil {
+		keys = append(keys, key)
+	}
+	if key, err := security.PreviousSecret(h.DB, security.SecretCookieSigningKey); err == nil && len(key) > 0 {
+		keys = append(keys, key)
+	}
+	valid := false
+	for _, key := range keys {
+		mac := hmac.New(sha256.New, key)
+		_, _ = mac.Write([]byte("v1." + string(payloadBytes)))
+		matches := hmac.Equal(mac.Sum(nil), sig)
+		valid = valid || matches
+	}
+	if !valid {
+		return ""
+	}
+	result, err := h.DB.ExecContext(r.Context(), `INSERT INTO token_view_nonces(nonce, expires_at) VALUES(?, ?)`, nonce, expiry)
+	if err != nil {
+		return ""
+	}
+	if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+		return ""
+	}
+	return card
 }
 
 func (h *PagesHandler) ownerTokenForView(r *http.Request, card string) (string, error) {

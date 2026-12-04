@@ -5,7 +5,7 @@
   <h1 class="page-title">{{t .Lang "preferences.heading"}}</h1>
   <p class="page-lead">{{t .Lang "preferences.intro"}}</p>
 </header>
-<form method="POST" action="/server/preferences">
+<form method="POST" action="{{path "/server/preferences"}}">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="redirect" value="{{.CancelURL}}">
   <input type="hidden" name="consent_form" value="1">

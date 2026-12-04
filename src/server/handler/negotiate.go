@@ -177,12 +177,11 @@ func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, ms
 
 // WriteErrorHTML serves the minimal last-resort page after a themed error
 // template cannot be rendered. Normal browser errors use error_page.tmpl.
-func WriteErrorHTML(w http.ResponseWriter, r *http.Request, status int, msg string) {
+func WriteErrorHTML(w http.ResponseWriter, _ *http.Request, status int, _ string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	title := fmt.Sprintf("%d %s", status, http.StatusText(status))
-	_, _ = fmt.Fprintf(w, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%s</title></head><body><main><h1>%s</h1><p><a href=\"/\">Home</a></p></main></body></html>", title, title)
+	_, _ = fmt.Fprintf(w, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%d %s</title></head><body><main><h1>%d %s</h1><p><a href=\"/\">Home</a></p></main></body></html>", status, http.StatusText(status), status, http.StatusText(status))
 }
 
 // ErrorCodeForStatus maps an HTTP status to the UPPERCASE_SNAKE_CASE error code

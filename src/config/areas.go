@@ -31,7 +31,7 @@ var configAreas = []configArea{
 	{file: "logs.yml", paths: []string{"server.logs"}},
 	{file: "metrics.yml", paths: []string{"server.metrics"}},
 	{file: "notifications.yml", paths: []string{"server.notifications"}},
-	{file: "tor.yml", paths: []string{"server.tor", "tor"}},
+	{file: "tor.yml", paths: []string{"server.tor"}},
 	{file: "i2p.yml", paths: []string{"server.i2p"}},
 	{file: "maintenance.yml", paths: []string{
 		"server.maintenance", "server.scheduler", "server.update", "server.auto_update", "server.backup", "server.restore", "server.cli",

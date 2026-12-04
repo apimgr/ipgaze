@@ -17,6 +17,7 @@ import (
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
+	apiHandler "github.com/apimgr/ipgaze/src/server/handler"
 	smetrics "github.com/apimgr/ipgaze/src/server/metrics"
 	"github.com/google/uuid"
 )
@@ -478,7 +479,7 @@ func DefaultSecurityHeaderConfig() SecurityHeaderConfig {
 				{Name: "media-src", Value: "'self' blob:"},
 				{Name: "worker-src", Value: "'self' blob:"},
 				{Name: "manifest-src", Value: "'self'"},
-				{Name: "frame-src", Value: "'self' https://www.openstreetmap.org"},
+				{Name: "frame-src", Value: "'self'"},
 				{Name: "frame-ancestors", Value: "'self'"},
 				{Name: "base-uri", Value: "'self'"},
 				{Name: "form-action", Value: "'self'"},
@@ -490,11 +491,7 @@ func DefaultSecurityHeaderConfig() SecurityHeaderConfig {
 		},
 		PermissionsPolicy: []PermissionsPolicyFeature{
 			{Feature: "accelerometer", Value: "()"},
-			{Feature: "ambient-light-sensor", Value: "()"},
-			{Feature: "attribution-reporting", Value: "()"},
 			{Feature: "autoplay", Value: "(self)"},
-			{Feature: "battery", Value: "()"},
-			{Feature: "browsing-topics", Value: "()"},
 			{Feature: "camera", Value: "()"},
 			{Feature: "display-capture", Value: "()"},
 			{Feature: "encrypted-media", Value: "(self)"},
@@ -568,12 +565,21 @@ func (c CSPHeaderConfig) cspHeaderName(debug bool) string {
 func permissionsPolicyValue(features []PermissionsPolicyFeature) string {
 	parts := make([]string, 0, len(features))
 	for _, f := range features {
-		if f.Value == "" {
+		if f.Value == "" || unsupportedPermissionsPolicyFeature(f.Feature) {
 			continue
 		}
 		parts = append(parts, f.Feature+"="+f.Value)
 	}
 	return strings.Join(parts, ", ")
+}
+
+func unsupportedPermissionsPolicyFeature(feature string) bool {
+	switch strings.ToLower(strings.TrimSpace(feature)) {
+	case "ambient-light-sensor", "battery", "web-share", "interest-cohort", "attribution-reporting", "browsing-topics":
+		return true
+	default:
+		return false
+	}
 }
 
 // hstsHeaderValue renders Strict-Transport-Security from config.
@@ -606,7 +612,6 @@ func (n NELHeaderConfig) nelHeaderValue() string {
 // in production it is NEVER emitted, and CSP switches to report-only unless the
 // operator pinned web.csp.mode to enforce.
 func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool) func(http.Handler) http.Handler {
-	cspValue := cfg.CSP.cspHeaderValue()
 	cspName := cfg.CSP.cspHeaderName(debug)
 	permissionsPolicy := permissionsPolicyValue(cfg.PermissionsPolicy)
 	hsts := cfg.HSTS.hstsHeaderValue()
@@ -619,8 +624,15 @@ func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool)
 			setHeaderIfSet(w, "X-Frame-Options", cfg.Headers.FrameOptions)
 			setHeaderIfSet(w, "X-XSS-Protection", cfg.Headers.XSSProtection)
 			setHeaderIfSet(w, "Referrer-Policy", cfg.Headers.ReferrerPolicy)
-			if cfg.CSP.Enabled && cspValue != "" {
-				w.Header().Set(cspName, cspValue)
+			if cfg.CSP.Enabled {
+				csp := cfg.CSP
+				if r.URL.Path == "/" && !overlayHost(r.Host) {
+					csp.Directives = append([]CSPDirective(nil), cfg.CSP.Directives...)
+					addCSPSource(&csp.Directives, "img-src", "https://tile.openstreetmap.org")
+				}
+				if value := csp.cspHeaderValue(); value != "" {
+					w.Header().Set(cspName, value)
+				}
 			}
 			setHeaderIfSet(w, "Permissions-Policy", permissionsPolicy)
 			setHeaderIfSet(w, "X-Permitted-Cross-Domain-Policies", cfg.Headers.CrossDomainPolicies)
@@ -666,6 +678,32 @@ func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool)
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func overlayHost(host string) bool {
+	host = strings.ToLower(host)
+	if name, _, ok := strings.Cut(host, ":"); ok {
+		host = name
+	}
+	return strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p")
+}
+
+func addCSPSource(directives *[]CSPDirective, name, source string) {
+	for i := range *directives {
+		directive := &(*directives)[i]
+		if directive.Name != name {
+			continue
+		}
+		if directive.Override != "" {
+			directive.Override += " " + source
+		} else if directive.Extra != "" {
+			directive.Extra += " " + source
+		} else {
+			directive.Value += " " + source
+		}
+		return
+	}
+	*directives = append(*directives, CSPDirective{Name: name, Value: "'self' " + source})
 }
 
 // ChainMiddleware chains multiple middleware functions together.
@@ -833,15 +871,8 @@ func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, message) //nolint:errcheck
 		return
 	}
-	w.Header().Set("Content-Type", jsonMediaType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusUnauthorized)
-	body := struct {
-		OK      bool   `json:"ok"`
-		Error   string `json:"error"`
-		Message string `json:"message"`
-	}{false, "UNAUTHORIZED", message}
-	_ = json.NewEncoder(w).Encode(body)
+	apiHandler.SendAPIResponseError(w, http.StatusUnauthorized, "UNAUTHORIZED", message, map[string]any{})
 }
 
 // RequireOperatorToken returns a middleware that enforces operator token authentication.
@@ -878,7 +909,12 @@ func (s *Server) RequireOperatorToken(next http.Handler) http.Handler {
 		}
 		if !s.ValidateOperatorToken(rawToken) {
 			if s.rateLimiter != nil {
-				s.rateLimiter.RecordAuthFailure(clientIP)
+				prefix := s.existingOwnerTokenPrefix(rawToken)
+				if blocked, retryAfter := s.rateLimiter.AuthFailureBudgetBlocked(prefix); blocked {
+					writeAuthRateLimited(w, r, retryAfter)
+					return
+				}
+				s.rateLimiter.RecordAuthFailure(clientIP, prefix)
 			}
 			smetrics.RecordAuthAttempt("operator_token", "failure")
 			s.logManager.WriteAuthFailure(sanitizeLogValue(s.authClientIP(r)),

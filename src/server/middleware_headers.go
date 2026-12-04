@@ -232,5 +232,5 @@ func (s *Server) resolveOnionAddress() string {
 	if s.config == nil || !s.config.Server.Tor.Expose || s.TorStatus == nil || !s.TorStatus.IsAvailable() || !s.TorStatus.IsRunning() {
 		return ""
 	}
-	return strings.TrimSpace(s.config.Tor.OnionAddress)
+	return strings.TrimSpace(s.TorStatus.GetHostname())
 }

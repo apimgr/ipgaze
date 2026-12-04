@@ -72,6 +72,54 @@ func TestNewRedisCacheTLSURLCanOptIntoVerification(t *testing.T) {
 	}
 }
 
+func TestNewRedisCacheURLTLSDisableOverridesSeparateTLSFields(t *testing.T) {
+	backend, err := newRedisCache(config.CacheConfig{
+		URL:     "redis://cache.example:6379/0?tls=false",
+		TLS:     true,
+		TLSCA:   "missing-ca.pem",
+		TLSCert: "missing-cert.pem",
+		TLSKey:  "missing-key.pem",
+	}, "", time.Minute)
+	if err != nil {
+		t.Fatalf("newRedisCache with explicit URL TLS disable: %v", err)
+	}
+	client := backend.(*redisCache).client
+	t.Cleanup(func() { _ = client.Close() })
+	if client.Options().TLSConfig != nil {
+		t.Fatalf("URL tls=false retained TLS settings: %#v", client.Options().TLSConfig)
+	}
+}
+
+func TestNewRedisCachePlainURLSchemeDisablesSeparateTLSFields(t *testing.T) {
+	backend, err := newRedisCache(config.CacheConfig{
+		URL:     "redis://cache.example:6379/0",
+		TLS:     true,
+		TLSCA:   "missing-ca.pem",
+		TLSCert: "missing-cert.pem",
+		TLSKey:  "missing-key.pem",
+	}, "", time.Minute)
+	if err != nil {
+		t.Fatalf("newRedisCache with plain URL scheme: %v", err)
+	}
+	client := backend.(*redisCache).client
+	t.Cleanup(func() { _ = client.Close() })
+	if client.Options().TLSConfig != nil {
+		t.Fatalf("plain URL scheme retained TLS settings: %#v", client.Options().TLSConfig)
+	}
+}
+
+func TestNewRedisCacheURLTLSOptionEnablesTLS(t *testing.T) {
+	backend, err := newRedisCache(config.CacheConfig{URL: "redis://cache.example:6379/0?tls=true"}, "", time.Minute)
+	if err != nil {
+		t.Fatalf("newRedisCache with URL TLS enabled: %v", err)
+	}
+	client := backend.(*redisCache).client
+	t.Cleanup(func() { _ = client.Close() })
+	if client.Options().TLSConfig == nil || !client.Options().TLSConfig.InsecureSkipVerify {
+		t.Fatal("URL tls=true should enable TLS without certificate verification by default")
+	}
+}
+
 func TestEncodeRawUserinfoSupportsReservedPasswordCharacters(t *testing.T) {
 	wantPassword := "p@ss:word/path?part#fragment []"
 	raw := "rediss://user:" + wantPassword + "@cache.example:6380/0"

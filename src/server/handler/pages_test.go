@@ -428,6 +428,20 @@ func TestServerPrivacyHandler(t *testing.T) {
 	}
 }
 
+func TestPrivacyResponseDisclosesOpenStreetMap(t *testing.T) {
+	h := newTestPagesHandler()
+	privacy := h.buildPrivacyResponse(newBrowserRequest("/server/privacy"))
+	for _, service := range privacy.ThirdParty.Services {
+		if service.Name == "OpenStreetMap" {
+			if service.Purpose == "" || service.DataSent == "" || service.PolicyURL != "https://operations.osmfoundation.org/policies/tiles/" {
+				t.Fatalf("OpenStreetMap privacy entry = %#v, missing required service details", service)
+			}
+			return
+		}
+	}
+	t.Fatal("privacy response omitted the homepage map service")
+}
+
 func TestAPIV1ServerPrivacyHandler(t *testing.T) {
 	h := newTestPagesHandler()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/privacy", nil)
@@ -852,10 +866,10 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	if strings.Contains(firstMessage, "Private vulnerability details") || strings.Contains(firstMessage, "Private reproduction steps") || strings.Contains(firstMessage, "Private impact details") {
 		t.Errorf("researcher acknowledgment contains private report content")
 	}
-	if !strings.Contains(firstMessage, "From: noreply@example.com") || strings.Contains(firstMessage, "Private vulnerability details") || strings.Contains(firstMessage, "Private reproduction steps") || strings.Contains(firstMessage, "Private impact details") {
+	if !strings.Contains(firstMessage, "From: <noreply@example.com>") || strings.Contains(firstMessage, "Private vulnerability details") || strings.Contains(firstMessage, "Private reproduction steps") || strings.Contains(firstMessage, "Private impact details") {
 		t.Errorf("researcher acknowledgment must use the configured sender and contain no report content")
 	}
-	if !strings.Contains(secondMessage, "From: noreply@example.com") {
+	if !strings.Contains(secondMessage, "From: <noreply@example.com>") {
 		t.Errorf("maintainer notification did not use the configured sender")
 	}
 }
@@ -1193,13 +1207,10 @@ func TestDispatchContactSubmissionUsesConfiguredFromAndReplyTo(t *testing.T) {
 	})
 	select {
 	case message := <-messages:
-		for _, want := range []string{"From: noreply@example.test", "Reply-To: reporter@example.net", "Subject: [Example App contact] Terms violation", "Content-Type: text/plain; charset=UTF-8", "Reported URL: https://example.test/item/1"} {
+		for _, want := range []string{"From: <noreply@example.test>", "Reply-To: reporter@example.net", "Subject: [Example App contact] Terms violation", "Content-Type: multipart/alternative", "Content-Type: text/plain; charset=UTF-8", "Content-Type: text/html; charset=UTF-8", "Reported URL: https://example.test/item/1"} {
 			if !strings.Contains(message, want) {
 				t.Errorf("contact email missing %q: %s", want, message)
 			}
-		}
-		if strings.Contains(message, "text/html") {
-			t.Error("contact email contains an HTML MIME part")
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("contact email was not sent")
@@ -1421,8 +1432,8 @@ func TestAPIV1ServerContactHandler_RejectsOverlongUnicodeField(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
 		t.Fatal(err)
 	}
-	details := response.Details
-	if response.Error != "VALIDATION_FAILED" || details["field"] != "name" || details["rule"] != "max_length" {
+	details, ok := response.Details.(map[string]any)
+	if response.Error != "VALIDATION_FAILED" || !ok || details["field"] != "name" || details["rule"] != "max_length" {
 		t.Errorf("validation response = %#v, want field-level max_length for name", response)
 	}
 }

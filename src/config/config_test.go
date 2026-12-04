@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -359,13 +360,28 @@ func TestDefaultConfig_MetricsDefaults(t *testing.T) {
 	}
 }
 
+func TestValidateConfigReplacesInvalidMetricsHistogramBuckets(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Metrics.DurationBuckets = []float64{0.1, 0.05}
+	cfg.Server.Metrics.SizeBuckets = []float64{100, -1}
+	validateConfig(cfg)
+
+	defaults := DefaultConfig().Server.Metrics
+	if !reflect.DeepEqual(cfg.Server.Metrics.DurationBuckets, defaults.DurationBuckets) {
+		t.Errorf("invalid duration buckets = %v, want defaults %v", cfg.Server.Metrics.DurationBuckets, defaults.DurationBuckets)
+	}
+	if !reflect.DeepEqual(cfg.Server.Metrics.SizeBuckets, defaults.SizeBuckets) {
+		t.Errorf("invalid size buckets = %v, want defaults %v", cfg.Server.Metrics.SizeBuckets, defaults.SizeBuckets)
+	}
+}
+
 func TestDefaultConfig_LoggingDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Server.Logging.Access.Format != "apache" {
 		t.Errorf("Logging.Access.Format: got %q, want %q", cfg.Server.Logging.Access.Format, "apache")
 	}
-	if cfg.Server.Logging.Level != "warn" {
-		t.Errorf("Logging.Level: got %q, want %q", cfg.Server.Logging.Level, "warn")
+	if cfg.Server.Logging.Level != "" {
+		t.Errorf("Logging.Level: got %q, want empty to follow the application mode", cfg.Server.Logging.Level)
 	}
 }
 
@@ -401,6 +417,7 @@ func TestValidateConfig_SMTPPortAndTLS(t *testing.T) {
 
 func TestLoadConfigAvailableLanguages(t *testing.T) {
 	resetGlobals()
+	t.Cleanup(resetGlobals)
 	path := writeTempYAML(t, "server:\n  i18n:\n    available_languages: [en, ar]\n")
 	cfg, err := LoadConfigFromFile(path)
 	if err != nil {
@@ -408,6 +425,33 @@ func TestLoadConfigAvailableLanguages(t *testing.T) {
 	}
 	if got := cfg.Server.I18n.AvailableLanguages; len(got) != 2 || got[0] != "en" || got[1] != "ar" {
 		t.Fatalf("available languages = %v, want [en ar]", got)
+	}
+}
+
+func TestLoadConfigInvalidI18nValuesUseSupportedDefaults(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	path := writeTempYAML(t, "server:\n  i18n:\n    default_language: xx\n    available_languages: [en, unsupported, ar]\n")
+	var output strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if cfg.Server.I18n.DefaultLanguage != "en" {
+		t.Errorf("default language = %q, want en", cfg.Server.I18n.DefaultLanguage)
+	}
+	if got, want := cfg.Server.I18n.AvailableLanguages, []string{"en", "ar"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("available languages = %v, want %v", got, want)
+	}
+	webDropin := filepath.Join(filepath.Dir(path), "yaml.d", "web.yml")
+	for _, want := range []string{"key=server.i18n.default_language", "file=" + webDropin, "line=3", "key=server.i18n.available_languages", "line=4", "unsupported language"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("validation warning %q missing %q", output.String(), want)
+		}
 	}
 }
 
@@ -426,14 +470,17 @@ func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 	if p.Consent.Policy.Version != "1" {
 		t.Errorf("Privacy.Consent.Policy.Version = %q, want 1", p.Consent.Policy.Version)
 	}
+	if !p.HashReportIPs {
+		t.Error("Privacy.HashReportIPs: want true by default")
+	}
 	generated := generateConfigYAML(cfg)
-	privacyStart := strings.Index(generated, "\n  privacy:\n    data:")
+	privacyStart := strings.Index(generated, "\n  privacy:\n")
 	cacheStart := strings.Index(generated, "\n  cache:\n    type:")
 	if privacyStart < 0 || cacheStart <= privacyStart {
 		t.Fatal("generated config has no privacy section")
 	}
 	privacyYAML := generated[privacyStart:cacheStart]
-	for _, expected := range []string{"version: \"1\"", "show_preferences: true", "preferences_text: \"Manage Preferences\""} {
+	for _, expected := range []string{"hash_report_ips: true", "version: \"1\"", "show_preferences: true", "preferences_text: \"Manage Preferences\""} {
 		if !strings.Contains(privacyYAML, expected) {
 			t.Errorf("generated privacy config is missing %q", expected)
 		}
@@ -444,6 +491,21 @@ func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 	// Data.Sold should be false by default.
 	if p.Data.Sold {
 		t.Error("Privacy.Data.Sold: want false")
+	}
+}
+
+func TestValidateConfigPrivacyBounds(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Privacy.Consent.Message = strings.Repeat("x", 2001)
+	cfg.Server.Privacy.Consent.Policy.Version = "invalid version"
+	cfg.Server.Privacy.Consent.Policy.URL = "//outside.example/path"
+	cfg.Server.Privacy.Cookies.Essential.Enabled = false
+	cfg.Server.Privacy.Data.Sharing = make([]SharingCondition, 21)
+	validateConfig(cfg)
+	defaults := DefaultConfig().Server.Privacy
+	if cfg.Server.Privacy.Consent.Message != defaults.Consent.Message || cfg.Server.Privacy.Consent.Policy.Version != defaults.Consent.Policy.Version ||
+		cfg.Server.Privacy.Consent.Policy.URL != defaults.Consent.Policy.URL || !cfg.Server.Privacy.Cookies.Essential.Enabled || len(cfg.Server.Privacy.Data.Sharing) != 0 {
+		t.Fatalf("privacy validation did not apply defaults: %+v", cfg.Server.Privacy)
 	}
 }
 
@@ -650,6 +712,13 @@ func TestDefaultConfig_RateLimitDefaults(t *testing.T) {
 	if rl.GlobalBurst != 240 {
 		t.Errorf("RateLimit.GlobalBurst: got %d, want 240", rl.GlobalBurst)
 	}
+	if rl.AuthFailures.PrefixRequests != 20 || rl.AuthFailures.GlobalRequests != 1000 {
+		t.Errorf("RateLimit.AuthFailures shared budgets = %d/%d, want 20/1000", rl.AuthFailures.PrefixRequests, rl.AuthFailures.GlobalRequests)
+	}
+	generated := generateConfigYAML(cfg)
+	if !strings.Contains(generated, "prefix_requests: 20") || !strings.Contains(generated, "global_requests: 1000") {
+		t.Fatal("generated config omitted shared authentication rate-limit budgets")
+	}
 }
 
 func TestValidateConfigReplacesInvalidRateLimitValues(t *testing.T) {
@@ -659,13 +728,22 @@ func TestValidateConfigReplacesInvalidRateLimitValues(t *testing.T) {
 	cfg.Server.RateLimit.Health.Requests = 0
 	cfg.Server.RateLimit.Strict.Requests = -1
 	cfg.Server.RateLimit.AuthFailures.Window = -1
-	cfg.Server.RateLimit.GlobalBurst = 0
+	cfg.Server.RateLimit.AuthFailures.PrefixRequests = 1000001
+	cfg.Server.RateLimit.AuthFailures.GlobalRequests = 0
+	cfg.Server.RateLimit.Read.Requests = 1000001
+	cfg.Server.RateLimit.GlobalBurst = 1000001
 	validateConfig(cfg)
 	defaults := DefaultConfig().Server.RateLimit
 	if cfg.Server.RateLimit.Read.Window != defaults.Read.Window || cfg.Server.RateLimit.Write.Window != defaults.Write.Window ||
 		cfg.Server.RateLimit.Health.Requests != defaults.Health.Requests || cfg.Server.RateLimit.Strict.Requests != defaults.Strict.Requests ||
 		cfg.Server.RateLimit.AuthFailures.Window != defaults.AuthFailures.Window || cfg.Server.RateLimit.GlobalBurst != defaults.GlobalBurst {
 		t.Fatalf("invalid rate-limit values were not replaced with defaults: %+v", cfg.Server.RateLimit)
+	}
+	if cfg.Server.RateLimit.AuthFailures.PrefixRequests != defaults.AuthFailures.PrefixRequests || cfg.Server.RateLimit.AuthFailures.GlobalRequests != defaults.AuthFailures.GlobalRequests {
+		t.Fatalf("invalid shared auth budgets were not replaced: %+v", cfg.Server.RateLimit.AuthFailures)
+	}
+	if cfg.Server.RateLimit.Read.Requests != defaults.Read.Requests {
+		t.Fatalf("out-of-range request limit was not replaced: %+v", cfg.Server.RateLimit.Read)
 	}
 }
 
@@ -675,6 +753,44 @@ func TestValidateConfigReplacesInvalidCompressionLevel(t *testing.T) {
 	validateConfig(cfg)
 	if cfg.Server.Compression.Level != DefaultConfig().Server.Compression.Level {
 		t.Fatalf("compression level = %d, want default %d", cfg.Server.Compression.Level, DefaultConfig().Server.Compression.Level)
+	}
+}
+
+func TestNormalizeBaseURLPath(t *testing.T) {
+	tests := []struct {
+		value string
+		want  string
+		bad   bool
+	}{
+		{value: "", want: "/"},
+		{value: "/", want: "/"},
+		{value: "/myproject/", want: "/myproject"},
+		{value: "//api//v2///", want: "/api/v2"},
+		{value: "/API", bad: true},
+		{value: "/api.v2", bad: true},
+		{value: "/../admin", bad: true},
+		{value: "/api?x=1", bad: true},
+	}
+	for _, tt := range tests {
+		got, err := NormalizeBaseURLPath(tt.value)
+		if tt.bad {
+			if err == nil {
+				t.Errorf("NormalizeBaseURLPath(%q) = %q, want error", tt.value, got)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("NormalizeBaseURLPath(%q) = %q, %v; want %q", tt.value, got, err, tt.want)
+		}
+	}
+}
+
+func TestValidateConfigReplacesInvalidBaseURLPath(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.BaseURL = "/Admin"
+	validateConfig(cfg)
+	if got, want := cfg.Server.BaseURL, DefaultConfig().Server.BaseURL; got != want {
+		t.Fatalf("server.baseurl = %q, want default %q", got, want)
 	}
 }
 
@@ -733,6 +849,17 @@ func TestValidateConfigReplacesInvalidRequestAndCacheLimits(t *testing.T) {
 	}
 	if cfg.Server.Cache.Timeout != "5s" || cfg.Server.Cache.TTL != "1h" {
 		t.Errorf("cache durations = %q, %q; want 5s, 1h", cfg.Server.Cache.Timeout, cfg.Server.Cache.TTL)
+	}
+}
+
+func TestValidateConfigRequiresUnitForMaxBodySize(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Limits.MaxBodySize = "1024"
+
+	validateConfig(cfg)
+
+	if got := cfg.Server.Limits.MaxBodySize; got != "10MB" {
+		t.Fatalf("max_body_size = %q, want default 10MB for a unitless value", got)
 	}
 }
 
@@ -796,6 +923,16 @@ func TestDefaultConfig_WebUIDefaults(t *testing.T) {
 	}
 	if !w.Notifications.Enabled {
 		t.Error("Web.UI.Notifications.Enabled: want true")
+	}
+}
+
+func TestDefaultConfig_OperatorNotificationTriggers(t *testing.T) {
+	cfg := DefaultConfig()
+	if got := cfg.Server.Notifications.DatabaseError; !got.Enabled || got.Failures != 3 || got.Repeat != "24h" {
+		t.Fatalf("database_error defaults = %+v", got)
+	}
+	if got := cfg.Server.Notifications.DiskLow; !got.Enabled || got.ThresholdPercent != 85 || got.Repeat != "24h" {
+		t.Fatalf("disk_low defaults = %+v", got)
 	}
 }
 
@@ -2367,6 +2504,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	requiredKeys := []string{
 		"lang: \"auto\"",
 		"server:",
+		"# URL path prefix for all routes; trusted reverse-proxy prefix headers take priority.\n  baseurl:",
 		"web:",
 		"port:",
 		"metrics:",
@@ -2501,6 +2639,13 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original.Server.Compliance.GDPR = true
 	original.Server.Compliance.FedRAMP = true
 	original.Server.Notifications.WebUI = WebUINotificationsConfig{Position: "bottom-left", Duration: 0, WarningDuration: 9}
+	original.Server.Metrics.DurationBuckets = []float64{0.02, 0.2, 2}
+	original.Server.Metrics.SizeBuckets = []float64{256, 2048, 16384}
+	original.Server.Notifications.Email = EmailNotificationsConfig{
+		SMTP:    SMTPSubConfig{Host: "mail.example.test", Port: 2525, Username: "mailer", Password: "must-not-be-written", TLS: "starttls"},
+		From:    SMTPFromConfig{Name: "Example Service", Email: "no-reply@example.test"},
+		ReplyTo: "ops@example.test",
+	}
 	original.Server.Logging.Remote = RemoteLoggingConfig{
 		IncludeDebug: true,
 		Loki: LokiRemoteConfig{
@@ -2530,6 +2675,21 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	}
 	if loaded.Server.Notifications.WebUI != original.Server.Notifications.WebUI {
 		t.Errorf("Round-trip toast settings: got %+v, want %+v", loaded.Server.Notifications.WebUI, original.Server.Notifications.WebUI)
+	}
+	if loaded.Server.Notifications.Email.SMTP.Host != original.Server.Notifications.Email.SMTP.Host ||
+		loaded.Server.Notifications.Email.SMTP.Port != original.Server.Notifications.Email.SMTP.Port ||
+		loaded.Server.Notifications.Email.SMTP.Username != original.Server.Notifications.Email.SMTP.Username ||
+		loaded.Server.Notifications.Email.SMTP.TLS != original.Server.Notifications.Email.SMTP.TLS ||
+		loaded.Server.Notifications.Email.From != original.Server.Notifications.Email.From ||
+		loaded.Server.Notifications.Email.ReplyTo != original.Server.Notifications.Email.ReplyTo {
+		t.Errorf("Round-trip email settings: got %+v, want %+v", loaded.Server.Notifications.Email, original.Server.Notifications.Email)
+	}
+	if !reflect.DeepEqual(loaded.Server.Metrics.DurationBuckets, original.Server.Metrics.DurationBuckets) ||
+		!reflect.DeepEqual(loaded.Server.Metrics.SizeBuckets, original.Server.Metrics.SizeBuckets) {
+		t.Errorf("Round-trip metrics buckets: duration=%v size=%v", loaded.Server.Metrics.DurationBuckets, loaded.Server.Metrics.SizeBuckets)
+	}
+	if strings.Contains(yamlContent, "must-not-be-written") {
+		t.Error("generated config exposed the SMTP password")
 	}
 	if loaded.Server.Database.Driver != "libsql" || loaded.Server.Database.URL != "libsql://example.turso.io" || loaded.Server.Database.Token != "db-token-abc123" {
 		t.Errorf("Round-trip Database: got %+v", loaded.Server.Database)
@@ -3109,16 +3269,16 @@ func TestPrivacyConfig_IsCCPAApplicable(t *testing.T) {
 	_ = cfg.Server.Privacy.IsCCPAApplicable()
 }
 
-// ───────────────────────────── TorIdentityConfig ─────────────────────────────
+// ───────────────────────────── Tor config ───────────────────────────────────
 
-func TestTorIdentityConfig_DefaultEmpty(t *testing.T) {
+func TestTorConfig_DefaultContactEmailEmpty(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Server.Tor.ContactEmail != "" {
 		t.Errorf("Server.Tor.ContactEmail default = %q, want empty", cfg.Server.Tor.ContactEmail)
 	}
 }
 
-func TestTorIdentityConfig_YAMLRoundTrip(t *testing.T) {
+func TestTorConfig_YAMLRoundTrip(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Server.Tor.ContactEmail = "contact@abc123def456.onion"
 	cfg.Server.Tor.Expose = true
@@ -3127,7 +3287,7 @@ func TestTorIdentityConfig_YAMLRoundTrip(t *testing.T) {
 	cfg.Web.LLMs.CustomSections = []LLMCustomSection{{Title: "Project", Content: "Details"}}
 
 	generated := generateConfigYAML(cfg)
-	for _, want := range []string{"contact_email: \"contact@abc123def456.onion\"", "expose: true", "cli_min_version: \"2.0.0\"", "custom_sections:", "Project", "Details"} {
+	for _, want := range []string{"contact_email: \"contact@abc123def456.onion\"", "expose: true", "cli_min_version: \"2.0.0\"", "database_error:", "failures: 3", "disk_low:", "threshold_percent: 85", "custom_sections:", "Project", "Details"} {
 		if !strings.Contains(generated, want) {
 			t.Errorf("generated YAML missing %q", want)
 		}
@@ -3137,13 +3297,26 @@ func TestTorIdentityConfig_YAMLRoundTrip(t *testing.T) {
 	}
 }
 
-func TestTorIdentityConfig_LegacyEmailMigrates(t *testing.T) {
-	cfg, err := parseMergedConfig("server.yml", []byte("tor:\n  contact_email: legacy@example.test\n"))
+func TestTorConfigIgnoresTopLevelAliases(t *testing.T) {
+	cfg, err := parseMergedConfig("server.yml", []byte("tor:\n  onion_address: configured.onion\n  contact_email: legacy@example.test\n"))
 	if err != nil {
-		t.Fatalf("parse legacy Tor configuration: %v", err)
+		t.Fatalf("parse configuration with ignored Tor aliases: %v", err)
 	}
-	if cfg.Server.Tor.ContactEmail != "legacy@example.test" {
-		t.Errorf("server.tor.contact_email = %q, want legacy address", cfg.Server.Tor.ContactEmail)
+	if cfg.Server.Tor.ContactEmail != "" {
+		t.Errorf("server.tor.contact_email = %q, want empty", cfg.Server.Tor.ContactEmail)
+	}
+}
+
+func TestParseMergedConfigRejectsUnsupportedCacheURL(t *testing.T) {
+	_, err := parseMergedConfig("server.yml", []byte("server:\n  cache:\n    url: jdbc:redis://cache.internal/0?password=secret-value\n"))
+	if err == nil {
+		t.Fatal("parseMergedConfig accepted an unsupported cache URL")
+	}
+	if !strings.Contains(err.Error(), "server.cache.url") || !strings.Contains(err.Error(), "use the URL form") {
+		t.Fatalf("cache URL error = %q, want key-only URL-form guidance", err)
+	}
+	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "jdbc:") {
+		t.Fatalf("cache URL error exposes the rejected connection string: %q", err)
 	}
 }
 
@@ -3158,6 +3331,46 @@ func TestUpdateCLIMinVersionMigratesLegacyKey(t *testing.T) {
 }
 
 // ───────────────────────────── validateConfig ─────────────────────────────────
+
+func TestValidateConfigWarningIncludesSourceLocation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	data := []byte("server:\n  compression:\n    level: 0\n")
+	cfg, err := parseMergedConfig(path, data)
+	if err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	var output strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	validateConfig(cfg)
+	for _, want := range []string{`key=server.compression.level`, `file=` + path, `line=3`} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("validation warning %q missing %q", output.String(), want)
+		}
+	}
+}
+
+func TestParseMergedConfigTypeWarningUsesOriginalSourceLocation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	data := []byte("server:\n  compression:\n    level: invalid\n")
+	var output strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	cfg, err := parseMergedConfig(path, data)
+	if err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	if cfg.Server.Compression.Level != DefaultConfig().Server.Compression.Level {
+		t.Fatalf("compression level = %d, want default %d", cfg.Server.Compression.Level, DefaultConfig().Server.Compression.Level)
+	}
+	for _, want := range []string{`file=` + path, `line=3`, `key=server.compression.level`} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("parse warning %q missing %q", output.String(), want)
+		}
+	}
+}
 
 func TestValidateConfig_InvalidCacheType_ResetToDefault(t *testing.T) {
 	cfg := DefaultConfig()
@@ -3192,6 +3405,18 @@ func TestValidateConfig_ClientIPHeader_Canonicalized(t *testing.T) {
 	validateConfig(cfg)
 	if cfg.Server.TrustedProxies.ClientIPHeader != "cf-connecting-ip" {
 		t.Errorf("TrustedProxies.ClientIPHeader = %q, want cf-connecting-ip", cfg.Server.TrustedProxies.ClientIPHeader)
+	}
+}
+
+func TestValidateConfig_TrustedProxiesAdditionalFiltersInvalidEntries(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.TrustedProxies.Additional = []string{
+		" 203.0.113.10 ", "198.51.100.0/24", "lb.internal.example", "bad..host", "proxy/path", "",
+	}
+	validateConfig(cfg)
+	want := []string{"203.0.113.10", "198.51.100.0/24", "lb.internal.example"}
+	if !reflect.DeepEqual(cfg.Server.TrustedProxies.Additional, want) {
+		t.Fatalf("TrustedProxies.Additional = %#v, want %#v", cfg.Server.TrustedProxies.Additional, want)
 	}
 }
 
@@ -3237,6 +3462,41 @@ func TestValidateConfig_PositivePoolSize_Preserved(t *testing.T) {
 	validateConfig(cfg)
 	if cfg.Server.Cache.PoolSize != 42 {
 		t.Errorf("Cache.PoolSize = %d, want 42", cfg.Server.Cache.PoolSize)
+	}
+}
+
+func TestValidateConfig_NegativeCacheMinIdle_ResetToDefault(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Cache.MinIdle = -1
+	validateConfig(cfg)
+	if cfg.Server.Cache.MinIdle != DefaultConfig().Server.Cache.MinIdle {
+		t.Errorf("Cache.MinIdle = %d, want default", cfg.Server.Cache.MinIdle)
+	}
+}
+
+func TestValidateConfig_InvalidSeparateCacheConnectionValues_ResetToDefault(t *testing.T) {
+	tests := []struct {
+		name     string
+		port     int
+		db       int
+		wantPort int
+		wantDB   int
+	}{
+		{name: "port below range", port: 0, db: 1, wantPort: DefaultConfig().Server.Cache.Port, wantDB: 1},
+		{name: "port above range", port: 65536, db: 1, wantPort: DefaultConfig().Server.Cache.Port, wantDB: 1},
+		{name: "negative database index", port: 6380, db: -1, wantPort: 6380, wantDB: DefaultConfig().Server.Cache.DB},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.Cache.Type = "redis"
+			cfg.Server.Cache.Port = tt.port
+			cfg.Server.Cache.DB = tt.db
+			validateConfig(cfg)
+			if cfg.Server.Cache.Port != tt.wantPort || cfg.Server.Cache.DB != tt.wantDB {
+				t.Errorf("Cache connection settings = (%d, %d), want (%d, %d)", cfg.Server.Cache.Port, cfg.Server.Cache.DB, tt.wantPort, tt.wantDB)
+			}
+		})
 	}
 }
 

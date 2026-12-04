@@ -55,6 +55,10 @@ type SSLManagerConfig struct {
 	EncryptionKey string
 	// OnDNSCertificateIssued is called after a DNS-01 certificate is successfully issued.
 	OnDNSCertificateIssued func(issuedAt string)
+	// HTTPChallengeListener borrows the server's pre-bound HTTP listener for HTTP-01.
+	HTTPChallengeListener func() (net.Listener, func(), error)
+	// TLSALPNChallengeListener borrows the server's pre-bound HTTPS listener for TLS-ALPN-01.
+	TLSALPNChallengeListener func() (net.Listener, func(), error)
 }
 
 // LetsEncryptConfig holds Let's Encrypt settings
@@ -321,10 +325,8 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 }
 
 // setChallengeProvider wires the configured challenge type into the lego client.
-// For http-01 and tls-alpn-01 it stands up a temporary listener on the
-// validation port (:80 / :443) for the duration of the issuance call, since
-// GetTLSConfig runs before the real HTTP/HTTPS servers bind those ports. The
-// returned func tears the temporary listener down; callers must defer it.
+// HTTP-01 and TLS-ALPN-01 borrow the server's pre-bound listeners; they never
+// open challenge-specific sockets.
 func (m *SSLManager) setChallengeProvider(client *lego.Client) (func(), error) {
 	switch ParseChallenge(m.config.LetsEncrypt.Challenge) {
 	case "dns-01":
@@ -338,25 +340,35 @@ func (m *SSLManager) setChallengeProvider(client *lego.Client) (func(), error) {
 		return func() {}, nil
 
 	case "tls-alpn-01":
-		provider := newTLSALPNProvider()
-		listener, err := net.Listen("tcp", ":443")
-		if err != nil {
-			return nil, fmt.Errorf("tls-alpn-01: listen :443: %w", err)
+		if m.config.TLSALPNChallengeListener == nil {
+			return nil, fmt.Errorf("tls-alpn-01: server HTTPS listener is unavailable")
 		}
+		listener, releaseListener, err := m.config.TLSALPNChallengeListener()
+		if err != nil {
+			return nil, fmt.Errorf("tls-alpn-01: acquire server HTTPS listener: %w", err)
+		}
+		provider := newTLSALPNProvider()
 		srv := &http.Server{TLSConfig: provider.tlsConfig()}
 		go func() {
 			_ = srv.ServeTLS(listener, "", "")
 		}()
 		if err := client.Challenge.SetTLSALPN01Provider(provider); err != nil {
 			_ = srv.Close()
+			releaseListener()
 			return nil, fmt.Errorf("tls-alpn-01 provider: %w", err)
 		}
-		return func() { _ = srv.Close() }, nil
+		return func() {
+			_ = srv.Close()
+			releaseListener()
+		}, nil
 
 	default:
-		listener, err := net.Listen("tcp", ":80")
+		if m.config.HTTPChallengeListener == nil {
+			return nil, fmt.Errorf("http-01: server HTTP listener is unavailable")
+		}
+		listener, releaseListener, err := m.config.HTTPChallengeListener()
 		if err != nil {
-			return nil, fmt.Errorf("http-01: listen :80: %w", err)
+			return nil, fmt.Errorf("http-01: acquire server HTTP listener: %w", err)
 		}
 		srv := &http.Server{Handler: m.GetHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
@@ -366,9 +378,13 @@ func (m *SSLManager) setChallengeProvider(client *lego.Client) (func(), error) {
 		}()
 		if err := client.Challenge.SetHTTP01Provider(newHTTP01Provider(m.challengeServer)); err != nil {
 			_ = srv.Close()
+			releaseListener()
 			return nil, fmt.Errorf("http-01 provider: %w", err)
 		}
-		return func() { _ = srv.Close() }, nil
+		return func() {
+			_ = srv.Close()
+			releaseListener()
+		}, nil
 	}
 }
 
@@ -457,8 +473,8 @@ func ReencryptDNSCredentialsEncrypted(encryptedB64 string, oldKey, newKey []byte
 // construct the lego DNS provider, catching malformed or missing fields without
 // performing any network calls. On success it invokes OnDNSCredentialsValidated
 // with the current time (RFC3339) so the caller can persist dns_credentials.validated_at.
-// Called on startup (if dns_provider + dns_credentials are configured) and before
-// every certificate request, per AI.md PART 15.
+// Called on startup when DNS-01 is selected and before every certificate request,
+// per AI.md PART 15.
 func (m *SSLManager) ValidateDNSCredentials() error {
 	if _, err := m.dnsProvider(); err != nil {
 		return err

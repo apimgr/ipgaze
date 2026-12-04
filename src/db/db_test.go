@@ -75,6 +75,23 @@ func TestSQLiteConcurrentReadersAndWriters(t *testing.T) {
 	})
 }
 
+func TestStoreProbeContextQueriesReadAndWriteHandles(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "probe.db"))
+	if err != nil {
+		t.Fatalf("open SQLite store: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if err := store.ProbeContext(ctx); err != nil {
+		t.Fatalf("probe read/write handles: %v", err)
+	}
+}
+
 func TestNewDB_SQLite(t *testing.T) {
 	tmpDir := t.TempDir()
 

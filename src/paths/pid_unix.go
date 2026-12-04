@@ -40,8 +40,8 @@ func isOurProcess(pid int) bool {
 		// macOS/BSD: use ps command
 		return isOurProcessDarwin(pid)
 	}
-	// Exact match: substring matching would also match ipgaze-cli.
-	return filepath.Base(exePath) == "ipgaze"
+	// Exact match prevents the CLI binary from matching the server process.
+	return filepath.Base(strings.TrimSuffix(exePath, " (deleted)")) == ownExeName()
 }
 
 // isOurProcessDarwin checks the process name on macOS/BSD using the ps command.
@@ -51,7 +51,6 @@ func isOurProcessDarwin(pid int) bool {
 	if err != nil {
 		return false
 	}
-	// Exact match on the basename: ps prints a full path for some processes,
-	// and substring matching would also match ipgaze-cli.
-	return filepath.Base(strings.TrimSpace(string(output))) == "ipgaze"
+	// Exact match prevents the CLI binary from matching the server process.
+	return filepath.Base(strings.TrimSpace(string(output))) == ownExeName()
 }

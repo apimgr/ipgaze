@@ -1,11 +1,11 @@
 // Mount the pinned GraphiQL application on its documentation page.
-document.addEventListener('DOMContentLoaded', function() {
+function mountGraphiQL() {
   const container = document.getElementById('graphiql');
   if (!container || !window.React || !window.ReactDOM || !window.GraphiQL) { return; }
   container.setAttribute('dir', 'ltr');
   const GraphiQL = window.GraphiQL.GraphiQL || window.GraphiQL.default || window.GraphiQL;
 
-  const endpoint = container.dataset.endpoint || '/api/v1/server/graphql';
+  const endpoint = container.dataset.endpoint || appURL('/api/v1/server/graphql');
   const query = `query {
   health {
     status
@@ -88,4 +88,10 @@ document.addEventListener('DOMContentLoaded', function() {
     attributes: true,
     attributeFilter: ['class']
   });
-});
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', mountGraphiQL, { once: true });
+} else {
+  mountGraphiQL();
+}

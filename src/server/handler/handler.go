@@ -24,8 +24,8 @@ type APIResponse struct {
 	Error string `json:"error,omitempty"`
 	// Message is the human-readable error description on failure; omitted on success.
 	Message string `json:"message,omitempty"`
-	// Details carries additional structured error context on failure; omitted on success.
-	Details map[string]any `json:"details,omitempty"`
+	// Details carries structured error context; errors with no context use an empty object.
+	Details any `json:"details,omitempty"`
 }
 
 // APIPagination carries list pagination metadata per AI.md PART 14 (default limit 250).
@@ -56,6 +56,9 @@ func SendAPIResponseAccepted(w http.ResponseWriter, data interface{}) {
 // UPPER_SNAKE_CASE error code, human-readable message, and optional structured
 // details, per AI.md PART 14's canonical error shape.
 func SendAPIResponseError(w http.ResponseWriter, status int, code, message string, details map[string]any) {
+	if details == nil {
+		details = map[string]any{}
+	}
 	sendAPIResponse(w, status, &APIResponse{OK: false, Error: code, Message: message, Details: details})
 }
 

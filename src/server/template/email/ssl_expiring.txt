@@ -7,9 +7,9 @@ Subject: {subject}
 
 {intro}
 
-{label_domain} {fqdn}
-{label_expires} {expiry}
-{label_days_remaining} {days}
+{label_domain} {certificate_domain}
+{label_expires} {expiry_date}
+{label_days_remaining} {expires_in}
 
 {action}
 

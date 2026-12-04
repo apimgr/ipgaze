@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,7 +36,7 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 	}
 	for _, want := range []string{
 		`<html lang="es" dir="rtl" class="theme-light"`,
-		`<main id="main-content"`,
+		`<main id="main-content" role="main" class="site-main`,
 		`<h1 class="page-title">Galería de componentes</h1>`,
 		`<h2 id="gallery-buttons">Botones</h2>`,
 		`Sin resultados`,
@@ -59,5 +60,25 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 		if strings.Contains(body, untranslated) {
 			t.Errorf("component gallery contains untranslated copy %q", untranslated)
 		}
+	}
+}
+
+func TestDebugVarsReturnsIndentedJSON(t *testing.T) {
+	server := &Server{}
+	recorder := httptest.NewRecorder()
+	server.handleDebugVars(recorder, httptest.NewRequest(http.MethodGet, "/debug/vars", nil))
+
+	if got := recorder.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	body := recorder.Body.Bytes()
+	if !json.Valid(body) {
+		t.Fatalf("debug vars body is invalid JSON: %q", body)
+	}
+	if !strings.Contains(string(body), "\n  ") {
+		t.Fatalf("debug vars JSON is not indented: %q", body)
+	}
+	if len(body) == 0 || body[len(body)-1] != '\n' || (len(body) > 1 && body[len(body)-2] == '\n') {
+		t.Fatalf("debug vars body must end with exactly one newline: %q", body)
 	}
 }

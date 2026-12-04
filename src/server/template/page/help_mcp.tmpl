@@ -2,7 +2,7 @@
 {{define "title"}}{{t .Lang "api_help.mcp_title"}} — {{.ProjectName}}{{end}}
 {{define "content"}}
 <header class="page-header">
-  <nav class="breadcrumb" aria-label="{{t .Lang "nav.help"}}"><a href="/server/help">← {{t .Lang "nav.help"}}</a></nav>
+  <nav class="breadcrumb" aria-label="{{t .Lang "nav.help"}}"><a href="{{path "/server/help"}}">← {{t .Lang "nav.help"}}</a></nav>
   <h1 class="page-title">{{t .Lang "api_help.mcp_title"}}</h1>
   <p class="page-lead">{{t .Lang "api_help.mcp_overview_body"}}</p>
 </header>

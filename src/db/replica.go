@@ -84,14 +84,19 @@ func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir st
 	if err := EnsureSchemaContext(ctx, cache); err != nil {
 		return nil, errorsJoinClose(fmt.Errorf("apply cache schema: %w", err), cache)
 	}
-	if _, err := cache.writeDB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
-		return nil, errorsJoinClose(fmt.Errorf("create cache metadata: %w", err), cache)
-	}
-	if _, err := cache.writeDB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_state (id INTEGER PRIMARY KEY CHECK(id=1), dirty INTEGER NOT NULL)`); err != nil {
-		return nil, errorsJoinClose(fmt.Errorf("create cache state: %w", err), cache)
-	}
-	if _, err := cache.writeDB.ExecContext(ctx, `INSERT INTO cache_state(id,dirty) VALUES(1,1) ON CONFLICT(id) DO NOTHING`); err != nil {
-		return nil, errorsJoinClose(fmt.Errorf("initialize cache state: %w", err), cache)
+	if err := cache.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_meta (table_name TEXT PRIMARY KEY, synced_at TEXT NOT NULL, watermark TEXT NOT NULL DEFAULT '')`); err != nil {
+			return fmt.Errorf("create cache metadata: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_state (id INTEGER PRIMARY KEY CHECK(id=1), dirty INTEGER NOT NULL)`); err != nil {
+			return fmt.Errorf("create cache state: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cache_state(id,dirty) VALUES(1,1) ON CONFLICT(id) DO NOTHING`); err != nil {
+			return fmt.Errorf("initialize cache state: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, errorsJoinClose(fmt.Errorf("initialize cache metadata: %w", err), cache)
 	}
 	replica := &databaseReplica{primary: primary, cache: cache, interval: interval, maxAge: maxAge, offlineMode: cfg.OfflineMode, stop: make(chan struct{}), done: make(chan struct{})}
 	replica.dirty.Store(!replica.hasFreshSnapshot())
@@ -187,8 +192,10 @@ func (r *databaseReplica) invalidate() error {
 	r.dirty.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, err := r.cache.writeDB.ExecContext(ctx, `UPDATE cache_state SET dirty=1 WHERE id=1`)
-	return err
+	return r.cache.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE cache_state SET dirty=1 WHERE id=1`)
+		return err
+	})
 }
 
 // beginWrite blocks background sync and bypasses the cache until the remote
@@ -238,14 +245,6 @@ func (r *databaseReplica) useCache(query string) bool {
 func (r *databaseReplica) sync(ctx context.Context) error {
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
-	previousDirty := r.dirty.Swap(true)
-	commitStarted := false
-	committed := false
-	defer func() {
-		if !committed && !commitStarted {
-			r.dirty.Store(previousDirty)
-		}
-	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -258,102 +257,187 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	infos := make(map[string]replicaTableInfo, len(replicaTables))
+	watermarks := make(map[string]string, len(replicaTables))
+	remoteRows := make(map[string][][]any, len(replicaTables))
+	staleRows := make(map[string][][]any, len(replicaTables))
+	fullDeleteRows := make(map[string][][]any, len(replicaTables))
 	for _, table := range replicaTables {
 		info, err := r.remoteTableInfo(ctx, table)
 		if err != nil {
 			return fmt.Errorf("inspect remote %s: %w", table, err)
 		}
 		infos[table] = info
-	}
-	tx, err := r.cache.writeDB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
+		watermark := ""
+		if info.updatedAt >= 0 {
+			watermark, err = r.readWatermark(ctx, table)
+			if err != nil {
+				return err
+			}
 		}
-	}()
-	if _, err := tx.ExecContext(ctx, `UPDATE cache_state SET dirty=1 WHERE id=1`); err != nil {
-		return fmt.Errorf("mark cache dirty in sync transaction: %w", err)
+		_, rows, err := r.readRemoteTable(ctx, table, info, watermark)
+		if err != nil {
+			return fmt.Errorf("read remote %s: %w", table, err)
+		}
+		remoteRows[table] = rows
+		for _, row := range rows {
+			if info.updatedAt >= 0 {
+				value := fmt.Sprint(row[info.updatedAt])
+				if compareWatermark(value, watermark) > 0 {
+					watermark = value
+				}
+			}
+		}
+		watermarks[table] = watermark
+		if info.updatedAt >= 0 && len(info.primaryKeys) > 0 {
+			staleRows[table], err = r.staleCacheRows(ctx, table, info.primaryKeys)
+			if err != nil {
+				return fmt.Errorf("reconcile cached %s deletions: %w", table, err)
+			}
+		} else if info.updatedAt < 0 && len(info.primaryKeys) > 0 {
+			fullDeleteRows[table], err = r.cacheKeys(ctx, table, info.primaryKeys)
+			if err != nil {
+				return fmt.Errorf("read cached %s keys before replacement: %w", table, err)
+			}
+		}
 	}
+
+	previousDirty := r.dirty.Swap(true)
+	if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE cache_state SET dirty=1 WHERE id=1`)
+		return err
+	}); err != nil {
+		r.dirty.Store(previousDirty)
+		return fmt.Errorf("mark cache dirty before sync: %w", err)
+	}
+
 	for i := len(replicaTables) - 1; i >= 0; i-- {
 		table := replicaTables[i]
-		if infos[table].updatedAt >= 0 {
+		info := infos[table]
+		if info.updatedAt >= 0 {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
-			return fmt.Errorf("clear cached %s: %w", replicaTables[i], err)
+		if err := r.deleteReplicaRows(ctx, table, info.primaryKeys, fullDeleteRows[table]); err != nil {
+			return fmt.Errorf("clear cached %s: %w", table, err)
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, table := range replicaTables {
 		info := infos[table]
-		watermark := ""
-		if info.updatedAt >= 0 {
-			_ = r.cache.readDB.QueryRowContext(ctx, `SELECT watermark FROM cache_meta WHERE table_name=?`, table).Scan(&watermark)
+		if err := r.writeReplicaRows(ctx, table, info, remoteRows[table]); err != nil {
+			return fmt.Errorf("write cached %s rows: %w", table, err)
 		}
-		columns, rows, err := r.readRemoteTable(ctx, table, info, watermark)
-		if err != nil {
-			return fmt.Errorf("read remote %s: %w", table, err)
-		}
-		if len(columns) != 0 && len(rows) != 0 {
-			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(columns)), ",")
-			quotedColumns := make([]string, len(columns))
-			for i, column := range columns {
-				quotedColumns[i] = `"` + strings.ReplaceAll(column, `"`, `""`) + `"`
-			}
-			statement := `INSERT INTO ` + table + ` (` + strings.Join(quotedColumns, ",") + `) VALUES (` + placeholders + `)`
-			if len(info.primaryKeys) > 0 && info.updatedAt >= 0 {
-				quotedKeys := quoteSQLIdentifiers(info.primaryKeys)
-				updateColumns := make([]string, 0, len(columns)-len(info.primaryKeys))
-				keySet := make(map[string]struct{}, len(info.primaryKeys))
-				for _, key := range info.primaryKeys {
-					keySet[strings.ToLower(key)] = struct{}{}
-				}
-				for _, column := range columns {
-					if _, isKey := keySet[strings.ToLower(column)]; !isKey {
-						quoted := `"` + strings.ReplaceAll(column, `"`, `""`) + `"`
-						updateColumns = append(updateColumns, quoted+`=excluded.`+quoted)
-					}
-				}
-				statement += ` ON CONFLICT (` + strings.Join(quotedKeys, ",") + `) `
-				if len(updateColumns) == 0 {
-					statement += `DO NOTHING`
-				} else {
-					statement += `DO UPDATE SET ` + strings.Join(updateColumns, ",")
-				}
-			}
-			for _, row := range rows {
-				if _, err := tx.ExecContext(ctx, statement, row...); err != nil {
-					return fmt.Errorf("write cached %s row: %w", table, err)
-				}
-				if info.updatedAt >= 0 {
-					value := fmt.Sprint(row[info.updatedAt])
-					if compareWatermark(value, watermark) > 0 {
-						watermark = value
-					}
-				}
-			}
-		}
-		if info.updatedAt >= 0 && len(info.primaryKeys) > 0 {
-			if err := r.removeDeletedRows(ctx, tx, table, info.primaryKeys); err != nil {
+		if len(info.primaryKeys) > 0 {
+			if err := r.deleteReplicaRows(ctx, table, info.primaryKeys, staleRows[table]); err != nil {
 				return fmt.Errorf("reconcile cached %s deletions: %w", table, err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES(?,?,?) ON CONFLICT(table_name) DO UPDATE SET synced_at=excluded.synced_at,watermark=excluded.watermark`, table, now, watermark); err != nil {
+		watermark := watermarks[table]
+		if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES(?,?,?) ON CONFLICT(table_name) DO UPDATE SET synced_at=excluded.synced_at,watermark=excluded.watermark`, table, now, watermark)
+			return err
+		}); err != nil {
 			return fmt.Errorf("update cache metadata for %s: %w", table, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE cache_state SET dirty=0 WHERE id=1`); err != nil {
+	if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE cache_state SET dirty=0 WHERE id=1`)
+		return err
+	}); err != nil {
 		return fmt.Errorf("mark cache clean: %w", err)
 	}
-	commitStarted = true
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit cache sync: %w", err)
-	}
-	committed = true
 	r.dirty.Store(false)
+	return nil
+}
+
+func (r *databaseReplica) readWatermark(ctx context.Context, table string) (string, error) {
+	var watermark string
+	err := r.cache.readDB.QueryRowContext(ctx, `SELECT watermark FROM cache_meta WHERE table_name=?`, table).Scan(&watermark)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read cache watermark for %s: %w", table, err)
+	}
+	return watermark, nil
+}
+
+func (r *databaseReplica) writeReplicaRows(ctx context.Context, table string, info replicaTableInfo, rows [][]any) error {
+	if len(info.columns) == 0 || len(rows) == 0 {
+		return nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(info.columns)), ",")
+	quotedColumns := quoteSQLIdentifiers(info.columns)
+	statement := `INSERT INTO ` + table + ` (` + strings.Join(quotedColumns, ",") + `) VALUES (` + placeholders + `)`
+	if len(info.primaryKeys) > 0 && info.updatedAt >= 0 {
+		quotedKeys := quoteSQLIdentifiers(info.primaryKeys)
+		updateColumns := make([]string, 0, len(info.columns)-len(info.primaryKeys))
+		keySet := make(map[string]struct{}, len(info.primaryKeys))
+		for _, key := range info.primaryKeys {
+			keySet[strings.ToLower(key)] = struct{}{}
+		}
+		for _, column := range info.columns {
+			if _, isKey := keySet[strings.ToLower(column)]; !isKey {
+				quoted := quoteSQLIdentifiers([]string{column})[0]
+				updateColumns = append(updateColumns, quoted+`=excluded.`+quoted)
+			}
+		}
+		statement += ` ON CONFLICT (` + strings.Join(quotedKeys, ",") + `) `
+		if len(updateColumns) == 0 {
+			statement += `DO NOTHING`
+		} else {
+			statement += `DO UPDATE SET ` + strings.Join(updateColumns, ",")
+		}
+	}
+	for start := 0; start < len(rows); start += 500 {
+		end := min(start+500, len(rows))
+		batch := rows[start:end]
+		if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
+			for _, row := range batch {
+				if _, err := tx.ExecContext(ctx, statement, row...); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *databaseReplica) deleteReplicaRows(ctx context.Context, table string, primaryKeys []string, rows [][]any) error {
+	if len(primaryKeys) == 0 {
+		if len(rows) == 0 {
+			return r.cache.Write(ctx, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, `DELETE FROM `+table)
+				return err
+			})
+		}
+		return fmt.Errorf("cannot delete rows from %s without primary keys", table)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	quotedKeys := quoteSQLIdentifiers(primaryKeys)
+	conditions := make([]string, len(quotedKeys))
+	for i, key := range quotedKeys {
+		conditions[i] = key + `=?`
+	}
+	statement := `DELETE FROM ` + table + ` WHERE ` + strings.Join(conditions, ` AND `)
+	for start := 0; start < len(rows); start += 500 {
+		end := min(start+500, len(rows))
+		batch := rows[start:end]
+		if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
+			for _, row := range batch {
+				if _, err := tx.ExecContext(ctx, statement, row...); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -364,7 +448,7 @@ type replicaTableInfo struct {
 }
 
 func (r *databaseReplica) remoteTableInfo(ctx context.Context, table string) (info replicaTableInfo, retErr error) {
-	rows, err := r.primary.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	rows, err := r.primary.readDB.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return replicaTableInfo{}, err
 	}
@@ -416,7 +500,7 @@ func (r *databaseReplica) readRemoteTable(ctx context.Context, table string, inf
 		query += ` WHERE updated_at >= ?`
 		args = append(args, watermark)
 	}
-	rows, err := r.primary.QueryContext(ctx, query, args...)
+	rows, err := r.primary.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -451,11 +535,11 @@ func (r *databaseReplica) readRemoteTable(ctx context.Context, table string, inf
 	return columns, result, nil
 }
 
-func (r *databaseReplica) removeDeletedRows(ctx context.Context, tx *sql.Tx, table string, primaryKeys []string) error {
+func (r *databaseReplica) staleCacheRows(ctx context.Context, table string, primaryKeys []string) ([][]any, error) {
 	quotedKeys := quoteSQLIdentifiers(primaryKeys)
-	remoteRows, err := r.primary.QueryContext(ctx, `SELECT `+strings.Join(quotedKeys, ",")+` FROM `+table)
+	remoteRows, err := r.primary.readDB.QueryContext(ctx, `SELECT `+strings.Join(quotedKeys, ",")+` FROM `+table)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	remoteSet := make(map[string]struct{})
 	for remoteRows.Next() {
@@ -466,20 +550,20 @@ func (r *databaseReplica) removeDeletedRows(ctx context.Context, tx *sql.Tx, tab
 		}
 		if err := remoteRows.Scan(dest...); err != nil {
 			_ = remoteRows.Close()
-			return err
+			return nil, err
 		}
 		remoteSet[replicaKey(values)] = struct{}{}
 	}
 	if err := remoteRows.Err(); err != nil {
 		_ = remoteRows.Close()
-		return err
+		return nil, err
 	}
 	if err := remoteRows.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	localRows, err := r.cache.readDB.QueryContext(ctx, `SELECT `+strings.Join(quotedKeys, ",")+` FROM `+table)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var stale [][]any
 	for localRows.Next() {
@@ -490,7 +574,7 @@ func (r *databaseReplica) removeDeletedRows(ctx context.Context, tx *sql.Tx, tab
 		}
 		if err := localRows.Scan(dest...); err != nil {
 			_ = localRows.Close()
-			return err
+			return nil, err
 		}
 		if _, exists := remoteSet[replicaKey(values)]; !exists {
 			stale = append(stale, values)
@@ -498,22 +582,41 @@ func (r *databaseReplica) removeDeletedRows(ctx context.Context, tx *sql.Tx, tab
 	}
 	if err := localRows.Err(); err != nil {
 		_ = localRows.Close()
-		return err
+		return nil, err
 	}
 	if err := localRows.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	conditions := make([]string, len(primaryKeys))
-	for i, key := range quotedKeys {
-		conditions[i] = key + `=?`
+	return stale, nil
+}
+
+func (r *databaseReplica) cacheKeys(ctx context.Context, table string, primaryKeys []string) (keys [][]any, retErr error) {
+	quotedKeys := quoteSQLIdentifiers(primaryKeys)
+	rows, err := r.cache.readDB.QueryContext(ctx, `SELECT `+strings.Join(quotedKeys, ",")+` FROM `+table)
+	if err != nil {
+		return nil, err
 	}
-	statement := `DELETE FROM ` + table + ` WHERE ` + strings.Join(conditions, ` AND `)
-	for _, values := range stale {
-		if _, err := tx.ExecContext(ctx, statement, values...); err != nil {
-			return err
+	defer func() {
+		if err := rows.Close(); retErr == nil && err != nil {
+			retErr = fmt.Errorf("close cached key rows: %w", err)
 		}
+	}()
+	keys = make([][]any, 0)
+	for rows.Next() {
+		values := make([]any, len(primaryKeys))
+		dest := make([]any, len(primaryKeys))
+		for i := range values {
+			dest[i] = &values[i]
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		keys = append(keys, values)
 	}
-	return nil
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 func quoteSQLIdentifiers(names []string) []string {

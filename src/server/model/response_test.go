@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChecksInfoMarshalJSONPreservesCoreAndDatasetOrder(t *testing.T) {
@@ -43,5 +44,54 @@ func TestChecksInfoMarshalJSONOmitsDisabledFeatureChecks(t *testing.T) {
 	body := string(encoded)
 	if strings.Contains(body, `"tor"`) || strings.Contains(body, `"i2p"`) {
 		t.Fatalf("disabled feature checks should be omitted: %s", body)
+	}
+}
+
+func TestHealthResponseMarshalJSONUsesCanonicalFieldOrder(t *testing.T) {
+	encoded, err := json.Marshal(HealthResponse{
+		Project: ProjectInfo{}, Version: "1.2.3", GoVersion: "go1.24",
+		Build: BuildInfo{}, Uptime: "1h", Mode: "production",
+		DBType: "sqlite", DBLocality: "local", Timestamp: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(encoded)
+	keys := []string{`"project"`, `"status"`, `"version"`, `"go_version"`, `"build"`, `"uptime"`, `"mode"`, `"db_type"`, `"db_locality"`, `"timestamp"`, `"features"`, `"checks"`, `"stats"`}
+	last := -1
+	for _, key := range keys {
+		at := strings.Index(body, key)
+		if at <= last {
+			t.Fatalf("key %s is missing or out of order in %s", key, body)
+		}
+		last = at
+	}
+}
+
+func TestFeaturesInfoMarshalJSONUsesCanonicalFieldOrder(t *testing.T) {
+	encoded, err := json.Marshal(FeaturesInfo{
+		Tor:   TorInfo{Enabled: true, State: "running", Status: "healthy"},
+		I2P:   I2PInfo{Enabled: true, State: "running", Status: "healthy"},
+		GeoIP: "active",
+		Cache: CacheInfo{Fallback: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(encoded)
+	keys := []string{`"tor"`, `"i2p"`, `"geoip"`, `"cache"`}
+	last := -1
+	for _, key := range keys {
+		at := strings.Index(body, key)
+		if at <= last {
+			t.Fatalf("key %s is missing or out of order in %s", key, body)
+		}
+		last = at
+	}
+	i2pAt := strings.Index(body, `"i2p"`)
+	stateAt := strings.Index(body[i2pAt:], `"state"`)
+	statusAt := strings.Index(body[i2pAt:], `"status"`)
+	if stateAt < 0 || statusAt < 0 || stateAt >= statusAt {
+		t.Fatalf("I2P state and status are missing or out of order in %s", body)
 	}
 }

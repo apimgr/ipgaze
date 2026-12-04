@@ -27,14 +27,15 @@ type Country struct {
 // City holds the city-level GeoIP record for an address, including
 // coordinates, postal/metro codes, region, and IANA timezone.
 type City struct {
-	Name       string
-	Latitude   float64
-	Longitude  float64
-	PostalCode string
-	Timezone   string
-	MetroCode  uint
-	RegionName string
-	RegionCode string
+	Name                 string
+	CoordinatesAvailable bool
+	Latitude             float64
+	Longitude            float64
+	PostalCode           string
+	Timezone             string
+	MetroCode            uint
+	RegionName           string
+	RegionCode           string
 }
 
 // ASN holds the autonomous-system GeoIP record for an address.
@@ -214,6 +215,7 @@ func (g *geoip) City(ip net.IP) (City, error) {
 		return city, err
 	}
 	city.Name = record.City
+	city.CoordinatesAvailable = record.City != "" || record.CountryCode != "" || record.State1 != "" || record.State2 != "" || record.Postcode != "" || record.Timezone != "" || record.Latitude != 0 || record.Longitude != 0
 	city.RegionName = record.State1
 	city.RegionCode = record.State2
 	if !math.IsNaN(record.Latitude) {

@@ -24,7 +24,7 @@ import (
 // injection pattern in theme.go. Left nil in contexts that never call the
 // route-setup code (e.g. some unit tests constructing appHandler directly),
 // in which case ServeHTTP falls back to the guaranteed plain-text response.
-var errorPageExecute func(w io.Writer, page string, data interface{}) error
+var errorPageExecute func(w io.Writer, r *http.Request, page string, data interface{}) error
 
 // errorPageData builds the shared PageData (theme, nav, footer, consent,
 // branding) for the current request. Injected alongside errorPageExecute.
@@ -108,17 +108,25 @@ func (fn appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if e == nil {
 		return
 	}
-	// Per AI.md PART 9, server errors must be logged with request context
-	// (request id, status, method, path, client address) — never bare — so
-	// a 5xx can be correlated to the originating request. The full internal
-	// error stays server-side; the client still receives only the sanitized
-	// message resolved below.
-	if e.Code/100 == 5 {
-		detail := fmt.Sprintf("server error: request_id=%s http_status=%d method=%s path=%s ip=%s internal=%v",
-			RequestIDFromContext(r.Context()), e.Code, r.Method, r.URL.Path, clientIPIdentifier(r), e.Error)
+	// Every HTTP error is logged with request context per AI.md PART 9. Client
+	// input from 4xx errors is excluded; internal details are retained only for
+	// 5xx failures and remain out of the response body.
+	if e.Code >= http.StatusBadRequest {
+		level := "warn"
+		prefix := "WARN"
+		if e.Code >= http.StatusInternalServerError {
+			level = "error"
+			prefix = "ERROR"
+		}
+		detail := fmt.Sprintf("%s: request_id=%s error_code=%s http_status=%d method=%s path=%s ip=%s",
+			prefix, sanitizeLogValue(RequestIDFromContext(r.Context())), sanitizeLogValue(e.jsonErrorCode()), e.Code,
+			sanitizeLogValue(r.Method), sanitizeLogValue(r.URL.Path), sanitizeLogValue(clientIPIdentifier(r)))
+		if e.Code >= http.StatusInternalServerError && e.Error != nil {
+			detail += " internal=" + sanitizeLogValue(e.Error.Error())
+		}
 		log.Print(detail)
 		if errorLogManager != nil {
-			errorLogManager.WriteError("error", detail)
+			errorLogManager.WriteError(level, detail)
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -156,7 +164,7 @@ func (fn appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pd.Message = msg
 			pd.RequestID = RequestIDFromContext(r.Context())
 			var buf bytes.Buffer
-			err := errorPageExecute(&buf, "error_page.tmpl", pd)
+			err := errorPageExecute(&buf, r, "error_page.tmpl", pd)
 			if err == nil {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-store")

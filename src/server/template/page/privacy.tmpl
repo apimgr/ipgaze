@@ -165,14 +165,14 @@
       </div>
       {{ if .CSRFToken }}
       <!-- POST form works with zero JS - the server sets/clears the ccpa_opt_out cookie and redirects back; app.js intercepts to skip the reload -->
-      <form method="post" action="/server/ccpa">
+      <form method="post" action="{{path "/server/ccpa"}}">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="choice" value="opt-in">
         <button type="submit" class="btn btn-secondary">{{t .Lang "privacy.ccpa_opt_back_in"}}</button>
       </form>
       {{ end }}
       {{ else if .CSRFToken }}
-      <form method="post" action="/server/ccpa">
+      <form method="post" action="{{path "/server/ccpa"}}">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="choice" value="opt-out">
         <button type="submit" class="btn btn-primary">{{t .Lang "privacy.ccpa_do_not_sell"}}</button>
@@ -187,6 +187,6 @@
   <!-- Contact -->
   <section id="contact" class="section-card" aria-labelledby="privacy-section-11">
     <h2 id="privacy-section-11">{{t .Lang "privacy.contact_us"}}</h2>
-    <p><a href="/server/security">{{t .Lang "security.title"}}</a></p>
+    <p><a href="{{path "/server/security"}}">{{t .Lang "security.title"}}</a></p>
   </section>
 {{end}}

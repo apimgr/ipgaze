@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/blocklist"
@@ -164,7 +168,10 @@ type Server struct {
 	publicIP   string
 	publicIPMu sync.RWMutex
 	// logManager writes to per-category log files (AI.md PART 11).
-	logManager *applog.Manager
+	logManager   *applog.Manager
+	reportIPMu   sync.Mutex
+	reportIPDay  string
+	reportIPSalt [32]byte
 	// emailMgr sends contact-form/notification email once SMTP is configured
 	// (AI.md PART 12); nil means email delivery is disabled.
 	emailMgr *email.EmailManager
@@ -179,7 +186,8 @@ type Server struct {
 	// reqStats tracks always-on request counters for the healthz stats block (PART 13).
 	reqStats *requestStats
 	// cacheBackend is the configured cache.Cache used for the checks.cache probe (PART 9/13).
-	cacheBackend cacheBackendPinger
+	cacheBackend            cacheBackendPinger
+	cacheStartupUnavailable atomic.Bool
 	// ownerTokenCache stores short-lived token-hash lookup results (AI.md PART 9).
 	ownerTokenCache ownerTokenLookupCache
 	// diskUsageFunc reports free bytes and used-percent for DataDir, used for checks.disk (PART 13).
@@ -258,7 +266,7 @@ const versionCookieName = "ipgaze_build"
 // response, so the purge is naturally one-shot; a first-ever visit (no
 // cookie) never purges. Call only from HTML response paths — never for
 // static, API, or /sw.js/manifest.json responses.
-func applyVersionPurge(w http.ResponseWriter, r *http.Request, stamp string) {
+func applyVersionPurge(w http.ResponseWriter, r *http.Request, stamp string, trust *netutil.TrustResolver) {
 	if r.Method != http.MethodGet {
 		return
 	}
@@ -277,7 +285,7 @@ func applyVersionPurge(w http.ResponseWriter, r *http.Request, stamp string) {
 		Value:    stamp,
 		Path:     "/",
 		MaxAge:   31536000,
-		Secure:   true,
+		Secure:   !netutil.IsI2PRequest(r, trust),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -328,6 +336,7 @@ func (s *Server) ReloadRuntimeConfig(cfg *config.AppConfig, baseURL string) {
 	defer s.handlerMu.Unlock()
 	s.SetConfig(cfg)
 	s.BaseURL = baseURL
+	s.getTrust().SetBaseURLPath(baseURL)
 	s.HealthzRootEnabled = cfg.Server.Healthz.Root.Enabled
 	s.SetOperatorToken(cfg.Server.Token)
 	s.SetMetricsConfig(cfg.Server.Metrics)
@@ -521,6 +530,31 @@ func (s *Server) findOwnerToken(rawToken string) (tokenID string, ownerID string
 	return "", "", "", false
 }
 
+func (s *Server) existingOwnerTokenPrefix(rawToken string) string {
+	if len(rawToken) != len("own_")+32 || !strings.HasPrefix(rawToken, "own_") {
+		return ""
+	}
+	db := s.database()
+	if db == nil {
+		return ""
+	}
+	var found int
+	if db.QueryRowContext(context.Background(), `SELECT 1 FROM api_tokens WHERE token_prefix = ? AND owner_id <> 'system' LIMIT 1`, rawToken[:12]).Scan(&found) != nil {
+		return ""
+	}
+	return rawToken[:12]
+}
+
+func writeAuthRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {
+	if retryAfter < time.Second {
+		retryAfter = time.Second
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	writeRateLimitedBody(w, i18n.T(i18n.WithLang(r.Context(), i18n.DetectLocale(r)), "errors.rate_limited"))
+}
+
 func (s *Server) auditRejectedCLIToken(r *http.Request, rawToken string) {
 	if r == nil || s.logManager == nil || !httputil.IsOurCliClient(r.UserAgent()) {
 		return
@@ -663,6 +697,9 @@ func (s *Server) SetDB(db *dbstore.Store) {
 		s.activeHandler = s.buildHandler()
 	}
 	s.handlerMu.Unlock()
+	if s.reqStats != nil {
+		s.reqStats.attachStore(db)
+	}
 }
 
 func (s *Server) database() *dbstore.Store {
@@ -688,6 +725,16 @@ func (s *Server) SetCacheBackend(c cacheBackendPinger) {
 		counter, _ := c.(rateLimitWindowCounter)
 		s.rateLimiter.SetWindowCounter(counter)
 	}
+}
+
+// SetCacheStartupUnavailable records that the configured external cache could
+// not initialize and the in-process fallback is serving requests.
+func (s *Server) SetCacheStartupUnavailable(unavailable bool) {
+	s.cacheStartupUnavailable.Store(unavailable)
+}
+
+func (s *Server) cacheFallbackActive() bool {
+	return s.cacheStartupUnavailable.Load() || s.rateLimiter != nil && s.rateLimiter.CacheFallbackActive()
 }
 
 // SetDiskUsageFunc attaches the platform disk-space helper (see
@@ -989,7 +1036,7 @@ func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appErro
 	w.Header().Set("ETag", `"`+s.AssetStamp()+`"`)
 	// Version-change purge (AI.md PART 9): evict a stale browser cache/service
 	// worker in one shot when the client's build cookie disagrees with this build.
-	applyVersionPurge(w, r, s.AssetStamp())
+	applyVersionPurge(w, r, s.AssetStamp(), s.getTrust())
 	_, _ = w.Write(body.Bytes())
 	return nil
 }
@@ -1185,9 +1232,12 @@ func (s *Server) getTrust() *netutil.TrustResolver {
 		return s.trust
 	}
 	if s.config == nil {
-		return netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+		tr := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+		tr.SetBaseURLPath(s.BaseURL)
+		return tr
 	}
 	tr := netutil.NewTrustResolver(s.config.Server.TrustedProxies, "")
+	tr.SetBaseURLPath(s.BaseURL)
 	if s.TorStatus != nil && s.TorStatus.IsAvailable() && s.TorStatus.IsRunning() {
 		tr.OnionAddress = s.TorStatus.GetHostname()
 	}
@@ -1198,6 +1248,9 @@ func (s *Server) getTrust() *netutil.TrustResolver {
 // Must be called before Handler() to ensure DNS caching and listen-CIDR auto-trust are active.
 func (s *Server) SetTrust(tr *netutil.TrustResolver) {
 	s.trust = tr
+	if tr != nil {
+		tr.SetBaseURLPath(s.BaseURL)
+	}
 }
 
 // Handler builds and activates the fully wired router, then returns a stable
@@ -1238,11 +1291,11 @@ func (s *Server) buildHandler() http.Handler {
 	// 5. Allowlist → 6. Blocklist → 7. RateLimit → 8. GeoIP →
 	// 9. Auth (N/A — public API, no auth) → 10. Logging
 	// + Metrics, Lang, CSRF follow Logging
-	// Recover is outermost so it catches a panic anywhere downstream (AI.md
+	// Recover is outermost within the router so it catches a panic downstream (AI.md
 	// PART 9 backend guaranteed-response rule — the mirror of the service
 	// worker's guaranteed-Response rule).
-	r.Use(StripI2PHeadersMiddleware)
 	r.Use(RecoverMiddleware(s.logManager))
+	r.Use(StripI2PHeadersMiddleware)
 	// AI.md PART 11 classifies GET and HEAD together as the read endpoint class,
 	// and RFC 9110 requires every general-purpose server to answer HEAD wherever
 	// it answers GET. chi matches methods exactly, so without this a HEAD on a
@@ -1285,7 +1338,6 @@ func (s *Server) buildHandler() http.Handler {
 	r.Use(LoggingMiddleware(s.getTrust(), s.logManager, s.config != nil && s.config.IsDebug()))
 	r.Use(s.debugBodyLoggingMiddleware)
 	r.Use(s.metricsMiddleware)
-	r.Use(s.statsMiddleware)
 	r.Use(LangMiddleware)
 	// CSRF protection per AI.md PART 16: double-submit cookie pattern, exempt API webhooks.
 	csrfCfg := DefaultCSRFConfig()
@@ -1314,6 +1366,7 @@ func (s *Server) buildHandler() http.Handler {
 	if s.SpecialHandler == nil {
 		s.SpecialHandler = handler.NewSpecialHandler("")
 	}
+	s.SpecialHandler.BaseURLPath = s.BaseURL
 	// Embed the running build's commit into the service worker cache name
 	// (AI.md PART 16 "Cache Versioning & Updates") so browsers reliably
 	// detect deploys instead of requiring a manual cache clear.
@@ -1390,6 +1443,10 @@ func (s *Server) buildHandler() http.Handler {
 	s.HealthHandler.DB = s.database()
 	s.HealthHandler.TorStatus = s.TorStatus
 	s.HealthHandler.I2PStatus = s.I2PStatus
+	if s.config != nil {
+		s.HealthHandler.TorExpose = s.config.Server.Tor.Expose
+		s.HealthHandler.I2PExpose = s.config.Server.I2P.Expose
+	}
 	if s.sched != nil {
 		s.HealthHandler.Scheduler = s.sched
 	}
@@ -1400,11 +1457,14 @@ func (s *Server) buildHandler() http.Handler {
 	s.HealthHandler.DiskPath = s.DataDir
 	s.HealthHandler.DiskUsage = s.diskUsageFunc
 	if s.cacheBackend != nil {
-		s.HealthHandler.CachePing = s.cacheBackend.Ping
+		s.HealthHandler.CachePing = func(ctx context.Context) error {
+			if s.cacheStartupUnavailable.Load() {
+				return errors.New("configured cache backend is unavailable")
+			}
+			return s.cacheBackend.Ping(ctx)
+		}
 	}
-	if s.rateLimiter != nil {
-		s.HealthHandler.CacheFallback = s.rateLimiter.CacheFallbackActive
-	}
+	s.HealthHandler.CacheFallback = s.cacheFallbackActive
 	s.HealthHandler.Stats = s.HealthStats
 	// Project identity and GeoIP status for the health response (AI.md PART 13:
 	// project.* from branding config; GeoIP is always active.
@@ -1430,7 +1490,7 @@ func (s *Server) buildHandler() http.Handler {
 
 	// PUBLIC /server/* routes (per AI.md PART 17 - Standard Pages)
 	if s.PagesHandler == nil {
-		s.PagesHandler = handler.NewPagesHandler(s.Version, s.BuildDate, s.getTrust(), NewPageRenderer(s.AssetStamp()))
+		s.PagesHandler = handler.NewPagesHandler(s.Version, s.BuildDate, s.getTrust(), NewPageRenderer(s.AssetStamp(), s.getTrust()))
 	}
 	// Inject the single theme-detection implementation (theme.go) so
 	// NewPageData resolves the theme cookie the same way DefaultHandler
@@ -1518,12 +1578,12 @@ func (s *Server) buildHandler() http.Handler {
 		s.PagesHandler.PGPFingerprint = s.SpecialHandler.PGPFingerprint
 	}
 	// Wire healthz template renderer — must happen after PagesHandler is set up.
-	s.HealthHandler.Render = NewPageRenderer(s.AssetStamp())
+	s.HealthHandler.Render = NewPageRenderer(s.AssetStamp(), s.getTrust())
 	s.HealthHandler.PageDataFunc = s.PagesHandler.NewPageData
 	// Wire the themed error-page renderer (AI.md PART 16 "Error Pages (MUST
 	// Match Theme)") — must happen after PagesHandler is set up, mirrors the
 	// DetectTheme/HealthHandler.Render injection above; see error.go.
-	errorPageExecute = NewTemplateExecutor(s.AssetStamp())
+	errorPageExecute = NewTemplateExecutor(s.AssetStamp(), s.getTrust())
 	// appHandler is a bare function type with no server state, so the log
 	// Manager for error.log's 5xx records is injected the same way
 	// (AI.md PART 11 "Log Files").
@@ -1609,7 +1669,7 @@ func (s *Server) buildHandler() http.Handler {
 
 	// Apply CORS middleware per AI.md spec
 	// Uses github.com/rs/cors with configuration from server.yml.
-	// When tor.onion_address is set it is added to the allow-list automatically (AI.md PART 12).
+	// The live Tor hostname is added to the allow-list automatically (AI.md PART 12).
 	var h http.Handler = r
 	corsOrigin := config.GetCORS()
 	explicitOrigins := map[string]struct{}{}
@@ -1689,7 +1749,98 @@ func (s *Server) buildHandler() http.Handler {
 		}
 	}
 
-	return h
+	if s.HealthHandler != nil {
+		s.HealthHandler.RefreshCoreChecks()
+	}
+	return baseURLPrefixMiddleware(h, s.getTrust())
+}
+
+func baseURLPrefixMiddleware(next http.Handler, trust *netutil.TrustResolver) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prefix := netutil.BaseURLPath(r, trust)
+		w = &baseURLResponseWriter{ResponseWriter: w, prefix: prefix}
+		if prefix != "/" {
+			trusted := trust != nil && trust.IsTrustedPeer(r)
+			proxyPrefix := ""
+			if trusted {
+				for _, name := range []string{"X-Forwarded-Prefix", "X-Forwarded-Path", "X-Script-Name"} {
+					if value := strings.TrimSpace(r.Header.Get(name)); value != "" {
+						proxyPrefix = value
+						break
+					}
+				}
+			}
+			if proxyPrefix == "" {
+				if r.URL.Path == prefix {
+					r.URL.Path = "/"
+				} else if strings.HasPrefix(r.URL.Path, prefix+"/") {
+					r.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
+				} else {
+					http.NotFound(w, r)
+					return
+				}
+			} else if r.URL.Path == prefix {
+				r.URL.Path = "/"
+			} else if strings.HasPrefix(r.URL.Path, prefix+"/") {
+				r.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type baseURLResponseWriter struct {
+	http.ResponseWriter
+	prefix string
+	wrote  bool
+}
+
+func (w *baseURLResponseWriter) WriteHeader(status int) {
+	if w.wrote {
+		return
+	}
+	w.wrote = true
+	location := w.Header().Get("Location")
+	if w.prefix != "/" && strings.HasPrefix(location, "/") && !strings.HasPrefix(location, "//") && location != w.prefix && !strings.HasPrefix(location, w.prefix+"/") {
+		w.Header().Set("Location", w.prefix+"/"+strings.TrimLeft(location, "/"))
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *baseURLResponseWriter) Write(body []byte) (int, error) {
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (w *baseURLResponseWriter) Flush() {
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *baseURLResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("response writer does not support hijacking")
+	}
+	return hijacker.Hijack()
+}
+
+func (w *baseURLResponseWriter) Push(target string, options *http.PushOptions) error {
+	pusher, ok := w.ResponseWriter.(http.Pusher)
+	if !ok {
+		return http.ErrNotSupported
+	}
+	return pusher.Push(target, options)
+}
+
+func (w *baseURLResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func learnTrustedProxyCORSOrigins(next http.Handler, trust *netutil.TrustResolver, learned *sync.Map) http.Handler {
@@ -2080,7 +2231,12 @@ func (s *Server) authCheckHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if kind == "" {
 		if s.rateLimiter != nil {
-			s.rateLimiter.RecordAuthFailure(clientIP)
+			prefix := s.existingOwnerTokenPrefix(rawToken)
+			if blocked, retryAfter := s.rateLimiter.AuthFailureBudgetBlocked(prefix); blocked {
+				writeAuthRateLimited(w, r, retryAfter)
+				return
+			}
+			s.rateLimiter.RecordAuthFailure(clientIP, prefix)
 		}
 		smetrics.RecordAuthAttempt("api_token", "failure")
 		s.logManager.WriteAuthFailure(sanitizeLogValue(clientIP), sanitizeLogValue(r.URL.Path), "invalid_token")
@@ -2156,21 +2312,40 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 		}
 
 		if s.logManager != nil {
+			loggedIP := s.browserReportLogIP(clientIP)
 			nonCSPCount := 0
 			for _, report := range reports {
 				if blockedURI, directive, ok := cspReportFields(report); ok {
-					s.logManager.WriteSecurity("security.csp_violation blocked_uri="+blockedURI+" violated_directive="+directive, clientIP)
+					s.logManager.WriteSecurity("security.csp_violation blocked_uri="+blockedURI+" violated_directive="+directive, loggedIP)
 					continue
 				}
 				nonCSPCount++
 			}
 			if nonCSPCount > 0 {
-				s.logManager.WriteSecurity(fmt.Sprintf("security.browser_report route=%s media_type=%s report_count=%d", currentReportType, mediaType, nonCSPCount), clientIP)
+				s.logManager.WriteSecurity(fmt.Sprintf("security.browser_report route=%s media_type=%s report_count=%d", currentReportType, mediaType, nonCSPCount), loggedIP)
 			}
 		}
 
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (s *Server) browserReportLogIP(clientIP string) string {
+	if s.config != nil && !s.config.Server.Privacy.HashReportIPs {
+		return clientIP
+	}
+	day := time.Now().UTC().Format("2006-01-02")
+	s.reportIPMu.Lock()
+	defer s.reportIPMu.Unlock()
+	if s.reportIPDay != day {
+		if _, err := cryptorand.Read(s.reportIPSalt[:]); err != nil {
+			return "redacted"
+		}
+		s.reportIPDay = day
+	}
+	mac := hmac.New(sha256.New, s.reportIPSalt[:])
+	_, _ = mac.Write([]byte(clientIP))
+	return "sha256:" + hex.EncodeToString(mac.Sum(nil))
 }
 
 func decodeBrowserReports(body []byte, mediaType string) (bool, []map[string]any) {

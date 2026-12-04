@@ -47,18 +47,34 @@ type Config struct {
 }
 
 type serverRuntime struct {
-	httpServer       *http.Server
-	httpsServer      *http.Server
-	httpHub          *netutil.ListenerHub
-	httpsHub         *netutil.ListenerHub
-	errChan          <-chan error
-	onReady          func()
-	onLogReopen      func()
-	onStatusDump     func()
-	onShutdown       func(error)
-	markShuttingDown func()
-	cleanup          func(context.Context) error
-	restartRequested <-chan struct{}
+	httpServer         *http.Server
+	httpsServer        *http.Server
+	currentHTTPServer  func() *http.Server
+	currentHTTPSServer func() *http.Server
+	httpHub            *netutil.ListenerHub
+	httpsHub           *netutil.ListenerHub
+	errChan            <-chan error
+	onReady            func()
+	onLogReopen        func()
+	onStatusDump       func()
+	onShutdown         func(error)
+	markShuttingDown   func()
+	cleanup            func(context.Context) error
+	restartRequested   <-chan struct{}
+}
+
+func (r *serverRuntime) activeHTTPServer() *http.Server {
+	if r.currentHTTPServer != nil {
+		return r.currentHTTPServer()
+	}
+	return r.httpServer
+}
+
+func (r *serverRuntime) activeHTTPSServer() *http.Server {
+	if r.currentHTTPSServer != nil {
+		return r.currentHTTPSServer()
+	}
+	return r.httpsServer
 }
 
 // ExitCodeError carries a command exit status through the run lifecycle.
@@ -99,16 +115,9 @@ func ConfigureBuildInfo(version, commitID, buildDate, buildEpochValue, officialS
 
 // BuildConfig loads the operator configuration after main has parsed flags.
 func BuildConfig() (*Config, error) {
-	dirs := paths.GetDirectories()
-	configDir := dirs.Config
-	if configDirFlag != nil && *configDirFlag != "" {
-		configDir = *configDirFlag
-	} else if envConfig := os.Getenv("CONFIG_DIR"); envConfig != "" {
-		configDir = envConfig
-	}
-	safeDir, err := paths.SafeDirPath(configDir)
+	safeDir, _, err := configuredPrivateDirectories()
 	if err != nil {
-		return nil, fmt.Errorf("invalid config directory: %w", err)
+		return nil, err
 	}
 	appConfig, err := config.LoadConfigFromFile(filepath.Join(safeDir, "server.yml"))
 	if err != nil {
@@ -142,7 +151,7 @@ func HandleEarlyFlags(binaryName string) bool {
 		return true
 	}
 	if showVersion != nil && (*showVersion || *showVersionShort) {
-		fmt.Printf("%s %s\n", binaryName, Version)
+		fmt.Printf("%s\n", versionHeader(binaryName, Version, CommitID))
 		fmt.Printf("Built: %s\n", BuildDate)
 		fmt.Printf("Go: %s\n", runtime.Version())
 		fmt.Printf("OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
@@ -150,12 +159,28 @@ func HandleEarlyFlags(binaryName string) bool {
 	}
 	if shellCmd != nil && *shellCmd != "" {
 		if err := handleShellCommand(*shellCmd, binaryName, OutputLanguage()); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", binaryName, err)
+			fmt.Fprintln(os.Stderr, earlyUsageErrorMessage(binaryName, OutputLanguage(), err))
 			os.Exit(ExitCode(err, 1))
 		}
 		return true
 	}
 	return false
+}
+
+func earlyUsageErrorMessage(binaryName, language string, err error) string {
+	message := fmt.Sprintf("%s: %v", binaryName, err)
+	if ExitCode(err, 1) == exUsage {
+		message += "\n" + i18n.TranslateFormat(language, "cli.usage_hint", "binary", binaryName)
+	}
+	return message
+}
+
+func versionHeader(binaryName, version, commitID string) string {
+	shortCommit := strings.TrimSpace(commitID)
+	if len(shortCommit) > 7 {
+		shortCommit = shortCommit[:7]
+	}
+	return fmt.Sprintf("%s %s (%s)", binaryName, version, shortCommit)
 }
 
 // HandleCommandHelp prints command-specific help without loading configuration
@@ -182,17 +207,11 @@ func HandleCommandHelp(args []string, binaryName string) bool {
 }
 
 func readConfiguredServerLanguage() string {
-	configDir := paths.GetDirectories().Config
-	if configDirFlag != nil && *configDirFlag != "" {
-		configDir = *configDirFlag
-	} else if envConfigDir := os.Getenv("CONFIG_DIR"); envConfigDir != "" {
-		configDir = envConfigDir
-	}
-	safeDir, err := paths.SafeDirPath(configDir)
+	configDir, _, err := configuredPrivateDirectories()
 	if err != nil {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(safeDir, "server.yml"))
+	data, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
 	if err != nil {
 		return ""
 	}
@@ -203,6 +222,34 @@ func readConfiguredServerLanguage() string {
 		return ""
 	}
 	return languageConfig.Lang
+}
+
+func configuredPrivateDirectories() (string, string, error) {
+	dirs := paths.GetDirectories()
+	configDir := dirs.Config
+	if configDirFlag != nil && *configDirFlag != "" {
+		configDir = *configDirFlag
+	} else if envConfigDir := os.Getenv("CONFIG_DIR"); envConfigDir != "" {
+		configDir = envConfigDir
+	}
+	safeDir, err := paths.SafeDirPath(configDir)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid config directory: %w", err)
+	}
+	dataPath := dirs.Data
+	if dataDir != nil && *dataDir != "" {
+		dataPath = *dataDir
+	} else if envData := os.Getenv("DATA_DIR"); envData != "" {
+		dataPath = envData
+	}
+	safeDataDir, err := paths.SafeDirPath(dataPath)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid data directory: %w", err)
+	}
+	if err := paths.EnforcePrivate(safeDir, safeDataDir); err != nil {
+		return "", "", fmt.Errorf("enforce private paths: %w", err)
+	}
+	return safeDir, safeDataDir, nil
 }
 
 // OutputLanguage resolves the operator CLI language before configuration errors
@@ -269,13 +316,15 @@ func run(ctx context.Context, cfg *Config) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		var shutdownErr error
-		if runtime.httpsServer != nil {
-			if err := runtime.httpsServer.Shutdown(shutdownCtx); err != nil {
+		if activeServer := runtime.activeHTTPSServer(); activeServer != nil {
+			if err := activeServer.Shutdown(shutdownCtx); err != nil {
 				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown HTTPS server: %w", err))
 			}
 		}
-		if err := runtime.httpServer.Shutdown(shutdownCtx); err != nil {
-			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown HTTP server: %w", err))
+		if activeServer := runtime.activeHTTPServer(); activeServer != nil {
+			if err := activeServer.Shutdown(shutdownCtx); err != nil {
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("shutdown HTTP server: %w", err))
+			}
 		}
 		for _, hub := range []*netutil.ListenerHub{runtime.httpsHub, runtime.httpHub} {
 			if hub != nil {

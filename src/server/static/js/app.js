@@ -9,6 +9,15 @@
 const BOOT_RECOVERY_KEY = 'ipgaze_recovered';
 const BOOT_WATCHDOG = window.setTimeout(recoverBoot, 10000);
 
+function appURL(path) {
+  const root = document.documentElement.dataset.baseurlPath || '';
+  path = String(path || '');
+  if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(path) || !root || root === '/' || path === root || path.indexOf(root + '/') === 0) {
+    return path || '/';
+  }
+  return root + '/' + path.replace(/^\/+/, '');
+}
+
 function markFirstRenderComplete() {
   window.clearTimeout(BOOT_WATCHDOG);
 }
@@ -60,18 +69,27 @@ async function recoverBoot() {
 }
 
 function showBootRecoveryError() {
-  const titleText = i18nStr('i18nBootRecoveryTitle', 'Page recovery failed');
-  const messageText = i18nStr('i18nBootRecoveryMessage', 'The page did not finish loading after browser caches were cleared. Close other tabs for this site, then reload the page.');
+  const strings = window.OFFLINE_STRINGS || {
+    title: 'Offline',
+    heading: 'You are offline',
+    message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
+    reload: 'Reload'
+  };
+  const titleText = strings.title;
   document.title = titleText;
   const body = document.createElement('body');
   const main = document.createElement('main');
   main.className = 'container';
   const heading = document.createElement('h1');
   const message = document.createElement('p');
-  heading.textContent = titleText;
-  message.textContent = messageText;
+  const reload = document.createElement('a');
+  heading.textContent = strings.heading;
+  message.textContent = strings.message;
+  reload.href = appURL('/');
+  reload.textContent = strings.reload;
   main.appendChild(heading);
   main.appendChild(message);
+  main.appendChild(reload);
   body.appendChild(main);
   if (document.body) {
     document.body.replaceWith(body);
@@ -115,13 +133,13 @@ async function apiFetch(url, opts) {
     const token = getCSRFToken();
     if (token) { opts.headers['X-CSRF-Token'] = token; }
   }
-  return fetch(url, opts);
+  return fetch(typeof url === 'string' ? appURL(url) : url, opts);
 }
 
 // apiGet performs a GET request; no CSRF token needed for reads.
 async function apiGet(endpoint) {
   try {
-    const response = await fetch(endpoint);
+    const response = await fetch(appURL(endpoint));
     const data = await response.json();
     if (!response.ok || !data.ok) { throw new Error(data.error || 'HTTP ' + response.status); }
     return data;
@@ -233,14 +251,15 @@ let toastIdSeq = 0;
 const TOAST_MAX_VISIBLE = 5;
 
 // showToast enqueues a notification and returns its ID for programmatic
-// control (dismissToast). Durations come from the page's server-rendered
-// configuration; errors never auto-dismiss.
+// control (dismissToast). Durations come from the toast region's
+// server-rendered configuration; errors never auto-dismiss.
 function showToast(message, type) {
   type = type || 'info';
   if (!['success', 'error', 'warning', 'info'].includes(type)) { type = 'info'; }
+  const container = getToastContainer();
   const configuredSeconds = Number(type === 'warning'
-    ? (document.body.dataset.toastWarningDuration === undefined ? 5 : document.body.dataset.toastWarningDuration)
-    : (document.body.dataset.toastDuration === undefined ? 3 : document.body.dataset.toastDuration));
+    ? (container.dataset.toastWarningDuration === undefined ? 5 : container.dataset.toastWarningDuration)
+    : (container.dataset.toastDuration === undefined ? 3 : container.dataset.toastDuration));
   const duration = type === 'error' || !Number.isFinite(configuredSeconds) || configuredSeconds <= 0
     ? 0
     : configuredSeconds * 1000;
@@ -444,7 +463,7 @@ function fallbackCopy(text, onSuccess) {
 // "ONE file only"). initWidget() no-ops on any other page (elements absent).
 // ============================================================================
 
-var landingWidgetState = { commandBox: null, commandCopy: null, widgetContainer: null, widgetBox: null, portInput: null, path: '', ipQuery: '', portQuery: '' };
+var landingWidgetState = { commandBox: null, commandCopy: null, widgetContainer: null, widgetBox: null, widgetSelect: null, portInput: null, portInputGroup: null, path: '', ipQuery: '', portQuery: '' };
 
 function landingDisplayValue(value, notAvailable) {
   return value === undefined || value === null || value === '' ? notAvailable : value;
@@ -460,11 +479,11 @@ function landingSetCommandStr(host, notAvailable) {
   return url;
 }
 
-function landingChangeInput(input, button, host, data, jsonObj, notAvailable) {
+function landingChangeInput(input, host, data, jsonObj, notAvailable) {
   var s = landingWidgetState;
   s.path = input;
   s.portQuery = '';
-  s.portInput.hidden = true;
+  s.portInputGroup.hidden = true;
   switch (s.path) {
   case 'json':
     s.widgetBox.innerText = jsonObj;
@@ -473,7 +492,7 @@ function landingChangeInput(input, button, host, data, jsonObj, notAvailable) {
     s.widgetBox.innerText = landingDisplayValue(data.country_iso, notAvailable);
     break;
   case 'port': {
-    s.portInput.hidden = false;
+    s.portInputGroup.hidden = false;
     s.widgetBox.innerText = '{}';
     landingUpdatePort(s.portInput.value, host, notAvailable);
     break;
@@ -487,10 +506,6 @@ function landingChangeInput(input, button, host, data, jsonObj, notAvailable) {
   }
   landingSetCommandStr(host, notAvailable);
 
-  if (button) {
-    document.querySelectorAll('[data-js-widget]').forEach(function(btn) { btn.setAttribute('aria-pressed', 'false'); });
-    button.setAttribute('aria-pressed', 'true');
-  }
 }
 
 function landingNavigate(host, notAvailable) {
@@ -505,41 +520,41 @@ function landingUpdatePort(value, host, notAvailable) {
 function landingUpdateIP(value, host, data, jsonObj, notAvailable) {
   landingWidgetState.ipQuery = '?ip=' + encodeURIComponent(value);
   landingSetCommandStr(host, notAvailable);
-  var defaultWidget = document.body.dataset.widget || 'ip';
-  var defaultButton = Array.from(document.querySelectorAll('[data-js-widget]')).find(function(btn) {
-    return btn.dataset.widget === defaultWidget;
-  });
-  landingChangeInput(defaultWidget, defaultButton || null, host, data, jsonObj, notAvailable);
+  landingChangeInput(landingWidgetState.widgetSelect.value, host, data, jsonObj, notAvailable);
 }
 
 function initWidget() {
   var s = landingWidgetState;
+  var widget = document.querySelector('[data-js-landing-widget]');
+  if (!widget) { return; }
   s.commandBox = document.getElementById('command');
   s.commandCopy = document.querySelector('[data-copy-command]');
   s.widgetContainer = document.getElementById('output');
   s.widgetBox = s.widgetContainer && s.widgetContainer.querySelector('pre > code');
-  s.portInput = document.getElementById('portInput');
-  if (!s.commandBox || !s.widgetContainer || !s.widgetBox || !s.portInput) { return; }
+  s.portInput = widget.querySelector('#portInput');
+  s.portInputGroup = widget.querySelector('#portInputGroup');
+  s.widgetSelect = widget.querySelector('#widget-select');
+  var jsonTemplate = widget.querySelector('[data-js-widget-json]');
+  var unavailableText = widget.querySelector('[data-js-widget-unavailable]');
+  if (!s.commandBox || !s.widgetContainer || !s.widgetBox || !s.portInput || !s.portInputGroup || !s.widgetSelect || !jsonTemplate || !unavailableText) { return; }
 
   document.querySelectorAll('[data-js-controls]').forEach(function(control) { control.hidden = false; });
   s.widgetContainer.hidden = false;
-  var ipInput = document.getElementById('ipInput');
+  var ipInput = widget.querySelector('#ipInput');
   if (ipInput) { ipInput.hidden = false; }
-  var openBtn = document.getElementById('widget-open');
+  var openBtn = widget.querySelector('#widget-open');
   if (openBtn) { openBtn.hidden = false; }
 
-  var host = document.body.dataset.host || '';
-  var jsonObj = document.body.dataset.json || '{}';
+  var host = widget.dataset.baseUrl || '';
+  var jsonObj = jsonTemplate.content.textContent || '{}';
   var data = JSON.parse(jsonObj);
-  var notAvailable = document.body.dataset.na || '';
+  var notAvailable = unavailableText.textContent;
 
-  document.querySelectorAll('[data-js-widget]').forEach(function(btn) {
-    btn.addEventListener('click', function() { landingChangeInput(btn.dataset.widget, btn, host, data, jsonObj, notAvailable); });
-  });
+  s.widgetSelect.addEventListener('change', function() { landingChangeInput(s.widgetSelect.value, host, data, jsonObj, notAvailable); });
   s.portInput.addEventListener('change', function() { landingUpdatePort(s.portInput.value, host, notAvailable); });
   if (openBtn) { openBtn.addEventListener('click', function() { landingNavigate(host, notAvailable); }); }
   if (ipInput) { ipInput.addEventListener('keyup', function() { landingUpdateIP(ipInput.value, host, data, jsonObj, notAvailable); }); }
-  landingChangeInput('ip', null, host, data, jsonObj, notAvailable);
+  landingChangeInput(s.widgetSelect.value, host, data, jsonObj, notAvailable);
 }
 
 // ============================================================================
@@ -591,44 +606,24 @@ window.addEventListener('online', hideOfflineIndicator);
 // ============================================================================
 
 var deferredInstallPrompt = null;
-
-// AI.md PART 16 "isInstalledPWA": standalone display-mode covers desktop/
-// Android; navigator.standalone covers iOS Safari, which never fires
-// beforeinstallprompt at all.
-function isInstalledPWA() {
-  return window.matchMedia('(display-mode: standalone)').matches
-    || window.navigator.standalone === true;
+var installAction = document.querySelector('[data-install-action]');
+if (installAction) {
+  window.addEventListener('beforeinstallprompt', function(event) {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    installAction.hidden = false;
+  });
+  window.addEventListener('appinstalled', function() {
+    deferredInstallPrompt = null;
+    installAction.hidden = true;
+  });
+  installAction.addEventListener('click', function() {
+    if (!deferredInstallPrompt) { return; }
+    deferredInstallPrompt.prompt();
+    deferredInstallPrompt = null;
+    installAction.hidden = true;
+  });
 }
-
-function hideInstallButton() {
-  const btn = document.getElementById('pwa-install-btn');
-  if (btn) { btn.hidden = true; }
-}
-
-window.addEventListener('beforeinstallprompt', function(e) {
-  e.preventDefault();
-  deferredInstallPrompt = e;
-  if (isInstalledPWA()) { return; }
-  const btn = document.getElementById('pwa-install-btn');
-  if (btn) { btn.hidden = false; }
-});
-
-window.addEventListener('appinstalled', function() {
-  deferredInstallPrompt = null;
-  hideInstallButton();
-});
-
-// AI.md PART 16 "iOS-Specific Considerations": iOS Safari never fires
-// beforeinstallprompt, so the install button must be revealed manually and
-// its click routed to the instructions modal instead of prompt().
-var isIOSDevice = /iPad|iPhone|iPod/.test(navigator.userAgent);
-
-document.addEventListener('DOMContentLoaded', function() {
-  if (isIOSDevice && !isInstalledPWA()) {
-    const btn = document.getElementById('pwa-install-btn');
-    if (btn) { btn.hidden = false; }
-  }
-});
 
 // ============================================================================
 // Submit button behavior — AI.md PART 16 "Buttons": disable immediately on
@@ -675,6 +670,8 @@ document.addEventListener('DOMContentLoaded', function() {
   initCopyButtons();
   initThemeToggleForms();
   initSiteBannerDismiss();
+  initDocumentationAssets();
+  initMapTile();
 
   document.addEventListener('click', function(e) {
     const btn = e.target.closest('[data-action]');
@@ -683,18 +680,6 @@ document.addEventListener('DOMContentLoaded', function() {
     case 'cookie-preferences':
       e.preventDefault();
       openModal('cookie-preferences-modal');
-      break;
-    case 'pwa-install':
-      e.preventDefault();
-      if (deferredInstallPrompt) {
-        deferredInstallPrompt.prompt();
-        deferredInstallPrompt.userChoice.then(function() {
-          deferredInstallPrompt = null;
-          hideInstallButton();
-        });
-      } else if (isIOSDevice) {
-        openModal('pwa-ios-install-modal');
-      }
       break;
     case 'back':
       e.preventDefault();
@@ -715,42 +700,65 @@ document.addEventListener('DOMContentLoaded', function() {
 
   initHealthzCountdown();
   initIndeterminateCheckboxes();
-  initNavToggleAria();
   initWidget();
 });
+
+function initMapTile() {
+  const preview = document.querySelector('.map-preview[data-map-status="loading"]');
+  const tile = preview && preview.querySelector('[data-js-map-tile]');
+  if (!preview || !tile) { return; }
+
+  const setLoaded = () => { preview.dataset.mapStatus = 'loaded'; };
+  const setUnavailable = () => {
+    preview.dataset.mapStatus = 'unavailable';
+    tile.hidden = true;
+  };
+
+  tile.addEventListener('load', setLoaded, { once: true });
+  tile.addEventListener('error', setUnavailable, { once: true });
+  if (tile.complete) {
+    if (tile.naturalWidth > 0) { setLoaded(); } else { setUnavailable(); }
+  }
+}
+
+function initDocumentationAssets() {
+  const graphiql = document.getElementById('graphiql');
+  const swagger = document.getElementById('swagger-ui');
+  if (graphiql) {
+    loadScriptsInOrder([
+      graphiql.dataset.scriptReact,
+      graphiql.dataset.scriptReactDom,
+      graphiql.dataset.scriptGraphiql,
+      graphiql.dataset.scriptPage
+    ]);
+  } else if (swagger) {
+    loadScriptsInOrder([
+      swagger.dataset.scriptSwagger,
+      swagger.dataset.scriptPreset,
+      swagger.dataset.scriptPage
+    ]);
+  }
+}
+
+function loadScriptsInOrder(urls) {
+  const queue = urls.filter(Boolean);
+  function loadNext() {
+    const url = queue.shift();
+    if (!url) { return; }
+    const script = document.createElement('script');
+    script.src = url;
+    script.async = false;
+    script.onload = loadNext;
+    script.onerror = loadNext;
+    document.head.appendChild(script);
+  }
+  loadNext();
+}
 
 function initIndeterminateCheckboxes() {
   document.querySelectorAll('input[type="checkbox"][data-indeterminate]').forEach(function(checkbox) {
     checkbox.indeterminate = true;
   });
-}
-
-// initNavToggleAria keeps aria-expanded on the CSS-only mobile nav checkbox
-// in sync with its checked state (the checkbox itself drives the panel via
-// pure CSS; this only mirrors state for assistive tech).
-function initNavToggleAria() {
-  const cb = document.getElementById('nav-toggle');
-  if (!cb) { return; }
-  const panel = document.getElementById('nav-panel');
-  const sync = function() {
-    cb.setAttribute('aria-expanded', cb.checked ? 'true' : 'false');
-    if (panel) { panel.inert = !cb.checked; }
-  };
-  cb.addEventListener('change', sync);
-  document.addEventListener('keydown', function(event) {
-    if (event.key !== 'Escape' || !cb.checked) { return; }
-    cb.checked = false;
-    sync();
-    const toggle = document.querySelector('.nav-burger');
-    if (toggle) { toggle.focus(); }
-  });
-  document.querySelectorAll('#nav-panel a').forEach(function(link) {
-    link.addEventListener('click', function() {
-      cb.checked = false;
-      sync();
-    });
-  });
-  sync();
 }
 
 // initHealthzCountdown enables the optional health page refresh enhancement.
@@ -819,7 +827,9 @@ function showUpdateNotification(worker, registration) {
   banner.appendChild(bText);
   banner.appendChild(bNow);
   banner.appendChild(bLater);
-  document.body.insertBefore(banner, document.body.firstChild);
+  const dock = document.querySelector('.banner-dock');
+  if (!dock) { return; }
+  dock.appendChild(banner);
   bNow.addEventListener('click', function() {
     applyServiceWorkerUpdate(worker, registration);
   });
@@ -861,10 +871,10 @@ if ('serviceWorker' in navigator) {
       title: offlineRoot.dataset.offlineTitle || 'Offline',
       heading: offlineRoot.dataset.offlineTitle || 'You are offline',
       message: offlineRoot.dataset.offlineMessage || 'Check your connection and try again.',
-      tryAgain: offlineRoot.dataset.offlineTryAgain || 'Try again'
+      reload: offlineRoot.dataset.offlineTryAgain || 'Reload'
     };
     caches.open('ipgaze-offline-strings').then(function(cache) {
-      return cache.put('/offline-strings.json', new Response(JSON.stringify(window.OFFLINE_STRINGS), {
+      return cache.put(appURL('/offline-strings.json'), new Response(JSON.stringify(window.OFFLINE_STRINGS), {
         headers: { 'Content-Type': 'application/json' }
       }));
     }).catch(function() {});
@@ -879,7 +889,8 @@ if ('serviceWorker' in navigator) {
   });
 
   window.addEventListener('load', function() {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(function(reg) {
+    const basePath = document.documentElement.dataset.baseurlPath || '';
+    navigator.serviceWorker.register(appURL('/sw.js'), { scope: basePath + '/' }).then(function(reg) {
       if (reg.waiting && navigator.serviceWorker.controller) {
         showUpdateNotification(reg.waiting, reg);
       }

@@ -123,11 +123,6 @@
     <p>{{t .Lang "debug.components.popover_description"}}</p>
     <button class="btn btn-secondary" type="button" popovertarget="gallery-popover" popovertargetaction="hide">Close</button>
   </div>
-  <dialog class="modal" id="gallery-dialog" aria-labelledby="gallery-dialog-title" open>
-    <h3 id="gallery-dialog-title">{{t .Lang "debug.components.open_dialog"}}</h3>
-    <p>{{t .Lang "debug.components.dialog_description"}}</p>
-    <form method="dialog"><button class="btn btn-secondary" type="submit">Close</button></form>
-  </dialog>
 </section>
 
 <section class="section-card" aria-labelledby="gallery-table">
@@ -137,6 +132,15 @@
   <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.many_rows"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr><tr><td>{{t .Lang "debug.components.two"}}</td><td>{{t .Lang "debug.components.pending"}}</td></tr><tr><td>{{t .Lang "debug.components.three"}}</td><td>{{t .Lang "debug.components.inactive"}}</td></tr></tbody></table></div>
 </section>
 
+<section class="section-card" aria-labelledby="gallery-map-preview">
+  <h2 id="gallery-map-preview">{{t .Lang "index.map_title"}}</h2>
+  <div class="map-preview" data-map-status="loaded" role="img" aria-label="{{t .Lang "index.map_title"}}">
+    <div class="map-tile" aria-hidden="true"></div>
+    <svg class="map-marker-overlay" viewBox="0 0 256 256" aria-hidden="true" focusable="false"><circle cx="128" cy="128" r="7"/></svg>
+  </div>
+  <p><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></p>
+</section>
+
 <section class="section-card" aria-labelledby="gallery-hubs">
   <h2 id="gallery-hubs">{{t .Lang "debug.components.hubs_heading"}}</h2>
   <ul class="hub-list"><li class="hub-item"><a class="hub-link" href="#gallery-hubs"><span class="hub-title">{{t .Lang "debug.components.preferences"}}</span><span class="hub-desc">{{t .Lang "debug.components.preferences_description"}}</span></a></li></ul>
@@ -144,8 +148,8 @@
 
 <section class="section-card" aria-labelledby="gallery-other">
   <h2 id="gallery-other">{{t .Lang "debug.components.other_heading"}}</h2>
-  <header class="site-header"><span>{{t .Lang "debug.components.header"}}</span></header>
-  <footer class="site-footer"><span>{{t .Lang "debug.components.footer"}}</span></footer>
+  <div class="site-header"><span>{{t .Lang "debug.components.header"}}</span></div>
+  <div class="site-footer"><span>{{t .Lang "debug.components.footer"}}</span></div>
   <dl class="info-list"><dt class="info-label">{{t .Lang "debug.components.label"}}</dt><dd class="info-value">{{t .Lang "debug.components.value"}}</dd></dl>
   <div class="empty-state"><h3 class="empty-state-title">{{t .Lang "debug.components.no_results"}}</h3><p>{{t .Lang "debug.components.no_results_description"}}</p></div>
   <aside class="site-banner site-banner-info" role="status">{{t .Lang "debug.components.informational_banner"}}</aside>
@@ -153,4 +157,11 @@
   <span class="icon icon-lg" aria-hidden="true">●</span>
   <span class="icon icon-xl" aria-hidden="true">●</span>
 </section>
+{{end}}
+{{define "page_dialogs"}}
+<dialog class="modal" id="gallery-dialog" aria-labelledby="gallery-dialog-title" open>
+  <div class="dialog-header"><h2 id="gallery-dialog-title">{{t .Lang "debug.components.open_dialog"}}</h2></div>
+  <div class="dialog-body"><p>{{t .Lang "debug.components.dialog_description"}}</p></div>
+  <div class="dialog-actions"><form method="dialog"><button class="btn btn-secondary" type="submit">Close</button></form></div>
+</dialog>
 {{end}}

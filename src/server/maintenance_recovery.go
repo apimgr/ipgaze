@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/apimgr/ipgaze/src/config"
 )
 
 func (s *Server) maintenanceExhaustedPath() string {
@@ -63,34 +65,47 @@ func (s *Server) notifyMaintenanceRecovered() {
 		}
 		return
 	}
-	if s.emailMgr != nil && s.emailMgr.IsEnabled() && s.config != nil && s.config.Server.Contact.Admin.Email != "" {
-		appName := strings.TrimSpace(s.config.Server.Branding.Title)
-		if appName == "" {
-			appName = "IPGaze"
-		}
-		if err := s.emailMgr.SendTemplate("maintenance_recovered", []string{s.config.Server.Contact.Admin.Email}, map[string]string{
-			"app_name": appName,
-			"message":  "The operator restart restored the server. The service is healthy.",
-			"time":     time.Now().UTC().Format(time.RFC3339),
-		}); err != nil {
-			log.Printf("maintenance: recovery notification failed: %v", err)
-			return
-		}
+	if !s.sendMaintenanceRecoveredEmail("operator_restart") {
+		return
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		log.Printf("maintenance: could not clear exhausted state: %v", err)
 	}
 }
 
-func (s *Server) notifyMaintenanceEvent(event, message string) {
+func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {
 	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || s.config == nil || s.config.Server.Contact.Admin.Email == "" {
+		return true
+	}
+	appName := strings.TrimSpace(s.config.Server.Branding.Title)
+	if appName == "" {
+		appName = "IPGaze"
+	}
+	language := strings.TrimSpace(s.config.Server.I18n.DefaultLanguage)
+	if language == "" {
+		language = "en"
+	}
+	if err := s.emailMgr.SendLocalizedTemplate("maintenance_recovered", language, []string{s.config.Server.Contact.Admin.Email}, map[string]string{
+		"app_name":      appName,
+		"cause":         cause,
+		"recovery_time": time.Now().UTC().Format(time.RFC3339),
+		"status":        "healthy",
+	}); err != nil {
+		log.Printf("maintenance: recovery notification failed: %v", err)
+		return false
+	}
+	return true
+}
+
+func (s *Server) notifyMaintenanceEvent(event, message string) {
+	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || !maintenanceSecurityAlertsEnabled(s.config) || s.config.Server.Contact.Admin.Email == "" {
 		return
 	}
 	appName := strings.TrimSpace(s.config.Server.Branding.Title)
 	if appName == "" {
 		appName = "IPGaze"
 	}
-	if err := s.emailMgr.SendLocalizedTemplate("security_alert", s.config.Lang, []string{s.config.Server.Contact.Admin.Email}, map[string]string{
+	if err := s.emailMgr.SendLocalizedTemplate("security_alert", operatorEmailLanguage(s.config), []string{s.config.Server.Contact.Admin.Email}, map[string]string{
 		"app_name": appName,
 		"app_url":  s.config.Server.BaseURL,
 		"fqdn":     s.config.Server.FQDN,
@@ -101,4 +116,18 @@ func (s *Server) notifyMaintenanceEvent(event, message string) {
 	}); err != nil {
 		log.Printf("maintenance: notification %s failed: %v", event, err)
 	}
+}
+
+func maintenanceSecurityAlertsEnabled(cfg *config.AppConfig) bool {
+	return cfg != nil && cfg.Server.Notifications.Email.Events.SecurityAlert
+}
+
+func operatorEmailLanguage(cfg *config.AppConfig) string {
+	if cfg == nil {
+		return "en"
+	}
+	if language := strings.TrimSpace(cfg.Server.I18n.DefaultLanguage); language != "" {
+		return language
+	}
+	return "en"
 }

@@ -14,23 +14,24 @@ import (
 
 // IPLookupResponse represents the main IP lookup response
 type IPLookupResponse struct {
-	IP         net.IP               `json:"ip"`
-	IPDecimal  *big.Int             `json:"ip_decimal"`
-	Country    string               `json:"country,omitempty"`
-	CountryISO string               `json:"country_iso,omitempty"`
-	CountryEU  *bool                `json:"country_eu,omitempty"`
-	RegionName string               `json:"region_name,omitempty"`
-	RegionCode string               `json:"region_code,omitempty"`
-	MetroCode  uint                 `json:"metro_code,omitempty"`
-	PostalCode string               `json:"zip_code,omitempty"`
-	City       string               `json:"city,omitempty"`
-	Latitude   float64              `json:"latitude,omitempty"`
-	Longitude  float64              `json:"longitude,omitempty"`
-	Timezone   string               `json:"time_zone,omitempty"`
-	ASN        string               `json:"asn,omitempty"`
-	ASNOrg     string               `json:"asn_org,omitempty"`
-	Hostname   string               `json:"hostname,omitempty"`
-	UserAgent  *useragent.UserAgent `json:"user_agent,omitempty"`
+	IP                   net.IP               `json:"ip"`
+	IPDecimal            *big.Int             `json:"ip_decimal"`
+	Country              string               `json:"country,omitempty"`
+	CountryISO           string               `json:"country_iso,omitempty"`
+	CountryEU            *bool                `json:"country_eu,omitempty"`
+	RegionName           string               `json:"region_name,omitempty"`
+	RegionCode           string               `json:"region_code,omitempty"`
+	MetroCode            uint                 `json:"metro_code,omitempty"`
+	PostalCode           string               `json:"zip_code,omitempty"`
+	City                 string               `json:"city,omitempty"`
+	Latitude             float64              `json:"latitude,omitempty"`
+	Longitude            float64              `json:"longitude,omitempty"`
+	CoordinatesAvailable bool                 `json:"-"`
+	Timezone             string               `json:"time_zone,omitempty"`
+	ASN                  string               `json:"asn,omitempty"`
+	ASNOrg               string               `json:"asn_org,omitempty"`
+	Hostname             string               `json:"hostname,omitempty"`
+	UserAgent            *useragent.UserAgent `json:"user_agent,omitempty"`
 	// IsVPN is true when the IP is associated with a known VPN or hosting provider.
 	IsVPN *bool `json:"is_vpn,omitempty"`
 	// IsProxy is true when the IP is a known open proxy or data-center proxy.
@@ -69,10 +70,10 @@ type HealthResponse struct {
 	Version        string           `json:"version"`
 	GoVersion      string           `json:"go_version"`
 	Build          BuildInfo        `json:"build"`
-	DBType         string           `json:"db_type"`
-	DBLocality     string           `json:"db_locality"`
 	Uptime         string           `json:"uptime"`
 	Mode           string           `json:"mode"`
+	DBType         string           `json:"db_type"`
+	DBLocality     string           `json:"db_locality"`
 	Timestamp      time.Time        `json:"timestamp"`
 	Features       FeaturesInfo     `json:"features"`
 	Checks         ChecksInfo       `json:"checks"`
@@ -122,8 +123,8 @@ type TorInfo struct {
 type I2PInfo struct {
 	Enabled  bool   `json:"enabled"`
 	Running  bool   `json:"running"`
-	Status   string `json:"status"`
 	State    string `json:"state"`
+	Status   string `json:"status"`
 	Hostname string `json:"hostname"`
 	// Provider names the eepsite backend: "i2pd", "sam", or "none".
 	Provider string `json:"provider"`
@@ -133,8 +134,8 @@ type I2PInfo struct {
 type FeaturesInfo struct {
 	Tor   TorInfo   `json:"tor"`
 	I2P   I2PInfo   `json:"i2p"`
-	Cache CacheInfo `json:"cache"`
 	GeoIP string    `json:"geoip"`
+	Cache CacheInfo `json:"cache"`
 }
 
 // CacheInfo reports whether rate limiting is using its in-process fallback.

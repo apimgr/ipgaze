@@ -2,7 +2,7 @@
 {{define "title"}}{{t .Lang "preferences.sync_title"}} — {{.ProjectName}}{{end}}
 {{define "content"}}
 <header class="page-header">
-  <nav class="breadcrumb" aria-label="{{t .Lang "preferences.back_to_preferences"}}"><a href="/server/preferences">← {{t .Lang "preferences.heading"}}</a></nav>
+  <nav class="breadcrumb" aria-label="{{t .Lang "preferences.back_to_preferences"}}"><a href="{{path "/server/preferences"}}">← {{t .Lang "preferences.heading"}}</a></nav>
   <h1 class="page-title">{{t .Lang "preferences.sync_heading"}}</h1>
   <p class="page-lead">{{t .Lang "preferences.sync_intro"}}</p>
 </header>
@@ -19,7 +19,7 @@
 </section>
 <section class="section-card" aria-labelledby="preferences-sync-import">
   <h2 id="preferences-sync-import">{{t .Lang "preferences.import_paste_label"}}</h2>
-  <form method="POST" action="/server/preferences/sync">
+  <form method="POST" action="{{path "/server/preferences/sync"}}">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <div class="form-group">
       <label class="form-group-label" for="preferences-import-code">{{t .Lang "preferences.import_paste_label"}}</label>

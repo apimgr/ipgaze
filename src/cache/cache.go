@@ -230,6 +230,14 @@ type redisCache struct {
 	defaultTTL time.Duration
 }
 
+type cacheURLTLSMode uint8
+
+const (
+	cacheURLTLSUnset cacheURLTLSMode = iota
+	cacheURLTLSEnabled
+	cacheURLTLSDisabled
+)
+
 func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Duration) (Cache, error) {
 	timeout := parseDuration(cfg.Timeout, 5*time.Second)
 
@@ -244,40 +252,57 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 		WriteTimeout: timeout,
 	}
 
-	urlTLS := false
+	urlTLSMode := cacheURLTLSUnset
 	urlSkipVerify := false
 	verifySpecified := false
 	if cfg.URL != "" {
 		connectionURL := encodeRawUserinfo(cfg.URL)
 		if parsedURL, err := url.Parse(connectionURL); err == nil {
 			query := parsedURL.Query()
-			urlTLS = strings.EqualFold(parsedURL.Scheme, "rediss") || strings.EqualFold(parsedURL.Scheme, "valkeys")
+			switch strings.ToLower(parsedURL.Scheme) {
+			case "rediss", "valkeys":
+				urlTLSMode = cacheURLTLSEnabled
+			case "redis", "valkey":
+				urlTLSMode = cacheURLTLSDisabled
+			}
+			queryTLSMode := cacheURLTLSUnset
 			for key, values := range query {
 				switch strings.ToLower(key) {
-				case "tls", "encrypt":
+				case "tls":
 					if len(values) > 0 {
-						urlTLS = strings.EqualFold(values[0], "true") || values[0] == "1"
-					}
-					delete(query, key)
-				case "sslmode":
-					if len(values) > 0 {
+						if len(values) != 1 {
+							return nil, fmt.Errorf("cache: invalid TLS URL option")
+						}
 						switch strings.ToLower(values[0]) {
-						case "disable":
-							urlTLS = false
-						case "require", "verify-ca", "verify-full":
-							urlTLS = true
-							verifySpecified = strings.EqualFold(values[0], "verify-ca") || strings.EqualFold(values[0], "verify-full")
-							urlSkipVerify = false
+						case "true":
+							queryTLSMode = cacheURLTLSEnabled
+						case "false":
+							queryTLSMode = cacheURLTLSDisabled
+						default:
+							return nil, fmt.Errorf("cache: invalid TLS URL option")
 						}
 					}
 					delete(query, key)
 				case "tls_skip_verify":
 					if len(values) > 0 {
+						if len(values) != 1 {
+							return nil, fmt.Errorf("cache: invalid TLS URL option")
+						}
 						verifySpecified = true
-						urlSkipVerify = strings.EqualFold(values[0], "true") || values[0] == "1"
+						switch strings.ToLower(values[0]) {
+						case "true", "1":
+							urlSkipVerify = true
+						case "false", "0":
+							urlSkipVerify = false
+						default:
+							return nil, fmt.Errorf("cache: invalid TLS URL option")
+						}
 					}
 					delete(query, key)
 				}
+			}
+			if queryTLSMode != cacheURLTLSUnset {
+				urlTLSMode = queryTLSMode
 			}
 			parsedURL.RawQuery = query.Encode()
 			connectionURL = parsedURL.String()
@@ -293,6 +318,9 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 			return nil, fmt.Errorf("cache: invalid connection URL (credentials are omitted)")
 		}
 		opts = parsed
+		if urlTLSMode == cacheURLTLSDisabled {
+			opts.TLSConfig = nil
+		}
 		// Respect pool settings from config even when URL is used.
 		if cfg.PoolSize > 0 {
 			opts.PoolSize = cfg.PoolSize
@@ -312,16 +340,19 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 		opts.Addr = net.JoinHostPort(host, fmt.Sprintf("%d", port))
 	}
 
-	requestedTLS := cfg.TLS || opts.TLSConfig != nil || urlTLS || cfg.TLSCA != "" || cfg.TLSCert != "" || cfg.TLSKey != ""
+	requestedTLS := cfg.TLS || opts.TLSConfig != nil || cfg.TLSCA != "" || cfg.TLSCert != "" || cfg.TLSKey != ""
+	if urlTLSMode != cacheURLTLSUnset {
+		requestedTLS = urlTLSMode == cacheURLTLSEnabled
+	}
 	if requestedTLS {
 		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 		if opts.TLSConfig != nil {
 			tlsCfg = opts.TLSConfig.Clone()
 			tlsCfg.MinVersion = tls.VersionTLS12
 		}
-		if cfg.TLS || urlTLS {
+		if cfg.TLS || urlTLSMode == cacheURLTLSEnabled {
 			tlsCfg.InsecureSkipVerify = cfg.TLSSkipVerify //nolint:gosec
-			if urlTLS && !verifySpecified {
+			if urlTLSMode == cacheURLTLSEnabled && !verifySpecified {
 				tlsCfg.InsecureSkipVerify = true //nolint:gosec
 			}
 			if verifySpecified {

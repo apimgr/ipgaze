@@ -62,6 +62,16 @@ func isElevated() bool {
 	return startedElevated
 }
 
+// ownExeName returns the installed name of this process, including when an
+// operator has renamed the binary.
+func ownExeName() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return internalName
+	}
+	return filepath.Base(exe)
+}
+
 func projectTempRunsDir() (string, error) {
 	root := os.Getenv("PROJECT_TMP_DIR")
 	if root == "" {

@@ -286,6 +286,29 @@ func TestStatus_EmptyScheduler(t *testing.T) {
 	}
 }
 
+func TestSchedulerHeartbeatTracksLoop(t *testing.T) {
+	s := newTestScheduler(t)
+	if err := s.AddTask(runningTask("health_probe", "Health Probe", "@every 30s", func() error { return nil })); err != nil {
+		t.Fatalf("AddTask(health_probe): %v", err)
+	}
+	if got := s.HeartbeatMaxAge(); got != time.Minute {
+		t.Fatalf("HeartbeatMaxAge() = %v, want 1m", got)
+	}
+	if s.IsRunning() {
+		t.Fatal("scheduler reports running before Start")
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !s.IsRunning() {
+		t.Fatal("scheduler does not report running after Start")
+	}
+	heartbeat := s.LastHeartbeat()
+	if heartbeat.IsZero() || time.Since(heartbeat) > s.HeartbeatMaxAge() {
+		t.Fatalf("LastHeartbeat() = %v, want recent nonzero heartbeat", heartbeat)
+	}
+}
+
 func TestStatus_ReturnsRegisteredTasks(t *testing.T) {
 	s := newTestScheduler(t)
 

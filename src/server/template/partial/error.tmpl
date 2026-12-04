@@ -8,6 +8,6 @@
   {{if .RequestID}}
   <p>{{t .Lang "errors.request_id_label"}}: <code>{{.RequestID}}</code></p>
   {{end}}
-  <a href="/" class="btn btn-primary">← {{t .Lang "common.return_home"}}</a>
+  <a href="{{path "/"}}" class="btn btn-primary">← {{t .Lang "common.return_home"}}</a>
 </section>
 {{end}}

@@ -46,8 +46,13 @@ func (s *Server) MCPHandler() http.Handler {
 		token := mcpBearerToken(r)
 		if token == "" || !s.ValidateAPIToken(token) {
 			s.auditRejectedCLIToken(r, token)
-			if token != "" && s.rateLimiter != nil {
-				s.rateLimiter.RecordAuthFailure(s.authClientIP(r))
+			if s.rateLimiter != nil {
+				prefix := s.existingOwnerTokenPrefix(token)
+				if blocked, retryAfter := s.rateLimiter.AuthFailureBudgetBlocked(prefix); blocked {
+					writeAuthRateLimited(w, r, retryAfter)
+					return
+				}
+				s.rateLimiter.RecordAuthFailure(s.authClientIP(r), prefix)
 			}
 			s.writeMCPUnauthorized(w, r, token != "")
 			return
@@ -78,9 +83,7 @@ func (s *Server) writeMCPUnauthorized(w http.ResponseWriter, r *http.Request, in
 		message = i18n.T(ctx, "errors.token_invalid")
 	}
 	w.Header().Set("WWW-Authenticate", challenge)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	respondJSON(w, http.StatusUnauthorized, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      nil,
 		"error": map[string]any{
@@ -154,8 +157,6 @@ func (s *Server) validMCPRequestHeaders(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) writeMCPHeaderError(w http.ResponseWriter, message string, code int, data any) bool {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusBadRequest)
 	response := struct {
 		JSONRPC string `json:"jsonrpc"`
 		ID      any    `json:"id"`
@@ -168,7 +169,7 @@ func (s *Server) writeMCPHeaderError(w http.ResponseWriter, message string, code
 	response.Error.Code = code
 	response.Error.Message = message
 	response.Error.Data = data
-	_ = json.NewEncoder(w).Encode(response)
+	respondJSON(w, http.StatusBadRequest, response)
 	return false
 }
 

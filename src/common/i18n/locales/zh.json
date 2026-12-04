@@ -700,6 +700,15 @@
   },
   "pwa": {
     "install": "安装应用",
+    "install_intro": "安装 IPGaze 后，可在独立窗口中打开并添加启动图标。缓存页面可能在离线时仍可使用；IP 查询仍需要网络连接。",
+    "install_details": "安装使用浏览器内置功能，不会创建账户、使用应用商店或请求额外权限。请通过浏览器或系统常规的卸载功能移除。",
+    "install_steps_heading": "安装方法",
+    "install_chrome_edge": "Chrome 和 Edge：使用地址栏中的安装图标，或从浏览器菜单中选择“安装”。",
+    "install_safari_ios": "iOS 上的 Safari：选择“共享”，然后选择“添加到主屏幕”。",
+    "install_safari_macos": "macOS 上的 Safari：选择“文件”，然后选择“添加到程序坞”。",
+    "install_firefox_android": "Android 上的 Firefox：打开菜单并选择“安装”。",
+    "install_firefox_desktop": "桌面版 Firefox：不支持安装。",
+    "install_action": "安装",
     "installed": "应用已安装",
     "ios_install_title": "安装 {app}",
     "ios_install_step1": "点击 Safari 工具栏中的“共享”按钮。",
@@ -762,6 +771,37 @@
     },
     "minutes": {
       "other": "{count} 分钟"
+    },
+    "duration": {
+      "seconds": {
+        "other": "{count} 秒"
+      },
+      "minutes": {
+        "other": "{count} 分钟"
+      },
+      "hours": {
+        "other": "{count} 小时"
+      },
+      "days": {
+        "other": "{count} 天"
+      }
+    },
+    "size": {
+      "bytes": {
+        "other": "{count} 字节"
+      },
+      "kilobytes": {
+        "other": "{count} 千字节"
+      },
+      "megabytes": {
+        "other": "{count} 兆字节"
+      },
+      "gigabytes": {
+        "other": "{count} 吉字节"
+      },
+      "terabytes": {
+        "other": "{count} 太字节"
+      }
     }
   },
   "app": {
@@ -813,6 +853,7 @@
     "reload": "重新加载配置"
   },
   "cli": {
+    "server_help_extra": "其他服务器选项：\n  --i2p                            启用 I2P 站点（容器中默认启用）\n\n退出代码（>2）：65 数据无效；70 软件错误；71 系统错误；73 无法创建输出；74 I/O 错误；75 临时失败；77 权限被拒绝；78 配置错误。",
     "main_help": "{binary} {version} - IP 地址查询服务，提供 GeoIP 信息\n\n用法：\n  {binary} [选项]\n\n信息：\n  -h, --help                        显示帮助（每个命令都有自己的帮助）\n  -v, --version                     显示版本\n      --status                      显示服务器状态和健康状况\n\nShell 集成：\n      --shell completions [SHELL]   显示 Shell 补全\n      --shell init [SHELL]          显示 Shell 初始化命令\n      --shell --help                显示 Shell 帮助\n\n服务器配置：\n      --mode {production|development|debug}  应用模式（默认：production）\n      --config DIR                  配置目录\n      --data DIR                    数据目录\n      --cache DIR                   缓存目录\n      --log DIR                     日志目录\n      --backup DIR                  备份目录\n      --include-ssl                 在备份中包含 SSL/TLS 密钥（默认：否）\n      --include-data                在备份中包含完整数据目录（默认：否）\n      --pid FILE                    PID 文件路径\n      --address ADDR                监听地址（默认：[::]）\n      --port PORT                   监听端口（默认：随机 64xxx；容器内为 80）\n      --baseurl PATH                URL 路径前缀（默认：/）\n      --daemon                      以守护进程运行\n      --debug                       启用调试模式\n      --color {auto|yes|no}         彩色输出（默认：auto）\n      --lang CODE                   输出语言（默认：auto；支持：{locales}）\n\n服务管理：\n      --service CMD                 服务管理（详情：--service --help）\n      --maintenance CMD             维护操作（详情：--maintenance --help）\n      --update [CMD]                检查或安装更新（详情：--update --help）\n\n详细帮助：\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "用法：--maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "未知的 scheduler 命令：{command}",
@@ -893,6 +934,7 @@
     "scheduler_col_duration": "持续时间",
     "scheduler_col_details": "详情",
     "error_invalid_command": "命令行无效：{error}",
+    "usage_hint": "运行 {binary} --help 查看用法。",
     "error_load_configuration": "无法加载配置：{error}",
     "error_runtime": "ipgaze 运行失败：{error}",
     "status_port_missing": "未配置用于健康检查的服务器端口。",
@@ -1017,7 +1059,7 @@
     "secret_encryption_rotated": "加密密钥已轮换。",
     "secret_dns_reencrypted": "已使用新值重新加密 DNS-01 提供商凭据。",
     "secret_encryption_grace": "旧加密密钥仍有效 30 天。",
-    "security_help": "安全报告：\n  list [--status STATUS] - 列出元数据，不显示报告内容\n  show <tracking_id> - 显示报告元数据\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  export <tracking_id> [--output FILE] - 写出加密通知数据",
+    "security_help": "安全报告：\n  list [--status STATUS] - 列出元数据，不显示报告内容\n  show <tracking_id> - 显示报告元数据\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  export <tracking_id> [--output FILE] - 写出加密通知数据",
     "security_list_header": "跟踪 ID | 状态 | 严重程度 | 组件 | 创建时间 UTC | 更新时间 UTC",
     "security_report_details": "跟踪 ID：{tracking_id}\n状态：{status}\n严重程度：{severity}\n组件：{component}\n创建时间：{created}\n更新时间：{updated}\n研究人员备注：{comment}",
     "security_disclosure_date": "披露日期：{date}",
@@ -1026,7 +1068,7 @@
     "security_exported": "已将加密的 {encryption} 报告数据导出到 {path}。",
     "security_usage": "用法：ipgaze --maintenance security <list|show|update|export>",
     "security_show_usage": "用法：ipgaze --maintenance security show <tracking_id>",
-    "security_update_usage": "用法：ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]",
+    "security_update_usage": "用法：ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]",
     "security_export_usage": "用法：ipgaze --maintenance security export <tracking_id> [--output FILE]",
     "status_unhealthy": "健康状态 {status}：{reason}。",
     "setup_denied": "设置已完成。请直接编辑 server.yml 并重启服务器。\n如需仅限 root 的恢复或缺失配置指导，请运行：\nsudo ipgaze --maintenance setup",
@@ -1096,7 +1138,7 @@
     "shell_help": "Shell 集成命令：\n\n  completions [SHELL]   输出 shell 补全脚本\n                        支持：bash、zsh、fish、powershell、pwsh\n                        sh、dash 和 ksh 不支持可编程补全\n\n  init [SHELL]          输出 shell 初始化命令\n\n用法：\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} 不支持可编程补全，无需加载",
     "shell_unknown": "未知 shell：{shell}。支持：bash、zsh、fish、powershell、pwsh",
-    "maintenance_help": "维护命令：backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor\n\n备份：\n  --maintenance backup [file]     创建备份归档\n  --maintenance backup test       验证归档和备份的 PGP 密钥\n      --include-ssl                包含 SSL/TLS 私钥（默认排除）\n      --include-data               包含完整数据目录（默认排除）\n\n  默认内容：server.yml、server.db、template/ 和 theme/。\n  示例：{binary} --maintenance backup；{binary} --include-ssl --maintenance backup\n\n恢复：\n  --maintenance restore <file>    从备份归档恢复\n恢复前必须停止服务。CLI 不会管理服务；成功后请运行显示的启动命令。\n  部分归档会保留被排除的 SSL 密钥和数据。\n\n安全报告：\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  list 和 show 不会显示报告正文。修改需要操作员授权。\n\n邮件：\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  发送测试邮件，或预览并验证模板。需要授权。",
+    "maintenance_help": "维护命令：backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor\n\n备份：\n  --maintenance backup [file]     创建备份归档\n  --maintenance backup test       验证归档和备份的 PGP 密钥\n      --include-ssl                包含 SSL/TLS 私钥（默认排除）\n      --include-data               包含完整数据目录（默认排除）\n\n  默认内容：server.yml、server.db、template/ 和 theme/。\n  示例：{binary} --maintenance backup；{binary} --include-ssl --maintenance backup\n\n恢复：\n  --maintenance restore <file>    从备份归档恢复\n恢复前必须停止服务。CLI 不会管理服务；成功后请运行显示的启动命令。\n  部分归档会保留被排除的 SSL 密钥和数据。\n\n安全报告：\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list 和 show 不会显示报告正文。修改需要操作员授权。\n\n邮件：\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  发送测试邮件，或预览并验证模板。需要授权。",
     "maintenance_unknown": "未知维护命令：{command}",
     "maintenance_available": "可用命令：backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor",
     "backup_check_archive_exists": "归档存在",
@@ -1477,7 +1519,10 @@
       "shutdown": "服务器已停止 - {app_name}",
       "disk_low": "磁盘空间不足 - {app_name}",
       "database_error": "数据库连接问题 - {app_name}",
-      "update_staged": "更新已暂存 - {app_name}"
+      "update_staged": "更新已暂存 - {app_name}",
+      "security_report_ack": "已收到安全报告 - {app_name}",
+      "security_report_status": "安全报告状态 - {app_name}",
+      "maintenance_recovered": "维护后服务已恢复 - {app_name}"
     },
     "body": {
       "from": "发件人：{app_name}（{fqdn}）",
@@ -1494,6 +1539,18 @@
       "update_installed_heading": "更新已安装",
       "update_failed_heading": "更新失败",
       "test_heading": "测试邮件",
+      "security_report_ack_heading": "已收到安全报告",
+      "security_report_ack_intro": "我们已收到您的安全报告，并会安全地进行审核。",
+      "security_report_status_heading": "安全报告状态",
+      "security_report_status_intro": "您的安全报告状态已更改。",
+      "maintenance_recovered_heading": "维护后已恢复",
+      "maintenance_recovered_intro": "服务器运行正常，已退出维护模式。",
+      "label_tracking_id": "跟踪 ID：",
+      "label_status_link": "状态链接：",
+      "label_cause": "恢复原因：",
+      "label_recovery_time": "恢复时间：",
+      "label_status": "状态：",
+      "label_cve_id": "CVE ID：",
       "label_time": "时间：",
       "label_event": "事件：",
       "label_ip": "IP 地址：",

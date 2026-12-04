@@ -23,3 +23,17 @@ func TestDiskFreeAndUsedPercent_InvalidPath(t *testing.T) {
 		t.Error("expected error for nonexistent path")
 	}
 }
+
+func TestDiskVolumeIDDeduplicatesDirectoriesOnSameFilesystem(t *testing.T) {
+	first, err := diskVolumeID(t.TempDir())
+	if err != nil {
+		t.Fatalf("first diskVolumeID: %v", err)
+	}
+	second, err := diskVolumeID(t.TempDir())
+	if err != nil {
+		t.Fatalf("second diskVolumeID: %v", err)
+	}
+	if first != second {
+		t.Fatalf("volume IDs = %q and %q, want same filesystem ID", first, second)
+	}
+}

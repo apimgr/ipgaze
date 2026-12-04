@@ -172,6 +172,8 @@ type PageData struct {
 	LanguageName         string
 	Dir                  string
 	RequestPath          string
+	BaseURLPath          string
+	MapAllowed           bool
 	PageClass            string
 	ToastPosition        string
 	ToastDuration        int
@@ -455,6 +457,8 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		LanguageName:         nativeLanguageName(lang),
 		Dir:                  dir,
 		RequestPath:          r.URL.Path,
+		BaseURLPath:          netutil.BaseURLPath(r, h.Trust),
+		MapAllowed:           mapRequestAllowed(r, h.Trust),
 		ConsentRequired:      r.URL.Query().Get("consent_required") == "1",
 		PageClass:            pageCSSClass(r.URL.Path),
 		ToastPosition:        "top-right",
@@ -587,6 +591,14 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 	}
 	data.FooterCustomHTML = data.OperatorContents["footer"]
 	return data
+}
+
+func mapRequestAllowed(r *http.Request, trust *netutil.TrustResolver) bool {
+	host := strings.ToLower(r.Host)
+	if hostName, _, found := strings.Cut(host, ":"); found {
+		host = hostName
+	}
+	return !netutil.IsTorRequest(r, trust) && !netutil.IsI2PRequest(r, trust) && !strings.HasSuffix(host, ".onion") && !strings.HasSuffix(host, ".i2p")
 }
 
 func pageCSSClass(requestPath string) string {
@@ -1076,6 +1088,18 @@ func (h *PagesHandler) buildPrivacyResponse(r *http.Request) PrivacyResponse {
 		privacy.ThirdParty.Services = []config.ThirdPartyService{}
 		privacy.CCPA.OptOutURL = "/server/privacy#ccpa-opt-out"
 	}
+	services := make([]config.ThirdPartyService, 0, len(privacy.ThirdParty.Services)+1)
+	for _, service := range privacy.ThirdParty.Services {
+		if !strings.EqualFold(service.Name, "OpenStreetMap") {
+			services = append(services, service)
+		}
+	}
+	privacy.ThirdParty.Services = append(services, config.ThirdPartyService{
+		Name:      "OpenStreetMap",
+		Purpose:   "Display the homepage location map for available GeoIP coordinates",
+		DataSent:  "When the map tile loads, the visitor's browser IP address, origin referrer, and approximate GeoIP location are sent to OpenStreetMap",
+		PolicyURL: "https://operations.osmfoundation.org/policies/tiles/",
+	})
 	if h.Config != nil {
 		t := h.Config.Server.Tracking
 		privacy.Tracking.Enabled = t.Type != "" && t.Type != "none"
@@ -2257,6 +2281,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		return "", err
 	}
 	resolved := h.resolveContactRole("security")
+	researcherLanguage := i18n.DetectLocaleFromCookieOrHeader(r)
 	appURL := strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/")
 	statusURL := appURL + "/server/security/report/" + url.PathEscape(trackingID) + "?token=" + url.QueryEscape(accessToken)
 	ackSubject, ackBody := "", ""
@@ -2265,8 +2290,8 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		if h.Config != nil && strings.TrimSpace(h.Config.Server.Branding.Title) != "" {
 			appName = strings.TrimSpace(h.Config.Server.Branding.Title)
 		}
-		ackMessage := translateRequest(r, "security.report_email_body", "tracking_id", trackingID, "status_url", statusURL)
-		ackSubject, ackBody, err = h.EmailMgr.RenderLocalizedTemplate("security_report_ack", i18n.DetectLocale(r), map[string]string{
+		ackMessage := translateWithLocale(researcherLanguage, "security.report_email_body", "tracking_id", trackingID, "status_url", statusURL)
+		ackSubject, ackBody, err = h.EmailMgr.RenderLocalizedTemplate("security_report_ack", researcherLanguage, map[string]string{
 			"app_name": appName, "tracking_id": trackingID, "status_url": statusURL, "message": ackMessage,
 		})
 		if err != nil {
@@ -2323,7 +2348,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 			return "", err
 		}
 	}
-	contactPlain, err := json.Marshal(security.SecurityReportContact{Email: req.Email, ResearcherGPG: string(researcherKey), Language: i18n.DetectLocale(r)})
+	contactPlain, err := json.Marshal(security.SecurityReportContact{Email: req.Email, ResearcherGPG: string(researcherKey)})
 	if err != nil {
 		return "", fmt.Errorf("encode security report contact: %w", err)
 	}
@@ -2342,7 +2367,8 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	defer rateReservation.rollback()
 	if err := security.StoreSecurityReport(h.DB, security.SecurityReportMetadata{
 		TrackingID: trackingID, IDWindow: idWindow, Ciphertext: ciphertext, Encryption: encryption,
-		ContactCiphertext: contactCiphertext, Severity: req.Severity, Component: req.AffectedComponent, AffectedComponent: req.AffectedComponent,
+		ContactCiphertext: contactCiphertext, ResearcherLanguage: researcherLanguage,
+		Severity: req.Severity, Component: req.AffectedComponent, AffectedComponent: req.AffectedComponent,
 		CVERequested:     req.CVERequested,
 		CreditPreference: req.CreditPreference, CreditName: creditName,
 		ShortCredit: "Security vulnerability report", AccessTokenHash: accessTokenHash,

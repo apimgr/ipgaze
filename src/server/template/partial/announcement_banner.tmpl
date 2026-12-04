@@ -5,7 +5,7 @@
   <span class="site-banner-icon" aria-hidden="true">{{if eq .Type "warning"}}⚠️{{else if eq .Type "error"}}❌{{else if eq .Type "success"}}✅{{else}}ℹ️{{end}}</span>
   <span class="site-banner-text">{{if .Title}}<strong>{{.Title}}</strong> {{end}}{{.Message}}</span>
   {{if .Dismissible}}
-  <form method="post" action="/server/announcements/dismiss" class="site-banner-dismiss">
+  <form method="post" action="{{path "/server/announcements/dismiss"}}" class="site-banner-dismiss">
     <input type="hidden" name="id" value="{{.ID}}">
     <button type="submit" class="site-banner-close" aria-label="{{t $.Lang "announcements.dismiss_aria"}}">&times;</button>
   </form>

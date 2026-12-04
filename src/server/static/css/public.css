@@ -1,5 +1,5 @@
 @layer pages {
-  main.page-docs-graphql {
+  .page-docs-graphql {
     width: 100%;
     min-width: 0;
     max-width: 100%;
@@ -9,45 +9,6 @@
   .page-docs-graphql .section-card {
     min-width: 0;
     max-width: 100%;
-  }
-
-  main + div {
-    padding: var(--space-3) var(--space-4);
-    text-align: center;
-  }
-
-  main + div p {
-    margin-block: var(--space-1);
-  }
-
-  .site-footer {
-    padding: var(--space-4);
-    border-block-start: var(--border-width) solid var(--color-border);
-    background: var(--color-bg-secondary);
-    color: var(--color-muted);
-    font-size: var(--font-size-sm);
-    text-align: center;
-  }
-
-  .site-footer p {
-    margin-block: var(--space-1);
-  }
-
-  .site-footer a {
-    color: var(--color-muted);
-    min-width: var(--tap-target);
-    justify-content: center;
-  }
-
-  .site-footer a:hover {
-    color: var(--color-text);
-  }
-
-  /* md */
-  @media (min-width: 768px) {
-    .site-footer {
-      padding: var(--space-6);
-    }
   }
 
   .page-debug-components .section-card,
@@ -110,5 +71,9 @@
     .page-preferences-tokens [data-token-section="create"] { grid-area: create; }
     .page-preferences-tokens [data-token-section="browser"] { grid-area: browser; }
     .page-preferences-tokens [data-token-section="revoke"] { grid-area: revoke; }
+  }
+
+  @media (display-mode: standalone) {
+    [id="install"] { display: none; }
   }
 }

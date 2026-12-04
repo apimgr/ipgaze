@@ -700,6 +700,15 @@
   },
   "pwa": {
     "install": "تثبيت التطبيق",
+    "install_intro": "ثبّت IPGaze لفتحه في نافذة مستقلة وإضافة أيقونة تشغيل. قد تظل الصفحات المخزنة مؤقتاً متاحة دون اتصال؛ تتطلب عمليات البحث عن عناوين IP اتصالاً بالشبكة.",
+    "install_details": "يستخدم التثبيت الميزة المدمجة في المتصفح. لا ينشئ حساباً ولا يستخدم متجر تطبيقات ولا يطلب أذونات إضافية. لإزالته، استخدم عناصر إلغاء التثبيت المعتادة في المتصفح أو النظام.",
+    "install_steps_heading": "طريقة التثبيت",
+    "install_chrome_edge": "Chrome وEdge: استخدم رمز التثبيت في شريط العناوين أو اختر التثبيت من قائمة المتصفح.",
+    "install_safari_ios": "Safari على iOS: اختر مشاركة، ثم إضافة إلى الشاشة الرئيسية.",
+    "install_safari_macos": "Safari على macOS: اختر ملف، ثم إضافة إلى Dock.",
+    "install_firefox_android": "Firefox على Android: افتح القائمة واختر تثبيت.",
+    "install_firefox_desktop": "Firefox على سطح المكتب: التثبيت غير مدعوم.",
+    "install_action": "تثبيت",
     "installed": "تم تثبيت التطبيق",
     "ios_install_title": "تثبيت {app}",
     "ios_install_step1": "اضغط على زر المشاركة في شريط أدوات Safari.",
@@ -789,6 +798,82 @@
       "few": "{count} دقائق",
       "many": "{count} دقيقة",
       "other": "{count} دقيقة"
+    },
+    "duration": {
+      "seconds": {
+        "zero": "{count} ثانية",
+        "one": "{count} ثانية",
+        "two": "ثانيتان",
+        "few": "{count} ثوانٍ",
+        "many": "{count} ثانية",
+        "other": "{count} ثانية"
+      },
+      "minutes": {
+        "zero": "{count} دقيقة",
+        "one": "{count} دقيقة",
+        "two": "دقيقتان",
+        "few": "{count} دقائق",
+        "many": "{count} دقيقة",
+        "other": "{count} دقيقة"
+      },
+      "hours": {
+        "zero": "{count} ساعة",
+        "one": "{count} ساعة",
+        "two": "ساعتان",
+        "few": "{count} ساعات",
+        "many": "{count} ساعة",
+        "other": "{count} ساعة"
+      },
+      "days": {
+        "zero": "{count} يوم",
+        "one": "{count} يوم",
+        "two": "يومان",
+        "few": "{count} أيام",
+        "many": "{count} يومًا",
+        "other": "{count} يوم"
+      }
+    },
+    "size": {
+      "bytes": {
+        "zero": "{count} بايت",
+        "one": "{count} بايت",
+        "two": "بايتان",
+        "few": "{count} بايتات",
+        "many": "{count} بايت",
+        "other": "{count} بايت"
+      },
+      "kilobytes": {
+        "zero": "{count} كيلوبايت",
+        "one": "{count} كيلوبايت",
+        "two": "كيلوبايتان",
+        "few": "{count} كيلوبايتات",
+        "many": "{count} كيلوبايت",
+        "other": "{count} كيلوبايت"
+      },
+      "megabytes": {
+        "zero": "{count} ميغابايت",
+        "one": "{count} ميغابايت",
+        "two": "ميغابايتان",
+        "few": "{count} ميغابايتات",
+        "many": "{count} ميغابايت",
+        "other": "{count} ميغابايت"
+      },
+      "gigabytes": {
+        "zero": "{count} غيغابايت",
+        "one": "{count} غيغابايت",
+        "two": "غيغابايتان",
+        "few": "{count} غيغابايتات",
+        "many": "{count} غيغابايت",
+        "other": "{count} غيغابايت"
+      },
+      "terabytes": {
+        "zero": "{count} تيرابايت",
+        "one": "{count} تيرابايت",
+        "two": "تيرابايتان",
+        "few": "{count} تيرابايتات",
+        "many": "{count} تيرابايت",
+        "other": "{count} تيرابايت"
+      }
     }
   },
   "app": {
@@ -840,6 +925,7 @@
     "reload": "إعادة تحميل الإعدادات"
   },
   "cli": {
+    "server_help_extra": "خيار إضافي للخادم:\n  --i2p                            تفعيل موقع I2P (مفعّل افتراضياً داخل الحاويات)\n\nرموز الخروج (>2): 65 بيانات غير صالحة؛ 70 خطأ برمجي؛ 71 خطأ نظام؛ 73 تعذّر إنشاء المخرجات؛ 74 خطأ إدخال/إخراج؛ 75 فشل مؤقت؛ 77 رفض الإذن؛ 78 خطأ إعداد.",
     "main_help": "{binary} {version} - خدمة البحث عن عنوان IP مع معلومات GeoIP\n\nالاستخدام:\n  {binary} [خيارات]\n\nالمعلومات:\n  -h, --help                        عرض المساعدة (لكل أمر مساعدة خاصة)\n  -v, --version                     عرض الإصدار\n      --status                      عرض حالة الخادم وصحته\n\nتكامل الصدفة:\n      --shell completions [SHELL]   عرض إكمالات الصدفة\n      --shell init [SHELL]          عرض أمر التهيئة\n      --shell --help                عرض مساعدة الصدفة\n\nإعداد الخادم:\n      --mode {production|development|debug}  وضع التطبيق (الافتراضي: production)\n      --config DIR                  دليل الإعدادات\n      --data DIR                    دليل البيانات\n      --cache DIR                   دليل التخزين المؤقت\n      --log DIR                     دليل السجلات\n      --backup DIR                  دليل النسخ الاحتياطية\n      --include-ssl                 تضمين مفاتيح SSL/TLS (الافتراضي: لا)\n      --include-data                تضمين دليل البيانات كاملاً (الافتراضي: لا)\n      --pid FILE                    مسار ملف PID\n      --address ADDR                عنوان الاستماع (الافتراضي: [::])\n      --port PORT                   منفذ الاستماع (عشوائي 64xxx؛ 80 في الحاوية)\n      --baseurl PATH                بادئة مسار URL (الافتراضي: /)\n      --daemon                      التشغيل كخدمة خلفية\n      --debug                       تفعيل وضع التصحيح\n      --color {auto|yes|no}         ألوان الإخراج (الافتراضي: auto)\n      --lang CODE                   اللغة (الافتراضية: auto؛ المدعومة: {locales})\n\nإدارة الخدمة:\n      --service CMD                 إدارة الخدمة (--service --help للتفاصيل)\n      --maintenance CMD             عمليات الصيانة (--maintenance --help)\n      --update [CMD]                البحث عن التحديثات وتثبيتها (--update --help)\n\nمساعدة مفصلة:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "الاستخدام: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "أمر scheduler غير معروف: {command}",
@@ -920,6 +1006,7 @@
     "scheduler_col_duration": "المدة",
     "scheduler_col_details": "التفاصيل",
     "error_invalid_command": "سطر الأوامر غير صالح: {error}",
+    "usage_hint": "استخدم {binary} --help لعرض التعليمات.",
     "error_load_configuration": "تعذر تحميل الإعدادات: {error}",
     "error_runtime": "تعذر تشغيل ipgaze: {error}",
     "status_port_missing": "لم يتم إعداد منفذ الخادم لفحص الحالة.",
@@ -1044,7 +1131,7 @@
     "secret_encryption_rotated": "تم تدوير مفتاح التشفير.",
     "secret_dns_reencrypted": "تمت إعادة تشفير بيانات اعتماد DNS-01 بالقيمة الجديدة.",
     "secret_encryption_grace": "يظل مفتاح التشفير السابق صالحًا لمدة 30 يومًا.",
-    "security_help": "تقارير الأمان:\n  list [--status STATUS] - عرض البيانات الوصفية دون محتوى التقرير\n  show <tracking_id> - عرض بيانات التقرير\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  export <tracking_id> [--output FILE] - كتابة حمولة الإشعار المشفرة",
+    "security_help": "تقارير الأمان:\n  list [--status STATUS] - عرض البيانات الوصفية دون محتوى التقرير\n  show <tracking_id> - عرض بيانات التقرير\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  export <tracking_id> [--output FILE] - كتابة حمولة الإشعار المشفرة",
     "security_list_header": "معرّف التتبع | الحالة | الخطورة | المكوّن | الإنشاء UTC | التحديث UTC",
     "security_report_details": "معرّف التتبع: {tracking_id}\nالحالة: {status}\nالخطورة: {severity}\nالمكوّن: {component}\nالإنشاء: {created}\nالتحديث: {updated}\nتعليق الباحث: {comment}",
     "security_disclosure_date": "تاريخ الإفصاح: {date}",
@@ -1053,7 +1140,7 @@
     "security_exported": "تم تصدير حمولة التقرير المشفرة {encryption} إلى {path}.",
     "security_usage": "الاستخدام: ipgaze --maintenance security <list|show|update|export>",
     "security_show_usage": "الاستخدام: ipgaze --maintenance security show <tracking_id>",
-    "security_update_usage": "الاستخدام: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]",
+    "security_update_usage": "الاستخدام: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]",
     "security_export_usage": "الاستخدام: ipgaze --maintenance security export <tracking_id> [--output FILE]",
     "status_unhealthy": "حالة الصحة {status}: {reason}.",
     "setup_denied": "اكتمل الإعداد. عدّل server.yml مباشرةً ثم أعد تشغيل الخادم.\nللحصول على إرشادات الاسترداد المخصصة لـ root أو إرشادات الإعداد المفقود، نفّذ:\nsudo ipgaze --maintenance setup",
@@ -1123,7 +1210,7 @@
     "shell_help": "أوامر تكامل shell:\n\n  completions [SHELL]   اطبع برنامج الإكمال\n                        المدعومة: bash وzsh وfish وpowershell وpwsh\n                        لا تدعم sh وdash وksh الإكمال البرمجي\n\n  init [SHELL]          اطبع أمر تهيئة shell\n\nالاستخدام:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} لا يدعم الإكمال البرمجي؛ لا يوجد ما يُحمّل",
     "shell_unknown": "shell غير معروف: {shell}. المدعومة: bash وzsh وfish وpowershell وpwsh",
-    "maintenance_help": "أوامر الصيانة: backup وrestore وupdate وmode وsetup وpgp وsecret وsecurity وtoken وdata وcompliance وscheduler وemail وtor\n\nالنسخ الاحتياطي:\n  --maintenance backup [file]     إنشاء أرشيف نسخة احتياطية\n  --maintenance backup test       التحقق من الأرشيف ومفتاح PGP المحفوظ\n      --include-ssl                تضمين مفاتيح SSL/TLS الخاصة (مستبعدة افتراضيًا)\n      --include-data               تضمين دليل البيانات كاملًا (مستبعد افتراضيًا)\n\n  المحتوى الافتراضي: server.yml وserver.db وtemplate/ وtheme/.\n  أمثلة: {binary} --maintenance backup؛ {binary} --include-ssl --maintenance backup\n\nالاستعادة:\n  --maintenance restore <file>    الاستعادة من أرشيف\nتتطلب الاستعادة إيقاف الخدمة. لا يدير البرنامج الخدمة؛ بعد النجاح شغّل أمر البدء المعروض.\nتتطلب الاستعادة إيقاف الخدمة. لا يدير البرنامج الخدمة؛ بعد النجاح شغّل أمر البدء المعروض.\n  تترك الأرشيفات الجزئية مفاتيح SSL والبيانات المستبعدة دون تغيير.\n\nتقارير الأمان:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  لا يعرض list أو show محتوى التقرير. تتطلب التغييرات تفويض المشغّل.\n\nالبريد الإلكتروني:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  إرسال بريد تجريبي أو معاينة القوالب والتحقق منها. يتطلب التفويض.",
+    "maintenance_help": "أوامر الصيانة: backup وrestore وupdate وmode وsetup وpgp وsecret وsecurity وtoken وdata وcompliance وscheduler وemail وtor\n\nالنسخ الاحتياطي:\n  --maintenance backup [file]     إنشاء أرشيف نسخة احتياطية\n  --maintenance backup test       التحقق من الأرشيف ومفتاح PGP المحفوظ\n      --include-ssl                تضمين مفاتيح SSL/TLS الخاصة (مستبعدة افتراضيًا)\n      --include-data               تضمين دليل البيانات كاملًا (مستبعد افتراضيًا)\n\n  المحتوى الافتراضي: server.yml وserver.db وtemplate/ وtheme/.\n  أمثلة: {binary} --maintenance backup؛ {binary} --include-ssl --maintenance backup\n\nالاستعادة:\n  --maintenance restore <file>    الاستعادة من أرشيف\nتتطلب الاستعادة إيقاف الخدمة. لا يدير البرنامج الخدمة؛ بعد النجاح شغّل أمر البدء المعروض.\nتتطلب الاستعادة إيقاف الخدمة. لا يدير البرنامج الخدمة؛ بعد النجاح شغّل أمر البدء المعروض.\n  تترك الأرشيفات الجزئية مفاتيح SSL والبيانات المستبعدة دون تغيير.\n\nتقارير الأمان:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  لا يعرض list أو show محتوى التقرير. تتطلب التغييرات تفويض المشغّل.\n\nالبريد الإلكتروني:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  إرسال بريد تجريبي أو معاينة القوالب والتحقق منها. يتطلب التفويض.",
     "maintenance_unknown": "أمر الصيانة غير معروف: {command}",
     "maintenance_available": "الأوامر المتاحة: backup وrestore وupdate وmode وsetup وpgp وsecret وsecurity وtoken وdata وcompliance وscheduler وemail وtor",
     "backup_check_archive_exists": "وجود الأرشيف",
@@ -1504,7 +1591,10 @@
       "shutdown": "توقف الخادم - {app_name}",
       "disk_low": "مساحة القرص منخفضة - {app_name}",
       "database_error": "مشكلة اتصال قاعدة البيانات - {app_name}",
-      "update_staged": "تم تجهيز التحديث - {app_name}"
+      "update_staged": "تم تجهيز التحديث - {app_name}",
+      "security_report_ack": "إشعار استلام تقرير أمني - {app_name}",
+      "security_report_status": "تحديث حالة تقرير أمني - {app_name}",
+      "maintenance_recovered": "تم استرداد الخدمة بعد الصيانة - {app_name}"
     },
     "body": {
       "from": "من: {app_name} ({fqdn})",
@@ -1521,6 +1611,18 @@
       "update_installed_heading": "تم تثبيت التحديث",
       "update_failed_heading": "فشل التحديث",
       "test_heading": "رسالة اختبار",
+      "security_report_ack_heading": "تم استلام التقرير الأمني",
+      "security_report_ack_intro": "استلمنا تقريرك الأمني وسنراجعه بأمان.",
+      "security_report_status_heading": "حالة التقرير الأمني",
+      "security_report_status_intro": "تغيرت حالة تقريرك الأمني.",
+      "maintenance_recovered_heading": "تم استرداد الخدمة",
+      "maintenance_recovered_intro": "الخادم سليم وغادر وضع الصيانة.",
+      "label_tracking_id": "معرّف التتبع:",
+      "label_status_link": "رابط الحالة:",
+      "label_cause": "سبب الاستعادة:",
+      "label_recovery_time": "وقت الاستعادة:",
+      "label_status": "الحالة:",
+      "label_cve_id": "معرّف CVE:",
       "label_time": "الوقت:",
       "label_event": "الحدث:",
       "label_ip": "عنوان IP:",

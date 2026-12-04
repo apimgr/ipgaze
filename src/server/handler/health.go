@@ -10,6 +10,7 @@ import (
 	htmltemplate "html/template"
 	"log"
 	"net/http"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	commonformat "github.com/apimgr/ipgaze/src/common/format"
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	dbstore "github.com/apimgr/ipgaze/src/db"
@@ -119,8 +121,10 @@ type HealthHandler struct {
 	ProjectDescription string
 	// TorStatus is optional; nil means Tor not configured or binary not found.
 	TorStatus TorStatusProvider
+	TorExpose bool
 	// I2PStatus is optional; nil means I2P not enabled (opt-in, AI.md PART 31.2).
 	I2PStatus I2PStatusProvider
+	I2PExpose bool
 	// PendingRestart returns (pending, restartSettings) from the ConfigManager.
 	// May be nil (treated as no pending restart).
 	PendingRestart func() (bool, []string)
@@ -158,8 +162,12 @@ type HealthHandler struct {
 	// MaintenanceInfo reports retry timing only while maintenance is active.
 	MaintenanceInfo func() *model.MaintenanceInfo
 
-	healthChecksMu sync.RWMutex
-	healthChecks   []registeredHealthCheck
+	healthChecksMu  sync.RWMutex
+	healthChecks    []registeredHealthCheck
+	coreChecksMu    sync.RWMutex
+	coreRefreshMu   sync.Mutex
+	coreChecks      model.ChecksInfo
+	coreChecksReady bool
 
 	// shuttingDown is raised by MarkShuttingDown once graceful shutdown starts
 	// (AI.md PART 13: status "shutting_down", HTTP 503).
@@ -276,6 +284,12 @@ type SchedulerStatusProvider interface {
 	Status() map[string]scheduler.TaskState
 }
 
+type SchedulerHeartbeatProvider interface {
+	IsRunning() bool
+	LastHeartbeat() time.Time
+	HeartbeatMaxAge() time.Duration
+}
+
 // NewHealthHandler creates a new HealthHandler
 func NewHealthHandler(version, commitID, buildDate, mode string, startTime time.Time) *HealthHandler {
 	if version == "" {
@@ -297,6 +311,9 @@ func NewHealthHandler(version, commitID, buildDate, mode string, startTime time.
 
 // formatUptime formats duration as human-readable string
 func formatUptime(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
 	days := int(d.Hours()) / 24
 	hours := int(d.Hours()) % 24
 	minutes := int(d.Minutes()) % 60
@@ -307,6 +324,9 @@ func formatUptime(d time.Duration) string {
 	if hours > 0 {
 		return fmt.Sprintf("%dh %dm", hours, minutes)
 	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
 	return fmt.Sprintf("%dm", minutes)
 }
 
@@ -316,7 +336,7 @@ const healthCheckTimeout = 2 * time.Second
 
 const diskFreeErrorBytes = 64 * 1024 * 1024
 
-// checkDatabase pings the live DB connection and returns "ok" or "error"
+// checkDatabase queries the live read and write handles and returns "ok" or "error"
 // per AI.md PART 10/13. A nil DB (not wired, e.g. in a lightweight test
 // handler) is not applicable and reports "ok".
 func (h *HealthHandler) checkDatabase() string {
@@ -328,11 +348,8 @@ func (h *HealthHandler) checkDatabase() string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), healthCheckTimeout)
 	defer cancel()
-	if err := h.DB.PingContext(ctx); err != nil {
+	if err := h.DB.ProbeContext(ctx); err != nil {
 		return "error"
-	}
-	if dbstore.SchemaMigrationDegraded() {
-		return "degraded"
 	}
 	return "ok"
 }
@@ -344,7 +361,7 @@ func (h *HealthHandler) checkCache() string {
 	if h.CachePing == nil {
 		return "ok"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), healthCheckTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := h.CachePing(ctx); err != nil {
 		return "error"
@@ -362,10 +379,59 @@ func (h *HealthHandler) checkScheduler() string {
 		}
 		return "ok"
 	}
-	// Status() only reads an in-memory map under a lock; calling it confirms
-	// the scheduler instance is alive and its task table is reachable.
-	_ = h.Scheduler.Status()
+	heartbeat, ok := h.Scheduler.(SchedulerHeartbeatProvider)
+	if !ok || !heartbeat.IsRunning() {
+		return "error"
+	}
+	lastHeartbeat := heartbeat.LastHeartbeat()
+	maxAge := heartbeat.HeartbeatMaxAge()
+	if lastHeartbeat.IsZero() || maxAge <= 0 || time.Since(lastHeartbeat) > maxAge {
+		return "error"
+	}
 	return "ok"
+}
+
+// RefreshCoreChecks runs the core probes outside request handling.
+// The scheduled health_probe task refreshes this snapshot every 30 seconds.
+func (h *HealthHandler) RefreshCoreChecks() {
+	if h == nil {
+		return
+	}
+	h.coreRefreshMu.Lock()
+	defer h.coreRefreshMu.Unlock()
+	checks := model.ChecksInfo{
+		Database:  h.checkDatabase(),
+		Cache:     h.checkCache(),
+		Disk:      h.checkDisk(),
+		Scheduler: h.checkScheduler(),
+	}
+	h.coreChecksMu.Lock()
+	h.coreChecks = checks
+	h.coreChecksReady = true
+	h.coreChecksMu.Unlock()
+}
+
+func (h *HealthHandler) coreChecksSnapshot() model.ChecksInfo {
+	h.coreChecksMu.RLock()
+	checks, ready := h.coreChecks, h.coreChecksReady
+	h.coreChecksMu.RUnlock()
+	if ready {
+		return checks
+	}
+	checks = model.ChecksInfo{Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok"}
+	if h.DBRequired {
+		checks.Database = "error"
+	}
+	if h.CachePing != nil {
+		checks.Cache = "error"
+	}
+	if h.DiskRequired {
+		checks.Disk = "error"
+	}
+	if h.SchedulerRequired {
+		checks.Scheduler = "error"
+	}
+	return checks
 }
 
 // checkDisk reports an error when its probe fails or data storage has under
@@ -375,6 +441,16 @@ func (h *HealthHandler) checkDisk() string {
 		if !h.DiskRequired {
 			return "ok"
 		}
+		return "error"
+	}
+	probe, err := os.CreateTemp(h.DiskPath, ".healthz-probe-*")
+	if err != nil {
+		return "error"
+	}
+	probePath := probe.Name()
+	closeErr := probe.Close()
+	removeErr := os.Remove(probePath)
+	if closeErr != nil || removeErr != nil {
 		return "error"
 	}
 	freeBytes, _, err := h.DiskUsage(h.DiskPath)
@@ -481,15 +557,10 @@ func (h *HealthHandler) HealthSnapshot() model.HealthResponse {
 func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 	torCheck := h.checkTor()
 	i2pCheck := h.checkI2P()
-	checks := model.ChecksInfo{
-		Database:  h.checkDatabase(),
-		Cache:     h.checkCache(),
-		Disk:      h.checkDisk(),
-		Scheduler: h.checkScheduler(),
-		Tor:       torCheck,
-		I2P:       i2pCheck,
-		Datasets:  h.datasetChecks(),
-	}
+	checks := h.coreChecksSnapshot()
+	checks.Tor = torCheck
+	checks.I2P = i2pCheck
+	checks.Datasets = h.datasetChecks()
 
 	torInfo := model.TorInfo{State: "disabled", Status: "disabled"}
 	if h.TorStatus != nil && h.TorStatus.IsAvailable() {
@@ -508,12 +579,16 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 		default:
 			torState = "starting"
 		}
+		hostname := ""
+		if h.TorExpose {
+			hostname = h.TorStatus.GetHostname()
+		}
 		torInfo = model.TorInfo{
 			Enabled:  true,
 			Running:  h.TorStatus.IsRunning(),
 			State:    torState,
 			Status:   torStatus,
-			Hostname: h.TorStatus.GetHostname(),
+			Hostname: hostname,
 		}
 	}
 
@@ -537,12 +612,16 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 				status = "unavailable"
 			}
 		}
+		hostname := ""
+		if h.I2PExpose {
+			hostname = h.I2PStatus.GetHostname()
+		}
 		i2pInfo = model.I2PInfo{
 			Enabled:  state != "disabled" && state != "no_provider",
 			Running:  h.I2PStatus.IsRunning(),
 			Status:   status,
 			State:    state,
-			Hostname: h.I2PStatus.GetHostname(),
+			Hostname: hostname,
 			Provider: h.i2pProvider(),
 		}
 	}
@@ -564,7 +643,7 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 		DBLocality: h.DBLocality,
 		Uptime:     formatUptime(time.Since(h.StartTime)),
 		Mode:       h.Mode,
-		Timestamp:  time.Now().UTC(),
+		Timestamp:  time.Now().UTC().Truncate(time.Second),
 		Features: model.FeaturesInfo{
 			Tor:   torInfo,
 			I2P:   i2pInfo,
@@ -656,11 +735,11 @@ func healthzPageData(pd PageData, health model.HealthResponse) HealthzPageData {
 		StatusClass:   class, StatusIcon: icon, StatusMessageKey: messageKey,
 		TorStatusText: healthFeatureStatus(pd.Lang, health.Features.Tor.Status),
 		I2PStatusText: healthFeatureStatus(pd.Lang, health.Features.I2P.Status),
-		UptimeText:    frontendDuration(health.Uptime), BuildDateText: buildDate,
+		UptimeText:    commonformat.Duration(healthUptimeDuration(health.Uptime), pd.Lang), BuildDateText: buildDate,
 		TimestampText:         frontendTimestamp(health.Timestamp),
-		RequestsTotalText:     formatHealthCount(health.Stats.RequestsTotal),
-		Requests24hText:       formatHealthCount(health.Stats.Requests24h),
-		ActiveConnectionsText: formatHealthCount(int64(health.Stats.ActiveConns)),
+		RequestsTotalText:     commonformat.Count(health.Stats.RequestsTotal, pd.Lang),
+		Requests24hText:       commonformat.Count(health.Stats.Requests24h, pd.Lang),
+		ActiveConnectionsText: commonformat.Count(int64(health.Stats.ActiveConns), pd.Lang),
 	}
 }
 
@@ -712,42 +791,32 @@ func frontendTimestamp(t time.Time) string {
 	return t.UTC().Format("January 02, 2006 at 15:04:05 MST")
 }
 
-func frontendDuration(compact string) string {
-	var days, hours, minutes int
-	if _, err := fmt.Sscanf(compact, "%dd %dh %dm", &days, &hours, &minutes); err == nil {
-		if days > 0 {
-			return fmt.Sprintf("%d days %d hours", days, hours)
+func healthUptimeDuration(compact string) time.Duration {
+	var elapsed time.Duration
+	for _, field := range strings.Fields(compact) {
+		if len(field) < 2 {
+			return 0
 		}
-		if hours > 0 {
-			return fmt.Sprintf("%d hours", hours)
+		count, err := strconv.Atoi(field[:len(field)-1])
+		if err != nil || count < 0 {
+			return 0
 		}
-		return fmt.Sprintf("%d minutes", minutes)
-	}
-	if _, err := fmt.Sscanf(compact, "%dh %dm", &hours, &minutes); err == nil {
-		if hours > 0 {
-			return fmt.Sprintf("%d hours", hours)
+		unit := time.Duration(0)
+		switch field[len(field)-1] {
+		case 'd':
+			unit = 24 * time.Hour
+		case 'h':
+			unit = time.Hour
+		case 'm':
+			unit = time.Minute
+		case 's':
+			unit = time.Second
+		default:
+			return 0
 		}
-		return fmt.Sprintf("%d minutes", minutes)
+		elapsed += time.Duration(count) * unit
 	}
-	if _, err := fmt.Sscanf(compact, "%dm", &minutes); err == nil {
-		return fmt.Sprintf("%d minutes", minutes)
-	}
-	return compact
-}
-
-func formatHealthCount(value int64) string {
-	negative := value < 0
-	if negative {
-		value = -value
-	}
-	digits := strconv.FormatInt(value, 10)
-	for i := len(digits) - 3; i > 0; i -= 3 {
-		digits = digits[:i] + "," + digits[i:]
-	}
-	if negative {
-		return "-" + digits
-	}
-	return digits
+	return elapsed
 }
 
 // Per PART 13: /healthz supports HTML, JSON, and text based on Accept header
@@ -829,14 +898,14 @@ func writeHealthHTMLFallback(w http.ResponseWriter, r *http.Request, health mode
 	page := healthzPageData(PageData{Lang: lang, LanguageName: nativeLanguageName(lang), Dir: string(i18n.LocaleDirection(lang)), Theme: themeName, ProjectName: health.Project.Name, CSRFToken: getCSRFToken(r)}, health)
 	const source = `<!DOCTYPE html>
 <html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Health.Project.Name}} - {{t .Lang "healthz.page_title"}}</title><link rel="stylesheet" href="/static/css/common.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/theme.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/components.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/public.css?v={{.AssetStamp}}"></head>
-<body><a href="#main-content" class="skip-link">{{t .Lang "accessibility.skip_to_content"}}</a><a href="#navigation" class="skip-link">{{t .Lang "nav.skip_to_navigation"}}</a><input type="checkbox" id="nav-toggle" class="nav-checkbox" aria-expanded="false" aria-controls="nav-panel"><header id="navigation" class="site-header" role="banner"><a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}">{{.ProjectName}}</a><nav class="nav-links" aria-label="{{t .Lang "nav.main_navigation"}}"><a class="nav-link" href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-toggle" aria-label="{{t .Lang "nav.toggle_navigation"}}">☰</label><div class="site-header-actions"><a href="/server/preferences" class="site-header-link" aria-label="{{t .Lang "nav.preferences"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></a><form action="/server/preferences" method="post" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="theme" value="{{nextTheme .Theme}}"><button type="submit" class="btn btn-icon theme-button" aria-label="{{t .Lang "theme.toggle"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></form></div></header><main id="main-content" role="main" class="container container-md"><header class="page-header"><h1 class="page-title">{{.Health.Project.Name}} — {{t .Lang "healthz.page_title"}}</h1><p class="page-lead">{{.Health.Project.Tagline}}</p><p>{{.Health.Project.Description}}</p></header>
+<body><a href="#main-content" class="skip-link">{{t .Lang "accessibility.skip_to_content"}}</a><a href="#navigation" class="skip-link">{{t .Lang "nav.skip_to_navigation"}}</a><div class="banner-dock"></div><header class="site-header" role="banner"><a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}">{{.ProjectName}}</a><nav id="navigation" class="nav-links" aria-label="{{t .Lang "nav.main_navigation"}}"><a class="nav-link" href="/" aria-current="page">{{t .Lang "nav.home"}}</a></nav><div class="site-header-actions"><a href="/server/preferences" class="site-header-link" aria-label="{{t .Lang "nav.preferences"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></a><form action="/server/preferences" method="post" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="theme" value="{{nextTheme .Theme}}"><button type="submit" class="btn btn-icon theme-button" aria-label="{{t .Lang "theme.toggle"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></form></div></header><main id="main-content" role="main" class="page-healthz"><div class="container container-md"><header class="page-header"><h1 class="page-title">{{.Health.Project.Name}} — {{t .Lang "healthz.page_title"}}</h1><p class="page-lead">{{.Health.Project.Tagline}}</p><p>{{.Health.Project.Description}}</p></header>
 <section class="section-card" aria-labelledby="healthz-status-heading"><h2 id="healthz-status-heading">{{t .Lang "health.status"}}</h2><div class="status-banner {{.StatusClass}}" data-health-status="{{.Health.Status}}"><span class="status-icon">{{.StatusIcon}}</span><span class="status-text">{{t .Lang .StatusMessageKey}}</span></div></section>
 <section class="section-card" aria-labelledby="healthz-version-heading"><h2 id="healthz-version-heading">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2><dl class="info-list"><dt>{{t .Lang "health.version"}}</dt><dd><code>{{.Health.Version}}</code></dd><dt>{{t .Lang "health.go_version"}}</dt><dd><code>{{.Health.GoVersion}}</code></dd><dt>{{t .Lang "healthz.check_database"}}</dt><dd><code>{{.Health.DBType}} ({{.Health.DBLocality}})</code></dd><dt>{{t .Lang "healthz.commit_label"}}</dt><dd><code>{{.Health.Build.Commit}}</code></dd><dt>{{t .Lang "healthz.build_date_label"}}</dt><dd><time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></dd><dt>{{t .Lang "health.uptime"}}</dt><dd>{{.UptimeText}}</dd><dt>{{t .Lang "health.mode"}}</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></dd><dt>{{t .Lang "healthz.timestamp_label"}}</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd></dl></section>
 <section class="section-card" aria-labelledby="healthz-features-heading"><h2 id="healthz-features-heading">{{t .Lang "health.features"}}</h2><ul class="feature-list"><li class="{{if .Health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">🧅 {{t .Lang "healthz.check_tor"}}: {{.TorStatusText}}{{if .Health.Features.Tor.Hostname}} - <code>{{.Health.Features.Tor.Hostname}}</code>{{end}}</li>{{if .Health.Features.I2P.Enabled}}<li class="feature-enabled">🔗 {{t .Lang "healthz.check_i2p"}}: {{.I2PStatusText}}{{if .Health.Features.I2P.Hostname}} - <code>{{.Health.Features.I2P.Hostname}}</code>{{end}} ({{.Health.Features.I2P.Provider}})</li>{{else}}<li class="feature-disabled">🔗 I2P: {{t .Lang "common.disabled"}}</li>{{end}}<li class="feature-enabled">🌍 {{t .Lang "admin.geoip"}}: {{.Health.Features.GeoIP}}</li><li>{{t .Lang "healthz.cache_fallback"}}: {{.Health.Features.Cache.Fallback}}</li></ul></section>
 <section class="section-card" aria-labelledby="healthz-components-heading"><h2 id="healthz-components-heading">{{t .Lang "health.component_status"}}</h2><div class="table-wrapper"><table class="data-table"><thead><tr><th scope="col">{{t .Lang "healthz.column_component"}}</th><th scope="col">{{t .Lang "health.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "healthz.check_database"}}</td><td>{{.Health.Checks.Database}}</td></tr><tr><td>{{t .Lang "healthz.check_cache"}}</td><td>{{.Health.Checks.Cache}}</td></tr><tr><td>{{t .Lang "healthz.check_disk"}}</td><td>{{.Health.Checks.Disk}}</td></tr><tr><td>{{t .Lang "healthz.check_scheduler"}}</td><td>{{.Health.Checks.Scheduler}}</td></tr>{{if .Health.Checks.Tor}}<tr><td>{{t .Lang "healthz.check_tor"}}</td><td>{{.Health.Checks.Tor}}</td></tr>{{end}}{{if .Health.Checks.I2P}}<tr><td>{{t .Lang "healthz.check_i2p"}}</td><td>{{.Health.Checks.I2P}}</td></tr>{{end}}{{range .DatasetChecks}}<tr><td>{{.Label}}</td><td><span class="status {{.Class}}">{{.Status}}</span></td></tr>{{end}}</tbody></table></div></section>
 <section class="section-card" aria-labelledby="healthz-statistics-heading"><h2 id="healthz-statistics-heading">{{t .Lang "health.server_statistics"}}</h2><dl class="info-list stats-grid"><dt>{{t .Lang "health.total_requests"}}</dt><dd>{{.RequestsTotalText}}</dd><dt>{{t .Lang "health.requests_24h"}}</dt><dd>{{.Requests24hText}}</dd><dt>{{t .Lang "health.active_connections"}}</dt><dd>{{.ActiveConnectionsText}}</dd></dl></section>
 
-<p class="auto-refresh">{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time> · <a href="/server/about">{{t .Lang "nav.about"}}</a></p></main><nav class="nav-panel" id="nav-panel" aria-label="{{t .Lang "nav.main_navigation"}}"><label for="nav-toggle" class="nav-close" aria-label="{{t .Lang "common.close"}}">×</label><a class="nav-link" href="/">{{t .Lang "nav.home"}}</a></nav><label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label><footer class="site-footer" role="contentinfo"><p><a href="/server/about">{{t .Lang "nav.about"}}</a> · <a href="/server/help">{{t .Lang "nav.help"}}</a> · <a href="/server/privacy">{{t .Lang "nav.privacy"}}</a> · <a href="/server/terms">{{t .Lang "nav.terms"}}</a> · <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a> · <a href="/server/preferences#language">{{.LanguageName}}</a></p></footer></body></html>`
+<p class="auto-refresh">{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time> · <a href="/server/about">{{t .Lang "nav.about"}}</a></p></div></main><footer class="site-footer" role="contentinfo"><p><a href="/server/about">{{t .Lang "nav.about"}}</a> · <a href="/server/privacy">{{t .Lang "nav.privacy"}}</a> · <a href="/server/terms">{{t .Lang "nav.terms"}}</a> · <a href="/server/help">{{t .Lang "nav.help"}}</a> · <a href="/server/docs/swagger">{{t .Lang "nav.api_docs"}}</a> · <a href="/server/preferences">{{t .Lang "nav.preferences"}}</a> · <a href="/server/preferences#language">{{.LanguageName}}</a></p><p>{{.Health.Project.Name}} · {{.Health.Version}}</p></footer><div id="toast-container" class="toast-container" role="region" aria-live="polite" data-toast-position="top-right" data-toast-duration="3" data-toast-warning-duration="5"></div><script src="/static/js/app.js?v={{.AssetStamp}}"></script></body></html>`
 	tmpl, err := htmltemplate.New("healthz").Funcs(htmltemplate.FuncMap{"t": i18n.Translate, "tf": i18n.TranslateFormat, "nextTheme": NextTheme}).Parse(source)
 	if err != nil {
 		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.Translate(lang, "errors.server_error"), false)
@@ -918,7 +987,7 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	}
 	w.Header().Set("Content-Type", textMediaType)
 	w.WriteHeader(code)
-	_, _ = fmt.Fprintf(w, "%s - %s\n\n%s: %s\n%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s %s\n\n%s\n", health.Project.Name, health.Project.Tagline, i18n.Translate(lang, "health.status"), statusLabel, i18n.Translate(lang, "health.version"), health.Version, i18n.Translate(lang, "health.build"), health.Build.Commit, frontendTimestampString(health.Build.Date), i18n.Translate(lang, "health.go_version"), health.GoVersion, i18n.Translate(lang, "health.uptime"), frontendDuration(health.Uptime), i18n.Translate(lang, "health.mode"), health.Mode, i18n.Translate(lang, "health.last_checked"), frontendTimestamp(health.Timestamp), i18n.Translate(lang, "health.features"))
+	_, _ = fmt.Fprintf(w, "%s - %s\n\n%s: %s\n%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s %s\n\n%s\n", health.Project.Name, health.Project.Tagline, i18n.Translate(lang, "health.status"), statusLabel, i18n.Translate(lang, "health.version"), health.Version, i18n.Translate(lang, "health.build"), health.Build.Commit, frontendTimestampString(health.Build.Date), i18n.Translate(lang, "health.go_version"), health.GoVersion, i18n.Translate(lang, "health.uptime"), commonformat.Duration(healthUptimeDuration(health.Uptime), lang), i18n.Translate(lang, "health.mode"), health.Mode, i18n.Translate(lang, "health.last_checked"), frontendTimestamp(health.Timestamp), i18n.Translate(lang, "health.features"))
 	_, _ = fmt.Fprintf(w, "  %s: %s (%s)\n", i18n.Translate(lang, "healthz.check_database"), health.DBType, health.DBLocality)
 	if health.PendingRestart {
 		_, _ = fmt.Fprintf(w, "  %s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(health.RestartReason, ", "))
@@ -979,7 +1048,7 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	for _, check := range checks {
 		_, _ = fmt.Fprintf(w, "  %-22s %s\n", check.name+":", check.value)
 	}
-	_, _ = fmt.Fprintf(w, "\n%s\n  %-22s %s\n  %-22s %s\n  %-22s %s\n", i18n.Translate(lang, "health.server_statistics"), i18n.Translate(lang, "health.total_requests")+":", formatHealthCount(health.Stats.RequestsTotal), i18n.Translate(lang, "health.requests_24h")+":", formatHealthCount(health.Stats.Requests24h), i18n.Translate(lang, "health.active_connections")+":", formatHealthCount(int64(health.Stats.ActiveConns)))
+	_, _ = fmt.Fprintf(w, "\n%s\n  %-22s %s\n  %-22s %s\n  %-22s %s\n", i18n.Translate(lang, "health.server_statistics"), i18n.Translate(lang, "health.total_requests")+":", commonformat.Count(health.Stats.RequestsTotal, lang), i18n.Translate(lang, "health.requests_24h")+":", commonformat.Count(health.Stats.Requests24h, lang), i18n.Translate(lang, "health.active_connections")+":", commonformat.Count(int64(health.Stats.ActiveConns), lang))
 }
 
 func frontendTimestampString(value string) string {

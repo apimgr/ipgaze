@@ -91,36 +91,63 @@ func assertLayoutStructure(t *testing.T, page, source string) {
 		t.Fatalf("%s: body element not found", page)
 	}
 
-	positions := map[string]int{"main-content": -1, "nav-panel": -1, "nav-overlay": -1}
-	position, h1Count, cardCount := 0, 0, 0
-	for child := body.FirstChild; child != nil; child = child.NextSibling {
-		if child.Type == html.ElementNode {
-			if id := elementAttribute(child, "id"); id == "main-content" || id == "nav-panel" {
-				positions[id] = position
-			}
-			if hasClass(child, "nav-overlay") {
-				positions["nav-overlay"] = position
-			}
+	elements := directElementChildren(body)
+	h1Count, cardCount := 0, 0
+	if len(elements) < 7 {
+		t.Errorf("%s: body has %d direct elements, want the shared page shell", page, len(elements))
+	} else {
+		if len(elements) < 2 || elements[0].Data != "a" || !hasClass(elements[0], "skip-link") || elements[1].Data != "a" || !hasClass(elements[1], "skip-link") {
+			t.Errorf("%s: skip links must be the first body elements", page)
 		}
-		position++
+		index := 2
+		for index < len(elements) && hasClass(elements[index], "site-banner") {
+			index++
+		}
+		if index >= len(elements) || !hasClass(elements[index], "banner-dock") {
+			t.Errorf("%s: announcement must be followed by the always-present banner dock", page)
+		} else {
+			index++
+		}
+		for _, class := range []string{"site-header", "site-main", "site-footer", "toast-container"} {
+			if index >= len(elements) {
+				t.Errorf("%s: missing body child for %s", page, class)
+				break
+			}
+			el := elements[index]
+			matches := hasClass(el, class)
+			if class == "site-main" {
+				matches = el.Data == "main" && elementAttribute(el, "id") == "main-content"
+				matches = matches && hasClass(el, "site-main")
+			}
+			if !matches {
+				t.Errorf("%s: body child %d must be %s, got <%s>", page, index, class, el.Data)
+			}
+			index++
+		}
+		for index < len(elements)-1 {
+			switch elements[index].Data {
+			case "dialog":
+			case "noscript":
+				if index != len(elements)-2 {
+					t.Errorf("%s: tracking fallback must be the last body element before the script", page)
+				}
+			default:
+				t.Errorf("%s: only dialogs and the final tracking fallback may follow the toast region before the script", page)
+			}
+			index++
+		}
+		if len(elements) == 0 || elements[len(elements)-1].Data != "script" {
+			t.Errorf("%s: the single script must be the last body child", page)
+		}
 	}
-	if toggle := findElementByID(doc, "nav-toggle"); toggle == nil || toggle.Parent != body {
-		t.Errorf("%s: navigation checkbox is not a direct body child", page)
-	}
-	if panel := findElementByID(doc, "nav-panel"); panel == nil || panel.Parent != body {
-		t.Errorf("%s: navigation drawer is not a direct body child", page)
-	}
-	if overlay := findElementByClass(doc, "nav-overlay"); overlay == nil || overlay.Parent != body {
-		t.Errorf("%s: navigation scrim is not a direct body child", page)
+	if findElementByID(doc, "nav-toggle") != nil || findElementByID(doc, "nav-panel") != nil || findElementByClass(doc, "nav-overlay") != nil {
+		t.Errorf("%s: one-link navigation must not render a drawer", page)
 	}
 	countLayoutHeadings(body, &h1Count, &cardCount, t, page)
 	if h1Count != 1 {
 		t.Errorf("%s: rendered %d h1 headings, want exactly one", page, h1Count)
 	}
-	if positions["main-content"] < 0 || positions["nav-panel"] <= positions["main-content"] || positions["nav-overlay"] <= positions["main-content"] {
-		t.Errorf("%s: navigation drawer must be a body sibling after main", page)
-	}
-	if cardCount == 0 {
+	if cardCount == 0 && page != "500 fallback" {
 		t.Errorf("%s: rendered no section cards", page)
 	}
 }
@@ -198,6 +225,26 @@ func assertPageConformance(t *testing.T, page, source string) {
 		t.Errorf("%s: rendered %d h1 elements, want exactly one", page, counts["h1"])
 	}
 	body := findElement(doc, "body")
+	if body == nil {
+		t.Errorf("%s: body element not found", page)
+	} else if len(body.Attr) > 1 || (len(body.Attr) == 1 && body.Attr[0].Key != "class") {
+		t.Errorf("%s: body must have only its page class attribute", page)
+	} else if len(body.Attr) == 1 {
+		classes := strings.Fields(elementAttribute(body, "class"))
+		if len(classes) > 1 || (len(classes) == 1 && !strings.HasPrefix(classes[0], "page-")) {
+			t.Errorf("%s: body class must contain at most one page hook", page)
+		}
+	}
+	toastRegion := findElementByID(doc, "toast-container")
+	if toastRegion == nil {
+		t.Errorf("%s: toast region is missing", page)
+	} else {
+		for _, name := range []string{"data-toast-position", "data-toast-duration", "data-toast-warning-duration"} {
+			if !hasAttribute(toastRegion, name) {
+				t.Errorf("%s: toast region is missing %s", page, name)
+			}
+		}
+	}
 	firstElements := directElementChildren(body)
 	if len(firstElements) < 2 || firstElements[0].Data != "a" || !hasClass(firstElements[0], "skip-link") || firstElements[1].Data != "a" || !hasClass(firstElements[1], "skip-link") {
 		t.Errorf("%s: the two skip links must be the first body elements", page)
@@ -241,48 +288,31 @@ func assertHeaderConformance(t *testing.T, page string, doc *html.Node) {
 		return
 	}
 	children := directElementChildren(banner)
-	if len(children) < 4 || len(children) > 5 {
-		t.Errorf("%s: header has %d top-level elements, want four plus optional branding fragment", page, len(children))
+	if len(children) < 3 || len(children) > 4 {
+		t.Errorf("%s: header has %d top-level elements, want brand, nav, actions, and optional branding fragment", page, len(children))
 		return
 	}
 	if children[0].Data != "a" || !hasClass(children[0], "site-brand") || elementAttribute(children[0], "href") != "/" {
 		t.Errorf("%s: header must begin with the project brand link", page)
 	}
-	if children[1].Data != "nav" || !hasClass(children[1], "nav-links") {
+	if children[1].Data != "nav" || !hasClass(children[1], "nav-links") || elementAttribute(children[1], "id") != "navigation" {
 		t.Errorf("%s: brand must be followed by nav.nav-links", page)
 	}
-	if children[2].Data != "label" || !hasClass(children[2], "nav-toggle") {
-		t.Errorf("%s: nav links must be followed by the hamburger label", page)
-	}
-	if children[3].Data != "div" || !hasClass(children[3], "site-header-actions") {
-		t.Errorf("%s: hamburger must be followed by .site-header-actions", page)
+	if children[2].Data != "div" || !hasClass(children[2], "site-header-actions") {
+		t.Errorf("%s: nav links must be followed by .site-header-actions", page)
 	} else {
-		actions := directElementChildren(children[3])
+		actions := directElementChildren(children[2])
 		if len(actions) != 2 || actions[0].Data != "a" || actions[1].Data != "form" || !hasClass(actions[1], "theme-toggle-form") {
 			t.Errorf("%s: header actions must contain only preferences link then theme form", page)
 		}
 	}
-	if len(children) == 5 && !hasClass(children[4], "operator-header-fragment") {
+	if len(children) == 4 && !hasClass(children[3], "operator-header-fragment") {
 		t.Errorf("%s: operator header content must be last", page)
 	}
 	for _, child := range directElementChildren(children[1]) {
 		if child.Data != "a" {
 			t.Errorf("%s: desktop navigation may contain only plain links", page)
 		}
-	}
-	closeLabels := 0
-	for _, child := range directElementChildren(findElementByID(doc, "nav-panel")) {
-		if child.Data == "a" {
-			continue
-		}
-		if child.Data == "label" && hasClass(child, "nav-close") && elementAttribute(child, "for") == "nav-toggle" {
-			closeLabels++
-			continue
-		}
-		t.Errorf("%s: mobile drawer may contain only navigation links and its close label", page)
-	}
-	if closeLabels != 1 {
-		t.Errorf("%s: mobile drawer has %d close labels, want exactly one", page, closeLabels)
 	}
 }
 
@@ -315,7 +345,7 @@ func TestHeaderBrandingFragmentPlacement(t *testing.T) {
 	}
 	plainCore := directElementChildren(plainHeader)
 	brandedCore := directElementChildren(brandedHeader)
-	if len(plainCore) != 4 || len(brandedCore) != 5 || !hasClass(brandedCore[4], "operator-header-fragment") {
+	if len(plainCore) != 3 || len(brandedCore) != 4 || !hasClass(brandedCore[3], "operator-header-fragment") {
 		t.Fatalf("header fragment was not appended as the last child: plain=%d branded=%d", len(plainCore), len(brandedCore))
 	}
 	for index := range plainCore {
@@ -496,13 +526,13 @@ func TestErrorAndHealthFallbackPagesConform(t *testing.T) {
 	t.Run("guaranteed error response", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/broken", nil)
 		rec := httptest.NewRecorder()
-		handler.WriteErrorHTML(rec, req, http.StatusInternalServerError, "Internal Server Error")
+		handler.WriteErrorHTML(rec, req, http.StatusInternalServerError, "Translated server error")
 		body := rec.Body.String()
-		if !strings.Contains(body, `<main><h1>500 Internal Server Error</h1><p><a href="/">Home</a></p></main>`) {
-			t.Fatalf("500 fallback does not match the minimal last-resort error page: %s", body)
+		if !strings.Contains(body, "<!doctype html>") || !strings.Contains(body, "<title>500 Internal Server Error</title>") || !strings.Contains(body, "<h1>500 Internal Server Error</h1>") || !strings.Contains(body, `<a href="/">Home</a>`) {
+			t.Fatalf("500 fallback omitted its minimal error document: %s", body)
 		}
-		if strings.Contains(body, "<header") || strings.Contains(body, "<footer") || strings.Contains(body, "theme-") {
-			t.Fatalf("500 fallback includes shared chrome or theming: %s", body)
+		if strings.Contains(body, "Translated server error") || strings.Contains(body, "site-header") || strings.Contains(body, "site-footer") || strings.Contains(body, "/static/") || strings.Contains(body, "theme-") || strings.Count(body, "<main>") != 1 || strings.Count(body, "<h1>") != 1 {
+			t.Fatalf("500 fallback must not depend on translated content or shared chrome: %s", body)
 		}
 	})
 	t.Run("health page fallback", func(t *testing.T) {

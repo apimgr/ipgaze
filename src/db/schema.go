@@ -163,6 +163,7 @@ var createStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_api_tokens_prefix   ON api_tokens(token_prefix)`,
 	`CREATE INDEX IF NOT EXISTS idx_api_tokens_owner    ON api_tokens(owner_id)`,
 	`CREATE INDEX IF NOT EXISTS idx_api_tokens_active   ON api_tokens(revoked_at) WHERE revoked_at IS NULL`,
+	`CREATE TABLE IF NOT EXISTS token_view_nonces (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)`,
 
 	// ----------------------------------------------------------------------------
 	// app_secrets — key/value secrets and rotation bookkeeping (AI.md PART 10/11).
@@ -220,9 +221,11 @@ var createStatements = []string{
     body_enc           BLOB NOT NULL,
     body_alg           TEXT NOT NULL CHECK (body_alg IN ('pgp', 'aes-256-gcm')),
     contact_enc        BLOB,
+    researcher_language TEXT NOT NULL DEFAULT 'en',
     researcher_comment TEXT NOT NULL DEFAULT '',
     disclosure_date    DATE,
     cve_requested      BOOLEAN NOT NULL DEFAULT FALSE,
+    cve_id             TEXT,
     token_hash         TEXT NOT NULL,
     token_last_used    DATE,
     created_at         INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -725,8 +728,9 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		{"id_window", `BIGINT`}, {"security_id", `TEXT NOT NULL DEFAULT ''`}, {"severity", `TEXT NOT NULL DEFAULT 'low'`},
 		{"component", `TEXT NOT NULL DEFAULT ''`}, {"status", `TEXT NOT NULL DEFAULT 'received'`},
 		{"body_enc", `BLOB NOT NULL DEFAULT X''`}, {"body_alg", `TEXT NOT NULL DEFAULT 'aes-256-gcm'`},
-		{"contact_enc", `BLOB`}, {"researcher_comment", `TEXT NOT NULL DEFAULT ''`},
+		{"contact_enc", `BLOB`}, {"researcher_language", `TEXT NOT NULL DEFAULT 'en'`}, {"researcher_comment", `TEXT NOT NULL DEFAULT ''`},
 		{"disclosure_date", `DATE`}, {"cve_requested", `BOOLEAN NOT NULL DEFAULT FALSE`},
+		{"cve_id", `TEXT`},
 		{"token_hash", `TEXT NOT NULL DEFAULT ''`}, {"token_last_used", `DATE`},
 		{"created_at", `INTEGER NOT NULL DEFAULT 0`}, {"updated_at", `INTEGER NOT NULL DEFAULT 0`},
 		{"closed_at", `INTEGER`}, {"credit_preference", `TEXT NOT NULL DEFAULT 'no'`},

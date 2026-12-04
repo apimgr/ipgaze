@@ -700,6 +700,15 @@
   },
   "pwa": {
     "install": "App installieren",
+    "install_intro": "Installieren Sie IPGaze, um es in einem eigenen Fenster zu öffnen und ein Startsymbol hinzuzufügen. Zwischengespeicherte Seiten sind möglicherweise offline verfügbar; IP-Abfragen benötigen eine Netzwerkverbindung.",
+    "install_details": "Die Installation verwendet die integrierte Funktion Ihres Browsers. Sie erstellt kein Konto, verwendet keinen App-Store und fordert keine zusätzlichen Berechtigungen an. Entfernen Sie die App über die üblichen Deinstallationsfunktionen Ihres Browsers oder Systems.",
+    "install_steps_heading": "So installieren Sie die App",
+    "install_chrome_edge": "Chrome und Edge: Verwenden Sie das Installationssymbol in der Adressleiste oder wählen Sie im Browsermenü „Installieren“.",
+    "install_safari_ios": "Safari unter iOS: Wählen Sie „Teilen“ und dann „Zum Home-Bildschirm“.",
+    "install_safari_macos": "Safari unter macOS: Wählen Sie „Ablage“ und dann „Zum Dock hinzufügen“.",
+    "install_firefox_android": "Firefox unter Android: Öffnen Sie das Menü und wählen Sie „Installieren“.",
+    "install_firefox_desktop": "Firefox auf dem Desktop: Die Installation wird nicht unterstützt.",
+    "install_action": "Installieren",
     "installed": "App installiert",
     "ios_install_title": "{app} installieren",
     "ios_install_step1": "Tippen Sie in der Safari-Symbolleiste auf die Schaltfläche „Teilen“.",
@@ -768,6 +777,46 @@
     "minutes": {
       "one": "{count} Minute",
       "other": "{count} Minuten"
+    },
+    "duration": {
+      "seconds": {
+        "one": "{count} Sekunde",
+        "other": "{count} Sekunden"
+      },
+      "minutes": {
+        "one": "{count} Minute",
+        "other": "{count} Minuten"
+      },
+      "hours": {
+        "one": "{count} Stunde",
+        "other": "{count} Stunden"
+      },
+      "days": {
+        "one": "{count} Tag",
+        "other": "{count} Tage"
+      }
+    },
+    "size": {
+      "bytes": {
+        "one": "{count} Byte",
+        "other": "{count} Bytes"
+      },
+      "kilobytes": {
+        "one": "{count} Kilobyte",
+        "other": "{count} Kilobytes"
+      },
+      "megabytes": {
+        "one": "{count} Megabyte",
+        "other": "{count} Megabytes"
+      },
+      "gigabytes": {
+        "one": "{count} Gigabyte",
+        "other": "{count} Gigabytes"
+      },
+      "terabytes": {
+        "one": "{count} Terabyte",
+        "other": "{count} Terabytes"
+      }
     }
   },
   "app": {
@@ -819,6 +868,7 @@
     "reload": "Konfiguration neu laden"
   },
   "cli": {
+    "server_help_extra": "Zusätzliche Serveroption:\n  --i2p                            I2P-Eepsite aktivieren (in Containern standardmäßig aktiviert)\n\nExit-Codes (>2): 65 ungültige Daten; 70 Softwarefehler; 71 Systemfehler; 73 Ausgabe kann nicht erstellt werden; 74 E/A-Fehler; 75 vorübergehender Fehler; 77 Berechtigung verweigert; 78 Konfigurationsfehler.",
     "main_help": "{binary} {version} – IP-Adressabfrage mit GeoIP-Informationen\n\nVerwendung:\n  {binary} [Optionen]\n\nInformationen:\n  -h, --help                        Hilfe anzeigen (jeder Befehl hat eigene Hilfe)\n  -v, --version                     Version anzeigen\n      --status                      Serverstatus und Gesundheit anzeigen\n\nShell-Integration:\n      --shell completions [SHELL]   Shell-Vervollständigungen anzeigen\n      --shell init [SHELL]          Shell-Initialisierungsbefehl anzeigen\n      --shell --help                Shell-Hilfe anzeigen\n\nServerkonfiguration:\n      --mode {production|development|debug}  Anwendungsmodus (Standard: production)\n      --config DIR                  Konfigurationsverzeichnis\n      --data DIR                    Datenverzeichnis\n      --cache DIR                   Cache-Verzeichnis\n      --log DIR                     Protokollverzeichnis\n      --backup DIR                  Sicherungsverzeichnis\n      --include-ssl                 SSL/TLS-Schlüssel sichern (Standard: nein)\n      --include-data                Gesamtes Datenverzeichnis sichern (Standard: nein)\n      --pid FILE                    Pfad zur PID-Datei\n      --address ADDR                Listenadresse (Standard: [::])\n      --port PORT                   Listenport (Standard: zufällig 64xxx; 80 im Container)\n      --baseurl PATH                URL-Pfadpräfix (Standard: /)\n      --daemon                      Als Daemon ausführen\n      --debug                       Debugmodus aktivieren\n      --color {auto|yes|no}         Farbausgabe (Standard: auto)\n      --lang CODE                   Ausgabesprache (Standard: auto; unterstützt: {locales})\n\nDienstverwaltung:\n      --service CMD                 Dienstverwaltung (--service --help für Details)\n      --maintenance CMD             Wartungsarbeiten (--maintenance --help)\n      --update [CMD]                Aktualisierungen prüfen/installieren (--update --help)\n\nDetaillierte Hilfe:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "Verwendung: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "Unbekannter scheduler-Befehl: {command}",
@@ -899,6 +949,7 @@
     "scheduler_col_duration": "Dauer",
     "scheduler_col_details": "Details",
     "error_invalid_command": "Ungültige Befehlszeile: {error}",
+    "usage_hint": "Verwenden Sie {binary} --help für die Hilfe.",
     "error_load_configuration": "Konfiguration kann nicht geladen werden: {error}",
     "error_runtime": "ipgaze fehlgeschlagen: {error}",
     "status_port_missing": "Für die Statusprüfung ist kein Server-Port konfiguriert.",
@@ -1023,7 +1074,7 @@
     "secret_encryption_rotated": "Verschlüsselungsschlüssel rotiert.",
     "secret_dns_reencrypted": "DNS-01-Anmeldedaten mit dem neuen Wert neu verschlüsselt.",
     "secret_encryption_grace": "Der vorherige Verschlüsselungsschlüssel bleibt 30 Tage gültig.",
-    "security_help": "Sicherheitsberichte:\n  list [--status STATUS] - Metadaten ohne Berichtsinhalte auflisten\n  show <tracking_id> - Berichtsmetadaten anzeigen\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  export <tracking_id> [--output FILE] - verschlüsselte Benachrichtigung ausgeben",
+    "security_help": "Sicherheitsberichte:\n  list [--status STATUS] - Metadaten ohne Berichtsinhalte auflisten\n  show <tracking_id> - Berichtsmetadaten anzeigen\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  export <tracking_id> [--output FILE] - verschlüsselte Benachrichtigung ausgeben",
     "security_list_header": "TRACKING-ID | STATUS | SCHWEREGRAD | KOMPONENTE | ERSTELLT UTC | AKTUALISIERT UTC",
     "security_report_details": "Tracking-ID: {tracking_id}\nStatus: {status}\nSchweregrad: {severity}\nKomponente: {component}\nErstellt: {created}\nAktualisiert: {updated}\nForscherkommentar: {comment}",
     "security_disclosure_date": "Offenlegungsdatum: {date}",
@@ -1032,7 +1083,7 @@
     "security_exported": "Verschlüsselte {encryption}-Berichtsdaten nach {path} exportiert.",
     "security_usage": "Verwendung: ipgaze --maintenance security <list|show|update|export>",
     "security_show_usage": "Verwendung: ipgaze --maintenance security show <tracking_id>",
-    "security_update_usage": "Verwendung: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]",
+    "security_update_usage": "Verwendung: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]",
     "security_export_usage": "Verwendung: ipgaze --maintenance security export <tracking_id> [--output FILE]",
     "status_unhealthy": "Gesundheitsstatus {status}: {reason}.",
     "setup_denied": "Die Einrichtung ist abgeschlossen. Bearbeiten Sie server.yml direkt und starten Sie den Server neu.\nFür nur root zugängliche Wiederherstellungshinweise oder Hinweise zu fehlender Konfiguration führen Sie aus:\nsudo ipgaze --maintenance setup",
@@ -1102,7 +1153,7 @@
     "shell_help": "Shell-Integrationsbefehle:\n\n  completions [SHELL]   Shell-Vervollständigungsskript ausgeben\n                        Unterstützt: bash, zsh, fish, powershell, pwsh\n                        sh, dash und ksh unterstützen keine programmierbare Vervollständigung\n\n  init [SHELL]          Shell-Initialisierungsbefehl ausgeben\n\nVerwendung:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} unterstützt keine programmierbare Vervollständigung; nichts zu laden",
     "shell_unknown": "Unbekannte Shell: {shell}. Unterstützt: bash, zsh, fish, powershell, pwsh",
-    "maintenance_help": "Wartungsbefehle: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor\n\nSicherung:\n  --maintenance backup [file]     Sicherungsarchiv erstellen\n  --maintenance backup test       Archiv und gesicherten PGP-Schlüssel prüfen\n      --include-ssl                SSL/TLS-Privatschlüssel einschließen (standardmäßig ausgeschlossen)\n      --include-data               Gesamtes Datenverzeichnis einschließen (standardmäßig ausgeschlossen)\n\n  Standardinhalt: server.yml, server.db, template/ und theme/.\n  Beispiele: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\nWiederherstellung:\n  --maintenance restore <file>    Sicherungsarchiv wiederherstellen\nFür die Wiederherstellung muss der Dienst gestoppt sein. Das Programm verwaltet den Dienst nicht; starten Sie ihn nach Erfolg mit dem angezeigten Befehl.\nFür die Wiederherstellung muss der Dienst gestoppt sein. Das Programm verwaltet den Dienst nicht; starten Sie ihn nach Erfolg mit dem angezeigten Befehl.\n  Teilarchive lassen ausgeschlossene SSL-Schlüssel und Daten unverändert.\n\nSicherheitsberichte:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  list und show zeigen niemals den Berichtstext. Änderungen erfordern eine Autorisierung.\n\nE-Mail:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Test-E-Mail senden oder Vorlagen anzeigen und prüfen. Autorisierung erforderlich.",
+    "maintenance_help": "Wartungsbefehle: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor\n\nSicherung:\n  --maintenance backup [file]     Sicherungsarchiv erstellen\n  --maintenance backup test       Archiv und gesicherten PGP-Schlüssel prüfen\n      --include-ssl                SSL/TLS-Privatschlüssel einschließen (standardmäßig ausgeschlossen)\n      --include-data               Gesamtes Datenverzeichnis einschließen (standardmäßig ausgeschlossen)\n\n  Standardinhalt: server.yml, server.db, template/ und theme/.\n  Beispiele: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\nWiederherstellung:\n  --maintenance restore <file>    Sicherungsarchiv wiederherstellen\nFür die Wiederherstellung muss der Dienst gestoppt sein. Das Programm verwaltet den Dienst nicht; starten Sie ihn nach Erfolg mit dem angezeigten Befehl.\nFür die Wiederherstellung muss der Dienst gestoppt sein. Das Programm verwaltet den Dienst nicht; starten Sie ihn nach Erfolg mit dem angezeigten Befehl.\n  Teilarchive lassen ausgeschlossene SSL-Schlüssel und Daten unverändert.\n\nSicherheitsberichte:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list und show zeigen niemals den Berichtstext. Änderungen erfordern eine Autorisierung.\n\nE-Mail:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Test-E-Mail senden oder Vorlagen anzeigen und prüfen. Autorisierung erforderlich.",
     "maintenance_unknown": "Unbekannter Wartungsbefehl: {command}",
     "maintenance_available": "Verfügbare Befehle: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor",
     "backup_check_archive_exists": "Archiv vorhanden",
@@ -1483,7 +1534,10 @@
       "shutdown": "Server beendet - {app_name}",
       "disk_low": "Wenig Speicherplatz - {app_name}",
       "database_error": "Datenbankverbindungsproblem - {app_name}",
-      "update_staged": "Update bereitgestellt - {app_name}"
+      "update_staged": "Update bereitgestellt - {app_name}",
+      "security_report_ack": "Sicherheitsbericht erhalten - {app_name}",
+      "security_report_status": "Status des Sicherheitsberichts - {app_name}",
+      "maintenance_recovered": "Wartung beendet - {app_name}"
     },
     "body": {
       "from": "Von: {app_name} ({fqdn})",
@@ -1500,6 +1554,18 @@
       "update_installed_heading": "AKTUALISIERUNG INSTALLIERT",
       "update_failed_heading": "AKTUALISIERUNG FEHLGESCHLAGEN",
       "test_heading": "TEST-E-MAIL",
+      "security_report_ack_heading": "SICHERHEITSBERICHT ERHALTEN",
+      "security_report_ack_intro": "Wir haben Ihren Sicherheitsbericht erhalten und werden ihn sicher prüfen.",
+      "security_report_status_heading": "STATUS DES SICHERHEITSBERICHTS",
+      "security_report_status_intro": "Der Status Ihres Sicherheitsberichts wurde geändert.",
+      "maintenance_recovered_heading": "WARTUNG BEENDET",
+      "maintenance_recovered_intro": "Der Server ist gesund und hat den Wartungsmodus verlassen.",
+      "label_tracking_id": "Tracking-ID:",
+      "label_status_link": "Statuslink:",
+      "label_cause": "Wiederherstellungsgrund:",
+      "label_recovery_time": "Wiederherstellungszeit:",
+      "label_status": "Status:",
+      "label_cve_id": "CVE-ID:",
       "label_time": "Zeit:",
       "label_event": "Ereignis:",
       "label_ip": "IP-Adresse:",

@@ -5,8 +5,52 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 )
+
+func TestHTTPHistogramCollectorsUseConfiguredBuckets(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	durationBuckets := []float64{0.02, 0.2, 2}
+	sizeBuckets := []float64{256, 2048, 16384}
+	duration, requestSize, responseSize, err := registerHTTPHistogramCollectors(registry, durationBuckets, sizeBuckets)
+	if err != nil {
+		t.Fatalf("registerHTTPHistogramCollectors: %v", err)
+	}
+	duration.WithLabelValues("GET", "/healthz").Observe(0.1)
+	requestSize.WithLabelValues("POST", "/api/v1/lookup").Observe(1000)
+	responseSize.WithLabelValues("POST", "/api/v1/lookup").Observe(1000)
+
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	want := map[string][]float64{
+		"ipgaze_http_request_duration_seconds": durationBuckets,
+		"ipgaze_http_request_size_bytes":       sizeBuckets,
+		"ipgaze_http_response_size_bytes":      sizeBuckets,
+	}
+	for _, family := range families {
+		buckets, ok := want[family.GetName()]
+		if !ok {
+			continue
+		}
+		got := family.GetMetric()[0].GetHistogram().GetBucket()
+		if len(got) != len(buckets) {
+			t.Errorf("%s has %d buckets, want %d", family.GetName(), len(got), len(buckets))
+			continue
+		}
+		for i, bucket := range buckets {
+			if got[i].GetUpperBound() != bucket {
+				t.Errorf("%s bucket %d = %v, want %v", family.GetName(), i, got[i].GetUpperBound(), bucket)
+			}
+		}
+		delete(want, family.GetName())
+	}
+	if len(want) != 0 {
+		t.Errorf("missing histogram families: %v", want)
+	}
+}
 
 // TestInitAppInfo verifies that InitAppInfo populates AppInfo and AppStartTime.
 func TestInitAppInfo(t *testing.T) {

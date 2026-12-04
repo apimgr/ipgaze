@@ -71,6 +71,7 @@ type Scheduler struct {
 	CatchUpWindow time.Duration
 	mu            sync.RWMutex
 	running       bool
+	lastHeartbeat time.Time
 	stopCh        chan struct{}
 	loopDone      chan struct{}
 	taskWG        sync.WaitGroup
@@ -411,6 +412,7 @@ func (s *Scheduler) Start() error {
 	}
 
 	s.running = true
+	s.lastHeartbeat = time.Now().UTC()
 	s.stopCh = make(chan struct{})
 	s.loopDone = make(chan struct{})
 	go s.schedulerLoop(s.stopCh, s.loopDone)
@@ -441,6 +443,7 @@ func (s *Scheduler) schedulerLoop(stop <-chan struct{}, done chan<- struct{}) {
 				s.mu.Unlock()
 				return
 			}
+			s.lastHeartbeat = now.UTC()
 			for id, task := range s.tasks {
 				next := s.nextRuns[id]
 				if task.Enabled && !next.IsZero() && !next.After(now) {
@@ -1077,6 +1080,38 @@ func (s *Scheduler) Status() map[string]TaskState {
 		out[id] = state
 	}
 	return out
+}
+
+// IsRunning reports whether the scheduler loop is active.
+func (s *Scheduler) IsRunning() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.running
+}
+
+// LastHeartbeat returns the most recent scheduler-loop tick.
+func (s *Scheduler) LastHeartbeat() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastHeartbeat
+}
+
+// HeartbeatMaxAge returns twice the shortest configured task interval. Cron
+// tasks have minute granularity; @every tasks can run more frequently.
+func (s *Scheduler) HeartbeatMaxAge() time.Duration {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	shortest := time.Minute
+	for _, task := range s.tasks {
+		if !task.Enabled || !strings.HasPrefix(task.Schedule, "@every ") {
+			continue
+		}
+		interval, err := time.ParseDuration(strings.TrimPrefix(task.Schedule, "@every "))
+		if err == nil && interval > 0 && interval < shortest {
+			shortest = interval
+		}
+	}
+	return 2 * shortest
 }
 
 // GetTaskStates returns the state of all tasks from the database

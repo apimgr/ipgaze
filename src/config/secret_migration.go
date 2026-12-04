@@ -39,7 +39,7 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 			return primary
 		}
 		sources = append(sources, sourceFile{path: dropin, root: document.Content[0]})
-		mergeConfigNodes(merged, document.Content[0], "", dropin, map[string]string{}, &[]configOverride{})
+		mergeConfigNodes(merged, document.Content[0], "", dropin, map[string]string{}, map[string]configSourceLocation{}, &[]configOverride{})
 	}
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
 	var secretDoc yaml.Node
@@ -56,7 +56,7 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	}
 	secretRoot := secretDoc.Content[0]
 	combined := cloneYAMLNode(merged)
-	mergeConfigNodes(combined, secretRoot, "", secretPath, map[string]string{}, &[]configOverride{})
+	mergeConfigNodes(combined, secretRoot, "", secretPath, map[string]string{}, map[string]configSourceLocation{}, &[]configOverride{})
 	legacyDNS, legacyErr := prepareLegacyDNSCredentials(combined)
 	if legacyErr != nil {
 		configurationMigrationDegraded.Store(true)

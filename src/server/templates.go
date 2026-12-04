@@ -15,6 +15,7 @@ import (
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/theme"
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/yuin/goldmark"
 	xhtml "golang.org/x/net/html"
@@ -40,18 +41,10 @@ var staticFS embed.FS
 // browser cache never survives a deploy.
 func templateFuncMap(assetStamp string) template.FuncMap {
 	return template.FuncMap{
-		"shellQuote": shellQuote,
-		"locationMapURL": func(latitude, longitude float64) string {
-			latBottom := math.Max(-90, latitude-0.1)
-			latTop := math.Min(90, latitude+0.1)
-			lonLeft := math.Max(-180, longitude-0.1)
-			lonRight := math.Min(180, longitude+0.1)
-			format := func(value float64) string { return strconv.FormatFloat(value, 'f', 6, 64) }
-			return "https://www.openstreetmap.org/export/embed.html?bbox=" +
-				format(lonLeft) + "," + format(latBottom) + "," +
-				format(lonRight) + "," + format(latTop) + "&layer=mapnik&marker=" +
-				format(latitude) + "," + format(longitude)
-		},
+		"shellQuote":         shellQuote,
+		"locationMapTileURL": locationMapTileURL,
+		"locationMapX":       locationMapPixelX,
+		"locationMapY":       locationMapPixelY,
 		"t": func(lang, key string) string {
 			return i18n.Translate(lang, key)
 		},
@@ -90,6 +83,7 @@ func templateFuncMap(assetStamp string) template.FuncMap {
 			}
 			return path + sep + "v=" + assetStamp
 		},
+		"path": func(path string) string { return path },
 		// trackingScript emits only the consent-gated, same-origin generated
 		// endpoint. The handler rechecks consent and overlay routing before
 		// returning provider-specific JavaScript (AI.md PART 16).
@@ -128,6 +122,43 @@ func templateFuncMap(assetStamp string) template.FuncMap {
 			return strings.Join(words, " ")
 		},
 	}
+}
+
+func locationMapTileURL(latitude, longitude float64) string {
+	x, y, _, _ := locationMapTilePosition(latitude, longitude)
+	return "https://tile.openstreetmap.org/6/" + strconv.Itoa(x) + "/" + strconv.Itoa(y) + ".png"
+}
+
+func locationMapPixelX(latitude, longitude float64) int {
+	_, _, x, _ := locationMapTilePosition(latitude, longitude)
+	return x
+}
+
+func locationMapPixelY(latitude, longitude float64) int {
+	_, _, _, y := locationMapTilePosition(latitude, longitude)
+	return y
+}
+
+func locationMapTilePosition(latitude, longitude float64) (int, int, int, int) {
+	const zoom = 6
+	const tileSize = 256
+	const maxLatitude = 85.05112878
+	latitude = math.Max(-maxLatitude, math.Min(maxLatitude, latitude))
+	longitude = math.Max(-180, math.Min(math.Nextafter(180, 0), longitude))
+	scale := math.Exp2(zoom)
+	worldX := (longitude + 180) / 360 * scale
+	radians := latitude * math.Pi / 180
+	worldY := (1 - math.Asinh(math.Tan(radians))/math.Pi) / 2 * scale
+	tileX := int(math.Floor(worldX))
+	tileY := int(math.Floor(worldY))
+	pixelX := int(math.Floor((worldX - math.Floor(worldX)) * tileSize))
+	pixelY := int(math.Floor((worldY - math.Floor(worldY)) * tileSize))
+	maxTile := int(scale) - 1
+	tileX = max(0, min(maxTile, tileX))
+	tileY = max(0, min(maxTile, tileY))
+	pixelX = max(0, min(tileSize-1, pixelX))
+	pixelY = max(0, min(tileSize-1, pixelY))
+	return tileX, tileY, pixelX, pixelY
 }
 
 // shellQuote escapes one value for use as a POSIX shell argument.
@@ -255,7 +286,6 @@ func buildBaseTemplate(assetStamp string) *template.Template {
 		"template/partial/scripts.tmpl",
 		"template/partial/public/header.tmpl",
 		"template/partial/public/nav.tmpl",
-		"template/partial/public/nav_drawer.tmpl",
 		"template/partial/public/footer.tmpl",
 		"template/partial/error.tmpl",
 		"template/partial/announcement_banner.tmpl",
@@ -268,13 +298,47 @@ func buildBaseTemplate(assetStamp string) *template.Template {
 // page template on top, so per-page {{define "title"}} and {{define "content"}}
 // blocks never conflict with one another. assetStamp is threaded into the
 // "asset" template helper (AI.md PART 9 "Asset Version-Busting").
-func NewPageRenderer(assetStamp string) PageRenderer {
+func NewPageRenderer(assetStamp string, trustResolvers ...*netutil.TrustResolver) PageRenderer {
 	base := buildBaseTemplate(assetStamp)
+	var trust *netutil.TrustResolver
+	if len(trustResolvers) > 0 {
+		trust = trustResolvers[0]
+	}
 	return func(w http.ResponseWriter, r *http.Request, page string, data interface{}) error {
 		t, err := base.Clone()
 		if err != nil {
 			return err
 		}
+		prefix := netutil.BaseURLPath(r, trust)
+		withPrefix := func(path string) string {
+			if prefix == "/" || path == "" || strings.HasPrefix(path, "//") || strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+				return path
+			}
+			if path == prefix || strings.HasPrefix(path, prefix+"/") {
+				return path
+			}
+			return prefix + "/" + strings.TrimLeft(path, "/")
+		}
+		t = t.Funcs(template.FuncMap{
+			"path": withPrefix,
+			"asset": func(path string) string {
+				path = withPrefix(path)
+				if assetStamp == "" {
+					return path
+				}
+				sep := "?"
+				if strings.Contains(path, "?") {
+					sep = "&"
+				}
+				return path + sep + "v=" + assetStamp
+			},
+			"trackingScript": func(tracking config.TrackingConfig, enabled bool, sourceURL string) template.HTML {
+				if !enabled || sourceURL == "" || config.ValidateTracking(&tracking) != nil {
+					return ""
+				}
+				return template.HTML(`<script defer src="` + template.HTMLEscapeString(withPrefix("/server/tracking.js")) + `"></script>`)
+			},
+		})
 		t, err = t.ParseFS(templateFS, "template/page/"+page)
 		if err != nil {
 			return err
@@ -293,7 +357,7 @@ func NewPageRenderer(assetStamp string) PageRenderer {
 		// Version-change purge (AI.md PART 9 "Version-Change Purge
 		// (Clear-Site-Data)"): evict a stale browser cache/service worker in
 		// one shot when the client's build cookie disagrees with this build.
-		applyVersionPurge(w, r, assetStamp)
+		applyVersionPurge(w, r, assetStamp, trust)
 		_, err = w.Write(body.Bytes())
 		return err
 	}
@@ -307,13 +371,47 @@ func NewPageRenderer(assetStamp string) PageRenderer {
 // render succeeds — the "guaranteed response" pattern: a template failure
 // must never corrupt a partially-written response, so the caller falls back
 // to the minimal plain-text response untouched on error.
-func NewTemplateExecutor(assetStamp string) func(w io.Writer, page string, data interface{}) error {
+func NewTemplateExecutor(assetStamp string, trustResolvers ...*netutil.TrustResolver) func(w io.Writer, r *http.Request, page string, data interface{}) error {
 	base := buildBaseTemplate(assetStamp)
-	return func(w io.Writer, page string, data interface{}) error {
+	var trust *netutil.TrustResolver
+	if len(trustResolvers) > 0 {
+		trust = trustResolvers[0]
+	}
+	return func(w io.Writer, r *http.Request, page string, data interface{}) error {
 		t, err := base.Clone()
 		if err != nil {
 			return err
 		}
+		prefix := netutil.BaseURLPath(r, trust)
+		withPrefix := func(path string) string {
+			if prefix == "/" || path == "" || strings.HasPrefix(path, "//") || strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+				return path
+			}
+			if path == prefix || strings.HasPrefix(path, prefix+"/") {
+				return path
+			}
+			return prefix + "/" + strings.TrimLeft(path, "/")
+		}
+		t = t.Funcs(template.FuncMap{
+			"path": withPrefix,
+			"asset": func(path string) string {
+				path = withPrefix(path)
+				if assetStamp == "" {
+					return path
+				}
+				sep := "?"
+				if strings.Contains(path, "?") {
+					sep = "&"
+				}
+				return path + sep + "v=" + assetStamp
+			},
+			"trackingScript": func(tracking config.TrackingConfig, enabled bool, sourceURL string) template.HTML {
+				if !enabled || sourceURL == "" || config.ValidateTracking(&tracking) != nil {
+					return ""
+				}
+				return template.HTML(`<script defer src="` + template.HTMLEscapeString(withPrefix("/server/tracking.js")) + `"></script>`)
+			},
+		})
 		t, err = t.ParseFS(templateFS, "template/page/"+page)
 		if err != nil {
 			return err

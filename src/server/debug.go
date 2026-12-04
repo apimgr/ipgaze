@@ -7,10 +7,13 @@ import (
 	"expvar"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/pprof"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -99,10 +102,7 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
 		}
 		values[value.Key] = decoded
 	})
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if err := json.NewEncoder(w).Encode(values); err != nil {
-		slog.Debug("write debug variables", "error", err)
-	}
+	respondJSON(w, http.StatusOK, values)
 }
 
 // registerDebugRoutes mounts the Internal values from the shared route list.
@@ -318,8 +318,103 @@ func (s *Server) debugBodyLoggingMiddleware(next http.Handler) http.Handler {
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", wrapped.statusCode,
-			"request_body", string(reqBody),
-			"response_body", wrapped.captured.String(),
+			"request_body", sanitizeDebugBody(r.Header.Get("Content-Type"), reqBody),
+			"response_body", sanitizeDebugBody(wrapped.Header().Get("Content-Type"), wrapped.captured.Bytes()),
 		)
 	})
+}
+
+func sanitizeDebugBody(contentType string, body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return "[body omitted: unsupported content type]"
+	}
+	switch {
+	case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):
+		var value any
+		if err := json.Unmarshal(body, &value); err != nil {
+			return "[body omitted: invalid JSON]"
+		}
+		encoded, err := json.Marshal(sanitizeDebugJSON(value))
+		if err != nil {
+			return "[body omitted: invalid JSON]"
+		}
+		return sanitizeDebugBodyText(string(encoded))
+	case mediaType == "application/x-www-form-urlencoded":
+		values, err := url.ParseQuery(string(body))
+		if err != nil {
+			return "[body omitted: invalid form data]"
+		}
+		for key, entries := range values {
+			if sensitiveDebugBodyKey(key) {
+				values[key] = []string{"xxxxx"}
+				continue
+			}
+			for index, entry := range entries {
+				entries[index] = sanitizeDebugBodyText(entry)
+			}
+			values[key] = entries
+		}
+		return sanitizeDebugBodyText(values.Encode())
+	default:
+		return "[body omitted: unsupported content type]"
+	}
+}
+
+func sanitizeDebugJSON(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, entry := range typed {
+			if sensitiveDebugBodyKey(key) {
+				typed[key] = "xxxxx"
+			} else {
+				typed[key] = sanitizeDebugJSON(entry)
+			}
+		}
+		return typed
+	case []any:
+		for index, entry := range typed {
+			typed[index] = sanitizeDebugJSON(entry)
+		}
+		return typed
+	case string:
+		return sanitizeDebugBodyText(typed)
+	default:
+		return value
+	}
+}
+
+func sensitiveDebugBodyKey(key string) bool {
+	lower := strings.ToLower(strings.ReplaceAll(key, "-", "_"))
+	for _, marker := range []string{"token", "password", "passwd", "secret", "apikey", "api_key", "credential", "authorization", "encryption_key", "private_key"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+var debugBodyInlineCredential = regexp.MustCompile(`(?i)\b(password|passwd|token|secret|api[-_]?key|authorization|credential|encryption[-_]?key|private[-_]?key)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)`)
+
+func sanitizeDebugBodyText(value string) string {
+	value = debugBodyInlineCredential.ReplaceAllString(value, "${1}${2}xxxxx")
+	lower := strings.ToLower(value)
+	for offset := 0; ; {
+		index := strings.Index(lower[offset:], "bearer ")
+		if index < 0 {
+			break
+		}
+		start := offset + index + len("bearer ")
+		end := start
+		for end < len(value) && value[end] != ' ' && value[end] != '\t' && value[end] != '\r' && value[end] != '\n' && value[end] != '"' && value[end] != ',' {
+			end++
+		}
+		value = value[:start] + "xxxxx" + value[end:]
+		lower = strings.ToLower(value)
+		offset = start + len("xxxxx")
+	}
+	return sanitizeLogValue(value)
 }

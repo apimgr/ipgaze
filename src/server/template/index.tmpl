@@ -2,7 +2,7 @@
 
 {{define "meta_description"}}{{if .Description}}{{.Description}}{{else}}{{.Homepage.Description}}{{end}}{{end}}
 
-{{define "body_attrs"}} class="page-home" data-host="{{ .BaseURL }}" data-json='{{ .JSON }}' data-widget="{{ .DefaultWidget }}" data-na="{{ t .Lang "index.value_not_available" }}"{{end}}
+{{define "body_attrs"}} class="page-home"{{end}}
 
 {{define "content"}}
       <header class="page-header">
@@ -100,12 +100,11 @@
                 <th scope="row">{{ t .Lang "location.city" }}</th>
                 <td>{{ .City }}</td>
               </tr>
-              {{ end }} {{ if .Latitude }}
+              {{ end }} {{ if .CoordinatesAvailable }}
               <tr>
                 <th scope="row">{{ t .Lang "location.latitude" }}</th>
                 <td>{{ .Latitude }}</td>
               </tr>
-              {{ end }} {{ if .Longitude }}
               <tr>
                 <th scope="row">{{ t .Lang "location.longitude" }}</th>
                 <td>{{ .Longitude }}</td>
@@ -156,30 +155,28 @@
         </section>
         <!-- COLUMN 2 -->
         <div class="stack">
-        <section class="section-card" aria-labelledby="home-widget-heading">
+        <section class="section-card" aria-labelledby="home-widget-heading" data-js-landing-widget data-base-url="{{.BaseURL}}">
           <h2 id="home-widget-heading">{{ t .Lang "index.column2_heading" }}</h2>
           <p>{{ t .Lang "index.column2_intro" }}</p>
 
           <!-- COMMAND WIDGET -->
-          <div class="cluster" role="group" aria-label="{{ t .Lang "index.widget_select_group_aria" }}" data-js-controls hidden>
-            <button type="button" class="btn" data-js-widget data-widget="ip" aria-pressed="false">ip</button>
-            <button type="button" class="btn" data-js-widget data-widget="country" aria-pressed="false">country</button>
-            <button type="button" class="btn" data-js-widget data-widget="country-iso" aria-pressed="false">country-iso</button>
-            <button type="button" class="btn" data-js-widget data-widget="city" aria-pressed="false">city</button>
-            <button type="button" class="btn" data-js-widget data-widget="asn" aria-pressed="false">asn</button>
-            <button type="button" class="btn" data-js-widget data-widget="json" aria-pressed="false">json</button>
-            <button type="button" class="btn" data-js-widget data-widget="port" aria-pressed="false">port</button>
-            <input
-              id="portInput"
-              type="number"
-              min="1"
-              max="65535"
-              value="80"
-              class="input"
-              hidden
-              placeholder="80"
-              aria-label="{{ t .Lang "index.widget_port_label" }}"
-            />
+          <div class="cluster" data-js-controls hidden>
+            <div class="form-group">
+              <label class="form-group-label" for="widget-select">{{ t .Lang "index.widget_select_group_aria" }}</label>
+              <select id="widget-select" class="input" data-js-widget>
+                <option value="ip"{{if eq .DefaultWidget "ip"}} selected{{end}}>ip</option>
+                <option value="country"{{if eq .DefaultWidget "country"}} selected{{end}}>country</option>
+                <option value="country-iso"{{if eq .DefaultWidget "country-iso"}} selected{{end}}>country-iso</option>
+                <option value="city"{{if eq .DefaultWidget "city"}} selected{{end}}>city</option>
+                <option value="asn"{{if eq .DefaultWidget "asn"}} selected{{end}}>asn</option>
+                <option value="json"{{if eq .DefaultWidget "json"}} selected{{end}}>json</option>
+                <option value="port"{{if eq .DefaultWidget "port"}} selected{{end}}>port</option>
+              </select>
+            </div>
+            <div class="form-group" id="portInputGroup" hidden>
+              <label class="form-group-label" for="portInput">{{ t .Lang "index.widget_port_label" }}</label>
+              <input id="portInput" type="number" min="1" max="65535" value="80" class="input" placeholder="80" />
+            </div>
           </div>
           <div class="code-block">
             <pre class="code-content" tabindex="0"><code id="command">{{.Command}}</code></pre>
@@ -188,6 +185,8 @@
           <div id="output" class="code-block" hidden>
             <pre class="code-content" tabindex="0"><code></code></pre>
           </div>
+          <template data-js-widget-json>{{.JSON}}</template>
+          <span data-js-widget-unavailable hidden>{{t .Lang "index.value_not_available"}}</span>
 
           <div class="cluster" data-js-controls hidden>
             <div class="form-group">
@@ -230,18 +229,20 @@
         </div>
       </div>
 
-      {{ if or .Latitude .Longitude }}
+      {{ if .CoordinatesAvailable }}
       <section class="section-card" aria-labelledby="home-map-heading">
         <h2 id="home-map-heading">{{ t .Lang "index.map_title" }}</h2>
-        <iframe
-          title="{{ t .Lang "index.map_title" }}"
-          src="{{ locationMapURL .Latitude .Longitude }}"
-          loading="lazy"
-          referrerpolicy="no-referrer"
-          width="100%"
-          height="280"
-        ></iframe>
+        {{if .MapAllowed}}
+        <div class="map-preview" data-map-status="loading">
+          <img class="map-tile" data-js-map-tile src="{{locationMapTileURL .Latitude .Longitude}}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" width="256" height="256" alt="">
+          <svg class="map-marker-overlay" viewBox="0 0 256 256" aria-hidden="true" focusable="false"><circle cx="{{locationMapX .Latitude .Longitude}}" cy="{{locationMapY .Latitude .Longitude}}" r="7"/></svg>
+        </div>
+        <p>{{.Latitude}}, {{.Longitude}}</p>
         <p><a href="https://www.openstreetmap.org/?mlat={{ .Latitude }}&amp;mlon={{ .Longitude }}#map=10/{{ .Latitude }}/{{ .Longitude }}" target="_blank" rel="noopener noreferrer">{{ t .Lang "index.map_view_larger" }}</a></p>
+        <p><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></p>
+        {{else}}
+        <p>{{.Latitude}}, {{.Longitude}}</p>
+        {{end}}
       </section>
       {{ end }}
       {{range .Homepage.Sections}}
@@ -252,8 +253,10 @@
         <ul class="hub-list">
           {{range .Items}}
           <li class="hub-item">
-            <a class="hub-link" href="{{.URL}}"><span class="hub-title">{{.Label}}</span></a>
-            {{if .Description}}<p class="hub-desc">{{.Description}}</p>{{end}}
+            <a class="hub-link" href="{{.URL}}">
+              <span class="hub-title">{{.Label}}</span>
+              {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
+            </a>
           </li>
           {{end}}
         </ul>

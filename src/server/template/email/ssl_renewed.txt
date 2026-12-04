@@ -7,8 +7,8 @@ Subject: {subject}
 
 {intro}
 
-{label_domain} {fqdn}
-{label_new_expiry} {expiry}
+{label_domain} {certificate_domain}
+{label_new_expiry} {valid_until}
 
 {action}
 

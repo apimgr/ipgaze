@@ -700,6 +700,15 @@
   },
   "pwa": {
     "install": "Install app",
+    "install_intro": "Install IPGaze to open it in its own window and add a launcher icon. Cached pages may remain available offline; IP lookups still need a network connection.",
+    "install_details": "Installation uses your browser's built-in feature. It creates no account, uses no app store, and requests no extra permission. Remove it through your browser or system's normal uninstall controls.",
+    "install_steps_heading": "How to install",
+    "install_chrome_edge": "Chrome and Edge: use the install icon in the address bar or choose Install from the browser menu.",
+    "install_safari_ios": "Safari on iOS: choose Share, then Add to Home Screen.",
+    "install_safari_macos": "Safari on macOS: choose File, then Add to Dock.",
+    "install_firefox_android": "Firefox on Android: open the menu and choose Install.",
+    "install_firefox_desktop": "Firefox on desktop: installation is not supported.",
+    "install_action": "Install",
     "installed": "App installed",
     "ios_install_title": "Install {app}",
     "ios_install_step1": "Tap the Share button in Safari's toolbar.",
@@ -768,6 +777,46 @@
     "minutes": {
       "one": "{count} minute",
       "other": "{count} minutes"
+    },
+    "duration": {
+      "seconds": {
+        "one": "{count} second",
+        "other": "{count} seconds"
+      },
+      "minutes": {
+        "one": "{count} minute",
+        "other": "{count} minutes"
+      },
+      "hours": {
+        "one": "{count} hour",
+        "other": "{count} hours"
+      },
+      "days": {
+        "one": "{count} day",
+        "other": "{count} days"
+      }
+    },
+    "size": {
+      "bytes": {
+        "one": "{count} byte",
+        "other": "{count} bytes"
+      },
+      "kilobytes": {
+        "one": "{count} kilobyte",
+        "other": "{count} kilobytes"
+      },
+      "megabytes": {
+        "one": "{count} megabyte",
+        "other": "{count} megabytes"
+      },
+      "gigabytes": {
+        "one": "{count} gigabyte",
+        "other": "{count} gigabytes"
+      },
+      "terabytes": {
+        "one": "{count} terabyte",
+        "other": "{count} terabytes"
+      }
     }
   },
   "app": {
@@ -819,6 +868,7 @@
     "reload": "Reload Config"
   },
   "cli": {
+    "server_help_extra": "Additional server flag:\n  --i2p                            Enable the I2P eepsite (default on in containers)\n\nExit codes (>2): 65 invalid data; 70 software error; 71 system error; 73 cannot create output; 74 I/O error; 75 temporary failure; 77 permission denied; 78 configuration error.",
     "main_help": "{binary} {version} - IP address lookup service with GeoIP information\n\nUsage:\n  {binary} [flags]\n\nInformation:\n  -h, --help                        Show help (--help for any command shows its help)\n  -v, --version                     Show version\n      --status                      Show server status and health\n\nShell Integration:\n      --shell completions [SHELL]   Print shell completions\n      --shell init [SHELL]          Print shell init command\n      --shell --help                Show shell help\n\nServer Configuration:\n      --mode {production|development|debug}  Application mode (default: production)\n      --config DIR                  Config directory\n      --data DIR                    Data directory\n      --cache DIR                   Cache directory\n      --log DIR                     Log directory\n      --backup DIR                  Backup directory\n      --include-ssl                 Include SSL/TLS keys in backup (default: excluded)\n      --include-data                Include full data dir in backup (default: excluded)\n      --pid FILE                    PID file path\n      --address ADDR                Listen address (default: [::], dual-stack; 0.0.0.0 if the machine has no IPv6)\n      --port PORT                   Listen port (default: random 64xxx, 80 in container)\n      --baseurl PATH                URL path prefix (default: /)\n      --daemon                      Run as daemon (detach from terminal)\n      --debug                       Enable debug mode\n      --color {auto|yes|no}         Color output (default: auto)\n      --lang CODE                   Language for output (default: auto; supported: {locales})\n\nService Management:\n      --service CMD                 Service management (--service --help for details)\n      --maintenance CMD             Maintenance operations (--maintenance --help for details)\n      --update [CMD]                Check/perform updates (--update --help for details)\n\nDetailed help:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "Usage: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "Unknown scheduler command: {command}",
@@ -899,6 +949,7 @@
     "scheduler_col_duration": "Duration",
     "scheduler_col_details": "Details",
     "error_invalid_command": "Invalid command line: {error}",
+    "usage_hint": "Run {binary} --help for usage.",
     "error_load_configuration": "Unable to load configuration: {error}",
     "error_runtime": "ipgaze failed: {error}",
     "status_port_missing": "No server port is configured for the health check.",
@@ -1023,7 +1074,7 @@
     "secret_encryption_rotated": "Encryption key rotated.",
     "secret_dns_reencrypted": "DNS-01 provider credentials re-encrypted with the new value.",
     "secret_encryption_grace": "Previous encryption key remains valid for 30 days.",
-    "security_help": "Security reports:\n  list [--status STATUS] - list metadata without report content\n  show <tracking_id> - show report metadata\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  export <tracking_id> [--output FILE] - write encrypted notification payload",
+    "security_help": "Security reports:\n  list [--status STATUS] - list metadata without report content\n  show <tracking_id> - show report metadata\n  update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  export <tracking_id> [--output FILE] - write encrypted notification payload",
     "security_list_header": "TRACKING ID | STATUS | SEVERITY | COMPONENT | CREATED UTC | UPDATED UTC",
     "security_report_details": "Tracking ID: {tracking_id}\nStatus: {status}\nSeverity: {severity}\nComponent: {component}\nCreated: {created}\nUpdated: {updated}\nResearcher comment: {comment}",
     "security_disclosure_date": "Disclosure date: {date}",
@@ -1032,7 +1083,7 @@
     "security_exported": "Exported encrypted {encryption} report payload to {path}.",
     "security_usage": "Usage: ipgaze --maintenance security <list|show|update|export>",
     "security_show_usage": "Usage: ipgaze --maintenance security show <tracking_id>",
-    "security_update_usage": "Usage: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]",
+    "security_update_usage": "Usage: ipgaze --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]",
     "security_export_usage": "Usage: ipgaze --maintenance security export <tracking_id> [--output FILE]",
     "status_unhealthy": "Health status {status}: {reason}.",
     "setup_denied": "Setup is complete. Edit server.yml directly and restart the server.\nFor root-only operator-recovery or missing-configuration guidance, run:\nsudo ipgaze --maintenance setup",
@@ -1102,7 +1153,7 @@
     "shell_help": "Shell integration commands:\n\n  completions [SHELL]   Print shell completion script\n                        Supported: bash, zsh, fish, powershell, pwsh\n                        sh, dash and ksh have no programmable completion\n\n  init [SHELL]          Print shell init command for eval\n\nUsage:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} has no programmable completion, nothing to load",
     "shell_unknown": "Unknown shell: {shell}. Supported: bash, zsh, fish, powershell, pwsh",
-    "maintenance_help": "Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor\n\nBackup:\n  --maintenance backup [file]     Create a backup archive\n  --maintenance backup test       Verify the archive and backed-up PGP key\n      --include-ssl                Include SSL/TLS private keys (default: excluded)\n      --include-data               Include the full data directory (default: excluded)\n\n  Default contents: server.yml, server.db, template/, and theme/.\n  Examples: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\nRestore:\n  --maintenance restore <file>    Restore from a backup archive\n  Partial archives leave excluded SSL keys and data untouched.\n  The service must be stopped before restore. The CLI does not manage it; after success, run the displayed start command.\n\nSecurity reports:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD]\n  Report bodies are never displayed by list or show. Changes require operator authorization.\n\nEmail:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Send a test email or preview and validate configured templates. Authorization required.",
+    "maintenance_help": "Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor\n\nBackup:\n  --maintenance backup [file]     Create a backup archive\n  --maintenance backup test       Verify the archive and backed-up PGP key\n      --include-ssl                Include SSL/TLS private keys (default: excluded)\n      --include-data               Include the full data directory (default: excluded)\n\n  Default contents: server.yml, server.db, template/, and theme/.\n  Examples: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\nRestore:\n  --maintenance restore <file>    Restore from a backup archive\n  Partial archives leave excluded SSL keys and data untouched.\n  The service must be stopped before restore. The CLI does not manage it; after success, run the displayed start command.\n\nSecurity reports:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  Report bodies are never displayed by list or show. Changes require operator authorization.\n\nEmail:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Send a test email or preview and validate configured templates. Authorization required.",
     "maintenance_unknown": "Unknown maintenance command: {command}",
     "maintenance_available": "Available commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor",
     "backup_check_archive_exists": "Archive exists",
@@ -1483,6 +1534,9 @@
       "disk_low": "Disk space low - {app_name}",
       "database_error": "Database connection problem - {app_name}",
       "update_staged": "Update staged - {app_name}",
+      "security_report_ack": "Security Report Received - {app_name}",
+      "security_report_status": "Security Report Status - {app_name}",
+      "maintenance_recovered": "Maintenance Recovered - {app_name}",
       "test_email": "Test email - {app_name}"
     },
     "body": {
@@ -1505,6 +1559,18 @@
       "database_error_heading": "DATABASE CONNECTION PROBLEM",
       "update_staged_heading": "UPDATE STAGED",
       "test_heading": "TEST EMAIL",
+      "security_report_ack_heading": "SECURITY REPORT RECEIVED",
+      "security_report_ack_intro": "We received your security report and will review it securely.",
+      "security_report_status_heading": "SECURITY REPORT STATUS",
+      "security_report_status_intro": "The status of your security report has changed.",
+      "maintenance_recovered_heading": "MAINTENANCE RECOVERED",
+      "maintenance_recovered_intro": "The server is healthy and has left maintenance mode.",
+      "label_tracking_id": "Tracking ID:",
+      "label_status_link": "Status link:",
+      "label_cause": "Recovery cause:",
+      "label_recovery_time": "Recovery time:",
+      "label_status": "Status:",
+      "label_cve_id": "CVE ID:",
       "label_time": "Time:",
       "label_event": "Event:",
       "label_ip": "IP address:",

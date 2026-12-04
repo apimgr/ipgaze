@@ -449,10 +449,13 @@ func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := string(content)
-	for _, want := range []string{"security.browser_report", "route=default", "media_type=application/reports+json", "report_count=1", "security.csp_violation", "blocked_uri=https://example.test", "violated_directive=script-src-elem", "blocked_uri=https://modern.example", "violated_directive=style-src", "198.51.100.24"} {
+	for _, want := range []string{"security.browser_report", "route=default", "media_type=application/reports+json", "report_count=1", "security.csp_violation", "blocked_uri=https://example.test", "violated_directive=script-src-elem", "blocked_uri=https://modern.example", "violated_directive=style-src", "sha256:"} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("security log missing %q: %s", want, logs)
 		}
+	}
+	if strings.Contains(logs, "198.51.100.24") {
+		t.Errorf("privacy default persisted raw browser-report IP: %s", logs)
 	}
 	for _, forbidden := range []string{"private report body", "report-secret", "modern-secret", "/private/path", "#fragment"} {
 		if strings.Contains(logs, forbidden) {
@@ -471,7 +474,7 @@ func TestDefaultHandler(t *testing.T) {
 	log.SetOutput(io.Discard)
 	app := testServer()
 	handler := app.Handler()
-	req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/?ip=8.8.8.8", nil)
 	req.RemoteAddr = "198.51.100.10:12345"
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible browser)")
@@ -486,12 +489,48 @@ func TestDefaultHandler(t *testing.T) {
 	if !strings.Contains(string(body), "html") {
 		t.Errorf("expected HTML response, got: %s", string(body)[:min(200, len(body))])
 	}
-	if !strings.Contains(string(body), `data-widget="city"`) {
-		t.Errorf("landing page did not honor the widget preference: %s", string(body)[:min(500, len(body))])
+	if !strings.Contains(string(body), `<body class="page-home">`) {
+		t.Errorf("landing page body must carry only its page class")
 	}
-	mapURL := `src="https://www.openstreetmap.org/export/embed.html?bbox=10.316667,63.316667,10.516667,63.516667&amp;layer=mapnik&amp;marker=63.416667,10.416667"`
-	if !strings.Contains(string(body), mapURL) || !strings.Contains(string(body), `loading="lazy"`) {
-		t.Errorf("landing page did not render the lazy GeoIP map preview: %s", string(body)[:min(1200, len(body))])
+	if !strings.Contains(string(body), `<option value="city" selected>city</option>`) {
+		t.Errorf("landing page did not render the preferred widget as selected")
+	}
+	if !strings.Contains(string(body), `<label class="form-group-label" for="widget-select">`) || !strings.Contains(string(body), `<select id="widget-select" class="input" data-js-widget>`) {
+		t.Errorf("landing page lookup options must use a labeled native select")
+	}
+	if !strings.Contains(string(body), `<template data-js-widget-json>`) {
+		t.Errorf("landing page JSON preview data was not rendered as template content")
+	}
+	mapURL := `src="https://tile.openstreetmap.org/6/33/17.png"`
+	page := string(body)
+	for _, required := range []string{mapURL, `loading="lazy"`, `referrerpolicy="strict-origin-when-cross-origin"`, `© OpenStreetMap contributors`} {
+		if !strings.Contains(page, required) {
+			mapMarkup := "map section missing"
+			if mapStart := strings.Index(page, `id="home-map-heading"`); mapStart >= 0 {
+				if mapEnd := strings.Index(page[mapStart:], `</section>`); mapEnd >= 0 {
+					mapMarkup = page[mapStart : mapStart+mapEnd+10]
+				}
+			}
+			t.Errorf("landing page map is missing %q: %s", required, mapMarkup)
+		}
+	}
+}
+
+func TestDefaultHandlerDoesNotContactClearnetMapOnOverlayHost(t *testing.T) {
+	srv := testServer()
+	handler := srv.Handler()
+	request := httptest.NewRequest(http.MethodGet, "http://ipgazeexample.onion/?ip=8.8.8.8", nil)
+	request.Host = "ipgazeexample.onion"
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("User-Agent", "Mozilla/5.0 (compatible browser)")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.Code)
+	}
+	page := response.Body.String()
+	if strings.Contains(page, "tile.openstreetmap.org") || strings.Contains(page, "www.openstreetmap.org") {
+		t.Fatal("overlay homepage must not contact a clearnet map host")
 	}
 }
 

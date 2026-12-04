@@ -28,6 +28,15 @@ func TestValidateEmbeddedLocales(t *testing.T) {
 	}
 }
 
+func TestUsageHintIsTranslatedForEveryLocale(t *testing.T) {
+	for _, locale := range i18n.LocaleRegistry() {
+		got := i18n.TranslateFormat(locale.Code, "cli.usage_hint", "binary", "ipgaze")
+		if got == "cli.usage_hint" || !strings.Contains(got, "ipgaze") {
+			t.Errorf("usage hint for %s = %q", locale.Code, got)
+		}
+	}
+}
+
 func TestLocaleRegistryMetadata(t *testing.T) {
 	registry := i18n.LocaleRegistry()
 	registered := make(map[string]i18n.LocaleSpec, len(registry))
@@ -301,6 +310,19 @@ func TestDetectLocale_Cookie(t *testing.T) {
 	got := i18n.DetectLocale(r)
 	if got != "fr" {
 		t.Errorf("DetectLocale(cookie=fr) = %q, want %q", got, "fr")
+	}
+}
+
+func TestDetectLocaleFromCookieOrHeaderIgnoresQuery(t *testing.T) {
+	r := httptest.NewRequest("GET", "/?lang=es", nil)
+	r.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	if got := i18n.DetectLocaleFromCookieOrHeader(r); got != "fr" {
+		t.Fatalf("preferred locale = %q, want cookie locale fr", got)
+	}
+	r = httptest.NewRequest("GET", "/?lang=es", nil)
+	r.Header.Set("Accept-Language", "de-DE,de;q=0.9")
+	if got := i18n.DetectLocaleFromCookieOrHeader(r); got != "de" {
+		t.Fatalf("preferred locale = %q, want Accept-Language locale de", got)
 	}
 }
 

@@ -8,19 +8,22 @@ import (
 	"testing"
 )
 
-func TestTemplateFuncMap_LocationMapURL(t *testing.T) {
-	fn, ok := templateFuncMap("stamp")["locationMapURL"].(func(float64, float64) string)
+func TestTemplateFuncMap_LocationMapTile(t *testing.T) {
+	fn, ok := templateFuncMap("stamp")["locationMapTileURL"].(func(float64, float64) string)
 	if !ok {
-		t.Fatal("locationMapURL not registered or has unexpected signature")
+		t.Fatal("locationMapTileURL not registered or has unexpected signature")
 	}
 	got := fn(0, -73.5)
-	want := "https://www.openstreetmap.org/export/embed.html?bbox=-73.600000,-0.100000,-73.400000,0.100000&layer=mapnik&marker=0.000000,-73.500000"
+	want := "https://tile.openstreetmap.org/6/18/32.png"
 	if got != want {
-		t.Fatalf("locationMapURL() = %q, want %q", got, want)
+		t.Fatalf("locationMapTileURL() = %q, want %q", got, want)
 	}
 	got = fn(90, 180)
-	if !strings.Contains(got, "bbox=179.900000,89.900000,180.000000,90.000000") {
-		t.Fatalf("locationMapURL() did not clamp bounds: %q", got)
+	if got != "https://tile.openstreetmap.org/6/63/0.png" {
+		t.Fatalf("locationMapTileURL() did not clamp bounds: %q", got)
+	}
+	if x, y := locationMapPixelX(0, -73.5), locationMapPixelY(0, -73.5); x != 238 || y != 0 {
+		t.Fatalf("map marker = (%d, %d), want (238, 0)", x, y)
 	}
 }
 
@@ -86,8 +89,8 @@ func TestToastScriptHonorsConfiguredZeroDurations(t *testing.T) {
 	}
 	script := string(content)
 	for _, required := range []string{
-		"document.body.dataset.toastDuration === undefined ? 3 : document.body.dataset.toastDuration",
-		"document.body.dataset.toastWarningDuration === undefined ? 5 : document.body.dataset.toastWarningDuration",
+		"container.dataset.toastDuration === undefined ? 3 : container.dataset.toastDuration",
+		"container.dataset.toastWarningDuration === undefined ? 5 : container.dataset.toastWarningDuration",
 		"configuredSeconds <= 0",
 	} {
 		if !strings.Contains(script, required) {
@@ -164,6 +167,10 @@ func TestRequiredServerPageContracts(t *testing.T) {
 			file: "template/index.tmpl",
 			need: []string{
 				`<td class="long-string">{{ .IP }}</td>`,
+				`<a class="hub-link" href="{{.URL}}">
+              <span class="hub-title">{{.Label}}</span>
+              {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
+            </a>`,
 				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre>`,
 				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre>`,
 				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre>`,
@@ -173,7 +180,7 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		{
 			name: "privacy contact",
 			file: "template/page/privacy.tmpl",
-			need: []string{`href="/server/security"`},
+			need: []string{`href="{{path "/server/security"}}"`},
 		},
 		{
 			name: "configured help content and registered pages",
@@ -181,7 +188,7 @@ func TestRequiredServerPageContracts(t *testing.T) {
 			need: []string{
 				`class="page-lead"`, `range markdownSections .Content`, `aria-labelledby="{{.ID}}"`,
 				`range .HelpPages`, `href="{{.Path}}"`, `class="hub-desc"`,
-				`href="/server/docs/swagger"`, `href="/server/docs/graphql"`,
+				`href="{{path "/server/docs/swagger"}}"`, `href="{{path "/server/docs/graphql"}}"`,
 				`id="tor-access"`, `id="i2p-access"`,
 			},
 		},
@@ -222,6 +229,34 @@ func TestRequiredServerPageContracts(t *testing.T) {
 	if got := strings.Count(string(homepage), `aria-labelledby="home-map-heading"`); got != 1 {
 		t.Errorf("homepage map section appears %d times, want exactly one", got)
 	}
+	for _, required := range []string{
+		`{{ if .CoordinatesAvailable }}`,
+		`data-map-status="loading"`,
+		`data-js-map-tile`,
+	} {
+		if !strings.Contains(string(homepage), required) {
+			t.Errorf("homepage map/location template is missing %q", required)
+		}
+	}
+	if got := strings.Count(string(homepage), ".CoordinatesAvailable"); got < 2 {
+		t.Errorf("homepage should use coordinate availability for both lookup fields and the map; got %d checks", got)
+	}
+	appJS, err := staticFS.ReadFile("static/js/app.js")
+	if err != nil {
+		t.Fatalf("read embedded app.js: %v", err)
+	}
+	for _, required := range []string{
+		"function initMapTile()",
+		"tile.addEventListener('error', setUnavailable",
+		"tile.hidden = true",
+		"function appURL(path)",
+		"cache.put(appURL('/offline-strings.json'",
+		"navigator.serviceWorker.register(appURL('/sw.js')",
+	} {
+		if !strings.Contains(string(appJS), required) {
+			t.Errorf("browser asset behavior is missing %q", required)
+		}
+	}
 	if !strings.Contains(string(homepage), `href="https://db-ip.com/"`) {
 		t.Error("homepage must show the DB-IP attribution required by AI.md PART 19")
 	}
@@ -240,7 +275,7 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 		t.Fatalf("read public header template: %v", err)
 	}
 	headerText := string(header)
-	headerParts := []string{`class="site-brand"`, `class="site-brand-logo"`, `<nav class="nav-links"`, `class="nav-toggle"`, `class="site-header-actions"`}
+	headerParts := []string{`class="site-brand"`, `class="site-brand-logo"`, `<nav id="navigation" class="nav-links"`, `class="site-header-actions"`}
 	last := -1
 	for _, part := range headerParts {
 		at := strings.Index(headerText, part)
@@ -255,12 +290,12 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 		t.Fatalf("read public footer template: %v", err)
 	}
 	footerText := string(footer)
-	customFooter := strings.Index(footerText, `<div>{{ .FooterCustomHTML }}</div>`)
 	applicationFooter := strings.Index(footerText, `<footer class="site-footer"`)
-	if customFooter < 0 || applicationFooter < 0 || customFooter >= applicationFooter {
-		t.Error("custom footer content must render above the application footer")
+	customFooter := strings.Index(footerText, `{{.FooterCustomHTML}}`)
+	if customFooter < applicationFooter || applicationFooter < 0 {
+		t.Error("custom footer content must render inside the application footer")
 	}
-	footerParts := []string{`class="footer-onion"`, `class="footer-i2p"`, `href="/server/about"`, `href="/server/preferences#language" lang="{{.Lang}}"`, `{{.RepoURL}}`, `common.made_with`, `<span>{{.Version}}</span>`, `common.last_updated`}
+	footerParts := []string{`class="footer-onion"`, `class="footer-i2p"`, `href="{{path "/server/about"}}"`, `href="{{path "/server/preferences#language"}}" lang="{{.Lang}}"`, `{{.RepoURL}}`, `common.made_with`, `<span>{{.Version}}</span>`, `common.last_updated`}
 	last = -1
 	for _, part := range footerParts {
 		at := strings.Index(footerText, part)

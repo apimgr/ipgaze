@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
+	"github.com/apimgr/ipgaze/src/email"
+	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/pgp"
 	"github.com/apimgr/ipgaze/src/security"
@@ -376,6 +379,88 @@ func TestBuildLogConfig_MapsLoggingFields(t *testing.T) {
 	}
 }
 
+func TestEffectiveLogLevelFollowsModeUnlessConfigured(t *testing.T) {
+	t.Setenv("DEBUG", "false")
+	tests := []struct {
+		name  string
+		mode  string
+		level string
+		want  string
+	}{
+		{name: "production default", mode: "production", want: "info"},
+		{name: "development default", mode: "development", want: "debug"},
+		{name: "debug mode default", mode: "debug", want: "debug"},
+		{name: "configured override", mode: "development", level: "warn", want: "warn"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Server.Mode = test.mode
+			cfg.Server.Logging.Level = test.level
+			if got := effectiveLogLevel(cfg); got != test.want {
+				t.Fatalf("effectiveLogLevel() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestRuntimeLogWriterFiltersAtConfiguredLevel(t *testing.T) {
+	logDir := t.TempDir()
+	manager, err := applog.NewManager(logDir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	previous := runtimeMinimumLogLevel.Level()
+	t.Cleanup(func() { runtimeMinimumLogLevel.Set(previous) })
+	writer := runtimeLogWriter{manager: manager}
+
+	runtimeMinimumLogLevel.Set(slog.LevelInfo)
+	if _, err := writer.Write([]byte("2026/12/03 15:00:00 DEBUG hidden detail\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("INFO startup complete\n")); err != nil {
+		t.Fatal(err)
+	}
+	runtimeMinimumLogLevel.Set(slog.LevelDebug)
+	if _, err := writer.Write([]byte("2026/12/03 15:00:01 DEBUG visible detail\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(logDir, "server.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if strings.Contains(got, "hidden detail") || !strings.Contains(got, "startup complete") || !strings.Contains(got, "visible detail") {
+		t.Fatalf("runtime log filtering produced unexpected output: %s", got)
+	}
+}
+
+func TestDetectSMTPForReloadRetriesWithoutConfiguredHost(t *testing.T) {
+	t.Setenv("SMTP_HOST", "")
+	calls := 0
+	detect := func(gatewayIP, fqdn, globalIPv4 string) (*email.ProbeResult, error) {
+		calls++
+		if gatewayIP != "192.0.2.1" || fqdn != "mail.example.test" || globalIPv4 != "198.51.100.2" {
+			t.Fatalf("SMTP autodetect args = %q, %q, %q", gatewayIP, fqdn, globalIPv4)
+		}
+		return &email.ProbeResult{Host: "relay.example.test", Port: 2525}, nil
+	}
+	for range 2 {
+		cfg := email.SMTPConfig{Port: 587}
+		if !detectSMTPForReload(&cfg, "192.0.2.1", "mail.example.test", "198.51.100.2", detect) {
+			t.Fatal("SMTP autodetection did not run for a reload without a configured host")
+		}
+		if cfg.Host != "relay.example.test" || cfg.Port != 2525 {
+			t.Fatalf("detected SMTP endpoint = %s:%d", cfg.Host, cfg.Port)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("autodetection calls = %d, want one on each reload", calls)
+	}
+}
+
 func TestRequireTypedConfirmation_EOFReturnsFalse(t *testing.T) {
 	out := captureStdout(func() {
 		if requireTypedConfirmation("EXPECTED PHRASE", "confirm: ") {
@@ -525,12 +610,15 @@ func TestRotateEncryptionKey_RotatesAndPersists(t *testing.T) {
 
 func TestSecurityReportMaintenanceHelpers(t *testing.T) {
 	handleSecurityMaintenance([]string{"help"}, "", "", nil)
-	id, status, comment, date, err := parseSecurityReportUpdateArgs([]string{"sec_test", "--status", "disclosed", "--disclosure-date", "2027-02-03", "--comment", "Fix released"})
-	if err != nil || id != "sec_test" || status == nil || *status != "disclosed" || comment == nil || *comment != "Fix released" || date == nil || date.Format("2006-01-02") != "2027-02-03" {
-		t.Fatalf("parsed update args = (%q, %v, %v, %v, %v)", id, status, comment, date, err)
+	id, status, comment, date, cve, severity, err := parseSecurityReportUpdateArgs([]string{"sec_test", "--status", "disclosed", "--disclosure-date", "2027-02-03", "--comment", "Fix released", "--cve", "CVE-2026-12345", "--severity", "critical"})
+	if err != nil || id != "sec_test" || status == nil || *status != "disclosed" || comment == nil || *comment != "Fix released" || date == nil || date.Format("2006-01-02") != "2027-02-03" || cve == nil || *cve != "CVE-2026-12345" || severity == nil || *severity != "critical" {
+		t.Fatalf("parsed update args = (%q, %v, %v, %v, %v, %v, %v)", id, status, comment, date, cve, severity, err)
 	}
-	if _, _, _, _, err := parseSecurityReportUpdateArgs([]string{"sec_test"}); err == nil {
+	if _, _, _, _, _, _, err := parseSecurityReportUpdateArgs([]string{"sec_test"}); err == nil {
 		t.Fatal("update without fields was accepted")
+	}
+	if _, _, _, _, _, _, err := parseSecurityReportUpdateArgs([]string{"sec_test", "--cve", "CVE-26-1"}); err == nil {
+		t.Fatal("malformed CVE was accepted")
 	}
 	if filter, err := parseSecurityListArgs([]string{"--status", "triaged"}); err != nil || filter != "triaged" {
 		t.Fatalf("status filter = %q, %v; want triaged", filter, err)
@@ -679,6 +767,7 @@ func TestEmailTestSampleVariablesUsesConfiguredIdentity(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Title = "Test IPGaze"
 	cfg.Server.FQDN = "ips.example.test"
+	cfg.Server.SSL.Enabled = true
 	cfg.Server.Notifications.Email.ReplyTo = "ops@example.test"
 	variables := emailTestSampleVariables(cfg)
 	if variables["app_name"] != "Test IPGaze" || variables["app_url"] != "https://ips.example.test" || variables["notification_reply_to"] != "ops@example.test" {

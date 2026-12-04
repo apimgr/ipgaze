@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -53,6 +54,15 @@ const apiRequestTimeout = 30 * time.Second
 // explicit ceiling still guards against a hung connection blocking the
 // updater forever — the caller's ctx remains the primary cancellation path.
 const binaryDownloadTimeout = 10 * time.Minute
+
+const installedUpdateFilename = "update_installed.json"
+
+// InstalledUpdate records the versions of an automatically installed release
+// so the new process can emit the PART 17 notification after SMTP is ready.
+type InstalledUpdate struct {
+	PreviousVersion string `json:"previous_version"`
+	NewVersion      string `json:"new_version"`
+}
 
 // CheckForUpdate checks GitHub releases for a newer version.
 // Returns nil, nil when already up to date or no matching release found.
@@ -368,6 +378,13 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string) (string,
 // ApplyStagedUpdate verifies and installs a staged update. It returns false
 // when no staged binary exists. On success it re-executes the new program.
 func ApplyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64) (bool, error) {
+	return ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion, currentBuildEpoch, false)
+}
+
+// ApplyStagedUpdateWithAutoInstall verifies and installs a staged update. When
+// autoInstall is true, it persists the version pair for the new process before
+// restarting so that process can send the installed-update notification.
+func ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion string, currentBuildEpoch int64, autoInstall bool) (bool, error) {
 	updateDir := filepath.Join(dataDir, "update")
 	if _, err := os.Lstat(filepath.Join(updateDir, "ipgaze.new")); os.IsNotExist(err) {
 		return false, nil
@@ -402,10 +419,75 @@ func ApplyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64) 
 	if err := replaceBinary(currentPath, verifiedBinary); err != nil {
 		return false, err
 	}
+	if autoInstall {
+		if err := writeInstalledUpdate(dataDir, InstalledUpdate{PreviousVersion: currentVersion, NewVersion: stagedVersion}); err != nil {
+			log.Printf("Warning: could not record installed update notification: %v", err)
+		}
+	}
 	if err := os.RemoveAll(updateDir); err != nil {
 		return false, err
 	}
 	return true, restartSelf()
+}
+
+func writeInstalledUpdate(dataDir string, update InstalledUpdate) error {
+	contents, err := json.Marshal(update)
+	if err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(dataDir, ".update-installed-*")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(append(contents, '\n')); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, filepath.Join(dataDir, installedUpdateFilename))
+}
+
+// TakeInstalledUpdate reads and removes the one-time record for the most
+// recent automatically installed release.
+func TakeInstalledUpdate(dataDir string) (*InstalledUpdate, error) {
+	path := filepath.Join(dataDir, installedUpdateFilename)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("installed update record is not a regular file")
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Remove(path); err != nil {
+		return nil, err
+	}
+	var update InstalledUpdate
+	if err := json.Unmarshal(contents, &update); err != nil {
+		return nil, err
+	}
+	if update.PreviousVersion == "" || update.NewVersion == "" {
+		return nil, errors.New("installed update record has an empty version")
+	}
+	return &update, nil
 }
 
 // copyTrustedStagedBinary copies staged bytes into an owner-only temp directory

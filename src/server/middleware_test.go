@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,28 @@ import (
 
 	"github.com/apimgr/ipgaze/src/config"
 )
+
+func TestWriteUnauthorizedUsesCanonicalJSONErrorShape(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/private", nil)
+	request.Header.Set("Accept", "application/json")
+	recorder := httptest.NewRecorder()
+	writeUnauthorized(recorder, request)
+
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
+	}
+	var response map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode unauthorized response: %v", err)
+	}
+	details, ok := response["details"].(map[string]any)
+	if !ok || len(details) != 0 {
+		t.Errorf("details = %#v, want empty object", response["details"])
+	}
+	if !strings.Contains(recorder.Body.String(), "\n  \"ok\"") || !strings.HasSuffix(recorder.Body.String(), "\n") {
+		t.Errorf("unauthorized JSON is not indented with a trailing newline: %q", recorder.Body.String())
+	}
+}
 
 func TestContactCaptchaCSPAddsOnlySelectedProviderHosts(t *testing.T) {
 	for _, tt := range []struct {
@@ -35,12 +58,33 @@ func TestContactCaptchaCSPAddsOnlySelectedProviderHosts(t *testing.T) {
 	}
 }
 
+func TestOpenStreetMapTileSourceIsHomepageOnly(t *testing.T) {
+	middleware := SecurityHeadersMiddleware(DefaultSecurityHeaderConfig(), false, false)
+	for _, tt := range []struct {
+		path, host string
+		wantMap    bool
+	}{
+		{path: "/", host: "example.test", wantMap: true},
+		{path: "/server/help", host: "example.test"},
+		{path: "/", host: "service.onion"},
+		{path: "/", host: "service.b32.i2p"},
+	} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, tt.path, nil)
+		request.Host = tt.host
+		middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(recorder, request)
+		policy := recorder.Header().Get("Content-Security-Policy")
+		if got := strings.Contains(policy, "https://tile.openstreetmap.org"); got != tt.wantMap {
+			t.Errorf("CSP for %s host %s contains OSM=%v, want %v: %s", tt.path, tt.host, got, tt.wantMap, policy)
+		}
+	}
+}
+
 func TestResolveOnionAddressRequiresExposure(t *testing.T) {
 	status := &stubTorController{}
 	s := &Server{
 		TorStatus: status,
 		config: &config.AppConfig{
-			Tor:    config.TorIdentityConfig{OnionAddress: "configured.onion"},
 			Server: config.ServerConfig{Tor: config.TorConfig{Expose: false}},
 		},
 	}
@@ -48,12 +92,12 @@ func TestResolveOnionAddressRequiresExposure(t *testing.T) {
 		t.Fatalf("resolveOnionAddress with exposure disabled = %q, want empty", got)
 	}
 	s.config.Server.Tor.Expose = true
-	if got := s.resolveOnionAddress(); got != "configured.onion" {
-		t.Fatalf("resolveOnionAddress with exposure enabled = %q, want configured address", got)
+	if got := s.resolveOnionAddress(); got != "stub.onion" {
+		t.Fatalf("resolveOnionAddress with exposure enabled = %q, want runtime address", got)
 	}
-	s.config.Tor.OnionAddress = ""
+	s.TorStatus = nil
 	if got := s.resolveOnionAddress(); got != "" {
-		t.Fatalf("resolveOnionAddress without configured address = %q, want empty", got)
+		t.Fatalf("resolveOnionAddress without runtime Tor status = %q, want empty", got)
 	}
 }
 
@@ -88,17 +132,26 @@ func TestPermissionsPolicyIsFixed(t *testing.T) {
 		"accelerometer=()", "camera=()",
 		"display-capture=()", "geolocation=()", "hid=()", "idle-detection=()",
 		"microphone=()", "midi=()", "serial=()", "usb=()", "xr-spatial-tracking=()",
-		"attribution-reporting=()", "browsing-topics=()",
 		"autoplay=(self)", "publickey-credentials-get=(self)",
 	} {
 		if !strings.Contains(policy, required) {
 			t.Errorf("Permissions-Policy missing %q: %s", required, policy)
 		}
 	}
-	for _, unexpected := range []string{"cross-origin-isolated", "document-domain", "sync-xhr", "keyboard-map"} {
+	for _, unexpected := range []string{
+		"ambient-light-sensor", "battery", "web-share", "interest-cohort", "attribution-reporting", "browsing-topics",
+		"cross-origin-isolated", "document-domain", "sync-xhr", "keyboard-map",
+	} {
 		if strings.Contains(policy, unexpected) {
 			t.Errorf("Permissions-Policy unexpectedly contains %q: %s", unexpected, policy)
 		}
+	}
+	configured := permissionsPolicyValue([]PermissionsPolicyFeature{
+		{Feature: "web-share", Value: "()"},
+		{Feature: "camera", Value: "()"},
+	})
+	if strings.Contains(configured, "web-share") || !strings.Contains(configured, "camera=()") {
+		t.Fatalf("configured Permissions-Policy = %q, want unsupported feature filtered and camera retained", configured)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	commonformat "github.com/apimgr/ipgaze/src/common/format"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/email"
 	applog "github.com/apimgr/ipgaze/src/log"
@@ -465,20 +466,6 @@ func backupDiskSpaceExceededWithUsage(backupDir string, thresholdPercent int, lo
 	return true, reason
 }
 
-// formatByteSize renders a byte count as a human-readable string (e.g. "4.2 MB").
-func formatByteSize(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
-}
-
 // notifyBackupComplete sends the AI.md PART 17 backup_complete email when the
 // backup_complete event is enabled. backupFile must exist on disk so its size
 // can be read; failures to stat it are logged but never block the caller.
@@ -488,7 +475,7 @@ func notifyBackupComplete(cfg *config.AppConfig, emailMgr *email.EmailManager, p
 	}
 	size := ""
 	if info, err := os.Stat(backupFile); err == nil {
-		size = formatByteSize(info.Size())
+		size = commonformat.Size(uint64(info.Size()), cfg.Server.I18n.DefaultLanguage)
 	}
 	sendOperatorEmail(cfg, emailMgr, "backup_complete", map[string]string{
 		"app_name": projectName,

@@ -1,11 +1,5 @@
 {{template "base" .}}
 {{define "title"}}{{t .Lang "graphql.ui.title"}} — {{.ProjectName}}{{end}}
-{{define "extra_scripts"}}
-  <script src="{{asset "/static/vendor/graphiql/react-18.3.1.production.min.js"}}"></script>
-  <script src="{{asset "/static/vendor/graphiql/react-dom-18.3.1.production.min.js"}}"></script>
-  <script src="{{asset "/static/vendor/graphiql/graphiql-3.9.0.min.js"}}"></script>
-  <script src="{{asset "/static/js/docs-graphql.js"}}"></script>
-{{end}}
 {{define "extra_head"}}
   <link rel="stylesheet" href="{{asset "/static/vendor/graphiql/graphiql-3.9.0.min.css"}}">
   <link rel="stylesheet" href="{{asset (printf "/server/docs/graphql/theme.css?theme=%s" .Theme)}}">
@@ -18,7 +12,7 @@
 <section class="section-card" aria-labelledby="graphql-explorer-heading">
   <h2 id="graphql-explorer-heading">{{t .Lang "graphql.ui.endpoint_link"}}</h2>
   <p><a href="{{.GraphQLEndpoint}}">{{t .Lang "graphql.ui.endpoint_link"}}</a></p>
-  <div id="graphiql" class="graphiql" dir="ltr" data-endpoint="{{.GraphQLEndpoint}}" data-editor-label="{{t .Lang "graphql.ui.title"}}" aria-label="{{t .Lang "graphql.ui.title"}}">
+  <div id="graphiql" class="graphiql" dir="ltr" data-endpoint="{{.GraphQLEndpoint}}" data-editor-label="{{t .Lang "graphql.ui.title"}}" data-script-react="{{asset "/static/vendor/graphiql/react-18.3.1.production.min.js"}}" data-script-react-dom="{{asset "/static/vendor/graphiql/react-dom-18.3.1.production.min.js"}}" data-script-graphiql="{{asset "/static/vendor/graphiql/graphiql-3.9.0.min.js"}}" data-script-page="{{asset "/static/js/docs-graphql.js"}}" aria-label="{{t .Lang "graphql.ui.title"}}">
     <p role="status">{{t .Lang "common.loading"}}</p>
   </div>
 </section>

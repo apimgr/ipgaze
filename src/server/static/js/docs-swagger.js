@@ -1,5 +1,5 @@
 // Initialize Swagger UI only on its documentation page.
-document.addEventListener('DOMContentLoaded', function() {
+function mountSwagger() {
   const el = document.getElementById('swagger-ui');
   if (!el || typeof SwaggerUIBundle === 'undefined') { return; }
   const normalizeAccessibility = function() {
@@ -51,4 +51,10 @@ document.addEventListener('DOMContentLoaded', function() {
       SwaggerUIBundle.SwaggerUIStandalonePreset
     ]
   });
-});
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', mountSwagger, { once: true });
+} else {
+  mountSwagger();
+}

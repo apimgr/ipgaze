@@ -3,6 +3,8 @@
 package run
 
 import (
+	"fmt"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -22,4 +24,12 @@ func diskFreeAndUsedPercent(path string) (freeBytes uint64, usedPercent int, err
 	}
 	used := total - free
 	return free, int(used * 100 / total), nil
+}
+
+func diskVolumeID(path string) (string, error) {
+	var stat unix.Stat_t
+	if err := unix.Stat(path, &stat); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("device:%d", stat.Dev), nil
 }

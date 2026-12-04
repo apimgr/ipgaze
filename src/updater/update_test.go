@@ -51,6 +51,32 @@ func TestVerifyStagedUpdate(t *testing.T) {
 	}
 }
 
+func TestInstalledUpdateRecordIsOneTimeAndPrivate(t *testing.T) {
+	dataDir := t.TempDir()
+	want := InstalledUpdate{PreviousVersion: "1.2.3", NewVersion: "1.2.4"}
+	if err := writeInstalledUpdate(dataDir, want); err != nil {
+		t.Fatalf("writeInstalledUpdate() error = %v", err)
+	}
+	info, err := os.Stat(filepath.Join(dataDir, installedUpdateFilename))
+	if err != nil {
+		t.Fatalf("stat installed update record: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("installed update record mode = %04o, want 0600", got)
+	}
+	got, err := TakeInstalledUpdate(dataDir)
+	if err != nil {
+		t.Fatalf("TakeInstalledUpdate() error = %v", err)
+	}
+	if got == nil || *got != want {
+		t.Fatalf("TakeInstalledUpdate() = %#v, want %#v", got, want)
+	}
+	got, err = TakeInstalledUpdate(dataDir)
+	if err != nil || got != nil {
+		t.Fatalf("second TakeInstalledUpdate() = %#v, %v; want nil, nil", got, err)
+	}
+}
+
 func TestVerifyTrustedStagedChecksum(t *testing.T) {
 	binary := []byte("published executable")
 	digest := sha256.Sum256(binary)

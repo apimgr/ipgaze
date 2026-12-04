@@ -123,6 +123,7 @@
     --container-toast-max: 23.75rem;
     --container-nav-drawer: 17.5rem;
     --container-nav-drawer-viewport: 85vw;
+    --ipgaze-map-preview-size: 16rem;
     --size-sm: 2rem;
     --size-md: 2.75rem;
     --size-lg: 3.25rem;
@@ -237,6 +238,7 @@
   }
 
   body {
+    margin: 0;
     display: flex;
     min-height: 100dvh;
     flex-direction: column;
@@ -246,8 +248,8 @@
     line-height: var(--line-height-normal);
   }
 
-  main {
-    flex: 1;
+  .site-main {
+    flex: 1 0 auto;
   }
 
   h1,
@@ -363,10 +365,8 @@
   /* AI.md permits !important only in the print and reduced-motion blocks. */
   @media print {
     .theme-toggle-form,
-    .nav-toggle,
-    .nav-panel,
-    .nav-overlay,
     .toast-container,
+    .banner-dock,
     .cookie-banner,
     .site-banner {
       display: none !important;
@@ -382,4 +382,7 @@
     }
   }
   /* stylelint-enable declaration-no-important */
+  [hidden] {
+    display: none;
+  }
 }

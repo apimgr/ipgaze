@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/security/cryptoutil"
@@ -34,26 +36,24 @@ import (
 // the fallback whenever an operator leaves the field empty.
 const brandingDefaultTitle = "ipgaze"
 
-// Config represents the complete server configuration
-// TorIdentityConfig holds legacy top-level Tor settings for compatibility with old server.yml files.
-type TorIdentityConfig struct {
-	// OnionAddress is the optional published address used by clearnet discovery.
-	// When empty, the running Tor service's hostname is used.
-	OnionAddress string `yaml:"onion_address"`
-	// ContactEmail is migrated to server.tor.contact_email when a legacy file is loaded.
-	ContactEmail string `yaml:"contact_email"`
-}
-
 // AppConfig is the root of server.yml — the sole source of truth for all
 // operator configuration, grouping the server, web, and data sections.
 type AppConfig struct {
-	Lang   string            `yaml:"lang,omitempty"`
-	Server ServerConfig      `yaml:"server"`
-	Tor    TorIdentityConfig `yaml:"tor"`
-	Web    WebConfig         `yaml:"web"`
-	Data   DataConfig        `yaml:"data"`
-	Output OutputConfig      `yaml:"output,omitempty"`
+	Lang            string                          `yaml:"lang,omitempty"`
+	Server          ServerConfig                    `yaml:"server"`
+	Web             WebConfig                       `yaml:"web"`
+	Data            DataConfig                      `yaml:"data"`
+	Output          OutputConfig                    `yaml:"output,omitempty"`
+	sourceLocations map[string]configSourceLocation `yaml:"-"`
 }
+
+type configSourceLocation struct {
+	file string
+	line int
+}
+
+var configValidationMu sync.Mutex
+var configValidationLocations map[string]configSourceLocation
 
 // PagesConfig holds settings for public page forms per AI.md PART 12.
 type PagesConfig struct {
@@ -542,6 +542,16 @@ func ParseByteSize(s string) (int64, error) {
 	return int64(bytes), nil
 }
 
+func hasByteSizeUnit(s string) bool {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	for _, unit := range []string{"B", "KB", "MB", "GB", "TB"} {
+		if strings.HasSuffix(s, unit) && strings.TrimSpace(strings.TrimSuffix(s, unit)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // HealthzConfig controls the /healthz endpoint behaviour.
 type HealthzConfig struct {
 	Root RootHealthzConfig `yaml:"root"`
@@ -1007,12 +1017,13 @@ func validTrackingDomain(value string) bool {
 
 // PrivacyConfig controls data handling, consent, cookies, and retention per AI.md PART 16.
 type PrivacyConfig struct {
-	Data       DataPolicy       `yaml:"data"`
-	Retention  RetentionPolicy  `yaml:"retention"`
-	Consent    ConsentConfig    `yaml:"consent"`
-	Cookies    CookieCategories `yaml:"cookies"`
-	ThirdParty ThirdPartyConfig `yaml:"third_party"`
-	Content    PrivacyContent   `yaml:"-"`
+	HashReportIPs bool             `yaml:"hash_report_ips"`
+	Data          DataPolicy       `yaml:"data"`
+	Retention     RetentionPolicy  `yaml:"retention"`
+	Consent       ConsentConfig    `yaml:"consent"`
+	Cookies       CookieCategories `yaml:"cookies"`
+	ThirdParty    ThirdPartyConfig `yaml:"third_party"`
+	Content       PrivacyContent   `yaml:"-"`
 }
 
 // DataPolicy controls data handling and CCPA compliance.
@@ -2040,7 +2051,9 @@ type RateLimitBucketConfig struct {
 	// Requests is the number of requests allowed per window.
 	Requests int `yaml:"requests"`
 	// Window is the sliding window size in seconds.
-	Window int `yaml:"window"`
+	Window         int `yaml:"window"`
+	PrefixRequests int `yaml:"prefix_requests,omitempty"`
+	GlobalRequests int `yaml:"global_requests,omitempty"`
 }
 
 // OwnerTokensConfig controls anonymous owner identity lifetime and linked-token limits.
@@ -2217,8 +2230,22 @@ func (a *AnnouncementsConfig) Active(dismissed []string) []AnnouncementMessage {
 
 // ServerNotificationsConfig contains server-level notification settings per AI.md PART 16/17.
 type ServerNotificationsConfig struct {
-	WebUI WebUINotificationsConfig `yaml:"webui"`
-	Email EmailNotificationsConfig `yaml:"email"`
+	WebUI         WebUINotificationsConfig        `yaml:"webui"`
+	DatabaseError DatabaseErrorNotificationConfig `yaml:"database_error"`
+	DiskLow       DiskLowNotificationConfig       `yaml:"disk_low"`
+	Email         EmailNotificationsConfig        `yaml:"email"`
+}
+
+type DatabaseErrorNotificationConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	Failures int    `yaml:"failures"`
+	Repeat   string `yaml:"repeat"`
+}
+
+type DiskLowNotificationConfig struct {
+	Enabled          bool   `yaml:"enabled"`
+	ThresholdPercent int    `yaml:"threshold_percent"`
+	Repeat           string `yaml:"repeat"`
 }
 
 // WebUINotificationsConfig controls visitor-facing toast behavior per AI.md PART 16.
@@ -2524,7 +2551,7 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			},
 			Tokens: OwnerTokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0},
 			Logging: LoggingConfig{
-				Level:    "warn",
+				Level:    "",
 				Defaults: LoggingDefaultsConfig{Rotate: "weekly,50MB", Keep: "none"},
 				Access: LogFileConfig{
 					Enabled:  true,
@@ -2612,7 +2639,8 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			Contact:  ContactConfig{Security: ContactEntry{Email: "security@{fqdn}"}},
 			Tracking: TrackingConfig{},
 			Privacy: PrivacyConfig{
-				Content: builtinPrivacy,
+				HashReportIPs: true,
+				Content:       builtinPrivacy,
 				Data: DataPolicy{
 					Sold:           false,
 					StoredOnServer: true,
@@ -2675,7 +2703,7 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				Write:        RateLimitBucketConfig{Requests: 10, Window: 60},
 				Health:       RateLimitBucketConfig{Requests: 120, Window: 60},
 				Strict:       RateLimitBucketConfig{Requests: 10, Window: 900},
-				AuthFailures: RateLimitBucketConfig{Requests: 5, Window: 900},
+				AuthFailures: RateLimitBucketConfig{Requests: 5, Window: 900, PrefixRequests: 20, GlobalRequests: 1000},
 				GlobalBurst:  240,
 			},
 			Limits: LimitsConfig{
@@ -2712,6 +2740,8 @@ GeoIP fields are returned when their local databases are available. Port checks 
 					Duration:        3,
 					WarningDuration: 5,
 				},
+				DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, Repeat: "24h"},
+				DiskLow:       DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, Repeat: "24h"},
 				Email: EmailNotificationsConfig{
 					SMTP: SMTPSubConfig{
 						Port: 587,
@@ -3137,8 +3167,39 @@ func warnIgnoredConnectionEnvironment(cfg *AppConfig) {
 // validateConfig validates all config values, replacing invalid ones with safe defaults.
 // It logs warnings but never returns an error — the server must start regardless.
 func validateConfig(cfg *AppConfig) {
+	configValidationMu.Lock()
+	defer configValidationMu.Unlock()
+	configValidationLocations = cfg.sourceLocations
+	defer func() { configValidationLocations = nil }()
+	validateConfigValues(cfg)
+}
+
+func validateConfigValues(cfg *AppConfig) {
 	def := DefaultConfig()
+	baseURL, baseURLErr := NormalizeBaseURLPath(cfg.Server.BaseURL)
+	if baseURLErr != nil {
+		warnConfigReplaced("server.baseurl", cfg.Server.BaseURL, def.Server.BaseURL)
+		cfg.Server.BaseURL = def.Server.BaseURL
+	} else {
+		cfg.Server.BaseURL = baseURL
+	}
 	validateRateLimitConfig(&cfg.Server.RateLimit, def.Server.RateLimit)
+	validatePrivacyConfig(&cfg.Server.Privacy, def.Server.Privacy)
+	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
+	for _, item := range []struct {
+		key    string
+		values *[]float64
+		def    []float64
+	}{
+		{key: "duration_buckets", values: &cfg.Server.Metrics.DurationBuckets, def: def.Server.Metrics.DurationBuckets},
+		{key: "size_buckets", values: &cfg.Server.Metrics.SizeBuckets, def: def.Server.Metrics.SizeBuckets},
+	} {
+		if !validHistogramBuckets(*item.values) {
+			key := "server.metrics." + item.key
+			warnConfigReplaced(key, *item.values, item.def)
+			*item.values = append([]float64(nil), item.def...)
+		}
+	}
 	activeRequests := &cfg.Server.Limits.MaxActiveRequests
 	if !activeRequests.Present {
 		activeRequests.Value = defaultMaxActiveRequests()
@@ -3148,7 +3209,10 @@ func validateConfig(cfg *AppConfig) {
 		warnConfigReplaced("server.limits.max_active_requests", invalid, activeRequests.Value)
 	}
 	limits := &cfg.Server.Limits
-	if _, err := ParseByteSize(limits.MaxBodySize); err != nil {
+	if !hasByteSizeUnit(limits.MaxBodySize) {
+		warnConfigReplaced("server.limits.max_body_size", limits.MaxBodySize, def.Server.Limits.MaxBodySize)
+		limits.MaxBodySize = def.Server.Limits.MaxBodySize
+	} else if _, err := ParseByteSize(limits.MaxBodySize); err != nil {
 		warnConfigReplaced("server.limits.max_body_size", limits.MaxBodySize, def.Server.Limits.MaxBodySize)
 		limits.MaxBodySize = def.Server.Limits.MaxBodySize
 	}
@@ -3203,6 +3267,24 @@ func validateConfig(cfg *AppConfig) {
 		warnConfigReplaced("server.notifications.webui.warning_duration", webuiNotifications.WarningDuration, def.Server.Notifications.WebUI.WarningDuration)
 		webuiNotifications.WarningDuration = def.Server.Notifications.WebUI.WarningDuration
 	}
+	databaseError := &cfg.Server.Notifications.DatabaseError
+	if databaseError.Failures < 1 {
+		warnConfigReplaced("server.notifications.database_error.failures", databaseError.Failures, def.Server.Notifications.DatabaseError.Failures)
+		databaseError.Failures = def.Server.Notifications.DatabaseError.Failures
+	}
+	if repeat, err := time.ParseDuration(strings.TrimSpace(databaseError.Repeat)); err != nil || repeat <= 0 {
+		warnConfigReplaced("server.notifications.database_error.repeat", databaseError.Repeat, def.Server.Notifications.DatabaseError.Repeat)
+		databaseError.Repeat = def.Server.Notifications.DatabaseError.Repeat
+	}
+	diskLow := &cfg.Server.Notifications.DiskLow
+	if diskLow.ThresholdPercent < 1 || diskLow.ThresholdPercent > 100 {
+		warnConfigReplaced("server.notifications.disk_low.threshold_percent", diskLow.ThresholdPercent, def.Server.Notifications.DiskLow.ThresholdPercent)
+		diskLow.ThresholdPercent = def.Server.Notifications.DiskLow.ThresholdPercent
+	}
+	if repeat, err := time.ParseDuration(strings.TrimSpace(diskLow.Repeat)); err != nil || repeat <= 0 {
+		warnConfigReplaced("server.notifications.disk_low.repeat", diskLow.Repeat, def.Server.Notifications.DiskLow.Repeat)
+		diskLow.Repeat = def.Server.Notifications.DiskLow.Repeat
+	}
 	clientIPHeader := strings.ToLower(strings.TrimSpace(cfg.Server.TrustedProxies.ClientIPHeader))
 	if clientIPHeader == "" {
 		clientIPHeader = "auto"
@@ -3214,6 +3296,16 @@ func validateConfig(cfg *AppConfig) {
 		warnConfigReplaced("server.trusted_proxies.client_ip_header", cfg.Server.TrustedProxies.ClientIPHeader, def.Server.TrustedProxies.ClientIPHeader)
 		cfg.Server.TrustedProxies.ClientIPHeader = def.Server.TrustedProxies.ClientIPHeader
 	}
+	additionalProxies := make([]string, 0, len(cfg.Server.TrustedProxies.Additional))
+	for _, entry := range cfg.Server.TrustedProxies.Additional {
+		entry = strings.TrimSpace(entry)
+		if !validTrustedProxyEntry(entry) {
+			warnConfigReplaced("server.trusted_proxies.additional", entry, def.Server.TrustedProxies.Additional)
+			continue
+		}
+		additionalProxies = append(additionalProxies, entry)
+	}
+	cfg.Server.TrustedProxies.Additional = additionalProxies
 	if cfg.Server.SSL.MinVersion == "" {
 		cfg.Server.SSL.MinVersion = def.Server.SSL.MinVersion
 	}
@@ -3232,13 +3324,19 @@ func validateConfig(cfg *AppConfig) {
 	}
 	canonicalBranch, validBranch := updatechannel.Normalize(branch)
 	if !validBranch {
-		slog.Warn("invalid server.update.branch; using stable", "branch", branch)
+		warningKey := "server.update.branch"
+		if _, ok := configValidationLocations[warningKey]; !ok {
+			if _, legacyOK := configValidationLocations["server.update_branch"]; legacyOK {
+				warningKey = "server.update_branch"
+			}
+		}
+		warnConfigReplaced(warningKey, branch, "stable")
 		canonicalBranch = "stable"
 	}
 	cfg.Server.Update.Branch = canonicalBranch
 	cfg.Server.UpdateBranch = canonicalBranch
 	if err := ValidateTracking(&cfg.Server.Tracking); err != nil {
-		slog.Warn("invalid server.tracking configuration; disabling analytics", "error", err)
+		warnConfigReplaced("server.tracking", err.Error(), "disabled")
 		cfg.Server.Tracking = def.Server.Tracking
 	}
 	if cfg.Server.Tor.StartupTimeout < 10 || cfg.Server.Tor.StartupTimeout > 300 {
@@ -3334,6 +3432,20 @@ func validateConfig(cfg *AppConfig) {
 		warnConfigReplaced("server.cache.pool_size", cfg.Server.Cache.PoolSize, def.Server.Cache.PoolSize)
 		cfg.Server.Cache.PoolSize = def.Server.Cache.PoolSize
 	}
+	if cfg.Server.Cache.MinIdle < 0 {
+		warnConfigReplaced("server.cache.min_idle", cfg.Server.Cache.MinIdle, def.Server.Cache.MinIdle)
+		cfg.Server.Cache.MinIdle = def.Server.Cache.MinIdle
+	}
+	usesSeparateCacheConnection := cfg.Server.Cache.URL == "" &&
+		(cfg.Server.Cache.Type == "valkey" || cfg.Server.Cache.Type == "redis")
+	if usesSeparateCacheConnection && (cfg.Server.Cache.Port < 1 || cfg.Server.Cache.Port > 65535) {
+		warnConfigReplaced("server.cache.port", cfg.Server.Cache.Port, def.Server.Cache.Port)
+		cfg.Server.Cache.Port = def.Server.Cache.Port
+	}
+	if usesSeparateCacheConnection && cfg.Server.Cache.DB < 0 {
+		warnConfigReplaced("server.cache.db", cfg.Server.Cache.DB, def.Server.Cache.DB)
+		cfg.Server.Cache.DB = def.Server.Cache.DB
+	}
 	for _, item := range []struct {
 		key   string
 		value *string
@@ -3385,7 +3497,7 @@ func validateConfig(cfg *AppConfig) {
 
 	// Logging level must be a valid level.
 	switch cfg.Server.Logging.Level {
-	case "error", "warn", "info", "debug":
+	case "", "error", "warn", "info", "debug":
 	default:
 		warnConfigReplaced("server.logs.level", cfg.Server.Logging.Level, def.Server.Logging.Level)
 		cfg.Server.Logging.Level = def.Server.Logging.Level
@@ -3459,6 +3571,152 @@ func validateConfig(cfg *AppConfig) {
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
 }
 
+func validateI18nConfig(value *I18nConfig, defaults I18nConfig) {
+	defaultLanguage := strings.ToLower(strings.TrimSpace(value.DefaultLanguage))
+	if !i18n.IsSupported(defaultLanguage) {
+		warnConfigReplaced("server.i18n.default_language", value.DefaultLanguage, defaults.DefaultLanguage)
+		defaultLanguage = defaults.DefaultLanguage
+	}
+	value.DefaultLanguage = defaultLanguage
+
+	if len(value.AvailableLanguages) == 0 {
+		warnConfigReplaced("server.i18n.available_languages", value.AvailableLanguages, defaults.AvailableLanguages)
+		value.AvailableLanguages = append([]string(nil), defaults.AvailableLanguages...)
+		return
+	}
+	available := make([]string, 0, len(value.AvailableLanguages))
+	seen := make(map[string]struct{}, len(value.AvailableLanguages))
+	for _, language := range value.AvailableLanguages {
+		canonical := strings.ToLower(strings.TrimSpace(language))
+		if !i18n.IsSupported(canonical) {
+			warnConfigEntrySkipped("server.i18n.available_languages", fmt.Sprintf("unsupported language %q", language))
+			continue
+		}
+		if _, exists := seen[canonical]; exists {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		available = append(available, canonical)
+	}
+	if len(available) == 0 {
+		value.AvailableLanguages = append([]string(nil), defaults.AvailableLanguages...)
+		return
+	}
+	value.AvailableLanguages = available
+}
+
+// NormalizeBaseURLPath validates and canonicalizes the URL prefix used to
+// mount routes. Path segments follow the configured-path SafePath contract.
+func NormalizeBaseURLPath(value string) (string, error) {
+	normalized, err := paths.SafePathSimple(strings.TrimSpace(value))
+	if err != nil {
+		return "", err
+	}
+	if normalized == "" {
+		return "/", nil
+	}
+	return "/" + normalized, nil
+}
+
+func validTrustedProxyEntry(entry string) bool {
+	if addr, err := netip.ParseAddr(entry); err == nil {
+		return addr.Zone() == ""
+	}
+	if prefix, err := netip.ParsePrefix(entry); err == nil {
+		return prefix.Addr().Zone() == ""
+	}
+	name := strings.TrimSuffix(entry, ".")
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, char := range label {
+			if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
+	checkText := func(key string, target *string, fallback string, max int) {
+		if len([]rune(*target)) > max {
+			warnConfigReplaced(key, "over maximum length", fallback)
+			*target = fallback
+		}
+	}
+	checkText("server.privacy.consent.message", &value.Consent.Message, defaults.Consent.Message, 2000)
+	checkText("server.privacy.consent.message_if_sold", &value.Consent.MessageIfSold, defaults.Consent.MessageIfSold, 2000)
+	checkText("server.privacy.retention.period", &value.Retention.Period, defaults.Retention.Period, 2000)
+	checkText("server.privacy.cookies.essential.description", &value.Cookies.Essential.Description, defaults.Cookies.Essential.Description, 500)
+	checkText("server.privacy.cookies.preferences.description", &value.Cookies.Preferences.Description, defaults.Cookies.Preferences.Description, 500)
+	checkText("server.privacy.cookies.analytics.description", &value.Cookies.Analytics.Description, defaults.Cookies.Analytics.Description, 500)
+	checkText("server.privacy.cookies.analytics.description_suffix_not_sold", &value.Cookies.Analytics.DescriptionSuffixNotSold, defaults.Cookies.Analytics.DescriptionSuffixNotSold, 500)
+	checkText("server.privacy.cookies.analytics.description_suffix_sold", &value.Cookies.Analytics.DescriptionSuffixSold, defaults.Cookies.Analytics.DescriptionSuffixSold, 500)
+	checkText("server.privacy.consent.buttons.accept", &value.Consent.Buttons.Accept, defaults.Consent.Buttons.Accept, 40)
+	checkText("server.privacy.consent.buttons.decline", &value.Consent.Buttons.Decline, defaults.Consent.Buttons.Decline, 40)
+	checkText("server.privacy.consent.preferences_text", &value.Consent.PreferencesText, defaults.Consent.PreferencesText, 40)
+	checkText("server.privacy.consent.policy.text", &value.Consent.Policy.Text, defaults.Consent.Policy.Text, 80)
+	version := value.Consent.Policy.Version
+	if len(version) < 1 || len(version) > 32 || !regexp.MustCompile(`^[A-Za-z0-9._-]+$`).MatchString(version) {
+		warnConfigReplaced("server.privacy.consent.policy.version", version, defaults.Consent.Policy.Version)
+		value.Consent.Policy.Version = defaults.Consent.Policy.Version
+	}
+	policyURL := value.Consent.Policy.URL
+	parsedPolicy, policyErr := url.Parse(policyURL)
+	validPolicyURL := false
+	if policyErr == nil && parsedPolicy != nil {
+		relativePolicyURL := strings.HasPrefix(policyURL, "/") && !strings.HasPrefix(policyURL, "//") && parsedPolicy.Host == ""
+		absolutePolicyURL := parsedPolicy.Scheme == "https" && parsedPolicy.Host != ""
+		validPolicyURL = relativePolicyURL || absolutePolicyURL
+	}
+	if !validPolicyURL {
+		warnConfigReplaced("server.privacy.consent.policy.url", policyURL, defaults.Consent.Policy.URL)
+		value.Consent.Policy.URL = defaults.Consent.Policy.URL
+	}
+	if !value.Cookies.Essential.Enabled {
+		warnConfigReplaced("server.privacy.cookies.essential.enabled", false, true)
+		value.Cookies.Essential.Enabled = true
+	}
+	if len(value.Data.Sharing) > 20 {
+		warnConfigReplaced("server.privacy.data.sharing", "over maximum entries", defaults.Data.Sharing)
+		value.Data.Sharing = append([]SharingCondition(nil), defaults.Data.Sharing...)
+	} else {
+		for index := range value.Data.Sharing {
+			item := &value.Data.Sharing[index]
+			for _, field := range []struct {
+				name   string
+				target *string
+			}{{"condition", &item.Condition}, {"when", &item.When}, {"data", &item.Data}} {
+				if len([]rune(*field.target)) > 500 {
+					key := fmt.Sprintf("server.privacy.data.sharing.%d.%s", index, field.name)
+					warnConfigReplaced(key, "over maximum length", "")
+					*field.target = ""
+				}
+			}
+		}
+	}
+	servicesInvalid := len(value.ThirdParty.Services) > 50
+	for _, service := range value.ThirdParty.Services {
+		if len([]rune(service.Name)) > 200 || len([]rune(service.Purpose)) > 200 || len([]rune(service.DataSent)) > 200 {
+			servicesInvalid = true
+		}
+		parsed, err := url.Parse(service.PolicyURL)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+			servicesInvalid = true
+		}
+	}
+	if servicesInvalid {
+		warnConfigReplaced("server.privacy.third_party.services", "invalid service entry", defaults.ThirdParty.Services)
+		value.ThirdParty.Services = append([]ThirdPartyService(nil), defaults.ThirdParty.Services...)
+	}
+}
+
 func validateRateLimitConfig(rateLimit *RateLimitConfig, defaults RateLimitConfig) {
 	buckets := []struct {
 		key   string
@@ -3472,7 +3730,7 @@ func validateRateLimitConfig(rateLimit *RateLimitConfig, defaults RateLimitConfi
 		{key: "auth_failures", value: &rateLimit.AuthFailures, def: defaults.AuthFailures},
 	}
 	for _, bucket := range buckets {
-		if bucket.value.Requests < 1 {
+		if bucket.value.Requests < 1 || bucket.value.Requests > 1000000 {
 			warnConfigReplaced("server.rate_limit."+bucket.key+".requests", bucket.value.Requests, bucket.def.Requests)
 			bucket.value.Requests = bucket.def.Requests
 		}
@@ -3481,9 +3739,17 @@ func validateRateLimitConfig(rateLimit *RateLimitConfig, defaults RateLimitConfi
 			bucket.value.Window = bucket.def.Window
 		}
 	}
-	if rateLimit.GlobalBurst < 1 {
+	if rateLimit.GlobalBurst < 1 || rateLimit.GlobalBurst > 1000000 {
 		warnConfigReplaced("server.rate_limit.global_burst", rateLimit.GlobalBurst, defaults.GlobalBurst)
 		rateLimit.GlobalBurst = defaults.GlobalBurst
+	}
+	if rateLimit.AuthFailures.PrefixRequests < 1 || rateLimit.AuthFailures.PrefixRequests > 1000000 {
+		warnConfigReplaced("server.rate_limit.auth_failures.prefix_requests", rateLimit.AuthFailures.PrefixRequests, 20)
+		rateLimit.AuthFailures.PrefixRequests = 20
+	}
+	if rateLimit.AuthFailures.GlobalRequests < 1 || rateLimit.AuthFailures.GlobalRequests > 1000000 {
+		warnConfigReplaced("server.rate_limit.auth_failures.global_requests", rateLimit.AuthFailures.GlobalRequests, 1000)
+		rateLimit.AuthFailures.GlobalRequests = 1000
 	}
 }
 
@@ -3547,13 +3813,39 @@ func validateRemoteLogging(remote *RemoteLoggingConfig, defaults RemoteLoggingCo
 	}
 }
 
+func validHistogramBuckets(buckets []float64) bool {
+	if len(buckets) == 0 {
+		return false
+	}
+	for i, bucket := range buckets {
+		if bucket <= 0 || math.IsNaN(bucket) || math.IsInf(bucket, 0) || (i > 0 && bucket <= buckets[i-1]) {
+			return false
+		}
+	}
+	return true
+}
+
 // warnConfigReplaced logs the WARN that AI.md PART 12 "Config Validation Rule"
 // requires whenever an invalid setting is silently swapped for its default.
 // Startup always continues — the warning is the operator's only signal that
 // what they wrote in server.yml is not what the server is running.
 func warnConfigReplaced(key string, invalid, replacement any) {
+	location := configValidationLocations[key]
+	attrs := []any{"key", key, "invalid", invalid, "using", replacement}
+	if location.file != "" {
+		attrs = append(attrs, "file", location.file, "line", location.line)
+	}
 	slog.Warn("invalid config value replaced with default",
-		"key", key, "invalid", invalid, "using", replacement)
+		attrs...)
+}
+
+func warnConfigEntrySkipped(key, reason string) {
+	location := configValidationLocations[key]
+	attrs := []any{"key", key, "error", reason}
+	if location.file != "" {
+		attrs = append(attrs, "file", location.file, "line", location.line)
+	}
+	slog.Warn("invalid config entry skipped", attrs...)
 }
 
 // isOverlyBroadAllowlistRange reports whether cidr is broad enough that it
@@ -3587,13 +3879,14 @@ func validateAllowlist(entries []AllowlistEntry) []AllowlistEntry {
 	kept := make([]AllowlistEntry, 0, len(entries))
 	for index, e := range entries {
 		cidr, err := normalizeSecurityCIDR(e.CIDR)
+		key := fmt.Sprintf("server.security.allowlist.%d.cidr", index)
 		if err != nil {
-			slog.Warn("invalid config entry skipped", "key", "server.security.allowlist", "index", index, "field", "cidr")
+			warnConfigEntrySkipped(key, err.Error())
 			continue
 		}
 		e.CIDR = cidr
 		if isOverlyBroadAllowlistRange(cidr) {
-			slog.Warn("overly broad allowlist entry skipped", "key", "server.security.allowlist", "index", index, "field", "cidr")
+			warnConfigEntrySkipped(key, "overly broad CIDR range")
 			continue
 		}
 		kept = append(kept, e)
@@ -3791,7 +4084,7 @@ func NormalizeBlockedIPs(entries []BlockedIPEntry) ([]BlockedIPEntry, error) {
 	for index, entry := range entries {
 		value, err := normalizeSecurityCIDR(entry.CIDR)
 		if err != nil {
-			slog.Warn("invalid config entry skipped", "key", "server.security.blocked_ips", "index", index, "field", "cidr")
+			warnConfigEntrySkipped(fmt.Sprintf("server.security.blocked_ips.%d.cidr", index), err.Error())
 			continue
 		}
 		entry.CIDR = value
@@ -4739,6 +5032,7 @@ server:
     allow_credentials: %t
     max_age: %d
   fqdn: "%s"
+  # URL path prefix for all routes; trusted reverse-proxy prefix headers take priority.
   baseurl: "%s"
   address: "%s"
   i18n:
@@ -4802,6 +5096,8 @@ server:
         loki: "%s"
     include_system: %t
     include_runtime: %t
+    duration_buckets: %s
+    size_buckets: %s
     # Loki service - how much recent log to serve
     loki:
       max_entries: %d
@@ -4829,6 +5125,8 @@ server:
     auth_failures:
       requests: %d
       window: %d
+      prefix_requests: %d
+      global_requests: %d
     global_burst: %d
 
   # Request size and timeout limits
@@ -4845,7 +5143,7 @@ server:
     level: %d
     types: %s
 
-  # Additional trusted reverse-proxy CIDRs beyond the built-in private ranges
+  # Additional trusted reverse-proxy IPs, CIDRs, and DNS names
   trusted_proxies:
     client_ip_header: "%s"
     additional: %s
@@ -4982,6 +5280,7 @@ server:
     url: "%s"
 
   privacy:
+    hash_report_ips: %t
     data:
       sold: %t
       stored_on_server: %t
@@ -5113,16 +5412,25 @@ server:
       position: "%s"
       duration: %d
       warning_duration: %d
+    database_error:
+      enabled: %t
+      failures: %d
+      repeat: %q
+    disk_low:
+      enabled: %t
+      threshold_percent: %d
+      repeat: %q
     email:
       smtp:
-        host: ""
-        port: 587
-        username: ""
+        host: %q
+        port: %d
+        username: %q
         password: ""
-        tls: auto
+        tls: %q
       from:
-        name: ""
-        email: ""
+        name: %q
+        email: %q
+      reply_to: %q
       events:
         startup: %t
         shutdown: %t
@@ -5361,6 +5669,8 @@ data:
 		cfg.Server.Metrics.Auth.Tokens.Loki,
 		cfg.Server.Metrics.IncludeSystem,
 		cfg.Server.Metrics.IncludeRuntime,
+		formatFloatSlice(cfg.Server.Metrics.DurationBuckets),
+		formatFloatSlice(cfg.Server.Metrics.SizeBuckets),
 		cfg.Server.Metrics.Loki.MaxEntries,
 		cfg.Server.Metrics.Loki.MaxAge,
 		cfg.Server.Tokens.MaxLinked,
@@ -5376,6 +5686,8 @@ data:
 		cfg.Server.RateLimit.Strict.Window,
 		cfg.Server.RateLimit.AuthFailures.Requests,
 		cfg.Server.RateLimit.AuthFailures.Window,
+		cfg.Server.RateLimit.AuthFailures.PrefixRequests,
+		cfg.Server.RateLimit.AuthFailures.GlobalRequests,
 		cfg.Server.RateLimit.GlobalBurst,
 		cfg.Server.Limits.MaxBodySize,
 		formatOptionalMaxActiveRequests(cfg.Server.Limits.MaxActiveRequests),
@@ -5491,6 +5803,7 @@ data:
 		cfg.Server.Tracking.Type,
 		cfg.Server.Tracking.ID,
 		cfg.Server.Tracking.URL,
+		cfg.Server.Privacy.HashReportIPs,
 		cfg.Server.Privacy.Data.Sold,
 		cfg.Server.Privacy.Data.StoredOnServer,
 		cfg.Server.Privacy.Retention.Period,
@@ -5571,6 +5884,19 @@ data:
 		cfg.Server.Notifications.WebUI.Position,
 		cfg.Server.Notifications.WebUI.Duration,
 		cfg.Server.Notifications.WebUI.WarningDuration,
+		cfg.Server.Notifications.DatabaseError.Enabled,
+		cfg.Server.Notifications.DatabaseError.Failures,
+		cfg.Server.Notifications.DatabaseError.Repeat,
+		cfg.Server.Notifications.DiskLow.Enabled,
+		cfg.Server.Notifications.DiskLow.ThresholdPercent,
+		cfg.Server.Notifications.DiskLow.Repeat,
+		cfg.Server.Notifications.Email.SMTP.Host,
+		cfg.Server.Notifications.Email.SMTP.Port,
+		cfg.Server.Notifications.Email.SMTP.Username,
+		cfg.Server.Notifications.Email.SMTP.TLS,
+		cfg.Server.Notifications.Email.From.Name,
+		cfg.Server.Notifications.Email.From.Email,
+		cfg.Server.Notifications.Email.ReplyTo,
 		cfg.Server.Notifications.Email.Events.Startup,
 		cfg.Server.Notifications.Email.Events.Shutdown,
 		cfg.Server.Notifications.Email.Events.BackupComplete,
@@ -5742,6 +6068,17 @@ func formatStringSlice(s []string) string {
 	}
 	result += "]"
 	return result
+}
+
+func formatFloatSlice(values []float64) string {
+	if len(values) == 0 {
+		return "[]"
+	}
+	parts := make([]string, len(values))
+	for i, value := range values {
+		parts[i] = strconv.FormatFloat(value, 'f', -1, 64)
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 func formatLLMCustomSections(sections []LLMCustomSection) string {

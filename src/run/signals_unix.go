@@ -5,6 +5,7 @@ package run
 import (
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 )
 
@@ -17,8 +18,11 @@ import (
 // no SIGHUP/SIGUSR1/SIGUSR2/SIGQUIT, so those constants must not appear in a
 // file compiled for it.
 func notifyServerSignals(ch chan<- os.Signal) {
-	signal.Notify(ch, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT, syscall.Signal(37),
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT,
 		syscall.SIGUSR1, syscall.SIGUSR2)
+	if runtime.GOOS == "linux" {
+		signal.Notify(ch, syscall.Signal(37))
+	}
 	signal.Ignore(syscall.SIGHUP)
 }
 

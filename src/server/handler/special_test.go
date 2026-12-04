@@ -54,6 +54,29 @@ func TestRobotsTxtHandler(t *testing.T) {
 	}
 }
 
+func TestRobotsTxtHandlerUsesBaseURLPrefix(t *testing.T) {
+	h := NewSpecialHandler("")
+	h.BaseURLPath = "/myproject"
+	h.RobotsAllow = []string{"/", "/api"}
+	h.RobotsDeny = []string{"/server/private"}
+	h.Trust = netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	h.Trust.SetBaseURLPath(h.BaseURLPath)
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/myproject/robots.txt", nil)
+	w := httptest.NewRecorder()
+	h.RobotsTxtHandler(w, req)
+	body := w.Body.String()
+	for _, want := range []string{
+		"Allow: /myproject/",
+		"Allow: /myproject/api",
+		"Disallow: /myproject/server/private",
+		"Sitemap: http://example.com/myproject/sitemap.xml",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("robots.txt is missing %q: %s", want, body)
+		}
+	}
+}
+
 func TestSecurityTxtHandler(t *testing.T) {
 	h := NewSpecialHandler("https://mysite.example")
 	h.SecurityContact = "security@mysite.example"

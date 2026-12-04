@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/security"
+	"github.com/go-acme/lego/v5/lego"
 	"github.com/miekg/dns"
 )
 
@@ -403,6 +404,52 @@ func TestNewChallengeServer(t *testing.T) {
 	cs := NewChallengeServer()
 	if cs == nil {
 		t.Fatal("NewChallengeServer returned nil")
+	}
+}
+
+func TestSetChallengeProviderBorrowsServerListener(t *testing.T) {
+	for _, challengeType := range []string{"http-01", "tls-alpn-01"} {
+		t.Run(challengeType, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen test socket: %v", err)
+			}
+			t.Cleanup(func() { _ = listener.Close() })
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatalf("generate ACME account key: %v", err)
+			}
+			client, err := lego.NewClient(lego.NewConfig(&acmeUser{email: "test@example.test", key: key}))
+			if err != nil {
+				t.Fatalf("create ACME client: %v", err)
+			}
+			acquired, released := false, false
+			acquire := func() (net.Listener, func(), error) {
+				acquired = true
+				return listener, func() {
+					released = true
+					_ = listener.Close()
+				}, nil
+			}
+			managerConfig := SSLManagerConfig{LetsEncrypt: LetsEncryptConfig{Challenge: challengeType}}
+			if challengeType == "http-01" {
+				managerConfig.HTTPChallengeListener = acquire
+			} else {
+				managerConfig.TLSALPNChallengeListener = acquire
+			}
+			manager := NewSSLManager(managerConfig)
+			cleanup, err := manager.setChallengeProvider(client)
+			if err != nil {
+				t.Fatalf("set challenge provider: %v", err)
+			}
+			if !acquired {
+				t.Fatal("challenge provider did not acquire the server listener")
+			}
+			cleanup()
+			if !released {
+				t.Fatal("challenge provider did not release the server listener")
+			}
+		})
 	}
 }
 

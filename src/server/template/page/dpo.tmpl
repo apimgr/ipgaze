@@ -13,7 +13,7 @@
   {{else}}
   <p>{{t .Lang "privacy.dpo_contact_unavailable"}}</p>
   {{end}}
-  <p><a href="/server/privacy">{{t .Lang "privacy.title"}}</a></p>
-  <p><a href="/server/security">{{t .Lang "security.title"}}</a></p>
+  <p><a href="{{path "/server/privacy"}}">{{t .Lang "privacy.title"}}</a></p>
+  <p><a href="{{path "/server/security"}}">{{t .Lang "security.title"}}</a></p>
 </section>
 {{end}}

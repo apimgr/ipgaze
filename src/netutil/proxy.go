@@ -106,6 +106,40 @@ func getBaseURLPath(r *http.Request, trusted bool) string {
 	return "/"
 }
 
+// BaseURLPath resolves the request mount prefix from trusted proxy headers,
+// then the configured application prefix, and finally the root path.
+func BaseURLPath(r *http.Request, tr *TrustResolver) string {
+	trusted := tr != nil && tr.IsTrustedPeer(r)
+	if prefix := getBaseURLPath(r, trusted); prefix != "/" {
+		return normalizeBaseURLPath(prefix)
+	}
+	if tr != nil {
+		tr.mu.RLock()
+		configured := tr.BaseURLPath
+		tr.mu.RUnlock()
+		if configured != "" && configured != "/" {
+			return normalizeBaseURLPath(configured)
+		}
+	}
+	return "/"
+}
+
+func normalizeBaseURLPath(prefix string) string {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" || prefix == "/" {
+		return "/"
+	}
+	if !strings.HasPrefix(prefix, "/") || strings.ContainsAny(prefix, "?#\\") {
+		return "/"
+	}
+	for _, segment := range strings.Split(prefix, "/") {
+		if segment == "." || segment == ".." {
+			return "/"
+		}
+	}
+	return strings.TrimRight(prefix, "/")
+}
+
 // GetClientIP returns the real client IP, honoring proxy headers only when trusted.
 // For chain headers, it uses the built-in trusted proxy ranges to walk right to left.
 func GetClientIP(r *http.Request, trusted bool) string {
@@ -500,6 +534,10 @@ func getURLVars(r *http.Request, tr *TrustResolver) (proto, fqdn, port string) {
 // :80 and :443 are never included in the output per AI.md PART 15.
 func BuildURL(r *http.Request, tr *TrustResolver, path string) string {
 	proto, fqdn, port := getURLVars(r, tr)
+	prefix := BaseURLPath(r, tr)
+	if prefix != "/" && path != prefix && !strings.HasPrefix(path, prefix+"/") {
+		path = prefix + "/" + strings.TrimLeft(path, "/")
+	}
 	if port == "" {
 		return fmt.Sprintf("%s://%s%s", proto, fqdn, path)
 	}

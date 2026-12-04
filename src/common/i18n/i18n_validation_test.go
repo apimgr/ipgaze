@@ -85,9 +85,12 @@ func TestValidatePluralCategoryKeys(t *testing.T) {
 	}{
 		{name: "ordinary message", key: "common.save"},
 		{name: "supported plural category", key: "plurals.items.few"},
+		{name: "supported duration unit category", key: "plurals.duration.seconds.one"},
+		{name: "supported size unit category", key: "plurals.size.bytes.other"},
 		{name: "orphaned category", key: "plurals.items.singular", wantErr: true},
 		{name: "malformed plural key", key: "plurals.items", wantErr: true},
 		{name: "empty plural message", key: "plurals..one", wantErr: true},
+		{name: "empty nested plural message", key: "plurals.duration..one", wantErr: true},
 		{name: "nested plural message", key: "plurals.items.count.one", wantErr: true},
 	}
 	for _, test := range tests {

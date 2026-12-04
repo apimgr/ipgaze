@@ -9,7 +9,6 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -19,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/mail"
@@ -297,10 +297,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return nil
 	}
 
-	// Handle -v/--version. AI.md PART 13 "--version Output" fixes the exact
-	// four-line shape: name+version, build date, Go version, OS/arch.
+	// Handle -v/--version with the stable first-line format required by AI.md PART 13.
 	if *showVersion || *showVersionShort {
-		fmt.Printf("%s %s\n", binaryName, Version)
+		fmt.Printf("%s\n", versionHeader(binaryName, Version, CommitID))
 		fmt.Printf("Built: %s\n", BuildDate)
 		fmt.Printf("Go: %s\n", runtime.Version())
 		fmt.Printf("OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
@@ -332,6 +331,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			debugFlagSet = true
 		}
 	})
+	debugEnvValue, debugEnvSet := os.LookupEnv("DEBUG")
 	if *debugMode {
 		if err := os.Setenv("DEBUG", "true"); err != nil {
 			log.Printf("Warning: cannot set DEBUG environment: %v", err)
@@ -451,6 +451,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Warning: invalid MODE env value %q, ignoring: %v", envMode, modeErr)
 		}
 	}
+	// Handle --mode before configuring debug-only diagnostics so the highest-
+	// priority mode determines whether debug mode implies diagnostics.
+	if *modeFlag != "" {
+		if modeErr := applyModeString(cfg, *modeFlag); modeErr != nil {
+			return &ExitCodeError{Code: exUsage, Err: fmt.Errorf("invalid mode %q: %w", *modeFlag, modeErr)}
+		}
+	}
+	if err := applyResolvedDebugMode(cfg.Server.Mode, debugFlagSet, *debugMode, debugEnvValue, debugEnvSet); err != nil {
+		return fmt.Errorf("resolve debug mode: %w", err)
+	}
 
 	// Block/mutex profiling rates per AI.md PART 6 server.debug.* — gated by
 	// the debug flag (--debug/DEBUG=true), never by mode alone. Always set
@@ -470,16 +480,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// unconditionally (not gated by debug mode). Must be set before any DB
 	// opens.
 	db.SetSlowQueryThreshold(cfg.Server.Database.ResolvedSlowQueryThreshold())
-
-	// Handle --mode flag: an ephemeral per-run override, highest priority in
-	// the AI.md PART 6 mode detection chain (flag > MODE env > default). It
-	// does NOT persist to server.yml — for a persistent change, use
-	// `--maintenance mode <mode>` instead, which requires operator auth.
-	if *modeFlag != "" {
-		if modeErr := applyModeString(cfg, *modeFlag); modeErr != nil {
-			return &ExitCodeError{Code: exUsage, Err: fmt.Errorf("invalid mode %q: %w", *modeFlag, modeErr)}
-		}
-	}
 
 	// Immediate-exit commands run before any privileged startup work per AI.md
 	// PART 8: they never serve traffic, so creating directories, provisioning
@@ -567,7 +567,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	var startupUpdateErr error
 	if paths.StartedElevated() {
 		stagedVersion := updater.StagedVersion(dataDirPath)
-		applied, applyErr := updater.ApplyStagedUpdate(dataDirPath, Version, buildEpoch())
+		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Server.Update.AutoInstall)
 		if applyErr != nil {
 			startupUpdateErr = applyErr
 			_ = os.RemoveAll(filepath.Join(dataDirPath, "update"))
@@ -635,7 +635,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if startupUpdateErr != nil && logMgr != nil {
 		logMgr.WriteAuditEvent("", "update.failed", "update", "error", "failure", "", map[string]any{"version": Version, "error": startupUpdateErr.Error()})
 	}
-	log.SetOutput(runtimeLogWriter{manager: logMgr, stderr: os.Stderr})
+	runtimeLogOutput := configureRuntimeLogOutput(cfg, logMgr)
+	log.SetOutput(runtimeLogOutput)
 	log.Printf("File-based logging active in %s", resolvedLogDir)
 	applyBackupRetention(resolvedBackupDir, cfg.Server.Backup.Retention, logMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
 
@@ -777,6 +778,50 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Failed to bind HTTPS listener on %s: %v", httpsListenAddr, listenErr)
 			return fmt.Errorf("bind HTTPS listener on %s: %w", httpsListenAddr, listenErr)
 		}
+	}
+	var httpServer *http.Server
+	var httpsServer *http.Server
+	var httpHub *netutil.ListenerHub
+	var httpsHub *netutil.ListenerHub
+	var reloadHTTPTimeouts func(*config.AppConfig) error
+	var challengeListenerMu sync.Mutex
+	if httpListener != nil {
+		httpHub = netutil.NewListenerHub(httpListener)
+	}
+	if httpsListener != nil {
+		httpsHub = netutil.NewListenerHub(httpsListener)
+	}
+	acquireChallengeListener := func(hub *netutil.ListenerHub, activeServer func() *http.Server) (net.Listener, func(), error) {
+		if hub == nil {
+			return nil, nil, fmt.Errorf("server listener is unavailable")
+		}
+		challengeListenerMu.Lock()
+		if current := activeServer(); current != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := current.Shutdown(shutdownCtx); err != nil {
+				_ = current.Close()
+			}
+			cancel()
+		}
+		listener := hub.Switch()
+		var releaseOnce sync.Once
+		release := func() {
+			releaseOnce.Do(func() {
+				_ = listener.Close()
+				hub.Switch()
+				challengeListenerMu.Unlock()
+				if reloadHTTPTimeouts != nil {
+					currentCfg := config.Get()
+					if currentCfg == nil {
+						currentCfg = cfg
+					}
+					if err := reloadHTTPTimeouts(currentCfg); err != nil {
+						log.Printf("Warning: resume server after ACME challenge: %v", err)
+					}
+				}
+			})
+		}
+		return listener, release, nil
 	}
 
 	// Phase 7: PID file — atomically check + write per AI.md PART 7.
@@ -954,17 +999,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Warning: could not synchronize DNS credential state: %v", err)
 		}
 	}
-	if cfg.Server.SSL.LetsEncrypt.DNSProvider != "" {
-		startupSSLMgr := ssl.NewSSLManager(ssl.SSLManagerConfig{
-			EncryptionKey: cfg.Server.Security.EncryptionKey,
-			LetsEncrypt: ssl.LetsEncryptConfig{
-				DNSProvider:    cfg.Server.SSL.LetsEncrypt.DNSProvider,
-				DNSCredentials: cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values,
-			},
-		})
-		if err := startupSSLMgr.ValidateDNSCredentials(); err != nil {
-			log.Printf("ERROR: DNS-01 credential validation failed for provider %q: %v", cfg.Server.SSL.LetsEncrypt.DNSProvider, err)
-		}
+	if err := validateStartupDNSCredentials(cfg); err != nil {
+		log.Printf("ERROR: DNS-01 credential validation failed for provider %q: %v", cfg.Server.SSL.LetsEncrypt.DNSProvider, err)
 	}
 
 	// Initialize SSL manager per AI.md PART 15.
@@ -977,6 +1013,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		KeyFile:       cfg.Server.SSL.Key,
 		MinVersion:    cfg.Server.SSL.MinVersion,
 		EncryptionKey: cfg.Server.Security.EncryptionKey,
+		HTTPChallengeListener: func() (net.Listener, func(), error) {
+			return acquireChallengeListener(httpHub, func() *http.Server { return httpServer })
+		},
+		TLSALPNChallengeListener: func() (net.Listener, func(), error) {
+			return acquireChallengeListener(httpsHub, func() *http.Server { return httpsServer })
+		},
 		LetsEncrypt: ssl.LetsEncryptConfig{
 			Enabled:        sslEnabled && cfg.Server.SSL.LetsEncrypt.Enabled,
 			Email:          cfg.Server.SSL.LetsEncrypt.Email,
@@ -1003,41 +1045,59 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Initialize email manager per AI.md PART 17.
 	// Build SMTPConfig from server.notifications.email; apply env var overrides; auto-detect if no host.
-	smtpCfg := email.SMTPConfig{
-		Host:     cfg.Server.Notifications.Email.SMTP.Host,
-		Port:     cfg.Server.Notifications.Email.SMTP.Port,
-		Username: cfg.Server.Notifications.Email.SMTP.Username,
-		Password: cfg.Server.Notifications.Email.SMTP.Password,
-		TLS:      cfg.Server.Notifications.Email.SMTP.TLS,
-		From:     cfg.Server.Notifications.Email.From.Email,
-		FromName: cfg.Server.Notifications.Email.From.Name,
-	}
-	email.ApplyEnvOverrides(&smtpCfg)
-	if smtpCfg.Host == "" {
-		fqdn := cfg.Server.FQDN
-		if fqdn == "" {
-			fqdn = netutil.GetFQDN()
-		}
-		globalIPv4, _ := netutil.FetchPublicIP()
-		if probe, probErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probErr == nil {
-			smtpCfg.Host = probe.Host
-			smtpCfg.Port = probe.Port
-			log.Printf("email: auto-detected SMTP at %s:%d", probe.Host, probe.Port)
-		}
-	}
+	smtpCfg := smtpConfigFromAppConfig(cfg)
 	var emailMgr *email.EmailManager
-	if smtpCfg.Host != "" {
-		if connErr := email.TestConnection(smtpCfg); connErr == nil {
-			smtpCfg.Enabled = true
-			emailMgr = email.NewEmailManager(smtpCfg, configDir)
-			emailMgr.Start()
-			defer emailMgr.Stop()
-			log.Printf("email.configured=true smtp=%s:%d", smtpCfg.Host, smtpCfg.Port)
+	if smtpCfg.From == "" {
+		if strings.TrimSpace(cfg.Server.Notifications.Email.From.Email) == "" && applicationFQDN(cfg) == "" {
+			log.Println("Warning: email.configured=false: FQDN unresolved; no email will be sent")
 		} else {
-			log.Printf("Warning: email notifications unavailable: SMTP test failed: %v", connErr)
+			log.Println("Warning: email.configured=false: sender address is empty; no email will be sent")
 		}
 	} else {
-		log.Println("Warning: email notifications unavailable: no SMTP server found")
+		if smtpCfg.Host == "" {
+			fqdn := cfg.Server.FQDN
+			if fqdn == "" {
+				fqdn = netutil.GetFQDN()
+			}
+			globalIPv4, _ := netutil.FetchPublicIP()
+			if probe, probErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probErr == nil {
+				smtpCfg.Host = probe.Host
+				smtpCfg.Port = probe.Port
+				log.Printf("email: auto-detected SMTP at %s:%d", probe.Host, probe.Port)
+			}
+		}
+		if smtpCfg.Host != "" {
+			if connErr := email.TestConnection(smtpCfg); connErr == nil {
+				smtpCfg.Enabled = true
+				log.Printf("email.configured=true smtp=%s:%d", smtpCfg.Host, smtpCfg.Port)
+			} else {
+				log.Printf("Warning: email.configured=false: SMTP test failed: %v", connErr)
+			}
+		} else {
+			log.Println("Warning: email.configured=false: no SMTP server found")
+		}
+	}
+	emailMgr = email.NewEmailManager(smtpCfg, configDir)
+	emailMgr.SetTemplateGlobals(operatorEmailVars(cfg, nil))
+	if installedUpdate, takeErr := updater.TakeInstalledUpdate(dataDirPath); takeErr != nil {
+		log.Printf("Warning: could not read installed update notification: %v", takeErr)
+	} else if installedUpdate != nil {
+		log.Printf("Update installed: %s -> %s", installedUpdate.PreviousVersion, installedUpdate.NewVersion)
+		if logMgr != nil {
+			logMgr.WriteAuditEvent("", "update.installed", "update", "info", "success", "", map[string]any{
+				"previous_version": installedUpdate.PreviousVersion,
+				"new_version":      installedUpdate.NewVersion,
+			})
+		}
+		if emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateInstalled {
+			sendOperatorEmail(cfg, emailMgr, "update_installed", map[string]string{
+				"app_name":         projectName,
+				"app_url":          cfg.Server.BaseURL,
+				"previous_version": installedUpdate.PreviousVersion,
+				"new_version":      installedUpdate.NewVersion,
+				"time":             time.Now().Format(time.RFC3339),
+			})
+		}
 	}
 	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
@@ -1133,22 +1193,33 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				}
 				log.Println("DEBUG scheduler: running ssl_renewal")
 				_, preNotAfter, preOK := sslMgr.CertExpiry(sslDomains)
-				wasExpiring := preOK && time.Until(preNotAfter).Hours()/24 <= 30
+				preDaysLeft := 0
+				if preOK {
+					preDaysLeft = int(time.Until(preNotAfter).Hours() / 24)
+					if preDaysLeft == 30 || preDaysLeft == 14 {
+						log.Printf("WARN SSL certificate expiring: domain=%s expires_in=%d expiry_date=%s", sslDomains[0], preDaysLeft, preNotAfter.Format("2006-01-02"))
+					}
+				}
+				wasExpiring := preOK && preDaysLeft <= 30
 				renewErr := sslMgr.RenewIfExpiring(sslDomains, 30)
 				if renewErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.SSLRenewalFailed {
-					domain := ""
-					if len(sslDomains) > 0 {
-						domain = sslDomains[0]
+					certificateDomain := sslDomains[0]
+					expiresIn, expiryDate := "unknown", "unknown"
+					if preOK {
+						expiresIn = fmt.Sprintf("%d", int(time.Until(preNotAfter).Hours()/24))
+						expiryDate = preNotAfter.Format("2006-01-02")
 					}
-					sendOperatorEmail(cfg, emailMgr, "ssl_renewal_failed", map[string]string{
-						"app_name":          projectName,
-						"app_url":           cfg.Server.BaseURL,
-						"domain":            domain,
-						"error":             renewErr.Error(),
-						"days_until_expiry": "30",
-						"next_retry":        "24h",
+					notifyCriticalTaskEmail("ssl_renewal", func() bool {
+						return sendOperatorEmail(cfg, emailMgr, "ssl_renewal_failed", map[string]string{
+							"app_name":           projectName,
+							"app_url":            applicationURL(cfg),
+							"certificate_domain": certificateDomain,
+							"error":              renewErr.Error(),
+							"expires_in":         expiresIn,
+							"expiry_date":        expiryDate,
+							"next_retry":         "24h",
+						})
 					})
-					markCriticalTaskEmail("ssl_renewal")
 				}
 				// AI.md PART 17: only report an expiry-state notification when the
 				// cert was actually within the renewal threshold this run —
@@ -1156,20 +1227,22 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				// report. ssl_expiring fires when it's still within the threshold
 				// after the attempt (no renewal happened); ssl_renewed fires when
 				// it now expires further out (a renewal actually took place).
-				if wasExpiring && renewErr == nil && emailMgr != nil && emailMgr.IsEnabled() {
-					if fqdn, notAfter, ok := sslMgr.CertExpiry(sslDomains); ok {
+				if wasExpiring && renewErr == nil {
+					if certificateDomain, notAfter, ok := sslMgr.CertExpiry(sslDomains); ok {
 						daysLeft := int(time.Until(notAfter).Hours() / 24)
+						if notAfter.After(preNotAfter.Add(24 * time.Hour)) {
+							log.Printf("INFO SSL certificate renewed: domain=%s valid_until=%s", certificateDomain, notAfter.Format("2006-01-02"))
+						}
 						vars := map[string]string{
-							"app_name": projectName,
-							"app_url":  cfg.Server.BaseURL,
-							"fqdn":     fqdn,
-							"expiry":   notAfter.Format("2006-01-02"),
+							"app_name":           projectName,
+							"app_url":            applicationURL(cfg),
+							"certificate_domain": certificateDomain,
+							"expires_in":         fmt.Sprintf("%d", daysLeft),
+							"expiry_date":        notAfter.Format("2006-01-02"),
+							"valid_until":        notAfter.Format("2006-01-02"),
 						}
 						if (daysLeft == 7 || daysLeft == 3 || daysLeft == 1) && cfg.Server.Notifications.Email.Events.SSLExpiring {
-							vars["days"] = fmt.Sprintf("%d", daysLeft)
 							sendOperatorEmail(cfg, emailMgr, "ssl_expiring", vars)
-						} else if daysLeft > 30 && cfg.Server.Notifications.Email.Events.SSLRenewed {
-							sendOperatorEmail(cfg, emailMgr, "ssl_renewed", vars)
 						}
 					}
 				}
@@ -1622,6 +1695,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		SignatureType:    cfg.Server.I2P.SignatureType,
 		BootstrapTimeout: cfg.Server.I2P.BootstrapTimeout,
 	})
+	if emailMgr != nil {
+		setEmailNetworkAddress(emailMgr, "onion", torMgr.GetHostname())
+		setEmailNetworkAddress(emailMgr, "i2p", i2pMgr.GetHostname())
+		torMgr.AddAddressHandler(func(address string) { setEmailNetworkAddress(emailMgr, "onion", address) })
+		i2pMgr.AddAddressHandler(func(address string) { setEmailNetworkAddress(emailMgr, "i2p", address) })
+	}
 	if cfg.Server.I2P.Enabled && !schedulerServerAlreadyRunning {
 		i2pMgr.StartAsync()
 		log.Println("I2P eepsite starting (provider detection and tunnels run in the background)")
@@ -1666,8 +1745,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// overrides server.yml's cache.url per AI.md PART 12.
 	cache.ApplyEnvOverrides(&cfg.Server.Cache)
 	appCache, cacheErr := cache.NewCache(cfg.Server.Cache)
+	cacheStartupFailed := cacheErr != nil
 	if cacheErr != nil {
-		log.Printf("warn: cache init failed (%v); falling back to memory cache", cacheErr)
+		if cfg.Server.Cache.URL != "" {
+			log.Printf("warn: server.cache.url: cache backend initialization failed; using memory fallback")
+		} else {
+			log.Printf("warn: server.cache: cache backend initialization failed; using memory fallback")
+		}
 		appCache, _ = cache.NewCache(config.CacheConfig{Type: "memory"})
 	}
 	// Cache operation logging per AI.md PART 6 server.debug.log_cache —
@@ -1744,8 +1828,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if baseURLFlagExplicit {
 		resolvedBaseURL = *baseurlFlag
 	}
-	if resolvedBaseURL == "" {
-		resolvedBaseURL = "/"
+	resolvedBaseURL, baseURLErr := config.NormalizeBaseURLPath(resolvedBaseURL)
+	if baseURLErr != nil {
+		log.Printf("Warning: invalid --baseurl; using configured server.baseurl")
+		resolvedBaseURL, _ = config.NormalizeBaseURLPath(cfg.Server.BaseURL)
 	}
 	srv.BaseURL = resolvedBaseURL
 	// Per AI.md PART 13: /healthz root alias is optional, gated by config.
@@ -1769,6 +1855,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		})
 	}
 	if cfg.Server.Metrics.Enabled {
+		if err := smetrics.ConfigureHTTPHistogramBuckets(cfg.Server.Metrics.DurationBuckets, cfg.Server.Metrics.SizeBuckets); err != nil {
+			log.Printf("Warning: invalid server.metrics histogram buckets; keeping defaults: %v", err)
+		}
 		if cfg.Server.Metrics.IncludeSystem {
 			smetrics.RegisterSystemMetrics()
 			systemCollector := smetrics.NewSystemCollector(*dataDir, 15*time.Second, metricsStop)
@@ -1842,6 +1931,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if err := deleteInBatches(cleanupCtx, dbConn, `DELETE FROM captcha_challenges WHERE id IN (SELECT id FROM captcha_challenges WHERE expires_at <= ? LIMIT 500)`, time.Now().Unix()); err != nil {
 					return err
 				}
+				if err := deleteInBatches(cleanupCtx, dbConn, `DELETE FROM token_view_nonces WHERE nonce IN (SELECT nonce FROM token_view_nonces WHERE expires_at <= ? LIMIT 500)`, time.Now().Unix()); err != nil {
+					return err
+				}
 				days := cfg.Server.Tokens.IdlePurgeDays
 				if days <= 0 {
 					return nil
@@ -1885,12 +1977,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if dbConn == nil {
 					return nil
 				}
-				probeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				err := dbConn.PingContext(probeCtx)
-				if err == nil {
-					var one int
-					err = dbConn.QueryRowContext(probeCtx, "SELECT 1").Scan(&one)
+				currentCfg := config.Get()
+				if currentCfg == nil {
+					currentCfg = cfg
 				}
+				noticeConfig := currentCfg.Server.Notifications.DatabaseError
+				if !noticeConfig.Enabled {
+					return nil
+				}
+				probeCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				err := dbConn.ProbeContext(probeCtx)
 				cancel()
 				now := time.Now()
 				databaseNoticeMu.Lock()
@@ -1908,19 +2004,23 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					databaseSince = now
 				}
 				databaseFailures++
-				if databaseFailures < 3 || !databaseLastNotice.IsZero() && now.Sub(databaseLastNotice) < 24*time.Hour {
+				repeat, parseErr := time.ParseDuration(noticeConfig.Repeat)
+				if parseErr != nil || repeat <= 0 {
+					repeat = 24 * time.Hour
+				}
+				if databaseFailures < noticeConfig.Failures || !databaseLastNotice.IsZero() && now.Sub(databaseLastNotice) < repeat {
 					return nil
 				}
 				message := err.Error()
-				for _, secret := range []string{cfg.Server.Database.URL, cfg.Server.Database.Token} {
+				for _, secret := range []string{currentCfg.Server.Database.URL, currentCfg.Server.Database.Token} {
 					if secret != "" {
 						message = strings.ReplaceAll(message, secret, "********")
 					}
 				}
 				log.Printf("WARN database connection failed since %s: %s", databaseSince.Format(time.RFC3339), message)
 				if emailMgr != nil && emailMgr.IsEnabled() {
-					sendOperatorEmail(cfg, emailMgr, "database_error", map[string]string{
-						"app_name": projectName, "app_url": cfg.Server.BaseURL,
+					sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{
+						"app_name": projectName, "app_url": currentCfg.Server.BaseURL,
 						"since": databaseSince.Format(time.RFC3339), "error": message,
 					})
 				}
@@ -1937,46 +2037,62 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID: "disk_check", Name: "Disk Space Check", Schedule: scheduleFor("@every 5m", cfg.Server.Schedule.Tasks.DiskCheck), Enabled: enabledFor(true, cfg.Server.Schedule.Tasks.DiskCheck), Skippable: true, Timeout: taskTimeout(cfg.Server.Schedule.Tasks.DiskCheck), RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.DiskCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.DiskCheck),
 			Fn: func() error {
+				currentCfg := config.Get()
+				if currentCfg == nil {
+					currentCfg = cfg
+				}
+				noticeConfig := currentCfg.Server.Notifications.DiskLow
+				if !noticeConfig.Enabled {
+					return nil
+				}
+				repeat, parseErr := time.ParseDuration(noticeConfig.Repeat)
+				if parseErr != nil || repeat <= 0 {
+					repeat = 24 * time.Hour
+				}
 				pathsToCheck := []string{*dataDir, dirs.Logs, resolvedBackupDir}
-				seen := make(map[string]bool, len(pathsToCheck))
+				seenVolumes := make(map[string]bool, len(pathsToCheck))
 				for _, dir := range pathsToCheck {
 					if dir == "" {
 						continue
 					}
 					key := filepath.Clean(dir)
-					if seen[key] {
-						continue
-					}
-					seen[key] = true
 					free, used, err := diskFreeAndUsedPercent(key)
 					if err != nil {
 						log.Printf("WARN disk_check %s: %v", key, err)
 						continue
 					}
+					volume, volumeErr := diskVolumeID(key)
+					if volumeErr != nil {
+						volume = key
+					}
+					if seenVolumes[volume] {
+						continue
+					}
+					seenVolumes[volume] = true
 					diskNoticeMu.Lock()
 					now := time.Now()
-					if used < 80 {
-						if diskAboveThreshold[key] {
+					if used <= noticeConfig.ThresholdPercent-5 {
+						if diskAboveThreshold[volume] {
 							log.Printf("INFO Disk space recovered: %s (%d%% used)", key, used)
 						}
-						delete(diskAboveThreshold, key)
-						delete(diskLastNotice, key)
+						delete(diskAboveThreshold, volume)
+						delete(diskLastNotice, volume)
 						diskNoticeMu.Unlock()
 						continue
 					}
-					if used < 85 || !diskLastNotice[key].IsZero() && now.Sub(diskLastNotice[key]) < 24*time.Hour {
+					if used < noticeConfig.ThresholdPercent || !diskLastNotice[volume].IsZero() && now.Sub(diskLastNotice[volume]) < repeat {
 						diskNoticeMu.Unlock()
 						continue
 					}
 					log.Printf("WARN disk space low: %s is %d%% used (%d bytes free)", key, used, free)
-					diskAboveThreshold[key] = true
-					diskLastNotice[key] = now
+					diskAboveThreshold[volume] = true
+					diskLastNotice[volume] = now
 					diskNoticeMu.Unlock()
 					if emailMgr != nil && emailMgr.IsEnabled() {
-						sendOperatorEmail(cfg, emailMgr, "disk_low", map[string]string{
-							"app_name": projectName, "app_url": cfg.Server.BaseURL, "path": key,
+						sendOperatorEmail(currentCfg, emailMgr, "disk_low", map[string]string{
+							"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "path": key,
 							"time": now.Format(time.RFC3339), "used_percent": fmt.Sprintf("%d", used),
-							"free": fmt.Sprintf("%d bytes", free), "threshold_percent": "85",
+							"free": fmt.Sprintf("%d bytes", free), "threshold_percent": fmt.Sprintf("%d", noticeConfig.ThresholdPercent),
 						})
 					}
 				}
@@ -2119,6 +2235,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	rlCfg.Health = resolveRateBucket(cfg.Server.RateLimit.Health, rlCfg.Health)
 	rlCfg.Strict = resolveRateBucket(cfg.Server.RateLimit.Strict, rlCfg.Strict)
 	rlCfg.AuthFailures = resolveRateBucket(cfg.Server.RateLimit.AuthFailures, rlCfg.AuthFailures)
+	rlCfg.AuthFailurePrefixRequests = cfg.Server.RateLimit.AuthFailures.PrefixRequests
+	rlCfg.AuthFailureGlobalRequests = cfg.Server.RateLimit.AuthFailures.GlobalRequests
 	if cfg.Server.RateLimit.GlobalBurst > 0 {
 		rlCfg.Global = server.RateLimitBucket{Limit: cfg.Server.RateLimit.GlobalBurst, Window: time.Minute}
 	}
@@ -2168,6 +2286,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if sched != nil {
 		srv.SetScheduler(sched)
 		if err := sched.AddTask(&scheduler.Task{
+			ID: "health_probe", Name: "Health Probe Refresh", Schedule: "@every 30s", Enabled: true,
+			Fn: func() error { srv.HealthHandler.RefreshCoreChecks(); return nil },
+		}); err != nil {
+			log.Printf("Warning: Failed to add health_probe task: %v", err)
+		}
+		if err := sched.AddTask(&scheduler.Task{
 			ID: "health_dataset_refresh", Name: "Health Dataset Refresh", Schedule: scheduleFor("@every 1m", cfg.Server.Schedule.Tasks.HealthDatasetRefresh), Enabled: true, Timeout: taskTimeout(cfg.Server.Schedule.Tasks.HealthDatasetRefresh), RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.HealthDatasetRefresh), RetryDelay: retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.HealthDatasetRefresh),
 			Fn: func() error { srv.HealthHandler.RefreshHealthChecks(); return nil },
 		}); err != nil {
@@ -2182,6 +2306,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if appCache != nil {
 		srv.SetCacheBackend(appCache)
 	}
+	srv.SetCacheStartupUnavailable(cacheStartupFailed)
 	srv.SetDiskUsageFunc(diskFreeAndUsedPercent)
 	srv.SetMaintenanceCleanup(func() (uint64, error) {
 		return cleanupDiskPressure(
@@ -2268,6 +2393,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			"database_connection",
 			"database initialization failed: "+startupDatabaseErr.Error(),
 			"Verify database availability and permissions; the server will retry the connection automatically.",
+		)
+	} else if db.SchemaMigrationDegraded() {
+		srv.EnterMaintenance(
+			"database_connection",
+			"database schema migration failed",
+			"Review the database migration error in the server logs and restart after resolving it.",
 		)
 	}
 	if logMgr != nil {
@@ -2385,20 +2516,57 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	readTimeout := parseDurationOrDefault(cfg.Server.Limits.ReadTimeout, 30*time.Second)
 	writeTimeout := parseDurationOrDefault(cfg.Server.Limits.WriteTimeout, 30*time.Second)
 	idleTimeout := parseDurationOrDefault(cfg.Server.Limits.IdleTimeout, 120*time.Second)
-	var httpServer *http.Server
-	var httpsServer *http.Server
-	var httpHub *netutil.ListenerHub
-	var httpsHub *netutil.ListenerHub
 	errChan := make(chan error, 4)
 	var newHTTPServer func(time.Duration, time.Duration, time.Duration) *http.Server
 	var newHTTPSServer func(time.Duration, time.Duration, time.Duration) *http.Server
-	var reloadHTTPTimeouts func(*config.AppConfig) error
 
 	// Build one stable handler dispatcher. Config reloads atomically replace its
 	// active router after in-flight requests complete.
 	activeRequestLimiter := server.NewActiveRequestLimiter(srv.Handler(), cfg.Server.Limits.MaxActiveRequests.Value)
-	appHandler := http.Handler(activeRequestLimiter)
+	appHandler := srv.StatsMiddleware(activeRequestLimiter)
 	configMgr.SetReloadHandler(func(newCfg *config.AppConfig, changed []string) error {
+		setRuntimeLogLevel(newCfg)
+		smtpSettingsChanged := false
+		for _, path := range changed {
+			if strings.HasPrefix(path, "server.notifications.email.") {
+				smtpSettingsChanged = true
+			}
+		}
+		if smtpSettingsChanged || smtpCfg.Host != "" || !smtpCfg.Enabled {
+			newSMTPConfig := smtpConfigFromAppConfig(newCfg)
+			if newSMTPConfig.From != "" && newSMTPConfig.Host == "" && os.Getenv("SMTP_HOST") == "" {
+				fqdn := newCfg.Server.FQDN
+				if fqdn == "" {
+					fqdn = netutil.GetFQDN()
+				}
+				globalIPv4, _ := netutil.FetchPublicIP()
+				if detectSMTPForReload(&newSMTPConfig, netutil.DefaultGatewayIP(), fqdn, globalIPv4, email.AutoDetectSMTP) {
+					log.Printf("email: auto-detected SMTP at %s:%d", newSMTPConfig.Host, newSMTPConfig.Port)
+				}
+			}
+			newSMTPConfig.Enabled = false
+			if newSMTPConfig.From == "" {
+				if strings.TrimSpace(newCfg.Server.Notifications.Email.From.Email) == "" && applicationFQDN(newCfg) == "" {
+					log.Println("Warning: email.configured=false: FQDN unresolved; no email will be sent")
+				} else {
+					log.Println("Warning: email.configured=false: sender address is empty; no email will be sent")
+				}
+			} else if newSMTPConfig.Host != "" {
+				if probeErr := email.TestConnection(newSMTPConfig); probeErr != nil {
+					log.Printf("Warning: email.configured=false: SMTP test failed: %v", probeErr)
+				} else {
+					newSMTPConfig.Enabled = true
+					log.Printf("email.configured=true smtp=%s:%d", newSMTPConfig.Host, newSMTPConfig.Port)
+				}
+			} else if smtpSettingsChanged {
+				log.Println("Warning: email.configured=false: no SMTP server found")
+			}
+			smtpCfg = newSMTPConfig
+			emailMgr.UpdateSMTPConfig(newSMTPConfig)
+			emailMgr.SetTemplateGlobals(operatorEmailVars(newCfg, nil))
+			setEmailNetworkAddress(emailMgr, "onion", torMgr.GetHostname())
+			setEmailNetworkAddress(emailMgr, "i2p", i2pMgr.GetHostname())
+		}
 		var httpSettingsChanged bool
 		for _, path := range changed {
 			if strings.Contains(path, "timeout") || path == "server.limits.max_active_requests" {
@@ -2449,6 +2617,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			newRateConfig.Health = resolveRateBucket(newCfg.Server.RateLimit.Health, newRateConfig.Health)
 			newRateConfig.Strict = resolveRateBucket(newCfg.Server.RateLimit.Strict, newRateConfig.Strict)
 			newRateConfig.AuthFailures = resolveRateBucket(newCfg.Server.RateLimit.AuthFailures, newRateConfig.AuthFailures)
+			newRateConfig.AuthFailurePrefixRequests = newCfg.Server.RateLimit.AuthFailures.PrefixRequests
+			newRateConfig.AuthFailureGlobalRequests = newCfg.Server.RateLimit.AuthFailures.GlobalRequests
 			if newCfg.Server.RateLimit.GlobalBurst > 0 {
 				newRateConfig.Global = server.RateLimitBucket{Limit: newCfg.Server.RateLimit.GlobalBurst, Window: time.Minute}
 			}
@@ -2515,8 +2685,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if baseURLFlagExplicit {
 			baseURL = *baseurlFlag
 		}
-		if baseURL == "" {
-			baseURL = "/"
+		baseURL, baseURLErr := config.NormalizeBaseURLPath(baseURL)
+		if baseURLErr != nil {
+			log.Printf("Warning: invalid --baseurl; using configured server.baseurl")
+			baseURL, _ = config.NormalizeBaseURLPath(newCfg.Server.BaseURL)
 		}
 		srv.ReloadRuntimeConfig(newCfg, baseURL)
 		activeRequestLimiter.SetLimit(newCfg.Server.Limits.MaxActiveRequests.Value)
@@ -2540,25 +2712,15 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	i2pMgr.ServeBackend(appHandler)
 
 	// Start HTTPS + HTTP-redirect when SSL is enabled, otherwise plain HTTP.
-	// Per AI.md PART 15: Let's Encrypt autocert, TLS 1.2 min, self-signed fallback for dev.
 	// Both listeners were bound before privileges were dropped (AI.md PART 23),
 	// so the servers here only ever call Serve on an already-open socket.
 	if httpsListener != nil {
-		// Resolve TLS config: try existing certs first, then Let's Encrypt, then self-signed for dev.
+		// Resolve TLS config from an existing certificate or Let's Encrypt.
 		tlsCfg, tlsErr := sslMgr.GetTLSConfig(sslDomains)
 		if tlsErr != nil {
-			if cfg.Server.Mode == "development" || cfg.Server.Mode == "debug" {
-				log.Printf("SSL: no cert available (%v), using self-signed for development", tlsErr)
-				tlsCfg, tlsErr = ssl.GenerateSelfSignedTLSConfig(sslDomains)
-				if tlsCfg != nil && cfg.Server.SSL.MinVersion == "TLS1.3" {
-					tlsCfg.MinVersion = tls.VersionTLS13
-				}
-			}
-			if tlsErr != nil {
-				httpListener.Close()  //nolint:errcheck
-				httpsListener.Close() //nolint:errcheck
-				return &ExitCodeError{Code: exConfig, Err: fmt.Errorf("obtain TLS config: %w", tlsErr)}
-			}
+			httpListener.Close()  //nolint:errcheck
+			httpsListener.Close() //nolint:errcheck
+			return &ExitCodeError{Code: exConfig, Err: fmt.Errorf("obtain TLS config: %w", tlsErr)}
 		}
 
 		newHTTPSServer = func(read, write, idle time.Duration) *http.Server {
@@ -2592,8 +2754,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
 
-		httpHub = netutil.NewListenerHub(httpListener)
-		httpsHub = netutil.NewListenerHub(httpsListener)
 		log.Printf("Listening on HTTPS %s (HTTP %s)", httpsListenAddr, httpListenAddr)
 		if logMgr != nil {
 			logMgr.WriteServer("info", fmt.Sprintf("listening on HTTPS %s (HTTP %s)", httpsListenAddr, httpListenAddr))
@@ -2609,12 +2769,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		}
 		httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
-		httpHub = netutil.NewListenerHub(httpListener)
 		if logMgr != nil {
 			logMgr.WriteServer("info", fmt.Sprintf("listening on HTTP %s", httpListenAddr))
 		}
 	}
 	reloadHTTPTimeouts = func(newCfg *config.AppConfig) error {
+		challengeListenerMu.Lock()
+		defer challengeListenerMu.Unlock()
 		read := parseDurationOrDefault(newCfg.Server.Limits.ReadTimeout, 30*time.Second)
 		write := parseDurationOrDefault(newCfg.Server.Limits.WriteTimeout, 30*time.Second)
 		idle := parseDurationOrDefault(newCfg.Server.Limits.IdleTimeout, 120*time.Second)
@@ -2667,8 +2828,18 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 	stopConfigWatch = configMgr.Start()
 	runtimeCfg.runtime = &serverRuntime{
-		httpServer:       httpServer,
-		httpsServer:      httpsServer,
+		httpServer:  httpServer,
+		httpsServer: httpsServer,
+		currentHTTPServer: func() *http.Server {
+			challengeListenerMu.Lock()
+			defer challengeListenerMu.Unlock()
+			return httpServer
+		},
+		currentHTTPSServer: func() *http.Server {
+			challengeListenerMu.Lock()
+			defer challengeListenerMu.Unlock()
+			return httpsServer
+		},
 		httpHub:          httpHub,
 		httpsHub:         httpsHub,
 		errChan:          errChan,
@@ -2691,6 +2862,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if err := sched.Start(); err != nil {
 					log.Printf("Warning: start scheduler: %v", err)
 				} else {
+					if srv.HealthHandler != nil {
+						srv.HealthHandler.RefreshCoreChecks()
+					}
 					trivyStatus := "ok"
 					if cfg.Data.Trivy.Enabled {
 						trivyStatus = trivyMgr.HealthStatus()
@@ -2768,6 +2942,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		},
 		onShutdown: func(cause error) {
+			stopConfigWatch()
 			gracefulShutdownRequested.Store(cause == nil)
 			log.Println("Received shutdown signal or cancellation; draining server gracefully...")
 			if logMgr != nil {
@@ -2802,6 +2977,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			stopConfigWatch()
 			trustCancel()
 			var cleanupErr error
+			if statsErr := srv.StopRequestStats(ctx); statsErr != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("flush request statistics: %w", statsErr))
+			}
 			if stopErr := torMgr.Stop(); stopErr != nil {
 				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("stop Tor: %w", stopErr))
 			}
@@ -2944,6 +3122,20 @@ func syncDNSCredentialState(conn *db.Store, cfg *config.AppConfig) error {
 	return nil
 }
 
+func validateStartupDNSCredentials(cfg *config.AppConfig) error {
+	if cfg == nil || ssl.ParseChallenge(cfg.Server.SSL.LetsEncrypt.Challenge) != "dns-01" {
+		return nil
+	}
+	manager := ssl.NewSSLManager(ssl.SSLManagerConfig{
+		EncryptionKey: cfg.Server.Security.EncryptionKey,
+		LetsEncrypt: ssl.LetsEncryptConfig{
+			DNSProvider:    cfg.Server.SSL.LetsEncrypt.DNSProvider,
+			DNSCredentials: cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values,
+		},
+	})
+	return manager.ValidateDNSCredentials()
+}
+
 // parseDurationOrDefault parses a duration string (e.g. "30s", "2m") and
 // returns the fallback value when the string is empty or unparseable.
 func parseDurationOrDefault(s string, fallback time.Duration) time.Duration {
@@ -3007,6 +3199,7 @@ func bannerPortSuffix(proto, port string) string {
 func printHelp(binaryName, lang string) {
 	locales := i18n.DefaultLocales()
 	fmt.Println(i18n.TranslateFormat(lang, "cli.main_help", "binary", binaryName, "version", Version, "locales", strings.Join(locales, ", ")))
+	fmt.Println(i18n.Translate(lang, "cli.server_help_extra"))
 }
 
 // applyI2PEnablement applies the I2P flag, environment, and configuration
@@ -3040,13 +3233,26 @@ func applyModeString(cfg *config.AppConfig, modeStr string) error {
 	}
 	cfg.Server.Mode = string(resolvedMode)
 	if impliedDebug {
-		if _, set := os.LookupEnv("DEBUG"); !set {
+		if debugEnv, set := os.LookupEnv("DEBUG"); !set || debugEnv == "" {
 			if err := os.Setenv("DEBUG", "true"); err != nil {
 				return fmt.Errorf("set DEBUG for debug mode: %w", err)
 			}
 		}
 	}
 	return nil
+}
+
+func applyResolvedDebugMode(mode string, debugFlagSet, debugFlag bool, debugEnvValue string, debugEnvSet bool) error {
+	switch {
+	case debugFlagSet:
+		return os.Setenv("DEBUG", strconv.FormatBool(debugFlag))
+	case debugEnvSet && debugEnvValue != "":
+		return os.Setenv("DEBUG", debugEnvValue)
+	case strings.EqualFold(strings.TrimSpace(mode), "debug"):
+		return os.Setenv("DEBUG", "true")
+	default:
+		return os.Unsetenv("DEBUG")
+	}
 }
 
 // getLanguage resolves the output language using the priority chain from AI.md PART 30.
@@ -3212,7 +3418,7 @@ func fetchHealthReport(port, lang string) (model.HealthResponse, []byte, error) 
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Accept-Language", lang)
-	request.Header.Set("User-Agent", "ipgaze-cli/1.0")
+	request.Header.Set("User-Agent", fmt.Sprintf("%s/%s", projectName, Version))
 	client := &http.Client{Timeout: 5 * time.Second}
 	response, err := client.Do(request)
 	if err != nil {
@@ -3244,7 +3450,12 @@ func checkHealth(port string) error {
 	// restart loop even while the server is healthy.
 	url := fmt.Sprintf("http://127.0.0.1:%s/server/healthz", port)
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(url)
+	request, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", fmt.Sprintf("%s/%s", projectName, Version))
+	resp, err := client.Do(request)
 	if err != nil {
 		return err
 	}
@@ -3294,7 +3505,7 @@ func handleServiceCommand(cmd string, dirs paths.Directories) {
 			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_status_error", "error", statusErr.Error()))
 		}
 	default:
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_unknown", "command", cmd))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.service_unknown", "command", cmd))
 		os.Exit(exUsage)
 	}
 	if err != nil {
@@ -3358,7 +3569,7 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 	resolve("security", &logging.Security)
 	resolve("debug", &logging.Debug)
 	return applog.LoggerConfig{
-		Level: logging.Level,
+		Level: effectiveLogLevel(cfg),
 		// Syslog and CEF lines carry the process identity (AI.md PART 11).
 		Program: projectName,
 		Version: Version,
@@ -3511,12 +3722,9 @@ type runtimeLogWriter struct {
 
 func (w runtimeLogWriter) Write(p []byte) (int, error) {
 	message := strings.TrimSpace(string(p))
-	level := "INFO"
-	lower := strings.ToLower(message)
-	if strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "failure") {
-		level = "ERROR"
-	} else if strings.Contains(lower, "warning") || strings.Contains(lower, "warn:") {
-		level = "WARN"
+	level := runtimeLogMessageLevel(message)
+	if runtimeSlogLevel(level) < runtimeMinimumLogLevel.Level() {
+		return len(p), nil
 	}
 	if w.manager != nil {
 		w.manager.WriteServer(level, message)
@@ -3527,6 +3735,78 @@ func (w runtimeLogWriter) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+var runtimeMinimumLogLevel slog.LevelVar
+
+func effectiveLogLevel(cfg *config.AppConfig) string {
+	if cfg == nil {
+		return "info"
+	}
+	if level := strings.ToLower(strings.TrimSpace(cfg.Server.Logging.Level)); level != "" {
+		return level
+	}
+	if cfg.IsDebug() || cfg.Server.Mode == "development" || cfg.Server.Mode == "debug" {
+		return "debug"
+	}
+	return "info"
+}
+
+func detectSMTPForReload(cfg *email.SMTPConfig, gatewayIP, fqdn, globalIPv4 string, detect func(string, string, string) (*email.ProbeResult, error)) bool {
+	if cfg == nil || cfg.Host != "" || os.Getenv("SMTP_HOST") != "" || detect == nil {
+		return false
+	}
+	probe, err := detect(gatewayIP, fqdn, globalIPv4)
+	if err != nil || probe == nil {
+		return false
+	}
+	cfg.Host = probe.Host
+	cfg.Port = probe.Port
+	return true
+}
+
+func runtimeSlogLevel(level string) slog.Level {
+	switch strings.ToLower(level) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+func setRuntimeLogLevel(cfg *config.AppConfig) {
+	runtimeMinimumLogLevel.Set(runtimeSlogLevel(effectiveLogLevel(cfg)))
+}
+
+func configureRuntimeLogOutput(cfg *config.AppConfig, manager *applog.Manager) runtimeLogWriter {
+	setRuntimeLogLevel(cfg)
+	output := runtimeLogWriter{manager: manager, stderr: os.Stderr}
+	slog.SetDefault(slog.New(slog.NewTextHandler(output, &slog.HandlerOptions{Level: &runtimeMinimumLogLevel})))
+	return output
+}
+
+func runtimeLogMessageLevel(message string) string {
+	lower := strings.ToLower(message)
+	for _, level := range []string{"debug", "info", "warn", "error"} {
+		if strings.Contains(lower, "level="+level) {
+			return strings.ToUpper(level)
+		}
+	}
+	trimmed := strings.TrimSpace(lower)
+	if strings.HasPrefix(trimmed, "debug:") || strings.HasPrefix(trimmed, "debug ") || strings.Contains(lower, " debug:") || strings.Contains(lower, " debug ") {
+		return "DEBUG"
+	}
+	if strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "failure") {
+		return "ERROR"
+	}
+	if strings.Contains(lower, "warning") || strings.Contains(lower, "warn:") || strings.Contains(lower, " warn ") {
+		return "WARN"
+	}
+	return "INFO"
 }
 
 // requireOperatorAuth implements the AI.md PART 5 "Sensitive Operations"
@@ -3633,14 +3913,25 @@ func pgpMarkExportTimestamp(configDir string) {
 // per AI.md PART 11 "GPG Keypair Management". Every action requires operator
 // authorization (server.token OR root/elevated); export private, import, and
 // delete additionally require typed confirmation and are audit-logged.
+func maintenanceUsageErrorOutput(language, binary, message string, details ...string) string {
+	lines := []string{strings.Split(strings.TrimSpace(message), "\n")[0]}
+	lines = append(lines, details...)
+	lines = append(lines, i18n.TranslateFormat(language, "cli.usage_hint", "binary", binary))
+	return strings.Join(lines, "\n")
+}
+
+func printMaintenanceUsageError(message string, details ...string) {
+	fmt.Fprintln(os.Stderr, maintenanceUsageErrorOutput(activeOutputLanguage, filepath.Base(os.Args[0]), message, details...))
+}
+
 func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.AppConfig) {
 	if len(args) == 0 {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_usage"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.pgp_usage"))
 		os.Exit(exUsage)
 	}
 
 	if !requireOperatorAuth(cfg, "This is a sensitive PGP key operation. Enter operator token to confirm: ") {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
@@ -3676,7 +3967,7 @@ func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.
 		pgpPublishKeyservers(conn, configDir, cfg, logMgr)
 	case "export":
 		if len(rest) == 0 {
-			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_export_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.pgp_export_usage"))
 			os.Exit(exUsage)
 		}
 		switch rest[0] {
@@ -3688,25 +3979,24 @@ func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.
 			pgpExportPublic(configDir, path)
 		case "private":
 			if len(rest) < 2 {
-				fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_private_usage"))
+				printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.pgp_private_usage"))
 				os.Exit(exUsage)
 			}
 			pgpExportPrivate(conn, configDir, rest[1], cfg, logMgr)
 		default:
-			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_unknown_export", "target", rest[0]))
+			printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_unknown_export", "target", rest[0]))
 			os.Exit(exUsage)
 		}
 	case "import":
 		if len(rest) == 0 {
-			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_import_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.pgp_import_usage"))
 			os.Exit(exUsage)
 		}
 		pgpImport(conn, configDir, rest[0], appName, securityContact, logMgr)
 	case "delete":
 		pgpDelete(conn, configDir, logMgr)
 	default:
-		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_unknown_command", "command", action))
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_available"))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_unknown_command", "command", action), i18n.Translate(activeOutputLanguage, "cli.pgp_available"))
 		os.Exit(exUsage)
 	}
 }
@@ -3870,7 +4160,7 @@ func pgpPublishKeyservers(conn *db.Store, configDir string, cfg *config.AppConfi
 		os.Exit(exSoftware)
 	}
 	if rec == nil {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_missing_active"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.pgp_missing_active"))
 		os.Exit(exConfig)
 	}
 	if len(cfg.Web.Security.Keyservers) == 0 {
@@ -3921,7 +4211,7 @@ func pgpExportPrivate(conn *db.Store, configDir, path string, cfg *config.AppCon
 	}
 
 	if wait := pgpExportRateLimitRemaining(configDir); wait > 0 {
-		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_export_rate_limited", "duration", wait.Round(time.Second).String()))
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_export_rate_limited", "duration", wait.Round(time.Second).String()))
 		os.Exit(exNoPerm)
 	}
 
@@ -3930,11 +4220,11 @@ func pgpExportPrivate(conn *db.Store, configDir, path string, cfg *config.AppCon
 	reason, _ := reader.ReadString('\n')
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_reason_required"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.pgp_reason_required"))
 		os.Exit(exUsage)
 	}
 	if !requireOperatorAuth(cfg, "Re-enter the operator token to authorize private-key export: ") {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.pgp_export_auth_failed"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.pgp_export_auth_failed"))
 		os.Exit(exNoPerm)
 	}
 
@@ -4083,7 +4373,7 @@ func pgpDelete(conn *db.Store, configDir string, logMgr *applog.Manager) {
 // cookie_signing_key and csrf_token_secret are auto-rotated only.
 func handleSecretMaintenance(args []string, configDir, logsDir string, cfg *config.AppConfig) {
 	if len(args) < 2 || args[0] != "rotate" {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_usage"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.secret_usage"))
 		os.Exit(exUsage)
 	}
 
@@ -4092,15 +4382,15 @@ func handleSecretMaintenance(args []string, configDir, logsDir string, cfg *conf
 	case "installation_secret", "encryption_key":
 		// valid, handled below
 	case "cookie_signing_key", "csrf_token_secret":
-		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.secret_auto_only", "secret", name))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.secret_auto_only", "secret", name))
 		os.Exit(exUsage)
 	default:
-		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.secret_unknown", "secret", name))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.secret_unknown", "secret", name))
 		os.Exit(exUsage)
 	}
 
 	if !requireOperatorAuth(cfg, "This is a sensitive secret-rotation operation. Enter operator token to confirm: ") {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 	confirmPhrase := "ROTATE " + strings.ToUpper(name)
@@ -4257,7 +4547,7 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		return
 	}
 	if !requireOperatorAuth(cfg, "This is a sensitive security operation. Enter operator token to confirm: ") {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 	conn, err := openMaintenanceDB(cfg, paths.GetDirectories())
@@ -4270,8 +4560,10 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 	case "list":
 		statusFilter, err := parseSecurityListArgs(args[1:])
 		if err != nil {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_invalid_filter"))
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_usage"))
+			printMaintenanceUsageError(
+				i18n.Translate(activeOutputLanguage, "cli.security_invalid_filter"),
+				i18n.Translate(activeOutputLanguage, "cli.security_usage"),
+			)
 			os.Exit(exUsage)
 		}
 		if err := listSecurityReports(conn, os.Stdout, statusFilter); err != nil {
@@ -4281,7 +4573,7 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		return
 	case "show":
 		if len(args) != 2 {
-			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_show_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.security_show_usage"))
 			os.Exit(exUsage)
 		}
 		if err := showSecurityReport(conn, os.Stdout, args[1]); err != nil {
@@ -4291,19 +4583,19 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		return
 	case "update":
 		if len(args) < 2 {
-			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_update_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.security_update_usage"))
 			os.Exit(exUsage)
 		}
 	case "export":
 		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_export_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.security_export_usage"))
 			os.Exit(exUsage)
 		}
 		flags := flag.NewFlagSet("maintenance security export", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		output := flags.String("output", args[1]+".asc", "Encrypted payload output path, or - for stdout")
 		if err := flags.Parse(args[2:]); err != nil || flags.NArg() != 0 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_export_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.security_export_usage"))
 			os.Exit(exUsage)
 		}
 		payload, encryption, err := security.LoadSecurityReportPayload(conn, args[1])
@@ -4345,21 +4637,29 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		}
 		return
 	default:
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_usage"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.security_usage"))
 		os.Exit(exUsage)
 	}
-	trackingID, status, comment, disclosureDate, err := parseSecurityReportUpdateArgs(args[1:])
+	trackingID, status, comment, disclosureDate, cveID, severity, err := parseSecurityReportUpdateArgs(args[1:])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_invalid_update"))
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_update_usage"))
+		printMaintenanceUsageError(
+			i18n.Translate(activeOutputLanguage, "cli.security_invalid_update"),
+			i18n.Translate(activeOutputLanguage, "cli.security_update_usage"),
+		)
 		os.Exit(exUsage)
 	}
-	oldStatus, newStatus, err := security.UpdateSecurityReport(conn, trackingID, status, comment, disclosureDate, time.Now())
+	var oldCVE string
+	_ = conn.QueryRow(`SELECT COALESCE(cve_id, '') FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldCVE)
+	oldStatus, newStatus, err := security.UpdateSecurityReport(conn, trackingID, status, comment, disclosureDate, time.Now(), cveID, severity)
 	if err != nil {
 		log.Printf("security: update failed: %v", err)
 		os.Exit(exSoftware)
 	}
-	if oldStatus != newStatus {
+	newCVE := oldCVE
+	if cveID != nil {
+		newCVE = *cveID
+	}
+	if oldStatus != newStatus || oldCVE != newCVE {
 		notifySecurityReportStatus(conn, cfg, configDir, trackingID, newStatus)
 	}
 	logMgr, logErr := applog.NewManager(logsDir, buildLogConfig(cfg))
@@ -4394,16 +4694,10 @@ func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir
 	if err != nil || strings.TrimSpace(contact.Email) == "" {
 		return
 	}
-	smtpCfg := email.SMTPConfig{
-		Host:     cfg.Server.Notifications.Email.SMTP.Host,
-		Port:     cfg.Server.Notifications.Email.SMTP.Port,
-		Username: cfg.Server.Notifications.Email.SMTP.Username,
-		Password: cfg.Server.Notifications.Email.SMTP.Password,
-		TLS:      cfg.Server.Notifications.Email.SMTP.TLS,
-		From:     cfg.Server.Notifications.Email.From.Email,
-		FromName: cfg.Server.Notifications.Email.From.Name,
+	smtpCfg := smtpConfigFromAppConfig(cfg)
+	if smtpCfg.From == "" {
+		return
 	}
-	email.ApplyEnvOverrides(&smtpCfg)
 	if smtpCfg.Host == "" {
 		fqdn := cfg.Server.FQDN
 		if fqdn == "" {
@@ -4419,25 +4713,35 @@ func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir
 	}
 	smtpCfg.Enabled = true
 	manager := email.NewEmailManager(smtpCfg, configDir)
-	lang := contact.Language
-	if !i18n.IsSupported(lang) {
+	manager.SetTemplateGlobals(operatorEmailVars(cfg, nil))
+	var lang string
+	if err := conn.QueryRow(`SELECT researcher_language FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&lang); err != nil || !i18n.IsSupported(lang) {
 		lang = "en"
 	}
 	appName := strings.TrimSpace(cfg.Server.Branding.Title)
 	if appName == "" {
 		appName = "IPGaze"
 	}
-	message := i18n.Translate(lang, "security.report_status_email_body")
-	if message == "security.report_status_email_body" || message == "" {
-		message = "The status of your security report {tracking_id} changed to {status}."
+	var cveID string
+	_ = conn.QueryRow(`SELECT cve_id FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&cveID)
+	cveLine := ""
+	if cveID != "" {
+		cveLine = i18n.Translate(lang, "email.body.label_cve_id") + " " + cveID
 	}
-	message = strings.NewReplacer("{tracking_id}", trackingID, "{status}", status).Replace(message)
 	subject, body, err := manager.RenderLocalizedTemplate("security_report_status", lang, map[string]string{
-		"app_name": appName, "tracking_id": trackingID, "status": status, "message": message,
+		"app_name": appName, "tracking_id": trackingID, "status": status, "cve_line": cveLine,
 	})
 	if err != nil {
 		log.Printf("security: status notification template failed for %s: %v", trackingID, err)
 		return
+	}
+	if contact.ResearcherGPG != "" {
+		ciphertext, encryptErr := pgp.EncryptFor(contact.ResearcherGPG, []byte(body))
+		if encryptErr != nil {
+			log.Printf("security: status notification encryption failed for %s: %v", trackingID, encryptErr)
+			return
+		}
+		body = string(ciphertext)
 	}
 	if err := manager.SendDirect(&email.Message{To: []string{contact.Email}, Subject: subject, Body: body, PlainTextOnly: true}); err != nil {
 		log.Printf("security: status notification failed for %s: %v", trackingID, err)
@@ -4497,9 +4801,9 @@ func validMaintenanceSecurityStatus(status string) bool {
 	}
 }
 
-func parseSecurityReportUpdateArgs(args []string) (string, *string, *string, *time.Time, error) {
+func parseSecurityReportUpdateArgs(args []string) (string, *string, *string, *time.Time, *string, *string, error) {
 	if len(args) < 1 || strings.TrimSpace(args[0]) == "" {
-		return "", nil, nil, nil, fmt.Errorf("expected tracking ID")
+		return "", nil, nil, nil, nil, nil, fmt.Errorf("expected tracking ID")
 	}
 	trackingID := strings.TrimSpace(args[0])
 	fs := flag.NewFlagSet("security update", flag.ContinueOnError)
@@ -4507,10 +4811,12 @@ func parseSecurityReportUpdateArgs(args []string) (string, *string, *string, *ti
 	status := fs.String("status", "", "New status")
 	comment := fs.String("comment", "", "Researcher-visible maintainer comment")
 	disclosure := fs.String("disclosure-date", "", "Expected disclosure date (YYYY-MM-DD)")
+	cve := fs.String("cve", "", "Assigned CVE identifier")
+	severity := fs.String("severity", "", "Maintainer-assessed severity")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
-		return "", nil, nil, nil, fmt.Errorf("invalid security update flags")
+		return "", nil, nil, nil, nil, nil, fmt.Errorf("invalid security update flags")
 	}
-	statusSet, commentSet, dateSet := false, false, false
+	statusSet, commentSet, dateSet, cveSet, severitySet := false, false, false, false, false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "status":
@@ -4519,15 +4825,19 @@ func parseSecurityReportUpdateArgs(args []string) (string, *string, *string, *ti
 			commentSet = true
 		case "disclosure-date":
 			dateSet = true
+		case "cve":
+			cveSet = true
+		case "severity":
+			severitySet = true
 		}
 	})
-	if !statusSet && !commentSet && !dateSet {
-		return "", nil, nil, nil, fmt.Errorf("provide at least one update flag")
+	if !statusSet && !commentSet && !dateSet && !cveSet && !severitySet {
+		return "", nil, nil, nil, nil, nil, fmt.Errorf("provide at least one update flag")
 	}
 	var statusValue, commentValue *string
 	if statusSet {
 		if !validMaintenanceSecurityStatus(*status) {
-			return "", nil, nil, nil, fmt.Errorf("invalid status %q", *status)
+			return "", nil, nil, nil, nil, nil, fmt.Errorf("invalid status %q", *status)
 		}
 		statusValue = status
 	}
@@ -4538,12 +4848,26 @@ func parseSecurityReportUpdateArgs(args []string) (string, *string, *string, *ti
 	if dateSet {
 		parsed, err := time.Parse("2006-01-02", *disclosure)
 		if err != nil {
-			return "", nil, nil, nil, fmt.Errorf("invalid --disclosure-date: expected YYYY-MM-DD")
+			return "", nil, nil, nil, nil, nil, fmt.Errorf("invalid --disclosure-date: expected YYYY-MM-DD")
 		}
 		parsed = parsed.UTC()
 		disclosureDate = &parsed
 	}
-	return trackingID, statusValue, commentValue, disclosureDate, nil
+	var cveValue *string
+	if cveSet {
+		if !security.ValidCVEID(*cve) {
+			return "", nil, nil, nil, nil, nil, fmt.Errorf("invalid --cve: expected CVE-YYYY-NNNN")
+		}
+		cveValue = cve
+	}
+	var severityValue *string
+	if severitySet {
+		if !security.ValidSecuritySeverity(*severity) {
+			return "", nil, nil, nil, nil, nil, fmt.Errorf("invalid --severity")
+		}
+		severityValue = severity
+	}
+	return trackingID, statusValue, commentValue, disclosureDate, cveValue, severityValue, nil
 }
 
 func showSecurityReport(conn *db.Store, out io.Writer, trackingID string) error {
@@ -4699,8 +5023,10 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 	case "tor":
 		handleTorCommand(args, configDir, dataDir, logsDir, pidFile, cfg)
 	default:
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.maintenance_unknown", "command", cmd))
-		fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.maintenance_available"))
+		printMaintenanceUsageError(
+			i18n.TranslateFormat(lang, "cli.maintenance_unknown", "command", cmd),
+			i18n.Translate(lang, "cli.maintenance_available"),
+		)
 		os.Exit(exUsage)
 	}
 }
@@ -4743,25 +5069,25 @@ func emailTestSampleVariables(cfg *config.AppConfig) map[string]string {
 		if title := strings.TrimSpace(cfg.Server.Branding.Title); title != "" {
 			appName = title
 		}
-		if host := strings.TrimSpace(cfg.Server.FQDN); host != "" {
-			fqdn = host
-			appURL = "https://" + host
-		}
+		fqdn = applicationFQDN(cfg)
+		appURL = applicationURL(cfg)
 		replyTo = cfg.Server.Notifications.Email.ReplyTo
 	}
 	variables := map[string]string{
 		"action": "Review the application status.", "app_name": appName, "app_url": appURL,
-		"channel": "stable", "current_version": Version, "days": "7", "days_until_expiry": "7",
-		"details": "Sample details", "domain": fqdn, "error": "Sample error", "event": "Test event",
-		"expiry": "2030-01-01", "expiry_date": "2030-01-01", "filename": "backup.tar.gz", "fqdn": fqdn,
+		"channel": "stable", "current_version": Version,
+		"certificate_domain": fqdn, "cause": "self_healing", "recovery_time": time.Now().UTC().Format(time.RFC3339),
+		"details": "Sample details", "error": "Sample error", "event": "Test event",
+		"expires_in": "7", "expiry_date": "2030-01-01", "filename": "backup.tar.gz", "fqdn": fqdn,
 		"free": "1 GiB", "from_line": fmt.Sprintf("From: %s (%s)", appName, fqdn), "heading": "TEST EMAIL",
 		"hostname": fqdn, "intro": "This is a test message.", "ip": "192.168.1.100",
 		"i2p_address": "", "i2p_url": "", "label_channel": "Channel:", "label_current_version": "Current version:",
 		"label_days_remaining": "Days remaining:", "label_days_until_expiry": "Days until expiry:", "label_domain": "Domain:",
 		"label_error": "Error:", "label_event": "Event:", "label_expires": "Expires:", "label_filename": "Filename:",
 		"label_ip": "IP:", "label_new_expiry": "New expiry:", "label_new_version": "New version:",
-		"label_mode": "Mode:", "label_path": "Path:", "label_reason": "Reason:",
+		"label_mode": "Mode:", "label_path": "Path:", "label_reason": "Reason:", "label_tracking_id": "Tracking ID:",
 		"label_free_space": "Free space:", "label_threshold": "Threshold:", "label_used_percent": "Used:",
+		"label_status_link": "Status link:", "label_cause": "Recovery cause:", "label_recovery_time": "Recovery time:", "label_status": "Status:",
 		"label_next_retry": "Next retry:", "label_next_run": "Next run:", "label_previous_version": "Previous version:",
 		"label_size": "Size:", "label_task": "Task:", "label_time": "Time:", "message": "Sample message",
 		"mode": "production", "new_version": Version, "next_retry": "in one hour", "next_run": "in one hour",
@@ -4781,7 +5107,7 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 	}
 	options, err := parseEmailTestArgs(args, cfg.Server.Notifications.Email.ReplyTo, lang)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		printMaintenanceUsageError(err.Error())
 		os.Exit(exUsage)
 	}
 	if !requireOperatorAuth(cfg, "Email maintenance requires authorization. Enter operator token to confirm: ") {
@@ -4796,6 +5122,9 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 			fmt.Printf("=== %s ===\n%s\n\n%s\n\n",
 				i18n.TranslateFormat(lang, "cli.email_preview_template", "name", preview.Name),
 				i18n.TranslateFormat(lang, "cli.email_preview_subject", "subject", preview.Subject), preview.Body)
+			for _, warning := range preview.Warnings {
+				fmt.Fprintf(os.Stderr, "Warning: email template %q: %s\n", preview.Name, warning)
+			}
 		}
 		for _, validationErr := range validationErrors {
 			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.email_template_validation_failed", "error", validationErr.Error()))
@@ -4807,12 +5136,11 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 	}
 
 	emailConfig := cfg.Server.Notifications.Email
-	smtpConfig := email.SMTPConfig{
-		Host: emailConfig.SMTP.Host, Port: emailConfig.SMTP.Port,
-		Username: emailConfig.SMTP.Username, Password: emailConfig.SMTP.Password, TLS: emailConfig.SMTP.TLS,
-		From: emailConfig.From.Email, FromName: emailConfig.From.Name,
+	smtpConfig := smtpConfigFromAppConfig(cfg)
+	if smtpConfig.From == "" {
+		fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.email_smtp_required"))
+		os.Exit(exConfig)
 	}
-	email.ApplyEnvOverrides(&smtpConfig)
 	if smtpConfig.Host == "" {
 		fqdn := cfg.Server.FQDN
 		if fqdn == "" {
@@ -4893,14 +5221,16 @@ func maintenanceMode(args []string, cfg *config.AppConfig) {
 	}
 
 	if !requireOperatorAuth(cfg, "Changing the application mode requires authorization. Enter operator token to confirm: ") {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
 	newMode := args[0]
 	if newMode != "production" && newMode != "development" && newMode != "debug" {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.mode_invalid", "mode", newMode))
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.mode_valid"))
+		printMaintenanceUsageError(
+			i18n.TranslateFormat(activeOutputLanguage, "cli.mode_invalid", "mode", newMode),
+			i18n.Translate(activeOutputLanguage, "cli.mode_valid"),
+		)
 		os.Exit(exUsage)
 	}
 	cfg.Server.Mode = newMode
@@ -4989,11 +5319,11 @@ func maintenanceSetup(configPath string, cfg *config.AppConfig, dirs paths.Direc
 // PART 11 "Operator revocation" — operator-only via CLI (server.token OR root).
 func maintenanceToken(args []string, cfg *config.AppConfig, configDir, logsDir string, dirs paths.Directories) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.token_usage"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.token_usage"))
 		os.Exit(exUsage)
 	}
 	if !requireOperatorAuth(cfg, "Token management requires authorization. Enter operator token to confirm: ") {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
@@ -5009,12 +5339,12 @@ func maintenanceToken(args []string, cfg *config.AppConfig, configDir, logsDir s
 		maintenanceTokenList(conn)
 	case "revoke":
 		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.token_revoke_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.token_revoke_usage"))
 			os.Exit(exUsage)
 		}
 		maintenanceTokenRevoke(conn, args[1], logsDir, cfg)
 	default:
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.token_unknown", "command", args[0]))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.token_unknown", "command", args[0]))
 		os.Exit(exUsage)
 	}
 }
@@ -5087,7 +5417,7 @@ func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.
 		return
 	}
 	if len(matches) > 1 {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.token_ambiguous", "prefix", prefix))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.token_ambiguous", "prefix", prefix))
 		os.Exit(exUsage)
 	}
 	match := matches[0]
@@ -5115,11 +5445,11 @@ func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.
 // maintenanceData implements owner-scoped data subject export and deletion.
 func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs paths.Directories) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.data_usage"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.data_usage"))
 		os.Exit(exUsage)
 	}
 	if !requireOperatorAuth(cfg, "Data operations require authorization. Enter operator token to confirm: ") {
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
+		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
 
@@ -5137,7 +5467,7 @@ func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs 
 		switch args[i] {
 		case "--owner", "--output":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.data_option_value", "option", args[i]))
+				printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.data_option_value", "option", args[i]))
 				os.Exit(exUsage)
 			}
 			value := args[i+1]
@@ -5150,17 +5480,17 @@ func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs 
 		case "--yes":
 			yes = true
 		default:
-			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.data_unknown_option", "option", args[i]))
+			printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.data_unknown_option", "option", args[i]))
 			os.Exit(exUsage)
 		}
 	}
 	if (command != "export" && command != "delete") || ownerPrefix == "" || (command == "delete" && output != "") || (command == "export" && yes) {
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.data_owner_required"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.data_owner_required"))
 		os.Exit(exUsage)
 	}
 	ownerID, err := resolveDataOwner(conn, ownerPrefix)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.data_owner_resolution_failed", "prefix", ownerPrefix))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.data_owner_resolution_failed", "prefix", ownerPrefix))
 		os.Exit(exUsage)
 	}
 	switch command {
@@ -5179,7 +5509,7 @@ func maintenanceData(args []string, cfg *config.AppConfig, logsDir string, dirs 
 			os.Exit(exIoErr)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.data_unknown_command", "command", args[0]))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.data_unknown_command", "command", args[0]))
 		os.Exit(exUsage)
 	}
 }
@@ -5346,8 +5676,10 @@ func localizedCLIBoolean(value bool) string {
 
 func maintenanceCompliance(args []string, cfg *config.AppConfig, logsDir string, conn *db.Store) {
 	if len(args) > 0 && args[0] != "report" {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.compliance_unknown", "command", args[0]))
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.compliance_usage"))
+		printMaintenanceUsageError(
+			i18n.TranslateFormat(activeOutputLanguage, "cli.compliance_unknown", "command", args[0]),
+			i18n.Translate(activeOutputLanguage, "cli.compliance_usage"),
+		)
 		os.Exit(exUsage)
 	}
 	if logMgr, err := applog.NewManager(logsDir, buildLogConfig(cfg)); err == nil {
@@ -5414,7 +5746,7 @@ func maintenanceCompliance(args []string, cfg *config.AppConfig, logsDir string,
 		"consent", localizedCLIBoolean(cfg.Server.Privacy.Consent.ShowUntilAcknowledged),
 		"tls", localizedCLIBoolean(cfg.Server.SSL.Enabled),
 		"letsencrypt", localizedCLIBoolean(cfg.Server.SSL.LetsEncrypt.Enabled),
-		"keyservers", localizedCLIBoolean(len(cfg.Web.Security.Keyservers) > 0), "log_level", cfg.Server.Logging.Level,
+		"keyservers", localizedCLIBoolean(len(cfg.Web.Security.Keyservers) > 0), "log_level", effectiveLogLevel(cfg),
 		"owners", strconv.FormatInt(owners, 10), "tokens", strconv.FormatInt(activeTokens, 10), "reports", strconv.FormatInt(openReports, 10),
 		"events", strings.Join(eventLines, "\n"), "backup", backupText, "integrity", integrityText)
 	writeCLIStdoutLine(report)
@@ -7240,10 +7572,82 @@ func operatorRecipients(cfg *config.AppConfig) []string {
 	if to := strings.TrimSpace(config.ResolveContactRole(cfg, "admin").Email); to != "" {
 		return []string{to}
 	}
-	if from := strings.TrimSpace(cfg.Server.Notifications.Email.From.Email); from != "" {
-		return []string{from}
-	}
 	return nil
+}
+
+func applicationFQDN(cfg *config.AppConfig) string {
+	if cfg != nil && strings.TrimSpace(cfg.Server.FQDN) != "" {
+		return strings.TrimSpace(cfg.Server.FQDN)
+	}
+	return netutil.GetFQDN()
+}
+
+func applicationURL(cfg *config.AppConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	scheme := "http"
+	if cfg.Server.SSL.Enabled {
+		scheme = "https"
+	}
+	fqdn := applicationFQDN(cfg)
+	if net.ParseIP(fqdn) != nil && strings.Contains(fqdn, ":") {
+		fqdn = "[" + fqdn + "]"
+	}
+	baseURL := strings.TrimSpace(cfg.Server.BaseURL)
+	if baseURL == "" || baseURL == "/" {
+		baseURL = ""
+	} else {
+		baseURL = "/" + strings.Trim(baseURL, "/")
+	}
+	return scheme + "://" + fqdn + baseURL
+}
+
+func smtpFromDefaults(cfg *config.AppConfig) (string, string) {
+	if cfg == nil {
+		return "", ""
+	}
+	fromEmail := strings.TrimSpace(cfg.Server.Notifications.Email.From.Email)
+	if fromEmail == "" {
+		fromEmail = smtpDefaultFromAddress("", applicationFQDN(cfg))
+	}
+	fromName := strings.TrimSpace(cfg.Server.Notifications.Email.From.Name)
+	if fromName == "" {
+		fromName = strings.TrimSpace(cfg.Server.Branding.Title)
+	}
+	if fromName == "" {
+		fromName = projectName
+	}
+	return fromEmail, fromName
+}
+
+func smtpConfigFromAppConfig(cfg *config.AppConfig) email.SMTPConfig {
+	if cfg == nil {
+		return email.SMTPConfig{}
+	}
+	fromEmail, fromName := smtpFromDefaults(cfg)
+	smtpCfg := email.SMTPConfig{
+		Host:     cfg.Server.Notifications.Email.SMTP.Host,
+		Port:     cfg.Server.Notifications.Email.SMTP.Port,
+		Username: cfg.Server.Notifications.Email.SMTP.Username,
+		Password: cfg.Server.Notifications.Email.SMTP.Password,
+		TLS:      cfg.Server.Notifications.Email.SMTP.TLS,
+		From:     fromEmail,
+		FromName: fromName,
+	}
+	email.ApplyEnvOverrides(&smtpCfg)
+	return smtpCfg
+}
+
+func smtpDefaultFromAddress(configured, fqdn string) string {
+	if configured = strings.TrimSpace(configured); configured != "" {
+		return configured
+	}
+	fqdn = strings.TrimSpace(fqdn)
+	if fqdn == "" {
+		return ""
+	}
+	return "no-reply@" + fqdn
 }
 
 // operatorLanguage returns the configured locale or English for operator
@@ -7264,11 +7668,63 @@ func sendOperatorEmail(cfg *config.AppConfig, emailMgr *email.EmailManager, temp
 	if emailMgr == nil {
 		return false
 	}
-	if err := emailMgr.SendLocalizedTemplate(templateName, operatorLanguage(cfg), operatorRecipients(cfg), vars); err != nil {
+	recipients := operatorRecipients(cfg)
+	if len(recipients) == 0 {
+		return false
+	}
+	messageVars := operatorEmailVars(cfg, vars)
+	if err := emailMgr.SendLocalizedTemplate(templateName, operatorLanguage(cfg), recipients, messageVars); err != nil {
 		log.Printf("Warning: failed to send %s notification: %v", templateName, err)
 		return false
 	}
 	return true
+}
+
+func operatorEmailVars(cfg *config.AppConfig, vars map[string]string) map[string]string {
+	messageVars := make(map[string]string, len(vars)+10)
+	for key, value := range vars {
+		messageVars[key] = value
+	}
+	appName := projectName
+	if cfg != nil && strings.TrimSpace(cfg.Server.Branding.Title) != "" {
+		appName = strings.TrimSpace(cfg.Server.Branding.Title)
+	}
+	onionAddress := ""
+	now := time.Now().UTC()
+	messageVars["app_name"] = appName
+	messageVars["app_url"] = applicationURL(cfg)
+	messageVars["fqdn"] = applicationFQDN(cfg)
+	messageVars["onion_address"] = onionAddress
+	messageVars["onion_url"] = ""
+	if onionAddress != "" {
+		messageVars["onion_url"] = "http://" + onionAddress
+	}
+	messageVars["i2p_address"] = ""
+	messageVars["i2p_url"] = ""
+	messageVars["notification_reply_to"] = ""
+	if cfg != nil {
+		messageVars["notification_reply_to"] = cfg.Server.Notifications.Email.ReplyTo
+	}
+	messageVars["timestamp"] = now.Format(time.RFC3339)
+	messageVars["year"] = strconv.Itoa(now.Year())
+	return messageVars
+}
+
+func setEmailNetworkAddress(emailMgr *email.EmailManager, network, address string) {
+	if emailMgr == nil {
+		return
+	}
+	address = strings.TrimSpace(address)
+	url := ""
+	if address != "" {
+		url = "http://" + address
+	}
+	switch network {
+	case "onion":
+		emailMgr.SetTemplateGlobals(map[string]string{"onion_address": address, "onion_url": url})
+	case "i2p":
+		emailMgr.SetTemplateGlobals(map[string]string{"i2p_address": address, "i2p_url": url})
+	}
 }
 
 func sendOperatorEmailWithTimeout(cfg *config.AppConfig, emailMgr *email.EmailManager, templateName string, vars map[string]string, timeout time.Duration) bool {
@@ -7319,6 +7775,14 @@ var criticalTaskEmails sync.Map
 // markCriticalTaskEmail flags taskID as having already notified the operator.
 func markCriticalTaskEmail(taskID string) {
 	criticalTaskEmails.Store(taskID, true)
+}
+
+func notifyCriticalTaskEmail(taskID string, send func() bool) bool {
+	if !send() {
+		return false
+	}
+	markCriticalTaskEmail(taskID)
+	return true
 }
 
 // consumeCriticalTaskEmail reports whether taskID notified the operator during
@@ -7496,7 +7960,7 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 	case "check":
 		release, err := updater.CheckForUpdate(ctx, Version, branch, buildEpoch())
 		if err != nil {
-			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_check_failed", "error", err.Error()))
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_check_failed", "error", err.Error()))
 			os.Exit(exGeneral)
 		}
 		latestVersion := Version
@@ -7520,7 +7984,7 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 	case "yes":
 		release, err := updater.CheckForUpdate(ctx, Version, branch, buildEpoch())
 		if err != nil {
-			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_check_failed", "error", err.Error()))
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_check_failed", "error", err.Error()))
 			os.Exit(exGeneral)
 		}
 		if release == nil {
@@ -7530,7 +7994,7 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 		latestVersion := strings.TrimPrefix(release.TagName, "v")
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_progress", "current", Version, "latest", latestVersion))
 		if err := updater.DoUpdate(ctx, release); err != nil {
-			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", err.Error()))
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", err.Error()))
 			os.Exit(exGeneral)
 		}
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_success", "version", latestVersion))
@@ -7540,8 +8004,8 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 			restart = updater.RestartService
 		}
 		if err := restart(); err != nil {
-			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_restart_failed", "error", err.Error()))
-			os.Exit(0)
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_restart_failed", "error", err.Error()))
+			os.Exit(exGeneral)
 		}
 	case "branch":
 		if len(args) == 0 {
@@ -7550,8 +8014,10 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 		}
 		canonical, ok := updatechannel.Normalize(args[0])
 		if !ok {
-			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_invalid_branch", "branch", args[0]))
-			fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_valid_branches"))
+			printMaintenanceUsageError(
+				i18n.TranslateFormat(activeOutputLanguage, "cli.update_invalid_branch", "branch", args[0]),
+				i18n.Translate(activeOutputLanguage, "cli.update_valid_branches"),
+			)
 			os.Exit(exUsage)
 		}
 		cfg.Server.Update.Branch = canonical
@@ -7561,8 +8027,10 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 		}
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_branch_set", "branch", canonical))
 	default:
-		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_unknown_command", "command", cmd))
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_available_commands"))
+		printMaintenanceUsageError(
+			i18n.TranslateFormat(activeOutputLanguage, "cli.update_unknown_command", "command", cmd),
+			i18n.Translate(activeOutputLanguage, "cli.update_available_commands"),
+		)
 		os.Exit(exUsage)
 	}
 }
@@ -7804,7 +8272,7 @@ func torValidateFromDisk(configDir, dataDir string, cfg *config.AppConfig) {
 	fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "cli.config_label"), mgr.TorrcPath())
 	fmt.Printf("  %s:     %s\n", i18n.Translate(activeOutputLanguage, "cli.site_label"), mgr.SiteDir())
 	if err := mgr.Validate(); err != nil {
-		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.result_invalid", "error", err.Error()))
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.result_invalid", "error", err.Error()))
 		os.Exit(exOsErr)
 	}
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.result_valid"))
@@ -7818,26 +8286,26 @@ func torVanityStartArgs(args []string) (string, int) {
 		switch args[i] {
 		case "-w", "--workers":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+				printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 				os.Exit(exUsage)
 			}
 			n, err := strconv.Atoi(args[i+1])
 			if err != nil || n < 1 {
-				fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+				printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 				os.Exit(exUsage)
 			}
 			workers = n
 			i++
 		default:
 			if prefix != "" {
-				fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+				printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 				os.Exit(exUsage)
 			}
 			prefix = args[i]
 		}
 	}
 	if prefix == "" {
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 		os.Exit(exUsage)
 	}
 	return prefix, workers
@@ -7862,7 +8330,7 @@ func torVanityCall(port, endpoint string, body map[string]interface{}) *torContr
 // handleTorVanityCommand dispatches `ipgaze tor vanity <start|stop|apply>`.
 func handleTorVanityCommand(args []string, pidFile, port string) {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+		printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 		os.Exit(exUsage)
 	}
 	switch args[0] {
@@ -7879,7 +8347,7 @@ func handleTorVanityCommand(args []string, pidFile, port string) {
 		fmt.Printf("  %s: %d\n", i18n.Translate(activeOutputLanguage, "cli.vanity_workers"), env.Data.Workers)
 	case "stop":
 		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		torRequireServer(pidFile, port)
@@ -7892,7 +8360,7 @@ func handleTorVanityCommand(args []string, pidFile, port string) {
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.vanity_candidates_kept"))
 	case "apply":
 		if len(args) > 2 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		address := ""
@@ -7914,7 +8382,7 @@ func handleTorVanityCommand(args []string, pidFile, port string) {
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.vanity_applied"))
 		fmt.Printf("  %s: %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), env.Data.OnionAddress)
 	default:
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.vanity_unknown", "command", args[0]))
+		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.vanity_unknown", "command", args[0]))
 		os.Exit(exUsage)
 	}
 }
@@ -7940,7 +8408,7 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 	switch sub {
 	case "status":
 		if len(subArgs) != 0 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		if !torServerRunning(pidFile, port) {
@@ -7970,7 +8438,7 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 
 	case "validate":
 		if len(subArgs) != 0 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		if !torServerRunning(pidFile, port) {
@@ -7980,16 +8448,18 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 		env := torControlRequire(port, http.MethodPost, "/server/tor/validate", nil)
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_configuration"))
 		if !env.Data.Valid {
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_configuration"))
 			for _, item := range env.Data.Errors {
-				fmt.Printf("  %s: %s\n", item.Field, item.Message)
+				fmt.Fprintf(os.Stderr, "  %s: %s\n", item.Field, item.Message)
 			}
 			os.Exit(exOsErr)
 		}
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_configuration"))
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.result_valid"))
 
 	case "restart":
 		if len(subArgs) != 0 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		torRequireServer(pidFile, port)
@@ -7999,7 +8469,7 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 
 	case "regenerate":
 		if len(subArgs) != 0 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		torRequireServer(pidFile, port)
@@ -8021,12 +8491,12 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 
 	case "import-keys":
 		if len(subArgs) != 1 {
-			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.tor_usage"))
 			os.Exit(exUsage)
 		}
 		srcDir, err := filepath.Abs(subArgs[0])
 		if err != nil {
-			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.error_runtime", "error", err.Error()))
+			printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.error_runtime", "error", err.Error()))
 			os.Exit(exUsage)
 		}
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_warning_replace"))
@@ -8042,8 +8512,10 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 		fmt.Printf("  %s:  %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), env.Data.OnionAddress)
 
 	default:
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.unknown_command", "command", sub))
-		printTorUsage()
+		printMaintenanceUsageError(
+			i18n.TranslateFormat(activeOutputLanguage, "cli.unknown_command", "command", sub),
+			i18n.Translate(activeOutputLanguage, "cli.tor_usage"),
+		)
 		os.Exit(exUsage)
 	}
 }
@@ -8132,8 +8604,10 @@ func handleI2PCommand(args []string, configDir, dataDir, logDir string, cfg *con
 		fmt.Printf("  %s: %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), hostname)
 
 	default:
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.unknown_command", "command", sub))
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.i2p_usage"))
+		printMaintenanceUsageError(
+			i18n.TranslateFormat(activeOutputLanguage, "cli.unknown_command", "command", sub),
+			i18n.Translate(activeOutputLanguage, "cli.i2p_usage"),
+		)
 		os.Exit(exUsage)
 	}
 }

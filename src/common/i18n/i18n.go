@@ -279,6 +279,12 @@ func DetectLocale(r *http.Request) string {
 	if q := r.URL.Query().Get("lang"); q != "" && IsEnabled(q) {
 		return q
 	}
+	return DetectLocaleFromCookieOrHeader(r)
+}
+
+// DetectLocaleFromCookieOrHeader resolves the visitor locale without reading
+// a query parameter. Use it for persisted preferences and notifications.
+func DetectLocaleFromCookieOrHeader(r *http.Request) string {
 	// 2. Cookie
 	if c, err := r.Cookie("lang"); err == nil && IsEnabled(c.Value) {
 		return c.Value
@@ -448,6 +454,12 @@ func TranslateFormat(locale, key string, args ...string) string {
 // (e.g. "plurals.items"). Falls back to English when the key or form is
 // missing. Intended for use as the "tp" template FuncMap entry.
 func TranslatePlural(locale, key string, count int) string {
+	return TranslatePluralValue(locale, key, count, strconv.Itoa(count))
+}
+
+// TranslatePluralValue formats a plural message with a display value distinct
+// from the integer used to select its CLDR category.
+func TranslatePluralValue(locale, key string, count int, value string) string {
 	m := getDefaultManager()
 	form := pluralForm(locale, count)
 
@@ -458,7 +470,7 @@ func TranslatePlural(locale, key string, count int) string {
 		{"en", "other"},
 	} {
 		if val := m.T(try.l, key+"."+try.f); val != key+"."+try.f {
-			return strings.ReplaceAll(val, "{count}", fmt.Sprintf("%d", count))
+			return strings.ReplaceAll(val, "{count}", value)
 		}
 	}
 	return key
@@ -678,7 +690,9 @@ func validatePluralCategoryKeys(code string, translations map[string]any, validC
 			continue
 		}
 		parts := strings.Split(key, ".")
-		if len(parts) != 3 || parts[1] == "" {
+		validShape := len(parts) == 3 && parts[1] != ""
+		validNestedShape := len(parts) == 4 && (parts[1] == "duration" || parts[1] == "size") && parts[2] != ""
+		if !validShape && !validNestedShape {
 			return fmt.Errorf("locale %q has malformed plural key %q", code, key)
 		}
 		category := parts[len(parts)-1]

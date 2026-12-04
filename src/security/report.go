@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 )
 
@@ -128,16 +130,17 @@ func NewSecurityAccessToken() (string, string, error) {
 
 // SecurityReportMetadata is the unencrypted, non-identifying report state.
 type SecurityReportMetadata struct {
-	TrackingID        string
-	IDWindow          int64
-	Ciphertext        []byte
-	Encryption        string
-	ContactCiphertext []byte
-	Severity          string
-	Component         string
-	AffectedComponent string
-	CVERequested      bool
-	CreditPreference  string
+	TrackingID         string
+	IDWindow           int64
+	Ciphertext         []byte
+	Encryption         string
+	ContactCiphertext  []byte
+	ResearcherLanguage string
+	Severity           string
+	Component          string
+	AffectedComponent  string
+	CVERequested       bool
+	CreditPreference   string
 	// CreditName is encrypted with the server data key.
 	CreditName      string
 	ShortCredit     string
@@ -235,6 +238,12 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	if !validSecuritySeverity(report.Severity) || report.TrackingID == "" || len(report.Ciphertext) == 0 {
 		return errors.New("security: invalid report metadata")
 	}
+	if report.ResearcherLanguage == "" {
+		report.ResearcherLanguage = "en"
+	}
+	if !i18n.IsSupported(report.ResearcherLanguage) {
+		return errors.New("security: invalid researcher language")
+	}
 	if report.CreditName != "" && !strings.HasPrefix(report.CreditName, securityCreditPrefix) {
 		return errors.New("security: researcher credit must be encrypted")
 	}
@@ -250,11 +259,11 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err := db.ExecContext(ctx, `INSERT INTO security_reports
-		(tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, cve_requested,
+		(tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, researcher_language, cve_requested,
 		 credit_preference, credit_name, short_credit, token_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, report.TrackingID, report.IDWindow,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, report.TrackingID, report.IDWindow,
 		report.Severity, component, status, report.Ciphertext, report.Encryption, nullableBytes(report.ContactCiphertext),
-		cveRequested, report.CreditPreference, report.CreditName, report.ShortCredit, report.AccessTokenHash)
+		report.ResearcherLanguage, cveRequested, report.CreditPreference, report.CreditName, report.ShortCredit, report.AccessTokenHash)
 	if err != nil {
 		return fmt.Errorf("security: store report: %w", err)
 	}
@@ -292,7 +301,6 @@ func LoadSecurityReportPayload(db *dbstore.Store, trackingID string) ([]byte, st
 type SecurityReportContact struct {
 	Email         string `json:"email"`
 	ResearcherGPG string `json:"researcher_gpg"`
-	Language      string `json:"language"`
 }
 
 // LoadSecurityReportContact decrypts the report's separately encrypted contact
@@ -473,8 +481,16 @@ func UpdateSecurityReportTriage(db *dbstore.Store, trackingID, status, comment s
 // UpdateSecurityReport applies only the provided researcher-visible fields and
 // returns the old and resulting status for audit logging. Status changes may
 // advance through the workflow or close a report as Won't Fix, never regress.
-func UpdateSecurityReport(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time) (string, string, error) {
-	if db == nil || strings.TrimSpace(trackingID) == "" || status == nil && comment == nil && disclosureDate == nil {
+func UpdateSecurityReport(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time, cveID ...*string) (string, string, error) {
+	var cve *string
+	var severity *string
+	if len(cveID) > 0 {
+		cve = cveID[0]
+	}
+	if len(cveID) > 1 {
+		severity = cveID[1]
+	}
+	if db == nil || strings.TrimSpace(trackingID) == "" || status == nil && comment == nil && disclosureDate == nil && cve == nil && severity == nil {
 		return "", "", errors.New("security: invalid report update")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -482,7 +498,7 @@ func UpdateSecurityReport(db *dbstore.Store, trackingID string, status, comment 
 	var oldStatus, newStatus string
 	err := db.Write(ctx, func(tx *sql.Tx) error {
 		var err error
-		oldStatus, newStatus, err = updateSecurityReportTx(ctx, tx, trackingID, status, comment, disclosureDate, now)
+		oldStatus, newStatus, err = updateSecurityReportTx(ctx, tx, trackingID, status, comment, disclosureDate, cve, severity, now)
 		return err
 	})
 	if err != nil {
@@ -491,12 +507,13 @@ func UpdateSecurityReport(db *dbstore.Store, trackingID string, status, comment 
 	return oldStatus, newStatus, nil
 }
 
-func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time) (string, string, error) {
-	var oldStatus, oldComment string
+func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, status, comment *string, disclosureDate *time.Time, cveID, severity *string, now time.Time) (string, string, error) {
+	var oldStatus, oldComment, oldSeverity string
+	var oldCVE sql.NullString
 	var oldDisclosure sql.NullString
 	var oldDisclosedYear sql.NullInt64
 	var closed sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(researcher_comment, ''), strftime('%Y-%m-%d', disclosure_date), disclosed_year, closed_at FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &oldComment, &oldDisclosure, &oldDisclosedYear, &closed); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(researcher_comment, ''), strftime('%Y-%m-%d', disclosure_date), disclosed_year, closed_at, cve_id, severity FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &oldComment, &oldDisclosure, &oldDisclosedYear, &closed, &oldCVE, &oldSeverity); err != nil {
 		return "", "", fmt.Errorf("security: load report for update: %w", err)
 	}
 	newStatus := oldStatus
@@ -509,6 +526,24 @@ func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 	newComment := oldComment
 	if comment != nil {
 		newComment = *comment
+	}
+	newSeverity := oldSeverity
+	if severity != nil {
+		newSeverity = strings.TrimSpace(*severity)
+		if !validSecuritySeverity(newSeverity) {
+			return oldStatus, oldStatus, errors.New("security: invalid report severity")
+		}
+	}
+	newCVE := any(nil)
+	if oldCVE.Valid {
+		newCVE = oldCVE.String
+	}
+	if cveID != nil {
+		value := strings.TrimSpace(*cveID)
+		if !validCVEID(value) {
+			return oldStatus, oldStatus, errors.New("security: invalid CVE identifier")
+		}
+		newCVE = value
 	}
 	var disclosure any
 	if disclosureDate != nil {
@@ -536,12 +571,13 @@ func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 			disclosedYear = oldDisclosedYear.Int64
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, researcher_comment = ?, disclosure_date = ?, closed_at = ?, disclosed_year = ?, updated_at = ?
+	result, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, researcher_comment = ?, disclosure_date = ?, closed_at = ?, disclosed_year = ?, cve_id = ?, severity = ?, updated_at = ?
 		WHERE tracking_id = ? AND status = ? AND COALESCE(researcher_comment, '') = ?
 		AND COALESCE(strftime('%Y-%m-%d', disclosure_date), '') = ?
-		AND COALESCE(disclosed_year, 0) = ? AND COALESCE(closed_at, 0) = ?`,
-		newStatus, newComment, disclosure, closedAt, disclosedYear, now.UTC().Unix(), trackingID,
-		oldStatus, oldComment, oldDisclosure.String, oldDisclosedYear.Int64, closed.Int64)
+		AND COALESCE(disclosed_year, 0) = ? AND COALESCE(closed_at, 0) = ?
+		AND COALESCE(cve_id, '') = ? AND severity = ?`,
+		newStatus, newComment, disclosure, closedAt, disclosedYear, newCVE, newSeverity, now.UTC().Unix(), trackingID,
+		oldStatus, oldComment, oldDisclosure.String, oldDisclosedYear.Int64, closed.Int64, oldCVE.String, oldSeverity)
 	if err != nil {
 		return oldStatus, oldStatus, fmt.Errorf("security: update report: %w", err)
 	}
@@ -554,6 +590,16 @@ func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 	}
 	return oldStatus, newStatus, nil
 }
+
+var cveIDPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
+
+func validCVEID(value string) bool { return cveIDPattern.MatchString(value) }
+
+// ValidCVEID reports whether value uses the canonical CVE-YYYY-NNNN format.
+func ValidCVEID(value string) bool { return validCVEID(value) }
+
+// ValidSecuritySeverity reports whether value is a supported report severity.
+func ValidSecuritySeverity(value string) bool { return validSecuritySeverity(value) }
 
 func securityStatusCanAdvance(current, next string) bool {
 	if current == next {

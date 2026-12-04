@@ -44,5 +44,5 @@ func isOurProcess(pid int) bool {
 	exePath := windows.UTF16ToString(buf[:size])
 	// Exact match: substring matching would also match ipgaze-cli.exe.
 	base := filepath.Base(exePath)
-	return strings.EqualFold(base, "ipgaze.exe") || strings.EqualFold(base, "ipgaze")
+	return strings.EqualFold(base, ownExeName())
 }

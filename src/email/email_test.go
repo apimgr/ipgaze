@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/apimgr/ipgaze/src/common/i18n"
 )
 
 // --- NewEmailManager & IsEnabled ---
@@ -38,7 +41,19 @@ func TestIsEnabled_FullyConfigured(t *testing.T) {
 	}
 }
 
-// --- Send (queue) ---
+func TestUpdateSMTPConfig(t *testing.T) {
+	m := NewEmailManager(SMTPConfig{}, "")
+	m.UpdateSMTPConfig(SMTPConfig{Enabled: true, Host: "smtp.example.com", Port: 587})
+	if !m.IsEnabled() {
+		t.Fatal("manager should enable after a successful SMTP probe")
+	}
+	m.UpdateSMTPConfig(SMTPConfig{Host: "smtp.example.com", Port: 587})
+	if m.IsEnabled() {
+		t.Fatal("manager should disable after a failed SMTP probe")
+	}
+}
+
+// --- Send ---
 
 func TestSend_WhenDisabled_ReturnsError(t *testing.T) {
 	m := NewEmailManager(SMTPConfig{}, "")
@@ -51,33 +66,19 @@ func TestSend_WhenDisabled_ReturnsError(t *testing.T) {
 	}
 }
 
-func TestSend_WhenEnabled_EnqueuesMessage(t *testing.T) {
-	m := NewEmailManager(SMTPConfig{Enabled: true, Host: "smtp.example.com", Port: 587}, "")
-	msg := &Message{To: []string{"a@b.com"}, Subject: "hi", Body: "body"}
-	if err := m.Send(msg); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(m.queue) != 1 {
-		t.Fatalf("expected 1 queued message, got %d", len(m.queue))
-	}
-}
-
-func TestSend_QueueFull_ReturnsError(t *testing.T) {
-	// Queue capacity is 100; fill it completely.
-	m := NewEmailManager(SMTPConfig{Enabled: true, Host: "smtp.example.com", Port: 587}, "")
-	msg := &Message{To: []string{"a@b.com"}, Subject: "hi", Body: "body"}
-	for i := 0; i < 100; i++ {
-		if err := m.Send(msg); err != nil {
-			t.Fatalf("unexpected error on send %d: %v", i, err)
-		}
-	}
-	// 101st send should fail.
-	err := m.Send(msg)
+func TestSend_ReturnsDeliveryFailureToCaller(t *testing.T) {
+	m := NewEmailManager(SMTPConfig{
+		Enabled: true,
+		Host:    "127.0.0.1",
+		Port:    1,
+		From:    "sender@example.com",
+	}, "")
+	err := m.Send(&Message{To: []string{"a@b.com"}, Subject: "hi", Body: "body"})
 	if err == nil {
-		t.Fatal("expected queue-full error")
+		t.Fatal("expected synchronous delivery failure")
 	}
-	if !strings.Contains(err.Error(), "queue full") {
-		t.Fatalf("unexpected error text: %v", err)
+	if strings.Contains(err.Error(), "queue") {
+		t.Fatalf("Send returned a queue-related error: %v", err)
 	}
 }
 
@@ -107,8 +108,9 @@ func TestBuildMultipartBody_ValidMIME(t *testing.T) {
 	if err != nil {
 		t.Fatalf("output is not a valid email message: %v", err)
 	}
-	if got := msg.Header.Get("From"); got != "from@example.com" {
-		t.Errorf("From header = %q, want %q", got, "from@example.com")
+	from, err := mail.ParseAddress(msg.Header.Get("From"))
+	if err != nil || from.Address != "from@example.com" {
+		t.Errorf("From header = %q, want mailbox %q", msg.Header.Get("From"), "from@example.com")
 	}
 	if got := msg.Header.Get("Subject"); got != "Test Subject" {
 		t.Errorf("Subject header = %q, want %q", got, "Test Subject")
@@ -146,19 +148,78 @@ func TestBuildMultipartBody_ValidMIME(t *testing.T) {
 
 func TestBuildMultipartBody_MultipleRecipients(t *testing.T) {
 	recipients := []string{"a@example.com", "b@example.com"}
-	body, err := buildMultipartBody("Subj", "Body", "from@example.com", recipients)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if _, err := buildMultipartBody("Subj", "Body", "from@example.com", recipients); err == nil {
+		t.Fatal("expected one-recipient-per-message validation failure")
 	}
-	msg, err := mail.ReadMessage(strings.NewReader(string(body)))
+}
+
+func TestBuildMultipartBody_RequiredHeadersAndRFC2047(t *testing.T) {
+	from, err := formatFromHeader("sender@example.com", "Renée Sender")
 	if err != nil {
-		t.Fatalf("invalid email: %v", err)
+		t.Fatal(err)
 	}
-	toHeader := msg.Header.Get("To")
-	for _, r := range recipients {
-		if !strings.Contains(toHeader, r) {
-			t.Errorf("To header %q does not contain %q", toHeader, r)
+	first, err := buildMultipartBody("Résumé prêt", "Plain text body", from, []string{"reader@example.net"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := buildMultipartBody("Résumé prêt", "Plain text body", from, []string{"reader@example.net"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := mail.ReadMessage(strings.NewReader(string(first)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := message.Header.Get("Date"); got == "" {
+		t.Fatal("Date header is missing")
+	} else if _, err := time.Parse(time.RFC1123Z, got); err != nil {
+		t.Fatalf("Date header is not RFC 5322 numeric-zone format: %q: %v", got, err)
+	}
+	messageID := message.Header.Get("Message-ID")
+	if !strings.HasPrefix(messageID, "<") || !strings.HasSuffix(messageID, "@example.com>") {
+		t.Fatalf("Message-ID = %q, want random id at sender domain", messageID)
+	}
+	secondMessage, err := mail.ReadMessage(strings.NewReader(string(second)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messageID == secondMessage.Header.Get("Message-ID") {
+		t.Fatal("Message-ID was reused")
+	}
+	if got := message.Header.Get("Auto-Submitted"); got != "auto-generated" {
+		t.Fatalf("Auto-Submitted = %q, want auto-generated", got)
+	}
+	decodedSubject, err := new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject"))
+	if err != nil || decodedSubject != "Résumé prêt" {
+		t.Fatalf("decoded subject = %q, err = %v", decodedSubject, err)
+	}
+	fromAddress, err := mail.ParseAddress(message.Header.Get("From"))
+	if err != nil || fromAddress.Name != "Renée Sender" || fromAddress.Address != "sender@example.com" {
+		t.Fatalf("From header did not round-trip: %#v, err = %v", fromAddress, err)
+	}
+	if got := message.Header.Get("To"); got != "reader@example.net" {
+		t.Fatalf("To = %q, want the sole recipient", got)
+	}
+	for _, line := range strings.Split(string(first), "\r\n") {
+		if len(line) > 998 {
+			t.Fatalf("message line exceeds 998 octets: length %d", len(line))
 		}
+	}
+}
+
+func TestBuildMultipartBody_RejectsUnsafeHeadersAndEmptyPlainText(t *testing.T) {
+	for name, fields := range map[string][4]string{
+		"subject newline":   {"bad\r\nBcc: victim@example.net", "body", "sender@example.com", "reader@example.net"},
+		"recipient newline": {"subject", "body", "sender@example.com", "reader@example.net\nBcc: victim@example.net"},
+		"from newline":      {"subject", "body", "Sender\r\nBcc: victim@example.net <sender@example.com>", "reader@example.net"},
+		"empty body":        {"subject", "  ", "sender@example.com", "reader@example.net"},
+	} {
+		subject, body, from, recipient := fields[0], fields[1], fields[2], fields[3]
+		t.Run(name, func(t *testing.T) {
+			if _, err := buildMultipartBody(subject, body, from, []string{recipient}); err == nil {
+				t.Fatal("expected message validation error")
+			}
+		})
 	}
 }
 
@@ -222,6 +283,9 @@ func TestLoadTemplate_EmbeddedTemplates(t *testing.T) {
 		}
 		if tmpl.Body == "" {
 			t.Errorf("template %q has empty body", name)
+		}
+		if validationErrs := ValidateTemplate(tmpl); len(validationErrs) > 0 {
+			t.Errorf("embedded template %q is invalid: %v", name, validationErrs)
 		}
 	}
 }
@@ -435,6 +499,18 @@ func TestDefaultTemplateNames_ReturnsKnownTemplates(t *testing.T) {
 	}
 }
 
+func TestLocalizedTemplateVarsFallsBackToEnglishWhenLanguageDisabled(t *testing.T) {
+	i18n.SetLanguageConfig("en", []string{"en"})
+	t.Cleanup(func() {
+		i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"})
+	})
+
+	vars := localizedTemplateVars("startup", "es", map[string]string{"app_name": "Example"})
+	if got, want := vars["subject"], "Server started - Example"; got != want {
+		t.Fatalf("subject = %q, want English fallback %q", got, want)
+	}
+}
+
 func TestDefaultTemplateNames_NoDuplicates(t *testing.T) {
 	names, err := DefaultTemplateNames()
 	if err != nil {
@@ -489,22 +565,6 @@ func TestPreviewTemplatesUsesRequestedLocale(t *testing.T) {
 		}
 	}
 	t.Fatal("startup template preview missing")
-}
-
-// --- Start / Stop idempotency ---
-
-func TestStart_Idempotent(t *testing.T) {
-	m := NewEmailManager(SMTPConfig{}, "")
-	// Starting twice must not panic or block.
-	m.Start()
-	m.Start()
-	m.Stop()
-}
-
-func TestStop_WithoutStart_Noop(t *testing.T) {
-	m := NewEmailManager(SMTPConfig{}, "")
-	// Stopping without starting must not panic.
-	m.Stop()
 }
 
 // --- Round-trip: LoadTemplate -> Render -> buildMultipartBody ---
@@ -679,19 +739,27 @@ func TestBuildMultipartBodyWithEncryptedAttachment(t *testing.T) {
 	}
 }
 
-func TestBuildPlainTextBodyUsesReplyToWithoutHTMLPart(t *testing.T) {
+func TestBuildPlainTextBodyUsesMultipartAlternative(t *testing.T) {
 	body, err := buildPlainTextBody("[IPGaze contact] Report", "A plain text report", "IPGaze <noreply@example.com>", []string{"abuse@example.com"}, "reporter@example.net")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(body)
-	for _, want := range []string{"From: IPGaze <noreply@example.com>", "Reply-To: reporter@example.net", "Subject: [IPGaze contact] Report", "Content-Type: text/plain; charset=UTF-8", "A plain text report"} {
+	msg, err := mail.ReadMessage(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("plain-text message is invalid: %v", err)
+	}
+	from, err := mail.ParseAddress(msg.Header.Get("From"))
+	if err != nil || from.Name != "IPGaze" || from.Address != "noreply@example.com" {
+		t.Errorf("From header = %q, want IPGaze <noreply@example.com>", msg.Header.Get("From"))
+	}
+	for _, want := range []string{"Reply-To: reporter@example.net", "Subject: [IPGaze contact] Report", "Content-Type: multipart/alternative", "Content-Type: text/plain; charset=UTF-8", "Content-Type: text/html; charset=UTF-8", "A plain text report"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("plain-text message missing %q", want)
 		}
 	}
-	if strings.Contains(text, "text/html") {
-		t.Fatal("plain-text message contains an HTML MIME part")
+	if !strings.Contains(text, "Auto-Submitted: auto-generated") {
+		t.Fatal("automatic message marker is missing")
 	}
 	if _, err := buildPlainTextBody("subject\r\nBcc: victim@example.net", "body", "from@example.com", []string{"to@example.com"}, "reporter@example.net"); err == nil {
 		t.Fatal("header injection subject was accepted")
@@ -715,8 +783,49 @@ func TestValidateTemplateRequiresSubjectAndBody(t *testing.T) {
 	}
 }
 
+func TestTemplateWarningsAreNonBlocking(t *testing.T) {
+	longSubject := &Template{Name: "test", Subject: strings.Repeat("é", 79), Body: "Body"}
+	if got := ValidateTemplate(longSubject); len(got) != 0 {
+		t.Fatalf("long subject validation errors = %v, want none", got)
+	}
+	if warnings := TemplateWarnings(longSubject); len(warnings) != 1 || warnings[0] != "Very long subject line (>78 characters)" {
+		t.Fatalf("long subject warnings = %v", warnings)
+	}
+	securityAlert := &Template{Name: "security_alert", Subject: "Alert", Body: "Security event"}
+	if got := ValidateTemplate(securityAlert); len(got) != 0 {
+		t.Fatalf("security alert validation errors = %v, want none", got)
+	}
+	if warnings := TemplateWarnings(securityAlert); len(warnings) != 1 || warnings[0] != "Missing recommended section: contact information" {
+		t.Fatalf("security alert warnings = %v", warnings)
+	}
+	securityAlert.Body += " Contact security@example.test"
+	if warnings := TemplateWarnings(securityAlert); len(warnings) != 0 {
+		t.Fatalf("security alert with contact information warnings = %v, want none", warnings)
+	}
+}
+
+func TestPreviewTemplatesReturnsWarningsWithoutValidationErrors(t *testing.T) {
+	manager := NewEmailManager(SMTPConfig{}, "")
+	previews, errs := manager.PreviewTemplates(map[string]string{"app_name": "Example"}, "en")
+	if len(errs) != 0 {
+		t.Fatalf("PreviewTemplates errors = %v, want warnings to remain non-blocking", errs)
+	}
+	for _, preview := range previews {
+		if preview.Name == "security_alert" {
+			if len(preview.Warnings) == 0 {
+				t.Fatal("security_alert preview has no recommended-section warning")
+			}
+			return
+		}
+	}
+	t.Fatal("security_alert preview not found")
+}
+
 func TestSecurityReportTemplatesRenderOnlyPublicStatusDetails(t *testing.T) {
 	manager := NewEmailManager(SMTPConfig{}, "")
+	manager.SetTemplateGlobals(map[string]string{
+		"app_name": "Example", "app_url": "https://example.test", "fqdn": "example.test",
+	})
 	trackingID := "sec_0123456789abcdef"
 	statusURL := "https://example.test/server/security/report/" + trackingID + "?token=one-shot"
 	ackSubject, ackBody, err := manager.RenderLocalizedTemplate("security_report_ack", "en", map[string]string{
@@ -739,7 +848,7 @@ func TestSecurityReportTemplatesRenderOnlyPublicStatusDetails(t *testing.T) {
 
 	statusSubject, statusBody, err := manager.RenderLocalizedTemplate("security_report_status", "en", map[string]string{
 		"app_name": "Example", "tracking_id": trackingID, "status": "triaged",
-		"message": "Report " + trackingID + " is triaged.",
+		"cve_line": "",
 	})
 	if err != nil {
 		t.Fatalf("render status template: %v", err)
@@ -751,6 +860,49 @@ func TestSecurityReportTemplatesRenderOnlyPublicStatusDetails(t *testing.T) {
 	}
 	if strings.Contains(statusBody, "vulnerability details") || strings.Contains(statusBody, "reproduction steps") {
 		t.Fatal("status notification contains report content")
+	}
+}
+
+func TestMaintenanceRecoveryTemplateUsesLocalizedCauseAndStatus(t *testing.T) {
+	manager := NewEmailManager(SMTPConfig{}, "")
+	manager.SetTemplateGlobals(map[string]string{
+		"app_name": "Example", "app_url": "https://example.test", "fqdn": "example.test",
+	})
+	subject, body, err := manager.RenderLocalizedTemplate("maintenance_recovered", "en", map[string]string{
+		"cause": "self_healing", "recovery_time": "2026-12-03T12:00:00Z", "status": "healthy",
+	})
+	if err != nil {
+		t.Fatalf("render maintenance recovery template: %v", err)
+	}
+	for _, want := range []string{"Maintenance Recovered - Example", "self_healing", "2026-12-03T12:00:00Z", "healthy", "example.test"} {
+		if !strings.Contains(subject+"\n"+body, want) {
+			t.Errorf("maintenance recovery template missing %q", want)
+		}
+	}
+	if strings.Contains(body, "{") {
+		t.Errorf("maintenance recovery template contains an unresolved variable: %s", body)
+	}
+}
+
+func TestTemplateGlobalsOverrideCallerValuesForEveryRenderPath(t *testing.T) {
+	manager := NewEmailManager(SMTPConfig{}, "")
+	manager.SetTemplateGlobals(map[string]string{
+		"app_name": "Example", "app_url": "https://app.example.test", "fqdn": "app.example.test",
+		"timestamp": "2026-12-03T00:00:00Z", "year": "2026",
+	})
+	subject, body, err := manager.RenderLocalizedTemplate("startup", "en", map[string]string{
+		"app_name": "Wrong", "app_url": "/", "fqdn": "wrong.example.test", "version": "1.2.3", "mode": "production",
+	})
+	if err != nil {
+		t.Fatalf("render localized template: %v", err)
+	}
+	for _, want := range []string{"Server started - Example", "Example (app.example.test)", "2026-12-03T00:00:00Z", "https://app.example.test"} {
+		if !strings.Contains(subject+"\n"+body, want) {
+			t.Errorf("rendered template missing global value %q", want)
+		}
+	}
+	if strings.Contains(body, "wrong.example.test") || strings.Contains(body, "Wrong") {
+		t.Fatalf("caller overrode canonical template globals: %s", body)
 	}
 }
 

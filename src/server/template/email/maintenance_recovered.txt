@@ -1,5 +1,13 @@
-Subject: Maintenance Recovered - {app_name}
+Subject: {subject}
 ---
-The operator restart restored {app_name} at {time}.
+{heading}
+{intro}
 
-{message}
+{from_line}
+{label_cause} {cause}
+{label_recovery_time} {recovery_time}
+{label_status} {status}
+
+--
+{app_name}
+{app_url}

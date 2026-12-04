@@ -70,13 +70,14 @@ func TestLookup_CacheMiss_IPv4(t *testing.T) {
 	reader := &stubReader{
 		country: geo.Country{Name: "France", ISO: "FR", IsEU: &eu},
 		city: geo.City{
-			Name:       "Paris",
-			RegionName: "Île-de-France",
-			RegionCode: "IDF",
-			PostalCode: "75001",
-			Timezone:   "Europe/Paris",
-			Latitude:   48.8566,
-			Longitude:  2.3522,
+			Name:                 "Paris",
+			CoordinatesAvailable: true,
+			RegionName:           "Île-de-France",
+			RegionCode:           "IDF",
+			PostalCode:           "75001",
+			Timezone:             "Europe/Paris",
+			Latitude:             48.8566,
+			Longitude:            2.3522,
 		},
 		asn: geo.ASN{
 			AutonomousSystemNumber:       12345,
@@ -107,6 +108,9 @@ func TestLookup_CacheMiss_IPv4(t *testing.T) {
 	if resp.City != "Paris" {
 		t.Errorf("City = %q, want %q", resp.City, "Paris")
 	}
+	if !resp.CoordinatesAvailable {
+		t.Error("coordinates should be available for a populated city record")
+	}
 	if resp.RegionName != "Île-de-France" {
 		t.Errorf("RegionName = %q, want %q", resp.RegionName, "Île-de-France")
 	}
@@ -124,6 +128,17 @@ func TestLookup_CacheMiss_IPv4(t *testing.T) {
 	}
 	if resp.IPDecimal == nil {
 		t.Error("IPDecimal is nil")
+	}
+}
+
+func TestLookupCoordinatesUnavailableWithoutCityRecord(t *testing.T) {
+	svc := NewIPLookupService(&stubReader{}, newStubCache(), nil)
+	response, err := svc.Lookup(net.ParseIP("1.2.3.4"))
+	if err != nil {
+		t.Fatalf("Lookup() error = %v", err)
+	}
+	if response.CoordinatesAvailable {
+		t.Fatal("empty city record must not enable the homepage map")
 	}
 }
 

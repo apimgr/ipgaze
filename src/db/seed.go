@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // SeedFromSQLite copies application tables from a verified SQLite backup into
@@ -62,17 +63,6 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 			return fmt.Errorf("invalidate local cache before seed: %w", err)
 		}
 	}
-	tx, err := s.writeDB.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin database seed: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-
 	for _, table := range tables {
 		columns, err := sqliteTableColumns(ctx, source.readDB, table)
 		if err != nil {
@@ -88,37 +78,58 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 			placeholders[i] = "?"
 		}
 		query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING", quoteIdentifier(table), strings.Join(quotedColumns, ","), strings.Join(placeholders, ","))
-		backupRows, err := source.readDB.QueryContext(ctx, `SELECT `+strings.Join(quotedColumns, ",")+` FROM `+quoteIdentifier(table))
-		if err != nil {
-			return fmt.Errorf("read SQLite backup table %s: %w", table, err)
-		}
-		for backupRows.Next() {
-			values := make([]any, len(columns))
-			pointers := make([]any, len(columns))
-			for i := range values {
-				pointers[i] = &values[i]
+		for offset := 0; ; offset += 500 {
+			backupRows, err := source.readDB.QueryContext(ctx, `SELECT `+strings.Join(quotedColumns, ",")+` FROM `+quoteIdentifier(table)+` LIMIT 500 OFFSET ?`, offset)
+			if err != nil {
+				return fmt.Errorf("read SQLite backup table %s: %w", table, err)
 			}
-			if err := backupRows.Scan(pointers...); err != nil {
-				_ = backupRows.Close()
-				return fmt.Errorf("scan SQLite backup table %s: %w", table, err)
+			batch := make([][]any, 0, 500)
+			for backupRows.Next() {
+				values := make([]any, len(columns))
+				pointers := make([]any, len(columns))
+				for i := range values {
+					pointers[i] = &values[i]
+				}
+				if err := backupRows.Scan(pointers...); err != nil {
+					_ = backupRows.Close()
+					return fmt.Errorf("scan SQLite backup table %s: %w", table, err)
+				}
+				for i, value := range values {
+					if raw, ok := value.([]byte); ok {
+						values[i] = append([]byte(nil), raw...)
+					}
+				}
+				batch = append(batch, values)
 			}
-			if _, err := tx.ExecContext(ctx, query, values...); err != nil {
+			if err := backupRows.Err(); err != nil {
 				_ = backupRows.Close()
+				return fmt.Errorf("read SQLite backup table %s: %w", table, err)
+			}
+			if err := backupRows.Close(); err != nil {
+				return fmt.Errorf("close SQLite backup table %s: %w", table, err)
+			}
+			if len(batch) == 0 {
+				break
+			}
+			if err := s.Write(ctx, func(tx *sql.Tx) error {
+				for _, values := range batch {
+					if _, err := tx.ExecContext(ctx, query, values...); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
 				return fmt.Errorf("seed database table %s: %w", table, err)
 			}
-		}
-		if err := backupRows.Err(); err != nil {
-			_ = backupRows.Close()
-			return fmt.Errorf("read SQLite backup table %s: %w", table, err)
-		}
-		if err := backupRows.Close(); err != nil {
-			return err
+			if len(batch) == 500 {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit database seed: %w", err)
-	}
-	committed = true
 	if s.replica != nil {
 		s.replica.setOffline(false)
 		s.replica.afterWrite()

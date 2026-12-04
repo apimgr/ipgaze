@@ -495,6 +495,28 @@ func TestBuildURL_WithPort_IncludedInOutput(t *testing.T) {
 	}
 }
 
+func TestBuildURL_ConfiguredBaseURLPath(t *testing.T) {
+	tr := NewTrustResolver(testTrustCfg(), "")
+	tr.SetBaseURLPath("/myproject/")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Host = "example.com"
+	if got, want := BuildURL(r, tr, "/server/healthz"), "http://example.com/myproject/server/healthz"; got != want {
+		t.Errorf("BuildURL() = %q, want %q", got, want)
+	}
+}
+
+func TestBaseURLPath_TrustedProxyOverridesConfiguredPath(t *testing.T) {
+	tr := NewTrustResolver(testTrustCfg(), "")
+	tr.SetBaseURLPath("/configured")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("X-Forwarded-Prefix", "/proxy")
+	if got := BaseURLPath(r, tr); got != "/proxy" {
+		t.Errorf("BaseURLPath() = %q, want /proxy", got)
+	}
+}
+
 // --- GetClientIP: header selection and proxy-chain walking (AI.md PART 12) ---
 
 func TestGetClientIP_AutoPrefersXFFOverOtherHeaders(t *testing.T) {

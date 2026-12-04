@@ -60,9 +60,12 @@ func (s *IPLookupService) Lookup(ip net.IP) (model.IPLookupResponse, error) {
 	var country geo.Country
 	var city geo.City
 	var asn geo.ASN
+	var coordinatesAvailable bool
 	if !isPrivateOrInternalIP(ip) {
 		country, _ = s.reader.Country(ip)
-		city, _ = s.reader.City(ip)
+		cityResult, cityErr := s.reader.City(ip)
+		city = cityResult
+		coordinatesAvailable = cityErr == nil && city.CoordinatesAvailable && city.Latitude >= -90 && city.Latitude <= 90 && city.Longitude >= -180 && city.Longitude <= 180
 		asn, _ = s.reader.ASN(ip)
 	}
 
@@ -77,22 +80,23 @@ func (s *IPLookupService) Lookup(ip net.IP) (model.IPLookupResponse, error) {
 	}
 
 	resp := model.IPLookupResponse{
-		IP:         ip,
-		IPDecimal:  ipDecimal,
-		Country:    country.Name,
-		CountryISO: country.ISO,
-		CountryEU:  country.IsEU,
-		RegionName: city.RegionName,
-		RegionCode: city.RegionCode,
-		MetroCode:  city.MetroCode,
-		PostalCode: city.PostalCode,
-		City:       city.Name,
-		Latitude:   city.Latitude,
-		Longitude:  city.Longitude,
-		Timezone:   city.Timezone,
-		ASN:        asnNumber,
-		ASNOrg:     asn.AutonomousSystemOrganization,
-		Hostname:   hostname,
+		IP:                   ip,
+		IPDecimal:            ipDecimal,
+		Country:              country.Name,
+		CountryISO:           country.ISO,
+		CountryEU:            country.IsEU,
+		RegionName:           city.RegionName,
+		RegionCode:           city.RegionCode,
+		MetroCode:            city.MetroCode,
+		PostalCode:           city.PostalCode,
+		City:                 city.Name,
+		Latitude:             city.Latitude,
+		Longitude:            city.Longitude,
+		CoordinatesAvailable: coordinatesAvailable,
+		Timezone:             city.Timezone,
+		ASN:                  asnNumber,
+		ASNOrg:               asn.AutonomousSystemOrganization,
+		Hostname:             hostname,
 	}
 
 	// Threat detection: VPN, proxy, Tor exit-node classification.

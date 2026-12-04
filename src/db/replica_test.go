@@ -151,6 +151,33 @@ func TestDatabaseReplicaKeepsFreshCacheWhenRemoteSyncFails(t *testing.T) {
 	}
 }
 
+func TestDatabaseReplicaSyncReturnsWatermarkReadErrors(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(replica.close)
+	if err := replica.cache.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DROP TABLE cache_meta`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := replica.sync(ctx); err == nil {
+		t.Fatal("sync succeeded after the cache watermark table was removed")
+	}
+}
+
 func TestDatabaseReplicaRejectsInvalidCachePath(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
 	if err != nil {
