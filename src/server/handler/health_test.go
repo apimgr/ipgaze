@@ -210,8 +210,11 @@ func TestHealthCheckRegistryCachesAndAggregatesDatasetResults(t *testing.T) {
 	if got := h.HealthSnapshot().Checks.Datasets[0].Status; got != "ok" {
 		t.Fatalf("initial dataset status = %q", got)
 	}
-	if got := humanizeHealthCheckKey("en", "blocklist_ads"); got != "Blocklist: ads" {
-		t.Fatalf("humanized dataset label = %q", got)
+	if got := healthCheckLabel("en", "blocklist_ads"); got != "Check: blocklist_ads" {
+		t.Fatalf("fallback dataset label = %q", got)
+	}
+	if got := healthCheckLabel("es", "geoip_country"); got != "Comprobación: geoip_country" {
+		t.Fatalf("localized fallback dataset label = %q", got)
 	}
 	status = "degraded"
 	if got := h.HealthSnapshot().Checks.Datasets[0].Status; got != "ok" {

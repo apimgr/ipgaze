@@ -285,7 +285,10 @@
     "connected": "已连接",
     "disconnected": "已断开",
     "production": "生产",
-    "development": "开发"
+    "development": "开发",
+    "check": {
+      "unknown": "检查：{key}"
+    }
   },
   "status_values": {
     "online": "在线",

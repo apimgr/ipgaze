@@ -726,7 +726,7 @@ func healthzPageData(pd PageData, health model.HealthResponse) HealthzPageData {
 	}
 	datasetRows := make([]HealthCheckPageRow, 0, len(health.Checks.Datasets))
 	for _, check := range health.Checks.Datasets {
-		datasetRows = append(datasetRows, HealthCheckPageRow{Label: humanizeHealthCheckKey(pd.Lang, check.Key), Status: i18n.Translate(pd.Lang, "health."+check.Status), Class: healthCheckClass(check.Status)})
+		datasetRows = append(datasetRows, HealthCheckPageRow{Label: healthCheckLabel(pd.Lang, check.Key), Status: i18n.Translate(pd.Lang, "health."+check.Status), Class: healthCheckClass(check.Status)})
 	}
 	return HealthzPageData{
 		PageData: pd, Health: health,
@@ -754,21 +754,12 @@ func healthCheckClass(status string) string {
 	}
 }
 
-func humanizeHealthCheckKey(lang, key string) string {
+func healthCheckLabel(lang, key string) string {
 	translated := i18n.Translate(lang, "health.check."+key)
 	if translated != "health.check."+key {
 		return translated
 	}
-	kind, id, found := strings.Cut(key, "_")
-	if !found {
-		return strings.ToUpper(key[:1]) + key[1:]
-	}
-	if kind == "geoip" {
-		kind = "GeoIP"
-	} else {
-		kind = strings.ToUpper(kind[:1]) + kind[1:]
-	}
-	return kind + ": " + strings.ReplaceAll(id, "_", " ")
+	return i18n.TranslateFormat(lang, "health.check.unknown", "key", key)
 }
 
 func healthFeatureStatus(lang, status string) string {
@@ -1043,7 +1034,7 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 		checks = append(checks, struct{ name, value string }{i18n.Translate(lang, "healthz.check_i2p"), health.Checks.I2P})
 	}
 	for _, check := range health.Checks.Datasets {
-		checks = append(checks, struct{ name, value string }{humanizeHealthCheckKey(lang, check.Key), i18n.Translate(lang, "health."+check.Status)})
+		checks = append(checks, struct{ name, value string }{healthCheckLabel(lang, check.Key), i18n.Translate(lang, "health."+check.Status)})
 	}
 	for _, check := range checks {
 		_, _ = fmt.Fprintf(w, "  %-22s %s\n", check.name+":", check.value)

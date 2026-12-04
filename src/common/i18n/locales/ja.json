@@ -285,7 +285,10 @@
     "connected": "接続済み",
     "disconnected": "切断",
     "production": "本番",
-    "development": "開発"
+    "development": "開発",
+    "check": {
+      "unknown": "チェック: {key}"
+    }
   },
   "status_values": {
     "online": "オンライン",

@@ -285,7 +285,10 @@
     "connected": "Connesso",
     "disconnected": "Disconnesso",
     "production": "Produzione",
-    "development": "Sviluppo"
+    "development": "Sviluppo",
+    "check": {
+      "unknown": "Controllo: {key}"
+    }
   },
   "status_values": {
     "online": "In linea",
