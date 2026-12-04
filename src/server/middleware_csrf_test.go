@@ -445,6 +445,16 @@ func TestMatchPath_WildcardSuffix(t *testing.T) {
 	}
 }
 
+func extractHost(urlStr string) string {
+	if idx := strings.Index(urlStr, "://"); idx != -1 {
+		urlStr = urlStr[idx+3:]
+	}
+	if idx := strings.Index(urlStr, "/"); idx != -1 {
+		urlStr = urlStr[:idx]
+	}
+	return urlStr
+}
+
 func TestExtractHost(t *testing.T) {
 	cases := []struct {
 		url  string

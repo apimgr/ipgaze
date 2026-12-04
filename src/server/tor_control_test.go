@@ -79,6 +79,14 @@ func newTorControlTestRouter(tc TorController) http.Handler {
 	return r
 }
 
+func (s *Server) registerTorControlRoutes(r interface {
+	Handle(pattern string, h http.Handler)
+}) {
+	for _, route := range s.torControlRouteDefinitions() {
+		r.Handle(route.Path, route.Handler)
+	}
+}
+
 // torControlRequestFor builds a request to path from remoteAddr.
 func torControlRequestFor(method, path, remoteAddr, body string) *http.Request {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -2978,41 +2979,41 @@ func migrateLegacySecrets(configFile string, content []byte) ([]byte, error) {
 		return nil, err
 	}
 	secretsPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-	secrets := map[string]any{}
+	var secretsDoc yaml.Node
 	if data, err := os.ReadFile(secretsPath); err == nil {
-		if err := yaml.Unmarshal(data, &secrets); err != nil {
+		if err := yaml.Unmarshal(data, &secretsDoc); err != nil {
 			return nil, fmt.Errorf("parse existing secrets file: %w", err)
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
+	} else {
+		secretsDoc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
-	secretServer, _ := secrets["server"].(map[string]any)
-	if secretServer == nil {
-		secretServer = map[string]any{}
-		secrets["server"] = secretServer
+	if len(secretsDoc.Content) == 0 || secretsDoc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("existing secrets file root must be a mapping")
 	}
-	secretSecurity, _ := secretServer["security"].(map[string]any)
-	if secretSecurity == nil {
-		secretSecurity = map[string]any{}
-		secretServer["security"] = secretSecurity
+	root := secretsDoc.Content[0]
+	secretToken := findConfigNode(root, "server.token")
+	secretKey := findConfigNode(root, "server.security.encryption_key")
+	missing := func(node *yaml.Node) bool {
+		return node == nil || node.Tag == "!!null" || node.Value == ""
 	}
-	migrateToken := legacy.Server.Token != "" && secretServer["token"] == nil
-	migrateKey := legacy.Server.Security.EncryptionKey != "" && secretSecurity["encryption_key"] == nil
+	migrateToken := legacy.Server.Token != "" && missing(secretToken)
+	migrateKey := legacy.Server.Security.EncryptionKey != "" && missing(secretKey)
 	if !migrateToken && !migrateKey {
 		return content, nil
 	}
+	updates := make([]yamlPathValue, 0, 3)
 	if migrateToken {
-		secretServer["token"] = legacy.Server.Token
+		updates = append(updates, yamlPathValue{key: "server.token", value: legacy.Server.Token})
 	}
 	if migrateKey {
-		secretSecurity["encryption_key"] = legacy.Server.Security.EncryptionKey
-		secretSecurity["encryption_key_version"] = "1"
+		updates = append(updates,
+			yamlPathValue{key: "server.security.encryption_key", value: legacy.Server.Security.EncryptionKey},
+			yamlPathValue{key: "server.security.encryption_key_version", value: "1"},
+		)
 	}
-	encodedSecrets, err := yaml.Marshal(secrets)
-	if err != nil {
-		return nil, err
-	}
-	if err := atomicPrivateWrite(secretsPath, encodedSecrets); err != nil {
+	if err := writeYAMLPathUpdates(secretsPath, updates, nil); err != nil {
 		return nil, fmt.Errorf("migrate legacy secrets: %w", err)
 	}
 	cleaned, err := removeSelectedSecretValues(content, migrateToken, migrateKey)
@@ -3026,43 +3027,391 @@ func migrateLegacySecrets(configFile string, content []byte) ([]byte, error) {
 }
 
 func removeSelectedSecretValues(content []byte, removeToken, removeKey bool) ([]byte, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(content, &doc); err != nil {
-		return nil, err
-	}
-	if len(doc.Content) == 0 {
-		return content, nil
-	}
-	find := func(parent *yaml.Node, key string) *yaml.Node {
-		if parent == nil || parent.Kind != yaml.MappingNode {
-			return nil
-		}
-		for i := 0; i+1 < len(parent.Content); i += 2 {
-			if parent.Content[i].Value == key {
-				return parent.Content[i+1]
-			}
-		}
-		return nil
-	}
-	remove := func(parent *yaml.Node, key string) {
-		if parent == nil || parent.Kind != yaml.MappingNode {
-			return
-		}
-		for i := 0; i+1 < len(parent.Content); i += 2 {
-			if parent.Content[i].Value == key {
-				parent.Content = append(parent.Content[:i], parent.Content[i+2:]...)
-				return
-			}
-		}
-	}
-	server := find(doc.Content[0], "server")
+	var err error
 	if removeToken {
-		remove(server, "token")
+		content, _, err = removeYAMLPathAndEmptyParents(content, "server.token")
+		if err != nil {
+			return nil, err
+		}
 	}
 	if removeKey {
-		remove(find(server, "security"), "encryption_key")
+		content, _, err = removeYAMLPathAndEmptyParents(content, "server.security.encryption_key")
+		if err != nil {
+			return nil, err
+		}
 	}
-	return yaml.Marshal(&doc)
+	return content, nil
+}
+
+func removeYAMLPathAndEmptyParents(content []byte, key string) ([]byte, bool, error) {
+	updated, removed, err := removeYAMLPathBytes(content, key)
+	if err != nil || !removed {
+		return updated, removed, err
+	}
+	parts := strings.Split(key, ".")
+	for count := len(parts) - 1; count > 0; count-- {
+		parentPath := strings.Join(parts[:count], ".")
+		var doc yaml.Node
+		if err := yaml.Unmarshal(updated, &doc); err != nil {
+			return nil, false, err
+		}
+		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+			break
+		}
+		parent := findConfigNode(doc.Content[0], parentPath)
+		if parent == nil || parent.Kind != yaml.MappingNode || len(parent.Content) != 0 {
+			break
+		}
+		updated, _, err = removeYAMLPathBytes(updated, parentPath)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	return updated, true, nil
+}
+
+func yamlNodesEqual(left, right *yaml.Node) bool {
+	if left == nil || right == nil || left.Kind != right.Kind || left.Tag != right.Tag || left.Value != right.Value || len(left.Content) != len(right.Content) {
+		return left == nil && right == nil
+	}
+	if left.Kind == yaml.MappingNode {
+		for index := 0; index+1 < len(left.Content); index += 2 {
+			if !yamlNodesEqual(left.Content[index+1], configNodeEntry(right, left.Content[index].Value)) {
+				return false
+			}
+		}
+		return true
+	}
+	for index := range left.Content {
+		if !yamlNodesEqual(left.Content[index], right.Content[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+func encodeYAMLNodeValue(node *yaml.Node) ([]byte, error) {
+	value := cloneYAMLNode(node)
+	var clear func(*yaml.Node)
+	clear = func(current *yaml.Node) {
+		current.HeadComment = ""
+		current.LineComment = ""
+		current.FootComment = ""
+		for _, child := range current.Content {
+			clear(child)
+		}
+	}
+	clear(value)
+	if value.Kind == yaml.SequenceNode {
+		value.Style |= yaml.FlowStyle
+	}
+	encoded, err := yaml.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	encoded = bytes.TrimSuffix(encoded, []byte("\n"))
+	if bytes.Contains(encoded, []byte("\n")) {
+		return nil, fmt.Errorf("YAML value cannot be written on one line")
+	}
+	return encoded, nil
+}
+
+func setYAMLRawPathBytes(content []byte, key string, encoded []byte) ([]byte, error) {
+	var doc yaml.Node
+	if len(content) > 0 {
+		if err := yaml.Unmarshal(content, &doc); err != nil {
+			return nil, fmt.Errorf("parse YAML source: %w", err)
+		}
+	}
+	if len(doc.Content) == 0 {
+		doc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+	}
+	if doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("YAML source root must be a mapping")
+	}
+	if node := findConfigNode(doc.Content[0], key); node != nil {
+		return patchYAMLScalar(content, node, encoded)
+	}
+	return appendYAMLScalar(content, doc.Content[0], key, encoded)
+}
+
+func appendYAMLNodeValue(content []byte, path string, node *yaml.Node) ([]byte, error) {
+	parts := strings.Split(path, ".")
+	if len(content) == 0 {
+		value := cloneYAMLNode(node)
+		for index := len(parts) - 1; index >= 0; index-- {
+			value = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: parts[index]}, value,
+			}}
+		}
+		encoded, err := yaml.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		return encoded, nil
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(content, &document); err != nil || len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("parse YAML source while adding %s", path)
+	}
+	parent := document.Content[0]
+	missing := len(parts)
+	for index, part := range parts {
+		if parent.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("configuration parent for %s is not a YAML mapping", path)
+		}
+		child := configNodeEntry(parent, part)
+		if child != nil && index < len(parts)-1 && child.Kind != yaml.MappingNode {
+			updated, _, err := removeYAMLPathAndEmptyParents(content, strings.Join(parts[:index+1], "."))
+			if err != nil {
+				return nil, err
+			}
+			return appendYAMLNodeValue(updated, path, node)
+		}
+		if child == nil {
+			missing = index
+			break
+		}
+		if index == len(parts)-1 {
+			return nil, fmt.Errorf("configuration key %s unexpectedly exists", path)
+		}
+		parent = child
+	}
+	if missing < len(parts)-1 {
+		value := cloneYAMLNode(node)
+		for index := len(parts) - 1; index > missing; index-- {
+			value = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: parts[index]}, value,
+			}}
+		}
+		return appendYAMLNodeEntry(content, document.Content[0], strings.Join(parts[:missing], "."), parts[missing], value)
+	}
+	if missing == len(parts)-1 && node.Kind == yaml.MappingNode {
+		return appendYAMLNodeEntry(content, document.Content[0], strings.Join(parts[:missing], "."), parts[missing], node)
+	}
+	if node.Kind != yaml.MappingNode {
+		encoded, err := encodeYAMLNodeValue(node)
+		if err != nil {
+			return nil, err
+		}
+		return setYAMLRawPathBytes(content, path, encoded)
+	}
+	if len(node.Content) == 0 {
+		return setYAMLRawPathBytes(content, path, []byte("{}"))
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		var err error
+		content, err = appendYAMLNodeValue(content, path+"."+node.Content[index].Value, node.Content[index+1])
+		if err != nil {
+			return nil, err
+		}
+	}
+	return content, nil
+}
+
+func appendYAMLNodeEntry(content []byte, root *yaml.Node, parentPath, key string, value *yaml.Node) ([]byte, error) {
+	parent := root
+	if parentPath != "" {
+		parent = findConfigNode(root, parentPath)
+	}
+	if parent == nil || parent.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("configuration parent for %s.%s is not a YAML mapping", parentPath, key)
+	}
+	entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, cloneYAMLNode(value),
+	}}
+	encoded, err := yaml.Marshal(entry)
+	if err != nil {
+		return nil, err
+	}
+	indent := 0
+	if parentPath != "" && len(parent.Content) >= 2 && parent.Content[0].Column > 0 {
+		indent = parent.Content[0].Column - 1
+	} else if parentPath != "" {
+		indent = 2 * (strings.Count(parentPath, ".") + 1)
+	}
+	var block strings.Builder
+	for _, line := range bytes.Split(bytes.TrimSuffix(encoded, []byte("\n")), []byte("\n")) {
+		block.WriteString(strings.Repeat(" ", indent))
+		block.Write(line)
+		block.WriteByte('\n')
+	}
+	if parent.Style&yaml.FlowStyle != 0 {
+		if len(parent.Content) != 0 {
+			return nil, fmt.Errorf("configuration parent %s is a non-empty inline mapping", parentPath)
+		}
+		lines := bytes.Split(bytes.TrimSuffix(encoded, []byte("\n")), []byte("\n"))
+		block.Reset()
+		for index, line := range lines {
+			if index > 0 && bytes.HasPrefix(line, []byte("  ")) {
+				line = line[2:]
+			}
+			block.WriteString(strings.Repeat(" ", indent))
+			block.Write(line)
+			block.WriteByte('\n')
+		}
+		start, end, err := configLineBounds(content, parent.Line)
+		if err != nil {
+			return nil, err
+		}
+		line := content[start:end]
+		column := parent.Column - 1
+		if column < 0 || column+2 > len(line) || !bytes.Equal(line[column:column+2], []byte("{}")) {
+			return nil, fmt.Errorf("inline mapping for %s has no empty brace pair", parentPath)
+		}
+		updated := make([]byte, 0, len(content)+block.Len())
+		updated = append(updated, content[:start]...)
+		updated = append(updated, line[:column]...)
+		updated = append(updated, line[column+2:]...)
+		updated = append(updated, '\n')
+		updated = append(updated, block.String()...)
+		if end < len(content) {
+			updated = append(updated, content[end+1:]...)
+		}
+		return updated, nil
+	}
+	lastLine := configNodeLastLine(parent)
+	if lastLine == 0 {
+		lastLine = 1
+	}
+	_, insertAt, err := configLineBounds(content, lastLine)
+	if err != nil {
+		return nil, err
+	}
+	if insertAt < len(content) {
+		insertAt++
+	}
+	updated := make([]byte, 0, len(content)+block.Len())
+	updated = append(updated, content[:insertAt]...)
+	updated = append(updated, block.String()...)
+	updated = append(updated, content[insertAt:]...)
+	return updated, nil
+}
+
+func syncYAMLNodeBytes(content []byte, original, updated *yaml.Node, prefix string) ([]byte, error) {
+	if original == nil || updated == nil || original.Kind != yaml.MappingNode || updated.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("configuration migration requires mapping nodes")
+	}
+	pathFor := func(name string) string {
+		if prefix == "" {
+			return name
+		}
+		return prefix + "." + name
+	}
+	for index := len(updated.Content) - 2; index >= 0; index -= 2 {
+		name, next := updated.Content[index].Value, updated.Content[index+1]
+		previous := configNodeEntry(original, name)
+		if previous == nil || yamlNodesEqual(previous, next) {
+			continue
+		}
+		var err error
+		switch {
+		case previous.Kind == yaml.MappingNode && next.Kind == yaml.MappingNode:
+			content, err = syncYAMLNodeBytes(content, previous, next, pathFor(name))
+		case previous.Kind == yaml.SequenceNode && next.Kind == yaml.SequenceNode:
+			content, err = syncYAMLSequenceBytes(content, previous, next)
+		default:
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	for index := 0; index+1 < len(original.Content); index += 2 {
+		name := original.Content[index].Value
+		if configNodeEntry(updated, name) == nil {
+			var err error
+			content, _, err = removeYAMLPathAndEmptyParents(content, pathFor(name))
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	for index := 0; index+1 < len(updated.Content); index += 2 {
+		name, next := updated.Content[index].Value, updated.Content[index+1]
+		path := pathFor(name)
+		previous := configNodeEntry(original, name)
+		if previous == nil {
+			var err error
+			content, err = appendYAMLNodeValue(content, path, next)
+			if err != nil {
+				return nil, fmt.Errorf("add migrated key %s: %w", path, err)
+			}
+			continue
+		}
+		if previous.Kind == yaml.MappingNode && next.Kind == yaml.MappingNode {
+			continue
+		}
+		if previous.Kind == yaml.SequenceNode && next.Kind == yaml.SequenceNode {
+			continue
+		}
+		if yamlNodesEqual(previous, next) {
+			continue
+		}
+		if next.Kind == yaml.MappingNode {
+			var err error
+			content, _, err = removeYAMLPathAndEmptyParents(content, path)
+			if err != nil {
+				return nil, err
+			}
+			content, err = appendYAMLNodeValue(content, path, next)
+			if err != nil {
+				return nil, fmt.Errorf("replace migrated key %s: %w", path, err)
+			}
+			continue
+		}
+		encoded, err := encodeYAMLNodeValue(next)
+		if err != nil {
+			return nil, fmt.Errorf("encode migrated key %s: %w", path, err)
+		}
+		content, err = setYAMLRawPathBytes(content, path, encoded)
+		if err != nil {
+			return nil, fmt.Errorf("update migrated key %s: %w", path, err)
+		}
+	}
+	return content, nil
+}
+
+func syncYAMLSequenceBytes(content []byte, original, updated *yaml.Node) ([]byte, error) {
+	if len(original.Content) != len(updated.Content) {
+		return nil, fmt.Errorf("configuration migration changed a sequence length")
+	}
+	type removal struct {
+		line int
+		last int
+	}
+	var removals []removal
+	for index, oldItem := range original.Content {
+		newItem := updated.Content[index]
+		if oldItem.Kind != yaml.MappingNode || newItem.Kind != yaml.MappingNode {
+			if !yamlNodesEqual(oldItem, newItem) {
+				return nil, fmt.Errorf("configuration migration changed a non-mapping sequence item")
+			}
+			continue
+		}
+		for item := 0; item+1 < len(oldItem.Content); item += 2 {
+			if configNodeEntry(newItem, oldItem.Content[item].Value) == nil {
+				value := oldItem.Content[item+1]
+				removals = append(removals, removal{line: oldItem.Content[item].Line, last: configNodeLastLine(value)})
+			}
+		}
+	}
+	sort.Slice(removals, func(left, right int) bool { return removals[left].line > removals[right].line })
+	for _, item := range removals {
+		start, _, err := configLineBounds(content, item.line)
+		if err != nil {
+			return nil, err
+		}
+		_, end, err := configLineBounds(content, item.last)
+		if err != nil {
+			return nil, err
+		}
+		if end < len(content) {
+			end++
+		}
+		content = append(append([]byte(nil), content[:start]...), content[end:]...)
+	}
+	return content, nil
 }
 
 func atomicPrivateWrite(path string, content []byte) error {
@@ -4175,6 +4524,335 @@ func SaveInitialConfigToFile() error {
 	return saveInitialConfig(current, configPath)
 }
 
+func configNodeEntry(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		if mapping.Content[index].Value == key {
+			return mapping.Content[index+1]
+		}
+	}
+	return nil
+}
+
+func configNodeLastLine(node *yaml.Node) int {
+	if node == nil {
+		return 0
+	}
+	line := node.Line
+	for _, child := range node.Content {
+		if childLine := configNodeLastLine(child); childLine > line {
+			line = childLine
+		}
+	}
+	return line
+}
+
+func configLineBounds(content []byte, lineNumber int) (int, int, error) {
+	if lineNumber < 1 {
+		return 0, 0, fmt.Errorf("invalid YAML source line %d", lineNumber)
+	}
+	start := 0
+	for line := 1; line < lineNumber; line++ {
+		next := bytes.IndexByte(content[start:], '\n')
+		if next < 0 {
+			return 0, 0, fmt.Errorf("YAML source line %d is missing", lineNumber)
+		}
+		start += next + 1
+	}
+	end := start + bytes.IndexByte(content[start:], '\n')
+	if end < start {
+		end = len(content)
+	}
+	return start, end, nil
+}
+
+func yamlCommentOffset(line []byte) int {
+	quote := byte(0)
+	escaped := false
+	for index := 0; index < len(line); index++ {
+		char := line[index]
+		if quote == '"' && escaped {
+			escaped = false
+			continue
+		}
+		if quote == '"' && char == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if char == quote {
+				if quote == '\'' && index+1 < len(line) && line[index+1] == '\'' {
+					index++
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		if char == '\'' || char == '"' {
+			quote = char
+			continue
+		}
+		if char == '#' && (index == 0 || line[index-1] == ' ' || line[index-1] == '\t') {
+			return index
+		}
+	}
+	return len(line)
+}
+
+func patchYAMLScalar(content []byte, node *yaml.Node, encoded []byte) ([]byte, error) {
+	if node == nil || node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 ||
+		(node.Kind != yaml.ScalarNode && (node.Style&yaml.FlowStyle == 0 || node.Line != configNodeLastLine(node))) {
+		return nil, fmt.Errorf("configuration value is not a single-line YAML value")
+	}
+	start, end, err := configLineBounds(content, node.Line)
+	if err != nil {
+		return nil, err
+	}
+	line := content[start:end]
+	valueStart := node.Column - 1
+	if valueStart < 0 || valueStart >= len(line) {
+		return nil, fmt.Errorf("configuration scalar location is invalid")
+	}
+	valueEnd := yamlCommentOffset(line)
+	for valueEnd > valueStart && (line[valueEnd-1] == ' ' || line[valueEnd-1] == '\t' || line[valueEnd-1] == '\r') {
+		valueEnd--
+	}
+	if valueEnd < valueStart {
+		return nil, fmt.Errorf("configuration scalar location is invalid")
+	}
+	updated := make([]byte, 0, len(content)+len(encoded))
+	updated = append(updated, content[:start+valueStart]...)
+	updated = append(updated, encoded...)
+	updated = append(updated, content[start+valueEnd:]...)
+	return updated, nil
+}
+
+func appendYAMLScalar(content []byte, root *yaml.Node, key string, encoded []byte) ([]byte, error) {
+	parts := strings.Split(key, ".")
+	parent := root
+	missing := len(parts)
+	for index, part := range parts {
+		if parent.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("configuration parent for %s is not a YAML mapping", key)
+		}
+		child := configNodeEntry(parent, part)
+		if child == nil {
+			missing = index
+			break
+		}
+		if index == len(parts)-1 {
+			return nil, fmt.Errorf("configuration key %s unexpectedly exists", key)
+		}
+		parent = child
+	}
+	if missing == len(parts) {
+		return nil, fmt.Errorf("configuration key %s already exists", key)
+	}
+	indent := missing * 2
+	if len(parent.Content) >= 2 && parent.Content[0].Column > 0 {
+		indent = parent.Content[0].Column - 1
+	}
+	var block strings.Builder
+	for index := missing; index < len(parts); index++ {
+		block.WriteString(strings.Repeat(" ", indent))
+		block.WriteString(parts[index])
+		if index == len(parts)-1 {
+			block.WriteString(": ")
+			block.Write(encoded)
+			block.WriteByte('\n')
+			break
+		}
+		block.WriteString(":\n")
+		indent += 2
+	}
+	if len(parent.Content) == 0 && parent.Line > 0 {
+		start, end, err := configLineBounds(content, parent.Line)
+		if err != nil {
+			return nil, err
+		}
+		line := content[start:end]
+		column := parent.Column - 1
+		if column >= 0 && column < len(line) && line[column] == '{' {
+			closeOffset := bytes.IndexByte(line[column+1:], '}')
+			if closeOffset >= 0 && bytes.Equal(bytes.TrimSpace(line[column:column+closeOffset+2]), []byte("{}")) {
+				braceEnd := column + closeOffset + 2
+				prefix := content[:start+column]
+				suffix := line[braceEnd:]
+				updated := append([]byte(nil), prefix...)
+				updated = append(updated, suffix...)
+				updated = append(updated, '\n')
+				updated = append(updated, block.String()...)
+				tailStart := end
+				if tailStart < len(content) && content[tailStart] == '\n' {
+					tailStart++
+				}
+				updated = append(updated, content[tailStart:]...)
+				return updated, nil
+			}
+		}
+	}
+	lastLine := configNodeLastLine(parent)
+	if lastLine == 0 {
+		lastLine = 1
+	}
+	_, lineEnd, err := configLineBounds(content, lastLine)
+	if err != nil {
+		return nil, err
+	}
+	insertAt := lineEnd
+	if insertAt < len(content) {
+		insertAt++
+	} else if insertAt > 0 && content[insertAt-1] != '\n' {
+		blockText := block.String()
+		updated := make([]byte, 0, len(content)+len(blockText)+1)
+		updated = append(updated, content[:insertAt]...)
+		updated = append(updated, '\n')
+		updated = append(updated, blockText...)
+		updated = append(updated, content[insertAt:]...)
+		return updated, nil
+	}
+	updated := make([]byte, 0, len(content)+block.Len())
+	updated = append(updated, content[:insertAt]...)
+	updated = append(updated, block.String()...)
+	updated = append(updated, content[insertAt:]...)
+	return updated, nil
+}
+
+type yamlPathValue struct {
+	key   string
+	value string
+}
+
+func setYAMLPathBytes(content []byte, key, value string) ([]byte, error) {
+	encodedValue, err := yaml.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	encoded := bytes.TrimSuffix(encodedValue, []byte("\n"))
+	if bytes.Contains(encoded, []byte("\n")) {
+		return nil, fmt.Errorf("configuration value for %s must be a single-line scalar", key)
+	}
+	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	if len(content) > 0 {
+		if err := yaml.Unmarshal(content, doc); err != nil {
+			return nil, fmt.Errorf("parse YAML source: %w", err)
+		}
+		if len(doc.Content) == 0 {
+			doc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+		}
+		if doc.Content[0].Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("YAML source root must be a mapping")
+		}
+	}
+	root := doc.Content[0]
+	if node := findConfigNode(root, key); node != nil {
+		return patchYAMLScalar(content, node, encoded)
+	}
+	return appendYAMLScalar(content, root, key, encoded)
+}
+
+func removeYAMLPathBytes(content []byte, key string) ([]byte, bool, error) {
+	if len(content) == 0 {
+		return content, false, nil
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(content, &doc); err != nil {
+		return nil, false, fmt.Errorf("parse YAML source: %w", err)
+	}
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, false, fmt.Errorf("YAML source root must be a mapping")
+	}
+	parts := strings.Split(key, ".")
+	parent := doc.Content[0]
+	for _, part := range parts[:len(parts)-1] {
+		parent = configNodeEntry(parent, part)
+		if parent == nil {
+			return content, false, nil
+		}
+	}
+	if parent.Kind != yaml.MappingNode {
+		return nil, false, fmt.Errorf("configuration parent for %s is not a YAML mapping", key)
+	}
+	if parent.Style&yaml.FlowStyle != 0 {
+		return nil, false, fmt.Errorf("configuration parent for %s is an inline mapping that cannot be safely edited", key)
+	}
+	for index := 0; index+1 < len(parent.Content); index += 2 {
+		keyNode, valueNode := parent.Content[index], parent.Content[index+1]
+		if keyNode.Value != parts[len(parts)-1] {
+			continue
+		}
+		if keyNode.Line == 0 || valueNode.Line == 0 || keyNode.Line != valueNode.Line && valueNode.Column <= keyNode.Column {
+			return nil, false, fmt.Errorf("configuration key %s uses an inline mapping that cannot be safely edited", key)
+		}
+		start, _, err := configLineBounds(content, keyNode.Line)
+		if err != nil {
+			return nil, false, err
+		}
+		endLine := configNodeLastLine(valueNode)
+		_, end, err := configLineBounds(content, endLine)
+		if err != nil {
+			return nil, false, err
+		}
+		if end < len(content) {
+			end++
+		}
+		updated := make([]byte, 0, len(content)-(end-start))
+		updated = append(updated, content[:start]...)
+		updated = append(updated, content[end:]...)
+		return updated, true, nil
+	}
+	return content, false, nil
+}
+
+func writeYAMLPathUpdates(path string, updates []yamlPathValue, removals []string) error {
+	content, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("configuration source %s is not a regular file", path)
+		}
+		if info.Mode().Perm()&0o222 == 0 {
+			return fmt.Errorf("configuration source %s is read-only", path)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return statErr
+	}
+	content, changed, err := applyYAMLPathUpdates(content, updates, removals)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return atomicPrivateWrite(path, content)
+}
+
+func applyYAMLPathUpdates(content []byte, updates []yamlPathValue, removals []string) ([]byte, bool, error) {
+	changed := false
+	var err error
+	for _, update := range updates {
+		content, err = setYAMLPathBytes(content, update.key, update.value)
+		if err != nil {
+			return nil, false, fmt.Errorf("update %s: %w", update.key, err)
+		}
+		changed = true
+	}
+	for _, key := range removals {
+		var removed bool
+		content, removed, err = removeYAMLPathBytes(content, key)
+		if err != nil {
+			return nil, false, fmt.Errorf("remove %s: %w", key, err)
+		}
+		changed = changed || removed
+	}
+	return content, changed, nil
+}
+
 // SetConfigValue updates one scalar in the file that currently supplies it.
 func SetConfigValue(configDir, key string, value any) error {
 	mu.Lock()
@@ -4219,18 +4897,18 @@ func SetConfigValue(configDir, key string, value any) error {
 	if err := yaml.Unmarshal(encodedValue, &scalar); err != nil || len(scalar.Content) != 1 || scalar.Content[0].Kind != yaml.ScalarNode {
 		return fmt.Errorf("configuration value for %s must be a YAML scalar", key)
 	}
-	newValue := *scalar.Content[0]
-	if node := findConfigNode(doc.Content[0], key); node != nil {
-		newValue.HeadComment = node.HeadComment
-		newValue.LineComment = node.LineComment
-		newValue.FootComment = node.FootComment
-		*node = newValue
-	} else {
-		setConfigNode(doc.Content[0], key, &newValue)
+	encoded := bytes.TrimSuffix(encodedValue, []byte("\n"))
+	if bytes.Contains(encoded, []byte("\n")) {
+		return fmt.Errorf("configuration value for %s must be a single-line scalar", key)
 	}
-	updated, err := yaml.Marshal(&doc)
+	var updated []byte
+	if node := findConfigNode(doc.Content[0], key); node != nil {
+		updated, err = patchYAMLScalar(content, node, encoded)
+	} else {
+		updated, err = appendYAMLScalar(content, doc.Content[0], key, encoded)
+	}
 	if err != nil {
-		return fmt.Errorf("encode configuration source %s: %w", path, err)
+		return fmt.Errorf("update configuration source %s: %w", path, err)
 	}
 	return atomicPrivateWrite(path, updated)
 }
@@ -4256,6 +4934,144 @@ func SaveGeneratedEncryptionKey() error {
 		return fmt.Errorf("no configuration loaded")
 	}
 	return saveGeneratedSecrets(current, filepath.Join(filepath.Dir(configPath), "secrets.yml"), false, true)
+}
+
+// StageEncryptionKeyRotation writes the replacement key to the inactive
+// secrets file. The caller activates it only after database re-encryption and
+// the wrapped previous key have committed.
+func StageEncryptionKeyRotation(key, version string) error {
+	mu.RLock()
+	defer mu.RUnlock()
+	if configPath == "" || key == "" || version == "" {
+		return fmt.Errorf("configuration path, encryption key, and version are required")
+	}
+	secretPath := filepath.Join(filepath.Dir(configPath), "secrets.yml")
+	stagedPath := secretPath + ".new"
+	if info, err := os.Lstat(secretPath); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("secrets file %s is not a regular file", secretPath)
+		}
+		if info.Mode().Perm()&0o222 == 0 {
+			return fmt.Errorf("secrets file %s is read-only", secretPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if info, err := os.Lstat(stagedPath); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("staged secrets file %s is not a regular file", stagedPath)
+		}
+		if info.Mode().Perm()&0o222 == 0 {
+			return fmt.Errorf("staged secrets file %s is read-only", stagedPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	content, err := os.ReadFile(stagedPath)
+	if os.IsNotExist(err) {
+		content, err = os.ReadFile(secretPath)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	updates := []yamlPathValue{
+		{key: "server.security.encryption_key", value: key},
+		{key: "server.security.encryption_key_version", value: version},
+	}
+	if current != nil && len(current.Server.SSL.LetsEncrypt.DNSCredentials.Values) > 0 {
+		names := make([]string, 0, len(current.Server.SSL.LetsEncrypt.DNSCredentials.Values))
+		for name := range current.Server.SSL.LetsEncrypt.DNSCredentials.Values {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			updates = append(updates, yamlPathValue{
+				key:   "server.ssl.letsencrypt.dns_credentials." + name,
+				value: current.Server.SSL.LetsEncrypt.DNSCredentials.Values[name],
+			})
+		}
+	}
+	updated, _, err := applyYAMLPathUpdates(content, updates, nil)
+	if err != nil {
+		return fmt.Errorf("update staged encryption key: %w", err)
+	}
+	return atomicPrivateWrite(stagedPath, updated)
+}
+
+// ActivateStagedEncryptionKey atomically replaces secrets.yml with the staged
+// rotation file after its database prerequisites have committed.
+func ActivateStagedEncryptionKey() error {
+	mu.RLock()
+	defer mu.RUnlock()
+	if configPath == "" {
+		return fmt.Errorf("no configuration loaded")
+	}
+	secretPath := filepath.Join(filepath.Dir(configPath), "secrets.yml")
+	stagedPath := secretPath + ".new"
+	if info, err := os.Lstat(secretPath); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("secrets file %s is not a regular file", secretPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if info, err := os.Lstat(stagedPath); err != nil {
+		return fmt.Errorf("inspect staged secrets file %s: %w", stagedPath, err)
+	} else if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("staged secrets file %s must be a private regular file", stagedPath)
+	}
+	if err := os.Rename(stagedPath, secretPath); err != nil {
+		return fmt.Errorf("activate staged secrets file: %w", err)
+	}
+	dir, err := os.Open(filepath.Dir(secretPath))
+	if err != nil {
+		return err
+	}
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	if syncErr != nil {
+		return fmt.Errorf("sync secrets directory: %w", syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close secrets directory: %w", closeErr)
+	}
+	return nil
+}
+
+// LoadStagedEncryptionKey reads the inactive key used to resume an interrupted
+// encryption-key rotation. The key is returned only to the caller and is
+// never included in an error message.
+func LoadStagedEncryptionKey() (string, string, bool, error) {
+	mu.RLock()
+	defer mu.RUnlock()
+	if configPath == "" {
+		return "", "", false, fmt.Errorf("no configuration loaded")
+	}
+	path := filepath.Join(filepath.Dir(configPath), "secrets.yml.new")
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return "", "", false, fmt.Errorf("staged secrets file %s must be a private regular file", path)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", false, err
+	}
+	doc := &yaml.Node{}
+	if err := yaml.Unmarshal(content, doc); err != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return "", "", false, fmt.Errorf("parse staged secrets file %s", path)
+	}
+	keyNode := findConfigNode(doc.Content[0], "server.security.encryption_key")
+	versionNode := findConfigNode(doc.Content[0], "server.security.encryption_key_version")
+	if keyNode == nil || versionNode == nil || keyNode.Kind != yaml.ScalarNode || versionNode.Kind != yaml.ScalarNode || keyNode.Value == "" || versionNode.Value == "" {
+		return "", "", false, fmt.Errorf("staged secrets file %s has no complete encryption key", path)
+	}
+	return keyNode.Value, versionNode.Value, true, nil
 }
 
 // SaveGeneratedRuntimeSecrets persists generated metrics and webhook secrets.
@@ -4390,53 +5206,19 @@ func prefixLength(mask net.IPMask) int {
 	return oneBits
 }
 
-// saveConfig writes configuration to a YAML file
+// saveConfig persists credentials and generated secrets without reserializing
+// server.yml. Operator settings are written through SetConfigValue.
 func saveConfig(cfg *AppConfig, path string) error {
 	if _, err := normalizeDNSCredentials(cfg); err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := ensureConfigDirectory(dir); err != nil {
+	if err := ensureConfigDirectory(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("prepare config directory: %w", err)
 	}
 	if err := persistConfigSecrets(cfg, path); err != nil {
 		return err
 	}
-	var original []byte
-	if existing, readErr := os.ReadFile(path); readErr == nil {
-		original = existing
-	} else if !os.IsNotExist(readErr) {
-		return readErr
-	}
-	content, err := removeGeneratedSecretValues(generateConfigYAML(cfg), original)
-	if err != nil {
-		return fmt.Errorf("remove generated secrets from server config: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".server.yml-*")
-	if err != nil {
-		return fmt.Errorf("create temporary config file: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("secure temporary config file: %w", err)
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temporary config file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temporary config file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temporary config file: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("replace config file: %w", err)
-	}
-	return syncDirectory(dir)
+	return saveGeneratedSecrets(cfg, filepath.Join(filepath.Dir(path), "secrets.yml"), true, true)
 }
 
 func persistConfigSecrets(cfg *AppConfig, path string) error {
@@ -4554,179 +5336,82 @@ func persistConfigSecret(secretPath, key, value string) error {
 	if value == "" {
 		return nil
 	}
-	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
-	if content, err := os.ReadFile(secretPath); err == nil {
-		if err := yaml.Unmarshal(content, doc); err != nil {
-			return fmt.Errorf("parse existing secrets file: %w", err)
-		}
-		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-			return fmt.Errorf("existing secrets file root must be a mapping")
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	setConfigNode(doc.Content[0], key, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value})
-	content, err := yaml.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("encode configuration credential: %w", err)
-	}
-	return atomicPrivateWrite(secretPath, content)
+	return writeYAMLPathUpdates(secretPath, []yamlPathValue{{key: key, value: value}}, nil)
 }
 
 func saveGeneratedSecrets(cfg *AppConfig, path string, saveToken, saveEncryptionKey bool) error {
-	secrets := map[string]any{}
-	if data, err := os.ReadFile(path); err == nil {
-		if err := yaml.Unmarshal(data, &secrets); err != nil {
-			return fmt.Errorf("parse existing secrets file: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	server, _ := secrets["server"].(map[string]any)
-	if server == nil {
-		server = map[string]any{}
-		secrets["server"] = server
-	}
+	updates := make([]yamlPathValue, 0, 40)
 	if saveToken && cfg.Server.Token != "" {
-		server["token"] = cfg.Server.Token
-	}
-	security, _ := server["security"].(map[string]any)
-	if security == nil {
-		security = map[string]any{}
-		server["security"] = security
+		updates = append(updates, yamlPathValue{key: "server.token", value: cfg.Server.Token})
 	}
 	if saveEncryptionKey && cfg.Server.Security.EncryptionKey != "" {
-		security["encryption_key"] = cfg.Server.Security.EncryptionKey
 		version := cfg.Server.Security.EncryptionKeyVersion
 		if version == "" {
 			version = "1"
 		}
-		security["encryption_key_version"] = version
+		updates = append(updates,
+			yamlPathValue{key: "server.security.encryption_key", value: cfg.Server.Security.EncryptionKey},
+			yamlPathValue{key: "server.security.encryption_key_version", value: version},
+		)
 	}
-	metricTokenValues := map[string]string{
-		"prometheus": cfg.Server.Metrics.Auth.Tokens.Prometheus,
-		"grafana":    cfg.Server.Metrics.Auth.Tokens.Grafana,
-		"loki":       cfg.Server.Metrics.Auth.Tokens.Loki,
+	metricTokens := []yamlPathValue{
+		{key: "server.metrics.auth.tokens.prometheus", value: cfg.Server.Metrics.Auth.Tokens.Prometheus},
+		{key: "server.metrics.auth.tokens.grafana", value: cfg.Server.Metrics.Auth.Tokens.Grafana},
+		{key: "server.metrics.auth.tokens.loki", value: cfg.Server.Metrics.Auth.Tokens.Loki},
 	}
-	for _, value := range metricTokenValues {
-		if value != "" {
-			metrics, _ := server["metrics"].(map[string]any)
-			if metrics == nil {
-				metrics = map[string]any{}
-				server["metrics"] = metrics
-			}
-			auth, _ := metrics["auth"].(map[string]any)
-			if auth == nil {
-				auth = map[string]any{}
-				metrics["auth"] = auth
-			}
-			tokens, _ := auth["tokens"].(map[string]any)
-			if tokens == nil {
-				tokens = map[string]any{}
-				auth["tokens"] = tokens
-			}
-			for name, token := range metricTokenValues {
-				if token != "" {
-					tokens[name] = token
-				}
-			}
-			break
+	for _, token := range metricTokens {
+		if token.value != "" {
+			updates = append(updates, token)
 		}
 	}
-	for role, webhooks := range map[string]WebhooksConfig{
-		"admin":    cfg.Server.Contact.Admin.Webhooks,
-		"security": cfg.Server.Contact.Security.Webhooks,
-		"abuse":    cfg.Server.Contact.Abuse.Webhooks,
-		"general":  cfg.Server.Contact.General.Webhooks,
-	} {
-		fields := map[string]string{
-			"telegram":          webhooks.Telegram,
-			"telegram_secret":   webhooks.TelegramSecret,
-			"discord":           webhooks.Discord,
-			"discord_secret":    webhooks.DiscordSecret,
-			"slack":             webhooks.Slack,
-			"slack_secret":      webhooks.SlackSecret,
-			"mattermost":        webhooks.Mattermost,
-			"mattermost_secret": webhooks.MattermostSecret,
-			"pushover":          webhooks.Pushover,
-			"pushover_secret":   webhooks.PushoverSecret,
-			"gotify":            webhooks.Gotify,
-			"gotify_secret":     webhooks.GotifySecret,
-			"generic":           webhooks.Generic,
-			"generic_secret":    webhooks.GenericSecret,
+	roles := []struct {
+		name     string
+		webhooks WebhooksConfig
+	}{
+		{name: "admin", webhooks: cfg.Server.Contact.Admin.Webhooks},
+		{name: "security", webhooks: cfg.Server.Contact.Security.Webhooks},
+		{name: "abuse", webhooks: cfg.Server.Contact.Abuse.Webhooks},
+		{name: "general", webhooks: cfg.Server.Contact.General.Webhooks},
+	}
+	for _, role := range roles {
+		fields := []yamlPathValue{
+			{key: "telegram", value: role.webhooks.Telegram},
+			{key: "telegram_secret", value: role.webhooks.TelegramSecret},
+			{key: "discord", value: role.webhooks.Discord},
+			{key: "discord_secret", value: role.webhooks.DiscordSecret},
+			{key: "slack", value: role.webhooks.Slack},
+			{key: "slack_secret", value: role.webhooks.SlackSecret},
+			{key: "mattermost", value: role.webhooks.Mattermost},
+			{key: "mattermost_secret", value: role.webhooks.MattermostSecret},
+			{key: "pushover", value: role.webhooks.Pushover},
+			{key: "pushover_secret", value: role.webhooks.PushoverSecret},
+			{key: "gotify", value: role.webhooks.Gotify},
+			{key: "gotify_secret", value: role.webhooks.GotifySecret},
+			{key: "generic", value: role.webhooks.Generic},
+			{key: "generic_secret", value: role.webhooks.GenericSecret},
 		}
-		for name, transport := range webhooks.Custom {
-			fields[name] = transport.URL
-			fields[name+"_secret"] = transport.Secret
+		customNames := make([]string, 0, len(role.webhooks.Custom))
+		for name := range role.webhooks.Custom {
+			customNames = append(customNames, name)
 		}
-		if !hasWebhookValues(fields) {
-			continue
+		sort.Strings(customNames)
+		for _, name := range customNames {
+			custom := role.webhooks.Custom[name]
+			fields = append(fields,
+				yamlPathValue{key: name, value: custom.URL},
+				yamlPathValue{key: name + "_secret", value: custom.Secret},
+			)
 		}
-		contact, _ := server["contact"].(map[string]any)
-		if contact == nil {
-			contact = map[string]any{}
-			server["contact"] = contact
-		}
-		roleConfig, _ := contact[role].(map[string]any)
-		if roleConfig == nil {
-			roleConfig = map[string]any{}
-			contact[role] = roleConfig
-		}
-		webhookConfig, _ := roleConfig["webhooks"].(map[string]any)
-		if webhookConfig == nil {
-			webhookConfig = map[string]any{}
-			roleConfig["webhooks"] = webhookConfig
-		}
-		for name, value := range fields {
-			if value != "" {
-				webhookConfig[name] = value
+		for _, field := range fields {
+			if field.value != "" {
+				updates = append(updates, yamlPathValue{
+					key:   "server.contact." + role.name + ".webhooks." + field.key,
+					value: field.value,
+				})
 			}
 		}
 	}
-	if len(server) == 0 {
-		return nil
-	}
-	content, err := yaml.Marshal(secrets)
-	if err != nil {
-		return fmt.Errorf("marshal secrets file: %w", err)
-	}
-	if err := ensureConfigDirectory(filepath.Dir(path)); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".secrets.yml-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		return err
-	}
-	return syncDirectory(filepath.Dir(path))
-}
-
-func hasWebhookValues(values map[string]string) bool {
-	for _, value := range values {
-		if value != "" {
-			return true
-		}
-	}
-	return false
+	return writeYAMLPathUpdates(path, updates, nil)
 }
 
 func removeGeneratedSecretValues(content string, original []byte) (string, error) {
@@ -4895,113 +5580,87 @@ func RedactConnectionURL(raw string) string {
 
 func persistDNSCredentialSecrets(cfg *AppConfig, configFile string) error {
 	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
-	if content, err := os.ReadFile(secretPath); err == nil {
-		if err := yaml.Unmarshal(content, doc); err != nil {
-			return fmt.Errorf("parse existing secrets file: %w", err)
-		}
-		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-			return fmt.Errorf("existing secrets file root must be a mapping")
-		}
-	} else if !os.IsNotExist(err) {
+	credentials := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values
+	content, err := os.ReadFile(secretPath)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	root := doc.Content[0]
-	credentials := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values
+	updates := make([]yamlPathValue, 0, len(credentials))
+	removals := make([]string, 0)
 	if len(credentials) == 0 {
-		if !removeConfigNode(root, "server.ssl.letsencrypt.dns_credentials") {
-			return nil
-		}
+		removals = append(removals, "server.ssl.letsencrypt.dns_credentials")
 	} else {
-		values := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		for name, value := range credentials {
-			values.Content = append(values.Content,
-				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name},
-				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value},
-			)
+		var doc yaml.Node
+		if len(content) > 0 {
+			if err := yaml.Unmarshal(content, &doc); err != nil {
+				return fmt.Errorf("parse existing secrets file: %w", err)
+			}
 		}
-		setConfigNode(root, "server.ssl.letsencrypt.dns_credentials", values)
+		var existing *yaml.Node
+		if len(doc.Content) > 0 {
+			if doc.Content[0].Kind != yaml.MappingNode {
+				return fmt.Errorf("existing secrets file root must be a mapping")
+			}
+			existing = findConfigNode(doc.Content[0], "server.ssl.letsencrypt.dns_credentials")
+		}
+		if existing != nil && existing.Kind == yaml.MappingNode {
+			for index := 0; index+1 < len(existing.Content); index += 2 {
+				name := existing.Content[index].Value
+				if _, ok := credentials[name]; !ok {
+					removals = append(removals, "server.ssl.letsencrypt.dns_credentials."+name)
+				}
+			}
+		}
+		names := make([]string, 0, len(credentials))
+		for name := range credentials {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			updates = append(updates, yamlPathValue{
+				key:   "server.ssl.letsencrypt.dns_credentials." + name,
+				value: credentials[name],
+			})
+		}
 	}
-	content, err := yaml.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("encode DNS credentials: %w", err)
-	}
-	return atomicPrivateWrite(secretPath, content)
+	return writeYAMLPathUpdates(secretPath, updates, removals)
 }
 
 func persistConnectionURLSecrets(cfg *AppConfig, configFile string) error {
 	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
-	if content, err := os.ReadFile(secretPath); err == nil {
-		if err := yaml.Unmarshal(content, doc); err != nil {
-			return fmt.Errorf("parse existing secrets file: %w", err)
-		}
-		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-			return fmt.Errorf("existing secrets file root must be a mapping")
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	root := doc.Content[0]
 	connections := []struct{ path, value string }{
 		{"server.database.url", cfg.Server.Database.URL},
 		{"server.cache.url", cfg.Server.Cache.URL},
 	}
-	changed := false
+	updates := make([]yamlPathValue, 0, len(connections))
+	removals := make([]string, 0, len(connections))
 	for _, connection := range connections {
 		if connectionURLHasCredential(connection.path, connection.value) {
-			setConfigNode(root, connection.path, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: connection.value})
-			changed = true
-		} else if removeConfigNode(root, connection.path) {
-			changed = true
+			updates = append(updates, yamlPathValue{key: connection.path, value: connection.value})
+		} else {
+			removals = append(removals, connection.path)
 		}
 	}
-	if !changed {
-		return nil
-	}
-	content, err := yaml.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	return atomicPrivateWrite(secretPath, content)
+	return writeYAMLPathUpdates(secretPath, updates, removals)
 }
 
 func persistLokiCredentialSecrets(cfg *AppConfig, configFile string) error {
 	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
-	if content, err := os.ReadFile(secretPath); err == nil {
-		if err := yaml.Unmarshal(content, doc); err != nil {
-			return fmt.Errorf("parse existing secrets file: %w", err)
-		}
-		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-			return fmt.Errorf("existing secrets file root must be a mapping")
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	root := doc.Content[0]
 	auth := cfg.Server.Logging.Remote.Loki.Auth
 	secrets := []struct{ key, value string }{
 		{"bearer_token", auth.BearerToken}, {"username", auth.Username}, {"password", auth.Password},
 	}
-	changed := false
+	updates := make([]yamlPathValue, 0, len(secrets))
+	removals := make([]string, 0, len(secrets))
 	for _, secret := range secrets {
 		path := "server.logs.remote.loki.auth." + secret.key
 		if secret.value == "" {
-			changed = removeConfigNode(root, path) || changed
+			removals = append(removals, path)
 			continue
 		}
-		setConfigNode(root, path, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: secret.value})
-		changed = true
+		updates = append(updates, yamlPathValue{key: path, value: secret.value})
 	}
-	if !changed {
-		return nil
-	}
-	content, err := yaml.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("encode Loki credentials: %w", err)
-	}
-	return atomicPrivateWrite(secretPath, content)
+	return writeYAMLPathUpdates(secretPath, updates, removals)
 }
 
 func persistSMTPPasswordSecret(cfg *AppConfig, configFile string) error {
@@ -5010,41 +5669,7 @@ func persistSMTPPasswordSecret(cfg *AppConfig, configFile string) error {
 		return nil
 	}
 	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
-	if content, err := os.ReadFile(secretPath); err == nil {
-		if err := yaml.Unmarshal(content, doc); err != nil {
-			return fmt.Errorf("parse existing secrets file: %w", err)
-		}
-		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-			return fmt.Errorf("existing secrets file root must be a mapping")
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	setConfigNode(doc.Content[0], "server.notifications.email.smtp.password", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: password})
-	content, err := yaml.Marshal(doc)
-	if err != nil {
-		return fmt.Errorf("encode SMTP credential: %w", err)
-	}
-	return atomicPrivateWrite(secretPath, content)
-}
-
-func removeConfigNode(root *yaml.Node, path string) bool {
-	parts := strings.Split(path, ".")
-	parent := root
-	for _, part := range parts[:len(parts)-1] {
-		parent = findConfigNode(parent, part)
-		if parent == nil {
-			return false
-		}
-	}
-	for index := 0; index+1 < len(parent.Content); index += 2 {
-		if parent.Content[index].Value == parts[len(parts)-1] {
-			parent.Content = append(parent.Content[:index], parent.Content[index+2:]...)
-			return true
-		}
-	}
-	return false
+	return persistConfigSecret(secretPath, "server.notifications.email.smtp.password", password)
 }
 
 func stripSecretConfigNodes(node *yaml.Node, prefix string) {

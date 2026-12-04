@@ -165,7 +165,6 @@ web:
 		{"server.branding.content.privacy.body", "Privacy extension"},
 		{"server.branding.content.terms.body", "Terms override"},
 		{"server.contact.admin.email", "admin@example.com"},
-		{"server.admin_path", "/private"},
 		{"server.port", "80,8443"},
 		{"server.ssl.letsencrypt.dns_provider", "cloudflare"},
 	} {
@@ -183,7 +182,7 @@ web:
 		"server.branding.primary_color", "server.branding.footer_text", "server.branding.theme_color",
 		"server.branding.source_code_url", "web.favicon_url", "web.ui.favicon", "web.ui.logo",
 		"web.footer.custom_html", "server.pages.about.content", "server.pages.privacy.content",
-		"server.pages.terms.content", "server.admin.email", "server.admin.path", "server.admin.password",
+		"server.pages.terms.content", "server.admin.email", "server.admin.path", "server.admin_path", "server.admin.password",
 		"server.admin.token", "server.admin.username", "server.admin.two_factor", "server.https_port",
 		"server.ssl.letsencrypt.provider",
 		"server.privacy.content",
@@ -215,6 +214,34 @@ web:
 	}
 	if !strings.Contains(string(backup), "old-dns-secret") || !strings.Contains(string(backup), "encrypted-dns") {
 		t.Fatal("legacy DNS credentials were not preserved in the migration backup")
+	}
+}
+
+func TestMigrateLegacyKeysPreservesUnchangedSourceBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	original := []byte("# retain header\nserver:\n  logging:\n    level: debug\n  port: \"8080\"   # retain spacing and comment\n# retain footer\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migrated := migrateLegacyKeys(path, original)
+	var doc yaml.Node
+	if err := yaml.Unmarshal(migrated, &doc); err != nil {
+		t.Fatalf("parse migrated config: %v", err)
+	}
+	if got := findConfigNode(doc.Content[0], "server.logs.level"); got == nil || got.Value != "debug" {
+		t.Fatalf("migrated logging level = %v, want debug", got)
+	}
+	for _, preserved := range []string{"# retain header\n", "  port: \"8080\"   # retain spacing and comment\n", "# retain footer\n"} {
+		if !strings.Contains(string(migrated), preserved) {
+			t.Errorf("unchanged bytes %q were not preserved: %s", preserved, migrated)
+		}
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatalf("read byte-for-byte migration backup: %v", err)
+	}
+	if string(backup) != string(original) {
+		t.Fatalf("migration backup changed bytes: got %q want %q", backup, original)
 	}
 }
 

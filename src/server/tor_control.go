@@ -97,8 +97,8 @@ type torValidateError struct {
 	Message string `json:"message"`
 }
 
-// registerTorControlRoutes wires the INTERNAL Tor control channel described in
-// AI.md PART 31.1. These routes are the same tier as /server/metrics: never
+// torControlRouteDefinitions builds the INTERNAL Tor control channel described
+// in AI.md PART 31.1. These routes are the same tier as /server/metrics: never
 // documented in OpenAPI, never advertised under /.well-known or FeaturesInfo,
 // and never reachable through /api/{api_version}/**. Each path accepts every
 // HTTP method at the router level so that a wrong method still passes through
@@ -128,18 +128,6 @@ func (s *Server) torControlRouteDefinitions() []swagger.Route {
 		})
 	}
 	return routes
-}
-
-func (s *Server) registerTorControlRoutes(r interface {
-	Handle(pattern string, h http.Handler)
-}) {
-	var registry swagger.Registry
-	for _, route := range s.torControlRouteDefinitions() {
-		registry.Add(route)
-	}
-	for _, route := range registry.Routes() {
-		r.Handle(route.Path, route.Handler)
-	}
 }
 
 // torControlEndpoint applies the loopback gate and the method check shared by

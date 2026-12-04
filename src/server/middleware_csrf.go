@@ -330,21 +330,6 @@ func hasBearerAuth(r *http.Request) bool {
 	return false
 }
 
-// extractHost extracts the host portion from a URL string.
-func extractHost(urlStr string) string {
-	// Remove scheme
-	if idx := strings.Index(urlStr, "://"); idx != -1 {
-		urlStr = urlStr[idx+3:]
-	}
-	// Remove path
-	if idx := strings.Index(urlStr, "/"); idx != -1 {
-		urlStr = urlStr[:idx]
-	}
-	// Remove port for comparison if present
-	// Actually keep port for exact host:port match
-	return urlStr
-}
-
 // isExemptPath checks if the request path matches any exempt pattern.
 func isExemptPath(requestPath string, exemptPaths []string) bool {
 	for _, pattern := range exemptPaths {

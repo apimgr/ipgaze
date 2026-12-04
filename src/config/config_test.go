@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -2243,6 +2244,37 @@ func TestSaveGeneratedRuntimeSecrets(t *testing.T) {
 	}
 }
 
+func TestSaveGeneratedOperatorTokenPreservesUnrelatedSecretsBytes(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	secretsPath := filepath.Join(dir, "secrets.yml")
+	original := "# keep header\nserver:\n  token: old-token # preserve comment\n  operator_note: keep  # preserve spacing\n# keep footer\n"
+	if err := os.WriteFile(secretsPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.Token = "new-token"
+	if err := SaveGeneratedOperatorToken(); err != nil {
+		t.Fatalf("SaveGeneratedOperatorToken: %v", err)
+	}
+	got, err := os.ReadFile(secretsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# keep header\nserver:\n  token: new-token # preserve comment\n  operator_note: keep  # preserve spacing\n# keep footer\n"
+	if string(got) != want {
+		t.Fatalf("generated token update changed unrelated bytes:\n got: %q\nwant: %q", got, want)
+	}
+}
+
 func TestCustomWebhookTransportsDecodeResolveAndMarshal(t *testing.T) {
 	var cfg AppConfig
 	input := []byte(`server:
@@ -2430,7 +2462,7 @@ func TestMigrateConfiguredSecretsExtractsProviderArrayCredentials(t *testing.T) 
 		t.Fatal(err)
 	}
 	if strings.Contains(string(cleaned), "ldap-pass") || strings.Contains(string(cleaned), "oidc-pass") {
-		t.Fatal("provider credentials remain in server configuration")
+		t.Fatalf("provider credentials remain in server configuration: %s", cleaned)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "secrets.yml"))
 	if err != nil {
@@ -2488,17 +2520,24 @@ func TestSaveConfigToFile_RoundTripsEncryptionKeyAndDNSCredentials(t *testing.T)
       dns_credentials:
         CF_DNS_API_TOKEN: "plaintext-test-token"
 `)
-	cfg, err := LoadConfigFromFile(path)
+	_, err := LoadConfigFromFile(path)
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile: %v", err)
 	}
 
-	cfg.Server.SSL.Cert = "/etc/ipgaze/cert.pem"
-	cfg.Server.SSL.Key = "/etc/ipgaze/key.pem"
-	cfg.Server.SSL.MinVersion = "TLS1.3"
-	cfg.Server.SSL.LetsEncrypt.DNSProvider = "cloudflare"
+	beforeSave, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read server.yml before save: %v", err)
+	}
 	if err := SaveConfigToFile(); err != nil {
 		t.Fatalf("SaveConfigToFile: %v", err)
+	}
+	afterSave, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read server.yml after save: %v", err)
+	}
+	if !bytes.Equal(afterSave, beforeSave) {
+		t.Fatalf("SaveConfigToFile rewrote unrelated server settings:\n got: %q\nwant: %q", afterSave, beforeSave)
 	}
 
 	resetGlobals()
@@ -2509,9 +2548,6 @@ func TestSaveConfigToFile_RoundTripsEncryptionKeyAndDNSCredentials(t *testing.T)
 
 	if reloaded.Server.Security.EncryptionKey != "dGVzdC1rZXktbWF0ZXJpYWw=" {
 		t.Errorf("EncryptionKey round-trip: got %q", reloaded.Server.Security.EncryptionKey)
-	}
-	if reloaded.Server.SSL.Cert != "/etc/ipgaze/cert.pem" || reloaded.Server.SSL.Key != "/etc/ipgaze/key.pem" || reloaded.Server.SSL.MinVersion != "TLS1.3" {
-		t.Errorf("SSL certificate settings round-trip: cert=%q key=%q min_version=%q", reloaded.Server.SSL.Cert, reloaded.Server.SSL.Key, reloaded.Server.SSL.MinVersion)
 	}
 	stored := reloaded.Server.SSL.LetsEncrypt.DNSCredentials.Values["CF_DNS_API_TOKEN"]
 	if !strings.HasPrefix(stored, "enc:v1:") {

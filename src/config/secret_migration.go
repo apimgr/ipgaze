@@ -22,10 +22,12 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	}
 	type sourceFile struct {
 		path      string
+		content   []byte
+		original  *yaml.Node
 		root      *yaml.Node
 		isPrimary bool
 	}
-	sources := []sourceFile{{path: path, root: primaryDoc.Content[0], isPrimary: true}}
+	sources := []sourceFile{{path: path, content: primary, original: cloneYAMLNode(primaryDoc.Content[0]), root: primaryDoc.Content[0], isPrimary: true}}
 	merged := cloneYAMLNode(primaryDoc.Content[0])
 	for _, dropin := range dropins {
 		data, readErr := os.ReadFile(dropin)
@@ -38,12 +40,16 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 			log.Printf("config: secret migration skipped for %s: invalid YAML", dropin)
 			return primary
 		}
-		sources = append(sources, sourceFile{path: dropin, root: document.Content[0]})
+		sources = append(sources, sourceFile{path: dropin, content: data, original: cloneYAMLNode(document.Content[0]), root: document.Content[0]})
 		mergeConfigNodes(merged, document.Content[0], "", dropin, map[string]string{}, map[string]configSourceLocation{}, &[]configOverride{})
 	}
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
 	var secretDoc yaml.Node
+	var secretBytes []byte
+	secretExisted := false
 	if data, readErr := os.ReadFile(secretPath); readErr == nil {
+		secretExisted = true
+		secretBytes = data
 		if err := yaml.Unmarshal(data, &secretDoc); err != nil || len(secretDoc.Content) == 0 || secretDoc.Content[0].Kind != yaml.MappingNode {
 			log.Printf("config: secret migration skipped: existing secrets.yml is invalid")
 			return primary
@@ -55,6 +61,7 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		secretDoc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
 	secretRoot := secretDoc.Content[0]
+	originalSecretRoot := cloneYAMLNode(secretRoot)
 	combined := cloneYAMLNode(merged)
 	mergeConfigNodes(combined, secretRoot, "", secretPath, map[string]string{}, map[string]configSourceLocation{}, &[]configOverride{})
 	legacyDNS, legacyErr := prepareLegacyDNSCredentials(combined)
@@ -89,6 +96,17 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		log.Printf("config: secret migration skipped: %v", err)
 		return primary
 	}
+	for _, source := range sources {
+		found := extractConfigSecrets(source.root, &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, "")
+		if !found {
+			continue
+		}
+		info, statErr := os.Lstat(source.path)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o222 == 0 {
+			log.Printf("config: secret migration skipped because source %s cannot be rewritten safely", source.path)
+			return primary
+		}
+	}
 	mergeMissingConfigNodes(secretRoot, newSecrets)
 	if changedDNS && cfg.Server.Security.EncryptionKey != "" {
 		setConfigNode(secretRoot, "server.security.encryption_key", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: cfg.Server.Security.EncryptionKey})
@@ -109,53 +127,85 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		}
 		setConfigNode(secretRoot, "server.ssl.letsencrypt.dns_credentials", dnsDoc.Content[0])
 	}
-	encodedSecrets, err := yaml.Marshal(&secretDoc)
+	encodedSecrets, err := syncYAMLNodeBytes(secretBytes, originalSecretRoot, secretRoot, "")
 	if err != nil {
-		log.Printf("config: secret migration skipped: encode secrets: %v", err)
+		log.Printf("config: secret migration skipped: update secrets safely: %v", err)
 		return primary
 	}
-	if err := atomicPrivateWrite(secretPath, encodedSecrets); err != nil {
-		log.Printf("config: secret migration could not persist secrets.yml: %v", err)
+	if info, statErr := os.Lstat(secretPath); statErr == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o222 == 0 {
+			log.Printf("config: secret migration skipped because %s cannot be written safely", secretPath)
+			return primary
+		}
+	} else if !os.IsNotExist(statErr) {
+		log.Printf("config: secret migration skipped because %s cannot be inspected: %v", secretPath, statErr)
 		return primary
 	}
+	type sourceUpdate struct {
+		source  sourceFile
+		content []byte
+	}
+	updates := make([]sourceUpdate, 0, len(sources))
 	var newPrimary []byte
 	for _, source := range sources {
 		for _, providerPath := range []string{"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider"} {
 			moveLegacyNode(source.root, providerPath, "server.ssl.letsencrypt.dns_provider")
 		}
-		removed := removeConfigSecrets(source.root, "")
-		removed = removeLegacyNode(source.root, "server.ssl.dns01.credentials_encrypted") || removed
-		removed = removeLegacyNode(source.root, "server.ssl.letsencrypt.credentials_encrypted") || removed
-		if !removed {
+		removeConfigSecrets(source.root, "")
+		removeLegacyNode(source.root, "server.ssl.dns01.credentials_encrypted")
+		removeLegacyNode(source.root, "server.ssl.letsencrypt.credentials_encrypted")
+		if yamlNodesEqual(source.original, source.root) {
 			continue
 		}
 		pruneEmptyConfigMaps(source.root)
-		document := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{source.root}}
-		data, marshalErr := yaml.Marshal(document)
-		if marshalErr != nil {
-			log.Printf("config: could not rewrite secrets from %s: %v", source.path, marshalErr)
-			continue
+		data, updateErr := syncYAMLNodeBytes(source.content, source.original, source.root, "")
+		if updateErr != nil {
+			log.Printf("config: could not update secrets in %s without changing unrelated bytes: %v", source.path, updateErr)
+			return primary
 		}
-		writePath := source.path
-		if !source.isPrimary {
-			if info, statErr := os.Lstat(writePath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				resolved, resolveErr := filepath.EvalSymlinks(writePath)
-				if resolveErr != nil {
-					log.Printf("config: could not resolve secret-bearing drop-in %s: %v", writePath, resolveErr)
-					continue
-				}
-				writePath = resolved
-			}
-		}
+		updates = append(updates, sourceUpdate{source: source, content: data})
 		if source.isPrimary {
 			newPrimary = data
-			if err := backupAndWriteConfig(path, data); err != nil {
-				log.Printf("config: could not remove migrated secrets from %s: %v", path, err)
-				newPrimary = nil
-			}
-		} else if err := atomicConfigWrite(writePath, data); err != nil {
-			log.Printf("config: could not remove migrated secrets from %s: %v", writePath, err)
 		}
+	}
+	writeSources := func() ([]sourceUpdate, error) {
+		written := make([]sourceUpdate, 0, len(updates))
+		for _, update := range updates {
+			written = append(written, update)
+			if err := backupAndWriteConfig(update.source.path, update.content); err != nil {
+				return written, fmt.Errorf("write migrated source %s: %w", update.source.path, err)
+			}
+		}
+		return written, nil
+	}
+	rollbackSources := func(written []sourceUpdate) {
+		for index := len(written) - 1; index >= 0; index-- {
+			update := written[index]
+			if err := atomicConfigWrite(update.source.path, update.source.content); err != nil {
+				configurationMigrationDegraded.Store(true)
+				log.Printf("config: failed to restore %s after secret migration failure: %v", update.source.path, err)
+			}
+		}
+	}
+	written, err := writeSources()
+	if err != nil {
+		rollbackSources(written)
+		log.Printf("config: secret migration rolled back because a source could not be cleaned: %v", err)
+		return primary
+	}
+	if err := atomicPrivateWrite(secretPath, encodedSecrets); err != nil {
+		rollbackSources(written)
+		if secretExisted {
+			if restoreErr := atomicPrivateWrite(secretPath, secretBytes); restoreErr != nil {
+				configurationMigrationDegraded.Store(true)
+				log.Printf("config: failed to restore secrets.yml after migration failure: %v", restoreErr)
+			}
+		} else if removeErr := os.Remove(secretPath); removeErr != nil && !os.IsNotExist(removeErr) {
+			configurationMigrationDegraded.Store(true)
+			log.Printf("config: failed to remove secrets.yml after migration failure: %v", removeErr)
+		}
+		log.Printf("config: secret migration rolled back because secrets.yml could not be written: %v", err)
+		return primary
 	}
 	if newPrimary != nil {
 		return newPrimary

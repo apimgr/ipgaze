@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestPrepareConfigDropInDirectoryRenamesLegacyLayout(t *testing.T) {
@@ -162,7 +164,7 @@ func TestSetBooleanConfigValueUpdatesSupplyingFileAndKeepsComments(t *testing.T)
 		t.Fatal(err)
 	}
 	dropInPath := filepath.Join(dropInDir, "i2p.yml")
-	dropIn := []byte("server:\n  i2p:\n    enabled: false # operator note\n")
+	dropIn := []byte("# keep this header\nserver:\n  i2p:\n    enabled: false   # operator note\n  port: '8080' # retain quote and spacing\n# keep this footer\n")
 	if err := os.WriteFile(dropInPath, dropIn, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -176,8 +178,9 @@ func TestSetBooleanConfigValueUpdatesSupplyingFileAndKeepsComments(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(gotDropIn), "enabled: true # operator note") {
-		t.Fatalf("updated drop-in lost value or comment: %s", gotDropIn)
+	wantDropIn := "# keep this header\nserver:\n  i2p:\n    enabled: true   # operator note\n  port: '8080' # retain quote and spacing\n# keep this footer\n"
+	if string(gotDropIn) != wantDropIn {
+		t.Fatalf("updated drop-in changed unrelated bytes:\n got: %q\nwant: %q", gotDropIn, wantDropIn)
 	}
 	gotBase, err := os.ReadFile(path)
 	if err != nil {
@@ -185,6 +188,161 @@ func TestSetBooleanConfigValueUpdatesSupplyingFileAndKeepsComments(t *testing.T)
 	}
 	if string(gotBase) != string(base) {
 		t.Fatalf("base configuration changed: got %q, want %q", gotBase, base)
+	}
+}
+
+func TestSetConfigValueAddsDefaultSettingWithoutReformatting(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	base := []byte("# first\nserver:\n  port: '8080'  # keep\nweb: {}\n# last\n")
+	if err := os.WriteFile(path, base, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatalf("load configuration: %v", err)
+	}
+	if err := SetConfigValue(dir, "server.mode", "debug"); err != nil {
+		t.Fatalf("add default-backed setting: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# first\nserver:\n  port: '8080'  # keep\n  mode: debug\nweb: {}\n# last\n"
+	if string(got) != want {
+		t.Fatalf("adding setting changed unrelated bytes:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestSetConfigValueExpandsEmptyInlineMapping(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server: {} # keep this note\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatalf("load configuration: %v", err)
+	}
+	if err := SetConfigValue(dir, "server.mode", "debug"); err != nil {
+		t.Fatalf("add setting to inline mapping: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "server:  # keep this note\n  mode: debug\n"; string(got) != want {
+		t.Fatalf("expanded inline mapping = %q, want %q", got, want)
+	}
+}
+
+func TestSyncYAMLNodeBytesExpandsEmptyInlineParentAtCorrectDepth(t *testing.T) {
+	content := []byte("# header\nserver: {} # preserve note\n")
+	var document yaml.Node
+	if err := yaml.Unmarshal(content, &document); err != nil {
+		t.Fatal(err)
+	}
+	original := cloneYAMLNode(document.Content[0])
+	updated := cloneYAMLNode(document.Content[0])
+	setConfigNode(updated, "server.security.encryption_key", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "encoded-key"})
+	got, err := syncYAMLNodeBytes(content, original, updated, "")
+	if err != nil {
+		t.Fatalf("sync inline mapping: %v", err)
+	}
+	want := "# header\nserver:  # preserve note\n  security:\n    encryption_key: encoded-key\n"
+	if string(got) != want {
+		t.Fatalf("expanded inline mapping = %q, want %q", got, want)
+	}
+}
+
+func TestMigrateLegacySecretsPreservesUnchangedYAMLBytes(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "server.yml")
+	original := "# preserve header\nserver:\n  token: legacy-token # removed secret\n  security:\n    encryption_key: legacy-key # removed key\n    unrelated: keep  # preserve spacing\n  port: \"8080\"   # preserve port\n# preserve footer\n"
+	if err := os.WriteFile(configPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(dir, "secrets.yml")
+	existingSecrets := "# secrets header\nserver:\n  metrics:\n    custom: keep  # preserve secret formatting\n# secrets footer\n"
+	if err := os.WriteFile(secretPath, []byte(existingSecrets), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleaned, err := migrateLegacySecrets(configPath, []byte(original))
+	if err != nil {
+		t.Fatalf("migrate legacy secrets: %v", err)
+	}
+	wantConfig := "# preserve header\nserver:\n  security:\n    unrelated: keep  # preserve spacing\n  port: \"8080\"   # preserve port\n# preserve footer\n"
+	if string(cleaned) != wantConfig {
+		t.Fatalf("cleaned config = %q, want %q", cleaned, wantConfig)
+	}
+	storedConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(storedConfig) != wantConfig {
+		t.Fatalf("persisted config = %q, want %q", storedConfig, wantConfig)
+	}
+	storedSecrets, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"# secrets header", "custom: keep  # preserve secret formatting", "token: legacy-token", "encryption_key: legacy-key", "encryption_key_version:", "# secrets footer"} {
+		if !strings.Contains(string(storedSecrets), expected) {
+			t.Errorf("secrets.yml lost %q: %s", expected, storedSecrets)
+		}
+	}
+}
+
+func TestMigrateConfiguredSecretsPreservesUnchangedFilesAndBackups(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "server.yml")
+	primary := []byte("# primary header\nserver:\n  port: \"8080\"   # keep spacing\n  token: operator-token # move this value\n# primary footer\n")
+	if err := os.WriteFile(configPath, primary, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropinPath := filepath.Join(dropinDir, "10-mail.yml")
+	dropin := []byte("# drop-in header\nserver:\n  notifications:\n    email:\n      smtp:\n        password: mail-password # move this value\n  branding:\n    title: 'custom title'  # keep quote and spaces\n# drop-in footer\n")
+	if err := os.WriteFile(dropinPath, dropin, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = migrateConfiguredSecrets(configPath, primary)
+	wantPrimary := "# primary header\nserver:\n  port: \"8080\"   # keep spacing\n# primary footer\n"
+	wantDropin := "# drop-in header\nserver:\n  branding:\n    title: 'custom title'  # keep quote and spaces\n# drop-in footer\n"
+	for path, want := range map[string]string{configPath: wantPrimary, dropinPath: wantDropin} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("migrated %s = %q, want %q", path, got, want)
+		}
+		backup, err := os.ReadFile(path + ".bak")
+		if err != nil {
+			t.Fatalf("read backup for %s: %v", path, err)
+		}
+		original := primary
+		if path == dropinPath {
+			original = dropin
+		}
+		if string(backup) != string(original) {
+			t.Errorf("backup for %s is not byte-for-byte original", path)
+		}
+	}
+	secrets, err := os.ReadFile(filepath.Join(dir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"operator-token", "mail-password"} {
+		if !strings.Contains(string(secrets), secret) {
+			t.Errorf("secrets.yml missing migrated value %q", secret)
+		}
 	}
 }
 
@@ -209,6 +367,37 @@ func TestSetConfigValueUpdatesSupplyingFile(t *testing.T) {
 	}
 	if !strings.Contains(string(got), "mode: debug") {
 		t.Fatalf("mode was not updated: %s", got)
+	}
+}
+
+func TestMigrateConfiguredSecretsDoesNotWriteSecretsWhenSourceBackupFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	content := []byte("# preserve\nserver:\n  token: operator-token # move me\n  port: 8080\n")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "backup-target")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path+".bak"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := migrateConfiguredSecrets(path, content)
+	if string(got) != string(content) {
+		t.Fatalf("failed migration changed returned source: %q", got)
+	}
+	stored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stored) != string(content) {
+		t.Fatalf("failed migration changed source file: %q", stored)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets.yml")); !os.IsNotExist(err) {
+		t.Fatalf("failed source cleanup persisted secrets.yml; err=%v", err)
 	}
 }
 

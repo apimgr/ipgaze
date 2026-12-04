@@ -377,7 +377,10 @@ func ReencryptSecurityReportsTx(ctx context.Context, tx *sql.Tx, oldKey, newKey 
 	for _, report := range reports {
 		plain, err := DecryptWithSecret(oldKey, report.ciphertext, "security-reports")
 		if err != nil {
-			return fmt.Errorf("security: decrypt report %s during key rotation: %w", report.trackingID, err)
+			if _, nextErr := DecryptWithSecret(newKey, report.ciphertext, "security-reports"); nextErr != nil {
+				return fmt.Errorf("security: decrypt report %s during key rotation: %w", report.trackingID, nextErr)
+			}
+			continue
 		}
 		ciphertext, err := EncryptWithSecret(newKey, plain, "security-reports")
 		if err != nil {
@@ -414,7 +417,10 @@ func ReencryptSecurityReportsTx(ctx context.Context, tx *sql.Tx, oldKey, newKey 
 	for _, contact := range contacts {
 		plain, err := DecryptWithSecret(oldKey, contact.ciphertext, "security-report-contact")
 		if err != nil {
-			return fmt.Errorf("security: decrypt contact for report %s during key rotation: %w", contact.trackingID, err)
+			if _, nextErr := DecryptWithSecret(newKey, contact.ciphertext, "security-report-contact"); nextErr != nil {
+				return fmt.Errorf("security: decrypt contact for report %s during key rotation: %w", contact.trackingID, nextErr)
+			}
+			continue
 		}
 		ciphertext, err := EncryptWithSecret(newKey, plain, "security-report-contact")
 		if err != nil {
@@ -449,7 +455,10 @@ func ReencryptSecurityReportsTx(ctx context.Context, tx *sql.Tx, oldKey, newKey 
 	for _, credit := range credits {
 		name, err := DecryptSecurityCredit(oldKey, credit.ciphertext)
 		if err != nil {
-			return fmt.Errorf("security: decrypt credit for key rotation: %w", err)
+			if _, nextErr := DecryptSecurityCredit(newKey, credit.ciphertext); nextErr != nil {
+				return fmt.Errorf("security: decrypt credit for key rotation: %w", nextErr)
+			}
+			continue
 		}
 		encrypted, err := EncryptSecurityCredit(newKey, name)
 		if err != nil {
@@ -460,6 +469,156 @@ func ReencryptSecurityReportsTx(ctx context.Context, tx *sql.Tx, oldKey, newKey 
 		}
 	}
 	return nil
+}
+
+// RotateEncryptionKeyData atomically records the wrapped previous key and
+// re-encrypts all database values that use the server AES key. Re-running it
+// with the same staged key is safe after an interrupted file activation.
+func RotateEncryptionKeyData(db *dbstore.Store, oldKey, newKey []byte, now time.Time) error {
+	if db == nil || len(oldKey) != 32 || len(newKey) != 32 {
+		return errors.New("security: invalid encryption key rotation input")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), reportReencryptionTimeout)
+	defer cancel()
+	until := now.UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339Nano)
+	updatedAt := now.UTC().Format(time.RFC3339Nano)
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		var previousEncoded string
+		previousErr := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = 'encryption_key_previous'`).Scan(&previousEncoded)
+		if previousErr != nil && !errors.Is(previousErr, sql.ErrNoRows) {
+			return fmt.Errorf("security: read previous encryption key: %w", previousErr)
+		}
+		if previousErr == nil {
+			var previousUntil string
+			if err := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = 'encryption_key_previous_until'`).Scan(&previousUntil); err != nil {
+				return fmt.Errorf("security: read previous encryption key expiry: %w", err)
+			}
+			expires, parseErr := time.Parse(time.RFC3339Nano, previousUntil)
+			if parseErr != nil {
+				return fmt.Errorf("security: parse previous encryption key expiry: %w", parseErr)
+			}
+			if !now.Before(expires) {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name IN ('encryption_key_previous', 'encryption_key_previous_until')`); err != nil {
+					return fmt.Errorf("security: retire expired previous encryption key: %w", err)
+				}
+				previousErr = sql.ErrNoRows
+			} else {
+				wrapped, decodeErr := base64.StdEncoding.DecodeString(previousEncoded)
+				if decodeErr != nil {
+					return fmt.Errorf("security: decode previous encryption key: %w", decodeErr)
+				}
+				previous, decryptErr := DecryptWithSecret(newKey, wrapped, "app-secrets:encryption_key_previous")
+				if decryptErr != nil || !hmac.Equal(previous, oldKey) {
+					return errors.New("security: an earlier encryption key rotation is still active")
+				}
+			}
+		}
+		if errors.Is(previousErr, sql.ErrNoRows) {
+			wrapped, encryptErr := EncryptWithSecret(newKey, oldKey, "app-secrets:encryption_key_previous")
+			if encryptErr != nil {
+				return fmt.Errorf("security: wrap previous encryption key: %w", encryptErr)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name, value, updated_at) VALUES('encryption_key_previous', ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, base64.StdEncoding.EncodeToString(wrapped), updatedAt); err != nil {
+				return fmt.Errorf("security: save previous encryption key: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name, value, updated_at) VALUES('encryption_key_previous_until', ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, until, updatedAt); err != nil {
+				return fmt.Errorf("security: save previous encryption key expiry: %w", err)
+			}
+		}
+		if err := ReencryptSecurityReportsTx(ctx, tx, oldKey, newKey); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+db.APITokenIDColumn()+`, token_enc FROM api_tokens`)
+		if err != nil {
+			return fmt.Errorf("security: read owner tokens for key rotation: %w", err)
+		}
+		type tokenRecord struct{ id, ciphertext string }
+		var tokens []tokenRecord
+		for rows.Next() {
+			var token tokenRecord
+			if err := rows.Scan(&token.id, &token.ciphertext); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("security: scan owner token for key rotation: %w", err)
+			}
+			tokens = append(tokens, token)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("security: iterate owner tokens for key rotation: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("security: close owner tokens for key rotation: %w", err)
+		}
+		for _, token := range tokens {
+			ciphertext, err := base64.StdEncoding.DecodeString(token.ciphertext)
+			if err != nil {
+				return fmt.Errorf("security: decode owner token %s during key rotation: %w", token.id, err)
+			}
+			plain, err := DecryptWithSecret(oldKey, ciphertext, "api_tokens")
+			if err != nil {
+				if _, nextErr := DecryptWithSecret(newKey, ciphertext, "api_tokens"); nextErr != nil {
+					return fmt.Errorf("security: decrypt owner token %s during key rotation: %w", token.id, nextErr)
+				}
+				continue
+			}
+			reencrypted, err := EncryptWithSecret(newKey, plain, "api_tokens")
+			if err != nil {
+				return fmt.Errorf("security: encrypt owner token %s during key rotation: %w", token.id, err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET token_enc = ? WHERE `+db.APITokenIDColumn()+` = ?`, base64.StdEncoding.EncodeToString(reencrypted), token.id); err != nil {
+				return fmt.Errorf("security: update owner token %s during key rotation: %w", token.id, err)
+			}
+		}
+		return nil
+	})
+}
+
+// HasPreviousEncryptionKey reports whether a prior rotation remains within its
+// grace period and retires both grace rows after they expire.
+func HasPreviousEncryptionKey(db *dbstore.Store) (bool, error) {
+	if db == nil {
+		return false, errors.New("security: database is unavailable")
+	}
+	return hasPreviousEncryptionKeyAt(db, time.Now().UTC())
+}
+
+func hasPreviousEncryptionKeyAt(db *dbstore.Store, now time.Time) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), reportReencryptionTimeout)
+	defer cancel()
+	active := false
+	err := db.Write(ctx, func(tx *sql.Tx) error {
+		var previousEncoded, previousUntil string
+		previousErr := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = 'encryption_key_previous'`).Scan(&previousEncoded)
+		if previousErr != nil && !errors.Is(previousErr, sql.ErrNoRows) {
+			return fmt.Errorf("security: inspect previous encryption key: %w", previousErr)
+		}
+		untilErr := tx.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = 'encryption_key_previous_until'`).Scan(&previousUntil)
+		if untilErr != nil && !errors.Is(untilErr, sql.ErrNoRows) {
+			return fmt.Errorf("security: inspect previous encryption key expiry: %w", untilErr)
+		}
+		if errors.Is(previousErr, sql.ErrNoRows) && errors.Is(untilErr, sql.ErrNoRows) {
+			return nil
+		}
+		if errors.Is(previousErr, sql.ErrNoRows) || errors.Is(untilErr, sql.ErrNoRows) {
+			return errors.New("security: previous encryption key grace rows are incomplete")
+		}
+		expires, err := time.Parse(time.RFC3339Nano, previousUntil)
+		if err != nil {
+			return fmt.Errorf("security: parse previous encryption key expiry: %w", err)
+		}
+		if now.Before(expires) {
+			active = true
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_secrets WHERE name IN ('encryption_key_previous', 'encryption_key_previous_until')`); err != nil {
+			return fmt.Errorf("security: retire expired previous encryption key: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return active, nil
 }
 
 // UpdateSecurityReportTriage changes only canonical triage fields; encrypted

@@ -954,6 +954,25 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		serverDB = dbConn
 		activeServerDB.Store(dbConn)
 	}
+	stagedKey, stagedVersion, staged, stageErr := config.LoadStagedEncryptionKey()
+	if stageErr != nil {
+		markStartupDatabaseFailure(fmt.Errorf("inspect staged encryption key rotation: %w", stageErr))
+	} else if staged {
+		if serverDB == nil || serverDB.OfflineReadOnly() {
+			markStartupDatabaseFailure(errors.New("staged encryption key rotation requires a writable database"))
+		} else {
+			if finishErr := finishStagedEncryptionKeyRotation(serverDB, cfg, stagedKey, stagedVersion, logMgr); finishErr != nil {
+				markStartupDatabaseFailure(fmt.Errorf("resume staged encryption key rotation: %w", finishErr))
+			} else {
+				log.Printf("Resumed staged encryption key rotation")
+			}
+		}
+	}
+	if serverDB != nil && !serverDB.OfflineReadOnly() {
+		if _, err := security.HasPreviousEncryptionKey(serverDB); err != nil {
+			markStartupDatabaseFailure(fmt.Errorf("retire expired encryption key grace rows: %w", err))
+		}
+	}
 	if serverDB != nil && !serverDB.OfflineReadOnly() {
 		if err := config.ImportLegacyDatabaseSecrets(serverDB, configPath); err != nil {
 			markStartupDatabaseFailure(fmt.Errorf("import legacy database secrets: %w", err))
@@ -4448,80 +4467,100 @@ func rotateInstallationSecret(conn *db.Store, configDir string, logMgr *applog.M
 // reports, keeps the previous key valid for a 30-day grace window, and saves
 // the updated configuration.
 func rotateEncryptionKey(conn *db.Store, configDir string, cfg *config.AppConfig, logMgr *applog.Manager) {
-	oldKeyB64 := cfg.Server.Security.EncryptionKey
-	oldKey, err := base64.StdEncoding.DecodeString(oldKeyB64)
-	if err != nil {
-		log.Printf("secret rotate encryption_key: decode current key: %v", err)
+	if logMgr == nil {
+		log.Printf("secret rotate encryption_key: audit log manager is unavailable")
 		os.Exit(exSoftware)
 	}
-
-	newKeyB64, err := generateEncryptionKey()
+	newKeyB64, version, staged, err := config.LoadStagedEncryptionKey()
 	if err != nil {
-		log.Printf("secret rotate encryption_key: generate: %v", err)
-		os.Exit(exSoftware)
-	}
-	newKey, err := base64.StdEncoding.DecodeString(newKeyB64)
-	if err != nil {
-		log.Printf("secret rotate encryption_key: decode new key: %v", err)
-		os.Exit(exSoftware)
-	}
-
-	reencryptedDNS, err := config.ReencryptDNSCredentials(
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values, oldKey, newKey)
-	if err != nil {
-		log.Printf("secret rotate encryption_key: re-encrypt dns_credentials: %v", err)
-		os.Exit(exSoftware)
-	}
-	oldPreviousKey := cfg.Server.Security.PreviousEncryptionKey
-	oldPreviousUntil := cfg.Server.Security.PreviousEncryptionKeyUntil
-	oldDNSCredentials := make(map[string]string, len(cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values))
-	for name, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values {
-		oldDNSCredentials[name] = value
-	}
-	cfg.Server.Security.PreviousEncryptionKey = oldKeyB64
-	cfg.Server.Security.PreviousEncryptionKeyUntil = time.Now().Add(30 * 24 * time.Hour).Unix()
-	cfg.Server.Security.EncryptionKey = newKeyB64
-	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = reencryptedDNS
-	if err := config.SaveGeneratedEncryptionKey(); err != nil {
-		cfg.Server.Security.EncryptionKey = oldKeyB64
-		cfg.Server.Security.PreviousEncryptionKey = oldPreviousKey
-		cfg.Server.Security.PreviousEncryptionKeyUntil = oldPreviousUntil
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNSCredentials
-		log.Printf("secret rotate encryption_key: save secrets: %v", err)
+		log.Printf("secret rotate encryption_key: read staged key: %v", err)
 		os.Exit(exIoErr)
 	}
-
-	if err := config.SaveConfigToFile(); err != nil {
-		cfg.Server.Security.EncryptionKey = oldKeyB64
-		cfg.Server.Security.PreviousEncryptionKey = oldPreviousKey
-		cfg.Server.Security.PreviousEncryptionKeyUntil = oldPreviousUntil
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNSCredentials
-		_ = config.SaveGeneratedEncryptionKey()
-		log.Printf("secret rotate encryption_key: save config: %v", err)
+	if !staged {
+		previousExists, previousErr := security.HasPreviousEncryptionKey(conn)
+		if previousErr != nil {
+			log.Printf("secret rotate encryption_key: inspect previous key: %v", previousErr)
+			os.Exit(exSoftware)
+		}
+		if previousExists {
+			log.Printf("secret rotate encryption_key: a previous key is still within its grace lifecycle")
+			os.Exit(exSoftware)
+		}
+		currentVersion := cfg.Server.Security.EncryptionKeyVersion
+		if currentVersion == "" {
+			currentVersion = "1"
+		}
+		versionNumber, versionErr := strconv.ParseUint(currentVersion, 10, 32)
+		if versionErr != nil || versionNumber == uint64(^uint32(0)) {
+			log.Printf("secret rotate encryption_key: invalid encryption key version")
+			os.Exit(exSoftware)
+		}
+		version = strconv.FormatUint(versionNumber+1, 10)
+		newKeyB64, err = generateEncryptionKey()
+		if err != nil {
+			log.Printf("secret rotate encryption_key: generate: %v", err)
+			os.Exit(exSoftware)
+		}
+	}
+	if err := finishStagedEncryptionKeyRotation(conn, cfg, newKeyB64, version, logMgr); err != nil {
+		log.Printf("secret rotate encryption_key: finish rotation: %v", err)
 		os.Exit(exIoErr)
-	}
-	if err := security.ReencryptSecurityReports(conn, oldKey, newKey); err != nil {
-		cfg.Server.Security.EncryptionKey = oldKeyB64
-		cfg.Server.Security.PreviousEncryptionKey = oldPreviousKey
-		cfg.Server.Security.PreviousEncryptionKeyUntil = oldPreviousUntil
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNSCredentials
-		if restoreErr := config.SaveGeneratedEncryptionKey(); restoreErr != nil {
-			log.Printf("secret rotate encryption_key: restore generated secret after database failure: %v", restoreErr)
-		}
-		if restoreErr := config.SaveConfigToFile(); restoreErr != nil {
-			log.Printf("secret rotate encryption_key: restore config after database failure: %v", restoreErr)
-		}
-		log.Printf("secret rotate encryption_key: re-encrypt security reports: %v", err)
-		os.Exit(exSoftware)
-	}
-	if logMgr != nil {
-		logMgr.WriteAuditEvent("", "security.encryption_key_rotated", "security", "warn", "success", "", map[string]any{
-			"grace_period": "30d",
-		})
 	}
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_encryption_rotated"))
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_dns_reencrypted"))
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_encryption_grace"))
+}
+
+func finishStagedEncryptionKeyRotation(conn *db.Store, cfg *config.AppConfig, newKeyB64, version string, logMgr *applog.Manager) error {
+	if conn == nil || conn.OfflineReadOnly() {
+		return errors.New("database is unavailable or read-only")
+	}
+	if logMgr == nil {
+		return errors.New("audit log manager is unavailable")
+	}
+	oldKeyB64 := cfg.Server.Security.EncryptionKey
+	oldKey, err := base64.StdEncoding.DecodeString(oldKeyB64)
+	if err != nil || len(oldKey) != 32 {
+		return errors.New("current encryption key is invalid")
+	}
+	newKey, err := base64.StdEncoding.DecodeString(newKeyB64)
+	if err != nil || len(newKey) != 32 || version == "" {
+		return errors.New("staged encryption key is invalid")
+	}
+	if subtle.ConstantTimeCompare(oldKey, newKey) == 1 {
+		return errors.New("staged encryption key matches the active key")
+	}
+	oldVersion := cfg.Server.Security.EncryptionKeyVersion
+	oldDNS := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values
+	reencryptedDNS, err := config.ReencryptDNSCredentials(oldDNS, oldKey, newKey)
+	if err != nil {
+		return fmt.Errorf("re-encrypt DNS credentials: %w", err)
+	}
+	cfg.Server.Security.EncryptionKey = newKeyB64
+	cfg.Server.Security.EncryptionKeyVersion = version
+	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = reencryptedDNS
+	if err := config.StageEncryptionKeyRotation(newKeyB64, version); err != nil {
+		cfg.Server.Security.EncryptionKey = oldKeyB64
+		cfg.Server.Security.EncryptionKeyVersion = oldVersion
+		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		return fmt.Errorf("stage secrets file: %w", err)
+	}
+	if err := security.RotateEncryptionKeyData(conn, oldKey, newKey, time.Now()); err != nil {
+		cfg.Server.Security.EncryptionKey = oldKeyB64
+		cfg.Server.Security.EncryptionKeyVersion = oldVersion
+		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		return fmt.Errorf("re-encrypt database values: %w", err)
+	}
+	if err := config.ActivateStagedEncryptionKey(); err != nil {
+		cfg.Server.Security.EncryptionKey = oldKeyB64
+		cfg.Server.Security.EncryptionKeyVersion = oldVersion
+		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		return fmt.Errorf("activate staged secrets file: %w", err)
+	}
+	logMgr.WriteAuditEvent("", "security.encryption_key_rotated", "security", "warn", "success", "", map[string]any{
+		"grace_period": "30d",
+	})
+	return nil
 }
 
 func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *config.AppConfig) {

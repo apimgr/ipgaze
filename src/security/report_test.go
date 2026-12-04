@@ -2,6 +2,7 @@ package security
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -141,8 +142,98 @@ func TestReencryptSecurityReports(t *testing.T) {
 	if _, err := DecryptSecurityCredit(oldKey, rotatedCredit); err == nil {
 		t.Fatal("rotated credit remained decryptable with old key")
 	}
-	if err := ReencryptSecurityReports(db, oldKey, newKey); err == nil {
-		t.Fatal("rotation accepted a report that could not be decrypted with the old key")
+	if err := ReencryptSecurityReports(db, oldKey, newKey); err != nil {
+		t.Fatalf("resumed rotation failed on already re-encrypted report: %v", err)
+	}
+}
+
+func TestRotateEncryptionKeyDataIsResumableAndReencryptsTokens(t *testing.T) {
+	db := openMemDB(t)
+	defer func() { _ = db.Close() }()
+	oldKey := bytes.Repeat([]byte{3}, 32)
+	newKey := bytes.Repeat([]byte{4}, 32)
+	plainToken := []byte("own_0123456789abcdefghijklmnopqrstuv")
+	tokenCiphertext, err := EncryptWithSecret(oldKey, plainToken, "api_tokens")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO owners(id) VALUES('rotation-owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO api_tokens(id, owner_id, kind, token_hash, token_prefix, token_last4, token_enc)
+		VALUES('rotation-token', 'rotation-owner', 'primary', 'hash', 'own_0123456789', 'qrst', ?)`, base64.StdEncoding.EncodeToString(tokenCiphertext)); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("private report data")
+	bodyCiphertext, err := EncryptWithSecret(oldKey, body, "security-reports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := StoreSecurityReport(db, SecurityReportMetadata{
+		TrackingID: "sec_key_rotation", Ciphertext: bodyCiphertext, Encryption: "aes-256-gcm", Severity: "high",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotatedAt := time.Now().UTC()
+	if err := RotateEncryptionKeyData(db, oldKey, newKey, rotatedAt); err != nil {
+		t.Fatalf("rotate encrypted data: %v", err)
+	}
+	var storedToken string
+	if err := db.QueryRow(`SELECT token_enc FROM api_tokens WHERE id = 'rotation-token'`).Scan(&storedToken); err != nil {
+		t.Fatal(err)
+	}
+	storedBytes, err := base64.StdEncoding.DecodeString(storedToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decryptedToken, err := DecryptWithSecret(newKey, storedBytes, "api_tokens")
+	if err != nil || !bytes.Equal(decryptedToken, plainToken) {
+		t.Fatalf("re-encrypted token = %q, %v", decryptedToken, err)
+	}
+	if err := RotateEncryptionKeyData(db, oldKey, newKey, rotatedAt.Add(time.Minute)); err != nil {
+		t.Fatalf("resume rotation: %v", err)
+	}
+	var wrappedPrevious string
+	if err := db.QueryRow(`SELECT value FROM app_secrets WHERE name = 'encryption_key_previous'`).Scan(&wrappedPrevious); err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := base64.StdEncoding.DecodeString(wrappedPrevious)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, err := DecryptWithSecret(newKey, wrapped, "app-secrets:encryption_key_previous")
+	if err != nil || !bytes.Equal(previous, oldKey) {
+		t.Fatalf("wrapped old key = %x, %v", previous, err)
+	}
+}
+
+func TestHasPreviousEncryptionKeyRetiresExpiredRowsAndAllowsRotation(t *testing.T) {
+	db := openMemDB(t)
+	defer func() { _ = db.Close() }()
+	oldKey := bytes.Repeat([]byte{5}, 32)
+	newKey := bytes.Repeat([]byte{6}, 32)
+	thirdKey := bytes.Repeat([]byte{7}, 32)
+	rotatedAt := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if err := RotateEncryptionKeyData(db, oldKey, newKey, rotatedAt); err != nil {
+		t.Fatalf("first rotation: %v", err)
+	}
+	active, err := hasPreviousEncryptionKeyAt(db, rotatedAt.Add(29*24*time.Hour))
+	if err != nil || !active {
+		t.Fatalf("previous key active before expiry = %v, %v; want true", active, err)
+	}
+	active, err = hasPreviousEncryptionKeyAt(db, rotatedAt.Add(31*24*time.Hour))
+	if err != nil || active {
+		t.Fatalf("previous key active after expiry = %v, %v; want false", active, err)
+	}
+	var remaining int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name IN ('encryption_key_previous', 'encryption_key_previous_until')`).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expired grace rows remaining = %d, want 0", remaining)
+	}
+	if err := RotateEncryptionKeyData(db, newKey, thirdKey, rotatedAt.Add(31*24*time.Hour)); err != nil {
+		t.Fatalf("rotation after grace expiry: %v", err)
 	}
 }
 

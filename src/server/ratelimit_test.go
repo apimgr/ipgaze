@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"math"
@@ -14,8 +15,54 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
+	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
+
+func rateLimitDBWindow(db *dbstore.Store, key string, now time.Time, window time.Duration, threshold int, add bool) (count int64, start time.Time, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = db.Write(ctx, func(tx *sql.Tx) error {
+		count, start, err = rateLimitDBWindowTx(tx, key, now, window, threshold, add)
+		return err
+	})
+	return count, start, err
+}
+
+func rateLimitDBWindowTx(tx *sql.Tx, key string, now time.Time, window time.Duration, threshold int, add bool) (int64, time.Time, error) {
+	_ = threshold
+	windowSeconds := int64(window.Seconds())
+	if windowSeconds < 1 {
+		windowSeconds = 1
+	}
+	nowSeconds := now.Unix()
+	currentStart := nowSeconds - nowSeconds%windowSeconds
+	if _, err := tx.Exec(`INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at) VALUES(?, 0, 0, ?, ?) ON CONFLICT(key) DO NOTHING`, key, currentStart, nowSeconds); err != nil {
+		return 0, time.Time{}, err
+	}
+	var count, previousCount, start int64
+	if err := tx.QueryRow(`SELECT count, prev_count, window_start FROM rate_limits WHERE key = ?`, key).Scan(&count, &previousCount, &start); err != nil {
+		return 0, time.Time{}, err
+	}
+	if currentStart > start {
+		if currentStart-start >= 2*windowSeconds {
+			previousCount = 0
+		} else {
+			previousCount = count
+		}
+		count = 0
+		start = currentStart
+	}
+	if add {
+		count++
+	}
+	if _, err := tx.Exec(`UPDATE rate_limits SET count = ?, prev_count = ?, window_start = ?, updated_at = ? WHERE key = ?`, count, previousCount, start, nowSeconds, key); err != nil {
+		return 0, time.Time{}, err
+	}
+	elapsed := float64(nowSeconds-start) / float64(windowSeconds)
+	effective := float64(previousCount)*(1-elapsed) + float64(count)
+	return int64(math.Ceil(effective)), time.Unix(start, 0), nil
+}
 
 type testRateLimitWindowCounter struct {
 	mu      sync.Mutex

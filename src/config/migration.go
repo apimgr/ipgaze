@@ -17,6 +17,7 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 		return content
 	}
 	root := document.Content[0]
+	originalRoot := cloneYAMLNode(root)
 	changed := false
 	move := func(oldPath, newPath string) { changed = moveLegacyNode(root, oldPath, newPath) || changed }
 	remove := func(keyPath string) { changed = removeLegacyNode(root, keyPath) || changed }
@@ -55,7 +56,7 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 		changed = moveLegacyContent(root, "server.pages."+page+".content", "server.branding.content."+page, "md", false) || changed
 	}
 	move("server.admin.email", "server.contact.admin.email")
-	move("server.admin.path", "server.admin_path")
+	remove("server.admin.path")
 	for _, key := range []string{"server.admin.password", "server.admin.token", "server.admin.username", "server.admin.two_factor"} {
 		remove(key)
 	}
@@ -97,14 +98,14 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 	}
 	if changed {
 		pruneEmptyConfigMaps(root)
-		migrated, err := yaml.Marshal(&document)
+		migrated, err := syncYAMLNodeBytes(content, originalRoot, root, "")
 		if err == nil {
 			if err := backupAndWriteConfig(path, migrated); err != nil {
 				log.Printf("config: legacy key migration for %s could not be persisted: %v", path, err)
 			}
 			return migrated
 		}
-		log.Printf("config: legacy key migration for %s could not be encoded: %v", path, err)
+		log.Printf("config: legacy key migration for %s could not be written safely: %v", path, err)
 	}
 	return content
 }
@@ -351,6 +352,16 @@ func removeLegacyNode(root *yaml.Node, path string) bool {
 }
 
 func backupAndWriteConfig(path string, content []byte) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("configuration source %s is not a regular file", path)
+	}
+	if info.Mode().Perm()&0o222 == 0 {
+		return fmt.Errorf("configuration source %s is read-only", path)
+	}
 	original, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -365,6 +376,13 @@ func backupAndWriteConfig(path string, content []byte) error {
 }
 
 func atomicConfigWrite(path string, content []byte) error {
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("configuration target %s is not a regular file", path)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	dir := filepath.Dir(path)
 	if err := ensureConfigFileDirectory(dir); err != nil {
 		return err

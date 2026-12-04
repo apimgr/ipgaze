@@ -574,8 +574,8 @@ func TestRotateInstallationSecret_ReencryptsPGPKey(t *testing.T) {
 
 // TestRotateEncryptionKey_RotatesAndPersists covers the encryption_key branch
 // of `--maintenance secret rotate` (AI.md PART 11 "Secret Rotation"): the key
-// must change, the previous key must be retained with a grace window, and
-// the result must be persisted to server.yml.
+// must change, the previous key must be wrapped in the database, and the
+// replacement must be activated from secrets.yml.
 func TestRotateEncryptionKey_RotatesAndPersists(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "server.yml")
 	cfg, err := config.LoadConfigFromFile(configPath)
@@ -587,16 +587,47 @@ func TestRotateEncryptionKey_RotatesAndPersists(t *testing.T) {
 	oldKeyB64 := base64.StdEncoding.EncodeToString(oldKey)
 	cfg.Server.Security.EncryptionKey = oldKeyB64
 
-	rotateEncryptionKey(openTestDB(t), t.TempDir(), cfg, nil)
+	conn := openTestDB(t)
+	auditDir := t.TempDir()
+	logMgr, err := applog.NewManager(auditDir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("create audit log manager: %v", err)
+	}
+	defer logMgr.Close()
+	rotateEncryptionKey(conn, t.TempDir(), cfg, logMgr)
+	auditBytes, err := os.ReadFile(filepath.Join(auditDir, "audit.log"))
+	if err != nil {
+		t.Fatalf("read rotation audit log: %v", err)
+	}
+	if !strings.Contains(string(auditBytes), `"event":"security.encryption_key_rotated"`) {
+		t.Fatalf("rotation audit event missing: %s", auditBytes)
+	}
 
 	if cfg.Server.Security.EncryptionKey == oldKeyB64 {
 		t.Fatal("encryption_key did not change after rotation")
 	}
-	if cfg.Server.Security.PreviousEncryptionKey != oldKeyB64 {
-		t.Errorf("previous_encryption_key = %q, want %q", cfg.Server.Security.PreviousEncryptionKey, oldKeyB64)
+	var wrappedPrevious, previousUntil string
+	if err := conn.QueryRow(`SELECT value FROM app_secrets WHERE name = 'encryption_key_previous'`).Scan(&wrappedPrevious); err != nil {
+		t.Fatalf("read wrapped previous key: %v", err)
 	}
-	if cfg.Server.Security.PreviousEncryptionKeyUntil <= time.Now().Unix() {
-		t.Error("previous_encryption_key_until is not in the future")
+	wrapped, err := base64.StdEncoding.DecodeString(wrappedPrevious)
+	if err != nil {
+		t.Fatalf("decode wrapped previous key: %v", err)
+	}
+	newKey, err := base64.StdEncoding.DecodeString(cfg.Server.Security.EncryptionKey)
+	if err != nil {
+		t.Fatalf("decode new key: %v", err)
+	}
+	previous, err := security.DecryptWithSecret(newKey, wrapped, "app-secrets:encryption_key_previous")
+	if err != nil || base64.StdEncoding.EncodeToString(previous) != oldKeyB64 {
+		t.Fatalf("wrapped previous key could not be recovered: %v", err)
+	}
+	if err := conn.QueryRow(`SELECT value FROM app_secrets WHERE name = 'encryption_key_previous_until'`).Scan(&previousUntil); err != nil {
+		t.Fatalf("read previous key expiry: %v", err)
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, previousUntil)
+	if err != nil || !deadline.After(time.Now()) {
+		t.Errorf("previous key expiry = %q, want a future timestamp", previousUntil)
 	}
 
 	reloaded, err := config.LoadConfigFromFile(configPath)
@@ -604,7 +635,50 @@ func TestRotateEncryptionKey_RotatesAndPersists(t *testing.T) {
 		t.Fatalf("reload config: %v", err)
 	}
 	if reloaded.Server.Security.EncryptionKey != cfg.Server.Security.EncryptionKey {
-		t.Error("rotated encryption_key was not persisted to server.yml")
+		t.Error("rotated encryption_key was not persisted to secrets.yml")
+	}
+	serverContents, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read server.yml: %v", err)
+	}
+	if strings.Contains(string(serverContents), "encryption_key") || strings.Contains(string(serverContents), oldKeyB64) {
+		t.Error("server.yml contains encryption-key rotation data")
+	}
+}
+
+func TestFinishStagedEncryptionKeyRotationAuditsStartupResume(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	cfg, err := config.LoadConfigFromFile(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	oldKey := make([]byte, 32)
+	newKey := bytes.Repeat([]byte{9}, 32)
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(oldKey)
+	newKeyB64 := base64.StdEncoding.EncodeToString(newKey)
+	if err := config.StageEncryptionKeyRotation(newKeyB64, "2"); err != nil {
+		t.Fatalf("stage startup rotation: %v", err)
+	}
+
+	conn := openTestDB(t)
+	auditDir := t.TempDir()
+	logMgr, err := applog.NewManager(auditDir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("create audit log manager: %v", err)
+	}
+	defer logMgr.Close()
+	if err := finishStagedEncryptionKeyRotation(conn, cfg, newKeyB64, "2", logMgr); err != nil {
+		t.Fatalf("resume staged rotation: %v", err)
+	}
+	auditBytes, err := os.ReadFile(filepath.Join(auditDir, "audit.log"))
+	if err != nil {
+		t.Fatalf("read rotation audit log: %v", err)
+	}
+	if !strings.Contains(string(auditBytes), `"event":"security.encryption_key_rotated"`) {
+		t.Fatalf("startup-resumed rotation audit event missing: %s", auditBytes)
+	}
+	if cfg.Server.Security.EncryptionKey != newKeyB64 {
+		t.Fatal("startup-resumed rotation did not activate the staged key")
 	}
 }
 
