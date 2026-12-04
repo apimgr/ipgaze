@@ -509,6 +509,40 @@ func TestValidateConfigPrivacyBounds(t *testing.T) {
 	}
 }
 
+func TestValidatePrivacyPolicyURLRejectsNetworkPathVariants(t *testing.T) {
+	defaults := DefaultConfig().Server.Privacy.Consent.Policy.URL
+	for _, value := range []string{
+		"//outside.example/path",
+		"/\\\\outside.example/path",
+		"/%5C%5Coutside.example/path",
+		"/%2F%2Foutside.example/path",
+		"https://user@outside.example/path",
+	} {
+		t.Run(value, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Server.Privacy.Consent.Policy.URL = value
+			validateConfig(cfg)
+			if got := cfg.Server.Privacy.Consent.Policy.URL; got != defaults {
+				t.Errorf("policy URL = %q, want safe default %q", got, defaults)
+			}
+		})
+	}
+}
+
+func TestValidateConfigPrivacyRejectsCredentialsInThirdPartyPolicyURL(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Privacy.ThirdParty.Services = []ThirdPartyService{{
+		Name: "untrusted", Purpose: "disclosure", DataSent: "metadata",
+		PolicyURL: "https://user@outside.example/privacy",
+	}}
+	validateConfig(cfg)
+	for _, service := range cfg.Server.Privacy.ThirdParty.Services {
+		if service.Name == "untrusted" {
+			t.Fatal("third-party policy URL with userinfo was accepted")
+		}
+	}
+}
+
 func TestDefaultConfig_WebSecurityAndAbuseDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Server.Pages.Contact.Captcha != "simple" {

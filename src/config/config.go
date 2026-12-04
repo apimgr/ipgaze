@@ -3671,8 +3671,10 @@ func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
 	parsedPolicy, policyErr := url.Parse(policyURL)
 	validPolicyURL := false
 	if policyErr == nil && parsedPolicy != nil {
-		relativePolicyURL := strings.HasPrefix(policyURL, "/") && !strings.HasPrefix(policyURL, "//") && parsedPolicy.Host == ""
-		absolutePolicyURL := parsedPolicy.Scheme == "https" && parsedPolicy.Host != ""
+		relativePolicyURL := strings.HasPrefix(policyURL, "/") && !strings.HasPrefix(policyURL, "//") &&
+			parsedPolicy.Scheme == "" && parsedPolicy.Host == "" && !strings.Contains(policyURL, "\\") &&
+			!strings.HasPrefix(parsedPolicy.Path, "//") && !strings.Contains(parsedPolicy.Path, "\\")
+		absolutePolicyURL := parsedPolicy.Scheme == "https" && parsedPolicy.Hostname() != "" && parsedPolicy.User == nil
 		validPolicyURL = relativePolicyURL || absolutePolicyURL
 	}
 	if !validPolicyURL {
@@ -3707,7 +3709,7 @@ func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
 			servicesInvalid = true
 		}
 		parsed, err := url.Parse(service.PolicyURL)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
 			servicesInvalid = true
 		}
 	}
