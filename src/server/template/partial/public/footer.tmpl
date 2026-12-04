@@ -5,7 +5,7 @@
   <p class="footer-onion">
     <a href="{{path "/server/help#tor-access"}}" aria-label="{{t .Lang "help.tor_access"}}">🧅</a>
     <code class="onion-address">{{.OnionAddress}}</code>
-    <button type="button" class="copy-btn" data-js-copy data-copy="{{.OnionAddress}}" aria-live="polite" aria-label="{{t .Lang "common.copy_onion_aria"}}">📋</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{.OnionAddress}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite" aria-label="{{t .Lang "common.copy_onion_aria"}}">📋</button>
   </p>
   {{ end }}
 
@@ -13,7 +13,7 @@
   <p class="footer-i2p">
     <a href="{{path "/server/help#i2p-access"}}" aria-label="{{t .Lang "help.i2p_access"}}">🔗</a>
     <code class="i2p-address">{{.I2PAddress}}</code>
-    <button type="button" class="copy-btn" data-js-copy data-copy="{{.I2PAddress}}" aria-live="polite" aria-label="{{t .Lang "common.copy_i2p_aria"}}">📋</button>
+    <button type="button" class="copy-btn" data-js-copy data-copy="{{.I2PAddress}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite" aria-label="{{t .Lang "common.copy_i2p_aria"}}">📋</button>
   </p>
   {{ end }}
 

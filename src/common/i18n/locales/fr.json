@@ -3,6 +3,9 @@
     "title": "{project_name} — votre IP publique",
     "description": "Consultez votre adresse IP publique et découvrez les informations réseau disponibles.",
     "sections": {
+      "lookup-result": {
+        "title": "Détails de votre IP"
+      },
       "lookup": {
         "title": "Options de recherche",
         "description": "Choisissez un format pour les données de votre IP publique ou explorez l’API.",
@@ -1942,7 +1945,7 @@
         "summary": "Obtenir toutes les informations IP (API v1)"
       },
       "v1_homepage": {
-        "description": "Renvoie le titre, la description et les sections localisés affichés sur la page d’accueil.",
+        "description": "Renvoie le titre, la description, les actions et les sections localisés affichés sur la page d’accueil.",
         "summary": "Obtenir le contenu d’accueil (API v1)"
       },
       "v1_ip": {

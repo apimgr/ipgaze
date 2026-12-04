@@ -3,6 +3,9 @@
     "title": "{project_name} — Ihre öffentliche IP",
     "description": "Rufen Sie Ihre öffentliche IP-Adresse ab und entdecken Sie verfügbare Netzwerkinformationen.",
     "sections": {
+      "lookup-result": {
+        "title": "Ihre IP-Details"
+      },
       "lookup": {
         "title": "Abrufoptionen",
         "description": "Wählen Sie ein Format für Ihre öffentlichen IP-Daten oder erkunden Sie die API.",
@@ -1942,7 +1945,7 @@
         "summary": "Vollständige IP-Informationen abrufen (API v1)"
       },
       "v1_homepage": {
-        "description": "Liefert den lokalisierten Titel, die Beschreibung und die Abschnitte der Startseite.",
+        "description": "Liefert den lokalisierten Titel, die Beschreibung, Aktionen und Abschnitte der Startseite.",
         "summary": "Startseiteninhalt abrufen (API v1)"
       },
       "v1_ip": {

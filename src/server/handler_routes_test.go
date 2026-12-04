@@ -155,10 +155,27 @@ func TestAPIV1HomepageReturnsCanonicalHomepageData(t *testing.T) {
 	if response.Data.Title == "" || response.Data.Description == "" {
 		t.Errorf("homepage title and description must be populated: %#v", response.Data)
 	}
-	if len(response.Data.Sections) != 1 || response.Data.Sections[0].ID != "lookup" {
-		t.Fatalf("homepage sections = %#v, want the lookup section", response.Data.Sections)
+	if response.Data.Actions == nil {
+		t.Fatal("homepage actions must be an array, including when empty")
 	}
-	if got := len(response.Data.Sections[0].Items); got != 3 {
+	if len(response.Data.Sections) != 2 || response.Data.Sections[0].ID != "lookup-result" || response.Data.Sections[0].Component != "Public IP lookup" {
+		t.Fatalf("homepage sections = %#v, want the lookup result component and lookup links", response.Data.Sections)
+	}
+	if response.Data.Sections[0].Items != nil {
+		t.Fatal("component homepage section must not include items")
+	}
+	var rawHomepage struct {
+		Data struct {
+			Sections []map[string]json.RawMessage `json:"sections"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(homepage), &rawHomepage); err != nil {
+		t.Fatalf("decode raw homepage section: %v", err)
+	}
+	if _, exists := rawHomepage.Data.Sections[0]["items"]; exists {
+		t.Fatal("component homepage section JSON must omit items")
+	}
+	if got := len(response.Data.Sections[1].Items); got != 3 {
 		t.Errorf("homepage lookup items = %d, want 3", got)
 	}
 

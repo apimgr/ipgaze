@@ -3,6 +3,9 @@
     "title": "{project_name} — 您的公网 IP",
     "description": "查询您的公网 IP 地址，并查看可用的网络信息。",
     "sections": {
+      "lookup-result": {
+        "title": "您的 IP 详细信息"
+      },
       "lookup": {
         "title": "查询选项",
         "description": "选择公网 IP 信息的格式，或浏览 API。",
@@ -1927,7 +1930,7 @@
         "summary": "获取完整 IP 信息（API v1）"
       },
       "v1_homepage": {
-        "description": "返回首页显示的本地化标题、描述和分区。",
+        "description": "返回首页显示的本地化标题、描述、操作和分区。",
         "summary": "获取首页内容（API v1）"
       },
       "v1_ip": {

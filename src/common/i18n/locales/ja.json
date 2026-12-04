@@ -3,6 +3,9 @@
     "title": "{project_name} — あなたのパブリック IP",
     "description": "パブリック IP アドレスを確認し、利用可能なネットワーク情報を調べます。",
     "sections": {
+      "lookup-result": {
+        "title": "IP の詳細"
+      },
       "lookup": {
         "title": "取得方法",
         "description": "パブリック IP 情報の形式を選択するか、API をご覧ください。",
@@ -1927,7 +1930,7 @@
         "summary": "IP情報一式を取得 (API v1)"
       },
       "v1_homepage": {
-        "description": "ホームページに表示されるローカライズ済みのタイトル、説明、セクションを返します。",
+        "description": "ホームページに表示されるローカライズ済みのタイトル、説明、アクション、セクションを返します。",
         "summary": "ホームページのコンテンツを取得 (API v1)"
       },
       "v1_ip": {

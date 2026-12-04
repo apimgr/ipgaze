@@ -19,7 +19,13 @@ func buildHomepageData(locale, projectName string) (model.HomepageData, error) {
 	data := model.HomepageData{
 		Title:       i18n.TranslateFormat(locale, "homepage.title", "project_name", projectName),
 		Description: i18n.Translate(locale, "homepage.description"),
+		Actions:     []model.HomepageAction{},
 		Sections: []model.HomepageSection{
+			{
+				ID:        "lookup-result",
+				Title:     i18n.Translate(locale, "homepage.sections.lookup-result.title"),
+				Component: "Public IP lookup",
+			},
 			{
 				ID:          "lookup",
 				Title:       i18n.Translate(locale, "homepage.sections.lookup.title"),
@@ -57,15 +63,49 @@ func validateHomepageData(data model.HomepageData) error {
 	if strings.TrimSpace(data.Title) == "" || strings.TrimSpace(data.Description) == "" {
 		return fmt.Errorf("homepage title and description are required")
 	}
+	if len(data.Actions) > 2 {
+		return fmt.Errorf("homepage supports at most two actions")
+	}
+	actionIDs := make(map[string]struct{}, len(data.Actions))
+	for index, action := range data.Actions {
+		if !homepageSlugPattern.MatchString(action.ID) {
+			return fmt.Errorf("homepage action ID %q is not a lowercase slug", action.ID)
+		}
+		if _, exists := actionIDs[action.ID]; exists {
+			return fmt.Errorf("homepage action ID %q is duplicated", action.ID)
+		}
+		actionIDs[action.ID] = struct{}{}
+		if strings.TrimSpace(action.Label) == "" {
+			return fmt.Errorf("homepage action %q label is required", action.ID)
+		}
+		if action.Primary && index != 0 {
+			return fmt.Errorf("only the first homepage action may be primary")
+		}
+		if err := validateHomepageURL(action.URL); err != nil {
+			return fmt.Errorf("homepage action %q URL: %w", action.ID, err)
+		}
+	}
 	sectionIDs := make(map[string]struct{}, len(data.Sections))
 	for _, section := range data.Sections {
 		if !homepageSlugPattern.MatchString(section.ID) {
 			return fmt.Errorf("homepage section ID %q is not a lowercase slug", section.ID)
 		}
+		if strings.TrimSpace(section.Title) == "" {
+			return fmt.Errorf("homepage section %q title is required", section.ID)
+		}
 		if _, exists := sectionIDs[section.ID]; exists {
 			return fmt.Errorf("homepage section ID %q is duplicated", section.ID)
 		}
 		sectionIDs[section.ID] = struct{}{}
+		if section.Component != "" {
+			if section.Component != "Public IP lookup" {
+				return fmt.Errorf("homepage component %q is not registered", section.Component)
+			}
+			if len(section.Items) > 0 {
+				return fmt.Errorf("homepage section %q cannot have both a component and items", section.ID)
+			}
+			continue
+		}
 		itemIDs := make(map[string]struct{}, len(section.Items))
 		for _, item := range section.Items {
 			if !homepageSlugPattern.MatchString(item.ID) {
@@ -75,6 +115,9 @@ func validateHomepageData(data model.HomepageData) error {
 				return fmt.Errorf("homepage item ID %q is duplicated in section %q", item.ID, section.ID)
 			}
 			itemIDs[item.ID] = struct{}{}
+			if strings.TrimSpace(item.Label) == "" {
+				return fmt.Errorf("homepage item %q label is required", item.ID)
+			}
 			if err := validateHomepageURL(item.URL); err != nil {
 				return fmt.Errorf("homepage item %q URL: %w", item.ID, err)
 			}

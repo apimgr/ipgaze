@@ -8,6 +8,10 @@
   text-align: center;
 }
 
+.site-footer > * {
+  margin-block: var(--space-1);
+}
+
 /* md */
 @media (min-width: 768px) {
   .site-footer {

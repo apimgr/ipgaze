@@ -132,6 +132,32 @@
   <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.many_rows"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr><tr><td>{{t .Lang "debug.components.two"}}</td><td>{{t .Lang "debug.components.pending"}}</td></tr><tr><td>{{t .Lang "debug.components.three"}}</td><td>{{t .Lang "debug.components.inactive"}}</td></tr></tbody></table></div>
 </section>
 
+<section class="section-card stack" aria-labelledby="gallery-ip-lookup">
+  <h2 id="gallery-ip-lookup">{{t .Lang "homepage.sections.lookup-result.title"}}</h2>
+  <div class="cluster">
+    <code class="copy-value" id="gallery-ip-address">203.0.113.42</code>
+    <button type="button" class="copy-btn" data-js-copy data-copy="203.0.113.42" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy_ip_aria"}}">
+      <span aria-hidden="true">⧉</span>
+      <span>{{t .Lang "common.copy"}}</span>
+    </button>
+  </div>
+  <div class="table-wrapper">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">{{t .Lang "index.column_field"}}</th>
+          <th scope="col">{{t .Lang "index.column_value"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">{{t .Lang "ip.address"}}</th><td>203.0.113.42</td></tr>
+        <tr><th scope="row">{{t .Lang "location.country"}}</th><td>Example</td></tr>
+        <tr><th scope="row">{{t .Lang "index.field_country_iso"}}</th><td>ZZ</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
 <section class="section-card" aria-labelledby="gallery-map-preview">
   <h2 id="gallery-map-preview">{{t .Lang "index.map_title"}}</h2>
   <div class="map-preview" data-map-status="loaded" role="img" aria-label="{{t .Lang "index.map_title"}}">

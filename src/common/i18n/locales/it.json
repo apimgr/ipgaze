@@ -3,6 +3,9 @@
     "title": "{project_name} — il tuo IP pubblico",
     "description": "Controlla il tuo indirizzo IP pubblico e scopri le informazioni di rete disponibili.",
     "sections": {
+      "lookup-result": {
+        "title": "Dettagli del tuo IP"
+      },
       "lookup": {
         "title": "Opzioni di ricerca",
         "description": "Scegli un formato per i dati del tuo IP pubblico o esplora l’API.",
@@ -1957,7 +1960,7 @@
         "summary": "Ottieni informazioni IP complete (API v1)"
       },
       "v1_homepage": {
-        "description": "Restituisce titolo, descrizione e sezioni localizzati mostrati nella pagina iniziale.",
+        "description": "Restituisce titolo, descrizione, azioni e sezioni localizzati mostrati nella pagina iniziale.",
         "summary": "Ottieni il contenuto iniziale (API v1)"
       },
       "v1_ip": {

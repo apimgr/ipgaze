@@ -6,140 +6,149 @@
       <header class="page-header text-center">
         <h1 class="page-title">{{.Homepage.Title}}</h1>
         <p class="page-lead">{{.Homepage.Description}}</p>
-      </header>
-      <section class="section-card stack" id="home-ip" aria-labelledby="home-ip-heading">
-        <h2 id="home-ip-heading">{{ t .Lang "ip.address" }}</h2>
+        {{if .Homepage.Actions}}
         <div class="cluster">
-            <code class="copy-value" id="ip-address">{{ .IP }}</code>
-            <button type="button" class="copy-btn" data-js-copy data-copy="{{ .IP }}" data-copied-label="{{ t .Lang "common.copied" }}" aria-label="{{ t .Lang "common.copy_ip_aria" }}">
-              <span aria-hidden="true">⧉</span>
-              <span>{{ t .Lang "common.copy" }}</span>
-            </button>
-          </div>
-          {{ if .IsTorHiddenService }}
-          <p class="alert alert-info">{{ t .Lang "index.tor_hidden_service_notice" }}</p>
-          {{ end }}
-      </section>
+          {{range .Homepage.Actions}}
+          <a class="btn {{if .Primary}}btn-primary{{else}}btn-secondary{{end}} btn-lg" id="homepage-action-{{.ID}}" href="{{.URL}}">{{.Label}}</a>
+          {{end}}
+        </div>
+        {{end}}
+      </header>
+      {{range $section := .Homepage.Sections}}
+      <section class="section-card stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
+        <h2 id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
+        {{if $section.Description}}<p class="text-muted">{{$section.Description}}</p>{{end}}
+        {{if eq $section.Component "Public IP lookup"}}
+        <h3>{{ t $.Lang "ip.address" }}</h3>
+        <div class="cluster">
+          <code class="copy-value" id="ip-address">{{ $.IP }}</code>
+          <button type="button" class="copy-btn" data-js-copy data-copy="{{ $.IP }}" data-copied-label="{{ t $.Lang "common.copied" }}" aria-label="{{ t $.Lang "common.copy_ip_aria" }}">
+            <span aria-hidden="true">⧉</span>
+            <span>{{ t $.Lang "common.copy" }}</span>
+          </button>
+        </div>
+        {{if $.IsTorHiddenService}}
+        <p class="alert alert-info">{{ t $.Lang "index.tor_hidden_service_notice" }}</p>
+        {{end}}
 
-      <div class="grid">
-        <!-- COLUMN 1 -->
-        <section class="section-card stack" id="home-details" aria-labelledby="home-details-heading">
-          <h2 id="home-details-heading">{{ t .Lang "index.column1_heading" }}</h2>
+        <div class="grid">
+          <div class="stack">
+            <h3>{{ t $.Lang "index.column1_heading" }}</h3>
           <div class="table-wrapper">
             <table class="data-table">
               <thead class="visually-hidden">
                 <tr>
-                  <th scope="col">{{ t .Lang "index.column_field" }}</th>
-                  <th scope="col">{{ t .Lang "index.column_value" }}</th>
+                  <th scope="col">{{ t $.Lang "index.column_field" }}</th>
+                  <th scope="col">{{ t $.Lang "index.column_value" }}</th>
                 </tr>
               </thead>
               <tbody>
               <tr>
-                <th scope="row">{{ t .Lang "ip.address" }}</th>
-                <td class="long-string">{{ .IP }}</td>
+                <th scope="row">{{ t $.Lang "ip.address" }}</th>
+                <td class="long-string">{{ $.IP }}</td>
               </tr>
               <tr>
-                <th scope="row">{{ t .Lang "index.field_ip_decimal" }}</th>
-                <td>{{ .IPDecimal }}</td>
+                <th scope="row">{{ t $.Lang "index.field_ip_decimal" }}</th>
+                <td>{{ $.IPDecimal }}</td>
               </tr>
-              {{ if .Country }}
+              {{ if $.Country }}
               <tr>
-                <th scope="row">{{ t .Lang "location.country" }}</th>
-                <td>{{ .Country }}</td>
+                <th scope="row">{{ t $.Lang "location.country" }}</th>
+                <td>{{ $.Country }}</td>
               </tr>
-              {{ end }} {{ if .CountryISO }}
+              {{ end }} {{ if $.CountryISO }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_country_iso" }}</th>
-                <td>{{ .CountryISO }}</td>
+                <th scope="row">{{ t $.Lang "index.field_country_iso" }}</th>
+                <td>{{ $.CountryISO }}</td>
               </tr>
-              {{ end }} {{ if .CountryEU }}
+              {{ end }} {{ if $.CountryEU }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_in_eu" }}</th>
-                <td>{{ .CountryEU }}</td>
+                <th scope="row">{{ t $.Lang "index.field_in_eu" }}</th>
+                <td>{{ $.CountryEU }}</td>
               </tr>
-              {{ end }} {{ if .IsVPN }}
+              {{ end }} {{ if $.IsVPN }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_vpn_proxy" }}</th>
-                <td>{{ .IsVPN }}</td>
+                <th scope="row">{{ t $.Lang "index.field_vpn_proxy" }}</th>
+                <td>{{ $.IsVPN }}</td>
               </tr>
-              {{ end }} {{ if .IsTor }}
+              {{ end }} {{ if $.IsTor }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_tor_exit" }}</th>
-                <td>{{ .IsTor }}</td>
+                <th scope="row">{{ t $.Lang "index.field_tor_exit" }}</th>
+                <td>{{ $.IsTor }}</td>
               </tr>
-              {{ end }} {{ if .IsTorHiddenService }}
+              {{ end }} {{ if $.IsTorHiddenService }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_tor_hidden_service" }}</th>
-                <td>{{ .IsTorHiddenService }}</td>
+                <th scope="row">{{ t $.Lang "index.field_tor_hidden_service" }}</th>
+                <td>{{ $.IsTorHiddenService }}</td>
               </tr>
-              {{ end }} {{ if .RegionName }}
+              {{ end }} {{ if $.RegionName }}
               <tr>
-                <th scope="row">{{ t .Lang "location.region" }}</th>
-                <td>{{ .RegionName }}</td>
+                <th scope="row">{{ t $.Lang "location.region" }}</th>
+                <td>{{ $.RegionName }}</td>
               </tr>
-              {{ end }} {{ if .RegionCode }}
+              {{ end }} {{ if $.RegionCode }}
               <tr>
-                <th scope="row">{{ t .Lang "location.region_code" }}</th>
-                <td>{{ .RegionCode }}</td>
+                <th scope="row">{{ t $.Lang "location.region_code" }}</th>
+                <td>{{ $.RegionCode }}</td>
               </tr>
-              {{ end }} {{ if .MetroCode }}
+              {{ end }} {{ if $.MetroCode }}
               <tr>
-                <th scope="row">{{ t .Lang "location.metro_code" }}</th>
-                <td>{{ .MetroCode }}</td>
+                <th scope="row">{{ t $.Lang "location.metro_code" }}</th>
+                <td>{{ $.MetroCode }}</td>
               </tr>
-              {{ end }} {{ if .PostalCode }}
+              {{ end }} {{ if $.PostalCode }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_postal_code" }}</th>
-                <td>{{ .PostalCode }}</td>
+                <th scope="row">{{ t $.Lang "index.field_postal_code" }}</th>
+                <td>{{ $.PostalCode }}</td>
               </tr>
-              {{ end }} {{ if .City }}
+              {{ end }} {{ if $.City }}
               <tr>
-                <th scope="row">{{ t .Lang "location.city" }}</th>
-                <td>{{ .City }}</td>
+                <th scope="row">{{ t $.Lang "location.city" }}</th>
+                <td>{{ $.City }}</td>
               </tr>
-              {{ end }} {{ if .CoordinatesAvailable }}
+              {{ end }} {{ if $.CoordinatesAvailable }}
               <tr>
-                <th scope="row">{{ t .Lang "location.latitude" }}</th>
-                <td>{{ .Latitude }}</td>
+                <th scope="row">{{ t $.Lang "location.latitude" }}</th>
+                <td>{{ $.Latitude }}</td>
               </tr>
               <tr>
-                <th scope="row">{{ t .Lang "location.longitude" }}</th>
-                <td>{{ .Longitude }}</td>
+                <th scope="row">{{ t $.Lang "location.longitude" }}</th>
+                <td>{{ $.Longitude }}</td>
               </tr>
-              {{ end }} {{ if .Timezone }}
+              {{ end }} {{ if $.Timezone }}
               <tr>
-                <th scope="row">{{ t .Lang "location.timezone" }}</th>
-                <td>{{ .Timezone }}</td>
+                <th scope="row">{{ t $.Lang "location.timezone" }}</th>
+                <td>{{ $.Timezone }}</td>
               </tr>
-              {{ end }} {{ if .ASN }}
+              {{ end }} {{ if $.ASN }}
               <tr>
-                <th scope="row">{{ t .Lang "network.asn" }}</th>
-                <td>{{ .ASN }}</td>
+                <th scope="row">{{ t $.Lang "network.asn" }}</th>
+                <td>{{ $.ASN }}</td>
               </tr>
-              {{ end }} {{ if .ASNOrg }}
+              {{ end }} {{ if $.ASNOrg }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_asn_org" }}</th>
-                <td>{{ .ASNOrg }}</td>
+                <th scope="row">{{ t $.Lang "index.field_asn_org" }}</th>
+                <td>{{ $.ASNOrg }}</td>
               </tr>
-              {{ end }} {{ if .Hostname }}
+              {{ end }} {{ if $.Hostname }}
               <tr>
-                <th scope="row">{{ t .Lang "ip.hostname" }}</th>
-                <td>{{ .Hostname }}</td>
+                <th scope="row">{{ t $.Lang "ip.hostname" }}</th>
+                <td>{{ $.Hostname }}</td>
               </tr>
-              {{ end }} {{ if .UserAgent }} {{ if .UserAgent.Comment }}
+              {{ end }} {{ if $.UserAgent }} {{ if $.UserAgent.Comment }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_user_agent" }}</th>
-                <td>{{ .UserAgent.Product }}/{{ .UserAgent.Version }}</td>
+                <th scope="row">{{ t $.Lang "index.field_user_agent" }}</th>
+                <td>{{ $.UserAgent.Product }}/{{ $.UserAgent.Version }}</td>
               </tr>
-              {{ end }} {{ if .UserAgent.Comment }}
+              {{ end }} {{ if $.UserAgent.Comment }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_user_agent_comment" }}</th>
-                <td>{{ .UserAgent.Comment }}</td>
+                <th scope="row">{{ t $.Lang "index.field_user_agent_comment" }}</th>
+                <td>{{ $.UserAgent.Comment }}</td>
               </tr>
-              {{ end }} {{ if .UserAgent.RawValue }}
+              {{ end }} {{ if $.UserAgent.RawValue }}
               <tr>
-                <th scope="row">{{ t .Lang "index.field_user_agent_raw" }}</th>
-                <td>{{ .UserAgent.RawValue }}</td>
+                <th scope="row">{{ t $.Lang "index.field_user_agent_raw" }}</th>
+                <td>{{ $.UserAgent.RawValue }}</td>
               </tr>
               {{ end }} {{ end }}
               </tbody>
@@ -149,104 +158,71 @@
           <p>
             <a href="https://db-ip.com/">IP Geolocation by DB-IP</a>.
           </p>
-        </section>
+        </div>
         <!-- COLUMN 2 -->
         <div class="stack">
-        <section class="section-card stack" id="home-widget" aria-labelledby="home-widget-heading" data-js-landing-widget data-base-url="{{.BaseURL}}">
-          <h2 id="home-widget-heading">{{ t .Lang "index.column2_heading" }}</h2>
-          <p>{{ t .Lang "index.column2_intro" }}</p>
+        <div class="stack" data-js-landing-widget data-base-url="{{$.BaseURL}}">
+          <h3>{{ t $.Lang "index.column2_heading" }}</h3>
+          <p>{{ t $.Lang "index.column2_intro" }}</p>
 
           <!-- COMMAND WIDGET -->
           <div class="cluster" data-js-controls hidden>
             <div class="form-group">
-              <label class="form-group-label" for="widget-select">{{ t .Lang "index.widget_select_group_aria" }}</label>
+              <label class="form-group-label" for="widget-select">{{ t $.Lang "index.widget_select_group_aria" }}</label>
               <select id="widget-select" class="input" data-js-widget>
-                <option value="ip"{{if eq .DefaultWidget "ip"}} selected{{end}}>ip</option>
-                <option value="country"{{if eq .DefaultWidget "country"}} selected{{end}}>country</option>
-                <option value="country-iso"{{if eq .DefaultWidget "country-iso"}} selected{{end}}>country-iso</option>
-                <option value="city"{{if eq .DefaultWidget "city"}} selected{{end}}>city</option>
-                <option value="asn"{{if eq .DefaultWidget "asn"}} selected{{end}}>asn</option>
-                <option value="json"{{if eq .DefaultWidget "json"}} selected{{end}}>json</option>
-                <option value="port"{{if eq .DefaultWidget "port"}} selected{{end}}>port</option>
+                <option value="ip"{{if eq $.DefaultWidget "ip"}} selected{{end}}>ip</option>
+                <option value="country"{{if eq $.DefaultWidget "country"}} selected{{end}}>country</option>
+                <option value="country-iso"{{if eq $.DefaultWidget "country-iso"}} selected{{end}}>country-iso</option>
+                <option value="city"{{if eq $.DefaultWidget "city"}} selected{{end}}>city</option>
+                <option value="asn"{{if eq $.DefaultWidget "asn"}} selected{{end}}>asn</option>
+                <option value="json"{{if eq $.DefaultWidget "json"}} selected{{end}}>json</option>
+                <option value="port"{{if eq $.DefaultWidget "port"}} selected{{end}}>port</option>
               </select>
             </div>
             <div class="form-group" id="portInputGroup" hidden>
-              <label class="form-group-label" for="portInput">{{ t .Lang "index.widget_port_label" }}</label>
+              <label class="form-group-label" for="portInput">{{ t $.Lang "index.widget_port_label" }}</label>
               <input id="portInput" type="number" min="1" max="65535" value="80" class="input" placeholder="80" />
             </div>
           </div>
           <div class="code-block">
-            <pre class="code-content" tabindex="0"><code id="command">{{.Command}}</code></pre>
-            <button type="button" class="copy-btn" data-js-copy data-copy-command data-copy="{{.Command}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button>
+            <pre class="code-content" tabindex="0"><code id="command">{{$.Command}}</code></pre>
+            <button type="button" class="copy-btn" data-js-copy data-copy-command data-copy="{{$.Command}}" data-copied-label="{{t $.Lang "common.copied"}}" aria-label="{{t $.Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t $.Lang "common.copy"}}</span></button>
           </div>
           <div id="output" class="code-block" hidden>
             <pre class="code-content" tabindex="0"><code></code></pre>
           </div>
-          <template data-js-widget-json>{{.JSON}}</template>
-          <span data-js-widget-unavailable hidden>{{t .Lang "index.value_not_available"}}</span>
+          <template data-js-widget-json>{{$.JSON}}</template>
+          <span data-js-widget-unavailable hidden>{{t $.Lang "index.value_not_available"}}</span>
 
           <div class="cluster" data-js-controls hidden>
             <div class="form-group">
-              <label class="form-group-label" for="ipInput">{{ t .Lang "index.widget_check_ip_label" }}</label>
-              <input id="ipInput" class="input" type="text" placeholder="{{ t .Lang "index.widget_ip_placeholder" }}" hidden />
+              <label class="form-group-label" for="ipInput">{{ t $.Lang "index.widget_check_ip_label" }}</label>
+              <input id="ipInput" class="input" type="text" placeholder="{{ t $.Lang "index.widget_ip_placeholder" }}" hidden />
             </div>
-            <button type="button" id="widget-open" class="btn" hidden>{{ t .Lang "index.widget_open" }}</button>
+            <button type="button" id="widget-open" class="btn" hidden>{{ t $.Lang "index.widget_open" }}</button>
           </div>
-        </section>
+        </div>
 
-          <!-- FAQ -->
-        <section class="section-card stack" id="home-faq" aria-labelledby="home-faq-heading">
-          <div>
-            <h2 id="home-faq-heading">{{ t .Lang "index.faq_heading" }}</h2>
-            <h3>{{ t .Lang "index.faq_ipv4_ipv6_question" }}</h3>
-            <p>
-              {{ t .Lang "index.faq_ipv4_ipv6_intro" }}
-            </p>
-            <div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -4 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
-            <p>{{t .Lang "index.faq_ipv4_result"}}</p>
-            <div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -6 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
-            <p>{{t .Lang "index.faq_ipv6_result"}}</p>
-            <h3>{{ t .Lang "index.faq_json_question" }}</h3>
-            <p>
-              {{ t .Lang "index.faq_json_answer_pre" }} <code>Accept: application/json</code> {{ t .Lang "index.faq_json_answer_post" }}<br />
-            </p>
-            <div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
-            <div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}</code></pre><button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy"}}"><span class="copy-icon" aria-hidden="true">⧉</span><span class="copy-text">{{t .Lang "common.copy"}}</span></button></div>
-            <h3>{{ t .Lang "index.faq_automated_question" }}</h3>
-            <p>
-              {{ t .Lang "index.faq_automated_answer" }}
-            </p>
-            <p>
-              <em>{{ t .Lang "index.faq_rate_limit_note" }}</em>.<br />
-              {{ t .Lang "index.faq_rate_limit_guarantee" }}<br />
-              {{ t .Lang "index.faq_rate_limit_consequence" }}
-            </p>
-          </div>
-        </section>
         </div>
       </div>
 
-      {{ if .CoordinatesAvailable }}
-      <section class="section-card stack" id="home-map" aria-labelledby="home-map-heading">
-        <h2 id="home-map-heading">{{ t .Lang "index.map_title" }}</h2>
-        {{if .MapAllowed}}
+      {{ if $.CoordinatesAvailable }}
+      <div class="stack">
+        <h3 id="home-map-heading">{{ t $.Lang "index.map_title" }}</h3>
+        {{if $.MapAllowed}}
         <div class="map-preview" data-map-status="loading">
-          <img class="map-tile" data-js-map-tile src="{{locationMapTileURL .Latitude .Longitude}}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" width="256" height="256" alt="">
-          <svg class="map-marker-overlay" viewBox="0 0 256 256" aria-hidden="true" focusable="false"><circle cx="{{locationMapX .Latitude .Longitude}}" cy="{{locationMapY .Latitude .Longitude}}" r="7"/></svg>
+          <img class="map-tile" data-js-map-tile src="{{locationMapTileURL $.Latitude $.Longitude}}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" width="256" height="256" alt="">
+          <svg class="map-marker-overlay" viewBox="0 0 256 256" aria-hidden="true" focusable="false"><circle cx="{{locationMapX $.Latitude $.Longitude}}" cy="{{locationMapY $.Latitude $.Longitude}}" r="7"/></svg>
         </div>
-        <p>{{.Latitude}}, {{.Longitude}}</p>
-        <p><a href="https://www.openstreetmap.org/?mlat={{ .Latitude }}&amp;mlon={{ .Longitude }}#map=10/{{ .Latitude }}/{{ .Longitude }}" target="_blank" rel="noopener noreferrer">{{ t .Lang "index.map_view_larger" }}</a></p>
+        <p>{{$.Latitude}}, {{$.Longitude}}</p>
+        <p><a href="https://www.openstreetmap.org/?mlat={{ $.Latitude }}&amp;mlon={{ $.Longitude }}#map=10/{{ $.Latitude }}/{{ $.Longitude }}" target="_blank" rel="noopener noreferrer">{{ t $.Lang "index.map_view_larger" }}</a></p>
         <p><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></p>
         {{else}}
-        <p>{{.Latitude}}, {{.Longitude}}</p>
+        <p>{{$.Latitude}}, {{$.Longitude}}</p>
         {{end}}
-      </section>
+      </div>
       {{ end }}
-      {{range $section := .Homepage.Sections}}
-      <section class="section-card stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
-        <h2 id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
-        {{if $section.Description}}<p class="text-muted">{{$section.Description}}</p>{{end}}
-        {{if $section.Items}}
+      {{else if $section.Items}}
         <ul class="hub-list grid">
           {{range $section.Items}}
           <li class="hub-item">

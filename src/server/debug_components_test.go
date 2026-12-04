@@ -39,6 +39,8 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 		`<main id="main-content" role="main" class="site-main`,
 		`<h1 class="page-title">Galería de componentes</h1>`,
 		`<h2 id="gallery-buttons">Botones</h2>`,
+		`<h2 id="gallery-ip-lookup">Detalles de tu IP</h2>`,
+		`id="gallery-ip-address">203.0.113.42</code>`,
 		`Sin resultados`,
 		`class="btn btn-primary"`,
 		`class="toggle-track"`,

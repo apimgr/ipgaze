@@ -166,17 +166,16 @@ func TestRequiredServerPageContracts(t *testing.T) {
 			name: "homepage command blocks and attribution",
 			file: "template/index.tmpl",
 			need: []string{
-				`<td class="long-string">{{ .IP }}</td>`,
+				`<td class="long-string">{{ $.IP }}</td>`,
 				`<li class="hub-item">
             <a class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}" href="{{.URL}}">
               <span class="hub-title">{{.Label}}</span>
               {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
             </a>
           </li>`,
-				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre>`,
-				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre>`,
-				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre>`,
-				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -6 {{shellQuote .BaseURL}}</code></pre>`,
+				`<pre class="code-content" tabindex="0"><code id="command">{{$.Command}}</code></pre>`,
+				`<template data-js-widget-json>{{$.JSON}}</template>`,
+				`id="homepage-action-{{.ID}}" href="{{.URL}}"`,
 			},
 		},
 		{
@@ -238,11 +237,11 @@ func TestRequiredServerPageContracts(t *testing.T) {
 			t.Errorf("homepage is missing the shared catalog markup %q", required)
 		}
 	}
-	if got := strings.Count(string(homepage), `aria-labelledby="home-map-heading"`); got != 1 {
+	if got := strings.Count(string(homepage), `id="home-map-heading"`); got != 1 {
 		t.Errorf("homepage map section appears %d times, want exactly one", got)
 	}
 	for _, required := range []string{
-		`{{ if .CoordinatesAvailable }}`,
+		`{{ if $.CoordinatesAvailable }}`,
 		`data-map-status="loading"`,
 		`data-js-map-tile`,
 	} {
@@ -318,6 +317,16 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 	}
 	if strings.Contains(footerText, `<br`) {
 		t.Error("public footer rows must use paragraph spacing, not br spacers")
+	}
+	if got := strings.Count(footerText, `data-copied-label="{{t .Lang "common.copied"}}"`); got != 2 {
+		t.Errorf("public footer has %d localized copy feedback labels, want 2", got)
+	}
+	componentStyles, err := staticFS.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatalf("read component styles: %v", err)
+	}
+	if !strings.Contains(string(componentStyles), ".site-footer > * {\n  margin-block: var(--space-1);\n}") {
+		t.Error("public footer rows must use the compact spacing required by AI.md")
 	}
 }
 
