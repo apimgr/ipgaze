@@ -1,7 +1,7 @@
 # AI.md Compliance Audit
 
 Scope: confirmed implementation gaps found while comparing the current tree
-with AI.md PARTS 6, 9–12, and 17. AI.md remains authoritative and read-only.
+with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-only.
 
 ## Resolved in this pass
 
@@ -29,7 +29,23 @@ with AI.md PARTS 6, 9–12, and 17. AI.md remains authoritative and read-only.
 - PART 12: `server.baseurl` and trusted proxy prefix headers did not affect
   route mounting or generated browser URLs. Routes now mount beneath the
   resolved prefix; templates, assets, JavaScript requests, canonical URLs, and
-  redirects use that prefix.
+  redirects use that prefix. `robots.txt` allow/deny paths and its sitemap URL
+  also use the mounted path. Config and CLI prefixes now follow the SafePath
+  rules, normalize repeated slashes, and fall back safely when invalid.
+- PART 9/13: cache initialization errors fell back to memory while health
+  reported the memory backend as healthy. Health now reports the configured
+  backend as unavailable and marks fallback active; startup logs no longer
+  include raw connection errors.
+- PART 16: the shared `<main>` omitted the required `site-main` class and its
+  flex rule used an ID selector. The shell and CSS now use `.site-main`, and
+  the structural checks assert the class.
+- PART 16: the homepage lookup options used seven toggle buttons instead of a
+  labeled native select. They now use a `<select>` as required for more than
+  five mutually exclusive choices; JavaScript enhances the preview while the
+  server-rendered command remains available without JavaScript.
+- PART 16: the consented analytics `<noscript>` pixel was inside `<main>`.
+  It now follows the dialogs and precedes the final script, with the document
+  structure check allowing only that final tracking fallback in the position.
 
 ## Remaining work
 
@@ -46,7 +62,13 @@ with AI.md PARTS 6, 9–12, and 17. AI.md remains authoritative and read-only.
   container.
 - Focused follow-up: `go test -p 1 ./src/config ./src/netutil ./src/server/...`
   passed after the final config-validator edit.
-- Final server follow-up: `go test -p 1 ./src/netutil ./src/server/...` passed
-  after redirect prefixing was added.
+- Final focused follow-up: `go test -p 1 ./src/run ./src/netutil ./src/server/...`
+  passed after cache fallback reporting and `robots.txt` prefix handling.
+- Latest focused follow-up: `go test -p 1 ./src/config ./src/run ./src/netutil ./src/server/...`
+  passed after base URL normalization was added.
+- Latest frontend follow-up: `go test -p 1 ./src/server/... -count=1` passed
+  after the shell, homepage lookup control, and tracking fallback corrections.
 - `golangci-lint run` passed with 0 issues.
 - `git diff --check` passed.
+- The browser suite was not run: the required gate rejected `tests/e2e.sh` as
+  an unsupported test command, so no browser test was executed or recorded.
