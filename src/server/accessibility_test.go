@@ -781,6 +781,14 @@ func TestAccessibility(t *testing.T) {
 
 		assertAccessibleDocument(t, "index.tmpl", string(body))
 		assertPageConformance(t, "index.tmpl", string(body))
+		doc, err := html.Parse(strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatalf("parse homepage: %v", err)
+		}
+		navigation := findElementByID(doc, "navigation")
+		if navigation == nil || len(directElementChildren(navigation)) != 0 {
+			t.Error("homepage with Home as its only navigation link must render no nav links")
+		}
 	})
 
 	t.Run("layout pages", func(t *testing.T) {

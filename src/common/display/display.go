@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/apimgr/ipgaze/src/common/boolutil"
 	"golang.org/x/term"
 )
 
@@ -252,14 +253,11 @@ func (e *DisplayEnv) SupportsColor() bool {
 	if !e.IsTerminal {
 		return false
 	}
-	if e.TerminalType == "dumb" {
+	if e.TerminalType == "dumb" || os.Getenv("NO_COLOR") != "" {
 		return false
 	}
 	if cfgColor, _ := configPrefs(); cfgColor != nil {
 		return *cfgColor
-	}
-	if os.Getenv("NO_COLOR") != "" {
-		return false
 	}
 	return true
 }
@@ -291,8 +289,7 @@ func configPrefs() (color, emoji *bool) {
 }
 
 // ColorEnabled returns true when ANSI color output should be used.
-// colorFlag is the value of the --color CLI flag: "yes", "no", or "auto" (default).
-// Priority: non-terminal, CLI no, TERM=dumb, CLI yes, config, NO_COLOR, auto.
+// colorFlag is "auto" or a truthy/falsey value; NO_COLOR always wins.
 func ColorEnabled(colorFlag string) bool {
 	return ColorEnabledFor(colorFlag, os.Stdout)
 }
@@ -312,23 +309,33 @@ func colorEnabled(colorFlag string, isTerminal bool) bool {
 	if !isTerminal {
 		return false
 	}
-	if colorFlag == "no" {
+	if os.Getenv("NO_COLOR") != "" {
 		return false
 	}
-	if os.Getenv("TERM") == "dumb" {
-		return colorFlag == "yes"
+	value, explicit := parseColorPreference(colorFlag)
+	if explicit {
+		return value
 	}
-	if colorFlag == "yes" {
-		return true
+	if os.Getenv("TERM") == "dumb" {
+		return false
 	}
 	if cfgColor, _ := configPrefs(); cfgColor != nil {
 		return *cfgColor
 	}
-	return os.Getenv("NO_COLOR") == ""
+	return true
+}
+
+func parseColorPreference(value string) (bool, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.EqualFold(value, "auto") {
+		return false, false
+	}
+	parsed, err := boolutil.Parse(value, false)
+	return parsed, err == nil
 }
 
 // EmojiEnabled returns true when emoji/Unicode extended characters should be used.
-// TERM=dumb always disables emoji; an explicit config value overrides NO_COLOR.
+// TERM=dumb and NO_COLOR always disable emoji.
 func EmojiEnabled() bool {
 	return emojiEnabled(term.IsTerminal(int(os.Stdout.Fd())))
 }
@@ -340,12 +347,11 @@ func emojiEnabled(isTerminal bool) bool {
 	if os.Getenv("TERM") == "dumb" {
 		return false
 	}
-	if _, cfgEmoji := configPrefs(); cfgEmoji != nil {
-		return *cfgEmoji
-	}
-	// NO_COLOR always wins for decorative output including emoji
 	if os.Getenv("NO_COLOR") != "" {
 		return false
+	}
+	if _, cfgEmoji := configPrefs(); cfgEmoji != nil {
+		return *cfgEmoji
 	}
 	return true
 }

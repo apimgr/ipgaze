@@ -489,8 +489,8 @@ func TestDefaultHandler(t *testing.T) {
 	if !strings.Contains(string(body), "html") {
 		t.Errorf("expected HTML response, got: %s", string(body)[:min(200, len(body))])
 	}
-	if !strings.Contains(string(body), `<body class="page-home">`) {
-		t.Errorf("landing page body must carry only its page class")
+	if !strings.Contains(string(body), `<main id="main-content" role="main" class="site-main page-home">`) {
+		t.Errorf("landing page main must carry the site-main and page classes")
 	}
 	if !strings.Contains(string(body), `<option value="city" selected>city</option>`) {
 		t.Errorf("landing page did not render the preferred widget as selected")
@@ -565,9 +565,8 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 	for _, want := range []string{
 		"<title>Example IP Service | Find your address</title>",
 		"<meta name=\"description\" content=\"A branded public IP lookup service.\">",
-		"<p class=\"page-lead\">Find your address</p>",
+		"<p class=\"page-lead\">Check your public IP address and explore the network details available for it.</p>",
 		"<h1 class=\"page-title\">Example IP Service — your public IP</h1>",
-		"<p>Check your public IP address and explore the network details available for it.</p>",
 		`<img class="site-brand-logo" src="/branding/logo?size=200" srcset="/branding/logo?size=50 50w, /branding/logo?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="Example IP Service">`,
 		`<pre class="code-content" tabindex="0"><code id="command">curl -q -LSsf -4 &#39;` + ts.URL + `&#39;</code></pre>`,
 		`<a href="/server/terms">Terms of Service</a>`,
@@ -576,6 +575,9 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("homepage missing branded content %q", want)
 		}
+	}
+	if strings.Contains(page, `<p class="text-muted">Find your address</p>`) {
+		t.Error("homepage must render its Homepage Data Contract description as the lead")
 	}
 	for _, unwanted := range []string{"This site is hosted by", "www.openstreetmap.org/export/embed.html"} {
 		if strings.Contains(page, unwanted) {

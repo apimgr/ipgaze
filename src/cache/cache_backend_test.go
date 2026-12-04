@@ -42,6 +42,18 @@ func TestNewRedisCache_URLParseError(t *testing.T) {
 	}
 }
 
+func TestNewRedisCache_UnixSocketURL(t *testing.T) {
+	c, err := newRedisCache(config.CacheConfig{URL: "unix://:secret@/run/valkey/valkey.sock?db=4"}, "test:", time.Minute)
+	if err != nil {
+		t.Fatalf("newRedisCache() with Unix socket URL: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	got := c.(*redisCache).client.Options()
+	if got.Network != "unix" || got.Addr != "/run/valkey/valkey.sock" || got.Password != "secret" || got.DB != 4 {
+		t.Errorf("Unix socket options have unexpected network, address, password, or database index")
+	}
+}
+
 func TestNewRedisCache_DefaultHostPort(t *testing.T) {
 	c, err := newRedisCache(config.CacheConfig{}, "test:", time.Minute)
 	if err != nil {

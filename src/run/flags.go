@@ -1,6 +1,11 @@
 package run
 
-import "flag"
+import (
+	"flag"
+	"strings"
+
+	"github.com/apimgr/ipgaze/src/config"
+)
 
 // CommandHelp detects command-specific help before flag parsing consumes the
 // following help token as a command value.
@@ -68,7 +73,7 @@ func RegisterFlags(flags *flag.FlagSet) {
 	debugMode = flags.Bool("debug", false, "Enable debug mode")
 	i2pEnabledFlag = flags.Bool("i2p", false, "Enable the optional I2P eepsite")
 	daemonMode = flags.Bool("daemon", false, "Run as daemon (detach from terminal)")
-	colorMode = flags.String("color", "auto", "Color output: auto, yes, no")
+	colorMode = flags.String("color", "auto", "Color output: auto, on, off (any truthy/falsey value)")
 	langFlag = flags.String("lang", "", "Language for output (default: auto-detect from LANG env)")
 	serviceCmd = flags.String("service", "", "Service commands: start, stop, restart, reload, --install, --uninstall, --disable, --help")
 	maintenanceCmd = flags.String("maintenance", "", "Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor")
@@ -107,5 +112,12 @@ func ColorMode() string {
 
 // ValidColorMode reports whether a color preference is supported.
 func ValidColorMode(value string) bool {
-	return value == "auto" || value == "yes" || value == "no"
+	if value == "auto" {
+		return true
+	}
+	if strings.TrimSpace(value) == "" {
+		return false
+	}
+	_, err := config.ParseBool(value, false)
+	return err == nil
 }

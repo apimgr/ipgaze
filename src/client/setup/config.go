@@ -117,7 +117,7 @@ type AuthConfig struct {
 type OutputConfig struct {
 	// Format is the default --output value: table, json, yaml, plain, csv.
 	Format string `yaml:"format,omitempty"`
-	// Color is the default --color value: auto, yes, no.
+	// Color is the default --color value: auto or a truthy/falsey value.
 	Color string `yaml:"color,omitempty"`
 	// Emoji explicitly enables or disables decorative emoji output.
 	Emoji *bool `yaml:"emoji,omitempty"`
@@ -432,9 +432,9 @@ auth:
 output:
   # table, json, yaml, plain, csv
   format: table
-  # auto, yes, no
+  # auto, on, off (or any truthy/falsey value)
   color: auto
-  # true or false forces emojis (overrides NO_COLOR, never TERM=dumb); leave unset for automatic
+  # true or false forces emojis only when NO_COLOR is unset and TERM is not dumb
   # emoji: true
   # auto, always, never
   pager: auto

@@ -2,15 +2,12 @@
 
 {{define "meta_description"}}{{if .Description}}{{.Description}}{{else}}{{.Homepage.Description}}{{end}}{{end}}
 
-{{define "body_attrs"}} class="page-home"{{end}}
-
 {{define "content"}}
-      <header class="page-header">
+      <header class="page-header text-center">
         <h1 class="page-title">{{.Homepage.Title}}</h1>
-        {{if .Tagline}}<p class="page-lead">{{.Tagline}}</p>{{end}}
-        <p>{{.Homepage.Description}}</p>
+        <p class="page-lead">{{.Homepage.Description}}</p>
       </header>
-      <section class="section-card stack" aria-labelledby="home-ip-heading">
+      <section class="section-card stack" id="home-ip" aria-labelledby="home-ip-heading">
         <h2 id="home-ip-heading">{{ t .Lang "ip.address" }}</h2>
         <div class="cluster">
             <code class="copy-value" id="ip-address">{{ .IP }}</code>
@@ -26,7 +23,7 @@
 
       <div class="grid">
         <!-- COLUMN 1 -->
-        <section class="section-card" aria-labelledby="home-details-heading">
+        <section class="section-card stack" id="home-details" aria-labelledby="home-details-heading">
           <h2 id="home-details-heading">{{ t .Lang "index.column1_heading" }}</h2>
           <div class="table-wrapper">
             <table class="data-table">
@@ -155,7 +152,7 @@
         </section>
         <!-- COLUMN 2 -->
         <div class="stack">
-        <section class="section-card" aria-labelledby="home-widget-heading" data-js-landing-widget data-base-url="{{.BaseURL}}">
+        <section class="section-card stack" id="home-widget" aria-labelledby="home-widget-heading" data-js-landing-widget data-base-url="{{.BaseURL}}">
           <h2 id="home-widget-heading">{{ t .Lang "index.column2_heading" }}</h2>
           <p>{{ t .Lang "index.column2_intro" }}</p>
 
@@ -198,7 +195,7 @@
         </section>
 
           <!-- FAQ -->
-        <section class="section-card" aria-labelledby="home-faq-heading">
+        <section class="section-card stack" id="home-faq" aria-labelledby="home-faq-heading">
           <div>
             <h2 id="home-faq-heading">{{ t .Lang "index.faq_heading" }}</h2>
             <h3>{{ t .Lang "index.faq_ipv4_ipv6_question" }}</h3>
@@ -230,7 +227,7 @@
       </div>
 
       {{ if .CoordinatesAvailable }}
-      <section class="section-card" aria-labelledby="home-map-heading">
+      <section class="section-card stack" id="home-map" aria-labelledby="home-map-heading">
         <h2 id="home-map-heading">{{ t .Lang "index.map_title" }}</h2>
         {{if .MapAllowed}}
         <div class="map-preview" data-map-status="loading">
@@ -245,15 +242,15 @@
         {{end}}
       </section>
       {{ end }}
-      {{range .Homepage.Sections}}
-      <section class="section-card" aria-labelledby="homepage-section-{{.ID}}">
-        <h2 id="homepage-section-{{.ID}}">{{.Title}}</h2>
-        {{if .Description}}<p>{{.Description}}</p>{{end}}
-        {{if .Items}}
-        <ul class="hub-list">
-          {{range .Items}}
+      {{range $section := .Homepage.Sections}}
+      <section class="section-card stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
+        <h2 id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
+        {{if $section.Description}}<p class="text-muted">{{$section.Description}}</p>{{end}}
+        {{if $section.Items}}
+        <ul class="hub-list grid">
+          {{range $section.Items}}
           <li class="hub-item">
-            <a class="hub-link" href="{{.URL}}">
+            <a class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}" href="{{.URL}}">
               <span class="hub-title">{{.Label}}</span>
               {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
             </a>

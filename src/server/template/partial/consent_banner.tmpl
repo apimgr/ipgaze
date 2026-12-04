@@ -14,7 +14,7 @@
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="choice" value="decline">
         <button
-          class="btn btn-decline"
+          class="btn btn-secondary btn-sm"
           type="submit"
           data-action="consent-decline"
         >{{.ConsentDeclineText}}</button>
@@ -24,7 +24,7 @@
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="choice" value="accept">
         <button
-          class="btn btn-accept"
+          class="btn btn-primary btn-sm"
           type="submit"
           data-action="consent-accept"
         >{{if .ConsentAcceptText}}{{.ConsentAcceptText}}{{else}}{{t .Lang "cookie_consent.accept"}}{{end}}</button>

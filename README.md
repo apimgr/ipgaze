@@ -18,7 +18,7 @@ https://ifcfg.us
 ## Features
 
 - **Instant IP Detection** - Returns your public IP address
-- **GeoIP Location Data** - Country, city, coordinates with a homepage OpenStreetMap preview, timezone, ASN
+- **GeoIP Location Data** - Country, city, coordinates with an approximate homepage OpenStreetMap preview, timezone, ASN; homepage links provide JSON, plain-text, and API documentation options
 - **Full IPv6 Support** - Dual-stack IPv4 and IPv6
 - **RESTful API** - Versioned API at `/api/v1`
 - **Service Compatibility** - ifconfig.me, ipinfo.io, and ipify lookup profiles at `/compat/` paths and optional service subdomains

@@ -6,15 +6,7 @@
   <a href="#navigation" class="skip-link">{{t .Lang "nav.skip_to_navigation"}}</a>
   {{template "announcement_banner" .}}
   <div class="banner-dock">{{if ne .RequestPath "/server/preferences"}}{{template "consent_banner" .}}{{end}}</div>
-  {{template "header" .}}
-  <main id="main-content" role="main" class="site-main {{.PageClass}}">
-    <div class="container {{.ContainerWidthClass}}">
-      {{if .ConsentRequired}}<div class="site-banner site-banner-warning" role="status">{{t .Lang "preferences.consent_required"}} <a href="{{path "/server/preferences#consent-preferences"}}">{{t .Lang "preferences.consent_preferences_label"}}</a></div>{{end}}
-      <div id="offline-indicator" data-js-offline-indicator class="site-banner site-banner-warning" aria-live="polite" hidden></div>
-      {{block "content" .}}{{end}}
-    </div>
-  </main>
-  {{template "footer" .}}
+  {{template "layout" .}}
   {{template "toast_region" .}}
   {{if ne .RequestPath "/server/preferences"}}{{template "consent_dialog" .}}{{end}}
   {{block "page_dialogs" .}}{{end}}

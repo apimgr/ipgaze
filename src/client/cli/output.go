@@ -26,10 +26,8 @@ type Output struct {
 }
 
 // NewOutput creates an Output writer.
-// colorMode is the value of the --color CLI flag: "auto" (default), "yes",
-// or "no". Color gating goes through display.ColorEnabled per AI.md PART 8
-// (terminal > CLI flag > TERM=dumb > config > NO_COLOR > autodetect) — never a separate ad
-// hoc check.
+// colorMode is "auto" (default) or a truthy/falsey --color value. Color
+// gating goes through display.ColorEnabled per AI.md PART 8.
 func NewOutput(colorMode string, language ...string) *Output {
 	lang := "en"
 	if len(language) > 0 && i18n.IsSupported(language[0]) {

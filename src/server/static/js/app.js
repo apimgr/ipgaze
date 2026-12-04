@@ -421,10 +421,10 @@ function initCopyButtons() {
       if (icon) { restore.push([icon, icon.textContent]); icon.textContent = '✓'; }
       if (label) { restore.push([label, label.textContent]); label.textContent = copied; }
       if (!icon && !label) { restore.push([btn, btn.textContent]); btn.textContent = '✓ ' + copied; }
-      btn.classList.add('copied');
+      btn.classList.add('is-copied');
       setTimeout(function() {
         restore.forEach(function(pair) { pair[0].textContent = pair[1]; });
-        btn.classList.remove('copied');
+        btn.classList.remove('is-copied');
       }, 2000);
     };
     if (navigator.clipboard && navigator.clipboard.writeText) {

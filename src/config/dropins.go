@@ -814,7 +814,7 @@ func resolveCacheTypeFromURL(cfg *AppConfig, root *yaml.Node) error {
 		return nil
 	}
 	parsed, err := url.Parse(connection)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if err != nil || parsed.Scheme == "" || parsed.Scheme != "unix" && parsed.Host == "" || parsed.Scheme == "unix" && parsed.Path == "" {
 		return fmt.Errorf("server.cache.url: invalid connection string; use the URL form")
 	}
 	selected := ""
@@ -823,6 +823,8 @@ func resolveCacheTypeFromURL(cfg *AppConfig, root *yaml.Node) error {
 		selected = "valkey"
 	case "redis", "rediss":
 		selected = "redis"
+	case "unix":
+		selected = "valkey"
 	default:
 		return fmt.Errorf("server.cache.url: unsupported connection URL; use the URL form")
 	}

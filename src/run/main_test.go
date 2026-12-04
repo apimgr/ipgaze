@@ -1212,12 +1212,12 @@ func TestAddUpdateStatusToReportPreservesHealthFields(t *testing.T) {
 }
 
 func TestValidColorMode(t *testing.T) {
-	for _, value := range []string{"auto", "yes", "no"} {
+	for _, value := range []string{"auto", "yes", "no", "on", "off", "true", "false", "enabled", "disabled", "never"} {
 		if !ValidColorMode(value) {
 			t.Errorf("ValidColorMode(%q) = false", value)
 		}
 	}
-	for _, value := range []string{"always", "never", "true", ""} {
+	for _, value := range []string{"always", "", "invalid"} {
 		if ValidColorMode(value) {
 			t.Errorf("ValidColorMode(%q) = true", value)
 		}

@@ -367,12 +367,12 @@ func TestClientTranslationsExistForEveryLocale(t *testing.T) {
 }
 
 func TestValidClientColorMode(t *testing.T) {
-	for _, value := range []string{"auto", "yes", "no"} {
+	for _, value := range []string{"auto", "yes", "no", "on", "off", "true", "false", "enabled", "disabled", "never"} {
 		if !validClientColorMode(value) {
 			t.Errorf("validClientColorMode(%q) = false", value)
 		}
 	}
-	for _, value := range []string{"always", "never", "true", ""} {
+	for _, value := range []string{"always", "", "invalid"} {
 		if validClientColorMode(value) {
 			t.Errorf("validClientColorMode(%q) = true", value)
 		}

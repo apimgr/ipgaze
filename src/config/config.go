@@ -126,11 +126,8 @@ type ContactAntispamConfig struct {
 	DuplicateWindowHours int      `yaml:"duplicate_window_hours"`
 }
 
-// OutputConfig controls terminal color and emoji output per AI.md PART 8
-// "NO_COLOR Support" priority table: the CLI flag wins, then these config
-// values, then the NO_COLOR environment variable, then autodetection.
-// Both fields are optional — an unset value leaves the decision to NO_COLOR
-// and autodetection, while `emoji: true` keeps emojis on even under NO_COLOR.
+// OutputConfig controls terminal color and emoji output per AI.md PART 8.
+// NO_COLOR and terminal capability always take priority over these settings.
 type OutputConfig struct {
 	Color *bool `yaml:"color,omitempty"`
 	Emoji *bool `yaml:"emoji,omitempty"`
@@ -3110,31 +3107,123 @@ func syncDirectory(path string) error {
 }
 
 func seedConnectionEnvironment(cfg *AppConfig) {
-	if databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL")); databaseURL != "" {
+	databaseURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	dbType := strings.ToLower(strings.TrimSpace(os.Getenv("DB_TYPE")))
+	legacyDBType := strings.ToLower(strings.TrimSpace(os.Getenv("DATABASE_DRIVER")))
+	dbHost := strings.TrimSpace(os.Getenv("DB_HOST"))
+	dbToken := os.Getenv("DB_TOKEN")
+	dbFieldsSet := dbType != "" || legacyDBType != "" || dbHost != "" || strings.TrimSpace(dbToken) != ""
+	if databaseURL != "" {
+		if dbFieldsSet {
+			slog.Warn("DATABASE_URL overrides separate database environment variables", "variables", "DB_TYPE, DB_HOST, DB_TOKEN")
+		}
 		cfg.Server.Database.URL = databaseURL
 		scheme := strings.ToLower(strings.SplitN(databaseURL, ":", 2)[0])
 		switch scheme {
 		case "libsql", "https", "http":
 			cfg.Server.Database.Driver = "libsql"
-		case "sqlite", "file":
+		case "sqlite", "file", "":
 			cfg.Server.Database.Driver = "sqlite"
-		default:
-			if driver := strings.TrimSpace(os.Getenv("DATABASE_DRIVER")); driver != "" {
-				cfg.Server.Database.Driver = driver
+		}
+		if dbType != "" && normalizeDatabaseDriver(dbType) != cfg.Server.Database.NormalizedDriver() || legacyDBType != "" && normalizeDatabaseDriver(legacyDBType) != cfg.Server.Database.NormalizedDriver() {
+			slog.Warn("database connection string scheme overrides DB_TYPE or DATABASE_DRIVER")
+		}
+	} else {
+		if dbType == "" {
+			dbType = legacyDBType
+		}
+		if dbType != "" {
+			cfg.Server.Database.Driver = normalizeDatabaseDriver(dbType)
+		}
+		if dbHost != "" {
+			switch {
+			case strings.HasPrefix(strings.ToLower(dbHost), "file:") || filepath.IsAbs(dbHost):
+				cfg.Server.Database.URL = dbHost
+				if dbType == "" {
+					cfg.Server.Database.Driver = "sqlite"
+				}
+			case cfg.Server.Database.NormalizedDriver() == "libsql":
+				if strings.Contains(dbHost, "://") {
+					cfg.Server.Database.URL = dbHost
+				} else {
+					cfg.Server.Database.URL = "libsql://" + dbHost
+				}
+			default:
+				cfg.Server.Database.Driver = "invalid-url"
+				slog.Error("DB_TYPE is required when DB_HOST is a remote host; database URL was rejected", "variable", "DB_TYPE")
 			}
 		}
-	} else if driver := strings.TrimSpace(os.Getenv("DATABASE_DRIVER")); driver != "" {
-		cfg.Server.Database.Driver = driver
+		if dbToken != "" {
+			cfg.Server.Database.Token = dbToken
+		}
 	}
-	if cacheURL := strings.TrimSpace(os.Getenv("CACHE_URL")); cacheURL != "" {
+	for _, name := range []string{"DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			slog.Warn("unsupported database environment variable is ignored", "variable", name)
+		}
+	}
+	if dbType != "" && legacyDBType != "" && normalizeDatabaseDriver(dbType) != normalizeDatabaseDriver(legacyDBType) {
+		slog.Warn("DB_TYPE overrides deprecated DATABASE_DRIVER")
+	}
+	cacheURL := strings.TrimSpace(os.Getenv("CACHE_URL"))
+	cacheType := strings.ToLower(strings.TrimSpace(os.Getenv("CACHE_TYPE")))
+	cacheHost := strings.TrimSpace(os.Getenv("CACHE_HOST"))
+	cacheFieldsSet := cacheType != "" || cacheHost != "" || strings.TrimSpace(os.Getenv("CACHE_PORT")) != "" || strings.TrimSpace(os.Getenv("CACHE_DB")) != "" || strings.TrimSpace(os.Getenv("CACHE_USER")) != "" || os.Getenv("CACHE_PASSWORD") != ""
+	if cacheURL != "" {
+		if cacheFieldsSet {
+			slog.Warn("CACHE_URL overrides separate cache environment variables", "variables", "CACHE_TYPE, CACHE_HOST, CACHE_PORT, CACHE_DB, CACHE_USER, CACHE_PASSWORD")
+		}
 		cfg.Server.Cache.URL = cacheURL
 		scheme := strings.ToLower(strings.SplitN(cacheURL, ":", 2)[0])
 		switch scheme {
 		case "redis", "rediss":
 			cfg.Server.Cache.Type = "redis"
-		case "valkey", "valkeys":
+		case "valkey", "valkeys", "unix":
 			cfg.Server.Cache.Type = "valkey"
 		}
+	} else {
+		if cacheType == "" && cacheHost != "" {
+			cacheType = "valkey"
+		}
+		if cacheType != "" {
+			cfg.Server.Cache.Type = cacheType
+		}
+		if strings.HasPrefix(strings.ToLower(cacheHost), "unix://") {
+			cfg.Server.Cache.URL = cacheHost
+		} else if cacheHost != "" {
+			cfg.Server.Cache.Host = cacheHost
+		}
+		if value := strings.TrimSpace(os.Getenv("CACHE_PORT")); value != "" {
+			if port, err := strconv.Atoi(value); err == nil && port > 0 && port <= 65535 {
+				cfg.Server.Cache.Port = port
+			} else {
+				slog.Warn("invalid init-only environment value; using default", "variable", "CACHE_PORT")
+			}
+		} else if cacheHost != "" && cfg.Server.Cache.Port == 0 {
+			cfg.Server.Cache.Port = 6379
+		}
+		if value := strings.TrimSpace(os.Getenv("CACHE_DB")); value != "" {
+			if index, err := strconv.Atoi(value); err == nil && index >= 0 {
+				cfg.Server.Cache.DB = index
+			} else {
+				slog.Warn("invalid init-only environment value; using default", "variable", "CACHE_DB")
+			}
+		}
+		cfg.Server.Cache.Username = os.Getenv("CACHE_USER")
+		if password := os.Getenv("CACHE_PASSWORD"); password != "" {
+			cfg.Server.Cache.Password = password
+		}
+	}
+}
+
+func normalizeDatabaseDriver(driver string) string {
+	switch strings.ToLower(strings.TrimSpace(driver)) {
+	case "sqlite", "sqlite2", "sqlite3":
+		return "sqlite"
+	case "libsql", "turso":
+		return "libsql"
+	default:
+		return strings.ToLower(strings.TrimSpace(driver))
 	}
 }
 
@@ -3187,8 +3276,45 @@ func warnIgnoredConnectionEnvironment(cfg *AppConfig) {
 	if value := os.Getenv("CACHE_URL"); value != "" && value != cfg.Server.Cache.URL {
 		slog.Warn("CACHE_URL differs from the saved connection and is ignored; update server.cache.url to change it")
 	}
-	if value := os.Getenv("DATABASE_DRIVER"); value != "" && value != cfg.Server.Database.Driver {
+	if value := os.Getenv("DATABASE_DRIVER"); value != "" && normalizeDatabaseDriver(value) != cfg.Server.Database.NormalizedDriver() {
 		slog.Warn("DATABASE_DRIVER differs from the saved connection and is ignored; update server.database.driver to change it")
+	}
+	if value := strings.TrimSpace(os.Getenv("DB_TYPE")); value != "" && normalizeDatabaseDriver(value) != cfg.Server.Database.NormalizedDriver() {
+		slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "DB_TYPE")
+	}
+	if value := strings.TrimSpace(os.Getenv("DB_HOST")); value != "" {
+		saved := value
+		if cfg.Server.Database.NormalizedDriver() == "libsql" && !strings.Contains(value, "://") {
+			saved = "libsql://" + value
+		}
+		if saved != cfg.Server.Database.URL {
+			slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "DB_HOST")
+		}
+	}
+	if value := os.Getenv("DB_TOKEN"); value != "" && value != cfg.Server.Database.Token {
+		slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "DB_TOKEN")
+	}
+	if value := strings.TrimSpace(os.Getenv("CACHE_TYPE")); value != "" && !strings.EqualFold(value, cfg.Server.Cache.Type) {
+		slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "CACHE_TYPE")
+	}
+	if value := strings.TrimSpace(os.Getenv("CACHE_HOST")); value != "" {
+		saved := cfg.Server.Cache.Host
+		if strings.HasPrefix(strings.ToLower(value), "unix://") {
+			saved = cfg.Server.Cache.URL
+		}
+		if value != saved {
+			slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "CACHE_HOST")
+		}
+	}
+	for _, item := range []struct{ name, value, saved string }{
+		{"CACHE_PORT", os.Getenv("CACHE_PORT"), strconv.Itoa(cfg.Server.Cache.Port)},
+		{"CACHE_DB", os.Getenv("CACHE_DB"), strconv.Itoa(cfg.Server.Cache.DB)},
+		{"CACHE_USER", os.Getenv("CACHE_USER"), cfg.Server.Cache.Username},
+		{"CACHE_PASSWORD", os.Getenv("CACHE_PASSWORD"), cfg.Server.Cache.Password},
+	} {
+		if value := strings.TrimSpace(item.value); value != "" && value != item.saved {
+			slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", item.name)
+		}
 	}
 }
 
@@ -3506,7 +3632,7 @@ func validateConfigValues(cfg *AppConfig) {
 
 	// Database driver must be recognised.
 	switch cfg.Server.Database.Driver {
-	case "sqlite", "sqlite2", "sqlite3", "libsql", "turso":
+	case "sqlite", "sqlite2", "sqlite3", "libsql", "turso", "invalid-url":
 	default:
 		warnConfigReplaced("server.database.driver", cfg.Server.Database.Driver, def.Server.Database.Driver)
 		cfg.Server.Database.Driver = def.Server.Database.Driver
@@ -4235,8 +4361,18 @@ func saveConfig(cfg *AppConfig, path string) error {
 	if _, err := normalizeDNSCredentials(cfg); err != nil {
 		return err
 	}
+	dir := filepath.Dir(path)
+	if err := ensureConfigDirectory(dir); err != nil {
+		return fmt.Errorf("prepare config directory: %w", err)
+	}
 	if err := persistSMTPPasswordSecret(cfg, path); err != nil {
 		return fmt.Errorf("persist SMTP credential: %w", err)
+	}
+	if err := persistDatabaseTokenSecret(cfg, path); err != nil {
+		return fmt.Errorf("persist database credential: %w", err)
+	}
+	if err := persistCachePasswordSecret(cfg, path); err != nil {
+		return fmt.Errorf("persist cache credential: %w", err)
 	}
 	if err := persistConnectionURLSecrets(cfg, path); err != nil {
 		return fmt.Errorf("persist connection credentials: %w", err)
@@ -4247,11 +4383,6 @@ func saveConfig(cfg *AppConfig, path string) error {
 	if err := persistLokiCredentialSecrets(cfg, path); err != nil {
 		return fmt.Errorf("persist Loki credentials: %w", err)
 	}
-	dir := filepath.Dir(path)
-	if err := ensureConfigDirectory(dir); err != nil {
-		return fmt.Errorf("prepare config directory: %w", err)
-	}
-
 	var original []byte
 	if existing, readErr := os.ReadFile(path); readErr == nil {
 		original = existing
@@ -4287,6 +4418,37 @@ func saveConfig(cfg *AppConfig, path string) error {
 		return fmt.Errorf("replace config file: %w", err)
 	}
 	return syncDirectory(dir)
+}
+
+func persistDatabaseTokenSecret(cfg *AppConfig, configFile string) error {
+	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "server.database.token", cfg.Server.Database.Token)
+}
+
+func persistCachePasswordSecret(cfg *AppConfig, configFile string) error {
+	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "server.cache.password", cfg.Server.Cache.Password)
+}
+
+func persistConfigSecret(secretPath, key, value string) error {
+	if value == "" {
+		return nil
+	}
+	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	if content, err := os.ReadFile(secretPath); err == nil {
+		if err := yaml.Unmarshal(content, doc); err != nil {
+			return fmt.Errorf("parse existing secrets file: %w", err)
+		}
+		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+			return fmt.Errorf("existing secrets file root must be a mapping")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	setConfigNode(doc.Content[0], key, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value})
+	content, err := yaml.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("encode configuration credential: %w", err)
+	}
+	return atomicPrivateWrite(secretPath, content)
 }
 
 func saveGeneratedSecrets(cfg *AppConfig, path string, saveToken, saveEncryptionKey bool) error {

@@ -282,6 +282,7 @@ type PageRenderer func(w http.ResponseWriter, r *http.Request, page string, data
 func buildBaseTemplate(assetStamp string) *template.Template {
 	return template.Must(template.New("").Funcs(templateFuncMap(assetStamp)).ParseFS(templateFS,
 		"template/layout/base.tmpl",
+		"template/layout/public.tmpl",
 		"template/partial/head.tmpl",
 		"template/partial/scripts.tmpl",
 		"template/partial/public/header.tmpl",

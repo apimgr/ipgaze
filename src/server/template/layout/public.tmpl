@@ -1,0 +1,11 @@
+{{define "layout"}}
+  {{template "header" .}}
+  <main id="main-content" role="main" class="site-main {{.PageClass}}">
+    <div class="container {{.ContainerWidthClass}} stack">
+      {{if .ConsentRequired}}<div class="site-banner site-banner-warning" role="status">{{t .Lang "preferences.consent_required"}} <a href="{{path "/server/preferences#consent-preferences"}}">{{t .Lang "preferences.consent_preferences_label"}}</a></div>{{end}}
+      <div id="offline-indicator" data-js-offline-indicator class="site-banner site-banner-warning" aria-live="polite" hidden></div>
+      {{template "content" .}}
+    </div>
+  </main>
+  {{template "footer" .}}
+{{end}}

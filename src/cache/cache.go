@@ -255,6 +255,7 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 	urlTLSMode := cacheURLTLSUnset
 	urlSkipVerify := false
 	verifySpecified := false
+	isUnixSocket := false
 	if cfg.URL != "" {
 		connectionURL := encodeRawUserinfo(cfg.URL)
 		if parsedURL, err := url.Parse(connectionURL); err == nil {
@@ -264,6 +265,27 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 				urlTLSMode = cacheURLTLSEnabled
 			case "redis", "valkey":
 				urlTLSMode = cacheURLTLSDisabled
+			case "unix":
+				urlTLSMode = cacheURLTLSDisabled
+				isUnixSocket = true
+				if parsedURL.Host != "" || parsedURL.Path == "" {
+					return nil, fmt.Errorf("cache: invalid Unix socket URL")
+				}
+				opts.Network = "unix"
+				opts.Addr = filepath.Clean(parsedURL.Path)
+				if parsedURL.User != nil {
+					opts.Username = parsedURL.User.Username()
+					if password, ok := parsedURL.User.Password(); ok {
+						opts.Password = password
+					}
+				}
+				if rawDB := query.Get("db"); rawDB != "" {
+					database, parseErr := strconv.Atoi(rawDB)
+					if parseErr != nil || database < 0 {
+						return nil, fmt.Errorf("cache: invalid database index in Unix socket URL")
+					}
+					opts.DB = database
+				}
 			}
 			queryTLSMode := cacheURLTLSUnset
 			for key, values := range query {
@@ -307,17 +329,19 @@ func newRedisCache(cfg config.CacheConfig, prefix string, defaultTTL time.Durati
 			parsedURL.RawQuery = query.Encode()
 			connectionURL = parsedURL.String()
 		}
-		switch {
-		case strings.HasPrefix(strings.ToLower(connectionURL), "valkey://"):
-			connectionURL = "redis://" + connectionURL[len("valkey://"):]
-		case strings.HasPrefix(strings.ToLower(connectionURL), "valkeys://"):
-			connectionURL = "rediss://" + connectionURL[len("valkeys://"):]
+		if !isUnixSocket {
+			switch {
+			case strings.HasPrefix(strings.ToLower(connectionURL), "valkey://"):
+				connectionURL = "redis://" + connectionURL[len("valkey://"):]
+			case strings.HasPrefix(strings.ToLower(connectionURL), "valkeys://"):
+				connectionURL = "rediss://" + connectionURL[len("valkeys://"):]
+			}
+			parsed, err := redis.ParseURL(connectionURL)
+			if err != nil {
+				return nil, fmt.Errorf("cache: invalid connection URL (credentials are omitted)")
+			}
+			opts = parsed
 		}
-		parsed, err := redis.ParseURL(connectionURL)
-		if err != nil {
-			return nil, fmt.Errorf("cache: invalid connection URL (credentials are omitted)")
-		}
-		opts = parsed
 		if urlTLSMode == cacheURLTLSDisabled {
 			opts.TLSConfig = nil
 		}

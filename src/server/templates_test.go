@@ -167,10 +167,12 @@ func TestRequiredServerPageContracts(t *testing.T) {
 			file: "template/index.tmpl",
 			need: []string{
 				`<td class="long-string">{{ .IP }}</td>`,
-				`<a class="hub-link" href="{{.URL}}">
+				`<li class="hub-item">
+            <a class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}" href="{{.URL}}">
               <span class="hub-title">{{.Label}}</span>
               {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
-            </a>`,
+            </a>
+          </li>`,
 				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -4 {{shellQuote .BaseURL}}</code></pre>`,
 				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -6 {{shellQuote .BaseURL}}</code></pre>`,
 				`<div class="code-block"><pre class="code-content" tabindex="0"><code>curl -q -LSsf -H 'Accept: application/json' -4 {{shellQuote .BaseURL}}</code></pre>`,
@@ -225,6 +227,16 @@ func TestRequiredServerPageContracts(t *testing.T) {
 	}
 	if strings.Contains(string(homepage), "<p><code>curl -q -LSsf") {
 		t.Error("homepage curl commands must use the shared code-block component")
+	}
+	for _, required := range []string{
+		`<header class="page-header text-center">`,
+		`class="section-card stack" id="homepage-section-{{$section.ID}}"`,
+		`class="hub-list grid"`,
+		`id="homepage-item-{{$section.ID}}-{{.ID}}"`,
+	} {
+		if !strings.Contains(string(homepage), required) {
+			t.Errorf("homepage is missing the shared catalog markup %q", required)
+		}
 	}
 	if got := strings.Count(string(homepage), `aria-labelledby="home-map-heading"`); got != 1 {
 		t.Errorf("homepage map section appears %d times, want exactly one", got)

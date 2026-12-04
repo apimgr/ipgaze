@@ -3326,7 +3326,7 @@ _arguments \
     '--mode:(production development debug)' \
     '--debug' \
     '--daemon' \
-    '--color:(auto yes no)' \
+    '--color:(auto on off)' \
 		    '--service:(start stop restart reload --install --uninstall --disable --help)' \
 		    '--maintenance:(backup restore update mode setup pgp secret security token data compliance scheduler email tor --help)' \
     '--update:(check yes branch --help)' \
@@ -3357,7 +3357,7 @@ complete -c %s -l baseurl -r
 complete -c %s -l mode -xa 'production development debug'
 complete -c %s -l debug
 complete -c %s -l daemon
-complete -c %s -l color -xa 'auto yes no'
+complete -c %s -l color -xa 'auto on off'
 complete -c %s -l i2p
 complete -c %s -l lang -r
 complete -c %s -l service -xa 'start stop restart reload --install --uninstall --disable --help'

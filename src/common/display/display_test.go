@@ -140,13 +140,13 @@ func TestSupportsColor(t *testing.T) {
 		{"cli mode", DisplayEnv{Mode: DisplayModeCLI, IsTerminal: true}, "", true},
 		{"tui dumb term", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: true, TerminalType: "dumb"}, "", false},
 		{"tui no-color env", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: true, TerminalType: "xterm"}, "1", false},
-		{"configured color overrides no-color", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: true, TerminalType: "xterm"}, "1", true},
+		{"configured color cannot override no-color", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: true, TerminalType: "xterm"}, "1", false},
 		{"tui not a tty", DisplayEnv{Mode: DisplayModeTUI, IsTerminal: false, TerminalType: "xterm"}, "", false},
 		{"gui not a tty", DisplayEnv{Mode: DisplayModeGUI, IsTerminal: false, TerminalType: "xterm"}, "", false},
 	}
 	for _, tt := range tests {
 		t.Setenv("NO_COLOR", tt.noColor)
-		if tt.name == "configured color overrides no-color" {
+		if tt.name == "configured color cannot override no-color" {
 			forceColor := true
 			SetOutputPreferences(&forceColor, nil)
 		} else {
@@ -175,13 +175,18 @@ func TestColorEnabled(t *testing.T) {
 		want        bool
 	}{
 		{"non-terminal remains plain", "yes", "", "xterm", false, &forceOn, false},
-		{"explicit no wins", "no", "", "xterm", true, &forceOn, false},
-		{"explicit yes overrides dumb and no-color", "yes", "1", "dumb", true, nil, true},
+		{"explicit off wins over config", "off", "", "xterm", true, &forceOn, false},
+		{"NO_COLOR cannot be overridden by flag", "on", "1", "dumb", true, nil, false},
+		{"explicit on overrides dumb", "on", "", "dumb", true, nil, true},
 		{"dumb disables config color", "auto", "", "dumb", true, &forceOn, false},
-		{"config overrides no-color", "auto", "1", "xterm", true, &forceOn, true},
+		{"NO_COLOR disables configured color", "auto", "1", "xterm", true, &forceOn, false},
 		{"config no disables color", "auto", "", "xterm", true, &forceOff, false},
 		{"no-color disables auto", "auto", "1", "xterm", true, nil, false},
 		{"auto enables on terminal", "auto", "", "xterm", true, nil, true},
+		{"truthy values enable", "enabled", "", "xterm", true, nil, true},
+		{"all shared truthy values enable", "aye", "", "xterm", true, nil, true},
+		{"falsey values disable", "0", "", "xterm", true, nil, false},
+		{"all shared falsey values disable", "never", "", "xterm", true, nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -223,8 +228,8 @@ func TestEmojiEnabled(t *testing.T) {
 	}
 	forceEmoji := true
 	SetOutputPreferences(nil, &forceEmoji)
-	if !emojiEnabled(true) {
-		t.Error("configured emoji=true with NO_COLOR = false, want true")
+	if emojiEnabled(true) {
+		t.Error("configured emoji=true with NO_COLOR = true, want false")
 	}
 	t.Setenv("TERM", "dumb")
 	if emojiEnabled(true) {

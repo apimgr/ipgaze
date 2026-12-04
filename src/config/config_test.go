@@ -1672,6 +1672,53 @@ func TestLoadConfigFromFile_SeedsConnectionEnvironmentIntoSecretsOnFirstRun(t *t
 	}
 }
 
+func TestLoadConfigFromFile_SeedsSeparateDatabaseAndCacheEnvironment(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	for _, name := range []string{
+		"DATABASE_URL", "DATABASE_DRIVER", "DB_TYPE", "DB_HOST", "DB_TOKEN",
+		"DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "CACHE_URL",
+		"CACHE_TYPE", "CACHE_HOST", "CACHE_PORT", "CACHE_DB", "CACHE_USER", "CACHE_PASSWORD",
+	} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("DB_TYPE", "libsql")
+	t.Setenv("DB_HOST", "database.example")
+	t.Setenv("DB_TOKEN", "database-secret")
+	t.Setenv("CACHE_TYPE", "redis")
+	t.Setenv("CACHE_HOST", "cache.example")
+	t.Setenv("CACHE_PORT", "6380")
+	t.Setenv("CACHE_DB", "3")
+	t.Setenv("CACHE_USER", "cache-user")
+	t.Setenv("CACHE_PASSWORD", "cache-secret")
+
+	path := filepath.Join(t.TempDir(), "server.yml")
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("load first-run configuration: %v", err)
+	}
+	if cfg.Server.Database.Driver != "libsql" || cfg.Server.Database.URL != "libsql://database.example" || cfg.Server.Database.Token != "database-secret" {
+		t.Errorf("database settings = driver %q, URL %q, token_set=%t", cfg.Server.Database.Driver, cfg.Server.Database.URL, cfg.Server.Database.Token != "")
+	}
+	cache := cfg.Server.Cache
+	if cache.Type != "redis" || cache.Host != "cache.example" || cache.Port != 6380 || cache.DB != 3 || cache.Username != "cache-user" || cache.Password != "cache-secret" {
+		t.Errorf("cache settings = type %q, host %q, port %d, db %d, username %q, password_set=%t", cache.Type, cache.Host, cache.Port, cache.DB, cache.Username, cache.Password != "")
+	}
+	serverConfig, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read server.yml: %v", err)
+	}
+	secretConfig, err := os.ReadFile(filepath.Join(filepath.Dir(path), "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read secrets.yml: %v", err)
+	}
+	for _, secret := range []string{"database-secret", "cache-secret"} {
+		if strings.Contains(string(serverConfig), secret) || !strings.Contains(string(secretConfig), secret) {
+			t.Errorf("credential %q was not stored only in secrets.yml", secret)
+		}
+	}
+}
+
 func TestLoadConfigFromFile_ParsesValidYAML(t *testing.T) {
 	resetGlobals()
 	path := writeTempYAML(t, `

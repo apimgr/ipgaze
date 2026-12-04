@@ -146,7 +146,14 @@ func resolveOutputEmoji(cfg *setup.CLIConfig) (*bool, error) {
 
 // stdinIsTerminal reports whether stdin is an interactive terminal.
 func validClientColorMode(value string) bool {
-	return value == "auto" || value == "yes" || value == "no"
+	if value == "auto" {
+		return true
+	}
+	if strings.TrimSpace(value) == "" {
+		return false
+	}
+	_, err := config.ParseBool(value, false)
+	return err == nil
 }
 
 func stdinIsTerminal() bool {
@@ -277,8 +284,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Warning: invalid IPGAZE_OUTPUT_EMOJI; using cli.yml preference")
 	}
 	var colorPreference *bool
-	if colorFlag == "yes" || colorFlag == "no" {
-		value := colorFlag == "yes"
+	if colorFlag != "auto" {
+		value, _ := config.ParseBool(colorFlag, false)
 		colorPreference = &value
 	}
 	display.SetOutputPreferences(colorPreference, emojiPreference)
@@ -885,7 +892,7 @@ _arguments \
     '--output:format:(%s)' \
     '--field:field:(%s)' \
     '--lang:lang:(%s)' \
-    '--color:mode:(auto yes no)' \
+    '--color:mode:(auto on off)' \
     '--debug' \
     '--shell:cmd:(completions init help)' \
     '--update:cmd:(check yes)'
@@ -900,7 +907,7 @@ complete -c %s -l token-file -r -F
 complete -c %s -l output -r -a '%s'
 complete -c %s -l field -r -a '%s'
 complete -c %s -l lang -r -a '%s'
-complete -c %s -l color -r -a 'auto yes no'
+complete -c %s -l color -r -a 'auto on off'
 complete -c %s -l debug
 complete -c %s -l shell -r -a 'completions init help'
 complete -c %s -l update -r -a 'check yes'
