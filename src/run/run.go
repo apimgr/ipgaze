@@ -585,6 +585,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if err := paths.EnsureDirectories(dirs); err != nil {
 		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("create runtime directories: %w", err)}
 	}
+	if err := migrateLegacyBrandingAssets(configDir, dataDirPath); err != nil {
+		return &ExitCodeError{Code: exIoErr, Err: err}
+	}
 
 	// Phase 8a/8c: while still root, create the dedicated system user (if
 	// missing) and chown all directories to it, per AI.md PART 23 "System
