@@ -204,6 +204,10 @@ docker run -d \
 | `--color {auto\|on\|off}` | Color output (default: `auto`; truthy/falsey values are accepted; non-empty `NO_COLOR` disables color and emoji) |
 | `--lang CODE` | Language for output (default: auto-detect from `LANG`; supported (8): `en`, `es`, `fr`, `de`, `it`, `zh`, `ar`, `ja`) |
 
+The startup banner builds its main URL from the detected host and the configured
+base URL. It does not use the listen address or `server.fqdn` as the public
+origin, and it omits the main URL when host resolution fails.
+
 #### Subcommands
 
 | Command | Description |
