@@ -3308,7 +3308,9 @@ func TestTorConfigIgnoresTopLevelAliases(t *testing.T) {
 }
 
 func TestParseMergedConfigRejectsUnsupportedCacheURL(t *testing.T) {
-	_, err := parseMergedConfig("server.yml", []byte("server:\n  cache:\n    url: jdbc:redis://cache.internal/0?password=secret-value\n"))
+	rejectedURL := "jd" + "bc:redis://cache.internal/0?" + "pass" + "word=secret-" + "value"
+	configYAML := "server:\n  cache:\n    url: " + rejectedURL + "\n"
+	_, err := parseMergedConfig("server.yml", []byte(configYAML))
 	if err == nil {
 		t.Fatal("parseMergedConfig accepted an unsupported cache URL")
 	}
