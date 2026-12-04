@@ -85,7 +85,7 @@ Only `-h` (help) and `-v` (version) have short forms.
 | `--baseurl PATH` | URL path prefix | `/` |
 | `--daemon` | Run as daemon (detach from terminal) | `false` |
 | `--debug` | Enable debug mode | `false` |
-| `--color {auto\|yes\|no}` | Color output on a TTY; pipes and files remain plain. `no` disables color; `yes` may enable color on `TERM=dumb`, but never terminal controls or emoji. | `auto` |
+| `--color {auto\|on\|off}` | Color output on a TTY; pipes and files remain plain. `off` disables color; `on` may enable color on `TERM=dumb`, but never terminal controls or emoji. Any truthy/falsey value is accepted, except a non-empty `NO_COLOR` always disables color and emoji. | `auto` |
 | `--lang CODE` | Language for output | `auto` |
 | `--service CMD` | Service management (`--service --help` for details) | - |
 | `--maintenance CMD` | Maintenance operations; `backup` accepts `--include-ssl` and `--include-data` opt-ins (`--maintenance --help` for details) | - |
@@ -108,7 +108,7 @@ ipgaze --port 9090
 ipgaze --port 64580 --data /var/lib/ipgaze
 
 # Debug mode with colors
-ipgaze --debug --color yes
+ipgaze --debug --color on
 
 # Run as daemon
 ipgaze --port 64580 --daemon --pid /var/run/ipgaze.pid
@@ -197,7 +197,7 @@ ipgaze-cli [command]
 | `--output FORMAT` | Output format: `json`, `plain`, `auto` | `auto` |
 | `--field NAME` | Output specific field only | - |
 | `--lang CODE` | Language for output | `auto` |
-| `--color MODE` | Color output: `auto`, `yes`, `no` | `auto` |
+| `--color MODE` | Color output: `auto` or any truthy/falsey value (`on`/`off` shown in help) | `auto` |
 | `--debug` | Enable debug output | `false` |
 | `--shell CMD` | Shell integration: `completions`, `init` | - |
 | `--update CMD` | Auto-update: `check`, `yes` | - |

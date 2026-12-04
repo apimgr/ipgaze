@@ -201,7 +201,7 @@ docker run -d \
 | `--baseurl PATH` | URL path prefix (default: `/`) |
 | `--daemon` | Run as a daemon (detach from the terminal) |
 | `--debug` | Enable debug mode (unlocks `/debug/*` only — never bypasses auth) |
-| `--color {auto\|yes\|no}` | Color output (default: `auto`; `NO_COLOR` honored) |
+| `--color {auto\|on\|off}` | Color output (default: `auto`; truthy/falsey values are accepted; non-empty `NO_COLOR` disables color and emoji) |
 | `--lang CODE` | Language for output (default: auto-detect from `LANG`; supported (8): `en`, `es`, `fr`, `de`, `it`, `zh`, `ar`, `ja`) |
 
 #### Subcommands

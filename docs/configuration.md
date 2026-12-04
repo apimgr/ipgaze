@@ -240,8 +240,6 @@ exception.
 | `DEBUG` | Truthy value enables the debug flag; `--debug` takes precedence |
 | `PID_FILE` | PID file path; `--pid` takes precedence |
 | `TZ` | Server timezone; defaults to `America/New_York` |
-| `IPGAZE_OUTPUT_COLOR` | Terminal color preference for each binary; overrides `output.color` |
-| `IPGAZE_OUTPUT_EMOJI` | Terminal emoji preference for each binary; overrides `output.emoji` |
 
 ### Directory Variables
 
@@ -263,6 +261,8 @@ These are not read by the running server and are never saved:
 
 | Variable | Read by | Description |
 |----------|---------|-------------|
+| `IPGAZE_OUTPUT_COLOR` | Every binary | Color preference for that binary's terminal output |
+| `IPGAZE_OUTPUT_EMOJI` | Every binary | Emoji preference for that binary's terminal output |
 | `IPGAZE_BACKUP_PASSWORD` | `--maintenance restore`, `--maintenance backup test` | Archive password; never logged |
 | `IPGAZE_BACKUP_PASSWORD_NEW` | `--maintenance restore` | New scheduled-backup password for encrypted restores; never logged |
 | `IPGAZE_UPDATE_ATTEMPT` | Re-executed update candidate only | Internal self-update marker, not an operator setting |
@@ -276,9 +276,11 @@ saved to `secrets.yml`:
 |----------|-------|
 | `APPLICATION_NAME` | `server.branding.title` |
 | `APPLICATION_TAGLINE` | `server.branding.tagline` |
-| `DATABASE_DRIVER` | Database driver when `DATABASE_URL` is not set |
 | `DATABASE_URL` | Database connection string; credential-bearing URLs are saved in `secrets.yml` |
+| `DB_TYPE`, `DB_HOST`, `DB_TOKEN` | Separate database driver, host/file URL, and libSQL token when `DATABASE_URL` is unset; the token is saved to `secrets.yml` |
+| `DATABASE_DRIVER` | Deprecated alias for `DB_TYPE` |
 | `CACHE_URL` | Cache connection string; credential-bearing URLs are saved in `secrets.yml` |
+| `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset; the password is saved to `secrets.yml` |
 | `I2P_ENABLED` | `server.i2p.enabled`; the `--i2p` flag applies on every start |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | SMTP host, port, username, and TLS mode |
 | `SMTP_PASSWORD` | SMTP password in `secrets.yml` |
@@ -288,6 +290,11 @@ The database and cache variables are init-only so a saved connection is not
 overridden on later starts. Change those settings in the files or through the
 supported CLI command. `PORT` and `LISTEN` are every-start variables and are
 never written to configuration files.
+
+`DATABASE_URL` takes precedence over `DB_*`, and `CACHE_URL` takes precedence
+over `CACHE_*`. SQLite and libSQL do not use `DB_PORT`, `DB_NAME`, `DB_USER`, or
+`DB_PASSWORD`; those variables are ignored with a warning. A cache host without
+`CACHE_TYPE` selects Valkey. A Unix socket can be supplied as `CACHE_HOST=unix:///run/valkey/valkey.sock`.
 
 Boolean-like values are parsed via the server's truthy-value parser
 (`config.ParseBool` / `config.IsTruthy`), not Go's `strconv.ParseBool`.
@@ -1162,8 +1169,8 @@ addition to the `server`, `web`, and `pages` settings described above.
 
 | Key | Type | Default | Behavior |
 |-----|------|---------|----------|
-| `output.color` | boolean, optional | automatic | Selects color output on a TTY. Non-terminal output is always plain; `TERM=dumb` disables color unless `--color=yes` is explicit. |
-| `output.emoji` | boolean, optional | automatic | Selects emoji output on a TTY. Non-terminal output and `TERM=dumb` always disable emoji; an explicit setting may override `NO_COLOR` on other terminals. |
+| `output.color` | boolean, optional | automatic | Selects color output on a TTY. Non-terminal output is always plain; `TERM=dumb` disables configured color unless `--color=on` is explicit. A non-empty `NO_COLOR` always disables color. |
+| `output.emoji` | boolean, optional | automatic | Selects emoji output on a TTY. Non-terminal output, `TERM=dumb`, and a non-empty `NO_COLOR` always disable emoji; nothing overrides `NO_COLOR`. |
 | `data.cve.source` | URL string | NVD CVE API 2.0 endpoint | Selects the source for the CVE feed. An empty string uses the compiled-in NVD API endpoint. |
 | `data.cve.api_key` | secret string, optional | empty | Sends the NVD API key in the request header to increase the allowed update rate. The key is stored in `secrets.yml`. |
 | `data.cve.filter_by_cpe` | boolean | `false` | Enables CPE filtering. The default remains false because dependency-to-CPE mappings are not verified and could hide applicable CVEs. |
