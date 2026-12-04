@@ -112,6 +112,16 @@ func TestInitOnlyEnvironmentSeedsFirstRunAndIsIgnoredLater(t *testing.T) {
 	if string(serverConfig) == "" || containsSecret(string(serverConfig), "seed-password") {
 		t.Fatal("SMTP password was not kept out of server.yml")
 	}
+	for _, defaultKey := range []string{"  port:", "  cors:", "  database:", "  rate_limit:", "web:"} {
+		if strings.Contains(string(serverConfig), defaultKey) {
+			t.Fatalf("first-run server.yml contains unseeded default %q: %s", defaultKey, serverConfig)
+		}
+	}
+	for _, seededValue := range []string{"Initial title", "mail.initial.example", "sender@initial.example", "enabled: true"} {
+		if !strings.Contains(string(serverConfig), seededValue) {
+			t.Fatalf("first-run server.yml omitted seeded value %q: %s", seededValue, serverConfig)
+		}
+	}
 	secrets, err := os.ReadFile(filepath.Join(dir, "secrets.yml"))
 	if err != nil {
 		t.Fatalf("read generated secrets file: %v", err)
@@ -175,5 +185,48 @@ func TestSetBooleanConfigValueUpdatesSupplyingFileAndKeepsComments(t *testing.T)
 	}
 	if string(gotBase) != string(base) {
 		t.Fatalf("base configuration changed: got %q, want %q", gotBase, base)
+	}
+}
+
+func TestSetConfigValueUpdatesSupplyingFile(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	base := []byte("server:\n  mode: production\n")
+	if err := os.WriteFile(path, base, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatalf("load configuration: %v", err)
+	}
+	if err := SetConfigValue(dir, "server.mode", "debug"); err != nil {
+		t.Fatalf("update config value: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "mode: debug") {
+		t.Fatalf("mode was not updated: %s", got)
+	}
+}
+
+func TestSetConfigValueRefusesReadOnlySource(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  mode: production\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatalf("load configuration: %v", err)
+	}
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetConfigValue(dir, "server.mode", "debug"); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("read-only source error = %v, want a read-only error", err)
 	}
 }

@@ -2889,7 +2889,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		if err := validateOperatorSecurityConfig(cfg); err != nil {
 			return nil, configValidationError(path, err)
 		}
-		if err := saveConfig(cfg, path); err != nil {
+		if err := saveInitialConfig(cfg, path); err != nil {
 			return nil, fmt.Errorf("failed to create default config: %w", err)
 		}
 		data, err := os.ReadFile(path)
@@ -4160,9 +4160,23 @@ func SaveConfigToFile() error {
 	return saveConfig(current, configPath)
 }
 
-// SetBooleanConfigValue updates one boolean in the file that currently
-// supplies it, preserving the surrounding YAML node comments and key order.
-func SetBooleanConfigValue(configDir, key string, value bool) error {
+// SaveInitialConfigToFile creates the first-run file from explicitly seeded values.
+func SaveInitialConfigToFile() error {
+	mu.Lock()
+	defer mu.Unlock()
+	if current == nil || configPath == "" {
+		return fmt.Errorf("no configuration loaded")
+	}
+	if _, err := os.Lstat(configPath); err == nil {
+		return fmt.Errorf("configuration file %s already exists", configPath)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect configuration file %s: %w", configPath, err)
+	}
+	return saveInitialConfig(current, configPath)
+}
+
+// SetConfigValue updates one scalar in the file that currently supplies it.
+func SetConfigValue(configDir, key string, value any) error {
 	mu.Lock()
 	defer mu.Unlock()
 	if current == nil || configPath == "" {
@@ -4180,6 +4194,16 @@ func SetBooleanConfigValue(configDir, key string, value bool) error {
 	if err != nil {
 		return fmt.Errorf("read configuration source %s: %w", path, err)
 	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect configuration source %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("configuration source %s is a read-only symlink", path)
+	}
+	if info.Mode().Perm()&0o222 == 0 {
+		return fmt.Errorf("configuration source %s is read-only", path)
+	}
 	doc := yaml.Node{Kind: yaml.DocumentNode}
 	if err := yaml.Unmarshal(content, &doc); err != nil {
 		return fmt.Errorf("parse configuration source %s: %w", path, err)
@@ -4187,23 +4211,33 @@ func SetBooleanConfigValue(configDir, key string, value bool) error {
 	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
 		return fmt.Errorf("configuration source %s root must be a mapping", path)
 	}
-	boolValue := "false"
-	if value {
-		boolValue = "true"
+	encodedValue, err := yaml.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("encode configuration value for %s: %w", key, err)
 	}
+	var scalar yaml.Node
+	if err := yaml.Unmarshal(encodedValue, &scalar); err != nil || len(scalar.Content) != 1 || scalar.Content[0].Kind != yaml.ScalarNode {
+		return fmt.Errorf("configuration value for %s must be a YAML scalar", key)
+	}
+	newValue := *scalar.Content[0]
 	if node := findConfigNode(doc.Content[0], key); node != nil {
-		node.Kind = yaml.ScalarNode
-		node.Tag = "!!bool"
-		node.Value = boolValue
-		node.Content = nil
+		newValue.HeadComment = node.HeadComment
+		newValue.LineComment = node.LineComment
+		newValue.FootComment = node.FootComment
+		*node = newValue
 	} else {
-		setConfigNode(doc.Content[0], key, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: boolValue})
+		setConfigNode(doc.Content[0], key, &newValue)
 	}
 	updated, err := yaml.Marshal(&doc)
 	if err != nil {
 		return fmt.Errorf("encode configuration source %s: %w", path, err)
 	}
 	return atomicPrivateWrite(path, updated)
+}
+
+// SetBooleanConfigValue updates one boolean in its supplying configuration file.
+func SetBooleanConfigValue(configDir, key string, value bool) error {
+	return SetConfigValue(configDir, key, value)
 }
 
 func SaveGeneratedOperatorToken() error {
@@ -4365,23 +4399,8 @@ func saveConfig(cfg *AppConfig, path string) error {
 	if err := ensureConfigDirectory(dir); err != nil {
 		return fmt.Errorf("prepare config directory: %w", err)
 	}
-	if err := persistSMTPPasswordSecret(cfg, path); err != nil {
-		return fmt.Errorf("persist SMTP credential: %w", err)
-	}
-	if err := persistDatabaseTokenSecret(cfg, path); err != nil {
-		return fmt.Errorf("persist database credential: %w", err)
-	}
-	if err := persistCachePasswordSecret(cfg, path); err != nil {
-		return fmt.Errorf("persist cache credential: %w", err)
-	}
-	if err := persistConnectionURLSecrets(cfg, path); err != nil {
-		return fmt.Errorf("persist connection credentials: %w", err)
-	}
-	if err := persistDNSCredentialSecrets(cfg, path); err != nil {
-		return fmt.Errorf("persist DNS credentials: %w", err)
-	}
-	if err := persistLokiCredentialSecrets(cfg, path); err != nil {
-		return fmt.Errorf("persist Loki credentials: %w", err)
+	if err := persistConfigSecrets(cfg, path); err != nil {
+		return err
 	}
 	var original []byte
 	if existing, readErr := os.ReadFile(path); readErr == nil {
@@ -4418,6 +4437,109 @@ func saveConfig(cfg *AppConfig, path string) error {
 		return fmt.Errorf("replace config file: %w", err)
 	}
 	return syncDirectory(dir)
+}
+
+func persistConfigSecrets(cfg *AppConfig, path string) error {
+	for _, item := range []struct {
+		name string
+		fn   func(*AppConfig, string) error
+	}{
+		{"SMTP credential", persistSMTPPasswordSecret},
+		{"database credential", persistDatabaseTokenSecret},
+		{"cache credential", persistCachePasswordSecret},
+		{"connection credentials", persistConnectionURLSecrets},
+		{"DNS credentials", persistDNSCredentialSecrets},
+		{"Loki credentials", persistLokiCredentialSecrets},
+	} {
+		if err := item.fn(cfg, path); err != nil {
+			return fmt.Errorf("persist %s: %w", item.name, err)
+		}
+	}
+	return nil
+}
+
+func saveInitialConfig(cfg *AppConfig, path string) error {
+	if _, err := normalizeDNSCredentials(cfg); err != nil {
+		return err
+	}
+	if err := ensureConfigDirectory(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("prepare config directory: %w", err)
+	}
+	if err := persistConfigSecrets(cfg, path); err != nil {
+		return err
+	}
+	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	setInitial := func(path string, value any) error {
+		encoded, err := yaml.Marshal(value)
+		if err != nil {
+			return err
+		}
+		var doc yaml.Node
+		if err := yaml.Unmarshal(encoded, &doc); err != nil || len(doc.Content) != 1 {
+			return fmt.Errorf("encode initial configuration value %s", path)
+		}
+		setConfigNode(root, path, doc.Content[0])
+		return nil
+	}
+	setWhenPresent := func(variable, path string, value any) error {
+		if strings.TrimSpace(os.Getenv(variable)) == "" {
+			return nil
+		}
+		return setInitial(path, value)
+	}
+	seeds := []struct {
+		variable string
+		path     string
+		value    any
+	}{
+		{"APPLICATION_NAME", "server.branding.title", cfg.Server.Branding.Title},
+		{"APPLICATION_TAGLINE", "server.branding.tagline", cfg.Server.Branding.Tagline},
+		{"I2P_ENABLED", "server.i2p.enabled", cfg.Server.I2P.Enabled},
+		{"DATABASE_URL", "server.database.url", cfg.Server.Database.URL},
+		{"DB_TYPE", "server.database.driver", cfg.Server.Database.Driver},
+		{"DATABASE_DRIVER", "server.database.driver", cfg.Server.Database.Driver},
+		{"DB_HOST", "server.database.url", cfg.Server.Database.URL},
+		{"CACHE_URL", "server.cache.url", cfg.Server.Cache.URL},
+		{"CACHE_TYPE", "server.cache.type", cfg.Server.Cache.Type},
+		{"CACHE_HOST", "server.cache.host", cfg.Server.Cache.Host},
+		{"CACHE_PORT", "server.cache.port", cfg.Server.Cache.Port},
+		{"CACHE_DB", "server.cache.db", cfg.Server.Cache.DB},
+		{"CACHE_USER", "server.cache.username", cfg.Server.Cache.Username},
+		{"SMTP_HOST", "server.notifications.email.smtp.host", cfg.Server.Notifications.Email.SMTP.Host},
+		{"SMTP_USERNAME", "server.notifications.email.smtp.username", cfg.Server.Notifications.Email.SMTP.Username},
+		{"SMTP_PORT", "server.notifications.email.smtp.port", cfg.Server.Notifications.Email.SMTP.Port},
+		{"SMTP_TLS", "server.notifications.email.smtp.tls", cfg.Server.Notifications.Email.SMTP.TLS},
+		{"SMTP_FROM_NAME", "server.notifications.email.from.name", cfg.Server.Notifications.Email.From.Name},
+		{"SMTP_FROM_EMAIL", "server.notifications.email.from.email", cfg.Server.Notifications.Email.From.Email},
+	}
+	for _, seed := range seeds {
+		if err := setWhenPresent(seed.variable, seed.path, seed.value); err != nil {
+			return fmt.Errorf("encode init-only setting %s: %w", seed.variable, err)
+		}
+	}
+	if strings.TrimSpace(os.Getenv("DATABASE_URL")) == "" && strings.TrimSpace(os.Getenv("DB_HOST")) != "" {
+		if err := setInitial("server.database.driver", cfg.Server.Database.Driver); err != nil {
+			return fmt.Errorf("encode init-only database driver: %w", err)
+		}
+	}
+	if strings.TrimSpace(os.Getenv("CACHE_URL")) == "" && strings.TrimSpace(os.Getenv("CACHE_HOST")) != "" {
+		if err := setInitial("server.cache.type", cfg.Server.Cache.Type); err != nil {
+			return fmt.Errorf("encode init-only cache type: %w", err)
+		}
+	}
+	stripSecretConfigNodes(root, "")
+	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}
+	encoded, err := yaml.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("encode initial configuration: %w", err)
+	}
+	content := "# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.\n"
+	if len(root.Content) == 0 {
+		content += "{}\n"
+	} else {
+		content += string(encoded)
+	}
+	return atomicPrivateWrite(path, []byte(content))
 }
 
 func persistDatabaseTokenSecret(cfg *AppConfig, configFile string) error {

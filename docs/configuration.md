@@ -4,11 +4,13 @@ Complete configuration reference for **ipgaze**.
 
 ## Configuration File
 
-ipgaze creates `server.yml` on first run. The effective configuration is merged
-from built-in defaults, `server.yml`, ordered `server.d/*.yml` and
-`server.d/*.yaml` drop-ins, `secrets.yml`, every-start environment variables,
-and command-line flags, in that order. `server.yml` is the base; drop-ins
-override it by key; `secrets.yml` contains credentials. Settings remain in the
+ipgaze creates `server.yml` on first run with only explicitly seeded values;
+built-in defaults are not written as a commented configuration template. The
+effective configuration is merged from built-in defaults, `server.yml`,
+ordered `server.d/*.yml` and `server.d/*.yaml` drop-ins, `secrets.yml`,
+every-start environment variables, and command-line flags, in that order.
+`server.yml` is the base; drop-ins override it by key; `secrets.yml` contains
+credentials. Settings remain in the
 file that supplies them. The database stores operational state and issued API
 token records; operator settings do not live in the database.
 
@@ -41,11 +43,13 @@ configuration stays active. Changes to `server.yml`, `server.d/`, or
 `secrets.yml` are hot-reloaded, except the settings documented as requiring a
 restart.
 
-The first run does not create files in `server.d/`. A setting changed by the
-server is written to the file that currently supplies it; a setting supplied
-only by its built-in default is written to `server.yml`. Credentials are always
-written to `secrets.yml`. Files are updated atomically. `--config` prints the
-merged settings and their supplying layer, with secret values masked.
+The first run does not create files in `server.d/`. It writes only values seeded
+from init-only environment variables; when the server selects its first random
+port, it adds that value to `server.yml`. A setting changed by the server is
+written to the file that currently supplies it; a setting supplied only by its
+built-in default is written to `server.yml`. Credentials are always written to
+`secrets.yml`. Files are updated atomically. `--config` prints the merged
+settings and their supplying layer, with secret values masked.
 
 The files `server.yml`, `secrets.yml`, and each drop-in use mode `0600`;
 `server.d/` uses `0700`. The server repairs modes when possible. If a
@@ -1181,8 +1185,8 @@ addition to the `server`, `web`, and `pages` settings described above.
 
 The complete reference is the settings described throughout this page,
 including the nested `server`, `web`, `pages`, `data`, `output`, and legacy
-`tor` keys. Generated `server.yml` is a defaults file, not a substitute for
-this operator reference.
+`tor` keys. Built-in defaults are compiled into the server, so a fresh
+`server.yml` is not a substitute for this operator reference.
 
 ### TLS and Let's Encrypt
 

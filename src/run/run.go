@@ -654,9 +654,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if auditErr := writeGeneratedSecretAudit(logMgr, "server.token"); auditErr != nil {
 			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("audit generated operator token: %w", auditErr)}
 		}
-		if saveErr := config.SaveConfigToFile(); saveErr != nil {
-			log.Printf("Warning: Failed to save generated operator token: %v", saveErr)
-		}
 		fmt.Printf("Generated operator token: %s (shown once — save it now)\n", newToken)
 	}
 
@@ -674,9 +671,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		if auditErr := writeGeneratedSecretAudit(logMgr, "server.security.encryption_key"); auditErr != nil {
 			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("audit generated encryption key: %w", auditErr)}
-		}
-		if saveErr := config.SaveConfigToFile(); saveErr != nil {
-			log.Printf("Warning: Failed to save generated encryption key: %v", saveErr)
 		}
 		log.Printf("Generated server encryption key")
 	}
@@ -726,7 +720,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// first run picks one at random; every later start reuses the saved value.
 	if !portWasConfigured && !schedulerRunInCLI {
 		cfg.Server.Port = serverPort
-		if saveErr := config.SaveConfigToFile(); saveErr != nil {
+		if saveErr := config.SetConfigValue(configDir, "server.port", serverPort); saveErr != nil {
 			log.Printf("Warning: Failed to persist selected port %s: %v", serverPort, saveErr)
 		} else {
 			log.Printf("Selected port %s and saved it to %s", serverPort, configPath)
@@ -5229,7 +5223,7 @@ func maintenanceMode(args []string, cfg *config.AppConfig) {
 		os.Exit(exUsage)
 	}
 	cfg.Server.Mode = newMode
-	if err := config.SaveConfigToFile(); err != nil {
+	if err := config.SetConfigValue(config.ConfigDirectory(), "server.mode", newMode); err != nil {
 		log.Printf("Failed to save config: %v", err)
 		os.Exit(exIoErr)
 	}
@@ -5302,8 +5296,7 @@ func maintenanceSetup(configPath string, cfg *config.AppConfig, dirs paths.Direc
 			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.setup_failed", "error", err.Error()))
 			os.Exit(exIoErr)
 		}
-	}
-	if err := config.SaveConfigToFile(); err != nil {
+	} else if err := config.SaveInitialConfigToFile(); err != nil {
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.setup_failed", "error", err.Error()))
 		os.Exit(exIoErr)
 	}
@@ -8016,7 +8009,7 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 		}
 		cfg.Server.Update.Branch = canonical
 		cfg.Server.UpdateBranch = canonical
-		if err := config.SaveConfigToFile(); err != nil {
+		if err := config.SetConfigValue(config.ConfigDirectory(), "server.update.branch", canonical); err != nil {
 			log.Printf("Failed to save config: %v", err)
 		}
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_branch_set", "branch", canonical))
