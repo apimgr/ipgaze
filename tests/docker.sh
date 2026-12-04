@@ -311,7 +311,7 @@ if [ -f "/app/$DOCKER_TEST_PROJECT_NAME-cli" ]; then
 	chmod 0700 "$DOCKER_TEST_CLIENT"
 fi
 
-printf 'server:\n  cli:\n    binary_download:\n      require_auth: true\n' >"$DOCKER_TEST_ROOT/config/server.yml"
+printf 'server:\n  cli:\n    binary_download:\n      require_auth: true\n  tor:\n    expose: true\n  i2p:\n    expose: true\n' >"$DOCKER_TEST_ROOT/config/server.yml"
 chmod 0600 "$DOCKER_TEST_ROOT/config/server.yml"
 __check 'server.yml has private permissions' test "$(stat -c %a "$DOCKER_TEST_ROOT/config/server.yml")" = 600
 if [ -x "$DOCKER_TEST_CLIENT" ]; then
@@ -349,7 +349,8 @@ echo '=== Server startup ==='
 DOCKER_TEST_SERVER_PID=$!
 DOCKER_TEST_READY=0
 for attempt in $(seq 1 60); do
-	if curl -q -sS --max-time 2 "$DOCKER_TEST_URL/server/healthz" >/dev/null 2>&1; then
+	DOCKER_TEST_HEALTH_STATUS="$(curl -q -sS --max-time 2 -o /dev/null -w '%{http_code}' "$DOCKER_TEST_URL/server/healthz" 2>/dev/null || true)"
+	if [ "$DOCKER_TEST_HEALTH_STATUS" = 200 ]; then
 		DOCKER_TEST_READY=1
 		break
 	fi
