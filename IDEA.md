@@ -140,10 +140,15 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 
 ### Homepage content
 
-The public homepage displays the visitor's live IP and GeoIP lookup, followed by these product links. These source strings are English defaults; the server localizes them for the active language.
+The public homepage displays the visitor's live IP and GeoIP lookup, a format
+widget with CLI examples, and the location map, followed by these product
+links. These source strings are English defaults; the server localizes them
+for the active language.
 
 - Title: `{project_name} — your public IP`
 - Description: `Check your public IP address and explore the network details available for it.`
+- Actions: none.
+- Section `lookup-result`: title `Your IP details`; component `Public IP lookup`.
 - Section `lookup`: title `Lookup options`; description `Choose a format for your public IP details or explore the API.`
   - Item `json`: label `JSON response`; URL `/json`; description `Get your public IP address and available network details as JSON.`
   - Item `plain-text`: label `Plain-text response`; URL `/ip`; description `Get only your public IP address as plain text.`
@@ -231,6 +236,7 @@ are never masked by country-based content restrictions.
 
 | Component | Classes (block and elements) | Variants | States |
 |-----------|------------------------------|----------|--------|
+| Public IP lookup | `.stack`, `.cluster`, `.copy-value`, `.copy-btn`, `.copy-icon`, `.copy-text`, `.table-wrapper`, `.data-table`, `.long-string`, `.visually-hidden`, `.grid`, `.form-group`, `.form-group-label`, `.input`, `.btn`, `.code-block`, `.code-content`, `.alert`, `.alert-info`, `.map-preview`, `.map-tile`, `.map-marker-overlay` | Caller IP and available GeoIP details, a lookup-format widget with CLI examples, and the GeoIP map preview; map attribution and coordinate fallback stay visible when required | GeoIP fields may be unavailable; the Tor/I2P notice appears for hidden services; map tiles load lazily and coordinates remain visible when unavailable |
 | GeoIP map preview | `.map-preview`, `.map-tile`, `.map-marker-overlay` | Homepage map tile with location marker; coordinates and view-larger link remain available if the tile fails, while Tor/I2P shows coordinates only | Tile loading, loaded, unavailable; coordinates remain visible when available |
 
 ### Page routes
