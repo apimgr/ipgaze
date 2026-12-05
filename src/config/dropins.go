@@ -25,6 +25,7 @@ type configSource struct {
 }
 
 var insecureDropInDirs sync.Map
+var insecureDropInFiles sync.Map
 var legacyConfigWarnings sync.Map
 
 func configDropInDirectory(configDir string) string {
@@ -382,6 +383,9 @@ func configDropInPaths(dir string) ([]string, error) {
 			continue
 		}
 		path := filepath.Join(dir, name)
+		if _, ignored := insecureDropInFiles.Load(filepath.Clean(path)); ignored {
+			continue
+		}
 		info, infoErr := entry.Info()
 		if infoErr != nil {
 			return nil, fmt.Errorf("%s: inspect drop-in: %w", path, infoErr)
@@ -416,6 +420,13 @@ func secureConfigPermissions(path string) error {
 	dir := filepath.Dir(path)
 	dropinDir := configDropInDirectory(dir)
 	insecureDropInDirs.Delete(filepath.Clean(dropinDir))
+	insecureDropInFiles.Range(func(key, _ any) bool {
+		filePath, ok := key.(string)
+		if ok && filepath.Dir(filePath) == filepath.Clean(dropinDir) {
+			insecureDropInFiles.Delete(filePath)
+		}
+		return true
+	})
 	if err := ensureConfigDirectory(dir); err != nil {
 		return fmt.Errorf("%s: %w", dir, err)
 	}
@@ -453,14 +464,31 @@ func secureConfigPermissions(path string) error {
 			return err
 		}
 		for _, dropin := range paths {
-			info, err := os.Stat(dropin)
+			linkInfo, err := os.Lstat(dropin)
 			if err != nil {
 				return fmt.Errorf("%s: inspect drop-in: %w", dropin, err)
 			}
+			if linkInfo.Mode()&os.ModeSymlink != 0 {
+				info, err := os.Stat(dropin)
+				if err != nil {
+					return fmt.Errorf("%s: inspect drop-in target: %w", dropin, err)
+				}
+				if info.Mode().Perm() != 0o600 {
+					if info.Mode().Perm()&0o022 != 0 {
+						slog.Error("configuration drop-in symlink target is group or world writable; it will be ignored", "file", dropin)
+						insecureDropInFiles.Store(filepath.Clean(dropin), struct{}{})
+					} else {
+						warnConfigReadOnlyOnce(dropin, "symlinked configuration drop-in permissions cannot be repaired; using the existing safe mode")
+					}
+				}
+				continue
+			}
+			info := linkInfo
 			if info.Mode().Perm() != 0o600 {
 				if err := os.Chmod(dropin, 0o600); err != nil {
 					if info.Mode().Perm()&0o022 != 0 {
 						slog.Error("configuration drop-in cannot be secured; it will be ignored", "file", dropin, "error", err)
+						insecureDropInFiles.Store(filepath.Clean(dropin), struct{}{})
 					} else {
 						warnConfigReadOnlyOnce(dropin, "configuration drop-in permissions could not be repaired; using the existing safe mode")
 					}

@@ -1960,7 +1960,7 @@ func TestLoadConfigDropInsReadExternalSymlinksAndIgnoreExcludedFiles(t *testing.
 		t.Fatal(err)
 	}
 	external := filepath.Join(dir, "outside.yml")
-	if err := os.WriteFile(external, []byte("server:\n  branding:\n    title: External\n"), 0o600); err != nil {
+	if err := os.WriteFile(external, []byte("server:\n  branding:\n    title: External\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(external, filepath.Join(dropinDir, "external.yml")); err != nil {
@@ -1989,6 +1989,30 @@ func TestLoadConfigDropInsReadExternalSymlinksAndIgnoreExcludedFiles(t *testing.
 	}
 	if !strings.Contains(string(contents), "title: External") {
 		t.Errorf("external drop-in changed through its symlink: %s", contents)
+	}
+	info, err := os.Stat(external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Errorf("symlink target mode = %04o, want unchanged 0640", got)
+	}
+	if err := os.Chmod(external, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Branding.Title != "Linked" {
+		t.Errorf("unsafe external symlink title = %q, want Linked fallback", cfg.Server.Branding.Title)
+	}
+	info, err = os.Stat(external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o660 {
+		t.Errorf("unsafe symlink target mode = %04o, want unchanged 0660", got)
 	}
 }
 
