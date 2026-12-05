@@ -160,15 +160,17 @@ func sqliteDataSourceName(raw, dbDir string) (string, error) {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(dbDir, path)
 		}
-		if parsed.RawQuery != "" {
-			return "file:" + filepath.ToSlash(path) + "?" + parsed.RawQuery, nil
-		}
 	} else if strings.Contains(raw, "://") {
 		return "", fmt.Errorf("server.database.url is invalid; use the URL form")
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(dbDir, path)
 	}
-	return path, nil
+	if strings.HasPrefix(strings.ToLower(raw), "file:") {
+		if parsed, err := url.Parse(raw); err == nil && parsed.RawQuery != "" {
+			path = "file:" + filepath.ToSlash(path) + "?" + parsed.RawQuery
+		}
+	}
+	return resolveSQLiteFileDSN(path)
 }
 
 func sqliteFilePath(dsn string) string {

@@ -115,6 +115,19 @@ func resolveOwnedPathOnce(path string) (string, bool, error, bool) {
 	return resolution.target, resolution.exists, resolution.err, !loaded
 }
 
+// ResolveAppFile resolves and caches an app-owned file path for this process.
+// Missing targets remain valid paths so the application can create them.
+func ResolveAppFile(path string) (string, error) {
+	target, _, err, first := resolveOwnedPathOnce(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve app file path %s: %w", path, err)
+	}
+	if first && filepath.Clean(target) != filepath.Clean(path) {
+		log.Printf("INFO: resolved app file path %s -> %s", path, target)
+	}
+	return target, nil
+}
+
 // ResolveDirectories resolves every app-owned path once before startup uses
 // it, preserving symlink targets as the paths consumed by later phases.
 func ResolveDirectories(dirs Directories) (Directories, error) {

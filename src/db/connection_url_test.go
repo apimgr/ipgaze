@@ -78,6 +78,75 @@ func TestNewDB_SQLiteFileURL(t *testing.T) {
 	}
 }
 
+func TestSQLiteSymlinkUsesTarget(t *testing.T) {
+	root := t.TempDir()
+	dbDir := filepath.Join(root, "db")
+	if err := os.Mkdir(dbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	targetDir := filepath.Join(root, "external")
+	if err := os.Mkdir(targetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(targetDir, "server.db")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dbDir, "server.db")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("create database symlink: %v", err)
+	}
+
+	store, err := NewDB(&config.DatabaseConfig{Driver: "sqlite"}, dbDir)
+	if err != nil {
+		t.Fatalf("NewDB with linked database: %v", err)
+	}
+	if store.path != target {
+		t.Errorf("opened database path = %q, want resolved target %q", store.path, target)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil {
+		t.Fatalf("inspect database link: %v", err)
+	} else if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("database symlink was replaced")
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("database target was not opened: %v", err)
+	}
+}
+
+func TestSQLiteDanglingSymlinkCreatesTarget(t *testing.T) {
+	root := t.TempDir()
+	dbDir := filepath.Join(root, "db")
+	if err := os.Mkdir(dbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "external", "nested", "server.db")
+	link := filepath.Join(dbDir, "server.db")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("create dangling database symlink: %v", err)
+	}
+	store, err := NewDB(&config.DatabaseConfig{Driver: "sqlite"}, dbDir)
+	if err != nil {
+		t.Fatalf("NewDB with dangling database symlink: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil {
+		t.Fatalf("inspect database link: %v", err)
+	} else if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("database symlink was replaced")
+	}
+	if info, err := os.Stat(target); err != nil {
+		t.Errorf("dangling database target was not created: %v", err)
+	} else if !info.Mode().IsRegular() {
+		t.Errorf("database target mode = %v, want regular file", info.Mode())
+	}
+}
+
 func TestValidateLibSQLURLSchemes(t *testing.T) {
 	tests := []struct {
 		name    string

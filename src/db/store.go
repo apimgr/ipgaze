@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/paths"
 	smetrics "github.com/apimgr/ipgaze/src/server/metrics"
 )
 
@@ -86,6 +88,16 @@ func newRemoteStore(handle *sql.DB, pool config.DatabasePoolConfig) *Store {
 
 func openSQLiteStore(dsn string, pool config.DatabasePoolConfig) (*Store, error) {
 	memory := dsn == ":memory:" || strings.Contains(dsn, "mode=memory")
+	if !memory {
+		var err error
+		dsn, err = resolveSQLiteFileDSN(dsn)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(filepath.Dir(sqliteFilePath(dsn)), 0o700); err != nil {
+			return nil, fmt.Errorf("db: create SQLite directory: %w", err)
+		}
+	}
 	if dsn == ":memory:" {
 		dsn = fmt.Sprintf("file:ipgaze-memory-%d?mode=memory&cache=shared", memoryDatabaseID.Add(1))
 	}
@@ -113,6 +125,37 @@ func openSQLiteStore(dsn string, pool config.DatabasePoolConfig) (*Store, error)
 		return nil, errors.Join(err, store.Close())
 	}
 	return store, nil
+}
+
+func resolveSQLiteFileDSN(dsn string) (string, error) {
+	if dsn == "" || dsn == ":memory:" || strings.Contains(dsn, "mode=memory") {
+		return dsn, nil
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		return "", fmt.Errorf("db: parse SQLite path: %w", err)
+	}
+	if parsed.Scheme != "" && parsed.Scheme != "file" {
+		return dsn, nil
+	}
+	path := dsn
+	if parsed.Scheme == "file" {
+		path = parsed.Path
+		if path == "" {
+			path = parsed.Opaque
+		}
+	}
+	resolved, err := paths.ResolveAppFile(path)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme != "file" {
+		return resolved, nil
+	}
+	parsed.Path = filepath.ToSlash(resolved)
+	parsed.Opaque = ""
+	parsed.RawPath = ""
+	return parsed.String(), nil
 }
 
 func withSQLitePragmas(dsn string, writer bool) string {
