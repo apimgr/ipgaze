@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	applog "github.com/apimgr/ipgaze/src/log"
@@ -57,11 +58,20 @@ func Daemonize(lang string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting daemon: %w", err)
 	}
-	output, err := io.ReadAll(startupOutput)
-	_ = cmd.Process.Release()
+	output, err := waitForDaemonStartupOutput(startupOutput, 60*time.Second)
 	if err != nil {
-		return fmt.Errorf("read daemon startup output: %w", err)
+		groupErr := killDaemonProcessGroup(cmd.Process.Pid)
+		if groupErr != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = startupOutput.Close()
+		_ = cmd.Wait()
+		if groupErr != nil {
+			return fmt.Errorf("daemon startup timed out and its process group could not be terminated: %w", groupErr)
+		}
+		return fmt.Errorf("daemon startup did not produce output before timeout: %w", err)
 	}
+	_ = cmd.Process.Release()
 	if len(output) > 0 {
 		applog.ConsoleMu.Lock()
 		_, writeErr := os.Stdout.Write(output)
@@ -75,6 +85,40 @@ func Daemonize(lang string) error {
 	fmt.Printf("%s\n", mgr.Tf(lang, "daemon_started", strconv.Itoa(cmd.Process.Pid)))
 	os.Exit(0)
 	return nil
+}
+
+func killDaemonProcessGroup(pid int) error {
+	if pid <= 1 {
+		return fmt.Errorf("invalid daemon process group ID %d", pid)
+	}
+	err := syscall.Kill(-pid, syscall.SIGKILL)
+	if err != nil && err != syscall.ESRCH {
+		return err
+	}
+	return nil
+}
+
+func waitForDaemonStartupOutput(output io.Reader, timeout time.Duration) ([]byte, error) {
+	type result struct {
+		output []byte
+		err    error
+	}
+	completed := make(chan result, 1)
+	go func() {
+		data, err := io.ReadAll(output)
+		completed <- result{output: data, err: err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case result := <-completed:
+		if result.err != nil {
+			return nil, fmt.Errorf("read daemon startup output: %w", result.err)
+		}
+		return result.output, nil
+	case <-timer.C:
+		return nil, fmt.Errorf("timed out after %s", timeout)
+	}
 }
 
 // CloseDaemonStartupOutput lets the parent forward the complete banner write.

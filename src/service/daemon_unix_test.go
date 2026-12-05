@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestCloseDaemonStartupOutput(t *testing.T) {
@@ -37,5 +39,57 @@ func TestCloseDaemonStartupOutput(t *testing.T) {
 	}
 	if got, want := string(output), "banner and token\n"; got != want {
 		t.Fatalf("child startup output = %q, want %q", got, want)
+	}
+}
+
+func TestWaitForDaemonStartupOutputReturnsCompleteOutput(t *testing.T) {
+	reader, writer := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(writer, "banner and token\n")
+		_ = writer.Close()
+	}()
+
+	output, err := waitForDaemonStartupOutput(reader, time.Second)
+	if err != nil {
+		t.Fatalf("wait for daemon output: %v", err)
+	}
+	if got, want := string(output), "banner and token\n"; got != want {
+		t.Fatalf("daemon output = %q, want %q", got, want)
+	}
+}
+
+func TestWaitForDaemonStartupOutputTimesOut(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
+
+	if _, err := waitForDaemonStartupOutput(reader, 10*time.Millisecond); err == nil {
+		t.Fatal("wait for daemon output succeeded without EOF; want timeout")
+	}
+}
+
+func TestKillDaemonProcessGroup(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "sleep 30 & wait")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Process.Kill()
+	})
+
+	if err := killDaemonProcessGroup(cmd.Process.Pid); err != nil {
+		t.Fatalf("kill daemon process group: %v", err)
+	}
+	finished := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("daemon process group did not stop after SIGKILL")
 	}
 }
