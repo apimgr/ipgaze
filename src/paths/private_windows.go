@@ -15,10 +15,12 @@ func EnforcePrivate(configDir, dataDir string) error {
 	if !StartedElevated() {
 		return nil
 	}
-	for _, path := range []string{
+	privatePaths := []string{
 		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
 		filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
-	} {
+	}
+	privatePaths = append(privatePaths, PrivateSubdirectories(dataDir)...)
+	for _, path := range privatePaths {
 		target, exists, err, first := resolveOwnedPathOnce(path)
 		if err != nil {
 			return fmt.Errorf("resolve private path %s: %w", path, err)

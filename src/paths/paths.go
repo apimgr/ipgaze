@@ -156,6 +156,20 @@ func ResolveDirectories(dirs Directories) (Directories, error) {
 	return dirs, nil
 }
 
+// PrivateSubdirectories returns nested app directories whose symlinks need
+// their own resolution and repair because recursive tree walks skip links.
+func PrivateSubdirectories(dataDir string) []string {
+	return []string{
+		filepath.Join(dataDir, "security", "geoip"),
+		filepath.Join(dataDir, "security", "blocklists"),
+		filepath.Join(dataDir, "security", "threat"),
+		filepath.Join(dataDir, "security", "cve"),
+		filepath.Join(dataDir, "security", "trivy"),
+		filepath.Join(dataDir, "tor", "site"),
+		filepath.Join(dataDir, "tor", "vanity"),
+	}
+}
+
 func warnPrivatePathOnce(path, message string) {
 	if _, loaded := privatePathWarnings.LoadOrStore(filepath.Clean(path), struct{}{}); !loaded {
 		log.Printf("WARN: %s: %s", path, message)

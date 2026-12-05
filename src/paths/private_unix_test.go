@@ -119,3 +119,53 @@ func TestEnforcePrivateDoesNotRepairNestedSymlinkTargets(t *testing.T) {
 		t.Errorf("nested symlink target mode = %#o, want unchanged 0644", got)
 	}
 }
+
+func TestEnforcePrivateRepairsKnownNestedAppDirectoryTargets(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "security"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, "tor"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"geoip", "site"} {
+		target := filepath.Join(t.TempDir(), name+"-target")
+		if err := os.Mkdir(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(target, "state"), []byte("state"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dataDir, "security", name)
+		if name == "site" {
+			link = filepath.Join(dataDir, "tor", name)
+		}
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("create %s symlink: %v", name, err)
+		}
+		if err := EnforcePrivate(configDir, dataDir); err != nil {
+			t.Fatal(err)
+		}
+		for path, want := range map[string]os.FileMode{target: 0o700, filepath.Join(target, "state"): 0o600} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != want {
+				t.Errorf("target %s mode = %#o, want %#o", path, got, want)
+			}
+		}
+		info, err := os.Lstat(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("nested app path %s was replaced", link)
+		}
+	}
+}

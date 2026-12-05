@@ -558,6 +558,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// write to directories that were just created as root.
 	serviceUID, serviceGID := -1, -1
 	ownershipDirs := []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.SSL, dirs.Security, dirs.DB}
+	ownershipDirs = append(ownershipDirs, paths.PrivateSubdirectories(dirs.Data)...)
 	if dirs.PID != "" {
 		ownershipDirs = append(ownershipDirs, filepath.Dir(dirs.PID))
 	}
