@@ -5,6 +5,7 @@ package paths
 import (
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 )
@@ -23,33 +24,44 @@ func EnforcePrivate(configDir, dataDir string) error {
 }
 
 func enforcePrivatePath(path string) error {
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
+	target, exists, err := resolveOwnedPath(path)
+	if err != nil {
+		return fmt.Errorf("resolve private path %s: %w", path, err)
+	}
+	if !exists {
 		if filepath.Ext(path) == ".yml" {
 			return nil
 		}
-		if err := os.MkdirAll(path, 0o700); err != nil {
-			return fmt.Errorf("create private path %s: %w", path, err)
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			return fmt.Errorf("create private path target %s: %w", path, err)
 		}
-		info, err = os.Lstat(path)
+		log.Printf("INFO: created private path %s (mode 0700)", path)
+		target, exists, err = resolveOwnedPath(path)
+		if err != nil {
+			return fmt.Errorf("resolve created private path %s: %w", path, err)
+		}
+		if !exists {
+			return fmt.Errorf("private path target %s was not created", path)
+		}
 	}
+	if filepath.Clean(target) != filepath.Clean(path) {
+		log.Printf("INFO: resolved private path %s -> %s", path, target)
+	}
+	info, err := os.Lstat(target)
 	if err != nil {
-		return fmt.Errorf("inspect private path %s: %w", path, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("private path %s is a symlink", path)
+		return fmt.Errorf("inspect private path target %s: %w", path, err)
 	}
 	if info.IsDir() {
-		err = filepath.WalkDir(path, func(current string, entry fs.DirEntry, walkErr error) error {
+		err = filepath.WalkDir(target, func(current string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return nil
 			}
 			mode := fs.FileMode(0o600)
 			if entry.IsDir() {
 				mode = 0o700
-			}
-			if entry.Type()&os.ModeSymlink != 0 {
-				return fmt.Errorf("private path %s contains a symlink", current)
 			}
 			if err := chmodPrivate(current, mode); err != nil {
 				return fmt.Errorf("secure private path %s: %w", current, err)
@@ -57,7 +69,7 @@ func enforcePrivatePath(path string) error {
 			return nil
 		})
 		if err != nil {
-			return fmt.Errorf("enforce private directory %s: %w", path, err)
+			return fmt.Errorf("enforce private directory %s: %w", target, err)
 		}
 		return nil
 	}
@@ -76,6 +88,7 @@ func chmodPrivate(path string, mode fs.FileMode) error {
 	} else {
 		info, statErr := os.Lstat(path)
 		if statErr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().Perm()&0o077 == 0 {
+			warnPrivatePathOnce(path, "permissions could not be repaired; using the existing private mode")
 			return nil
 		}
 		return err

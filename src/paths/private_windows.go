@@ -4,6 +4,7 @@ package paths
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,28 +19,63 @@ func EnforcePrivate(configDir, dataDir string) error {
 		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
 		filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
 	} {
-		info, err := os.Lstat(path)
-		if os.IsNotExist(err) {
+		target, exists, err := resolveOwnedPath(path)
+		if err != nil {
+			return fmt.Errorf("resolve private path %s: %w", path, err)
+		}
+		if !exists {
 			if filepath.Ext(path) == ".yml" {
 				continue
 			}
-			if err := os.MkdirAll(path, 0o700); err != nil {
-				return fmt.Errorf("create private path %s: %w", path, err)
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return fmt.Errorf("create private path target %s: %w", path, err)
 			}
-			info, err = os.Lstat(path)
+			log.Printf("INFO: created private path %s (mode 0700)", path)
+			target, exists, err = resolveOwnedPath(path)
 		}
 		if err != nil {
-			return fmt.Errorf("inspect private path %s: %w", path, err)
+			return fmt.Errorf("resolve private path target %s: %w", path, err)
 		}
-		args := []string{path, "/inheritance:r", "/grant:r"}
+		if !exists {
+			return fmt.Errorf("private path target %s was not created", path)
+		}
+		if filepath.Clean(target) != filepath.Clean(path) {
+			log.Printf("INFO: resolved private path %s -> %s", path, target)
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			return fmt.Errorf("inspect private path target %s: %w", path, err)
+		}
+		applyACL := func(current string, isDir bool) error {
+			args := []string{current, "/inheritance:r", "/grant:r"}
+			if isDir {
+				args = append(args, "NT SERVICE\\ipgaze:(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F", "BUILTIN\\Administrators:(OI)(CI)F")
+			} else {
+				args = append(args, "NT SERVICE\\ipgaze:F", "NT AUTHORITY\\SYSTEM:F", "BUILTIN\\Administrators:F")
+			}
+			cmd := exec.Command("icacls", args...)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("secure private path %s with icacls: %w: %s", current, err, output)
+			}
+			return nil
+		}
 		if info.IsDir() {
-			args = append(args, "NT SERVICE\\ipgaze:(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F", "BUILTIN\\Administrators:(OI)(CI)F", "/T")
-		} else {
-			args = append(args, "NT SERVICE\\ipgaze:F", "NT AUTHORITY\\SYSTEM:F", "BUILTIN\\Administrators:F")
-		}
-		cmd := exec.Command("icacls", args...)
-		if output, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("secure private path %s with icacls: %w: %s", path, err, output)
+			if err := filepath.WalkDir(target, func(current string, entry os.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return walkErr
+				}
+				if entry.Type()&os.ModeSymlink != 0 {
+					return nil
+				}
+				if err := applyACL(current, entry.IsDir()); err != nil {
+					return err
+				}
+				return nil
+			}); err != nil {
+				return fmt.Errorf("enforce private directory %s: %w", target, err)
+			}
+		} else if err := applyACL(target, false); err != nil {
+			return err
 		}
 	}
 	return nil

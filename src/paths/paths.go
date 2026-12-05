@@ -39,6 +39,51 @@ type Directories struct {
 // privileges geteuid() changes, but the directory mode (system vs user) must
 // not — see AI.md PART 8 "Directory mode is locked at process start".
 var startedElevated = detectElevated()
+var privatePathWarnings sync.Map
+
+func resolveOwnedPath(path string) (string, bool, error) {
+	current, err := filepath.Abs(path)
+	if err != nil {
+		return "", false, err
+	}
+	visited := make(map[string]struct{})
+	for {
+		current = filepath.Clean(current)
+		if _, exists := visited[current]; exists {
+			return "", false, fmt.Errorf("symlink loop")
+		}
+		visited[current] = struct{}{}
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return current, false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(current)
+			if err != nil {
+				return "", false, err
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(current), target)
+			}
+			current = target
+			continue
+		}
+		target, err := filepath.EvalSymlinks(current)
+		if err != nil {
+			return "", false, err
+		}
+		return target, true, nil
+	}
+}
+
+func warnPrivatePathOnce(path, message string) {
+	if _, loaded := privatePathWarnings.LoadOrStore(filepath.Clean(path), struct{}{}); !loaded {
+		log.Printf("WARN: %s: %s", path, message)
+	}
+}
 
 // StartedElevated reports the privilege state captured before any privilege drop.
 func StartedElevated() bool { return startedElevated }
