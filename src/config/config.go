@@ -2897,8 +2897,12 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to read created config file: %w", err)
 		}
-		data = migrateLegacyKeys(path, data)
-		migrateLegacyDropInKeys(path)
+		preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
+		if preserveDNSAliases {
+			configurationMigrationDegraded.Store(true)
+		}
+		data = migrateLegacyKeysMode(path, data, true, preserveDNSAliases)
+		migrateLegacyDropInKeys(path, preserveDNSAliases)
 		data = migrateConfiguredSecrets(path, data)
 		cfg, err = parseMergedConfig(path, data)
 		if err != nil {
@@ -2927,8 +2931,12 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 	if migrationWritable {
-		data = migrateLegacyKeys(path, data)
-		migrateLegacyDropInKeys(path)
+		preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
+		if preserveDNSAliases {
+			configurationMigrationDegraded.Store(true)
+		}
+		data = migrateLegacyKeysMode(path, data, true, preserveDNSAliases)
+		migrateLegacyDropInKeys(path, preserveDNSAliases)
 		data, err = migrateLegacySecrets(path, data)
 		if err != nil {
 			return nil, err

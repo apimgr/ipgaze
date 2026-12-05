@@ -12,14 +12,14 @@ import (
 )
 
 func migrateLegacyKeys(path string, content []byte) []byte {
-	return migrateLegacyKeysMode(path, content, true)
+	return migrateLegacyKeysMode(path, content, true, false)
 }
 
 func migrateLegacyKeysInMemory(path string, content []byte) []byte {
-	return migrateLegacyKeysMode(path, content, false)
+	return migrateLegacyKeysMode(path, content, false, false)
 }
 
-func migrateLegacyKeysMode(path string, content []byte, persist bool) []byte {
+func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAliases bool) []byte {
 	var document yaml.Node
 	if err := yaml.Unmarshal(content, &document); err != nil || len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
 		return content
@@ -80,10 +80,8 @@ func migrateLegacyKeysMode(path string, content []byte, persist bool) []byte {
 		}
 		remove("server.https_port")
 	}
-	legacyDNS01Provider := findConfigNode(root, "server.ssl.dns01.provider")
-	legacyLetsEncryptProvider := findConfigNode(root, "server.ssl.letsencrypt.provider")
 	canonicalDNSProvider := findConfigNode(root, "server.ssl.letsencrypt.dns_provider")
-	conflictingDNSProviders := legacyDNS01Provider != nil && legacyLetsEncryptProvider != nil && canonicalDNSProvider == nil && !yamlNodesEqual(legacyDNS01Provider, legacyLetsEncryptProvider)
+	conflictingDNSProviders := legacyDNSProviderAliasesConflict(root) || preserveDNSAliases && canonicalDNSProvider == nil && hasLegacyDNSProviderAlias(root)
 	if conflictingDNSProviders {
 		configurationMigrationDegraded.Store(true)
 		warnLegacyKeyMigrationOnce(path, "conflicting legacy DNS provider aliases were preserved; configuration migration is degraded")
@@ -135,14 +133,45 @@ func migrateLegacyKeysMode(path string, content []byte, persist bool) []byte {
 		}
 		log.Printf("config: legacy key migration for %s could not be written safely: %v", path, err)
 	} else if conflictingDNSProviders && persist {
-		if err := backupAndWriteConfig(path, content); err != nil {
+		if err := atomicPrivateWrite(path+".bak", content); err != nil {
 			log.Printf("config: conflicting legacy DNS provider aliases in %s could not be backed up: %v", path, err)
 		}
 	}
 	return content
 }
 
-func migrateLegacyDropInKeys(path string) {
+func legacyDNSProviderAliasesConflict(root *yaml.Node) bool {
+	dns01Provider := findConfigNode(root, "server.ssl.dns01.provider")
+	letsEncryptProvider := findConfigNode(root, "server.ssl.letsencrypt.provider")
+	canonicalProvider := findConfigNode(root, "server.ssl.letsencrypt.dns_provider")
+	return dns01Provider != nil && letsEncryptProvider != nil && canonicalProvider == nil && !yamlNodesEqual(dns01Provider, letsEncryptProvider)
+}
+
+func hasLegacyDNSProviderAlias(root *yaml.Node) bool {
+	return findConfigNode(root, "server.ssl.dns01.provider") != nil || findConfigNode(root, "server.ssl.letsencrypt.provider") != nil
+}
+
+func legacyDNSProviderAliasesConflictAcrossFiles(path string, primary []byte) bool {
+	var document yaml.Node
+	if err := yaml.Unmarshal(primary, &document); err != nil || len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return false
+	}
+	merged := cloneYAMLNode(document.Content[0])
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
+	if err != nil {
+		return false
+	}
+	for _, dropin := range dropins {
+		source, err := readConfigSource(dropin)
+		if err != nil {
+			continue
+		}
+		mergeConfigNodes(merged, source.node.Content[0], "", dropin, map[string]string{}, map[string]configSourceLocation{}, &[]configOverride{})
+	}
+	return legacyDNSProviderAliasesConflict(merged)
+}
+
+func migrateLegacyDropInKeys(path string, preserveDNSAliases bool) {
 	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
 	if err != nil {
 		log.Printf("config: legacy drop-in key migration skipped: %v", err)
@@ -162,7 +191,7 @@ func migrateLegacyDropInKeys(path string) {
 			log.Printf("config: legacy key migration for %s skipped: %v", dropin, err)
 			continue
 		}
-		migrateLegacyKeys(dropin, content)
+		migrateLegacyKeysMode(dropin, content, true, preserveDNSAliases)
 	}
 }
 

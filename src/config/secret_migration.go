@@ -64,6 +64,19 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	originalSecretRoot := cloneYAMLNode(secretRoot)
 	combined := cloneYAMLNode(merged)
 	mergeConfigNodes(combined, secretRoot, "", secretPath, map[string]string{}, map[string]configSourceLocation{}, &[]configOverride{})
+	if legacyDNSProviderAliasesConflict(combined) {
+		configurationMigrationDegraded.Store(true)
+		log.Printf("config: conflicting legacy DNS provider aliases; preserving source values and skipping configured-secret migration")
+		for _, source := range sources {
+			if !hasLegacyDNSMigrationValue(source.root) {
+				continue
+			}
+			if err := backupConfigSourceOnce(source.path, source.content); err != nil {
+				log.Printf("config: conflicting legacy DNS values in %s could not be backed up: %v", source.path, err)
+			}
+		}
+		return primary
+	}
 	legacyDNS, legacyErr := prepareLegacyDNSCredentials(combined)
 	if legacyErr != nil {
 		configurationMigrationDegraded.Store(true)
@@ -217,6 +230,52 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		return newPrimary
 	}
 	return primary
+}
+
+func hasLegacyDNSMigrationValue(root *yaml.Node) bool {
+	for _, path := range []string{
+		"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider",
+		"server.ssl.dns01.credentials_encrypted", "server.ssl.letsencrypt.credentials_encrypted",
+	} {
+		if findConfigNode(root, path) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func backupConfigSourceOnce(path string, content []byte) error {
+	backupPath := path + ".bak"
+	if existing, err := os.ReadFile(backupPath); err == nil {
+		if legacyDNSBackupContainsCurrentValues(existing, content) {
+			if info, statErr := os.Stat(backupPath); statErr == nil && info.Mode().Perm() == 0o600 {
+				return nil
+			}
+		} else if _, statErr := os.Lstat(backupPath); statErr != nil && !os.IsNotExist(statErr) {
+			return statErr
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return atomicPrivateWrite(backupPath, content)
+}
+
+func legacyDNSBackupContainsCurrentValues(backup, source []byte) bool {
+	var backupDocument, sourceDocument yaml.Node
+	if yaml.Unmarshal(backup, &backupDocument) != nil || len(backupDocument.Content) == 0 ||
+		yaml.Unmarshal(source, &sourceDocument) != nil || len(sourceDocument.Content) == 0 {
+		return false
+	}
+	for _, path := range []string{
+		"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider",
+		"server.ssl.dns01.credentials_encrypted", "server.ssl.letsencrypt.credentials_encrypted",
+	} {
+		current := findConfigNode(sourceDocument.Content[0], path)
+		if current != nil && !yamlNodesEqual(current, findConfigNode(backupDocument.Content[0], path)) {
+			return false
+		}
+	}
+	return true
 }
 
 func preserveLegacyDNSBackup(path string, primary []byte) {

@@ -119,6 +119,105 @@ func TestMigrateConfiguredSecretsPreservesInvalidLegacyDNSValueAndBackup(t *test
 	}
 }
 
+func TestMigrateConfiguredSecretsPreservesConflictingDNSProviderAliases(t *testing.T) {
+	configurationMigrationDegraded.Store(false)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	original := []byte("server:\n  ssl:\n    dns01:\n      provider: cloudflare\n      credentials_encrypted: enc:v1:legacy-ciphertext\n    letsencrypt:\n      provider: route53\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	primary := migrateLegacyKeys(path, original)
+	got := migrateConfiguredSecrets(path, primary)
+	if string(got) != string(original) {
+		t.Fatalf("conflicting provider migration changed source: got %q want %q", got, original)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatalf("read preserved source backup: %v", err)
+	}
+	if string(backup) != string(original) {
+		t.Fatalf("backup = %q, want original source %q", backup, original)
+	}
+	if !ConfigurationMigrationDegraded() {
+		t.Fatal("conflicting provider aliases did not degrade configuration health")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets.yml")); !os.IsNotExist(err) {
+		t.Fatalf("conflicting provider migration created secrets.yml; err=%v", err)
+	}
+}
+
+func TestLoadPreservesConflictingDNSProviderAliasesAcrossFiles(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	configurationMigrationDegraded.Store(false)
+	t.Cleanup(func() { configurationMigrationDegraded.Store(false) })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	primary := []byte("server:\n  ssl:\n    dns01:\n      provider: cloudflare\n      credentials_encrypted: enc:v1:legacy-ciphertext\n")
+	if err := os.WriteFile(path, primary, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropInPath := filepath.Join(dropInDir, "dns.yml")
+	dropIn := []byte("server:\n  ssl:\n    letsencrypt:\n      provider: route53\n")
+	if err := os.WriteFile(dropInPath, dropIn, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatalf("load configuration: %v", err)
+	}
+	for sourcePath, original := range map[string][]byte{path: primary, dropInPath: dropIn} {
+		got, err := os.ReadFile(sourcePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(original) {
+			t.Errorf("conflicting source %s changed: got %q want %q", sourcePath, got, original)
+		}
+		backup, err := os.ReadFile(sourcePath + ".bak")
+		if err != nil {
+			t.Fatalf("read backup for %s: %v", sourcePath, err)
+		}
+		if string(backup) != string(original) {
+			t.Errorf("backup for %s = %q, want original %q", sourcePath, backup, original)
+		}
+	}
+	if !ConfigurationMigrationDegraded() {
+		t.Fatal("cross-file provider conflict did not degrade configuration health")
+	}
+}
+
+func TestMigrateConfiguredSecretsRefreshesStaleDNSConflictBackup(t *testing.T) {
+	configurationMigrationDegraded.Store(false)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	original := []byte("server:\n  ssl:\n    dns01:\n      provider: cloudflare\n      credentials_encrypted: enc:v1:legacy-ciphertext\n    letsencrypt:\n      provider: route53\n")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".bak", []byte("server:\n  branding:\n    title: stale backup\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := migrateConfiguredSecrets(path, original)
+	if string(got) != string(original) {
+		t.Fatalf("conflicting provider migration changed source: got %q want %q", got, original)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(backup) != string(original) {
+		t.Fatalf("stale backup was not refreshed: got %q want %q", backup, original)
+	}
+}
+
 func TestMigrateConfiguredSecretsPreservesCollisionSourceAndBackup(t *testing.T) {
 	configurationMigrationDegraded.Store(false)
 	dir := t.TempDir()

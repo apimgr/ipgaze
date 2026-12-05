@@ -124,10 +124,10 @@ type configOverride struct {
 }
 
 func readConfigSource(path string) (configSource, error) {
-	return readConfigSourceMode(path, false)
+	return readConfigSourceMode(path, false, false)
 }
 
-func readConfigSourceMode(path string, migrateLegacy bool) (configSource, error) {
+func readConfigSourceMode(path string, migrateLegacy, preserveDNSAliases bool) (configSource, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return configSource{}, fmt.Errorf("%s: stat configuration: %w", path, err)
@@ -143,7 +143,7 @@ func readConfigSourceMode(path string, migrateLegacy bool) (configSource, error)
 		return configSource{}, fmt.Errorf("%s: read configuration: %w", path, err)
 	}
 	if migrateLegacy {
-		data = migrateLegacyKeysInMemory(path, data)
+		data = migrateLegacyKeysMode(path, data, false, preserveDNSAliases)
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -194,7 +194,11 @@ func configYAMLHasInvalidValue(node *yaml.Node) bool {
 }
 
 func readConfigDropIn(path string) (configSource, error) {
-	source, err := readConfigSourceMode(path, true)
+	return readConfigDropInMode(path, false)
+}
+
+func readConfigDropInMode(path string, preserveDNSAliases bool) (configSource, error) {
+	source, err := readConfigSourceMode(path, true, preserveDNSAliases)
 	if err == nil {
 		return source, nil
 	}
@@ -705,7 +709,11 @@ func appendFingerprint(value *strings.Builder, part string) {
 }
 
 func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, error) {
-	data = migrateLegacyKeysInMemory(path, data)
+	preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
+	if preserveDNSAliases {
+		configurationMigrationDegraded.Store(true)
+	}
+	data = migrateLegacyKeysMode(path, data, false, preserveDNSAliases)
 	var primaryDoc yaml.Node
 	if err := yaml.Unmarshal(data, &primaryDoc); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("%s: parse configuration: %w", path, err)
@@ -732,7 +740,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	collectConfigWinners(primaryDoc.Content[0], "", path, winners, locations)
 	var overrides []configOverride
 	for _, dropin := range dropins {
-		source, readErr := readConfigDropIn(dropin)
+		source, readErr := readConfigDropInMode(dropin, preserveDNSAliases)
 		if readErr != nil {
 			return nil, nil, nil, nil, readErr
 		}
