@@ -173,6 +173,19 @@ func sqliteDataSourceName(raw, dbDir string) (string, error) {
 	return resolveSQLiteFileDSN(path)
 }
 
+// ResolveSQLiteDatabaseFile returns the real on-disk path for a configured
+// SQLite database. Non-SQLite drivers have no local database file.
+func ResolveSQLiteDatabaseFile(cfg *config.DatabaseConfig, dbDir string) (string, error) {
+	if cfg == nil || cfg.NormalizedDriver() != "sqlite" {
+		return "", nil
+	}
+	dsn, err := sqliteDataSourceName(cfg.URL, dbDir)
+	if err != nil {
+		return "", err
+	}
+	return sqliteFilePath(dsn), nil
+}
+
 func sqliteFilePath(dsn string) string {
 	if strings.HasPrefix(dsn, "file:") {
 		parsed, err := url.Parse(dsn)

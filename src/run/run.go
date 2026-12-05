@@ -511,6 +511,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return nil
 	}
 
+	databaseFile, err := db.ResolveSQLiteDatabaseFile(&cfg.Server.Database, dirs.DB)
+	if err != nil {
+		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("resolve SQLite database file: %w", err)}
+	}
+
 	// A root-started service applies a staged update before provisioning users,
 	// directories, or any other root-only resources.
 	var startupUpdateErr error
@@ -567,6 +572,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				log.Printf("Warning: Failed to set ownership on backup directory %s: %v", dirs.Backup, chownErr)
 			}
 		}
+	}
+	if err := repairSQLiteTarget(databaseFile, isElevated(), serviceUID, serviceGID); err != nil {
+		log.Printf("WARN: could not repair SQLite target %s: %v", databaseFile, err)
 	}
 	if strings.TrimSpace(*port) == "" && strings.TrimSpace(os.Getenv("PORT")) == "" {
 		if earlyPort, peekErr := config.PeekServerPort(configPath); peekErr == nil {
