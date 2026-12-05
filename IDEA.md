@@ -95,6 +95,8 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 | Client-IP forwarding metadata | Untrusted unless supplied by a configured trusted proxy | Untrusted forwarding values do not replace the caller address |
 | Tor and I2P networks | Optional external access networks | The service remains available at its regular address if an overlay is unavailable |
 | Threat intelligence publishers | External sources for VPN, proxy, Tor, and abuse indicators | Previously available protection data remains in use when an update fails |
+| TheSpeedX PROXY-List | Supplies the public HTTP proxy IP list used for local proxy detection; only the list URL is requested, and no visitor address is sent | Previously available proxy data remains in use when an update fails |
+| GitHub Releases API | Supplies release metadata for software update checks; the server sends the repository and release query, not visitor data | Update checks report no update when the source is unavailable |
 | Vulnerability data publishers | External sources for vulnerability reporting | Previously available vulnerability data remains available when an update fails |
 | Aqua Security Trivy database registry | Optional OCI vulnerability database source | Disabled by default; when enabled, the last good database remains available if an update fails |
 | Operator-selected mail service | Sends operator notifications and report acknowledgments | Email delivery may be delayed or unavailable while the service is unreachable |
