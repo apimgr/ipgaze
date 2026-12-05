@@ -610,7 +610,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// before dropPrivileges below, or the dropped-privilege process cannot
 	// write to directories that were just created as root.
 	serviceUID, serviceGID := -1, -1
-	ownershipDirs := []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.SSL, dirs.Security, dirs.DB, dirs.Backup}
+	ownershipDirs := []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.SSL, dirs.Security, dirs.DB}
 	if dirs.PID != "" {
 		ownershipDirs = append(ownershipDirs, filepath.Dir(dirs.PID))
 	}
@@ -627,6 +627,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if chownErr := chownRecursive(d, uid, gid); chownErr != nil {
 					log.Printf("Warning: Failed to set ownership on %s: %v", d, chownErr)
 				}
+			}
+			if chownErr := chownDirectory(dirs.Backup, uid, gid); chownErr != nil {
+				log.Printf("Warning: Failed to set ownership on backup directory %s: %v", dirs.Backup, chownErr)
 			}
 		}
 	}
@@ -882,6 +885,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				removePIDFile(pidFile)
 				return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("set final ownership on %s: %w", d, err)}
 			}
+		}
+		if err := chownDirectory(dirs.Backup, serviceUID, serviceGID); err != nil {
+			log.Printf("Warning: Failed to set ownership on backup directory %s: %v", dirs.Backup, err)
 		}
 	}
 

@@ -222,3 +222,100 @@ func TestChownRecursive_SetsOwnershipOnTreeToOwnUser(t *testing.T) {
 		}
 	}
 }
+
+func TestChownRecursiveResolvesAppLinkAndSkipsNestedLinks(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("chown to arbitrary owner requires root")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	nested := filepath.Join(target, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regular := filepath.Join(nested, "regular")
+	if err := os.WriteFile(regular, []byte("owned"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(t.TempDir(), "external")
+	if err := os.WriteFile(external, []byte("linked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(nested, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(target, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(regular, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(external, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	appPath := filepath.Join(root, "app-data")
+	if err := os.Symlink(target, appPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := chownRecursive(appPath, 0, 0); err != nil {
+		t.Fatalf("chownRecursive() error = %v", err)
+	}
+	for _, path := range []string{target, nested, regular} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		if stat.Uid != 0 || stat.Gid != 0 {
+			t.Errorf("%s owner = %d:%d, want 0:0", path, stat.Uid, stat.Gid)
+		}
+	}
+	info, err := os.Stat(external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	if stat.Uid != 65534 || stat.Gid != 65534 {
+		t.Errorf("nested link target owner = %d:%d, want unchanged 65534:65534", stat.Uid, stat.Gid)
+	}
+}
+
+func TestChownDirectoryResolvesAppLinkWithoutChangingContents(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("chown to arbitrary owner requires root")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "backup")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(target, "operator-archive.tar.gz")
+	if err := os.WriteFile(archive, []byte("archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(target, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(archive, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	appPath := filepath.Join(root, "backup-link")
+	if err := os.Symlink(target, appPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := chownDirectory(appPath, 0, 0); err != nil {
+		t.Fatalf("chownDirectory() error = %v", err)
+	}
+	for path, wantUID := range map[string]int{target: 0, archive: 65534} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat := info.Sys().(*syscall.Stat_t)
+		if int(stat.Uid) != wantUID {
+			t.Errorf("%s owner = %d, want %d", path, stat.Uid, wantUID)
+		}
+	}
+}

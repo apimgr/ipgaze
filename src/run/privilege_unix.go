@@ -4,7 +4,7 @@ package run
 
 import (
 	"fmt"
-	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"os/user"
@@ -172,18 +172,71 @@ func runSystemAccountCommands(commands [][]string) error {
 }
 
 // chownRecursive sets ownership on path and everything beneath it, per AI.md
-// PART 23 Server Startup Sequence step 8c ("Only root can chown to another
-// user"). Enforced unconditionally, even if ownership already matches.
+// PART 23 Server Startup Sequence step 8c. The app path itself may be a link;
+// links found inside the resolved tree are never followed.
 func chownRecursive(path string, uid, gid int) error {
 	if path == "" {
 		return nil
 	}
-	return filepath.WalkDir(path, func(p string, _ fs.DirEntry, err error) error {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("resolve ownership target %s: %w", path, err)
+	}
+	return filepath.WalkDir(target, func(p string, _ os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		return os.Chown(p, uid, gid)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return fmt.Errorf("read ownership for %s", p)
+		}
+		if int(stat.Uid) == uid && int(stat.Gid) == gid {
+			return nil
+		}
+		if err := os.Chown(p, uid, gid); err != nil {
+			return err
+		}
+		log.Printf("INFO: repaired ownership %s from %d:%d to %d:%d", p, stat.Uid, stat.Gid, uid, gid)
+		return nil
 	})
+}
+
+// chownDirectory repairs ownership on one app directory without walking its
+// contents. Backup storage may be a mount containing operator-owned archives.
+func chownDirectory(path string, uid, gid int) error {
+	if path == "" {
+		return nil
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("resolve ownership target %s: %w", path, err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("backup path target %s is not a directory", path)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("read ownership for %s", target)
+	}
+	if int(stat.Uid) == uid && int(stat.Gid) == gid {
+		return nil
+	}
+	if err := os.Chown(target, uid, gid); err != nil {
+		return err
+	}
+	log.Printf("INFO: repaired ownership %s from %d:%d to %d:%d", target, stat.Uid, stat.Gid, uid, gid)
+	return nil
 }
 
 // isElevated returns true if the process is running as root (Unix).

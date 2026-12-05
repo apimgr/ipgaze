@@ -99,6 +99,11 @@ func chownRecursive(_ string, _, _ int) error {
 	return nil
 }
 
+// chownDirectory is a no-op on Windows because NTFS ACLs govern access.
+func chownDirectory(_ string, _, _ int) error {
+	return nil
+}
+
 // hasLegacyMacOSServiceUser is always false on Windows; this migration notice
 // applies only to the historical macOS service account name.
 func hasLegacyMacOSServiceUser(_ string) bool {
