@@ -9,12 +9,16 @@ import (
 )
 
 func repairSQLiteTarget(path string, systemMode bool, uid, gid int) error {
-	if path == "" {
-		return nil
-	}
 	dirMode, fileMode := os.FileMode(0o700), os.FileMode(0o600)
 	if systemMode {
 		dirMode, fileMode = 0o755, 0o644
+	}
+	return repairSQLiteTargetModes(path, systemMode, uid, gid, dirMode, fileMode)
+}
+
+func repairSQLiteTargetModes(path string, systemMode bool, uid, gid int, dirMode, fileMode os.FileMode) error {
+	if path == "" {
+		return nil
 	}
 	targetDir := filepath.Dir(path)
 	if err := os.MkdirAll(targetDir, dirMode); err != nil {

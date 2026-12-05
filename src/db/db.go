@@ -186,6 +186,26 @@ func ResolveSQLiteDatabaseFile(cfg *config.DatabaseConfig, dbDir string) (string
 	return sqliteFilePath(dsn), nil
 }
 
+// ResolveSQLiteCacheFile returns the real on-disk path for a configured
+// SQLite mirror. Relative paths are rooted at dbDir and empty paths use
+// cache.db there.
+func ResolveSQLiteCacheFile(cfg *config.DatabaseCacheConfig, dbDir string) (string, error) {
+	if cfg == nil {
+		return "", nil
+	}
+	path := strings.TrimSpace(cfg.Path)
+	if path == "" {
+		path = filepath.Join(dbDir, "cache.db")
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(dbDir, path)
+	}
+	resolved, err := resolveSQLiteFileDSN(path)
+	if err != nil {
+		return "", err
+	}
+	return sqliteFilePath(resolved), nil
+}
+
 func sqliteFilePath(dsn string) string {
 	if strings.HasPrefix(dsn, "file:") {
 		parsed, err := url.Parse(dsn)

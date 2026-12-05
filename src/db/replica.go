@@ -50,34 +50,23 @@ func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir st
 	if err != nil || maxAge <= 0 {
 		maxAge = time.Hour
 	}
-	path := strings.TrimSpace(cfg.Path)
-	operatorAbsolutePath := path != "" && filepath.IsAbs(path)
-	if path == "" {
-		path = filepath.Join(dbDir, "cache.db")
-	} else if !filepath.IsAbs(path) {
-		path = filepath.Join(dbDir, path)
+	path, err := ResolveSQLiteCacheFile(&cfg, dbDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve SQLite cache file: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("create cache directory: %w", err)
 	}
 	cacheDir := filepath.Dir(path)
-	if operatorAbsolutePath {
-		info, err := os.Stat(cacheDir)
-		if err != nil {
-			return nil, fmt.Errorf("inspect configured cache directory: %w", err)
-		}
-		if !info.IsDir() || info.Mode().Perm() != 0o700 {
-			return nil, fmt.Errorf("configured cache directory must be a private directory with mode 0700")
-		}
-	} else if err := os.Chmod(cacheDir, 0o700); err != nil {
-		return nil, fmt.Errorf("secure cache directory: %w", err)
+	if err := os.Chmod(cacheDir, 0o700); err != nil {
+		slog.Warn("could not repair SQLite cache directory mode; using target as-is", "path", cacheDir, "error", err)
 	}
 	cache, err := openSQLiteStore(path, pool)
 	if err != nil {
 		return nil, fmt.Errorf("open SQLite cache: %w", err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, errorsJoinClose(fmt.Errorf("secure cache file: %w", err), cache)
+		slog.Warn("could not repair SQLite cache file mode; using target as-is", "path", path, "error", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), migrationTimeout)
 	defer cancel()

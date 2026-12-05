@@ -515,6 +515,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if err != nil {
 		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("resolve SQLite database file: %w", err)}
 	}
+	cacheDatabaseFile := ""
+	if cfg.Server.Database.NormalizedDriver() == "libsql" && cfg.Server.Database.Cache.Enabled {
+		cacheDatabaseFile, err = db.ResolveSQLiteCacheFile(&cfg.Server.Database.Cache, dirs.DB)
+		if err != nil {
+			return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("resolve SQLite cache file: %w", err)}
+		}
+	}
 
 	// A root-started service applies a staged update before provisioning users,
 	// directories, or any other root-only resources.
@@ -575,6 +582,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 	if err := repairSQLiteTarget(databaseFile, isElevated(), serviceUID, serviceGID); err != nil {
 		log.Printf("WARN: could not repair SQLite target %s: %v", databaseFile, err)
+	}
+	if err := repairSQLiteTargetModes(cacheDatabaseFile, isElevated(), serviceUID, serviceGID, 0o700, 0o600); err != nil {
+		log.Printf("WARN: could not repair SQLite cache target %s: %v", cacheDatabaseFile, err)
 	}
 	if strings.TrimSpace(*port) == "" && strings.TrimSpace(os.Getenv("PORT")) == "" {
 		if earlyPort, peekErr := config.PeekServerPort(configPath); peekErr == nil {

@@ -200,7 +200,7 @@ func TestDatabaseReplicaRejectsInvalidCachePath(t *testing.T) {
 	}
 }
 
-func TestDatabaseReplicaDoesNotChangeConfiguredAbsoluteParentPermissions(t *testing.T) {
+func TestDatabaseReplicaRepairsConfiguredAbsoluteParentPermissions(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -216,14 +216,65 @@ func TestDatabaseReplicaDoesNotChangeConfiguredAbsoluteParentPermissions(t *test
 	cfg := config.DefaultDatabaseCacheConfig()
 	cfg.Enabled = true
 	cfg.Path = filepath.Join(root, "cache.db")
-	if _, err := newDatabaseReplica(primary, cfg, t.TempDir(), config.DefaultDatabasePoolConfig()); err == nil {
-		t.Fatal("expected insecure configured cache parent to be rejected")
+	replica, err := newDatabaseReplica(primary, cfg, t.TempDir(), config.DefaultDatabasePoolConfig())
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(replica.close)
 	info, err := os.Stat(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o755 {
-		t.Fatalf("configured cache parent permissions changed to %04o", info.Mode().Perm())
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("configured cache parent permissions = %04o, want 0700", info.Mode().Perm())
+	}
+}
+
+func TestDatabaseReplicaUsesResolvedCacheSymlinkTarget(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	targetDir := filepath.Join(root, "external")
+	if err := os.Mkdir(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "cache.db")
+	linkTarget := filepath.Join(targetDir, "mirror.db")
+	if err := os.Symlink(linkTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultDatabaseCacheConfig()
+	cfg.Path = link
+	replica, err := newDatabaseReplica(primary, cfg, root, config.DefaultDatabasePoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(replica.close)
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("cache symlink was replaced")
+	}
+	info, err = os.Stat(targetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("cache target directory mode = %04o, want 0700", info.Mode().Perm())
+	}
+	info, err = os.Stat(linkTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("cache target file mode = %04o, want 0600", info.Mode().Perm())
 	}
 }
