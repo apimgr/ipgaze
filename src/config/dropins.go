@@ -27,6 +27,7 @@ type configSource struct {
 var insecureDropInDirs sync.Map
 var insecureDropInFiles sync.Map
 var legacyConfigWarnings sync.Map
+var resolvedConfigPathWarnings sync.Map
 
 func configDropInDirectory(configDir string) string {
 	current := filepath.Join(configDir, "server.d")
@@ -446,7 +447,35 @@ func secureConfigPermissions(path string) error {
 		return fmt.Errorf("%s: inspect configuration file: %w", path, err)
 	}
 	if info, err := os.Lstat(dropinDir); err == nil {
-		if !info.IsDir() {
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, resolveErr := filepath.EvalSymlinks(dropinDir)
+			if os.IsNotExist(resolveErr) {
+				linkTarget, readErr := os.Readlink(dropinDir)
+				if readErr != nil {
+					return fmt.Errorf("%s: resolve drop-in directory symlink: %w", dropinDir, readErr)
+				}
+				if !filepath.IsAbs(linkTarget) {
+					linkTarget = filepath.Join(filepath.Dir(dropinDir), linkTarget)
+				}
+				if mkdirErr := os.MkdirAll(linkTarget, 0o700); mkdirErr != nil {
+					return fmt.Errorf("%s: create drop-in directory target: %w", dropinDir, mkdirErr)
+				}
+				target, resolveErr = filepath.EvalSymlinks(dropinDir)
+			}
+			if resolveErr != nil {
+				return fmt.Errorf("%s: resolve drop-in directory symlink: %w", dropinDir, resolveErr)
+			}
+			info, err = os.Stat(target)
+			if err != nil {
+				return fmt.Errorf("%s: inspect drop-in directory target: %w", dropinDir, err)
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("%s: drop-in path target must be a directory", dropinDir)
+			}
+			if _, logged := resolvedConfigPathWarnings.LoadOrStore(filepath.Clean(dropinDir), struct{}{}); !logged {
+				slog.Info("resolved configuration drop-in directory", "path", dropinDir, "target", target)
+			}
+		} else if !info.IsDir() {
 			return fmt.Errorf("%s: drop-in path must be a directory", dropinDir)
 		}
 		if info.Mode().Perm() != 0o700 {

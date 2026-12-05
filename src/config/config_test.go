@@ -2016,6 +2016,60 @@ func TestLoadConfigDropInsReadExternalSymlinksAndIgnoreExcludedFiles(t *testing.
 	}
 }
 
+func TestLoadConfigDropInsThroughDirectorySymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(t.TempDir(), "drop-ins")
+	if err := os.Mkdir(external, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(external, "10-title.yml"), []byte("server:\n  branding:\n    title: External directory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(dir, "server.d")); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Branding.Title != "External directory" {
+		t.Errorf("title = %q, want External directory", cfg.Server.Branding.Title)
+	}
+	info, err := os.Stat(external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("target mode = %04o, want 0700", got)
+	}
+}
+
+func TestLoadConfigCreatesDanglingDropInDirectorySymlinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "missing", "drop-ins")
+	if err := os.Symlink(target, filepath.Join(dir, "server.d")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("target %s is not a directory", target)
+	}
+}
+
 func TestConfigManagerReloadsDropInAdditions(t *testing.T) {
 	resetGlobals()
 	dir := t.TempDir()
