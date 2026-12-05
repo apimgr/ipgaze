@@ -432,12 +432,32 @@ func secureConfigPermissions(path string) error {
 		return fmt.Errorf("%s: %w", dir, err)
 	}
 	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
+		mode := info.Mode()
+		modeKnown := true
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, resolveErr := resolveConfigFileTarget(path)
+			if resolveErr != nil {
+				return fmt.Errorf("%s: resolve configuration symlink: %w", path, resolveErr)
+			}
+			if targetInfo, statErr := os.Stat(path); statErr == nil {
+				if !targetInfo.Mode().IsRegular() {
+					return fmt.Errorf("%s: configuration file target must be regular", path)
+				}
+				mode = targetInfo.Mode()
+			} else if !os.IsNotExist(statErr) {
+				return fmt.Errorf("%s: inspect configuration file target: %w", path, statErr)
+			} else {
+				modeKnown = false
+			}
+			if _, logged := resolvedConfigPathWarnings.LoadOrStore(filepath.Clean(path), struct{}{}); !logged {
+				slog.Info("resolved configuration file", "path", path, "target", target)
+			}
+		} else if !info.Mode().IsRegular() {
 			return fmt.Errorf("%s: configuration file must be regular", path)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if modeKnown && mode.Perm() != 0o600 {
 			if err := os.Chmod(path, 0o600); err != nil {
-				if info.Mode().Perm()&0o022 != 0 {
+				if mode.Perm()&0o022 != 0 {
 					return fmt.Errorf("%s: secure configuration file: %w", path, err)
 				}
 				warnConfigReadOnlyOnce(path, "configuration file permissions could not be repaired; using the existing safe mode")
@@ -529,12 +549,32 @@ func secureConfigPermissions(path string) error {
 	}
 	secretPath := filepath.Join(dir, "secrets.yml")
 	if info, err := os.Lstat(secretPath); err == nil {
-		if !info.Mode().IsRegular() {
+		mode := info.Mode()
+		modeKnown := true
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, resolveErr := resolveConfigFileTarget(secretPath)
+			if resolveErr != nil {
+				return fmt.Errorf("%s: resolve secrets file symlink: %w", secretPath, resolveErr)
+			}
+			if targetInfo, statErr := os.Stat(secretPath); statErr == nil {
+				if !targetInfo.Mode().IsRegular() {
+					return fmt.Errorf("%s: secrets file target must be regular", secretPath)
+				}
+				mode = targetInfo.Mode()
+			} else if !os.IsNotExist(statErr) {
+				return fmt.Errorf("%s: inspect secrets file target: %w", secretPath, statErr)
+			} else {
+				modeKnown = false
+			}
+			if _, logged := resolvedConfigPathWarnings.LoadOrStore(filepath.Clean(secretPath), struct{}{}); !logged {
+				slog.Info("resolved secrets file", "path", secretPath, "target", target)
+			}
+		} else if !info.Mode().IsRegular() {
 			return fmt.Errorf("%s: secrets file must be a regular file", secretPath)
 		}
-		if info.Mode().Perm() != 0o600 {
+		if modeKnown && mode.Perm() != 0o600 {
 			if err := os.Chmod(secretPath, 0o600); err != nil {
-				if info.Mode().Perm()&0o022 != 0 {
+				if mode.Perm()&0o022 != 0 {
 					return fmt.Errorf("%s: secure secrets file: %w", secretPath, err)
 				}
 				warnConfigReadOnlyOnce(secretPath, "secrets file permissions could not be repaired; using the existing safe mode")
@@ -686,23 +726,41 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	}
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
 	if info, statErr := os.Lstat(secretPath); statErr == nil {
-		if !info.Mode().IsRegular() {
-			return nil, nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
-		}
-		if info.Mode().Perm() != 0o600 {
-			if chmodErr := os.Chmod(secretPath, 0o600); chmodErr != nil {
-				return nil, nil, nil, nil, fmt.Errorf("%s: secure secrets file: %w", secretPath, chmodErr)
+		secretInfo := info
+		if info.Mode()&os.ModeSymlink != 0 {
+			if !isAppOwnedConfigFile(secretPath) {
+				return nil, nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
+			}
+			if targetInfo, targetErr := os.Stat(secretPath); targetErr == nil {
+				secretInfo = targetInfo
+			} else if os.IsNotExist(targetErr) {
+				secretInfo = nil
+			} else {
+				return nil, nil, nil, nil, fmt.Errorf("%s: inspect secrets file target: %w", secretPath, targetErr)
 			}
 		}
-		secret, readErr := readConfigSource(secretPath)
-		if readErr != nil {
-			return nil, nil, nil, nil, readErr
+		if secretInfo != nil {
+			if !secretInfo.Mode().IsRegular() {
+				return nil, nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
+			}
+			if secretInfo.Mode().Perm() != 0o600 {
+				if chmodErr := os.Chmod(secretPath, 0o600); chmodErr != nil {
+					if secretInfo.Mode().Perm()&0o022 != 0 {
+						return nil, nil, nil, nil, fmt.Errorf("%s: secure secrets file: %w", secretPath, chmodErr)
+					}
+					warnConfigReadOnlyOnce(secretPath, "secrets file permissions could not be repaired; using the existing safe mode")
+				}
+			}
+			secret, readErr := readConfigSource(secretPath)
+			if readErr != nil {
+				return nil, nil, nil, nil, readErr
+			}
+			if err := validateSecretKeys(secret.node.Content[0], "", secretPath); err != nil {
+				return nil, nil, nil, nil, err
+			}
+			mergeConfigNodes(primaryDoc.Content[0], secret.node.Content[0], "", secretPath, winners, locations, &overrides)
+			sources = append(sources, secret)
 		}
-		if err := validateSecretKeys(secret.node.Content[0], "", secretPath); err != nil {
-			return nil, nil, nil, nil, err
-		}
-		mergeConfigNodes(primaryDoc.Content[0], secret.node.Content[0], "", secretPath, winners, locations, &overrides)
-		sources = append(sources, secret)
 	} else if !os.IsNotExist(statErr) {
 		return nil, nil, nil, nil, fmt.Errorf("%s: stat secrets: %w", secretPath, statErr)
 	}

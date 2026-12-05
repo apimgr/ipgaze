@@ -356,7 +356,20 @@ func backupAndWriteConfig(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+	if info.Mode()&os.ModeSymlink != 0 {
+		if !isAppOwnedConfigFile(path) {
+			return fmt.Errorf("configuration source %s is not a regular file", path)
+		}
+		path, err = resolveConfigFileTarget(path)
+		if err != nil {
+			return err
+		}
+		info, err = os.Lstat(path)
+		if err != nil {
+			return err
+		}
+	}
+	if !info.Mode().IsRegular() {
 		return fmt.Errorf("configuration source %s is not a regular file", path)
 	}
 	if info.Mode().Perm()&0o222 == 0 {
@@ -377,7 +390,21 @@ func backupAndWriteConfig(path string, content []byte) error {
 
 func atomicConfigWrite(path string, content []byte) error {
 	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		if info.Mode()&os.ModeSymlink != 0 {
+			if !isAppOwnedConfigFile(path) {
+				return fmt.Errorf("configuration target %s is not a regular file", path)
+			}
+			var resolveErr error
+			path, resolveErr = resolveConfigFileTarget(path)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			info, err = os.Lstat(path)
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if err == nil && !info.Mode().IsRegular() {
 			return fmt.Errorf("configuration target %s is not a regular file", path)
 		}
 	} else if !os.IsNotExist(err) {

@@ -102,7 +102,10 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 			continue
 		}
 		info, statErr := os.Lstat(source.path)
-		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o222 == 0 {
+		if statErr == nil && info.Mode()&os.ModeSymlink != 0 && isAppOwnedConfigFile(source.path) {
+			info, statErr = os.Stat(source.path)
+		}
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o222 == 0 {
 			log.Printf("config: secret migration skipped because source %s cannot be rewritten safely", source.path)
 			return primary
 		}
@@ -133,7 +136,10 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		return primary
 	}
 	if info, statErr := os.Lstat(secretPath); statErr == nil {
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o222 == 0 {
+		if info.Mode()&os.ModeSymlink != 0 && isAppOwnedConfigFile(secretPath) {
+			info, statErr = os.Stat(secretPath)
+		}
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o222 == 0 {
 			log.Printf("config: secret migration skipped because %s cannot be written safely", secretPath)
 			return primary
 		}

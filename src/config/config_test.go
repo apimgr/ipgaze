@@ -2016,6 +2016,118 @@ func TestLoadConfigDropInsReadExternalSymlinksAndIgnoreExcludedFiles(t *testing.
 	}
 }
 
+func TestLoadConfigBaseSymlinkPreservesLinkAndWritesTarget(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "server.yml")
+	target := filepath.Join(t.TempDir(), "server-config.yml")
+	if err := os.WriteFile(target, []byte("server:\n  branding:\n    title: Linked target\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFromFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Branding.Title != "Linked target" {
+		t.Fatalf("title = %q, want Linked target", cfg.Server.Branding.Title)
+	}
+	if err := SetConfigValue(dir, "server.branding.title", "Updated target"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("server.yml symlink was replaced")
+	}
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != target {
+		t.Fatalf("symlink target = %q, want %q", resolved, target)
+	}
+	contents, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "title: Updated target") {
+		t.Errorf("target config was not updated: %s", contents)
+	}
+	info, err = os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("target mode = %04o, want 0600", got)
+	}
+}
+
+func TestLoadConfigCreatesDanglingBaseSymlinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "server.yml")
+	target := filepath.Join(t.TempDir(), "missing", "server-config.yml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(link); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("server.yml symlink was replaced")
+	}
+	contents, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "Base configuration") {
+		t.Errorf("created target lacks the generated header: %s", contents)
+	}
+}
+
+func TestLoadConfigSecretsSymlinkPreservesLinkAndWritesTarget(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "secrets.yml")
+	if err := os.WriteFile(target, []byte("server:\n  token: adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "secrets.yml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetConfigValue(dir, "server.token", "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("secrets.yml symlink was replaced")
+	}
+	contents, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
+		t.Errorf("secrets target was not updated: %s", contents)
+	}
+}
+
 func TestLoadConfigDropInsThroughDirectorySymlink(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")

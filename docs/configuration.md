@@ -32,8 +32,13 @@ For optional overrides, place `*.yml` or `*.yaml` files in
 `{config_dir}/server.d/`. Drop-ins are read in byte-wise filename order.
 Mappings merge recursively; a scalar or list replaces the lower-layer value,
 and lists are never appended. Hidden files, backups (`*.bak`, `*~`, `*.orig`),
-other extensions, and subdirectories are ignored. Symlinks are followed only
-when their targets remain inside `server.d/`.
+other extensions, and subdirectories are ignored. A drop-in symlink may point
+to any regular file and is read through as a read-only source; changes to a
+setting supplied by it are refused, and its target is never chmodded or
+replaced. `server.yml`, `secrets.yml`, `server.d/`, and other app-owned paths
+may also point to targets outside the configuration directory. The server
+repairs modes on app-owned targets, creates dangling targets when it creates
+the corresponding file or directory, and preserves the links when writing.
 
 Missing and `null` values do not override lower layers. Empty values also fall
 through unless that setting explicitly defines an empty value. Invalid values

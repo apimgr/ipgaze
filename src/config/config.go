@@ -3415,6 +3415,18 @@ func syncYAMLSequenceBytes(content []byte, original, updated *yaml.Node) ([]byte
 }
 
 func atomicPrivateWrite(path string, content []byte) error {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if !isAppOwnedConfigFile(path) {
+			return fmt.Errorf("configuration source %s is a read-only symlink", path)
+		}
+		target, resolveErr := resolveConfigFileTarget(path)
+		if resolveErr != nil {
+			return fmt.Errorf("resolve configuration file target %s: %w", path, resolveErr)
+		}
+		path = target
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	dir := filepath.Dir(path)
 	if err := ensureConfigFileDirectory(dir); err != nil {
 		return err
@@ -3444,6 +3456,46 @@ func atomicPrivateWrite(path string, content []byte) error {
 		return err
 	}
 	return syncDirectory(dir)
+}
+
+func isAppOwnedConfigFile(path string) bool {
+	if configPath == "" || filepath.Clean(filepath.Dir(path)) != filepath.Clean(filepath.Dir(configPath)) {
+		return false
+	}
+	return filepath.Base(path) == "server.yml" || filepath.Base(path) == "secrets.yml"
+}
+
+func resolveConfigFileTarget(path string) (string, error) {
+	currentPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	visited := make(map[string]struct{})
+	for {
+		cleanPath := filepath.Clean(currentPath)
+		if _, seen := visited[cleanPath]; seen {
+			return "", fmt.Errorf("symlink loop")
+		}
+		visited[cleanPath] = struct{}{}
+		info, statErr := os.Lstat(cleanPath)
+		if os.IsNotExist(statErr) {
+			return cleanPath, nil
+		}
+		if statErr != nil {
+			return "", statErr
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return cleanPath, nil
+		}
+		linkTarget, readErr := os.Readlink(cleanPath)
+		if readErr != nil {
+			return "", readErr
+		}
+		if !filepath.IsAbs(linkTarget) {
+			linkTarget = filepath.Join(filepath.Dir(cleanPath), linkTarget)
+		}
+		currentPath = linkTarget
+	}
 }
 
 func syncDirectory(path string) error {
@@ -4813,10 +4865,21 @@ func writeYAMLPathUpdates(path string, updates []yamlPathValue, removals []strin
 		return err
 	}
 	if info, statErr := os.Lstat(path); statErr == nil {
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		if !info.Mode().IsRegular() && (info.Mode()&os.ModeSymlink == 0 || !isAppOwnedConfigFile(path)) {
 			return fmt.Errorf("configuration source %s is not a regular file", path)
 		}
-		if info.Mode().Perm()&0o222 == 0 {
+		mode := info.Mode()
+		modeKnown := true
+		if info.Mode()&os.ModeSymlink != 0 {
+			if targetInfo, targetErr := os.Stat(path); targetErr == nil {
+				mode = targetInfo.Mode()
+			} else if os.IsNotExist(targetErr) {
+				modeKnown = false
+			} else {
+				return fmt.Errorf("inspect configuration target %s: %w", path, targetErr)
+			}
+		}
+		if modeKnown && mode.Perm()&0o222 == 0 {
 			return fmt.Errorf("configuration source %s is read-only", path)
 		}
 	} else if !os.IsNotExist(statErr) {
@@ -4876,8 +4939,14 @@ func SetConfigValue(configDir, key string, value any) error {
 	if err != nil {
 		return fmt.Errorf("inspect configuration source %s: %w", path, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if info.Mode()&os.ModeSymlink != 0 && !isAppOwnedConfigFile(path) {
 		return fmt.Errorf("configuration source %s is a read-only symlink", path)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("inspect configuration source target %s: %w", path, err)
+		}
 	}
 	if info.Mode().Perm()&0o222 == 0 {
 		return fmt.Errorf("configuration source %s is read-only", path)
