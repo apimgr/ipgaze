@@ -85,7 +85,11 @@ type GeoIPManager struct {
 // (download sources — see the const block doc comment above).
 // These databases do not provide WHOIS or RDAP registrant records.
 func NewGeoIPManager(dataDir string) *GeoIPManager {
-	geoipDir := filepath.Join(dataDir, "security", "geoip")
+	return NewGeoIPManagerAtPath(filepath.Join(dataDir, "security", "geoip"))
+}
+
+// NewGeoIPManagerAtPath creates a manager that stores databases in geoipDir.
+func NewGeoIPManagerAtPath(geoipDir string) *GeoIPManager {
 	m := &GeoIPManager{
 		dataDir:        geoipDir,
 		asnFile:        filepath.Join(geoipDir, "origin-asn.mmdb"),

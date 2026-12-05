@@ -144,6 +144,14 @@ func TestNewGeoIPManager_PathConstruction(t *testing.T) {
 	}
 }
 
+func TestNewGeoIPManagerAtPathUsesResolvedDirectory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "external", "geoip")
+	m := NewGeoIPManagerAtPath(path)
+	if m.dataDir != path {
+		t.Fatalf("dataDir = %q, want %q", m.dataDir, path)
+	}
+}
+
 func TestNewGeoIPManager_EmptyDataDir(t *testing.T) {
 	m := NewGeoIPManager("")
 	if m == nil {

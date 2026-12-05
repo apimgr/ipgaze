@@ -347,6 +347,20 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if err != nil {
 		return &ExitCodeError{Code: exUsage, Err: err}
 	}
+	privateDirTargets := make(map[string]string)
+	for _, appPath := range paths.PrivateSubdirectories(dirs.Data) {
+		target, resolveErr := paths.ResolveAppFile(appPath)
+		if resolveErr != nil {
+			return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("resolve private app path %s: %w", appPath, resolveErr)}
+		}
+		privateDirTargets[filepath.Clean(appPath)] = target
+	}
+	resolvePrivateDir := func(path string) string {
+		if target, ok := privateDirTargets[filepath.Clean(path)]; ok {
+			return target
+		}
+		return path
+	}
 	dataDirPath := dirs.Data
 	resolvedDataDir := dataDirPath
 	dataDir := &resolvedDataDir
@@ -864,7 +878,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 
 	// Initialize GeoIP manager
-	geoMgr := geoip.NewGeoIPManager(*dataDir)
+	geoMgr := geoip.NewGeoIPManagerAtPath(resolvePrivateDir(filepath.Join(*dataDir, "security", "geoip")))
 	if err := geoMgr.Initialize(); err != nil {
 		log.Printf("Warning: Failed to initialize GeoIP: %v", err)
 		log.Println("Server will continue without GeoIP support")
@@ -874,7 +888,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Initialize threat intelligence manager (VPN, proxy, Tor exit-node detection).
 	// Files are downloaded on first run; subsequent startups load from disk.
-	threatMgr := threat.NewManager(filepath.Join(*dataDir, "security", "threat"), nil)
+	threatMgr := threat.NewManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "threat")), nil)
 	threatLookup, err := threatMgr.Initialize()
 	if err != nil {
 		log.Printf("Warning: threat intelligence init error (detection will be best-effort): %v", err)
@@ -1128,9 +1142,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	var srv *server.Server
 	var sched *scheduler.Scheduler
 	var schedulerErr error
-	cveMgr = cve.NewCVEManager(filepath.Join(*dataDir, "security", "cve"), cfg.Data.CVE.Source)
+	cveMgr = cve.NewCVEManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "cve")), cfg.Data.CVE.Source)
 	cveMgr.SetAPIKey(cfg.Data.CVE.APIKey)
-	trivyMgr = trivy.NewManager(filepath.Join(*dataDir, "security", "trivy"), cfg.Data.Trivy.Source, cfg.Data.Trivy.Enabled)
+	trivyMgr = trivy.NewManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "trivy")), cfg.Data.Trivy.Source, cfg.Data.Trivy.Enabled)
 	if serverDB != nil && serverDB.OfflineReadOnly() {
 		log.Printf("Scheduler paused while the remote database is unavailable; serving fresh cached reads only")
 	} else {
@@ -1266,7 +1280,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		// blocklist_update: daily 04:00 (configurable)
 		updateBlocklists := func(force bool) error {
 			currentCfg := config.Get()
-			blDir := filepath.Join(*dataDir, "security", "blocklists")
+			blDir := resolvePrivateDir(filepath.Join(*dataDir, "security", "blocklists"))
 			var err error
 			if currentCfg.Server.Security.Blocklists.Enabled {
 				blMgr := blocklist.NewBlocklistManager(blDir, configuredBlocklistSources(currentCfg))
@@ -2282,7 +2296,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 
 	// Blocklist: load only the currently enabled configured sources from disk.
-	blDir := filepath.Join(*dataDir, "security", "blocklists")
+	blDir := resolvePrivateDir(filepath.Join(*dataDir, "security", "blocklists"))
 	blLookup = &blocklist.Lookup{}
 	if err := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(cfg), configuredBlocklistFormats(cfg)); err != nil {
 		log.Printf("Warning: failed to load blocklists from %s: %v", blDir, err)
@@ -2617,7 +2631,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		}
 		if slicesContainPrefix(changed, "server.security.blocklists.") && blLookup != nil {
-			blDir := filepath.Join(*dataDir, "security", "blocklists")
+			blDir := resolvePrivateDir(filepath.Join(*dataDir, "security", "blocklists"))
 			if err := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(newCfg), configuredBlocklistFormats(newCfg)); err != nil {
 				return fmt.Errorf("reload blocklists: %w", err)
 			}
