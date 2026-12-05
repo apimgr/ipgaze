@@ -1937,7 +1937,7 @@ func TestLoadConfigPagesDropInDefaultsIncompleteContactCaptcha(t *testing.T) {
 	}
 }
 
-func TestLoadConfigDropInsIgnoreExcludedFilesAndExternalSymlinks(t *testing.T) {
+func TestLoadConfigDropInsReadExternalSymlinksAndIgnoreExcludedFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
 	if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
@@ -1977,8 +1977,18 @@ func TestLoadConfigDropInsIgnoreExcludedFilesAndExternalSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Branding.Title != "Linked" {
-		t.Errorf("in-directory symlink title = %q, want Linked", cfg.Server.Branding.Title)
+	if cfg.Server.Branding.Title != "External" {
+		t.Errorf("external symlink title = %q, want External", cfg.Server.Branding.Title)
+	}
+	if err := SetConfigValue(dir, "server.branding.title", "Changed"); err == nil {
+		t.Fatal("SetConfigValue() wrote through a symlinked drop-in")
+	}
+	contents, err := os.ReadFile(external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "title: External") {
+		t.Errorf("external drop-in changed through its symlink: %s", contents)
 	}
 }
 

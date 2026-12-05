@@ -371,14 +371,6 @@ func configDropInPaths(dir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: read drop-in directory: %w", dir, err)
 	}
-	resolvedDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return nil, fmt.Errorf("%s: resolve drop-in directory: %w", dir, err)
-	}
-	resolvedDir, err = filepath.Abs(resolvedDir)
-	if err != nil {
-		return nil, err
-	}
 	var paths []string
 	for _, entry := range entries {
 		name := entry.Name()
@@ -407,9 +399,6 @@ func configDropInPaths(dir string) ([]string, error) {
 		targetAbs, absErr := filepath.Abs(target)
 		if absErr != nil {
 			return nil, absErr
-		}
-		if targetAbs != resolvedDir && !strings.HasPrefix(targetAbs, resolvedDir+string(filepath.Separator)) {
-			continue
 		}
 		targetInfo, statErr := os.Stat(targetAbs)
 		if statErr != nil {
