@@ -2898,6 +2898,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 			return nil, fmt.Errorf("failed to read created config file: %w", err)
 		}
 		data = migrateLegacyKeys(path, data)
+		migrateLegacyDropInKeys(path)
 		data = migrateConfiguredSecrets(path, data)
 		cfg, err = parseMergedConfig(path, data)
 		if err != nil {
@@ -2927,6 +2928,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	}
 	if migrationWritable {
 		data = migrateLegacyKeys(path, data)
+		migrateLegacyDropInKeys(path)
 		data, err = migrateLegacySecrets(path, data)
 		if err != nil {
 			return nil, err

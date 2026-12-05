@@ -110,6 +110,30 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 	return content
 }
 
+func migrateLegacyDropInKeys(path string) {
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
+	if err != nil {
+		log.Printf("config: legacy drop-in key migration skipped: %v", err)
+		return
+	}
+	for _, dropin := range dropins {
+		source, err := readConfigDropIn(dropin)
+		if err != nil {
+			log.Printf("config: legacy key migration for %s skipped: %v", dropin, err)
+			continue
+		}
+		if source.ignored {
+			continue
+		}
+		content, err := os.ReadFile(dropin)
+		if err != nil {
+			log.Printf("config: legacy key migration for %s skipped: %v", dropin, err)
+			continue
+		}
+		migrateLegacyKeys(dropin, content)
+	}
+}
+
 func migrateLegacySchedules(root *yaml.Node) bool {
 	legacy := findConfigNode(root, "server.schedule")
 	if legacy == nil {

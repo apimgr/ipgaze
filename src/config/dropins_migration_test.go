@@ -150,6 +150,56 @@ func containsSecret(content, secret string) bool {
 	return strings.Contains(content, secret)
 }
 
+func TestLoadMigratesLegacyKeysInDropInsInPlace(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  branding:\n    title: Base title\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropInPath := filepath.Join(dropInDir, "branding.yml")
+	original := []byte("# keep this header\nserver:\n  title: Drop-in title # retain this note\n  i2p:\n    enabled: true   # retain spacing\n# keep this footer\n")
+	if err := os.WriteFile(dropInPath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("load configuration: %v", err)
+	}
+	if cfg.Server.Branding.Title != "Drop-in title" {
+		t.Fatalf("effective title = %q, want drop-in value", cfg.Server.Branding.Title)
+	}
+	migrated, err := os.ReadFile(dropInPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"# keep this header", "title: Drop-in title # retain this note", "enabled: true   # retain spacing", "# keep this footer"} {
+		if !strings.Contains(string(migrated), want) {
+			t.Errorf("migrated drop-in missing preserved text %q: %s", want, migrated)
+		}
+	}
+	var migratedDocument yaml.Node
+	if err := yaml.Unmarshal(migrated, &migratedDocument); err != nil {
+		t.Fatalf("parse migrated drop-in: %v", err)
+	}
+	if len(migratedDocument.Content) == 0 || findConfigNode(migratedDocument.Content[0], "server.title") != nil {
+		t.Fatalf("legacy key remains in drop-in: %s", migrated)
+	}
+	backup, err := os.ReadFile(dropInPath + ".bak")
+	if err != nil {
+		t.Fatalf("read drop-in backup: %v", err)
+	}
+	if string(backup) != string(original) {
+		t.Fatalf("drop-in backup = %q, want original %q", backup, original)
+	}
+}
+
 func TestSetBooleanConfigValueUpdatesSupplyingFileAndKeepsComments(t *testing.T) {
 	resetGlobals()
 	t.Cleanup(resetGlobals)
