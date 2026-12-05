@@ -9,6 +9,61 @@ import (
 	"time"
 )
 
+func TestResolveOwnedPathResolvesMissingChildUnderLinkedParent(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "external")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("create symlink: %v", err)
+	}
+	want := filepath.Join(target, "missing", "child")
+	got, exists, err := resolveOwnedPath(filepath.Join(link, "missing", "child"))
+	if err != nil {
+		t.Fatalf("resolveOwnedPath() error = %v", err)
+	}
+	if exists {
+		t.Fatal("resolveOwnedPath() exists = true for a missing target")
+	}
+	if got != want {
+		t.Errorf("resolveOwnedPath() = %q, want %q", got, want)
+	}
+}
+
+func TestResolveDirectoriesCachesAppLinkTarget(t *testing.T) {
+	root := t.TempDir()
+	firstTarget := filepath.Join(root, "first")
+	secondTarget := filepath.Join(root, "second")
+	for _, target := range []string{firstTarget, secondTarget} {
+		if err := os.Mkdir(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "config")
+	if err := os.Symlink(firstTarget, link); err != nil {
+		t.Skipf("create symlink: %v", err)
+	}
+	first, err := ResolveDirectories(Directories{Config: link})
+	if err != nil {
+		t.Fatalf("ResolveDirectories() first call: %v", err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secondTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	second, err := ResolveDirectories(Directories{Config: link})
+	if err != nil {
+		t.Fatalf("ResolveDirectories() second call: %v", err)
+	}
+	if first.Config != firstTarget || second.Config != firstTarget {
+		t.Errorf("resolved config paths = %q then %q, want cached target %q", first.Config, second.Config, firstTarget)
+	}
+}
+
 func TestCreateProjectTempDirUsesFrozenNamespace(t *testing.T) {
 	tmpBase := t.TempDir()
 	t.Setenv("TMPDIR", tmpBase)

@@ -225,31 +225,61 @@ func readConfiguredServerLanguage() string {
 }
 
 func configuredPrivateDirectories() (string, string, error) {
-	dirs := paths.GetDirectories()
-	configDir := dirs.Config
-	if configDirFlag != nil && *configDirFlag != "" {
-		configDir = *configDirFlag
-	} else if envConfigDir := os.Getenv("CONFIG_DIR"); envConfigDir != "" {
-		configDir = envConfigDir
-	}
-	safeDir, err := paths.SafeDirPath(configDir)
+	dirs, err := configuredDirectories()
 	if err != nil {
-		return "", "", fmt.Errorf("invalid config directory: %w", err)
+		return "", "", err
 	}
-	dataPath := dirs.Data
-	if dataDir != nil && *dataDir != "" {
-		dataPath = *dataDir
-	} else if envData := os.Getenv("DATA_DIR"); envData != "" {
-		dataPath = envData
-	}
-	safeDataDir, err := paths.SafeDirPath(dataPath)
-	if err != nil {
-		return "", "", fmt.Errorf("invalid data directory: %w", err)
-	}
-	if err := paths.EnforcePrivate(safeDir, safeDataDir); err != nil {
+	if err := paths.EnforcePrivate(dirs.Config, dirs.Data); err != nil {
 		return "", "", fmt.Errorf("enforce private paths: %w", err)
 	}
-	return safeDir, safeDataDir, nil
+	return dirs.Config, dirs.Data, nil
+}
+
+func configuredDirectories() (paths.Directories, error) {
+	dirs := paths.GetDirectories()
+	flagValue := func(value *string) string {
+		if value == nil {
+			return ""
+		}
+		return *value
+	}
+	selectPath := func(flagValue, envName, fallback string) string {
+		if flagValue != "" {
+			return flagValue
+		}
+		if envValue := os.Getenv(envName); envValue != "" {
+			return envValue
+		}
+		return fallback
+	}
+	dirs.Config = selectPath(flagValue(configDirFlag), "CONFIG_DIR", dirs.Config)
+	dirs.Data = selectPath(flagValue(dataDir), "DATA_DIR", dirs.Data)
+	dirs.Cache = selectPath(flagValue(cacheDirFlag), "CACHE_DIR", dirs.Cache)
+	dirs.Logs = selectPath(flagValue(logDirFlag), "LOG_DIR", dirs.Logs)
+	dirs.Backup = paths.GetBackupDir(flagValue(backupDirFlag), dirs.Data)
+	dirs.PID = resolvePIDFilePath(flagValue(pidFileFlag), dirs.PID)
+	dirs.SSL = filepath.Join(dirs.Config, "ssl")
+	dirs.Security = filepath.Join(dirs.Data, "security")
+	dirs.DB = selectPath("", "DATABASE_DIR", filepath.Join(dirs.Data, "db"))
+	for _, item := range []struct {
+		name  string
+		value *string
+	}{
+		{"config", &dirs.Config}, {"data", &dirs.Data}, {"logs", &dirs.Logs},
+		{"cache", &dirs.Cache}, {"ssl", &dirs.SSL}, {"security", &dirs.Security},
+		{"database", &dirs.DB}, {"backup", &dirs.Backup},
+	} {
+		safe, err := paths.SafeDirPath(*item.value)
+		if err != nil {
+			return paths.Directories{}, fmt.Errorf("invalid %s directory: %w", item.name, err)
+		}
+		*item.value = safe
+	}
+	resolved, err := paths.ResolveDirectories(dirs)
+	if err != nil {
+		return paths.Directories{}, err
+	}
+	return resolved, nil
 }
 
 // OutputLanguage resolves the operator CLI language before configuration errors

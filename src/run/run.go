@@ -279,7 +279,6 @@ func checkStalePID(pidPath string) {
 }
 
 func runMain(ctx context.Context, runtimeCfg *Config) error {
-	// Get default directories
 	dirs := paths.GetDirectories()
 
 	// Get binary name for user-facing output
@@ -343,29 +342,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 	}
 
-	// Validate operator-selected filesystem paths before using or creating them.
-	var pathErr error
-	safeDirOverride := func(label, input string) string {
-		safe, err := paths.SafeDirPath(input)
-		if err != nil {
-			pathErr = fmt.Errorf("invalid %s directory: %w", label, err)
-			return ""
-		}
-		return safe
+	var err error
+	dirs, err = configuredDirectories()
+	if err != nil {
+		return &ExitCodeError{Code: exUsage, Err: err}
 	}
-
-	// Data directory: --data flag > DATA_DIR env > OS default.
-	dataDirPath := *dataDir
-	if dataDirPath == "" {
-		dataDirPath = os.Getenv("DATA_DIR")
-	}
-	if dataDirPath == "" {
-		dataDirPath = dirs.Data
-	}
-	dataDirPath = safeDirOverride("data", dataDirPath)
-	if pathErr != nil {
-		return &ExitCodeError{Code: exUsage, Err: pathErr}
-	}
+	dataDirPath := dirs.Data
 	resolvedDataDir := dataDirPath
 	dataDir := &resolvedDataDir
 	serverStartup := *updateCmd == "" && *serviceCmd == "" && *maintenanceCmd == "" && !*showStatus && len(flag.Args()) == 0
@@ -383,56 +365,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		stopUpdateWatchdog = updater.BeginUpdateAttempt(dataDirPath, Version)
 	}
 
-	// Config directory: --config flag > CONFIG_DIR env > OS default.
 	configDir := dirs.Config
-	if *configDirFlag != "" {
-		configDir = *configDirFlag
-	} else if envConfig := os.Getenv("CONFIG_DIR"); envConfig != "" {
-		configDir = envConfig
-	}
-	configDir = safeDirOverride("config", configDir)
-	if pathErr != nil {
-		return &ExitCodeError{Code: exUsage, Err: pathErr}
-	}
-
-	// Cache directory: --cache flag > CACHE_DIR env > OS default.
-	cacheDir := dirs.Cache
-	if *cacheDirFlag != "" {
-		cacheDir = *cacheDirFlag
-	} else if envCache := os.Getenv("CACHE_DIR"); envCache != "" {
-		cacheDir = envCache
-	}
-	cacheDir = safeDirOverride("cache", cacheDir)
-	if pathErr != nil {
-		return &ExitCodeError{Code: exUsage, Err: pathErr}
-	}
-
-	// Log directory: --log flag > LOG_DIR env > OS default.
 	resolvedLogDir := dirs.Logs
-	if *logDirFlag != "" {
-		resolvedLogDir = *logDirFlag
-	} else if envLog := os.Getenv("LOG_DIR"); envLog != "" {
-		resolvedLogDir = envLog
-	}
-	resolvedLogDir = safeDirOverride("log", resolvedLogDir)
-	if pathErr != nil {
-		return &ExitCodeError{Code: exUsage, Err: pathErr}
-	}
-
-	// Backup directory: --backup flag > BACKUP_DIR env > OS default.
-	resolvedBackupDir := paths.GetBackupDir(*backupDirFlag, dataDirPath)
-	resolvedBackupDir = safeDirOverride("backup", resolvedBackupDir)
-	if pathErr != nil {
-		return &ExitCodeError{Code: exUsage, Err: pathErr}
-	}
-
-	// Fold every resolved override back into dirs so EnsureDirectories creates
-	// the directories the operator actually asked for, not only the OS defaults.
-	dirs.Config = configDir
-	dirs.Data = dataDirPath
-	dirs.Cache = cacheDir
-	dirs.Logs = resolvedLogDir
-	dirs.Backup = resolvedBackupDir
+	resolvedBackupDir := dirs.Backup
 
 	// Load configuration
 	configPath := filepath.Join(configDir, "server.yml")
@@ -552,16 +487,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if schedulerRunInCLI && !requireOperatorAuth(cfg, i18n.Translate(lang, "cli.scheduler_auth_prompt")) {
 		return &ExitCodeError{Code: exNoPerm, Err: errors.New(i18n.Translate(lang, "cli.scheduler_auth"))}
 	}
-	schedulerServerAlreadyRunning := schedulerRunInCLI && maintenanceServerRunning(resolvePIDFilePath(*pidFileFlag, dirs.PID), cfg, *port)
+	schedulerServerAlreadyRunning := schedulerRunInCLI && maintenanceServerRunning(dirs.PID, cfg, *port)
 	// Handle maintenance commands
 	if *maintenanceCmd != "" && !schedulerRunInCLI {
-		handleMaintenanceCommand(*maintenanceCmd, configDir, dataDirPath, dirs.Logs, configPath, cfg, *includeSSLFlag, *includeDataFlag, lang, resolvePIDFilePath(*pidFileFlag, dirs.PID), *port)
+		handleMaintenanceCommand(*maintenanceCmd, configDir, dataDirPath, dirs.Logs, configPath, cfg, *includeSSLFlag, *includeDataFlag, lang, dirs.PID, *port)
 		return nil
 	}
 
 	// Handle positional subcommands: `ipgaze tor <subcommand>` (AI.md PART 31.1).
 	if args := flag.Args(); len(args) >= 1 && args[0] == "tor" {
-		handleTorCommand(args[1:], configDir, dataDirPath, dirs.Logs, resolvePIDFilePath(*pidFileFlag, dirs.PID), cfg)
+		handleTorCommand(args[1:], configDir, dataDirPath, dirs.Logs, dirs.PID, cfg)
 		return nil
 	}
 
@@ -841,7 +776,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Resolve PID file path: --pid flag > PID_FILE env > OS default (dirs.PID).
 	pidFile := ""
 	if !paths.IsRunningInContainer() && !schedulerRunInCLI {
-		pidFile = resolvePIDFilePath(*pidFileFlag, dirs.PID)
+		pidFile = dirs.PID
 		writePIDFile(pidFile)
 	}
 

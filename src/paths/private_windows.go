@@ -19,7 +19,7 @@ func EnforcePrivate(configDir, dataDir string) error {
 		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
 		filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
 	} {
-		target, exists, err := resolveOwnedPath(path)
+		target, exists, err, first := resolveOwnedPathOnce(path)
 		if err != nil {
 			return fmt.Errorf("resolve private path %s: %w", path, err)
 		}
@@ -31,15 +31,12 @@ func EnforcePrivate(configDir, dataDir string) error {
 				return fmt.Errorf("create private path target %s: %w", path, err)
 			}
 			log.Printf("INFO: created private path %s (mode 0700)", path)
-			target, exists, err = resolveOwnedPath(path)
-		}
-		if err != nil {
-			return fmt.Errorf("resolve private path target %s: %w", path, err)
+			exists = true
 		}
 		if !exists {
 			return fmt.Errorf("private path target %s was not created", path)
 		}
-		if filepath.Clean(target) != filepath.Clean(path) {
+		if first && filepath.Clean(target) != filepath.Clean(path) {
 			log.Printf("INFO: resolved private path %s -> %s", path, target)
 		}
 		info, err := os.Stat(target)

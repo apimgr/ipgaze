@@ -40,6 +40,13 @@ type Directories struct {
 // not — see AI.md PART 8 "Directory mode is locked at process start".
 var startedElevated = detectElevated()
 var privatePathWarnings sync.Map
+var resolvedAppPaths sync.Map
+
+type ownedPathResolution struct {
+	target string
+	exists bool
+	err    error
+}
 
 func resolveOwnedPath(path string) (string, bool, error) {
 	current, err := filepath.Abs(path)
@@ -47,6 +54,7 @@ func resolveOwnedPath(path string) (string, bool, error) {
 		return "", false, err
 	}
 	visited := make(map[string]struct{})
+	var missing []string
 	for {
 		current = filepath.Clean(current)
 		if _, exists := visited[current]; exists {
@@ -55,7 +63,13 @@ func resolveOwnedPath(path string) (string, bool, error) {
 		visited[current] = struct{}{}
 		info, err := os.Lstat(current)
 		if os.IsNotExist(err) {
-			return current, false, nil
+			parent := filepath.Dir(current)
+			if parent == current {
+				return current, false, nil
+			}
+			missing = append(missing, filepath.Base(current))
+			current = parent
+			continue
 		}
 		if err != nil {
 			return "", false, err
@@ -75,8 +89,58 @@ func resolveOwnedPath(path string) (string, bool, error) {
 		if err != nil {
 			return "", false, err
 		}
-		return target, true, nil
+		for i := len(missing) - 1; i >= 0; i-- {
+			target = filepath.Join(target, missing[i])
+		}
+		return target, len(missing) == 0, nil
 	}
+}
+
+func resolveOwnedPathOnce(path string) (string, bool, error, bool) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", false, err, false
+	}
+	key := filepath.Clean(absolute)
+	if cached, ok := resolvedAppPaths.Load(key); ok {
+		resolution := cached.(ownedPathResolution)
+		return resolution.target, resolution.exists, resolution.err, false
+	}
+	target, exists, resolveErr := resolveOwnedPath(key)
+	resolution := ownedPathResolution{target: target, exists: exists, err: resolveErr}
+	cached, loaded := resolvedAppPaths.LoadOrStore(key, resolution)
+	if loaded {
+		resolution = cached.(ownedPathResolution)
+	}
+	return resolution.target, resolution.exists, resolution.err, !loaded
+}
+
+// ResolveDirectories resolves every app-owned path once before startup uses
+// it, preserving symlink targets as the paths consumed by later phases.
+func ResolveDirectories(dirs Directories) (Directories, error) {
+	paths := []*struct {
+		name  string
+		value *string
+	}{
+		{"config", &dirs.Config}, {"data", &dirs.Data}, {"logs", &dirs.Logs},
+		{"cache", &dirs.Cache}, {"pid", &dirs.PID}, {"ssl", &dirs.SSL},
+		{"security", &dirs.Security}, {"database", &dirs.DB}, {"backup", &dirs.Backup},
+	}
+	for _, item := range paths {
+		if *item.value == "" {
+			continue
+		}
+		original := *item.value
+		target, _, err, first := resolveOwnedPathOnce(original)
+		if err != nil {
+			return dirs, fmt.Errorf("resolve %s path %s: %w", item.name, original, err)
+		}
+		if first && filepath.Clean(target) != filepath.Clean(original) {
+			log.Printf("INFO: resolved %s path %s -> %s", item.name, original, target)
+		}
+		*item.value = target
+	}
+	return dirs, nil
 }
 
 func warnPrivatePathOnce(path, message string) {
@@ -264,6 +328,7 @@ func GetDirectories() Directories {
 func resetDirectoriesCache() {
 	cachedDirectories = Directories{}
 	cachedDirectoriesOnce = sync.Once{}
+	resolvedAppPaths = sync.Map{}
 }
 
 // GetAllDirs returns all OS-specific directories for a project
