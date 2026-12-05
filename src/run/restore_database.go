@@ -63,6 +63,51 @@ func restoreDatabaseDir(src, dst string) error {
 	return nil
 }
 
+func restoredDatabaseSource(tempDir, dataDir string) (string, bool) {
+	current := filepath.Join(tempDir, "db")
+	if regularDatabaseFile(filepath.Join(current, "server.db")) {
+		return current, false
+	}
+	legacy := filepath.Join(tempDir, filepath.Base(dataDir), "db")
+	if regularDatabaseFile(filepath.Join(legacy, "server.db")) {
+		return legacy, true
+	}
+	return current, false
+}
+
+func regularDatabaseFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func restoreLegacyDatabaseFile(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("legacy server.db is not a regular file")
+	}
+	targetDir, err := paths.ResolveAppFile(dst)
+	if err != nil {
+		return fmt.Errorf("resolve database restore directory: %w", err)
+	}
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		return fmt.Errorf("create database restore directory: %w", err)
+	}
+	destination, err := paths.ResolveAppFile(filepath.Join(targetDir, "server.db"))
+	if err != nil {
+		return fmt.Errorf("resolve database restore file: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
+		return fmt.Errorf("create database target directory: %w", err)
+	}
+	if err := restoreDatabaseFile(src, destination, info.Mode().Perm()); err != nil {
+		return fmt.Errorf("restore legacy server.db: %w", err)
+	}
+	return nil
+}
+
 func restoreDatabaseFile(src, dst string, mode os.FileMode) (retErr error) {
 	input, err := os.Open(src)
 	if err != nil {

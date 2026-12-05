@@ -7078,7 +7078,9 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 	}
 	extractedConfig := filepath.Join(tmpDir, filepath.Base(configDir))
-	if err := validateRestoredBackupSecrets(extractedConfig, filepath.Join(tmpDir, "db"), nil); err != nil {
+	extractedData := filepath.Join(tmpDir, filepath.Base(dataDir))
+	extractedDB, legacyDatabase := restoredDatabaseSource(tmpDir, dataDir)
+	if err := validateRestoredBackupSecrets(extractedConfig, extractedDB, nil); err != nil {
 		log.Printf("Restore: %v", err)
 		cleanupTempDir()
 		os.Exit(exIoErr)
@@ -7120,14 +7122,19 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	}
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_token_preserved"))
 
-	// Restore the database. Newer archives carry it as a fixed top-level "db"
-	// entry (independent of --include-data); older archives nested it inside
-	// config/data, which the wholesale restores above already handled.
-	extractedDB := filepath.Join(tmpDir, "db")
+	// New archives carry the database in a fixed top-level "db" entry. Older
+	// archives nested server.db under data/db, so restore that one file through
+	// the live database target before replacing the rest of data/.
 	dbRestored := false
-	if _, err := os.Stat(extractedDB); err == nil {
-		if err := restoreDatabaseDir(extractedDB, dbDir); err != nil {
-			log.Printf("Restore: failed to restore database: %v", err)
+	if regularDatabaseFile(filepath.Join(extractedDB, "server.db")) {
+		var restoreErr error
+		if legacyDatabase {
+			restoreErr = restoreLegacyDatabaseFile(filepath.Join(extractedDB, "server.db"), dbDir)
+		} else {
+			restoreErr = restoreDatabaseDir(extractedDB, dbDir)
+		}
+		if restoreErr != nil {
+			log.Printf("Restore: failed to restore database: %v", restoreErr)
 			cleanupTempDir()
 			os.Exit(exIoErr)
 		}
@@ -7142,10 +7149,17 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	// Move extracted data dir to its canonical location. Per AI.md PART 21,
 	// data/ is only present when the archive was created with --include-data
 	// — its absence is expected and must not be treated as an error.
-	extractedData := filepath.Join(tmpDir, filepath.Base(dataDir))
 	dataRestored := false
 	if _, err := os.Stat(extractedData); err == nil {
-		if err := restoreReplaceDir(extractedData, dataDir); err != nil {
+		if legacyDatabase {
+			legacyDatabaseFile := filepath.Join(extractedDB, "server.db")
+			if err := os.Remove(legacyDatabaseFile); err != nil && !os.IsNotExist(err) {
+				log.Printf("Restore: failed to remove staged legacy database: %v", err)
+				cleanupTempDir()
+				os.Exit(exIoErr)
+			}
+		}
+		if err := restoreDataDirPreservingDatabase(extractedData, dataDir); err != nil {
 			log.Printf("Restore: failed to restore data: %v", err)
 			cleanupTempDir()
 			os.Exit(exIoErr)
@@ -7533,6 +7547,61 @@ func restoreReplaceDir(src, dst string) error {
 
 	if haveOld {
 		_ = os.RemoveAll(oldDir)
+	}
+	return nil
+}
+
+func restoreDataDirPreservingDatabase(src, dst string) error {
+	databasePath := filepath.Join(dst, "db")
+	info, err := os.Lstat(databasePath)
+	if os.IsNotExist(err) {
+		return restoreReplaceDir(src, dst)
+	}
+	if err != nil {
+		return fmt.Errorf("inspect data database path: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		databasePath = filepath.Join(databasePath, "server.db")
+		_, err = os.Lstat(databasePath)
+		if os.IsNotExist(err) {
+			return restoreReplaceDir(src, dst)
+		}
+		if err != nil {
+			return fmt.Errorf("inspect data database file: %w", err)
+		}
+	}
+	stageDir, err := os.MkdirTemp(filepath.Dir(dst), ".ipgaze-restore-db-*")
+	if err != nil {
+		return fmt.Errorf("create database restore staging directory: %w", err)
+	}
+	keepStage := false
+	defer func() {
+		if !keepStage {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+	preserved := filepath.Join(stageDir, "database-path")
+	if err := os.Rename(databasePath, preserved); err != nil {
+		return fmt.Errorf("preserve existing data database path: %w", err)
+	}
+	if err := restoreReplaceDir(src, dst); err != nil {
+		if restoreErr := os.Rename(preserved, databasePath); restoreErr != nil {
+			keepStage = true
+			return errors.Join(err, fmt.Errorf("restore preserved database path: %w (preserved at %s)", restoreErr, preserved))
+		}
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
+		keepStage = true
+		return fmt.Errorf("create restored database path parent: %w (existing path preserved at %s)", err, preserved)
+	}
+	if err := os.RemoveAll(databasePath); err != nil {
+		keepStage = true
+		return fmt.Errorf("remove archived database path: %w (existing path preserved at %s)", err, preserved)
+	}
+	if err := os.Rename(preserved, databasePath); err != nil {
+		keepStage = true
+		return fmt.Errorf("restore preserved database path: %w (existing path preserved at %s)", err, preserved)
 	}
 	return nil
 }
