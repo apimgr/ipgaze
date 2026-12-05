@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -43,17 +44,30 @@ func openRegularFileNoFollow(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	pathPtr, err := windows.UTF16PtrFromString(path)
+	objectName, err := windows.NewNTUnicodeString(filepath.Base(path))
 	if err != nil {
 		return nil, err
 	}
-	handle, err := windows.CreateFile(
-		pathPtr,
-		windows.GENERIC_READ,
+	objectAttributes := &windows.OBJECT_ATTRIBUTES{
+		Length:        uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})),
+		RootDirectory: directoryHandle,
+		ObjectName:    objectName,
+		Attributes:    windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
+	}
+	var handle windows.Handle
+	var ioStatus windows.IO_STATUS_BLOCK
+	var allocationSize int64
+	err = windows.NtCreateFile(
+		&handle,
+		windows.FILE_GENERIC_READ,
+		objectAttributes,
+		&ioStatus,
+		&allocationSize,
+		0,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil,
-		windows.OPEN_EXISTING,
-		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		windows.FILE_OPEN,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT,
+		0,
 		0,
 	)
 	if err != nil {
