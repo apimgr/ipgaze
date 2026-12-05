@@ -7116,7 +7116,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	extractedDB := filepath.Join(tmpDir, "db")
 	dbRestored := false
 	if _, err := os.Stat(extractedDB); err == nil {
-		if err := restoreReplaceDir(extractedDB, dbDir); err != nil {
+		if err := restoreDatabaseDir(extractedDB, dbDir); err != nil {
 			log.Printf("Restore: failed to restore database: %v", err)
 			cleanupTempDir()
 			os.Exit(exIoErr)
