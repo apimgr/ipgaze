@@ -42,6 +42,7 @@ repository:        https://github.com/apimgr/ipgaze
 - Reverse DNS hostname lookup
 - TCP port reachability testing
 - Automatic maintenance that keeps lookup data, threat data, certificates, tokens, logs, backups, and service health current
+- Integrity-checked self-updates retain the prior binary until the replacement passes local readiness; a failed startup restores the prior version and alerts the operator
 - Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available
 - IPv4/IPv6 allowlists and permanent blocks, with temporary protections against request floods and optional security alerts
 - IP/domain threat intelligence that informs request protection

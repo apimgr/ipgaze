@@ -77,6 +77,101 @@ func TestInstalledUpdateRecordIsOneTimeAndPrivate(t *testing.T) {
 	}
 }
 
+func TestPrepareAndFinalizePendingUpdate(t *testing.T) {
+	dir := t.TempDir()
+	binaryPath := filepath.Join(dir, "ipgaze")
+	previousBinary := []byte("previous executable")
+	if err := os.WriteFile(binaryPath, previousBinary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := preparePendingUpdate(binaryPath, "1.2.3", "1.2.4", true); err != nil {
+		t.Fatalf("preparePendingUpdate() error = %v", err)
+	}
+	backup, err := os.ReadFile(binaryPath + ".previous")
+	if err != nil || string(backup) != string(previousBinary) {
+		t.Fatalf("previous binary = %q, %v; want %q", backup, err, previousBinary)
+	}
+	pending, err := readPendingUpdate(binaryPath)
+	if err != nil {
+		t.Fatalf("readPendingUpdate() error = %v", err)
+	}
+	if pending.PreviousVersion != "1.2.3" || pending.AttemptedVersion != "1.2.4" || !pending.AutoInstall {
+		t.Fatalf("pending update = %#v", pending)
+	}
+
+	dataDir := filepath.Join(dir, "data")
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateMarker(filepath.Join(updateDir, "1.2.4.ready"), "1.2.4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := finalizePendingUpdate(dataDir, binaryPath, "1.2.4"); err != nil {
+		t.Fatalf("finalizePendingUpdate() error = %v", err)
+	}
+	for _, path := range []string{binaryPath + ".previous", binaryPath + ".update-pending.json", filepath.Join(updateDir, "1.2.4.ready")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("finalized update left %s: %v", path, err)
+		}
+	}
+}
+
+func TestRecoverPendingUpdateFinalizesReadyCandidate(t *testing.T) {
+	dir := t.TempDir()
+	binaryPath := filepath.Join(dir, "ipgaze")
+	if err := os.WriteFile(binaryPath, []byte("candidate"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binaryPath+".previous", []byte("previous"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pending := pendingUpdate{PreviousVersion: "1.2.3", AttemptedVersion: "1.2.4", InstallPath: binaryPath}
+	contents, err := json.Marshal(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(binaryPath+".update-pending.json", contents); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(dir, "data")
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateMarker(filepath.Join(updateDir, "1.2.4.ready"), "1.2.4"); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := recoverPendingUpdateAt(dataDir, binaryPath, "1.2.4")
+	if err != nil || recovered {
+		t.Fatalf("recoverPendingUpdateAt() = %t, %v; want false, nil", recovered, err)
+	}
+	if _, err := os.Lstat(binaryPath + ".update-pending.json"); !os.IsNotExist(err) {
+		t.Errorf("pending record remains after finalization: %v", err)
+	}
+}
+
+func TestTakeUpdateRollbackIsOneTime(t *testing.T) {
+	dataDir := t.TempDir()
+	want := UpdateRollback{PreviousVersion: "1.2.3", AttemptedVersion: "1.2.4", FailureStage: "readiness", Reason: "candidate_not_ready"}
+	contents, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dataDir, "update_rollback.json")
+	if err := os.WriteFile(path, contents, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := TakeUpdateRollback(dataDir)
+	if err != nil || got == nil || *got != want {
+		t.Fatalf("TakeUpdateRollback() = %#v, %v; want %#v", got, err, want)
+	}
+	got, err = TakeUpdateRollback(dataDir)
+	if err != nil || got != nil {
+		t.Fatalf("second TakeUpdateRollback() = %#v, %v; want nil, nil", got, err)
+	}
+}
+
 func TestVerifyTrustedStagedChecksum(t *testing.T) {
 	binary := []byte("published executable")
 	digest := sha256.Sum256(binary)

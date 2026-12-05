@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -96,5 +97,23 @@ func TestRunServesHealthRouteAndShutsDownOnContextCancellation(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("run did not return after context cancellation")
+	}
+}
+
+func TestWaitForUpdateReadinessUsesLocalHTTPAndHTTPSListeners(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		server *httptest.Server
+		tls    bool
+	}{
+		{name: "http", server: httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))},
+		{name: "https", server: httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })), tls: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			defer test.server.Close()
+			if err := waitForUpdateReadiness(test.server.Listener, test.tls); err != nil {
+				t.Fatalf("waitForUpdateReadiness() error = %v", err)
+			}
+		})
 	}
 }

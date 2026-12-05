@@ -43,6 +43,7 @@ type Asset struct {
 // githubReleasesAll is a var so tests can override the API endpoint.
 var (
 	githubReleasesAll = "https://api.github.com/repos/apimgr/ipgaze/releases?per_page=100"
+	ErrUpdatePending  = errors.New("a previous update is still pending")
 )
 
 // DefaultReleaseSourceURLs returns the built-in GitHub release API endpoint.
@@ -69,6 +70,21 @@ const apiRequestTimeout = 30 * time.Second
 const binaryDownloadTimeout = 10 * time.Minute
 
 const installedUpdateFilename = "update_installed.json"
+const updateAttemptEnv = "IPGAZE_UPDATE_ATTEMPT"
+
+type pendingUpdate struct {
+	PreviousVersion  string `json:"previous_version"`
+	AttemptedVersion string `json:"attempted_version"`
+	InstallPath      string `json:"install_path"`
+	AutoInstall      bool   `json:"auto_install"`
+}
+
+type UpdateRollback struct {
+	PreviousVersion  string `json:"previous_version"`
+	AttemptedVersion string `json:"attempted_version"`
+	FailureStage     string `json:"failure_stage"`
+	Reason           string `json:"reason"`
+}
 
 // InstalledUpdate records the versions of an automatically installed release
 // so the new process can emit the PART 17 notification after SMTP is ready.
@@ -288,6 +304,13 @@ func DoUpdate(ctx context.Context, release *Release) (retErr error) {
 // StageUpdate downloads a verified release into dataDir/update for the root
 // startup phase to install. The running executable is never modified here.
 func StageUpdate(ctx context.Context, release *Release, dataDir string) (string, error) {
+	currentPath, err := executablePath()
+	if err != nil {
+		return "", err
+	}
+	if err := ensureNoPendingUpdate(currentPath); err != nil {
+		return "", err
+	}
 	assetName := getBinaryName()
 	var downloadURL string
 	for _, asset := range release.Assets {
@@ -371,6 +394,15 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string) (string,
 	return strings.TrimPrefix(release.TagName, "v"), nil
 }
 
+func ensureNoPendingUpdate(currentPath string) error {
+	if _, err := os.Lstat(currentPath + ".update-pending.json"); err == nil {
+		return ErrUpdatePending
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // ApplyStagedUpdate verifies and installs a staged update. It returns false
 // when no staged binary exists. On success it re-executes the new program.
 func ApplyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64) (bool, error) {
@@ -395,6 +427,9 @@ func ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion string, currentBui
 	if stagedVersion == "" || stagedVersion != StagedVersion(dataDir) {
 		return false, errors.New("staged update version changed during verification")
 	}
+	if err := removeIfExists(filepath.Join(updateDir, stagedVersion+".ready")); err != nil {
+		return false, fmt.Errorf("clear stale update readiness marker: %w", err)
+	}
 	currentPath, err := os.Executable()
 	if err != nil {
 		return false, err
@@ -403,27 +438,359 @@ func ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion string, currentBui
 	if err != nil {
 		return false, err
 	}
+	if err := preparePendingUpdate(currentPath, currentVersion, stagedVersion, autoInstall); err != nil {
+		return false, err
+	}
 	replacementDir, err := createProtectedReplacementDir(currentPath)
 	if err != nil {
+		_ = clearPendingUpdate(currentPath, stagedVersion)
 		return false, err
 	}
 	defer func() { _ = os.RemoveAll(replacementDir) }()
 	verifiedBinary, err := copyTrustedStagedBinary(dataDir, stagedVersion, currentVersion, currentBuildEpoch, replacementDir)
 	if err != nil {
+		_ = clearPendingUpdate(currentPath, stagedVersion)
 		return false, err
+	}
+	if err := removeStagedFiles(updateDir); err != nil {
+		_ = clearPendingUpdate(currentPath, stagedVersion)
+		return false, err
+	}
+	if err := os.Setenv(updateAttemptEnv, stagedVersion); err != nil {
+		_ = clearPendingUpdate(currentPath, stagedVersion)
+		return false, fmt.Errorf("set update attempt marker: %w", err)
 	}
 	if err := replaceBinary(currentPath, verifiedBinary); err != nil {
-		return false, err
-	}
-	if autoInstall {
-		if err := writeInstalledUpdate(dataDir, InstalledUpdate{PreviousVersion: currentVersion, NewVersion: stagedVersion}); err != nil {
-			log.Printf("Warning: could not record installed update notification: %v", err)
-		}
-	}
-	if err := os.RemoveAll(updateDir); err != nil {
+		_ = clearPendingUpdate(currentPath, stagedVersion)
+		_ = os.Unsetenv(updateAttemptEnv)
 		return false, err
 	}
 	return true, restartSelf()
+}
+
+// BeginUpdateAttempt starts the startup deadline for a pending update. The
+// returned callback stops the watchdog after local readiness has succeeded.
+func BeginUpdateAttempt(dataDir, version string) func() {
+	if strings.TrimSpace(os.Getenv(updateAttemptEnv)) != version || version == "" {
+		return func() {}
+	}
+	currentPath, err := executablePath()
+	if err != nil {
+		return func() {}
+	}
+	pending, err := readPendingUpdate(currentPath)
+	if err != nil || pending.AttemptedVersion != version {
+		return func() {}
+	}
+	timer := time.AfterFunc(60*time.Second, func() {
+		log.Printf("update candidate %s did not become ready before the startup deadline", version)
+		os.Exit(1)
+	})
+	return func() { timer.Stop() }
+}
+
+// UpdateAttemptMatches reports whether the updater marked this version as the
+// current one-shot startup attempt.
+func UpdateAttemptMatches(version string) bool {
+	return version != "" && strings.TrimSpace(os.Getenv(updateAttemptEnv)) == version
+}
+
+// MarkUpdateReady records readiness only for the matching pending candidate.
+func MarkUpdateReady(dataDir, version string) error {
+	currentPath, err := executablePath()
+	if err != nil {
+		return err
+	}
+	pending, err := readPendingUpdate(currentPath)
+	if err != nil {
+		return err
+	}
+	if pending.AttemptedVersion != version || strings.TrimSpace(os.Getenv(updateAttemptEnv)) != version {
+		return errors.New("update attempt marker does not match the pending candidate")
+	}
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		return err
+	}
+	if err := writePrivateMarker(filepath.Join(updateDir, version+".ready"), version); err != nil {
+		return err
+	}
+	if pending.AutoInstall {
+		if err := writeInstalledUpdate(dataDir, InstalledUpdate{PreviousVersion: pending.PreviousVersion, NewVersion: version}); err != nil {
+			log.Printf("Warning: could not record installed update notification: %v", err)
+		}
+	}
+	return os.Unsetenv(updateAttemptEnv)
+}
+
+// RecoverPendingUpdate finalizes a ready update or restores the previous
+// executable after a candidate failed before readiness. It returns true when
+// recovery re-executed the restored binary.
+func RecoverPendingUpdate(dataDir, currentVersion string) (bool, error) {
+	currentPath, err := executablePath()
+	if err != nil {
+		return false, err
+	}
+	return recoverPendingUpdateAt(dataDir, currentPath, currentVersion)
+}
+
+func recoverPendingUpdateAt(dataDir, currentPath, currentVersion string) (bool, error) {
+	pending, err := readPendingUpdate(currentPath)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(os.Getenv(updateAttemptEnv)) == pending.AttemptedVersion && currentVersion == pending.AttemptedVersion {
+		return false, nil
+	}
+	readyPath := filepath.Join(dataDir, "update", pending.AttemptedVersion+".ready")
+	if markerMatches(readyPath, pending.AttemptedVersion) && currentVersion == pending.AttemptedVersion {
+		if err := finalizePendingUpdate(dataDir, currentPath, pending.AttemptedVersion); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	previousPath := currentPath + ".previous"
+	info, err := os.Lstat(previousPath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return false, errors.New("pending update backup is missing or invalid")
+	}
+	restorePath := currentPath + ".rollback"
+	if err := removeIfExists(restorePath); err != nil {
+		return false, err
+	}
+	if err := copyFileAtomic(previousPath, restorePath, info.Mode().Perm()); err != nil {
+		return false, fmt.Errorf("prepare previous update binary: %w", err)
+	}
+	if err := replaceBinary(currentPath, restorePath); err != nil {
+		return false, fmt.Errorf("restore previous update binary: %w", err)
+	}
+	if err := os.Chmod(currentPath, info.Mode().Perm()); err != nil {
+		return false, fmt.Errorf("restore previous update permissions: %w", err)
+	}
+	rollback := UpdateRollback{
+		PreviousVersion:  pending.PreviousVersion,
+		AttemptedVersion: pending.AttemptedVersion,
+		FailureStage:     "readiness",
+		Reason:           "candidate_not_ready",
+	}
+	contents, err := json.Marshal(rollback)
+	if err != nil {
+		return false, err
+	}
+	if err := writePrivateFile(filepath.Join(dataDir, "update_rollback.json"), contents); err != nil {
+		return false, fmt.Errorf("persist update rollback result: %w", err)
+	}
+	if err := os.Chmod(filepath.Join(dataDir, "update_rollback.json"), 0o644); err != nil {
+		return false, fmt.Errorf("make update rollback result readable after privilege drop: %w", err)
+	}
+	if err := clearPendingUpdate(currentPath, pending.AttemptedVersion); err != nil {
+		return false, fmt.Errorf("clear rolled back update state: %w", err)
+	}
+	log.Printf("update rollback started previous_version=%s attempted_version=%s failure_stage=readiness reason=candidate_not_ready", pending.PreviousVersion, pending.AttemptedVersion)
+	if err := restartSelf(); err != nil {
+		return false, fmt.Errorf("restart restored update binary: %w", err)
+	}
+	return true, nil
+}
+
+// TakeUpdateRollback reads and removes the one-time rollback result.
+func TakeUpdateRollback(dataDir string) (*UpdateRollback, error) {
+	path := filepath.Join(dataDir, "update_rollback.json")
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("update rollback record is not a regular file")
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var rollback UpdateRollback
+	if err := json.Unmarshal(contents, &rollback); err != nil {
+		return nil, err
+	}
+	if rollback.PreviousVersion == "" || rollback.AttemptedVersion == "" || rollback.FailureStage == "" || rollback.Reason == "" {
+		return nil, errors.New("update rollback record is incomplete")
+	}
+	if err := os.Remove(path); err != nil {
+		return nil, err
+	}
+	return &rollback, nil
+}
+
+func preparePendingUpdate(currentPath, previousVersion, attemptedVersion string, autoInstall bool) error {
+	if _, err := os.Lstat(currentPath + ".update-pending.json"); err == nil {
+		return errors.New("a previous update is still pending")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	info, err := os.Stat(currentPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("installed update target is not a regular file")
+	}
+	previousPath := currentPath + ".previous"
+	if err := removeIfExists(previousPath); err != nil {
+		return err
+	}
+	if err := copyFileAtomic(currentPath, previousPath, info.Mode().Perm()); err != nil {
+		return fmt.Errorf("preserve previous update binary: %w", err)
+	}
+	record := pendingUpdate{PreviousVersion: previousVersion, AttemptedVersion: attemptedVersion, InstallPath: currentPath, AutoInstall: autoInstall}
+	contents, err := json.Marshal(record)
+	if err != nil {
+		_ = os.Remove(previousPath)
+		return err
+	}
+	if err := writePrivateFile(currentPath+".update-pending.json", contents); err != nil {
+		_ = os.Remove(previousPath)
+		return err
+	}
+	return nil
+}
+
+func readPendingUpdate(currentPath string) (pendingUpdate, error) {
+	path := currentPath + ".update-pending.json"
+	info, err := os.Lstat(path)
+	if err != nil {
+		return pendingUpdate{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o600 {
+		return pendingUpdate{}, errors.New("pending update record is not a private regular file")
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return pendingUpdate{}, err
+	}
+	var pending pendingUpdate
+	if err := json.Unmarshal(contents, &pending); err != nil {
+		return pendingUpdate{}, err
+	}
+	if pending.PreviousVersion == "" || pending.AttemptedVersion == "" || pending.InstallPath != currentPath {
+		return pendingUpdate{}, errors.New("pending update record is invalid")
+	}
+	return pending, nil
+}
+
+func finalizePendingUpdate(dataDir, currentPath, version string) error {
+	if err := os.Remove(currentPath + ".update-pending.json"); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Remove(currentPath + ".previous"); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := removeIfExists(filepath.Join(dataDir, "update", version+".ready")); err != nil {
+		return err
+	}
+	return nil
+}
+
+func clearPendingUpdate(currentPath, version string) error {
+	return errors.Join(removeIfExists(currentPath+".update-pending.json"), removeIfExists(currentPath+".previous"))
+}
+
+func removeStagedFiles(updateDir string) error {
+	var errs []error
+	for _, name := range []string{"ipgaze.new", "ipgaze.sha256"} {
+		if err := removeIfExists(filepath.Join(updateDir, name)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func copyFileAtomic(sourcePath, destinationPath string, mode os.FileMode) error {
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = source.Close() }()
+	temp, err := os.CreateTemp(filepath.Dir(destinationPath), ".update-previous-*")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if _, err := io.Copy(temp, source); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, destinationPath)
+}
+
+func writePrivateFile(path string, contents []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), ".update-record-*")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(contents); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempPath, path)
+}
+
+func writePrivateMarker(path, version string) error {
+	return writePrivateFile(path, []byte(version+"\n"))
+}
+
+func markerMatches(path, version string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	contents, err := os.ReadFile(path)
+	return err == nil && strings.TrimSpace(string(contents)) == version
+}
+
+func removeIfExists(path string) error {
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func executablePath() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
 }
 
 func writeInstalledUpdate(dataDir string, update InstalledUpdate) error {

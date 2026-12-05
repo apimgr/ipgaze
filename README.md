@@ -239,6 +239,10 @@ origin, and it omits the main URL when host resolution fails.
 | `--update yes` | Download and install the newer binary |
 | `--update branch {stable\|beta\|devel}` | Select the update channel; daily, rolling, dev, and development normalize to devel |
 
+Server updates verify the published checksum before replacement and keep the
+previous binary until the new server passes its local readiness check. A failed
+startup restores the previous version and reports the rollback to the operator.
+
 Scheduled backups create a full archive and a cumulative daily incremental
 based on the previous full. The incremental is verified and retained with its
 base; restoring it applies both archives. Hourly incrementals are optional and

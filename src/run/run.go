@@ -9,6 +9,7 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -367,6 +368,20 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 	resolvedDataDir := dataDirPath
 	dataDir := &resolvedDataDir
+	serverStartup := *updateCmd == "" && *serviceCmd == "" && *maintenanceCmd == "" && !*showStatus && len(flag.Args()) == 0
+	updateAttempt := false
+	stopUpdateWatchdog := func() {}
+	if serverStartup {
+		recoveredUpdate, recoveryErr := updater.RecoverPendingUpdate(dataDirPath, Version)
+		if recoveryErr != nil {
+			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("recover pending update: %w", recoveryErr)}
+		}
+		if recoveredUpdate {
+			return nil
+		}
+		updateAttempt = updater.UpdateAttemptMatches(Version)
+		stopUpdateWatchdog = updater.BeginUpdateAttempt(dataDirPath, Version)
+	}
 
 	// Config directory: --config flag > CONFIG_DIR env > OS default.
 	configDir := dirs.Config
@@ -1093,6 +1108,28 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 	emailMgr = email.NewEmailManager(smtpCfg, configDir)
 	emailMgr.SetTemplateGlobals(operatorEmailVars(cfg, nil))
+	if rollback, rollbackErr := updater.TakeUpdateRollback(dataDirPath); rollbackErr != nil {
+		log.Printf("Warning: could not read update rollback result: %v", rollbackErr)
+	} else if rollback != nil {
+		fields := map[string]any{
+			"previous_version":  rollback.PreviousVersion,
+			"attempted_version": rollback.AttemptedVersion,
+			"failure_stage":     rollback.FailureStage,
+			"reason":            rollback.Reason,
+		}
+		if logMgr != nil {
+			logMgr.WriteAuditEvent("", "update.rollback_started", "update", "warn", "success", "", fields)
+			logMgr.WriteAuditEvent("", "update.rolled_back", "update", "error", "success", "", fields)
+		}
+		if emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
+			sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
+				"app_name": projectName, "app_url": cfg.Server.BaseURL,
+				"current_version": rollback.PreviousVersion,
+				"new_version":     rollback.AttemptedVersion,
+				"error":           rollback.FailureStage + ": " + rollback.Reason,
+			})
+		}
+	}
 	if installedUpdate, takeErr := updater.TakeInstalledUpdate(dataDirPath); takeErr != nil {
 		log.Printf("Warning: could not read installed update notification: %v", takeErr)
 	} else if installedUpdate != nil {
@@ -1447,6 +1484,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					log.Printf("scheduler: update_check — staging update %s", latestVersion)
 					stagedVersion, stageErr := updater.StageUpdate(context.Background(), release, dataDirPath)
 					if stageErr != nil {
+						if errors.Is(stageErr, updater.ErrUpdatePending) {
+							log.Printf("scheduler: update_check — %s remains pending until readiness finalizes", latestVersion)
+							return nil
+						}
 						writeUpdateNotifiedVersion(failedVersionPath, latestVersion)
 						if logMgr != nil {
 							logMgr.WriteAuditEvent("", "update.failed", "update", "error", "failure", "", map[string]any{"version": latestVersion, "error": stageErr.Error()})
@@ -2865,6 +2906,21 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		errChan:          errChan,
 		restartRequested: restartRequests,
 		onReady: func() {
+			if updateAttempt {
+				readinessListener := httpListener
+				readinessTLS := false
+				if sslEnabled && httpsPort == "" && httpsListener != nil {
+					readinessListener = httpsListener
+					readinessTLS = true
+				}
+				if err := waitForUpdateReadiness(readinessListener, readinessTLS); err != nil {
+					log.Printf("update candidate readiness check failed: %v", err)
+				} else if err := updater.MarkUpdateReady(dataDirPath, Version); err != nil {
+					log.Printf("could not write update readiness marker: %v", err)
+				} else {
+					stopUpdateWatchdog()
+				}
+			}
 			hostname, _ := os.Hostname()
 			fqdn := strings.TrimSpace(cfg.Server.FQDN)
 			if fqdn == "" {
@@ -3475,6 +3531,54 @@ func checkHealth(port string) error {
 		return fmt.Errorf("health check returned status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func waitForUpdateReadiness(listener net.Listener, tlsEnabled bool) error {
+	if listener == nil {
+		return errors.New("readiness listener is unavailable")
+	}
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		return fmt.Errorf("resolve readiness listener: %w", err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	scheme := "http"
+	transport := &http.Transport{Proxy: nil}
+	if tlsEnabled {
+		scheme = "https"
+		// This probe is pinned to the listener's local socket; certificate
+		// hostname validation is not meaningful for that loopback request.
+		//nolint:gosec
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	endpoint := scheme + "://" + net.JoinHostPort(host, port) + "/server/healthz"
+	deadline := time.Now().Add(55 * time.Second)
+	client := &http.Client{Transport: transport, Timeout: 3 * time.Second}
+	var lastErr error
+	for time.Now().Before(deadline) {
+		request, requestErr := http.NewRequest(http.MethodGet, endpoint, nil)
+		if requestErr != nil {
+			return requestErr
+		}
+		request.Header.Set("Accept", "application/json")
+		response, requestErr := client.Do(request)
+		if requestErr == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return nil
+			}
+			lastErr = fmt.Errorf("readiness endpoint returned HTTP %d", response.StatusCode)
+		} else {
+			lastErr = requestErr
+		}
+		time.Sleep(time.Second)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("readiness endpoint did not respond")
+	}
+	return fmt.Errorf("local readiness check timed out: %w", lastErr)
 }
 
 func handleServiceCommand(cmd string, dirs paths.Directories) {
