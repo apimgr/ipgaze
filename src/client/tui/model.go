@@ -10,6 +10,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/apimgr/ipgaze/src/common/banner"
+	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 )
@@ -53,7 +55,10 @@ type Model struct {
 	data    *IPData
 	errMsg  string
 	// lang is the resolved locale used for every user-facing string.
-	lang string
+	lang       string
+	binaryName string
+	version    string
+	serverURL  string
 	// width and height are the current terminal dimensions.
 	width  int
 	height int
@@ -97,19 +102,36 @@ func NewModel() Model {
 
 // NewModelWithLang creates a Model that renders all text in the given locale.
 func NewModelWithLang(lang string) Model {
+	return newModel("", "", "", lang)
+}
+
+// NewModelWithBanner creates a TUI model with the CLI identity header.
+func NewModelWithBanner(binaryName, version, serverURL string) Model {
+	return NewModelWithBannerAndLang(binaryName, version, serverURL, "en")
+}
+
+// NewModelWithBannerAndLang creates a TUI model with a localized identity header.
+func NewModelWithBannerAndLang(binaryName, version, serverURL, lang string) Model {
+	return newModel(binaryName, version, serverURL, lang)
+}
+
+func newModel(binaryName, version, serverURL, lang string) Model {
 	s := spinner.New()
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color(ActivePalette.Primary))
 
 	size := terminal.GetTerminalSize()
 	m := Model{
-		spinner:  s,
-		state:    stateLoading,
-		lang:     lang,
-		width:    size.Cols,
-		height:   size.Rows,
-		sizeMode: size.Mode,
-		layout:   GetLayoutConfig(size.Mode),
+		spinner:    s,
+		state:      stateLoading,
+		lang:       lang,
+		binaryName: binaryName,
+		version:    version,
+		serverURL:  serverURL,
+		width:      size.Cols,
+		height:     size.Rows,
+		sizeMode:   size.Mode,
+		layout:     GetLayoutConfig(size.Mode),
 	}
 	m.calculateLayout()
 	return m
@@ -138,7 +160,9 @@ func (m *Model) resize(width, height int) {
 // minimum usable size, per AI.md PART 32 "Viewport Management".
 func (m *Model) calculateLayout() {
 	headerHeight := 0
-	if m.layout.ShowHeader {
+	if m.hasStartupHeader() {
+		headerHeight = m.startupHeaderHeight()
+	} else if m.layout.ShowHeader {
 		headerHeight = 1
 	}
 	footerHeight := 0
@@ -410,34 +434,99 @@ func (m Model) renderRows() string {
 
 // View renders the current state of the TUI to a string.
 func (m Model) View() string {
+	var content string
 	switch m.state {
 	case stateLoading:
-		return "\n  " + m.spinner.View() + " " +
+		content = "\n  " + m.spinner.View() + " " +
 			i18n.Translate(m.lang, "tui.loading") + "\n\n  " +
 			m.renderHelpHint() + "\n"
 
 	case stateError:
-		return "\n  " + RenderError(Truncate(m.errMsg, m.layout.TruncateAt)) +
+		content = "\n  " + RenderError(Truncate(m.errMsg, m.layout.TruncateAt)) +
 			"\n\n  " + m.renderHelpHint() + "\n"
 
 	case stateHelp:
-		return m.frame(m.renderHelpScreen())
+		content = m.frame(m.renderHelpScreen())
 
 	case stateResult:
 		if m.data == nil {
-			return RenderError(i18n.Translate(m.lang, "tui.no_data")) + "\n"
+			content = RenderError(i18n.Translate(m.lang, "tui.no_data")) + "\n"
+			break
 		}
 		var sb strings.Builder
-		if m.layout.ShowHeader {
+		if m.layout.ShowHeader && !m.hasStartupHeader() {
 			sb.WriteString(TitleStyle.Render(i18n.Translate(m.lang, "tui.title")) + "\n\n")
 		}
 		sb.WriteString(IPStyle.Render(Truncate(m.data.IP, m.layout.TruncateAt)) + "\n\n")
 		sb.WriteString(m.renderRows())
-		return m.frame(sb.String())
+		content = m.frame(sb.String())
 
 	default:
 		return ""
 	}
+	if m.hasStartupHeader() {
+		content = strings.TrimPrefix(content, "\n")
+		return m.renderStartupHeader() + content
+	}
+	return content
+}
+
+func (m Model) hasStartupHeader() bool {
+	return m.binaryName != "" || m.version != "" || m.serverURL != ""
+}
+
+func (m Model) renderStartupHeader() string {
+	if !m.hasStartupHeader() {
+		return ""
+	}
+	identity, server := m.startupHeaderLines()
+	width := m.width
+	if width < 1 {
+		width = 1
+	}
+	identityLines := wrapStartupHeaderLine(identity, width)
+	serverLines := wrapStartupHeaderLine(server, width)
+	headerStyle := TitleStyle.MarginBottom(0)
+	return headerStyle.Render(strings.Join(identityLines, "\n")) + "\n" + ValueStyle.Render(strings.Join(serverLines, "\n")) + "\n"
+}
+
+func (m Model) startupHeaderHeight() int {
+	width := m.width
+	if width < 1 {
+		width = 1
+	}
+	identity, server := m.startupHeaderLines()
+	return len(wrapStartupHeaderLine(identity, width)) + len(wrapStartupHeaderLine(server, width))
+}
+
+func (m Model) startupHeaderLines() (string, string) {
+	return banner.ClientIdentityLines(banner.ClientBannerPrintConfig{
+		BinaryName: m.binaryName,
+		Version:    m.version,
+		ServerURL:  m.serverURL,
+		Lang:       m.lang,
+	}, display.EmojiEnabled())
+}
+
+func wrapStartupHeaderLine(value string, width int) []string {
+	if width < 1 {
+		return []string{value}
+	}
+	var lines []string
+	line := ""
+	for _, r := range value {
+		candidate := line + string(r)
+		if line != "" && lipgloss.Width(candidate) > width {
+			lines = append(lines, line)
+			line = string(r)
+			continue
+		}
+		line = candidate
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // frame applies the border and footer chrome allowed by the current layout.

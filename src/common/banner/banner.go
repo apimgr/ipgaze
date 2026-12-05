@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/display"
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 	applog "github.com/apimgr/ipgaze/src/log"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // cacheMu guards CachedSize for concurrent read/write from WatchTerminalSize.
@@ -35,7 +37,11 @@ type BannerPrintConfig struct {
 	// AI.md PART 12 startup step 20 these are always resolved {proto}://{fqdn}
 	// URLs (e.g. ["https://example.com", "http://abc.onion"]) — never a raw
 	// wildcard bind address such as 0.0.0.0 or [::].
-	URLs []string
+	URLs        []string
+	TorURL      string
+	I2PURL      string
+	SMTPAddress string
+	Lang        string
 	// ColorFlag is "auto" or a truthy/falsey --color value.
 	ColorFlag string
 	// StartedAt is the time the server started. Zero value prints the current time.
@@ -44,38 +50,151 @@ type BannerPrintConfig struct {
 	FirstStartToken string
 }
 
-// modeEmoji returns the emoji for the given app mode, or "" when emoji is
-// disabled (respects NO_COLOR / TERM=dumb via display.EmojiEnabled).
-func modeEmoji(mode string, emoji bool) string {
-	if !emoji {
-		return ""
+// ClientBannerPrintConfig holds the identity shown when an interactive client starts.
+type ClientBannerPrintConfig struct {
+	BinaryName string
+	Version    string
+	ServerURL  string
+	ColorFlag  string
+	Lang       string
+}
+
+// Line describes one plain and decorated banner line.
+type Line struct {
+	Icon  string
+	Plain string
+	Fancy string
+}
+
+func (line Line) fancy() string {
+	if line.Fancy != "" {
+		return line.Fancy
 	}
-	switch mode {
-	case "development", "dev", "debug":
-		// Debug mode renders as development per AI.md PART 6 "Debug Mode":
-		// everything not explicitly called out there is as Development Mode.
-		return "🔧"
+	if line.Icon != "" {
+		return line.Icon + " " + line.Plain
+	}
+	return line.Plain
+}
+
+// Banner stores ordered line groups, a small-terminal line, and post-banner lines.
+type Banner struct {
+	Groups    [][]Line
+	Micro     string
+	After     []string
+	ColorFlag string
+}
+
+// Render builds a banner as a single string using the current terminal width.
+func Render(b Banner) string {
+	size := terminal.GetTerminalSize()
+	env := display.DetectDisplayEnv()
+	emoji := display.EmojiEnabled()
+	plain := !env.IsTerminal || os.Getenv("NO_COLOR") != "" || env.TerminalType == "dumb" || !emoji
+	return render(b, size.Cols, plain, display.ColorEnabled(b.ColorFlag))
+}
+
+// Print writes a complete banner once while holding the shared console lock.
+func Print(b Banner) {
+	output := Render(b)
+	applog.ConsoleMu.Lock()
+	defer applog.ConsoleMu.Unlock()
+	_, _ = os.Stdout.Write([]byte(output))
+}
+
+func render(b Banner, width int, plain, color bool) string {
+	var out strings.Builder
+	writeLines := func(fancy bool) {
+		for _, group := range b.Groups {
+			for _, line := range group {
+				text := line.Plain
+				if fancy {
+					text = line.fancy()
+				}
+				writeWrappedText(&out, text, width, color)
+			}
+		}
+	}
+	switch {
+	case plain:
+		writeLines(false)
+	case width < 40:
+		if lipgloss.Width(b.Micro) <= width {
+			writeWrappedText(&out, b.Micro, width, color)
+		} else if split := strings.LastIndexByte(b.Micro, ' '); split > 0 {
+			writeWrappedText(&out, b.Micro[:split], width, color)
+			writeWrappedText(&out, b.Micro[split+1:], width, color)
+		} else {
+			writeWrappedText(&out, b.Micro, width, color)
+		}
+	case width < 60:
+		writeLines(false)
+	case width < 80:
+		writeLines(true)
 	default:
-		return "🔒"
+		if box, ok := renderBox(b.Groups, width, color); ok {
+			out.WriteString(box)
+		} else {
+			writeLines(true)
+		}
+	}
+	for _, line := range b.After {
+		out.WriteString(line + "\n")
+	}
+	return out.String()
+}
+
+func writeWrappedText(out *strings.Builder, value string, width int, color bool) {
+	wrapped := wrapBannerLine(value, width)
+	if !color {
+		out.WriteString(wrapped)
+		return
+	}
+	for _, line := range strings.SplitAfter(wrapped, "\n") {
+		if line == "" {
+			continue
+		}
+		out.WriteString("\033[32m" + strings.TrimSuffix(line, "\n") + "\033[0m\n")
 	}
 }
 
-// emojiPrefix returns s+" " when emoji is enabled, or "" otherwise, so
-// callers can build emoji-prefixed labels without conditional formatting
-// at every call site.
-func emojiPrefix(s string, emoji bool) string {
-	if !emoji {
-		return ""
+func renderBox(groups [][]Line, width int, color bool) (string, bool) {
+	inner := 0
+	for _, group := range groups {
+		for _, line := range group {
+			inner = max(inner, lipgloss.Width(line.fancy()))
+		}
 	}
-	return s + " "
+	if inner+6 > width {
+		return "", false
+	}
+	bar := strings.Repeat("─", inner+4)
+	var out strings.Builder
+	writeBorder := func(text string) {
+		if color {
+			text = "\033[34m" + text + "\033[0m"
+		}
+		out.WriteString(text + "\n")
+	}
+	writeBorder("╭" + bar + "╮")
+	for groupIndex, group := range groups {
+		if groupIndex > 0 {
+			writeBorder("├" + bar + "┤")
+		}
+		for _, line := range group {
+			text := line.fancy()
+			writeBorder("│  " + text + strings.Repeat(" ", inner-lipgloss.Width(text)) + "  │")
+		}
+	}
+	writeBorder("╰" + bar + "╯")
+	return out.String(), true
 }
 
-// formatStartedAt formats the startup time as "Mon Jan 2, 2006 at 15:04:05 MST".
+// formatStartedAt formats the startup time in the server's timezone.
 func formatStartedAt(t time.Time) string {
 	if t.IsZero() {
 		t = time.Now()
 	}
-	return t.Format("Mon Jan 2, 2006 at 15:04:05 MST")
+	return t.Format("January 02, 2006 at 15:04:05 MST")
 }
 
 // PrintStartupBanner prints the startup banner at the appropriate verbosity
@@ -83,119 +202,172 @@ func formatStartedAt(t time.Time) string {
 // preferences via the shared display package.
 func PrintStartupBanner(cfg BannerPrintConfig) {
 	output := RenderStartupBanner(cfg)
-	if cfg.FirstStartToken != "" {
-		output += fmt.Sprintf("Admin token (shown once): %s\n", cfg.FirstStartToken)
-	}
 	applog.ConsoleMu.Lock()
 	defer applog.ConsoleMu.Unlock()
 	_, _ = os.Stdout.Write([]byte(output))
 }
 
+// PrintClientStartupBanner prints the interactive client's identity through
+// the shared responsive banner renderer.
+func PrintClientStartupBanner(cfg ClientBannerPrintConfig) {
+	output := RenderClientStartupBanner(cfg)
+	applog.ConsoleMu.Lock()
+	defer applog.ConsoleMu.Unlock()
+	_, _ = os.Stdout.Write([]byte(output))
+}
+
+// RenderClientStartupBanner returns the responsive client startup banner.
+func RenderClientStartupBanner(cfg ClientBannerPrintConfig) string {
+	return Render(clientBanner(cfg))
+}
+
+// ClientIdentityLines returns the client banner's identity and server lines.
+func ClientIdentityLines(cfg ClientBannerPrintConfig, icons bool) (string, string) {
+	name := strings.TrimSpace(cfg.BinaryName)
+	if name == "" {
+		name = "ipgaze-cli"
+	}
+	serverLabel := i18n.Translate(cfg.Lang, "client.version_server_label")
+	if serverLabel == "client.version_server_label" {
+		serverLabel = "Server"
+	}
+	identity := name + " · " + cfg.Version
+	server := serverLabel + ": " + cfg.ServerURL
+	if icons {
+		identity = "🚀 " + name + " · 📦 " + cfg.Version
+		server = "📡 " + server
+	}
+	return identity, server
+}
+
+func clientBanner(cfg ClientBannerPrintConfig) Banner {
+	name := strings.TrimSpace(cfg.BinaryName)
+	if name == "" {
+		name = "ipgaze-cli"
+	}
+	identity, server := ClientIdentityLines(cfg, false)
+	fancyIdentity, fancyServer := ClientIdentityLines(cfg, true)
+	return Banner{
+		Groups: [][]Line{
+			{{Plain: identity, Fancy: fancyIdentity}},
+			{{Plain: server, Fancy: fancyServer}},
+		},
+		Micro:     name + " " + cfg.ServerURL,
+		ColorFlag: cfg.ColorFlag,
+	}
+}
+
+func wrapBannerLine(value string, width int) string {
+	if width < 1 {
+		return value + "\n"
+	}
+	var out strings.Builder
+	line := ""
+	for _, r := range value {
+		candidate := line + string(r)
+		if line != "" && lipgloss.Width(candidate) > width {
+			out.WriteString(line + "\n")
+			line = string(r)
+			continue
+		}
+		line = candidate
+	}
+	if line != "" {
+		out.WriteString(line + "\n")
+	}
+	return out.String()
+}
+
 // RenderStartupBanner returns the complete banner in one string.
 func RenderStartupBanner(cfg BannerPrintConfig) string {
-	size := terminal.GetTerminalSize()
-	color := display.ColorEnabled(cfg.ColorFlag)
-	emoji := display.EmojiEnabled()
+	return Render(serverBanner(cfg))
+}
 
-	switch {
-	case size.Mode >= terminal.SizeModeStandard:
-		return renderFull(cfg, size, color, emoji)
-	case size.Mode >= terminal.SizeModeCompact:
-		return renderCompact(cfg, color, emoji)
-	case size.Mode >= terminal.SizeModeMinimal:
-		return renderMinimal(cfg, emoji)
-	default:
-		return renderMicro(cfg)
+func serverBanner(cfg BannerPrintConfig) Banner {
+	appName := strings.TrimSpace(cfg.AppName)
+	mode := strings.TrimSpace(cfg.AppMode)
+	if mode == "" {
+		mode = "production"
 	}
+	if mode == "debug" {
+		mode = "development"
+	}
+	modeLine := i18n.Translate(cfg.Lang, "cli.running_in_mode_label") + ": " + mode
+	if cfg.Debug && !strings.Contains(modeLine, "[debugging]") {
+		modeLine += " [debugging]"
+	}
+	modeIcon := "🔒"
+	if mode == "development" || mode == "debug" || mode == "dev" {
+		modeIcon = "🔧"
+	}
+	groups := [][]Line{
+		{{Plain: appName + " · " + cfg.Version, Fancy: "🚀 " + appName + " · 📦 " + cfg.Version}},
+		{{Plain: modeLine, Fancy: modeIcon + " " + modeLine}},
+	}
+	var overlays []Line
+	if cfg.TorURL != "" {
+		overlays = append(overlays, bannerLine(cfg.Lang, "onion", "🧅", "Tor: "+cfg.TorURL))
+	}
+	if cfg.I2PURL != "" {
+		overlays = append(overlays, bannerLine(cfg.Lang, "i2p", "🔗", "I2P: "+cfg.I2PURL))
+	}
+	if cfg.SMTPAddress != "" {
+		overlays = append(overlays, bannerLine(cfg.Lang, "smtp", "📧", "SMTP: "+cfg.SMTPAddress))
+	}
+	if len(overlays) > 0 {
+		groups = append(groups, overlays)
+	}
+	var tail []Line
+	for _, url := range cfg.URLs {
+		tail = append(tail, bannerLine(cfg.Lang, "listening", "📡", "Listening on "+url))
+	}
+	tail = append(tail, bannerLine(cfg.Lang, "started", "✅", "Server started on "+formatStartedAt(cfg.StartedAt)))
+	groups = append(groups, tail)
+	micro := appName
+	if len(cfg.URLs) > 0 {
+		micro += " " + cfg.URLs[0]
+	}
+	result := Banner{Groups: groups, Micro: micro, ColorFlag: cfg.ColorFlag}
+	if cfg.FirstStartToken != "" {
+		label := i18n.Translate(cfg.Lang, "cli.banner_admin_token_label")
+		result.After = append(result.After, label+": "+cfg.FirstStartToken)
+	}
+	return result
+}
+
+func bannerLine(lang, labelKey, icon, fallback string) Line {
+	label := i18n.Translate(lang, "cli.banner_"+labelKey+"_label")
+	if label == "cli.banner_"+labelKey+"_label" {
+		return Line{Icon: icon, Plain: fallback}
+	}
+	value := strings.TrimPrefix(fallback, map[string]string{
+		"onion":     "Tor: ",
+		"i2p":       "I2P: ",
+		"smtp":      "SMTP: ",
+		"listening": "Listening on ",
+		"started":   "Server started on ",
+	}[labelKey])
+	separator := ": "
+	if labelKey == "listening" || labelKey == "started" {
+		separator = " "
+	}
+	return Line{Icon: icon, Plain: label + separator + value}
 }
 
 func renderFull(cfg BannerPrintConfig, size terminal.TerminalSize, color, emoji bool) string {
-	var out strings.Builder
-	width := size.Cols
-	if width > 100 {
-		width = 100
-	}
-
-	sep := strings.Repeat("─", width-2)
-	modeIcon := modeEmoji(cfg.AppMode, emoji)
-	header := fmt.Sprintf("%s%s · %s%s", emojiPrefix("🚀", emoji), strings.ToUpper(cfg.AppName), emojiPrefix("📦", emoji), cfg.Version)
-	modeLine := fmt.Sprintf("%sRunning in mode: %s", emojiPrefix(modeIcon, emoji), cfg.AppMode)
-	startedLine := fmt.Sprintf("%sServer started on %s", emojiPrefix("✅", emoji), formatStartedAt(cfg.StartedAt))
-
-	if color {
-		fmt.Fprintf(&out, "\033[34m╭%s╮\033[0m\n", sep)
-		fmt.Fprintf(&out, "\033[34m│\033[0m \033[1;36m%-*s\033[0m \033[34m│\033[0m\n", width-4, header)
-		fmt.Fprintf(&out, "\033[34m├%s┤\033[0m\n", sep)
-		fmt.Fprintf(&out, "\033[34m│\033[0m \033[90m%-*s\033[0m \033[34m│\033[0m\n", width-4, modeLine)
-		if len(cfg.URLs) > 0 {
-			fmt.Fprintf(&out, "\033[34m├%s┤\033[0m\n", sep)
-		}
-		for _, u := range cfg.URLs {
-			fmt.Fprintf(&out, "\033[34m│\033[0m \033[32m%-*s\033[0m \033[34m│\033[0m\n", width-4, emojiPrefix("📡", emoji)+"Listening on "+u)
-		}
-		if cfg.Debug {
-			fmt.Fprintf(&out, "\033[34m├%s┤\033[0m\n", sep)
-			fmt.Fprintf(&out, "\033[34m│\033[0m \033[33m%-*s\033[0m \033[34m│\033[0m\n", width-4, emojiPrefix("🐛", emoji)+"Debug: enabled")
-		}
-		fmt.Fprintf(&out, "\033[34m├%s┤\033[0m\n", sep)
-		fmt.Fprintf(&out, "\033[34m│\033[0m \033[32m%-*s\033[0m \033[34m│\033[0m\n", width-4, startedLine)
-		fmt.Fprintf(&out, "\033[34m╰%s╯\033[0m\n", sep)
-	} else {
-		fmt.Fprintf(&out, "╭%s╮\n", sep)
-		fmt.Fprintf(&out, "│ %-*s │\n", width-4, header)
-		fmt.Fprintf(&out, "├%s┤\n", sep)
-		fmt.Fprintf(&out, "│ %-*s │\n", width-4, modeLine)
-		if len(cfg.URLs) > 0 {
-			fmt.Fprintf(&out, "├%s┤\n", sep)
-		}
-		for _, u := range cfg.URLs {
-			fmt.Fprintf(&out, "│ %-*s │\n", width-4, emojiPrefix("📡", emoji)+"Listening on "+u)
-		}
-		if cfg.Debug {
-			fmt.Fprintf(&out, "├%s┤\n", sep)
-			fmt.Fprintf(&out, "│ %-*s │\n", width-4, emojiPrefix("🐛", emoji)+"Debug: enabled")
-		}
-		fmt.Fprintf(&out, "├%s┤\n", sep)
-		fmt.Fprintf(&out, "│ %-*s │\n", width-4, startedLine)
-		fmt.Fprintf(&out, "╰%s╯\n", sep)
-	}
-	return out.String()
+	return render(serverBanner(cfg), size.Cols, !emoji, color)
 }
 
 func renderCompact(cfg BannerPrintConfig, color, emoji bool) string {
-	var out strings.Builder
-	modeIcon := modeEmoji(cfg.AppMode, emoji)
-	rocket := emojiPrefix("🚀", emoji)
-	pkg := emojiPrefix("📦", emoji)
-	antenna := emojiPrefix("📡", emoji)
-	check := emojiPrefix("✅", emoji)
-	if color {
-		fmt.Fprintf(&out, "\033[1;36m%s%s\033[0m %s\033[90m%s\033[0m  %s \033[90m%s\033[0m\n",
-			rocket, strings.ToUpper(cfg.AppName), pkg, cfg.Version, modeIcon, cfg.AppMode)
-		for _, u := range cfg.URLs {
-			fmt.Fprintf(&out, "  \033[32m%sListening: %s\033[0m\n", antenna, u)
-		}
-		fmt.Fprintf(&out, "  \033[32m%sStarted: %s\033[0m\n", check, formatStartedAt(cfg.StartedAt))
-	} else {
-		fmt.Fprintf(&out, "%s%s %s%s  %s %s\n", rocket, strings.ToUpper(cfg.AppName), pkg, cfg.Version, modeIcon, cfg.AppMode)
-		for _, u := range cfg.URLs {
-			fmt.Fprintf(&out, "  %sListening: %s\n", antenna, u)
-		}
-		fmt.Fprintf(&out, "  %sStarted: %s\n", check, formatStartedAt(cfg.StartedAt))
-	}
-	return out.String()
+	return render(serverBanner(cfg), 60, !emoji, color)
 }
 
 func renderMinimal(cfg BannerPrintConfig, emoji bool) string {
-	var out strings.Builder
-	modeIcon := modeEmoji(cfg.AppMode, emoji)
-	fmt.Fprintf(&out, "%s%s %s%s  %s %s\n", emojiPrefix("🚀", emoji), strings.ToUpper(cfg.AppName), emojiPrefix("📦", emoji), cfg.Version, modeIcon, cfg.AppMode)
-	fmt.Fprintf(&out, "%sStarted: %s\n", emojiPrefix("✅", emoji), formatStartedAt(cfg.StartedAt))
-	return out.String()
+	return render(serverBanner(cfg), 50, !emoji, display.ColorEnabled("auto"))
 }
 
 func renderMicro(cfg BannerPrintConfig) string {
-	return fmt.Sprintf("%s %s\n", cfg.AppName, cfg.Version)
+	return render(serverBanner(cfg), 39, true, false)
 }
 
 func printFull(cfg BannerPrintConfig, size terminal.TerminalSize, color, emoji bool) {

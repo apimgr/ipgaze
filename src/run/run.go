@@ -2982,15 +2982,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					bannerPort = httpsPort
 				}
 			}
-			bannerURLs := make([]string, 0, 3)
+			bannerURLs := make([]string, 0, 1)
 			if bannerURL, ok := buildStartupBannerURL(bannerProto, bannerPort, cfg.Server.BaseURL); ok {
 				bannerURLs = append(bannerURLs, bannerURL)
 			}
 			addressWaitDeadline := time.Now().Add(5 * time.Second)
 			torAddress := torMgr.WaitForAddress(time.Until(addressWaitDeadline))
 			i2pAddress := i2pMgr.WaitForAddress(time.Until(addressWaitDeadline))
+			torURL := ""
+			i2pURL := ""
 			if torAddress != "" {
-				bannerURLs = append(bannerURLs, appendStartupBaseURL("http://"+torAddress, cfg.Server.BaseURL))
+				torURL = appendStartupBaseURL("http://"+torAddress, cfg.Server.BaseURL)
 			} else {
 				torMgr.AddAddressHandler(func(address string) {
 					if address != "" {
@@ -2999,7 +3001,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				})
 			}
 			if i2pAddress != "" {
-				bannerURLs = append(bannerURLs, appendStartupBaseURL("http://"+i2pAddress, cfg.Server.BaseURL))
+				i2pURL = appendStartupBaseURL("http://"+i2pAddress, cfg.Server.BaseURL)
 			} else {
 				i2pMgr.AddAddressHandler(func(address string) {
 					if address != "" {
@@ -3014,6 +3016,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				Debug:           *debugMode,
 				ColorFlag:       *colorMode,
 				URLs:            bannerURLs,
+				TorURL:          torURL,
+				I2PURL:          i2pURL,
+				Lang:            cfg.Server.I18n.DefaultLanguage,
 				StartedAt:       time.Now(),
 				FirstStartToken: firstStartToken,
 			})

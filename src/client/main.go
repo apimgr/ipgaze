@@ -19,6 +19,7 @@ import (
 	"github.com/apimgr/ipgaze/src/client/paths"
 	"github.com/apimgr/ipgaze/src/client/setup"
 	"github.com/apimgr/ipgaze/src/client/updater"
+	"github.com/apimgr/ipgaze/src/common/banner"
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
@@ -381,6 +382,13 @@ func main() {
 			fmt.Fprintf(os.Stderr, "%s\n", tr(&lang, "gui.err_unavailable"))
 			os.Exit(exitConfig)
 		}
+		banner.PrintClientStartupBanner(banner.ClientBannerPrintConfig{
+			BinaryName: binaryName,
+			Version:    Version,
+			ServerURL:  serverURL,
+			ColorFlag:  colorFlag,
+			Lang:       lang,
+		})
 		if err := gui.LaunchGUI(client, lang, "auto"); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "gui.err_launch", "error", err.Error()))
 			os.Exit(exitGeneral)
@@ -397,7 +405,7 @@ func main() {
 
 	if mode == "tui" {
 		// Interactive terminal + no command → TUI mode.
-		runTUI(ctx, client, out, cfg)
+		runTUI(ctx, client, out, cfg, binaryName, Version, serverURL, lang)
 		return
 	}
 

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
+
 	"github.com/apimgr/ipgaze/src/common/terminal"
 )
 
@@ -192,6 +194,51 @@ func TestNewModel_InitialState(t *testing.T) {
 	}
 	if m.errMsg != "" {
 		t.Errorf("NewModel().errMsg = %q, want empty", m.errMsg)
+	}
+}
+
+func TestNewModelWithBanner_RendersIdentityAndServerInView(t *testing.T) {
+	m := NewModelWithBannerAndLang("renamed-cli", "1.2.3", "https://api.example.test", "en")
+	view := m.View()
+	for _, expected := range []string{"renamed-cli", "1.2.3", "Server:", "https://api.example.test"} {
+		if !strings.Contains(view, expected) {
+			t.Errorf("banner header missing %q: %q", expected, view)
+		}
+	}
+	if strings.Contains(view, "╭") || strings.Contains(view, "╰") {
+		t.Errorf("banner header must not draw ASCII art: %q", view)
+	}
+}
+
+func TestModelStartupHeaderSurvivesResponsiveResize(t *testing.T) {
+	m := NewModelWithBannerAndLang("ipgaze-cli", "1.2.3", "https://api.example.test", "en")
+	m.resize(35, 8)
+	if got := m.View(); !strings.Contains(got, "ipgaze-cli") || !strings.Contains(got, "Server:") {
+		t.Errorf("micro TUI omitted its identity header: %q", got)
+	}
+	if m.viewportHeight != 6 {
+		t.Errorf("micro viewport height = %d, want 6 after the two-line identity header", m.viewportHeight)
+	}
+}
+
+func TestStartupHeaderWrapsServerURLWithoutCuttingIt(t *testing.T) {
+	url := "https://api.example.test/a/long/path"
+	lines := wrapStartupHeaderLine(url, 12)
+	if got := strings.Join(lines, ""); got != url {
+		t.Fatalf("wrapped server URL = %q, want complete URL %q", got, url)
+	}
+	for _, line := range lines {
+		if lipgloss.Width(line) > 12 {
+			t.Errorf("wrapped header line exceeds 12 columns: %q", line)
+		}
+	}
+}
+
+func TestStartupHeaderUsesFullWidthOutsideBorders(t *testing.T) {
+	m := NewModelWithBannerAndLang("ipgaze-cli", "1.2.3", strings.Repeat("a", 50), "en")
+	m.resize(60, 20)
+	if got := m.startupHeaderHeight(); got != 2 {
+		t.Errorf("header height = %d, want 2 lines at the full 60-column width", got)
 	}
 }
 

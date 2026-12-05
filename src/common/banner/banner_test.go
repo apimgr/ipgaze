@@ -87,17 +87,126 @@ func TestPrintStartupBannerPlacesFirstStartTokenAfterBanner(t *testing.T) {
 	}
 }
 
+func TestRenderClientStartupBannerLayouts(t *testing.T) {
+	cfg := ClientBannerPrintConfig{
+		BinaryName: "ipgaze-cli",
+		Version:    "1.2.3",
+		ServerURL:  "https://example.test",
+	}
+	tests := []struct {
+		name   string
+		width  int
+		plain  bool
+		lines  int
+		checks []string
+		absent []string
+	}{
+		{name: "plain", width: 100, plain: true, lines: 2, checks: []string{"ipgaze-cli · 1.2.3", "Server: https://example.test"}, absent: []string{"🚀", "📡", "╭"}},
+		{name: "small", width: 39, lines: 1, checks: []string{"ipgaze-cli https://example.test"}},
+		{name: "medium", width: 50, lines: 2, checks: []string{"ipgaze-cli · 1.2.3", "Server: https://example.test"}, absent: []string{"🚀", "📡", "╭"}},
+		{name: "large", width: 70, lines: 2, checks: []string{"🚀 ipgaze-cli · 📦 1.2.3", "📡 Server: https://example.test"}, absent: []string{"╭"}},
+		{name: "x-large", width: 100, lines: 5, checks: []string{"╭", "🚀 ipgaze-cli · 📦 1.2.3", "📡 Server: https://example.test"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := render(clientBanner(cfg), tt.width, tt.plain, false)
+			if lines := strings.Count(got, "\n"); lines != tt.lines {
+				t.Errorf("client banner has %d lines, want %d: %q", lines, tt.lines, got)
+			}
+			for _, want := range tt.checks {
+				if !strings.Contains(got, want) {
+					t.Errorf("client banner missing %q in %q", want, got)
+				}
+			}
+			for _, unwanted := range tt.absent {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("client banner unexpectedly contains %q in %q", unwanted, got)
+				}
+			}
+		})
+	}
+}
+
+func TestServerBannerGroupsRequiredLinesAndToken(t *testing.T) {
+	started := time.Date(2026, time.December, 4, 18, 19, 15, 0, time.FixedZone("EST", -5*60*60))
+	b := serverBanner(BannerPrintConfig{
+		AppName:         "ipgaze",
+		Version:         "1.2.3",
+		AppMode:         "development",
+		Debug:           true,
+		URLs:            []string{"https://example.test"},
+		TorURL:          "http://sample.onion",
+		I2PURL:          "http://sample.b32.i2p",
+		StartedAt:       started,
+		FirstStartToken: "adm_once",
+	})
+	plain := render(b, 120, true, false)
+	for _, expected := range []string{
+		"ipgaze · 1.2.3",
+		"Running in mode: development [debugging]",
+		"Tor: http://sample.onion",
+		"I2P: http://sample.b32.i2p",
+		"Listening on https://example.test",
+		"Server started on December 04, 2026 at 18:19:15 EST",
+		"Admin token (shown once): adm_once",
+	} {
+		if !strings.Contains(plain, expected) {
+			t.Errorf("plain banner missing %q: %q", expected, plain)
+		}
+	}
+	if strings.Contains(plain, "Debug: enabled") || strings.Contains(plain, "📡") {
+		t.Errorf("plain banner contains forbidden decoration or a separate debug line: %q", plain)
+	}
+	if !strings.HasSuffix(plain, "Admin token (shown once): adm_once\n") {
+		t.Errorf("first-start token is not after the complete banner: %q", plain)
+	}
+}
+
+func TestClientMicroBannerWrapsLongURLWithoutOverflow(t *testing.T) {
+	cfg := ClientBannerPrintConfig{
+		BinaryName: "ipgaze-cli",
+		Version:    "1.2.3",
+		ServerURL:  "https://example.test/a/long/path",
+	}
+	got := render(clientBanner(cfg), 20, false, false)
+	if !strings.HasPrefix(got, "ipgaze-cli\nhttps://") {
+		t.Fatalf("long micro banner did not put the URL after the binary name: %q", got)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+		if len(line) > 20 {
+			t.Errorf("micro banner line is wider than 20 columns (%d): %q", len(line), line)
+		}
+	}
+}
+
+func TestPlainBannerAllowsExplicitANSIColorWithoutDecoration(t *testing.T) {
+	b := clientBanner(ClientBannerPrintConfig{
+		BinaryName: "ipgaze-cli",
+		Version:    "1.2.3",
+		ServerURL:  "https://example.test",
+	})
+	got := render(b, 100, true, true)
+	if !strings.Contains(got, "\033[32m") {
+		t.Fatalf("explicit color did not color plain banner lines: %q", got)
+	}
+	for _, forbidden := range []string{"🚀", "📡", "╭"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("plain colored banner contains %q: %q", forbidden, got)
+		}
+	}
+}
+
 // ─────────────────────── printMicro ──────────────────────────────────────────
 
-// printMicro must always print AppName and Version — it is the smallest mode.
-func TestPrintMicro_ContainsNameAndVersion(t *testing.T) {
+// printMicro must show the app name and first URL — it is the smallest mode.
+func TestPrintMicro_ContainsNameAndFirstURL(t *testing.T) {
 	cfg := minimalConfig()
 	out := captureStdout(t, func() { printMicro(cfg) })
 	if !strings.Contains(out, "testapp") {
 		t.Errorf("printMicro: AppName missing from output:\n%s", out)
 	}
-	if !strings.Contains(out, "1.2.3") {
-		t.Errorf("printMicro: Version missing from output:\n%s", out)
+	if !strings.Contains(out, "http://0.0.0.0:8080") {
+		t.Errorf("printMicro: first URL missing from output:\n%s", out)
 	}
 }
 
@@ -205,14 +314,14 @@ func TestPrintFull_WithColor_ContainsANSI(t *testing.T) {
 	}
 }
 
-// printFull must include a "Debug: enabled" line when Debug=true.
-func TestPrintFull_DebugLine_WhenDebugTrue(t *testing.T) {
+// printFull includes debugging in the mode line when Debug=true.
+func TestPrintFull_DebugModeInline(t *testing.T) {
 	cfg := minimalConfig()
 	cfg.Debug = true
 	size := makeSize(80, 24)
 	out := captureStdout(t, func() { printFull(cfg, size, false, true) })
-	if !strings.Contains(out, "Debug") {
-		t.Errorf("printFull debug=true: 'Debug' line missing from output:\n%s", out)
+	if !strings.Contains(out, "[debugging]") || strings.Contains(out, "Debug: enabled") {
+		t.Errorf("printFull must include debugging inline without a separate line:\n%s", out)
 	}
 }
 
