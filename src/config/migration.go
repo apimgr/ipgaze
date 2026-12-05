@@ -12,6 +12,14 @@ import (
 )
 
 func migrateLegacyKeys(path string, content []byte) []byte {
+	return migrateLegacyKeysMode(path, content, true)
+}
+
+func migrateLegacyKeysInMemory(path string, content []byte) []byte {
+	return migrateLegacyKeysMode(path, content, false)
+}
+
+func migrateLegacyKeysMode(path string, content []byte, persist bool) []byte {
 	var document yaml.Node
 	if err := yaml.Unmarshal(content, &document); err != nil || len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
 		return content
@@ -72,11 +80,21 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 		}
 		remove("server.https_port")
 	}
+	legacyDNS01Provider := findConfigNode(root, "server.ssl.dns01.provider")
+	legacyLetsEncryptProvider := findConfigNode(root, "server.ssl.letsencrypt.provider")
+	canonicalDNSProvider := findConfigNode(root, "server.ssl.letsencrypt.dns_provider")
+	conflictingDNSProviders := legacyDNS01Provider != nil && legacyLetsEncryptProvider != nil && canonicalDNSProvider == nil && !yamlNodesEqual(legacyDNS01Provider, legacyLetsEncryptProvider)
+	if conflictingDNSProviders {
+		configurationMigrationDegraded.Store(true)
+		warnLegacyKeyMigrationOnce(path, "conflicting legacy DNS provider aliases were preserved; configuration migration is degraded")
+	}
 	for _, mapping := range [][2]string{
 		{"server.ssl.dns01.provider", "server.ssl.letsencrypt.dns_provider"},
 		{"server.ssl.letsencrypt.provider", "server.ssl.letsencrypt.dns_provider"},
 	} {
-		move(mapping[0], mapping[1])
+		if !conflictingDNSProviders {
+			move(mapping[0], mapping[1])
+		}
 	}
 	for _, key := range []string{
 		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain", "server.ssl.letsencrypt.domains",
@@ -98,6 +116,16 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 	}
 	if changed {
 		pruneEmptyConfigMaps(root)
+		if !persist {
+			migrated, err := yaml.Marshal(&document)
+			if err == nil {
+				if !conflictingDNSProviders {
+					warnLegacyKeyMigrationOnce(path, "legacy keys are applied in memory for this configuration load; the source file is unchanged")
+				}
+				return migrated
+			}
+			return content
+		}
 		migrated, err := syncYAMLNodeBytes(content, originalRoot, root, "")
 		if err == nil {
 			if err := backupAndWriteConfig(path, migrated); err != nil {
@@ -106,6 +134,10 @@ func migrateLegacyKeys(path string, content []byte) []byte {
 			return migrated
 		}
 		log.Printf("config: legacy key migration for %s could not be written safely: %v", path, err)
+	} else if conflictingDNSProviders && persist {
+		if err := backupAndWriteConfig(path, content); err != nil {
+			log.Printf("config: conflicting legacy DNS provider aliases in %s could not be backed up: %v", path, err)
+		}
 	}
 	return content
 }

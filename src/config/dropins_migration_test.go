@@ -200,6 +200,83 @@ func TestLoadMigratesLegacyKeysInDropInsInPlace(t *testing.T) {
 	}
 }
 
+func TestParseMergedConfigUsesLegacyKeysFromReadOnlyDropIns(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	base := []byte("server:\n  branding:\n    title: Base title\n")
+	if err := os.WriteFile(path, base, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropInPath := filepath.Join(dropInDir, "branding.yml")
+	original := []byte("# operator comment\nserver:\n  title: Read-only title\n")
+	if err := os.WriteFile(dropInPath, original, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if migrated := migrateLegacyKeysInMemory(dropInPath, original); !strings.Contains(string(migrated), "branding:") {
+		t.Fatalf("in-memory legacy migration did not produce canonical key: %s", migrated)
+	}
+
+	cfg, err := parseMergedConfig(path, base)
+	if err != nil {
+		t.Fatalf("parse merged configuration: %v", err)
+	}
+	if cfg.Server.Branding.Title != "Read-only title" {
+		t.Fatalf("effective title = %q, want read-only legacy value", cfg.Server.Branding.Title)
+	}
+	got, err := os.ReadFile(dropInPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(original) {
+		t.Fatalf("read-only drop-in changed: got %q, want %q", got, original)
+	}
+	if _, err := os.Stat(dropInPath + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("read-only drop-in backup stat = %v, want no backup", err)
+	}
+}
+
+func TestParseMergedConfigPreservesConflictingReadOnlyDNSProviderAliases(t *testing.T) {
+	configurationMigrationDegraded.Store(false)
+	t.Cleanup(func() { configurationMigrationDegraded.Store(false) })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	base := []byte("server: {}\n")
+	if err := os.WriteFile(path, base, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropInPath := filepath.Join(dropInDir, "dns.yml")
+	original := []byte("server:\n  ssl:\n    dns01:\n      provider: cloudflare\n    letsencrypt:\n      provider: route53\n")
+	if err := os.WriteFile(dropInPath, original, 0o400); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := parseMergedConfig(path, base)
+	if err != nil {
+		t.Fatalf("parse merged configuration: %v", err)
+	}
+	if cfg.Server.SSL.LetsEncrypt.DNSProvider != "" {
+		t.Fatalf("conflicting aliases selected provider %q", cfg.Server.SSL.LetsEncrypt.DNSProvider)
+	}
+	if !configurationMigrationDegraded.Load() {
+		t.Fatal("conflicting aliases did not degrade configuration health")
+	}
+	got, err := os.ReadFile(dropInPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(original) {
+		t.Fatalf("conflicting aliases changed in source: got %q, want %q", got, original)
+	}
+}
+
 func TestSetBooleanConfigValueUpdatesSupplyingFileAndKeepsComments(t *testing.T) {
 	resetGlobals()
 	t.Cleanup(resetGlobals)

@@ -10,6 +10,8 @@ import (
 )
 
 func TestMigrateLegacyKeysMapsAndRemovesLegacySettings(t *testing.T) {
+	configurationMigrationDegraded.Store(false)
+	t.Cleanup(func() { configurationMigrationDegraded.Store(false) })
 	path := filepath.Join(t.TempDir(), "server.yml")
 	original := []byte(`server:
   logging:
@@ -166,7 +168,6 @@ web:
 		{"server.branding.content.terms.body", "Terms override"},
 		{"server.contact.admin.email", "admin@example.com"},
 		{"server.port", "80,8443"},
-		{"server.ssl.letsencrypt.dns_provider", "cloudflare"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			node := findConfigNode(root, test.path)
@@ -184,7 +185,6 @@ web:
 		"web.footer.custom_html", "server.pages.about.content", "server.pages.privacy.content",
 		"server.pages.terms.content", "server.admin.email", "server.admin.path", "server.admin_path", "server.admin.password",
 		"server.admin.token", "server.admin.username", "server.admin.two_factor", "server.https_port",
-		"server.ssl.letsencrypt.provider",
 		"server.privacy.content",
 		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain", "server.ssl.letsencrypt.domains",
 		"server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window", "server.maintenance_mode",
@@ -196,6 +196,20 @@ web:
 		if node := findConfigNode(root, path); node != nil {
 			t.Errorf("legacy path %s remains in migrated config", path)
 		}
+	}
+	if findConfigNode(root, "server.ssl.letsencrypt.dns_provider") != nil {
+		t.Fatal("conflicting DNS provider aliases unexpectedly selected a canonical provider")
+	}
+	for path, want := range map[string]string{
+		"server.ssl.dns01.provider":       "cloudflare",
+		"server.ssl.letsencrypt.provider": "route53",
+	} {
+		if got := findConfigNode(root, path); got == nil || got.Value != want {
+			t.Errorf("conflicting DNS alias %s = %v, want preserved value %q", path, got, want)
+		}
+	}
+	if !configurationMigrationDegraded.Load() {
+		t.Fatal("conflicting DNS providers did not degrade configuration health")
 	}
 	for path, want := range map[string]string{
 		"server.ssl.dns01.credentials":                 "old-dns-secret",

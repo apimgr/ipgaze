@@ -27,6 +27,7 @@ type configSource struct {
 var insecureDropInDirs sync.Map
 var insecureDropInFiles sync.Map
 var legacyConfigWarnings sync.Map
+var legacyKeyMigrationWarnings sync.Map
 var resolvedConfigPathWarnings sync.Map
 
 func configDropInDirectory(configDir string) string {
@@ -98,6 +99,15 @@ func warnLegacyConfigOnce(configDir, message string) {
 	}
 }
 
+func warnLegacyKeyMigrationOnce(path, message string) {
+	if path == "" {
+		return
+	}
+	if _, loaded := legacyKeyMigrationWarnings.LoadOrStore(filepath.Clean(path), struct{}{}); !loaded {
+		slog.Warn(message, "file", path)
+	}
+}
+
 type invalidConfigSourceError struct{ err error }
 
 func (err invalidConfigSourceError) Error() string { return err.err.Error() }
@@ -114,6 +124,10 @@ type configOverride struct {
 }
 
 func readConfigSource(path string) (configSource, error) {
+	return readConfigSourceMode(path, false)
+}
+
+func readConfigSourceMode(path string, migrateLegacy bool) (configSource, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return configSource{}, fmt.Errorf("%s: stat configuration: %w", path, err)
@@ -127,6 +141,9 @@ func readConfigSource(path string) (configSource, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return configSource{}, fmt.Errorf("%s: read configuration: %w", path, err)
+	}
+	if migrateLegacy {
+		data = migrateLegacyKeysInMemory(path, data)
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -177,7 +194,7 @@ func configYAMLHasInvalidValue(node *yaml.Node) bool {
 }
 
 func readConfigDropIn(path string) (configSource, error) {
-	source, err := readConfigSource(path)
+	source, err := readConfigSourceMode(path, true)
 	if err == nil {
 		return source, nil
 	}
@@ -688,6 +705,7 @@ func appendFingerprint(value *strings.Builder, part string) {
 }
 
 func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, error) {
+	data = migrateLegacyKeysInMemory(path, data)
 	var primaryDoc yaml.Node
 	if err := yaml.Unmarshal(data, &primaryDoc); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("%s: parse configuration: %w", path, err)
