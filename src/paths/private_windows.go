@@ -16,7 +16,9 @@ func EnforcePrivate(configDir, dataDir string) error {
 		return nil
 	}
 	privatePaths := []string{
-		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
+		filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"),
+		filepath.Join(configDir, "server.d"), filepath.Join(configDir, "ssl"),
+		filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
 		filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
 	}
 	privatePaths = append(privatePaths, PrivateSubdirectories(dataDir)...)
@@ -48,9 +50,9 @@ func EnforcePrivate(configDir, dataDir string) error {
 		applyACL := func(current string, isDir bool) error {
 			args := []string{current, "/inheritance:r", "/grant:r"}
 			if isDir {
-				args = append(args, "NT SERVICE\\ipgaze:(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F", "BUILTIN\\Administrators:(OI)(CI)F")
+				args = append(args, "NT SERVICE\\"+internalName+":(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F", "BUILTIN\\Administrators:(OI)(CI)F")
 			} else {
-				args = append(args, "NT SERVICE\\ipgaze:F", "NT AUTHORITY\\SYSTEM:F", "BUILTIN\\Administrators:F")
+				args = append(args, "NT SERVICE\\"+internalName+":F", "NT AUTHORITY\\SYSTEM:F", "BUILTIN\\Administrators:F")
 			}
 			cmd := exec.Command("icacls", args...)
 			if output, err := cmd.CombinedOutput(); err != nil {
