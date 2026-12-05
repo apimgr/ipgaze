@@ -8,7 +8,7 @@
   text-align: center;
 }
 
-.site-footer > * {
+.site-footer p {
   margin-block: var(--space-1);
 }
 
@@ -1232,6 +1232,8 @@ html.theme-auto .theme-button .icon:nth-of-type(3) {
 .icon-sm { inline-size: var(--icon-sm); block-size: var(--icon-sm); }
 .icon-lg { inline-size: var(--icon-lg); block-size: var(--icon-lg); }
 .icon-xl { inline-size: var(--icon-xl); block-size: var(--icon-xl); }
+.icon-hero { inline-size: var(--icon-hero); block-size: var(--icon-hero); }
+.illustration { inline-size: min(100%, var(--measure)); block-size: auto; }
 
 .map-preview {
   position: relative;

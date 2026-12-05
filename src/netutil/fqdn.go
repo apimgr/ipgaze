@@ -16,12 +16,12 @@ import (
 //  3. HOSTNAME env var — skip loopback/localhost
 //  4. First global unicast IPv6 address
 //  5. First global unicast IPv4 address
-//  6. "localhost" as last resort
+//  6. Empty when no usable host can be resolved
 func getFQDN() string {
 	if host, ok := resolveFQDN(); ok {
 		return host
 	}
-	return "localhost"
+	return ""
 }
 
 // ResolveStartupFQDN returns the best host for a startup URL, or false when
@@ -193,7 +193,7 @@ func getWildcardDomainFromEnv() string {
 // context is available (startup banners, background tasks, scheduler jobs)
 // per AI.md PART 8 → "URL & FQDN Detection" resolution order: DOMAIN env var,
 // os.Hostname(), $HOSTNAME env var, first global-unicast IPv6, first
-// global-unicast IPv4, then "localhost" as the last resort. Never returns
+// global-unicast IPv4, or empty when no host resolves. Never returns
 // a wildcard bind address such as "0.0.0.0" or "[::]" — those are explicitly
 // listed as WRONG in AI.md's URL Display Rules.
 func GetFQDN() string {
@@ -268,6 +268,9 @@ func GetDisplayURL(projectName, port string, sslEnabled bool) string {
 // formatURL builds a URL string from scheme, host, and port.
 // Omits the port for the scheme's default (80 for http, 443 for https).
 func formatURL(scheme, host, port string) string {
+	if strings.TrimSpace(host) == "" {
+		return ""
+	}
 	if port == "" || port == "0" {
 		return fmt.Sprintf("%s://%s", scheme, host)
 	}

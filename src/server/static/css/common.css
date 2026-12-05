@@ -137,6 +137,7 @@
     --icon-md: 1.25rem;
     --icon-lg: 1.5rem;
     --icon-xl: 2rem;
+    --icon-hero: 4rem;
     --color-print-bg: #ffffff;
     --color-print-text: #000000;
   }
@@ -230,6 +231,16 @@
 }
 
 @layer base {
+  svg {
+    flex-shrink: 0;
+    max-inline-size: 100%;
+  }
+
+  svg:not([width]):not([height]) {
+    inline-size: var(--icon-md);
+    block-size: var(--icon-md);
+  }
+
   html {
     color-scheme: dark;
     font-size: var(--font-size-base);

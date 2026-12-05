@@ -325,7 +325,7 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read component styles: %v", err)
 	}
-	if !strings.Contains(string(componentStyles), ".site-footer > * {\n  margin-block: var(--space-1);\n}") {
+	if !strings.Contains(string(componentStyles), ".site-footer p {\n  margin-block: var(--space-1);\n}") {
 		t.Error("public footer rows must use the compact spacing required by AI.md")
 	}
 }

@@ -820,6 +820,15 @@ func TestOperatorEmailUsesAdminOnlyAndAddsApplicationFQDN(t *testing.T) {
 	}
 }
 
+func TestFormatApplicationURLRequiresResolvedHost(t *testing.T) {
+	if got := formatApplicationURL("https", "  ", "/ipgaze"); got != "" {
+		t.Fatalf("formatApplicationURL() = %q, want empty URL for unresolved host", got)
+	}
+	if got, want := formatApplicationURL("https", "app.example.test", "/ipgaze/"), "https://app.example.test/ipgaze"; got != want {
+		t.Fatalf("formatApplicationURL() = %q, want %q", got, want)
+	}
+}
+
 func TestCriticalTaskNotificationSuppressesSchedulerEmailOnlyAfterDelivery(t *testing.T) {
 	for _, test := range []struct {
 		name string

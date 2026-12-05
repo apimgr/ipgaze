@@ -221,6 +221,7 @@ func TestFormatURL(t *testing.T) {
 		{"https", "example.com", "8443", "https://example.com:8443"},
 		{"http", "example.com", "", "http://example.com"},
 		{"http", "example.com", "0", "http://example.com"},
+		{"http", "", "8080", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.scheme+"://"+tt.host+":"+tt.port, func(t *testing.T) {
@@ -234,10 +235,10 @@ func TestFormatURL(t *testing.T) {
 }
 
 func TestGetFQDN(t *testing.T) {
-	// getFQDN depends on the OS hostname and DNS, so we just verify it returns something non-empty.
+	// getFQDN depends on the OS hostname and network state; unresolved hosts stay empty.
 	fqdn := getFQDN()
-	if fqdn == "" {
-		t.Error("getFQDN() returned empty string")
+	if strings.EqualFold(fqdn, "localhost") {
+		t.Error("getFQDN() returned localhost instead of leaving an unresolved host empty")
 	}
 }
 

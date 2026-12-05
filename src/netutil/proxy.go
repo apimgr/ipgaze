@@ -534,6 +534,9 @@ func getURLVars(r *http.Request, tr *TrustResolver) (proto, fqdn, port string) {
 // :80 and :443 are never included in the output per AI.md PART 15.
 func BuildURL(r *http.Request, tr *TrustResolver, path string) string {
 	proto, fqdn, port := getURLVars(r, tr)
+	if strings.TrimSpace(fqdn) == "" {
+		return ""
+	}
 	prefix := BaseURLPath(r, tr)
 	if prefix != "/" && path != prefix && !strings.HasPrefix(path, prefix+"/") {
 		path = prefix + "/" + strings.TrimLeft(path, "/")

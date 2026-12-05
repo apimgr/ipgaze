@@ -3256,6 +3256,7 @@ func parseDurationOrDefault(s string, fallback time.Duration) time.Duration {
 func buildStartupBannerURL(proto, port, baseURL string) (string, bool) {
 	host, ok := netutil.ResolveStartupFQDN()
 	if !ok {
+		log.Printf("WARN: startup URL omitted because no host could be resolved")
 		return "", false
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
@@ -7827,11 +7828,17 @@ func applicationURL(cfg *config.AppConfig) string {
 	if cfg.Server.SSL.Enabled {
 		scheme = "https"
 	}
-	fqdn := applicationFQDN(cfg)
+	return formatApplicationURL(scheme, applicationFQDN(cfg), cfg.Server.BaseURL)
+}
+
+func formatApplicationURL(scheme, fqdn, configuredBaseURL string) string {
+	if strings.TrimSpace(fqdn) == "" {
+		return ""
+	}
 	if net.ParseIP(fqdn) != nil && strings.Contains(fqdn, ":") {
 		fqdn = "[" + fqdn + "]"
 	}
-	baseURL := strings.TrimSpace(cfg.Server.BaseURL)
+	baseURL := strings.TrimSpace(configuredBaseURL)
 	if baseURL == "" || baseURL == "/" {
 		baseURL = ""
 	} else {

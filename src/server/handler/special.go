@@ -414,6 +414,18 @@ function withTimeout(promise, ms) {
   });
 }
 
+// A failed navigation fetch is retried once within the original timeout budget.
+async function fetchNavigation(request) {
+  var deadline = Date.now() + NAV_TIMEOUT_MS;
+  try {
+    return await withTimeout(fetch(request), NAV_TIMEOUT_MS);
+  } catch (error) {
+    var remaining = deadline - Date.now();
+    if (remaining <= 0) { throw error; }
+    return withTimeout(fetch(request), remaining);
+  }
+}
+
 // FETCH — navigations are network-first; versioned static assets are cache-first.
 self.addEventListener('fetch', function(event) {
   var url = new URL(event.request.url);
@@ -429,7 +441,7 @@ self.addEventListener('fetch', function(event) {
   }
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      withTimeout(fetch(event.request), NAV_TIMEOUT_MS)
+      fetchNavigation(event.request)
         .then(function(response) {
           if (response.ok && !response.redirected && response.headers.get('X-Offline-Cache') === 'public') {
             var copy = response.clone();
