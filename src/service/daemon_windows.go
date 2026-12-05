@@ -14,3 +14,6 @@ func Daemonize(lang string) error {
 	fmt.Fprintln(os.Stderr, "Use --service install && --service start for Windows Service")
 	return nil
 }
+
+// CloseDaemonStartupOutput is a no-op on Windows, where startup stays attached.
+func CloseDaemonStartupOutput() error { return nil }

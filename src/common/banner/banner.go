@@ -5,12 +5,14 @@ package banner
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/terminal"
+	applog "github.com/apimgr/ipgaze/src/log"
 )
 
 // cacheMu guards CachedSize for concurrent read/write from WatchTerminalSize.
@@ -38,6 +40,8 @@ type BannerPrintConfig struct {
 	ColorFlag string
 	// StartedAt is the time the server started. Zero value prints the current time.
 	StartedAt time.Time
+	// FirstStartToken is printed once, immediately after the banner.
+	FirstStartToken string
 }
 
 // modeEmoji returns the emoji for the given app mode, or "" when emoji is
@@ -78,23 +82,35 @@ func formatStartedAt(t time.Time) string {
 // for the current terminal width. It respects NO_COLOR, TERM=dumb and config
 // preferences via the shared display package.
 func PrintStartupBanner(cfg BannerPrintConfig) {
+	output := RenderStartupBanner(cfg)
+	if cfg.FirstStartToken != "" {
+		output += fmt.Sprintf("Admin token (shown once): %s\n", cfg.FirstStartToken)
+	}
+	applog.ConsoleMu.Lock()
+	defer applog.ConsoleMu.Unlock()
+	_, _ = os.Stdout.Write([]byte(output))
+}
+
+// RenderStartupBanner returns the complete banner in one string.
+func RenderStartupBanner(cfg BannerPrintConfig) string {
 	size := terminal.GetTerminalSize()
 	color := display.ColorEnabled(cfg.ColorFlag)
 	emoji := display.EmojiEnabled()
 
 	switch {
 	case size.Mode >= terminal.SizeModeStandard:
-		printFull(cfg, size, color, emoji)
+		return renderFull(cfg, size, color, emoji)
 	case size.Mode >= terminal.SizeModeCompact:
-		printCompact(cfg, color, emoji)
+		return renderCompact(cfg, color, emoji)
 	case size.Mode >= terminal.SizeModeMinimal:
-		printMinimal(cfg, emoji)
+		return renderMinimal(cfg, emoji)
 	default:
-		printMicro(cfg)
+		return renderMicro(cfg)
 	}
 }
 
-func printFull(cfg BannerPrintConfig, size terminal.TerminalSize, color, emoji bool) {
+func renderFull(cfg BannerPrintConfig, size terminal.TerminalSize, color, emoji bool) string {
+	var out strings.Builder
 	width := size.Cols
 	if width > 100 {
 		width = 100
@@ -107,72 +123,93 @@ func printFull(cfg BannerPrintConfig, size terminal.TerminalSize, color, emoji b
 	startedLine := fmt.Sprintf("%sServer started on %s", emojiPrefix("✅", emoji), formatStartedAt(cfg.StartedAt))
 
 	if color {
-		fmt.Printf("\033[34m╭%s╮\033[0m\n", sep)
-		fmt.Printf("\033[34m│\033[0m \033[1;36m%-*s\033[0m \033[34m│\033[0m\n", width-4, header)
-		fmt.Printf("\033[34m├%s┤\033[0m\n", sep)
-		fmt.Printf("\033[34m│\033[0m \033[90m%-*s\033[0m \033[34m│\033[0m\n", width-4, modeLine)
+		fmt.Fprintf(&out, "\033[34m╭%s╮\033[0m\n", sep)
+		fmt.Fprintf(&out, "\033[34m│\033[0m \033[1;36m%-*s\033[0m \033[34m│\033[0m\n", width-4, header)
+		fmt.Fprintf(&out, "\033[34m├%s┤\033[0m\n", sep)
+		fmt.Fprintf(&out, "\033[34m│\033[0m \033[90m%-*s\033[0m \033[34m│\033[0m\n", width-4, modeLine)
 		if len(cfg.URLs) > 0 {
-			fmt.Printf("\033[34m├%s┤\033[0m\n", sep)
+			fmt.Fprintf(&out, "\033[34m├%s┤\033[0m\n", sep)
 		}
 		for _, u := range cfg.URLs {
-			fmt.Printf("\033[34m│\033[0m \033[32m%-*s\033[0m \033[34m│\033[0m\n", width-4, emojiPrefix("📡", emoji)+"Listening on "+u)
+			fmt.Fprintf(&out, "\033[34m│\033[0m \033[32m%-*s\033[0m \033[34m│\033[0m\n", width-4, emojiPrefix("📡", emoji)+"Listening on "+u)
 		}
 		if cfg.Debug {
-			fmt.Printf("\033[34m├%s┤\033[0m\n", sep)
-			fmt.Printf("\033[34m│\033[0m \033[33m%-*s\033[0m \033[34m│\033[0m\n", width-4, emojiPrefix("🐛", emoji)+"Debug: enabled")
+			fmt.Fprintf(&out, "\033[34m├%s┤\033[0m\n", sep)
+			fmt.Fprintf(&out, "\033[34m│\033[0m \033[33m%-*s\033[0m \033[34m│\033[0m\n", width-4, emojiPrefix("🐛", emoji)+"Debug: enabled")
 		}
-		fmt.Printf("\033[34m├%s┤\033[0m\n", sep)
-		fmt.Printf("\033[34m│\033[0m \033[32m%-*s\033[0m \033[34m│\033[0m\n", width-4, startedLine)
-		fmt.Printf("\033[34m╰%s╯\033[0m\n", sep)
+		fmt.Fprintf(&out, "\033[34m├%s┤\033[0m\n", sep)
+		fmt.Fprintf(&out, "\033[34m│\033[0m \033[32m%-*s\033[0m \033[34m│\033[0m\n", width-4, startedLine)
+		fmt.Fprintf(&out, "\033[34m╰%s╯\033[0m\n", sep)
 	} else {
-		fmt.Printf("╭%s╮\n", sep)
-		fmt.Printf("│ %-*s │\n", width-4, header)
-		fmt.Printf("├%s┤\n", sep)
-		fmt.Printf("│ %-*s │\n", width-4, modeLine)
+		fmt.Fprintf(&out, "╭%s╮\n", sep)
+		fmt.Fprintf(&out, "│ %-*s │\n", width-4, header)
+		fmt.Fprintf(&out, "├%s┤\n", sep)
+		fmt.Fprintf(&out, "│ %-*s │\n", width-4, modeLine)
 		if len(cfg.URLs) > 0 {
-			fmt.Printf("├%s┤\n", sep)
+			fmt.Fprintf(&out, "├%s┤\n", sep)
 		}
 		for _, u := range cfg.URLs {
-			fmt.Printf("│ %-*s │\n", width-4, emojiPrefix("📡", emoji)+"Listening on "+u)
+			fmt.Fprintf(&out, "│ %-*s │\n", width-4, emojiPrefix("📡", emoji)+"Listening on "+u)
 		}
 		if cfg.Debug {
-			fmt.Printf("├%s┤\n", sep)
-			fmt.Printf("│ %-*s │\n", width-4, emojiPrefix("🐛", emoji)+"Debug: enabled")
+			fmt.Fprintf(&out, "├%s┤\n", sep)
+			fmt.Fprintf(&out, "│ %-*s │\n", width-4, emojiPrefix("🐛", emoji)+"Debug: enabled")
 		}
-		fmt.Printf("├%s┤\n", sep)
-		fmt.Printf("│ %-*s │\n", width-4, startedLine)
-		fmt.Printf("╰%s╯\n", sep)
+		fmt.Fprintf(&out, "├%s┤\n", sep)
+		fmt.Fprintf(&out, "│ %-*s │\n", width-4, startedLine)
+		fmt.Fprintf(&out, "╰%s╯\n", sep)
 	}
+	return out.String()
 }
 
-func printCompact(cfg BannerPrintConfig, color, emoji bool) {
+func renderCompact(cfg BannerPrintConfig, color, emoji bool) string {
+	var out strings.Builder
 	modeIcon := modeEmoji(cfg.AppMode, emoji)
 	rocket := emojiPrefix("🚀", emoji)
 	pkg := emojiPrefix("📦", emoji)
 	antenna := emojiPrefix("📡", emoji)
 	check := emojiPrefix("✅", emoji)
 	if color {
-		fmt.Printf("\033[1;36m%s%s\033[0m %s\033[90m%s\033[0m  %s \033[90m%s\033[0m\n",
+		fmt.Fprintf(&out, "\033[1;36m%s%s\033[0m %s\033[90m%s\033[0m  %s \033[90m%s\033[0m\n",
 			rocket, strings.ToUpper(cfg.AppName), pkg, cfg.Version, modeIcon, cfg.AppMode)
 		for _, u := range cfg.URLs {
-			fmt.Printf("  \033[32m%sListening: %s\033[0m\n", antenna, u)
+			fmt.Fprintf(&out, "  \033[32m%sListening: %s\033[0m\n", antenna, u)
 		}
-		fmt.Printf("  \033[32m%sStarted: %s\033[0m\n", check, formatStartedAt(cfg.StartedAt))
+		fmt.Fprintf(&out, "  \033[32m%sStarted: %s\033[0m\n", check, formatStartedAt(cfg.StartedAt))
 	} else {
-		fmt.Printf("%s%s %s%s  %s %s\n", rocket, strings.ToUpper(cfg.AppName), pkg, cfg.Version, modeIcon, cfg.AppMode)
+		fmt.Fprintf(&out, "%s%s %s%s  %s %s\n", rocket, strings.ToUpper(cfg.AppName), pkg, cfg.Version, modeIcon, cfg.AppMode)
 		for _, u := range cfg.URLs {
-			fmt.Printf("  %sListening: %s\n", antenna, u)
+			fmt.Fprintf(&out, "  %sListening: %s\n", antenna, u)
 		}
-		fmt.Printf("  %sStarted: %s\n", check, formatStartedAt(cfg.StartedAt))
+		fmt.Fprintf(&out, "  %sStarted: %s\n", check, formatStartedAt(cfg.StartedAt))
 	}
+	return out.String()
+}
+
+func renderMinimal(cfg BannerPrintConfig, emoji bool) string {
+	var out strings.Builder
+	modeIcon := modeEmoji(cfg.AppMode, emoji)
+	fmt.Fprintf(&out, "%s%s %s%s  %s %s\n", emojiPrefix("🚀", emoji), strings.ToUpper(cfg.AppName), emojiPrefix("📦", emoji), cfg.Version, modeIcon, cfg.AppMode)
+	fmt.Fprintf(&out, "%sStarted: %s\n", emojiPrefix("✅", emoji), formatStartedAt(cfg.StartedAt))
+	return out.String()
+}
+
+func renderMicro(cfg BannerPrintConfig) string {
+	return fmt.Sprintf("%s %s\n", cfg.AppName, cfg.Version)
+}
+
+func printFull(cfg BannerPrintConfig, size terminal.TerminalSize, color, emoji bool) {
+	fmt.Print(renderFull(cfg, size, color, emoji))
+}
+
+func printCompact(cfg BannerPrintConfig, color, emoji bool) {
+	fmt.Print(renderCompact(cfg, color, emoji))
 }
 
 func printMinimal(cfg BannerPrintConfig, emoji bool) {
-	modeIcon := modeEmoji(cfg.AppMode, emoji)
-	fmt.Printf("%s%s %s%s  %s %s\n", emojiPrefix("🚀", emoji), strings.ToUpper(cfg.AppName), emojiPrefix("📦", emoji), cfg.Version, modeIcon, cfg.AppMode)
-	fmt.Printf("%sStarted: %s\n", emojiPrefix("✅", emoji), formatStartedAt(cfg.StartedAt))
+	fmt.Print(renderMinimal(cfg, emoji))
 }
 
 func printMicro(cfg BannerPrintConfig) {
-	fmt.Printf("%s %s\n", cfg.AppName, cfg.Version)
+	fmt.Print(renderMicro(cfg))
 }

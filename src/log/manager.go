@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// ConsoleMu serializes the startup banner with log lines written to the console.
+var ConsoleMu sync.Mutex
+
 // LogFileConfig configures a single log file.
 type LogFileConfig struct {
 	// Enabled controls whether this log file is written (true by default).

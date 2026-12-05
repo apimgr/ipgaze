@@ -77,6 +77,16 @@ func minimalConfig() BannerPrintConfig {
 	}
 }
 
+func TestPrintStartupBannerPlacesFirstStartTokenAfterBanner(t *testing.T) {
+	cfg := minimalConfig()
+	cfg.FirstStartToken = "adm_first-start-secret"
+	out := captureStdout(t, func() { PrintStartupBanner(cfg) })
+	want := "Admin token (shown once): " + cfg.FirstStartToken + "\n"
+	if !strings.HasSuffix(out, want) || strings.Count(out, cfg.FirstStartToken) != 1 {
+		t.Fatalf("token line is not once at the end of startup output: %q", out)
+	}
+}
+
 // ─────────────────────── printMicro ──────────────────────────────────────────
 
 // printMicro must always print AppName and Version — it is the smallest mode.

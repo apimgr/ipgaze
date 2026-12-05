@@ -675,24 +675,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	log.Printf("File-based logging active in %s", resolvedLogDir)
 	applyBackupRetention(resolvedBackupDir, cfg.Server.Backup.Retention, logMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
 
-	// Auto-generate operator token on first run per AI.md PART 11.
-	// Format: adm_ prefix + 32 URL-safe random base62 chars.
-	// The raw token is disclosed once on stdout and persisted to secrets.yml.
-	if cfg.Server.Token == "" {
-		newToken, tokenErr := generateOperatorToken()
-		if tokenErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate operator token: %w", tokenErr)}
-		}
-		cfg.Server.Token = newToken
-		if saveErr := config.SaveGeneratedOperatorToken(); saveErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("persist generated operator token: %w", saveErr)}
-		}
-		if auditErr := writeGeneratedSecretAudit(logMgr, "server.token"); auditErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("audit generated operator token: %w", auditErr)}
-		}
-		fmt.Printf("Generated operator token: %s (shown once — save it now)\n", newToken)
-	}
-
 	// Auto-generate the AES-256-GCM at-rest encryption key on first run per AI.md
 	// PART 11/PART 15. 32 raw bytes, base64-encoded, persisted to secrets.yml. Used
 	// to encrypt sensitive at-rest data such as DNS-01 provider credentials.
@@ -721,6 +703,22 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := svc.Daemonize(lang); err != nil {
 			return &ExitCodeError{Code: exOsErr, Err: fmt.Errorf("daemonize: %w", err)}
 		}
+	}
+
+	firstStartToken := ""
+	if cfg.Server.Token == "" {
+		newToken, tokenErr := generateOperatorToken()
+		if tokenErr != nil {
+			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate operator token: %w", tokenErr)}
+		}
+		cfg.Server.Token = newToken
+		if saveErr := config.SaveGeneratedOperatorToken(); saveErr != nil {
+			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("persist generated operator token: %w", saveErr)}
+		}
+		if auditErr := writeGeneratedSecretAudit(logMgr, "server.token"); auditErr != nil {
+			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("audit generated operator token: %w", auditErr)}
+		}
+		firstStartToken = newToken
 	}
 
 	// Determine port (flag > persisted config > PORT env, see resolveServerPort).
@@ -3010,14 +3008,18 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				})
 			}
 			banner.PrintStartupBanner(banner.BannerPrintConfig{
-				AppName:   binaryName,
-				Version:   Version,
-				AppMode:   cfg.Server.Mode,
-				Debug:     *debugMode,
-				ColorFlag: *colorMode,
-				URLs:      bannerURLs,
-				StartedAt: time.Now(),
+				AppName:         binaryName,
+				Version:         Version,
+				AppMode:         cfg.Server.Mode,
+				Debug:           *debugMode,
+				ColorFlag:       *colorMode,
+				URLs:            bannerURLs,
+				StartedAt:       time.Now(),
+				FirstStartToken: firstStartToken,
 			})
+			if err := svc.CloseDaemonStartupOutput(); err != nil {
+				log.Printf("WARN: close daemon startup output: %v", err)
+			}
 		},
 		onLogReopen: func() {
 			log.Println("Received SIGUSR1, reopening logs...")
@@ -3870,6 +3872,8 @@ func (w runtimeLogWriter) Write(p []byte) (int, error) {
 		w.manager.WriteServer(level, message)
 	}
 	if (level == "WARN" || level == "ERROR") && w.stderr != nil {
+		applog.ConsoleMu.Lock()
+		defer applog.ConsoleMu.Unlock()
 		if _, err := fmt.Fprintln(w.stderr, message); err != nil {
 			return 0, err
 		}
