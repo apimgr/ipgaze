@@ -25,6 +25,11 @@ func EnforcePrivate(configDir, dataDir string) error {
 	return nil
 }
 
+// SecurePrivateFile applies private file permissions to a newly created file.
+func SecurePrivateFile(path string) error {
+	return chmodPrivate(path, 0o600)
+}
+
 func enforcePrivatePath(path string) error {
 	target, exists, err, first := resolveOwnedPathOnce(path)
 	if err != nil {

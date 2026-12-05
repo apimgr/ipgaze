@@ -47,19 +47,6 @@ func EnforcePrivate(configDir, dataDir string) error {
 		if err != nil {
 			return fmt.Errorf("inspect private path target %s: %w", path, err)
 		}
-		applyACL := func(current string, isDir bool) error {
-			args := []string{current, "/inheritance:r", "/grant:r"}
-			if isDir {
-				args = append(args, "NT SERVICE\\"+internalName+":(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F", "BUILTIN\\Administrators:(OI)(CI)F")
-			} else {
-				args = append(args, "NT SERVICE\\"+internalName+":F", "NT AUTHORITY\\SYSTEM:F", "BUILTIN\\Administrators:F")
-			}
-			cmd := exec.Command("icacls", args...)
-			if output, err := cmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("secure private path %s with icacls: %w: %s", current, err, output)
-			}
-			return nil
-		}
 		if info.IsDir() {
 			if err := filepath.WalkDir(target, func(current string, entry os.DirEntry, walkErr error) error {
 				if walkErr != nil {
@@ -68,16 +55,39 @@ func EnforcePrivate(configDir, dataDir string) error {
 				if entry.Type()&os.ModeSymlink != 0 {
 					return nil
 				}
-				if err := applyACL(current, entry.IsDir()); err != nil {
+				if err := secureWindowsPrivateACL(current, entry.IsDir()); err != nil {
 					return err
 				}
 				return nil
 			}); err != nil {
 				return fmt.Errorf("enforce private directory %s: %w", target, err)
 			}
-		} else if err := applyACL(target, false); err != nil {
+		} else if err := secureWindowsPrivateACL(target, false); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// SecurePrivateFile protects a newly created private file before it receives
+// sensitive contents.
+func SecurePrivateFile(path string) error {
+	if !StartedElevated() {
+		return nil
+	}
+	return secureWindowsPrivateACL(path, false)
+}
+
+func secureWindowsPrivateACL(path string, isDir bool) error {
+	args := []string{path, "/inheritance:r", "/grant:r"}
+	if isDir {
+		args = append(args, "NT SERVICE\\"+internalName+":(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F", "BUILTIN\\Administrators:(OI)(CI)F")
+	} else {
+		args = append(args, "NT SERVICE\\"+internalName+":F", "NT AUTHORITY\\SYSTEM:F", "BUILTIN\\Administrators:F")
+	}
+	cmd := exec.Command("icacls", args...)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("secure private path %s with icacls: %w: %s", path, err, output)
 	}
 	return nil
 }

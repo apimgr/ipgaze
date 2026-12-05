@@ -3441,6 +3441,10 @@ func atomicPrivateWrite(path string, content []byte) error {
 		_ = tmp.Close()
 		return err
 	}
+	if err := paths.SecurePrivateFile(name); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("secure private configuration file %s: %w", path, err)
+	}
 	if _, err := tmp.Write(content); err != nil {
 		_ = tmp.Close()
 		return err
