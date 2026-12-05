@@ -893,7 +893,7 @@ func copyTrustedStagedBinary(dataDir, version, currentVersion string, currentBui
 	if err != nil {
 		return "", errors.New("cannot verify staged update against published release checksum")
 	}
-	source, err := os.Open(filepath.Join(dataDir, "update", "ipgaze.new"))
+	source, err := openRegularFileNoFollow(filepath.Join(dataDir, "update", "ipgaze.new"))
 	if err != nil {
 		return "", errors.New("cannot read staged update binary")
 	}
@@ -922,11 +922,7 @@ func copyTrustedStagedBinary(dataDir, version, currentVersion string, currentBui
 // regular file; an empty string means no trustworthy version is available.
 func StagedVersion(dataDir string) string {
 	path := filepath.Join(dataDir, "update", "ipgaze.version")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	contents, err := os.ReadFile(path)
+	contents, err := readRegularFileNoFollow(path)
 	if err != nil {
 		return ""
 	}
@@ -944,16 +940,7 @@ func verifyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64)
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return "", errors.New("staged update path is not a directory")
 	}
-	for _, name := range []string{"ipgaze.new", "ipgaze.version", "ipgaze.sha256"} {
-		fileInfo, statErr := os.Lstat(filepath.Join(updateDir, name))
-		if statErr != nil {
-			return "", statErr
-		}
-		if !fileInfo.Mode().IsRegular() {
-			return "", fmt.Errorf("staged update file %s is not regular", name)
-		}
-	}
-	versionBytes, err := os.ReadFile(filepath.Join(updateDir, "ipgaze.version"))
+	versionBytes, err := readRegularFileNoFollow(filepath.Join(updateDir, "ipgaze.version"))
 	if err != nil {
 		return "", err
 	}
@@ -962,12 +949,12 @@ func verifyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64)
 	if version == "" || !isNewerVersion(version, currentVersion, versionLines, currentBuildEpoch) {
 		return "", fmt.Errorf("staged version %q is not newer than %q", version, currentVersion)
 	}
-	expectedBytes, err := os.ReadFile(filepath.Join(updateDir, "ipgaze.sha256"))
+	expectedBytes, err := readRegularFileNoFollow(filepath.Join(updateDir, "ipgaze.sha256"))
 	if err != nil {
 		return "", err
 	}
 	expected := strings.TrimSpace(string(expectedBytes))
-	contents, err := os.ReadFile(newBinary)
+	contents, err := readRegularFileNoFollow(newBinary)
 	if err != nil {
 		return "", err
 	}
@@ -976,6 +963,19 @@ func verifyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64)
 		return "", errors.New("staged update checksum mismatch")
 	}
 	return newBinary, nil
+}
+
+func readRegularFileNoFollow(path string) ([]byte, error) {
+	file, err := openRegularFileNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	contents, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		return nil, err
+	}
+	return contents, nil
 }
 
 func isNewerVersion(candidate, current string, versionLines []string, currentBuildEpoch int64) bool {
