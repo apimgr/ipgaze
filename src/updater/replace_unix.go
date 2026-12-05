@@ -30,6 +30,42 @@ func replaceBinary(currentPath, newBinaryPath string) error {
 	return nil
 }
 
+func validateManualUpdateTarget(currentPath string) error {
+	return validateManualUpdateTargetAs(currentPath, uint32(os.Geteuid()))
+}
+
+func validateManualUpdateTargetAs(currentPath string, effectiveUID uint32) error {
+	binaryInfo, err := os.Lstat(currentPath)
+	if err != nil {
+		return fmt.Errorf("cannot inspect installed executable: %w", err)
+	}
+	if !binaryInfo.Mode().IsRegular() || binaryInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("manual update requires a regular, non-symlink executable")
+	}
+	binaryOwner, ok := binaryInfo.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot verify installed executable owner")
+	}
+	directoryInfo, err := os.Stat(filepath.Dir(currentPath))
+	if err != nil {
+		return fmt.Errorf("cannot inspect executable directory: %w", err)
+	}
+	directoryOwner, ok := directoryInfo.Sys().(*syscall.Stat_t)
+	if !directoryInfo.IsDir() || !ok {
+		return fmt.Errorf("cannot verify executable directory owner")
+	}
+	if effectiveUID == 0 {
+		if binaryOwner.Uid != 0 || directoryOwner.Uid != 0 || directoryInfo.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("elevated manual update requires a root-owned executable in a protected directory")
+		}
+		return nil
+	}
+	if binaryOwner.Uid != effectiveUID || directoryOwner.Uid != effectiveUID || directoryInfo.Mode().Perm()&0o200 == 0 {
+		return fmt.Errorf("per-user manual update requires an executable and owner-writable directory owned by the current user")
+	}
+	return nil
+}
+
 // createProtectedReplacementDir creates the verified update copy beside the
 // installed binary so the final rename stays on one filesystem. Automatic
 // replacement is allowed only in a root-owned, non-writable install directory.

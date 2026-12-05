@@ -37,6 +37,10 @@ func replaceBinary(currentPath, newBinaryPath string) error {
 	return nil
 }
 
+func validateManualUpdateTarget(string) error {
+	return fmt.Errorf("manual Windows updates require the Service Control Manager handoff")
+}
+
 func createProtectedReplacementDir(string) (string, error) {
 	return "", fmt.Errorf("automatic updates are disabled on Windows")
 }

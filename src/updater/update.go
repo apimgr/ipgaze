@@ -208,6 +208,14 @@ func CheckForScheduledUpdate(ctx context.Context, currentVersion, branch string,
 // atomically replaces the running binary. The caller is responsible for
 // restarting the process (RestartSelf) afterwards.
 func DoUpdate(ctx context.Context, release *Release) (retErr error) {
+	currentPath, err := executablePath()
+	if err != nil {
+		return fmt.Errorf("cannot resolve executable path: %w", err)
+	}
+	if err := validateManualUpdateTarget(currentPath); err != nil {
+		return err
+	}
+
 	assetName := getBinaryName()
 	var downloadURL string
 	for _, a := range release.Assets {
@@ -287,15 +295,6 @@ func DoUpdate(ctx context.Context, release *Release) (retErr error) {
 		if err := os.Chmod(tmpPath, 0755); err != nil {
 			return fmt.Errorf("failed to set permissions: %w", err)
 		}
-	}
-
-	currentPath, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("cannot determine executable path: %w", err)
-	}
-	currentPath, err = filepath.EvalSymlinks(currentPath)
-	if err != nil {
-		return fmt.Errorf("cannot resolve symlinks: %w", err)
 	}
 
 	return replaceBinary(currentPath, tmpPath)
