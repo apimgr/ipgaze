@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/iputil/geo"
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
 	maxminddb "github.com/oschwald/maxminddb-golang"
 )
@@ -31,6 +32,22 @@ const (
 	cityV4DownloadURL  = geoReleaseBaseURL + "dbip-city-ipv4.mmdb"
 	cityV6DownloadURL  = geoReleaseBaseURL + "dbip-city-ipv6.mmdb"
 )
+
+// DatabaseSourceURL identifies one built-in GeoIP database download URL.
+type DatabaseSourceURL struct {
+	ID  string
+	URL string
+}
+
+// DefaultDatabaseSourceURLs returns the built-in GeoIP dataset endpoints.
+func DefaultDatabaseSourceURLs() []DatabaseSourceURL {
+	return []DatabaseSourceURL{
+		{ID: "geoip_asn", URL: asnDownloadURL},
+		{ID: "geoip_country", URL: countryDownloadURL},
+		{ID: "geoip_city_ipv4", URL: cityV4DownloadURL},
+		{ID: "geoip_city_ipv6", URL: cityV6DownloadURL},
+	}
+}
 
 // GeoIPManager handles GeoIP database download, refresh, and lookup delegation.
 // Per AI.md PART 19: ASN, Country, and City (IPv4 + IPv6) databases from
@@ -132,7 +149,16 @@ func (m *GeoIPManager) Initialize() error {
 	if needsDownload {
 		log.Println("GeoIP databases not found, downloading...")
 		if err := m.DownloadDatabases(); err != nil {
-			log.Printf("geoip: initial download unavailable: %v", err)
+			permanent := false
+			for _, source := range DefaultDatabaseSourceURLs() {
+				if _, gone := sourcehealth.Status(source.ID); gone {
+					permanent = true
+					break
+				}
+			}
+			if !permanent {
+				log.Printf("geoip: initial download unavailable: %v", err)
+			}
 		}
 	}
 
@@ -321,7 +347,10 @@ func (m *GeoIPManager) DownloadDatabases() error {
 	for _, s := range specs {
 		log.Printf("  Downloading %s.mmdb...", s.name)
 		if err := m.downloadFile(s.url, s.filepath); err != nil {
-			log.Printf("  Download %s.mmdb failed: %v (continuing with remaining databases)", s.name, err)
+			ids := map[string]string{asnDownloadURL: "geoip_asn", countryDownloadURL: "geoip_country", cityV4DownloadURL: "geoip_city_ipv4", cityV6DownloadURL: "geoip_city_ipv6"}
+			if _, gone := sourcehealth.Status(ids[s.url]); !gone {
+				log.Printf("  Download %s.mmdb failed: %v (continuing with remaining databases)", s.name, err)
+			}
 			errs = append(errs, fmt.Errorf("download %s: %w", s.name, err))
 			continue
 		}
@@ -344,9 +373,10 @@ func (m *GeoIPManager) downloadFile(url, localPath string) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
+		ids := map[string]string{asnDownloadURL: "geoip_asn", countryDownloadURL: "geoip_country", cityV4DownloadURL: "geoip_city_ipv4", cityV6DownloadURL: "geoip_city_ipv6"}
+		sourcehealth.MarkGone(ids[url], url, resp.StatusCode, "error")
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}
-
 	// Download to a temp file in the same directory, then atomically rename
 	// into place so an interrupted download never leaves a corrupt DB live.
 	if err := os.MkdirAll(filepath.Dir(localPath), 0755); err != nil {
@@ -397,6 +427,8 @@ func (m *GeoIPManager) downloadFile(url, localPath string) error {
 	if err := os.Rename(tmpPath, localPath); err != nil {
 		return errors.Join(err, os.Remove(tmpPath))
 	}
+	ids := map[string]string{asnDownloadURL: "geoip_asn", countryDownloadURL: "geoip_country", cityV4DownloadURL: "geoip_city_ipv4", cityV6DownloadURL: "geoip_city_ipv6"}
+	sourcehealth.Clear(ids[url])
 	marker := databaseMarkerPath(localPath)
 	if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0644); err != nil {
 		return err
@@ -496,6 +528,10 @@ func (m *GeoIPManager) HealthChecks() map[string]string {
 		"geoip_city_ipv6": m.cityV6Loaded.Load(),
 	}
 	for key, file := range files {
+		if status, ok := sourcehealth.Status(key); ok {
+			results[key] = status
+			continue
+		}
 		databaseInfo, databaseErr := os.Stat(file)
 		markerInfo, markerErr := os.Stat(databaseMarkerPath(file))
 		if !loaded[key] || databaseErr != nil || databaseInfo.Size() == 0 || markerErr != nil || markerInfo.Size() == 0 {

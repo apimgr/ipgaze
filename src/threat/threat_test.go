@@ -155,6 +155,18 @@ func TestParseFileInlineCommentStrip(t *testing.T) {
 	}
 }
 
+func TestParseFileProxyIPWithPort(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "proxy.txt", "203.0.113.8:8080\n[2001:db8::8]:3128\nuser:pass@203.0.113.9:8080\n")
+	l := &Lookup{}
+	if err := l.LoadDir(dir, []Source{{Name: "proxy", File: "proxy.txt", Kind: "proxy"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !l.IsProxy(net.ParseIP("203.0.113.8")) || !l.IsProxy(net.ParseIP("2001:db8::8")) || !l.IsProxy(net.ParseIP("203.0.113.9")) {
+		t.Fatal("proxy IPs with ports were not loaded")
+	}
+}
+
 func TestNewManager(t *testing.T) {
 	dir := t.TempDir()
 

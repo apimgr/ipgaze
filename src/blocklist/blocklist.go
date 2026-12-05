@@ -24,6 +24,7 @@ import (
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
 )
 
@@ -85,7 +86,9 @@ func (m *BlocklistManager) Update(force ...bool) error {
 			continue
 		}
 		if err := m.download(client, src); err != nil {
-			log.Printf("blocklist: failed to download %s: %v", src.Name, err)
+			if _, gone := sourcehealth.Status("blocklist_" + src.Name); !gone {
+				log.Printf("blocklist: failed to download %s: %v", src.Name, err)
+			}
 			lastErr = err
 		} else {
 			log.Printf("blocklist: updated %s", src.Name)
@@ -329,6 +332,9 @@ func (l *Lookup) SkippedCount(id string) int {
 
 // HealthStatus reports the cached health of one parsed list by stable source ID.
 func (l *Lookup) HealthStatus(id string) string {
+	if _, ok := sourcehealth.Status("blocklist_" + id); ok {
+		return "degraded"
+	}
 	if l == nil {
 		return "error"
 	}
@@ -445,6 +451,7 @@ func (m *BlocklistManager) download(client *http.Client, src Source) error {
 		}
 	}()
 	if resp.StatusCode != http.StatusOK {
+		sourcehealth.MarkGone("blocklist_"+src.Name, src.URL, resp.StatusCode, "degraded")
 		return fmt.Errorf("HTTP %d for %s", resp.StatusCode, src.URL)
 	}
 	// cap response body at 50 MB to prevent unbounded reads
@@ -464,7 +471,11 @@ func (m *BlocklistManager) download(client *http.Client, src Source) error {
 		log.Printf("blocklist: skipped %d invalid entries from %s", skipped, src.Name)
 	}
 	dest := filepath.Join(m.dataDir, src.File)
-	return writeFileAtomic(dest, data, 0o644)
+	if err := writeFileAtomic(dest, data, 0o644); err != nil {
+		return err
+	}
+	sourcehealth.Clear("blocklist_" + src.Name)
+	return nil
 }
 
 func countValidEntries(data []byte, sourceType string, formats ...string) (int, int, error) {

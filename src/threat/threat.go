@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
 )
 
@@ -63,7 +64,7 @@ var DefaultSources = []Source{
 	},
 	{
 		Name: "proxy_http",
-		URL:  "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/http_proxy_7d.ipset",
+		URL:  "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
 		File: "proxy_http.txt",
 		Kind: "proxy",
 	},
@@ -98,8 +99,10 @@ func (m *Manager) Initialize() (*Lookup, error) {
 		dest := filepath.Join(m.dataDir, src.File)
 		if _, err := os.Stat(dest); os.IsNotExist(err) {
 			log.Printf("threat: %s not found, downloading...", src.Name)
-			if err := download(client, src.URL, dest); err != nil {
-				log.Printf("threat: warning: failed to download %s: %v", src.Name, err)
+			if err := download(client, src.Name, src.URL, dest); err != nil {
+				if _, gone := sourcehealth.Status("threat_" + src.Name); !gone {
+					log.Printf("threat: warning: failed to download %s: %v", src.Name, err)
+				}
 			} else {
 				log.Printf("threat: downloaded %s", src.Name)
 			}
@@ -113,6 +116,22 @@ func (m *Manager) Initialize() (*Lookup, error) {
 	return lk, nil
 }
 
+// HealthStatus reports permanent source failures without making network requests.
+func (m *Manager) HealthStatus(id string) string {
+	if status, ok := sourcehealth.Status("threat_" + id); ok {
+		return status
+	}
+	for _, source := range m.sources {
+		if source.Name == id {
+			if info, err := os.Stat(filepath.Join(m.dataDir, source.File)); err == nil && info.Size() > 0 {
+				return "ok"
+			}
+			return "error"
+		}
+	}
+	return "error"
+}
+
 // Update downloads all configured sources unconditionally and reloads the given Lookup.
 // Called by the scheduler task (threat_update).
 func (m *Manager) Update(lk *Lookup) error {
@@ -124,8 +143,10 @@ func (m *Manager) Update(lk *Lookup) error {
 	var lastErr error
 	for _, src := range m.sources {
 		dest := filepath.Join(m.dataDir, src.File)
-		if err := download(client, src.URL, dest); err != nil {
-			log.Printf("threat: failed to download %s: %v", src.Name, err)
+		if err := download(client, src.Name, src.URL, dest); err != nil {
+			if _, gone := sourcehealth.Status("threat_" + src.Name); !gone {
+				log.Printf("threat: failed to download %s: %v", src.Name, err)
+			}
 			lastErr = err
 		} else {
 			log.Printf("threat: updated %s", src.Name)
@@ -142,13 +163,14 @@ func (m *Manager) Update(lk *Lookup) error {
 }
 
 // download fetches url and writes it atomically to dest (write to temp then rename).
-func download(client *http.Client, url, dest string) error {
+func download(client *http.Client, id, url, dest string) error {
 	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		sourcehealth.MarkGone("threat_"+id, url, resp.StatusCode, "error")
 		return fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
 	}
 	// Cap at 50 MB to prevent unbounded reads.
@@ -162,7 +184,11 @@ func download(client *http.Client, url, dest string) error {
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, dest)
+	if err := os.Rename(tmp, dest); err != nil {
+		return err
+	}
+	sourcehealth.Clear("threat_" + id)
+	return nil
 }
 
 // kindSet holds the parsed entries for one threat kind (tor/vpn/proxy).
@@ -258,6 +284,15 @@ func parseFile(path, kind string, tor, vpn, proxy *kindSet) (retErr error) {
 			}
 		} else {
 			ip := net.ParseIP(line)
+			if ip == nil && kind == "proxy" {
+				address := line
+				if separator := strings.LastIndex(address, "@"); separator >= 0 {
+					address = address[separator+1:]
+				}
+				if host, _, err := net.SplitHostPort(address); err == nil {
+					ip = net.ParseIP(host)
+				}
+			}
 			if ip != nil {
 				target.singles = append(target.singles, ip)
 			}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
 )
 
@@ -118,6 +119,12 @@ var publicIPSources = []string{
 	"https://checkip.amazonaws.com",
 }
 
+// PublicIPSourceURLs returns the built-in public-IP lookup endpoints for
+// operational checks without exposing the mutable internal slice.
+func PublicIPSourceURLs() []string {
+	return append([]string(nil), publicIPSources...)
+}
+
 // FetchPublicIP fetches the server's own external public IP by querying
 // public IP echo services in priority order. Returns the first valid IPv4
 // response or an error if all sources fail. Used by the public_ip_refresh
@@ -125,7 +132,8 @@ var publicIPSources = []string{
 func FetchPublicIP() (string, error) {
 	client := tor.NewHTTPClient(10 * time.Second)
 	var lastErr error
-	for _, src := range publicIPSources {
+	for index, src := range publicIPSources {
+		id := fmt.Sprintf("public_ip_%d", index+1)
 		resp, err := client.Get(src)
 		if err != nil {
 			lastErr = err
@@ -133,17 +141,33 @@ func FetchPublicIP() (string, error) {
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
 		_ = resp.Body.Close()
-		if err != nil || resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			sourcehealth.MarkGone(id, src, resp.StatusCode, "error")
+		}
+		if err != nil {
+			lastErr = fmt.Errorf("source %s: read response: %w", src, err)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("source %s: status %d", src, resp.StatusCode)
 			continue
 		}
 		ip := strings.TrimSpace(string(body))
 		if parsed := net.ParseIP(ip); parsed != nil {
+			sourcehealth.Clear(id)
 			return ip, nil
 		}
 		lastErr = fmt.Errorf("source %s: invalid IP %q", src, ip)
 	}
 	return "", fmt.Errorf("FetchPublicIP: all sources failed: %w", lastErr)
+}
+
+// PublicIPHealthStatus reports a cached permanent failure for one echo source.
+func PublicIPHealthStatus(id string) string {
+	if status, ok := sourcehealth.Status(id); ok {
+		return status
+	}
+	return "ok"
 }
 
 // isIPv6 checks if the given IP is IPv6

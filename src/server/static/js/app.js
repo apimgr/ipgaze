@@ -185,56 +185,48 @@ function i18nStr(key, fallback) {
 // Three-way cycle: dark → light → auto → dark
 // ============================================================================
 
-// THEME_CYCLE mirrors the server's NextTheme() (src/server/handler/pages.go)
-// so the JS-enhanced and no-JS paths always agree on what "next" means.
-const THEME_CYCLE = ['dark', 'light', 'auto'];
-
-// currentTheme reads the mode actually in effect from the live <html> class
-// rather than from the form value rendered once at page load — the rendered
-// value goes stale after the first JS-driven switch, which is what makes a
-// naive toggle "stick" after one click.
-function currentTheme() {
-  const match = document.documentElement.className.match(/theme-(dark|light|auto)/);
-  return match ? match[1] : 'dark';
-}
-
-// setTheme replaces the entire theme class on <html>, persists the cookie,
-// and re-points the toggle form at the mode that now comes next.
-function setTheme(theme) {
-  document.documentElement.className = 'theme-' + theme;
-  setCookie('theme', theme, 31536000, 'Lax');
-  const icon = document.querySelector('.theme-icon');
-  if (icon) {
-    if (theme === 'light') { icon.textContent = '☀️'; }
-    else if (theme === 'auto') { icon.textContent = '🔄'; }
-    else { icon.textContent = '🌙'; }
-  }
-  const next = THEME_CYCLE[(THEME_CYCLE.indexOf(theme) + 1) % THEME_CYCLE.length];
-  document.querySelectorAll('.theme-toggle-form input[name="theme"]').forEach(function(input) {
-    input.value = next;
-  });
-}
-
-// toggleTheme cycles dark → light → auto → dark from the live document state.
-function toggleTheme() {
-  const next = THEME_CYCLE[(THEME_CYCLE.indexOf(currentTheme()) + 1) % THEME_CYCLE.length];
-  setTheme(next);
-  const labels = {
-    dark: i18nStr('i18nThemeDark', 'dark'),
-    light: i18nStr('i18nThemeLight', 'light'),
-    auto: i18nStr('i18nThemeAuto', 'system')
-  };
-  showToast(i18nStr('i18nThemeTogglePrefix', 'Theme: ') + (labels[next] || next), 'info');
-}
-
 // initThemeToggleForms is progressive enhancement only: the toggle is a real
 // form submit that already works with zero JS (POST /server/preferences), so
 // this only intercepts the submit to switch in place without a page reload.
 function initThemeToggleForms() {
+  const themes = ['dark', 'light', 'auto'];
+  const nextTheme = function(current) {
+    return themes[(themes.indexOf(current) + 1) % themes.length];
+  };
+
   document.querySelectorAll('.theme-toggle-form').forEach(function(form) {
-    form.addEventListener('submit', function(event) {
+    form.addEventListener('submit', async function(event) {
       event.preventDefault();
-      toggleTheme();
+      const match = document.documentElement.className.match(/\btheme-(dark|light|auto)\b/);
+      const current = match ? match[1] : 'dark';
+      const next = nextTheme(current);
+      form.elements.theme.value = next;
+
+      try {
+        const response = await fetch(form.action, {
+          method: 'POST',
+          body: new FormData(form),
+          credentials: 'same-origin',
+          redirect: 'manual'
+        });
+        if (!response.ok && response.type !== 'opaqueredirect') {
+          throw new Error(String(response.status));
+        }
+
+        document.documentElement.classList.remove(...themes.map(function(theme) {
+          return 'theme-' + theme;
+        }));
+        document.documentElement.classList.add('theme-' + next);
+        form.elements.theme.value = nextTheme(next);
+
+        const button = form.querySelector('.theme-button');
+        if (button) {
+          const label = button.getAttribute('data-theme-label-' + next);
+          if (label) button.setAttribute('aria-label', label);
+        }
+      } catch (error) {
+        form.submit();
+      }
     });
   });
 }

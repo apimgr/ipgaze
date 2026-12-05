@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
 )
 
@@ -270,6 +271,9 @@ func isLegacyDatabaseEnvelope(raw []byte) bool {
 
 // HealthStatus reports NVD freshness without making network requests.
 func (m *CVEManager) HealthStatus() string {
+	if status, ok := sourcehealth.Status("cve_nvd"); ok {
+		return status
+	}
 	if !m.validated.Load() {
 		m.usable.Store(m.validateDatabase())
 		m.validated.Store(true)
@@ -391,6 +395,7 @@ func (m *CVEManager) fetchPage(start, end time.Time, startIndex int, incremental
 	}
 	defer func() { retErr = errors.Join(retErr, resp.Body.Close()) }()
 	if resp.StatusCode != http.StatusOK {
+		sourcehealth.MarkGone("cve_nvd", m.apiURL, resp.StatusCode, "error")
 		return nil, fmt.Errorf("cve: HTTP %d from %s", resp.StatusCode, m.apiURL)
 	}
 	limited := io.LimitReader(resp.Body, maxResponseBytes)
@@ -408,6 +413,7 @@ func (m *CVEManager) fetchPage(start, end time.Time, startIndex int, incremental
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("cve: decode response: %w", err)
 	}
+	sourcehealth.Clear("cve_nvd")
 	return &parsed, nil
 }
 

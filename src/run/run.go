@@ -1787,6 +1787,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		key := datasetKey
 		srv.HealthHandler.RegisterHealthCheck(key, false, func() string { return geoMgr.HealthChecks()[key] })
 	}
+	for _, source := range threat.DefaultSources {
+		id := source.Name
+		srv.HealthHandler.RegisterHealthCheck("threat_"+id, false, func() string { return threatMgr.HealthStatus(id) })
+	}
+	for index := range netutil.PublicIPSourceURLs() {
+		id := fmt.Sprintf("public_ip_%d", index+1)
+		srv.HealthHandler.RegisterHealthCheck(id, false, func() string { return netutil.PublicIPHealthStatus(id) })
+	}
 	srv.HealthHandler.RegisterHealthCheck("configuration_migration", false, func() string {
 		if config.ConfigurationMigrationDegraded() {
 			return "degraded"
@@ -1796,6 +1804,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if cveMgr != nil {
 		srv.HealthHandler.RegisterHealthCheck("cve_nvd", false, cveMgr.HealthStatus)
 	}
+	srv.HealthHandler.RegisterHealthCheck("updater_github_releases", false, updater.HealthStatus)
 	if cfg.Data.Trivy.Enabled {
 		srv.HealthHandler.RegisterHealthCheck("trivy_db", false, trivyMgr.HealthStatus)
 	}

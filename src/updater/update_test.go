@@ -209,15 +209,15 @@ func TestCheckForUpdateStable_UpToDate(t *testing.T) {
 	release := Release{TagName: "v1.0.0", Prerelease: false}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(release); err != nil {
+		if err := json.NewEncoder(w).Encode([]Release{release}); err != nil {
 			t.Errorf("encode release response: %v", err)
 		}
 	}))
 	defer srv.Close()
 
-	origLatest := githubReleasesLatest
-	githubReleasesLatest = srv.URL
-	defer func() { githubReleasesLatest = origLatest }()
+	origAll := githubReleasesAll
+	githubReleasesAll = srv.URL
+	defer func() { githubReleasesAll = origAll }()
 
 	got, err := CheckForUpdate(context.Background(), "1.0.0", "stable", 0)
 	if err != nil {
@@ -232,15 +232,15 @@ func TestCheckForUpdateStable_NewVersion(t *testing.T) {
 	release := Release{TagName: "v1.1.0", Prerelease: false}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(release); err != nil {
+		if err := json.NewEncoder(w).Encode([]Release{release}); err != nil {
 			t.Errorf("encode release response: %v", err)
 		}
 	}))
 	defer srv.Close()
 
-	origLatest := githubReleasesLatest
-	githubReleasesLatest = srv.URL
-	defer func() { githubReleasesLatest = origLatest }()
+	origAll := githubReleasesAll
+	githubReleasesAll = srv.URL
+	defer func() { githubReleasesAll = origAll }()
 
 	got, err := CheckForUpdate(context.Background(), "1.0.0", "stable", 0)
 	if err != nil {
@@ -304,21 +304,25 @@ func TestCheckForUpdateBeta_UpToDate(t *testing.T) {
 }
 
 func TestCheckForUpdateNotFound(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
+	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+			}))
+			defer srv.Close()
 
-	origLatest := githubReleasesLatest
-	githubReleasesLatest = srv.URL
-	defer func() { githubReleasesLatest = origLatest }()
+			origAll := githubReleasesAll
+			githubReleasesAll = srv.URL
+			defer func() { githubReleasesAll = origAll }()
 
-	got, err := CheckForUpdate(context.Background(), "1.0.0", "stable", 0)
-	if err != nil {
-		t.Fatalf("CheckForUpdate error: %v", err)
-	}
-	if got != nil {
-		t.Errorf("expected nil on 404, got %+v", got)
+			got, err := CheckForUpdate(context.Background(), "1.0.0", "stable", 0)
+			if err != nil {
+				t.Fatalf("CheckForUpdate error: %v", err)
+			}
+			if got != nil {
+				t.Errorf("expected nil on %d, got %+v", status, got)
+			}
+		})
 	}
 }
 
@@ -328,9 +332,9 @@ func TestCheckForUpdateAPIError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	origLatest := githubReleasesLatest
-	githubReleasesLatest = srv.URL
-	defer func() { githubReleasesLatest = origLatest }()
+	origAll := githubReleasesAll
+	githubReleasesAll = srv.URL
+	defer func() { githubReleasesAll = origAll }()
 
 	_, err := CheckForUpdate(context.Background(), "1.0.0", "stable", 0)
 	if err == nil {

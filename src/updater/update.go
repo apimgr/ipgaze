@@ -22,6 +22,7 @@ import (
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
 
 	"github.com/apimgr/ipgaze/src/paths"
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 )
 
 // Release represents a GitHub release.
@@ -39,11 +40,23 @@ type Asset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// githubReleasesLatest and githubReleasesAll are vars so tests can override them.
+// githubReleasesAll is a var so tests can override the API endpoint.
 var (
-	githubReleasesLatest = "https://api.github.com/repos/apimgr/ipgaze/releases/latest"
-	githubReleasesAll    = "https://api.github.com/repos/apimgr/ipgaze/releases"
+	githubReleasesAll = "https://api.github.com/repos/apimgr/ipgaze/releases?per_page=100"
 )
+
+// DefaultReleaseSourceURLs returns the built-in GitHub release API endpoint.
+func DefaultReleaseSourceURLs() []string {
+	return []string{githubReleasesAll}
+}
+
+// HealthStatus reports the cached health of the GitHub release source.
+func HealthStatus() string {
+	if status, ok := sourcehealth.Status("updater_github_releases"); ok {
+		return status
+	}
+	return "ok"
+}
 
 // apiRequestTimeout bounds the GitHub releases metadata request. It is short
 // because it only ever fetches a small JSON payload.
@@ -74,15 +87,7 @@ func CheckForUpdate(ctx context.Context, currentVersion, branch string, buildEpo
 	} else {
 		branch = "stable"
 	}
-	var apiURL string
-	switch branch {
-	case "stable":
-		apiURL = githubReleasesLatest
-	default:
-		apiURL = githubReleasesAll
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubReleasesAll, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -95,30 +100,19 @@ func CheckForUpdate(ctx context.Context, currentVersion, branch string, buildEpo
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		sourcehealth.MarkGone("updater_github_releases", githubReleasesAll, resp.StatusCode, "error")
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API error: %d", resp.StatusCode)
 	}
 
-	body := io.LimitReader(resp.Body, 4<<20)
-
-	if branch == "stable" {
-		var release Release
-		if err := json.NewDecoder(body).Decode(&release); err != nil {
-			return nil, err
-		}
-		if release.TagName == currentVersion || strings.TrimPrefix(release.TagName, "v") == currentVersion {
-			return nil, nil
-		}
-		return &release, nil
-	}
-
 	var releases []Release
-	if err := json.NewDecoder(body).Decode(&releases); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&releases); err != nil {
 		return nil, err
 	}
+	sourcehealth.Clear("updater_github_releases")
 
 	for i := range releases {
 		r := &releases[i]
@@ -161,7 +155,8 @@ func CheckForScheduledUpdate(ctx context.Context, currentVersion, branch string,
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		sourcehealth.MarkGone("updater_github_releases", githubReleasesAll, resp.StatusCode, "error")
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -171,6 +166,7 @@ func CheckForScheduledUpdate(ctx context.Context, currentVersion, branch string,
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&releases); err != nil {
 		return nil, err
 	}
+	sourcehealth.Clear("updater_github_releases")
 	for i := range releases {
 		release := &releases[i]
 		if !matchesBranch(*release, branch) {

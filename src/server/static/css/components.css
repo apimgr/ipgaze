@@ -1211,6 +1211,16 @@ dialog.modal::backdrop,
   padding: var(--space-1);
 }
 
+.theme-button .icon {
+  display: none;
+}
+
+html.theme-dark .theme-button .icon:nth-of-type(1),
+html.theme-light .theme-button .icon:nth-of-type(2),
+html.theme-auto .theme-button .icon:nth-of-type(3) {
+  display: inline-block;
+}
+
 .icon {
   display: inline-block;
   inline-size: var(--icon-md);

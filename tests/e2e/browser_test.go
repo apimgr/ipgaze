@@ -11,6 +11,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -836,17 +837,30 @@ func TestBrowserCopyButtonGivesFeedback(t *testing.T) {
 
 func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 	ctx := newBrowserContext(t)
+	var postMu sync.Mutex
+	preferencePosts := 0
+	chromedp.ListenTarget(ctx, func(event any) {
+		request, ok := event.(*network.EventRequestWillBeSent)
+		if !ok || request.Request.URL != baseURL+"/server/preferences" || request.Request.Method != http.MethodPost {
+			return
+		}
+		postMu.Lock()
+		preferencePosts++
+		postMu.Unlock()
+	})
 
-	var classBefore, classAfter, colorBefore, colorAfter string
+	var classBefore, classAfter, colorBefore, colorAfter, iconDisplay string
 	if err := chromedp.Run(ctx,
+		network.Enable(),
 		chromedp.Navigate(baseURL+"/"),
 		chromedp.WaitVisible(".theme-toggle-form button[type=submit]", chromedp.ByQuery),
 		chromedp.AttributeValue("html", "class", &classBefore, nil, chromedp.ByQuery),
 		chromedp.Evaluate(`getComputedStyle(document.body).backgroundColor`, &colorBefore),
 		chromedp.Click(".theme-toggle-form button[type=submit]", chromedp.ByQuery),
-		chromedp.Sleep(500*time.Millisecond),
+		chromedp.Poll(`document.documentElement.classList.contains('theme-light')`, nil, chromedp.WithPollingInterval(25*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.AttributeValue("html", "class", &classAfter, nil, chromedp.ByQuery),
 		chromedp.Evaluate(`getComputedStyle(document.body).backgroundColor`, &colorAfter),
+		chromedp.Evaluate(`getComputedStyle(document.querySelector('.theme-button .icon-light')).display`, &iconDisplay),
 	); err != nil {
 		t.Fatalf("toggling the theme with JavaScript: %v", err)
 	}
@@ -857,6 +871,27 @@ func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 	if colorBefore == colorAfter {
 		t.Errorf("theme changed from %q to %q but the computed body background stayed %q",
 			classBefore, classAfter, colorAfter)
+	}
+	if iconDisplay == "none" {
+		t.Error("light theme icon remains hidden after switching")
+	}
+	postMu.Lock()
+	postCount := preferencePosts
+	postMu.Unlock()
+	if postCount == 0 {
+		t.Fatal("theme switch did not POST the server preference form")
+	}
+
+	var persistedClass string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/"),
+		chromedp.WaitVisible(".theme-toggle-form button[type=submit]", chromedp.ByQuery),
+		chromedp.AttributeValue("html", "class", &persistedClass, nil, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("reloading the server-rendered theme: %v", err)
+	}
+	if themeClassPattern.FindString(persistedClass) != "theme-light" {
+		t.Errorf("theme after reloading = %q, want theme-light persisted by server", persistedClass)
 	}
 }
 
