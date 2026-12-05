@@ -12,8 +12,13 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-func TestTestConnection_UsesVersionedHealthEndpoint(t *testing.T) {
+func TestTestConnection_ValidatesAutodiscoverAndHealth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/autodiscover" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"ipgaze","version":"1.2.3"}}`))
+			return
+		}
 		if got := r.Header.Get("Authorization"); got != "Bearer token-value" {
 			t.Errorf("Authorization = %q, want supplied bearer token", got)
 		}
@@ -24,8 +29,7 @@ func TestTestConnection_UsesVersionedHealthEndpoint(t *testing.T) {
 		if r.URL.Path != "/api/v1/server/healthz" {
 			t.Errorf("request path = %q, want health or auth-check endpoint", r.URL.Path)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"project":{"name":"IPGaze"},"version":"1.2.3"}`))
+		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
 
@@ -37,8 +41,22 @@ func TestTestConnection_UsesVersionedHealthEndpoint(t *testing.T) {
 	if result.err != nil {
 		t.Fatalf("testConnection error = %v", result.err)
 	}
-	if result.serverName != "IPGaze" || result.version != "1.2.3" {
-		t.Errorf("testConnection result = (%q, %q), want (IPGaze, 1.2.3)", result.serverName, result.version)
+	if result.serverName != "ipgaze" || result.version != "1.2.3" {
+		t.Errorf("testConnection result = (%q, %q), want (ipgaze, 1.2.3)", result.serverName, result.version)
+	}
+}
+
+func TestTestConnection_RejectsOtherProject(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"other","version":"1.2.3"}}`))
+	}))
+	defer server.Close()
+
+	msg := testConnection(server.URL, "", "en")()
+	result, ok := msg.(testResultMsg)
+	if !ok || result.err == nil {
+		t.Fatalf("testConnection = %#v, want rejection of a different project", msg)
 	}
 }
 

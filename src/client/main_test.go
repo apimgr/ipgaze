@@ -196,21 +196,6 @@ func TestEnvOr(t *testing.T) {
 	}
 }
 
-func TestResolveServerPrimaryPriority(t *testing.T) {
-	cfg := &setup.CLIConfig{Server: setup.ServerConfig{Primary: "https://config.example"}}
-	t.Setenv("IPGAZE_SERVER_PRIMARY", "https://env.example")
-	if got := resolveServerPrimary("https://flag.example", cfg); got != "https://flag.example" {
-		t.Fatalf("flag server = %q, want flag value", got)
-	}
-	if got := resolveServerPrimary("", cfg); got != "https://env.example" {
-		t.Fatalf("environment server = %q, want environment value", got)
-	}
-	t.Setenv("IPGAZE_SERVER_PRIMARY", "")
-	if got := resolveServerPrimary("", cfg); got != "https://config.example" {
-		t.Fatalf("configured server = %q, want config value", got)
-	}
-}
-
 func TestResolveOutputColorPriority(t *testing.T) {
 	cfg := &setup.CLIConfig{Output: setup.OutputConfig{Color: "no"}}
 	t.Setenv("IPGAZE_OUTPUT_COLOR", "yes")

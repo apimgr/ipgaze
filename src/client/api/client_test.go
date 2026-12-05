@@ -318,6 +318,9 @@ func TestAutodiscover_DecodesResponse(t *testing.T) {
 	if got.Name != "ipgaze" || got.ServerName != "ipgaze" {
 		t.Errorf("Name/ServerName = %q/%q, want ipgaze", got.Name, got.ServerName)
 	}
+	if !got.OK {
+		t.Error("Autodiscover OK = false, want true")
+	}
 	if got.Version != "1.2.3" {
 		t.Errorf("Version = %q, want 1.2.3", got.Version)
 	}
@@ -333,6 +336,18 @@ func TestAutodiscover_DecodesResponse(t *testing.T) {
 	}
 	if got.APIVersion != "v1" || got.BaseURL != "https://ifcfg.us" || len(got.URLs) != 1 {
 		t.Errorf("discovery API/URL data = %q %q %#v", got.APIVersion, got.BaseURL, got.URLs)
+	}
+}
+
+func TestAutodiscover_RequiresSuccessEnvelope(t *testing.T) {
+	srv := newTestServer(t, routeMap{
+		"/api/autodiscover": jsonHandler(map[string]any{"data": map[string]any{"name": "ipgaze"}}),
+	})
+	defer srv.Close()
+
+	c := NewAPIClient(srv.URL, "", "", "")
+	if _, err := c.Autodiscover(context.Background()); err == nil {
+		t.Fatal("Autodiscover without ok=true succeeded")
 	}
 }
 

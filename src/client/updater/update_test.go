@@ -291,7 +291,7 @@ func autodiscoverServer(t *testing.T, payload interface{}) *httptest.Server {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(payload); err != nil {
+		if err := json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": payload}); err != nil {
 			t.Errorf("encode response: %v", err)
 		}
 	}))
@@ -457,7 +457,7 @@ func TestDo_AlreadyUpToDate_NoDownload(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/autodiscover" {
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(payload); err != nil {
+			if err := json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": payload}); err != nil {
 				t.Errorf("encode response: %v", err)
 			}
 			return
@@ -508,7 +508,7 @@ func TestDo_ChecksumMismatch_Aborts(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/autodiscover":
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(payload); err != nil {
+			if err := json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": payload}); err != nil {
 				t.Errorf("encode response: %v", err)
 			}
 		case "/cli/binaries/" + filename:

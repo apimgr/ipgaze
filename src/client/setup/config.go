@@ -163,15 +163,12 @@ type CacheConfig struct {
 	MaxSize string `yaml:"max_size,omitempty"`
 }
 
-// DefaultsConfig holds per-flag defaults (AI.md PART 32 "Flag Defaults from
-// Config": every flag must have a config setting that changes its default).
+// DefaultsConfig holds defaults for project-specific client flags.
 type DefaultsConfig struct {
 	// Lang is the --lang default; "auto" detects from the environment.
 	Lang string `yaml:"lang,omitempty"`
 	// Field is the --field default; empty means no single-field output.
 	Field string `yaml:"field,omitempty"`
-	// Server is the --server default used when server.primary is unset.
-	Server string `yaml:"server,omitempty"`
 }
 
 // UpdateConfig controls CLI auto-update behaviour (AI.md PART 32).
@@ -410,7 +407,7 @@ const defaultConfigTemplate = `# ipgaze-cli configuration - ALL options with def
 
 # Server connection
 server:
-  # Server URL (empty = use the compiled official site)
+  # Empty = resolve the configured sources and verified OfficialSite
   primary: ""
   # API version prefix (must match server)
   api_version: v1
@@ -483,8 +480,6 @@ defaults:
   lang: auto
   # --field default (empty = full record)
   field: ""
-  # --server default used when server.primary is empty
-  server: ""
 
 # Auto-update behaviour
 update:

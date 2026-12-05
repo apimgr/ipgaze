@@ -226,6 +226,7 @@ func (c *APIClient) GetIPField(ctx context.Context, ip, field string) (string, e
 
 // AutodiscoverResponse contains the public discovery data from /api/autodiscover.
 type AutodiscoverResponse struct {
+	OK            bool                       `json:"ok"`
 	Name          string                     `json:"name"`
 	Version       string                     `json:"version"`
 	APIVersion    string                     `json:"-"`
@@ -256,6 +257,7 @@ func (r *AutodiscoverResponse) UnmarshalJSON(data []byte) error {
 		BaseURL       string                     `json:"base_url"`
 	}
 	var envelope struct {
+		OK   bool            `json:"ok"`
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
@@ -286,7 +288,7 @@ func (r *AutodiscoverResponse) UnmarshalJSON(data []byte) error {
 		baseURL = urls[0]
 	}
 	*r = AutodiscoverResponse{
-		Name: name, ServerName: name, Version: decoded.Version, APIVersion: apiVersionValue,
+		OK: envelope.OK, Name: name, ServerName: name, Version: decoded.Version, APIVersion: apiVersionValue,
 		BaseURL: baseURL, URLs: urls, Onion: decoded.Onion, I2P: decoded.I2P,
 		CLIVersions: decoded.CLIVersions, CLIMinVersion: decoded.CLIMinVersion,
 	}
@@ -308,6 +310,9 @@ func (c *APIClient) Autodiscover(ctx context.Context) (*AutodiscoverResponse, er
 	var resp AutodiscoverResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("decode autodiscover: %w", err)
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("autodiscover response did not confirm success")
 	}
 	return &resp, nil
 }

@@ -32,7 +32,7 @@ var (
 	BuildDate = "N/A"
 	// BuildEpoch is the Unix build timestamp (seconds, UTC) set via -ldflags; "0" when unset
 	BuildEpoch = "0"
-	// When empty, users must supply the --server flag
+	// When set, this public URL is used only after its project identity is verified.
 	OfficialSite = ""
 )
 
@@ -125,10 +125,6 @@ func envOr(value, envName string) string {
 	return os.Getenv(envName)
 }
 
-func resolveServerPrimary(flagValue string, cfg *setup.CLIConfig) string {
-	return stringOrDefault(envOr(flagValue, "IPGAZE_SERVER_PRIMARY"), cfg.Server.Primary)
-}
-
 func resolveOutputColor(flagValue string, cfg *setup.CLIConfig) string {
 	return stringOrDefault(envOr(flagValue, "IPGAZE_OUTPUT_COLOR"), cfg.OutputColor())
 }
@@ -167,6 +163,8 @@ func stdinIsTerminal() bool {
 // exitCodeForError maps an API error to the PART 32 exit-code taxonomy.
 func exitCodeForError(err error) int {
 	switch {
+	case isExplicitServerResolutionError(err):
+		return exitConnection
 	case api.IsConnectionError(err):
 		return exitConnection
 	case api.IsUnauthorized(err):
@@ -318,27 +316,34 @@ func main() {
 		os.Exit(exitSuccess)
 	}
 
-	// Server URL priority: flag > IPGAZE_SERVER_PRIMARY > config (AI.md PART 32).
-	serverURL = resolveServerPrimary(serverURL, cfg)
-	serverURL = stringOrDefault(serverURL, cfg.Defaults.Server)
-	serverURL = stringOrDefault(serverURL, OfficialSite)
 	// --version exits before first-run setup and does not require a server.
 	if showVersion.Bool() {
+		versionURL, _, versionErr := resolveServerAddress(context.Background(), flagServerURL, cfg, OfficialSite, clientServerEnvironment())
+		if isExplicitServerResolutionError(versionErr) {
+			fmt.Fprintf(os.Stderr, "%s\n", versionErr)
+			os.Exit(exitCodeForError(versionErr))
+		}
+		serverURL = versionURL
 		printVersion(serverURL, lang)
 		os.Exit(exitSuccess)
 	}
 	args := flag.Args()
-	if serverURL == "" && len(args) == 0 && updateCmd == "" && outputFlag == "" && field == "" && !showVersion.Bool() {
+	serverURL, _, resolveErr := resolveServerAddress(context.Background(), flagServerURL, cfg, OfficialSite, clientServerEnvironment())
+	if resolveErr != nil {
+		if isExplicitServerResolutionError(resolveErr) {
+			fmt.Fprintf(os.Stderr, "%s\n", resolveErr)
+			os.Exit(exitCodeForError(resolveErr))
+		}
 		if err := setup.RunSetupWizardFor(cfg, configPath, lang); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "gui.err_setup", "error", err.Error()))
+			fmt.Fprintf(os.Stderr, "%s\n", resolveErr)
 			os.Exit(exitConfig)
 		}
-		serverURL = stringOrDefault(cfg.Server.Primary, cfg.Defaults.Server)
-	}
-
-	if serverURL == "" {
-		fmt.Fprintf(os.Stderr, "%s\n", tr(&lang, "client.err_no_server"))
-		os.Exit(exitConfig)
+		serverURL = cfg.Server.Primary
+		if err := checkServerCandidate(context.Background(), serverCandidate{source: "setup wizard", url: serverURL}, cfg.Server.Timeout); err != nil {
+			fmt.Fprintf(os.Stderr, "%s\n", (&serverResolutionError{source: "setup wizard", url: serverURL, explicit: true, err: err}).Error())
+			os.Exit(exitConnection)
+		}
 	}
 
 	// API token resolution per AI.md PART 32:
@@ -477,7 +482,11 @@ func printUsage(w *os.File, binaryName, lang string) error {
 		{"--update CMD", "client.update_flag"},
 	}
 	for _, opt := range options {
-		write("  %-20s %s\n", opt[0], trf(lang, opt[1]))
+		optionText := trf(lang, opt[1])
+		if opt[0] == "--server URL" && OfficialSite != "" {
+			optionText += " (default: " + OfficialSite + ")"
+		}
+		write("  %-20s %s\n", opt[0], optionText)
 	}
 
 	write("\n%s\n", trf(lang, "client.formats_header",
@@ -518,7 +527,7 @@ func printVersion(serverURL, lang string) {
 	defer cancel()
 
 	info, err := client.Autodiscover(ctx)
-	if err != nil {
+	if err != nil || info.Name != projectName {
 		return
 	}
 

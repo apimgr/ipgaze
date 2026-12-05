@@ -299,7 +299,9 @@ The CLI reads/writes `cli.yml` (created automatically on first run, `0600` permi
 | Linux/macOS | `~/.config/apimgr/ipgaze/cli.yml` (`$XDG_CONFIG_HOME` honored) |
 | Windows | `%APPDATA%\apimgr\ipgaze\cli.yml` |
 
-The server resolves in priority order: `--server` flag > `server.primary` in `cli.yml` > the compiled-in official site. The token resolves through `--token`, `--token-file`, `IPGAZE_TOKEN`, and `cli.yml`. A flag only persists to `cli.yml` if the current config value is empty or invalid — otherwise it's used for that invocation only.
+The CLI checks server candidates with `/api/autodiscover` and accepts only an `ok: true` response whose `name` is `ipgaze`. Candidates are tried in this order: `--server`, `IPGAZE_SERVER_PRIMARY`, `DOMAIN` (with `PORT` when set), `server.primary` in `cli.yml`, then the compiled-in `OfficialSite`. A bare `DOMAIN` uses HTTPS, except `PORT=80` uses HTTP. A failed explicit flag or environment variable is an error; failed config and default candidates are skipped. If none pass, an interactive CLI opens setup and noninteractive use prints configuration instructions. A `--server` flag is saved only when `server.primary` is empty or invalid.
+
+The token resolves through `--token`, `--token-file`, `IPGAZE_TOKEN`, and `cli.yml`.
 
 The CLI uses ipgaze's public lookup API without a token. A token is needed for
 MCP access or protected server operations: owner or linked tokens identify the

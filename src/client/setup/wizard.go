@@ -1,7 +1,7 @@
 package setup
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/client/api"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -253,6 +254,19 @@ func (m *setupModel) focusInput(idx focusIndex) tea.Cmd {
 // probes the server's health endpoint, per AI.md PART 32 "CONNECTION TEST".
 func testConnection(url, token, lang string) tea.Cmd {
 	return func() tea.Msg {
+		apiClient := api.NewAPIClient(url, "", "ipgaze-cli/setup", lang)
+		apiClient.SetTimeout(10 * time.Second)
+		discovery, err := apiClient.Autodiscover(context.Background())
+		if err != nil {
+			if api.IsUnauthorized(err) {
+				return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.unauthorized"))}
+			}
+			return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.server_error"))}
+		}
+		if discovery.Name != "ipgaze" {
+			return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.server_error"))}
+		}
+
 		req, err := http.NewRequest(http.MethodGet, url+"/api/v1/server/healthz", nil)
 		if err != nil {
 			return testResultMsg{err: err}
@@ -280,15 +294,6 @@ func testConnection(url, token, lang string) tea.Cmd {
 			return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.server_error"))}
 		}
 
-		var health struct {
-			Project struct {
-				Name string `json:"name"`
-			} `json:"project"`
-			Version string `json:"version"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
-			return testResultMsg{serverName: url}
-		}
 		if token != "" {
 			checkReq, reqErr := http.NewRequest(http.MethodGet, url+"/api/v1/server/auth/check", nil)
 			if reqErr != nil {
@@ -304,11 +309,7 @@ func testConnection(url, token, lang string) tea.Cmd {
 				return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.token_invalid"))}
 			}
 		}
-		name := health.Project.Name
-		if name == "" {
-			name = url
-		}
-		return testResultMsg{serverName: name, version: health.Version}
+		return testResultMsg{serverName: discovery.Name, version: discovery.Version}
 	}
 }
 
