@@ -187,6 +187,44 @@ func TestResolvePIDFilePathPrecedence(t *testing.T) {
 	}
 }
 
+func TestResolveTorDirectoryPathsUsesResolvedNestedTargets(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configTarget := filepath.Join(root, "external", "tor-config")
+	dataTarget := filepath.Join(root, "external", "tor-data")
+	configLink := filepath.Join(configDir, "tor")
+	dataLink := filepath.Join(dataDir, "tor")
+	if err := os.Symlink(configTarget, configLink); err != nil {
+		t.Skipf("create Tor config link: %v", err)
+	}
+	if err := os.Symlink(dataTarget, dataLink); err != nil {
+		t.Skipf("create Tor data link: %v", err)
+	}
+	got, err := resolveTorDirectoryPaths(configDir, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.config != configTarget || got.data != dataTarget || got.site != filepath.Join(dataTarget, "site") || got.vanity != filepath.Join(dataTarget, "vanity") {
+		t.Fatalf("resolved Tor directories = %+v", got)
+	}
+	for _, link := range []string{configLink, dataLink} {
+		info, err := os.Lstat(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("Tor app path %s was replaced", link)
+		}
+	}
+}
+
 func TestParsePortSpec(t *testing.T) {
 	tests := []struct {
 		input, httpPort, httpsPort string

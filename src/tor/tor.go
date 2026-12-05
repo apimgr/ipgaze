@@ -29,8 +29,12 @@ import (
 
 // TorServiceConfig holds Tor hidden service configuration per AI.md PART 31.1.
 type TorServiceConfig struct {
-	ConfigDir string
-	DataDir   string
+	ConfigDir       string
+	DataDir         string
+	ConfigTorDir    string
+	DataTorDir      string
+	SiteDirectory   string
+	VanityDirectory string
 	// LogDir is where torrc points its `Log notice file` directive.
 	LogDir string
 	// Binary is the path to the Tor binary; empty = auto-detect.
@@ -62,6 +66,34 @@ type TorServiceConfig struct {
 	NumIntroPoints int
 	// VirtualPort is the port exposed on the .onion address (default 80).
 	VirtualPort int
+}
+
+func (cfg TorServiceConfig) configTorDir() string {
+	if cfg.ConfigTorDir != "" {
+		return cfg.ConfigTorDir
+	}
+	return filepath.Join(cfg.ConfigDir, "tor")
+}
+
+func (cfg TorServiceConfig) dataTorDir() string {
+	if cfg.DataTorDir != "" {
+		return cfg.DataTorDir
+	}
+	return filepath.Join(cfg.DataDir, "tor")
+}
+
+func (cfg TorServiceConfig) siteDir() string {
+	if cfg.SiteDirectory != "" {
+		return cfg.SiteDirectory
+	}
+	return filepath.Join(cfg.dataTorDir(), "site")
+}
+
+func (cfg TorServiceConfig) vanityDir() string {
+	if cfg.VanityDirectory != "" {
+		return cfg.VanityDirectory
+	}
+	return filepath.Join(cfg.dataTorDir(), "vanity")
 }
 
 var outboundHTTP = struct {
@@ -189,7 +221,7 @@ func (m *TorManager) Validate() error {
 	if m.resolveBinary() == "" {
 		return errors.New("tor binary not found")
 	}
-	torrcPath := filepath.Join(m.cfg.ConfigDir, "tor", "torrc")
+	torrcPath := m.TorrcPath()
 	if info, err := os.Stat(torrcPath); err == nil {
 		if info.IsDir() {
 			return fmt.Errorf("%s is a directory, expected the torrc file", torrcPath)
@@ -201,9 +233,9 @@ func (m *TorManager) Validate() error {
 		return fmt.Errorf("stat torrc: %w", err)
 	}
 	for _, d := range []string{
-		filepath.Join(m.cfg.ConfigDir, "tor"),
-		filepath.Join(m.cfg.DataDir, "tor"),
-		filepath.Join(m.cfg.DataDir, "tor", "site"),
+		m.cfg.configTorDir(),
+		m.cfg.dataTorDir(),
+		m.cfg.siteDir(),
 	} {
 		info, err := os.Stat(d)
 		if os.IsNotExist(err) {
@@ -221,12 +253,12 @@ func (m *TorManager) Validate() error {
 
 // TorrcPath returns the path to the generated torrc file.
 func (m *TorManager) TorrcPath() string {
-	return filepath.Join(m.cfg.ConfigDir, "tor", "torrc")
+	return filepath.Join(m.cfg.configTorDir(), "torrc")
 }
 
 // SiteDir returns the hidden-service directory holding the v3 identity files.
 func (m *TorManager) SiteDir() string {
-	return filepath.Join(m.cfg.DataDir, "tor", "site")
+	return m.cfg.siteDir()
 }
 
 // BackendPort returns the loopback port the hidden service forwards to, or 0
@@ -672,7 +704,7 @@ func (m *TorManager) RegenerateAddress() (string, error) {
 	// Remove only the three v3 identity files, not the whole directory —
 	// Tor regenerates them on the next start, and anything else the operator
 	// keeps under HiddenServiceDir survives.
-	siteDir := filepath.Join(m.cfg.DataDir, "tor", "site")
+	siteDir := m.cfg.siteDir()
 	for _, f := range onionKeyFiles {
 		if err := os.Remove(filepath.Join(siteDir, f)); err != nil && !os.IsNotExist(err) {
 			return "", fmt.Errorf("remove old key %s: %w", f, err)
@@ -701,7 +733,7 @@ func (m *TorManager) ApplyKeys(privateKey []byte) (string, error) {
 		return "", fmt.Errorf("stop tor: %w", err)
 	}
 
-	siteDir := filepath.Join(m.cfg.DataDir, "tor", "site")
+	siteDir := m.cfg.siteDir()
 	if err := os.MkdirAll(siteDir, 0o700); err != nil {
 		return "", fmt.Errorf("create site dir: %w", err)
 	}
@@ -913,9 +945,9 @@ func getTorConfig(cfg TorServiceConfig, hsDir string, torBackendPort int) string
 	// AI.md PART 31 pins the Tor PID file to {data_dir}/tor/tor.pid so an
 	// operator (and the service scripts) can find the process without
 	// scanning the process table.
-	torDataDir := filepath.Join(cfg.DataDir, "tor")
+	torDataDir := cfg.dataTorDir()
 	if cfg.DataDir != "" {
-		logConfig += fmt.Sprintf("PidFile %s\n", filepath.Join(cfg.DataDir, "tor", "tor.pid"))
+		logConfig += fmt.Sprintf("PidFile %s\n", filepath.Join(torDataDir, "tor.pid"))
 	}
 
 	// Global circuit tuning from server.yml. Parsed into the config struct but
@@ -997,10 +1029,14 @@ HiddenServiceExportCircuitID haproxy
 // ensureTorDirs creates required Tor directories with secure permissions,
 // re-enforcing chmod/chown on every call (idempotent, per AI.md PART 31.1).
 func ensureTorDirs(configDir, dataDir string) error {
+	return ensureTorDirsWithConfig(TorServiceConfig{ConfigDir: configDir, DataDir: dataDir})
+}
+
+func ensureTorDirsWithConfig(cfg TorServiceConfig) error {
 	dirs := []string{
-		filepath.Join(configDir, "tor"),
-		filepath.Join(dataDir, "tor"),
-		filepath.Join(dataDir, "tor", "site"),
+		cfg.configTorDir(),
+		cfg.dataTorDir(),
+		cfg.siteDir(),
 	}
 	uid := os.Getuid()
 	gid := os.Getgid()
@@ -1075,10 +1111,7 @@ func (m *TorManager) startDedicated(ctx context.Context) (*service, error) {
 }
 
 func (m *TorManager) startDedicatedAttempt(ctx context.Context, cookieRetryUsed bool) (*service, error) {
-	configDir := m.cfg.ConfigDir
-	dataDir := m.cfg.DataDir
-
-	if err := ensureTorDirs(configDir, dataDir); err != nil {
+	if err := ensureTorDirsWithConfig(m.cfg); err != nil {
 		return nil, fmt.Errorf("tor dirs: %w", err)
 	}
 
@@ -1091,9 +1124,9 @@ func (m *TorManager) startDedicatedAttempt(ctx context.Context, cookieRetryUsed 
 	}
 	backendLn := &proxyproto.Listener{Listener: rawLn}
 
-	torrcPath := filepath.Join(configDir, "tor", "torrc")
-	torDataDir := filepath.Join(dataDir, "tor")
-	hsDir := filepath.Join(dataDir, "tor", "site")
+	torrcPath := m.TorrcPath()
+	torDataDir := m.cfg.dataTorDir()
+	hsDir := m.SiteDir()
 	hostnamePath := filepath.Join(hsDir, "hostname")
 
 	torrcContent := getTorConfig(m.cfg, hsDir, torBackendPort)

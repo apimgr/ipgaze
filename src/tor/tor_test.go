@@ -1064,6 +1064,63 @@ func TestEnsureTorDirs_CreatesAllDirs(t *testing.T) {
 	}
 }
 
+func TestEnsureTorDirsWithConfigUsesResolvedTargets(t *testing.T) {
+	root := t.TempDir()
+	configRoot := filepath.Join(root, "config")
+	dataRoot := filepath.Join(root, "data")
+	if err := os.MkdirAll(configRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dataRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configTarget := filepath.Join(root, "external", "tor-config")
+	dataTarget := filepath.Join(root, "external", "tor-data")
+	configLink := filepath.Join(configRoot, "tor")
+	dataLink := filepath.Join(dataRoot, "tor")
+	if err := os.Symlink(configTarget, configLink); err != nil {
+		t.Skipf("create config directory symlink: %v", err)
+	}
+	if err := os.Symlink(dataTarget, dataLink); err != nil {
+		t.Skipf("create data directory symlink: %v", err)
+	}
+	cfg := TorServiceConfig{
+		ConfigDir:       configRoot,
+		DataDir:         dataRoot,
+		ConfigTorDir:    configTarget,
+		DataTorDir:      dataTarget,
+		SiteDirectory:   filepath.Join(dataTarget, "site"),
+		VanityDirectory: filepath.Join(dataTarget, "vanity"),
+	}
+	if err := ensureTorDirsWithConfig(cfg); err != nil {
+		t.Fatalf("ensureTorDirsWithConfig(): %v", err)
+	}
+	for _, path := range []string{configTarget, dataTarget, filepath.Join(dataTarget, "site")} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Errorf("resolved path %s is not a 0700 directory", path)
+		}
+	}
+	if got := NewTorManager(cfg).TorrcPath(); got != filepath.Join(configTarget, "torrc") {
+		t.Errorf("TorrcPath() = %q", got)
+	}
+	if got := NewTorManager(cfg).SiteDir(); got != filepath.Join(dataTarget, "site") {
+		t.Errorf("SiteDir() = %q", got)
+	}
+	for _, link := range []string{configLink, dataLink} {
+		info, err := os.Lstat(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("Tor app path %s was replaced", link)
+		}
+	}
+}
+
 func TestEnsureTorDirs_DirsHaveSecurePermissions(t *testing.T) {
 	configDir, dataDir := makeTempDirs(t)
 	if err := ensureTorDirs(configDir, dataDir); err != nil {

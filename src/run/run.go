@@ -227,6 +227,45 @@ func init() {
 	log.SetFlags(log.Lshortfile)
 }
 
+type torDirectoryPaths struct {
+	configRoot string
+	dataRoot   string
+	config     string
+	data       string
+	site       string
+	vanity     string
+}
+
+func resolveTorDirectoryPaths(configDir, dataDir string) (torDirectoryPaths, error) {
+	pathsToResolve := []struct {
+		name string
+		path string
+	}{
+		{name: "config", path: filepath.Join(configDir, "tor")},
+		{name: "data", path: filepath.Join(dataDir, "tor")},
+		{name: "site", path: filepath.Join(dataDir, "tor", "site")},
+		{name: "vanity", path: filepath.Join(dataDir, "tor", "vanity")},
+	}
+	resolved := torDirectoryPaths{configRoot: configDir, dataRoot: dataDir}
+	for _, item := range pathsToResolve {
+		target, err := paths.ResolveAppFile(item.path)
+		if err != nil {
+			return torDirectoryPaths{}, fmt.Errorf("resolve Tor %s directory: %w", item.name, err)
+		}
+		switch item.name {
+		case "config":
+			resolved.config = target
+		case "data":
+			resolved.data = target
+		case "site":
+			resolved.site = target
+		case "vanity":
+			resolved.vanity = target
+		}
+	}
+	return resolved, nil
+}
+
 // resolvePIDFilePath applies the PID file precedence of AI.md PART 7:
 // the --pid flag, then the PID_FILE environment variable, then the
 // OS default. Both the server startup path and `ipgaze tor ...` use it so
@@ -360,6 +399,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			return target
 		}
 		return path
+	}
+	torDirs, err := resolveTorDirectoryPaths(dirs.Config, dirs.Data)
+	if err != nil {
+		return &ExitCodeError{Code: exCantCreat, Err: err}
 	}
 	dataDirPath := dirs.Data
 	resolvedDataDir := dataDirPath
@@ -510,7 +553,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Handle positional subcommands: `ipgaze tor <subcommand>` (AI.md PART 31.1).
 	if args := flag.Args(); len(args) >= 1 && args[0] == "tor" {
-		handleTorCommand(args[1:], configDir, dataDirPath, dirs.Logs, dirs.PID, cfg)
+		handleTorCommand(args[1:], torDirs, dirs.Logs, dirs.PID, cfg)
 		return nil
 	}
 
@@ -572,6 +615,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// write to directories that were just created as root.
 	serviceUID, serviceGID := -1, -1
 	ownershipDirs := []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.SSL, dirs.Security, dirs.DB}
+	ownershipDirs = append(ownershipDirs,
+		filepath.Join(dirs.Config, "tor"), filepath.Join(dirs.Config, "i2p"),
+		filepath.Join(dirs.Data, "assets"), filepath.Join(dirs.Data, "tor"),
+	)
 	ownershipDirs = append(ownershipDirs, paths.PrivateSubdirectories(dirs.Data)...)
 	if dirs.PID != "" {
 		ownershipDirs = append(ownershipDirs, filepath.Dir(dirs.PID))
@@ -822,6 +869,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	torMgr := tor.NewTorManager(tor.TorServiceConfig{
 		ConfigDir:                 configDir,
 		DataDir:                   dataDirPath,
+		ConfigTorDir:              torDirs.config,
+		DataTorDir:                torDirs.data,
+		SiteDirectory:             torDirs.site,
+		VanityDirectory:           torDirs.vanity,
 		LogDir:                    resolvedLogDir,
 		Binary:                    cfg.Server.Tor.Binary,
 		UseNetwork:                cfg.Server.Tor.UseNetwork,
@@ -5130,7 +5181,12 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 	case "email":
 		handleEmailMaintenance(args, configDir, logsDir, cfg, lang)
 	case "tor":
-		handleTorCommand(args, configDir, dataDir, logsDir, pidFile, cfg)
+		torDirs, resolveErr := resolveTorDirectoryPaths(configDir, dataDir)
+		if resolveErr != nil {
+			log.Printf("Tor path resolution failed: %v", resolveErr)
+			os.Exit(exCantCreat)
+		}
+		handleTorCommand(args, torDirs, logsDir, pidFile, cfg)
 	default:
 		printMaintenanceUsageError(
 			i18n.TranslateFormat(lang, "cli.maintenance_unknown", "command", cmd),
@@ -8422,27 +8478,31 @@ func printTorVanityStatus(v torVanityData) {
 
 // torStatusFromDisk renders `tor status` from on-disk state, the read-only
 // fallback AI.md PART 31.1 permits when no server is running.
-func torStatusFromDisk(configDir, dataDir, logDir string) {
+func torStatusFromDisk(torDirs torDirectoryPaths, logDir string) {
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.tor_header"))
 	fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "nav.status"), i18n.Translate(activeOutputLanguage, "cli.tor_offline"))
-	hostnameFile := filepath.Join(dataDir, "tor", "site", "hostname")
+	hostnameFile := filepath.Join(torDirs.site, "hostname")
 	if data, err := os.ReadFile(hostnameFile); err == nil {
 		fmt.Printf("  %s:  %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), strings.TrimSpace(string(data)))
 	} else {
 		fmt.Printf("  %s:  %s\n", i18n.Translate(activeOutputLanguage, "cli.address_label"), i18n.Translate(activeOutputLanguage, "cli.not_generated"))
 	}
-	fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "cli.config_label"), filepath.Join(configDir, "tor", "torrc"))
-	fmt.Printf("  %s:     %s\n", i18n.Translate(activeOutputLanguage, "cli.data_label"), filepath.Join(dataDir, "tor"))
+	fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "cli.config_label"), filepath.Join(torDirs.config, "torrc"))
+	fmt.Printf("  %s:     %s\n", i18n.Translate(activeOutputLanguage, "cli.data_label"), torDirs.data)
 	fmt.Printf("  %s:      %s\n", i18n.Translate(activeOutputLanguage, "cli.log_label"), filepath.Join(logDir, "tor.log"))
 }
 
 // torValidateFromDisk validates the on-disk Tor configuration without a
 // running server, the second read-only fallback of AI.md PART 31.1.
-func torValidateFromDisk(configDir, dataDir string, cfg *config.AppConfig) {
+func torValidateFromDisk(torDirs torDirectoryPaths, cfg *config.AppConfig) {
 	mgr := tor.NewTorManager(tor.TorServiceConfig{
-		ConfigDir: configDir,
-		DataDir:   dataDir,
-		Binary:    cfg.Server.Tor.Binary,
+		ConfigDir:       torDirs.configRoot,
+		DataDir:         torDirs.dataRoot,
+		ConfigTorDir:    torDirs.config,
+		DataTorDir:      torDirs.data,
+		SiteDirectory:   torDirs.site,
+		VanityDirectory: torDirs.vanity,
+		Binary:          cfg.Server.Tor.Binary,
 	})
 	fmt.Printf("%s (%s)\n", i18n.Translate(activeOutputLanguage, "cli.tor_configuration"), i18n.Translate(activeOutputLanguage, "cli.tor_offline"))
 	fmt.Printf("  %s:   %s\n", i18n.Translate(activeOutputLanguage, "cli.config_label"), mgr.TorrcPath())
@@ -8567,7 +8627,7 @@ func handleTorVanityCommand(args []string, pidFile, port string) {
 // The running server owns the embedded Tor process, so every subcommand is a
 // request to the server's INTERNAL loopback control channel rather than a
 // direct manipulation of Tor's files or process.
-func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string, cfg *config.AppConfig) {
+func handleTorCommand(args []string, torDirs torDirectoryPaths, logDir, pidFile string, cfg *config.AppConfig) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		printTorUsage()
 		return
@@ -8588,7 +8648,7 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 			os.Exit(exUsage)
 		}
 		if !torServerRunning(pidFile, port) {
-			torStatusFromDisk(configDir, dataDir, logDir)
+			torStatusFromDisk(torDirs, logDir)
 			return
 		}
 		env := torControlRequire(port, http.MethodGet, "/server/tor/status", nil)
@@ -8618,7 +8678,7 @@ func handleTorCommand(args []string, configDir, dataDir, logDir, pidFile string,
 			os.Exit(exUsage)
 		}
 		if !torServerRunning(pidFile, port) {
-			torValidateFromDisk(configDir, dataDir, cfg)
+			torValidateFromDisk(torDirs, cfg)
 			return
 		}
 		env := torControlRequire(port, http.MethodPost, "/server/tor/validate", nil)

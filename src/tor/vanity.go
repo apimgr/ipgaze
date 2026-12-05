@@ -192,7 +192,7 @@ func (vs *vanitySearch) elapsed() time.Duration {
 // VanityDir is the directory holding vanity candidates found for this
 // server: {data_dir}/tor/vanity/{onion-address}/.
 func (m *TorManager) VanityDir() string {
-	return filepath.Join(m.cfg.DataDir, "tor", "vanity")
+	return m.cfg.vanityDir()
 }
 
 // DefaultVanityWorkers is the worker count used when the caller does not pick
@@ -530,7 +530,7 @@ func (m *TorManager) replaceSiteKeys(srcDir string) (string, error) {
 		return "", fmt.Errorf("stop tor: %w", err)
 	}
 
-	siteDir := filepath.Join(m.cfg.DataDir, "tor", "site")
+	siteDir := m.cfg.siteDir()
 	if err := os.MkdirAll(siteDir, 0o700); err != nil {
 		return "", fmt.Errorf("create site dir: %w", err)
 	}
