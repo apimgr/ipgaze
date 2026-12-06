@@ -578,19 +578,21 @@ func TestRoundTrip_LoadRenderBuild(t *testing.T) {
 	// The localized keys below are what SendLocalizedTemplate resolves from
 	// the email.* locale namespace before delegating to Render.
 	vars := map[string]string{
-		"subject":     "ipgaze security alert",
-		"heading":     "Security alert",
-		"from_line":   "Sent by ipgaze",
-		"intro":       "A security event was recorded.",
-		"action":      "Review your access logs.",
-		"label_time":  "Time:",
-		"label_event": "Event:",
-		"label_ip":    "IP:",
-		"app_name":    "ipgaze",
-		"app_url":     "https://ifcfg.us",
-		"message":     "login from unknown IP",
-		"ip":          "1.2.3.4",
-		"time":        "2026-06-23T10:00:00Z",
+		"subject":       "ipgaze security alert",
+		"heading":       "Security alert",
+		"from_line":     "Sent by ipgaze",
+		"intro":         "A security event was recorded.",
+		"action":        "Review your access logs.",
+		"label_time":    "Time:",
+		"label_event":   "Event:",
+		"label_ip":      "IP:",
+		"label_details": "Details:",
+		"app_name":      "ipgaze",
+		"app_url":       "https://ifcfg.us",
+		"event":         "IP blocked",
+		"details":       "login from unknown IP",
+		"ip":            "1.2.3.4",
+		"time":          "2026-06-23T10:00:00Z",
 	}
 	subject, body := tmpl.Render(vars)
 
@@ -830,7 +832,6 @@ func TestSecurityReportTemplatesRenderOnlyPublicStatusDetails(t *testing.T) {
 	statusURL := "https://example.test/server/security/report/" + trackingID + "?token=one-shot"
 	ackSubject, ackBody, err := manager.RenderLocalizedTemplate("security_report_ack", "en", map[string]string{
 		"app_name": "Example", "tracking_id": trackingID, "status_url": statusURL,
-		"message": "Report received.",
 	})
 	if err != nil {
 		t.Fatalf("render acknowledgment template: %v", err)
@@ -869,7 +870,7 @@ func TestMaintenanceRecoveryTemplateUsesLocalizedCauseAndStatus(t *testing.T) {
 		"app_name": "Example", "app_url": "https://example.test", "fqdn": "example.test",
 	})
 	subject, body, err := manager.RenderLocalizedTemplate("maintenance_recovered", "en", map[string]string{
-		"cause": "self_healing", "recovery_time": "2026-12-03T12:00:00Z", "status": "healthy",
+		"cause": "self_healing", "recovered_at": "2026-12-03T12:00:00Z", "status": "healthy",
 	})
 	if err != nil {
 		t.Fatalf("render maintenance recovery template: %v", err)
@@ -881,6 +882,27 @@ func TestMaintenanceRecoveryTemplateUsesLocalizedCauseAndStatus(t *testing.T) {
 	}
 	if strings.Contains(body, "{") {
 		t.Errorf("maintenance recovery template contains an unresolved variable: %s", body)
+	}
+}
+
+func TestDatabaseRecoveredTemplateUsesDocumentedVariables(t *testing.T) {
+	manager := NewEmailManager(SMTPConfig{}, "")
+	manager.SetTemplateGlobals(map[string]string{
+		"app_name": "Example", "app_url": "https://example.test", "fqdn": "example.test",
+	})
+	_, body, err := manager.RenderLocalizedTemplate("database_recovered", "en", map[string]string{
+		"since": "2026-12-03T11:00:00Z", "duration": "1h0m0s", "replayed": "3", "conflicts": "2",
+	})
+	if err != nil {
+		t.Fatalf("render database recovery template: %v", err)
+	}
+	for _, want := range []string{"2026-12-03T11:00:00Z", "1h0m0s", "3", "2"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("database recovery template missing %q", want)
+		}
+	}
+	if strings.Contains(body, "{") {
+		t.Errorf("database recovery template contains an unresolved variable: %s", body)
 	}
 }
 

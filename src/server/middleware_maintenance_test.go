@@ -50,8 +50,9 @@ func TestMaintenanceRecoveryEmailIgnoresOnExitToggle(t *testing.T) {
 			cfg.Server.Maintenance.Notify.OnExit = false
 			cfg.Server.Contact.Admin.Email = "admin@example.test"
 			srv := &Server{
-				DataDir: dataDir,
-				config:  cfg,
+				DataDir:       dataDir,
+				HealthHandler: testServer().HealthHandler,
+				config:        cfg,
 				emailMgr: email.NewEmailManager(email.SMTPConfig{
 					Enabled: true, Host: host, Port: port, From: "no-reply@example.test", TLS: "none",
 				}, ""),
@@ -69,6 +70,9 @@ func TestMaintenanceRecoveryEmailIgnoresOnExitToggle(t *testing.T) {
 			case message := <-messages:
 				if !strings.Contains(message, test.cause) {
 					t.Fatalf("recovery email missing cause %q: %s", test.cause, message)
+				}
+				if !strings.Contains(message, "healthy") || !strings.Contains(message, "Recovery time:") {
+					t.Fatalf("recovery email has incorrect health status or missing recovered_at value: %s", message)
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatal("recovery email was not sent while notify.on_exit was false")

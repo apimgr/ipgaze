@@ -3,8 +3,9 @@ Subject: {subject}
 {heading}
 
 {from_line}
-{label_recovery_time} {outage_duration}
-{label_replayed_writes} {replayed_writes}
+{label_since} {since}
+{label_duration} {duration}
+{label_replayed_writes} {replayed}
 {label_conflicts} {conflicts}
 
 {intro}

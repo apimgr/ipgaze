@@ -1220,7 +1220,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			logMgr.WriteAuditEvent("", "database.recovered", "database", "info", "success", "", map[string]any{"outage_seconds": time.Since(since).Seconds(), "replayed_writes": event.ReplayedWrites, "conflicts": event.Conflicts})
 		}
 		if currentCfg.Server.Notifications.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
-			sendOperatorEmail(currentCfg, emailMgr, "database_recovered", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "outage_duration": time.Since(since).Round(time.Second).String(), "replayed_writes": strconv.Itoa(event.ReplayedWrites), "conflicts": strconv.Itoa(event.Conflicts)})
+			sendOperatorEmail(currentCfg, emailMgr, "database_recovered", databaseRecoveredEmailVars(since, time.Now(), event.ReplayedWrites, event.Conflicts))
 		}
 	}
 	queueDatabaseState := func(event db.DatabaseStateEvent) {
@@ -2055,7 +2055,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		sendOperatorEmail(currentCfg, emailMgr, "security_alert", map[string]string{
 			"app_name": projectName,
 			"app_url":  currentCfg.Server.BaseURL,
-			"message":  "IP blocked after detected request flood",
+			"event":    "IP blocked",
+			"details":  "Detected request flood",
 			"ip":       clientIP,
 			"time":     time.Now().UTC().Format(time.RFC3339),
 		})
@@ -2352,7 +2353,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						sendOperatorEmail(currentCfg, emailMgr, "disk_low", map[string]string{
 							"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "path": key,
 							"time": now.Format(time.RFC3339), "used_percent": fmt.Sprintf("%d", used),
-							"free": fmt.Sprintf("%d bytes", free), "threshold_percent": fmt.Sprintf("%d", noticeConfig.ThresholdPercent),
+							"free": formatHumanBytes(free), "threshold_percent": fmt.Sprintf("%d", noticeConfig.ThresholdPercent),
 						})
 					}
 				}
@@ -8495,6 +8496,15 @@ func updateRollbackEmailVars(rollback *updater.UpdateRollback) map[string]string
 		"version": rollback.AttemptedVersion,
 		"stage":   "replace",
 		"reason":  "previous_version=" + rollback.PreviousVersion + "; failure_stage=" + rollback.FailureStage + "; reason=" + rollback.Reason,
+	}
+}
+
+func databaseRecoveredEmailVars(since, recoveredAt time.Time, replayed, conflicts int) map[string]string {
+	return map[string]string{
+		"since":     since.Format(time.RFC3339),
+		"duration":  recoveredAt.Sub(since).Round(time.Second).String(),
+		"replayed":  strconv.Itoa(replayed),
+		"conflicts": strconv.Itoa(conflicts),
 	}
 }
 

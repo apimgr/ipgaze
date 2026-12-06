@@ -7,8 +7,9 @@ Subject: {subject}
 
 {intro}
 
-{label_event} {message}
+{label_event} {event}
 {label_ip} {ip}
+{label_details} {details}
 
 {action}
 

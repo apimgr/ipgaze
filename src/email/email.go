@@ -690,6 +690,7 @@ var localizedLabelKeys = []string{
 	"label_previous_version",
 	"label_mode", "label_reason", "label_path", "label_used_percent", "label_free_space", "label_threshold",
 	"label_tracking_id", "label_status_link", "label_cause", "label_recovery_time", "label_status", "label_cve_id", "label_replayed_writes", "label_conflicts",
+	"label_since", "label_duration", "label_details",
 }
 
 // emailLocaleStem maps a template file name to the stem the locale files use

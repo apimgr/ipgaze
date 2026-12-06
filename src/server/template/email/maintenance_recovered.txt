@@ -5,7 +5,7 @@ Subject: {subject}
 
 {from_line}
 {label_cause} {cause}
-{label_recovery_time} {recovery_time}
+{label_recovery_time} {recovered_at}
 {label_status} {status}
 
 --

@@ -81,11 +81,15 @@ func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {
 	if language == "" {
 		language = "en"
 	}
+	status := "degraded"
+	if s.HealthHandler != nil && s.HealthHandler.HealthSnapshot().Status == "healthy" {
+		status = "healthy"
+	}
 	if err := s.emailMgr.SendLocalizedTemplate("maintenance_recovered", language, []string{s.config.Server.Contact.Admin.Email}, map[string]string{
-		"app_name":      appName,
-		"cause":         cause,
-		"recovery_time": time.Now().UTC().Format(time.RFC3339),
-		"status":        "healthy",
+		"app_name":     appName,
+		"cause":        cause,
+		"recovered_at": time.Now().UTC().Format(time.RFC3339),
+		"status":       status,
 	}); err != nil {
 		log.Printf("maintenance: recovery notification failed: %v", err)
 		return false
@@ -112,7 +116,7 @@ func (s *Server) notifyMaintenanceEvent(event, message string) {
 		"fqdn":     fqdn,
 		"event":    event,
 		"ip":       "",
-		"message":  message,
+		"details":  message,
 		"time":     time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
 		log.Printf("maintenance: notification %s failed: %v", event, err)

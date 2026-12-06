@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,21 @@ func TestUpdateRollbackEmailVarsUseTemplateVariablesAndIncludeBothVersions(t *te
 	}
 	if len(vars) != 3 {
 		t.Fatalf("update_failed variables = %#v, want only the documented template variables", vars)
+	}
+}
+
+func TestDatabaseRecoveredEmailVarsUseDocumentedFields(t *testing.T) {
+	since := time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC)
+	recoveredAt := since.Add(90 * time.Second)
+	vars := databaseRecoveredEmailVars(since, recoveredAt, 3, 2)
+	want := map[string]string{
+		"since":     "2026-12-03T11:00:00Z",
+		"duration":  "1m30s",
+		"replayed":  "3",
+		"conflicts": "2",
+	}
+	if !reflect.DeepEqual(vars, want) {
+		t.Fatalf("database recovery email variables = %#v, want %#v", vars, want)
 	}
 }
 
