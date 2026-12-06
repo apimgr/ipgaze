@@ -23,3 +23,5 @@ func IsRunningAsService() bool {
 }
 
 func prepareServiceDirectories(paths.Directories, string) error { return nil }
+
+func refreshWindowsDefinition() error { return nil }

@@ -17,6 +17,8 @@ const (
 	orgName = "apimgr"
 )
 
+func windowsServiceBinaryPath(path string) string { return `"` + path + `"` }
+
 // ServiceType represents the type of service manager.
 type ServiceType int
 
@@ -223,6 +225,8 @@ func (s *Service) RefreshInstalledDefinition() error {
 		return refreshScriptDefinition(bsdRCPath(), bsdRCContent(GetBinaryPath()))
 	case ServiceRunit:
 		return refreshRunitDefinitionAt(runitServiceDir(), GetBinaryPath(), paths.GetDirectories().Logs)
+	case ServiceWindows:
+		return refreshWindowsDefinition()
 	case ServiceSystemd:
 	default:
 		return nil
@@ -1773,7 +1777,7 @@ func installWindows() error {
 	}
 	// Use Virtual Service Account (NT SERVICE\{internal_name}) — no explicit user needed.
 	cmd := exec.Command("sc.exe", "create", appName,
-		"binPath=", binaryPath,
+		"binPath=", windowsServiceBinaryPath(binaryPath),
 		"DisplayName=", "IPGaze API",
 		"start=", "auto",
 		"obj=", fmt.Sprintf(`NT SERVICE\%s`, appName))
