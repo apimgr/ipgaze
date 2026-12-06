@@ -1366,7 +1366,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		if logMgr != nil {
 			logMgr.WriteAuditEvent("", "update.rollback_started", "update", "warn", "success", "", fields)
-			logMgr.WriteAuditEvent("", "update.rolled_back", "update", "error", "success", "", fields)
+			resultEvent := "update.rolled_back"
+			result := "success"
+			if rollback.RollbackFailed {
+				resultEvent = "update.rollback_failed"
+				result = "failure"
+			}
+			logMgr.WriteAuditEvent("", resultEvent, "update", "error", result, "", fields)
 		}
 		if emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
 			sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
@@ -1380,22 +1386,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if installedUpdate, takeErr := updater.TakeInstalledUpdate(dataDirPath); takeErr != nil {
 		log.Printf("Warning: could not read installed update notification: %v", takeErr)
 	} else if installedUpdate != nil {
-		log.Printf("Update installed: %s -> %s", installedUpdate.PreviousVersion, installedUpdate.NewVersion)
-		if logMgr != nil {
-			logMgr.WriteAuditEvent("", "update.installed", "update", "info", "success", "", map[string]any{
-				"previous_version": installedUpdate.PreviousVersion,
-				"new_version":      installedUpdate.NewVersion,
-			})
-		}
-		if emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateInstalled {
-			sendOperatorEmail(cfg, emailMgr, "update_installed", map[string]string{
-				"app_name":         projectName,
-				"app_url":          cfg.Server.BaseURL,
-				"previous_version": installedUpdate.PreviousVersion,
-				"new_version":      installedUpdate.NewVersion,
-				"time":             time.Now().Format(time.RFC3339),
-			})
-		}
+		reportInstalledUpdate(installedUpdate, cfg, emailMgr, logMgr)
 	}
 	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
@@ -3188,10 +3179,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				}
 				if err := waitForUpdateReadiness(readinessListener, readinessTLS); err != nil {
 					log.Printf("update candidate readiness check failed: %v", err)
-				} else if err := updater.MarkUpdateReady(dataDirPath, Version); err != nil {
+				} else if installedUpdate, err := updater.MarkUpdateReady(dataDirPath, Version); err != nil {
 					log.Printf("could not write update readiness marker: %v", err)
 				} else {
 					stopUpdateWatchdog()
+					if runtime.GOOS != "windows" || !svc.IsRunningAsService() {
+						reportInstalledUpdate(installedUpdate, cfg, emailMgr, logMgr)
+					}
 				}
 			}
 			hostname, _ := os.Hostname()
@@ -8464,6 +8458,28 @@ func sendOperatorEmail(cfg *config.AppConfig, emailMgr *email.EmailManager, temp
 	return true
 }
 
+func reportInstalledUpdate(update *updater.InstalledUpdate, cfg *config.AppConfig, emailMgr *email.EmailManager, logMgr *applog.Manager) {
+	if update == nil {
+		return
+	}
+	log.Printf("Update installed: %s -> %s", update.PreviousVersion, update.NewVersion)
+	if logMgr != nil {
+		logMgr.WriteAuditEvent("", "update.installed", "update", "info", "success", "", map[string]any{
+			"previous_version": update.PreviousVersion,
+			"new_version":      update.NewVersion,
+		})
+	}
+	if cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateInstalled {
+		sendOperatorEmail(cfg, emailMgr, "update_installed", map[string]string{
+			"app_name":         projectName,
+			"app_url":          cfg.Server.BaseURL,
+			"previous_version": update.PreviousVersion,
+			"new_version":      update.NewVersion,
+			"time":             time.Now().Format(time.RFC3339),
+		})
+	}
+}
+
 func sendSSLRenewedNotification(cfg *config.AppConfig, renewed, smtpAvailable bool, vars map[string]string, send func(string, map[string]string) bool) bool {
 	if !renewed || !smtpAvailable || cfg == nil || !cfg.Server.Notifications.Email.Events.SSLRenewed || send == nil {
 		return false
@@ -8788,16 +8804,25 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir string) {
 			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", err.Error()))
 			os.Exit(exGeneral)
 		}
-		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_success", "version", latestVersion))
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_restarting"))
 		restart := updater.RestartServer
-		if svc.IsRunningAsService() || svc.IsInstalled() {
-			restart = svc.NewSystemServiceManager().Restart
+		manager := svc.NewSystemServiceManager()
+		managedService := svc.IsRunningAsService() || svc.IsInstalled()
+		if managedService {
+			restart = manager.Restart
 		}
-		if err := restart(); err != nil {
-			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_restart_failed", "error", err.Error()))
+		restartErr := restart()
+		userManagedService := runtime.GOOS != "windows" && managedService && svc.IsUserServiceManager()
+		if userManagedService {
+			if err := updater.SuperviseManualUpdate(dataDir, latestVersion, manager.Stop, manager.Start); err != nil {
+				fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", err.Error()))
+				os.Exit(exGeneral)
+			}
+		} else if restartErr != nil {
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_restart_failed", "error", restartErr.Error()))
 			os.Exit(exGeneral)
 		}
+		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_success", "version", latestVersion))
 	case "branch":
 		if len(args) == 0 {
 			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_current_branch", "branch", branch))

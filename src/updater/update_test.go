@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -203,6 +204,118 @@ func TestRecoverPendingUpdateFinalizesReadyCandidate(t *testing.T) {
 	if _, err := os.Lstat(binaryPath + ".update-pending.json"); !os.IsNotExist(err) {
 		t.Errorf("pending record remains after finalization: %v", err)
 	}
+}
+
+func TestSuperviseManualUpdateFinalizesReadyCandidate(t *testing.T) {
+	dataDir, binaryPath := prepareManualUpdateFixture(t)
+	updateDir := filepath.Join(dataDir, "update")
+	if err := writePrivateMarker(filepath.Join(updateDir, "1.2.4.ready"), "1.2.4"); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := superviseManualUpdateAt(dataDir, binaryPath, "1.2.4", time.Second, time.Millisecond,
+		func() error { called = true; return nil }, func() error { called = true; return nil })
+	if err != nil {
+		t.Fatalf("superviseManualUpdateAt() error = %v", err)
+	}
+	if called {
+		t.Fatal("service operations ran after readiness was already reported")
+	}
+	if _, err := os.Lstat(binaryPath + ".update-pending.json"); !os.IsNotExist(err) {
+		t.Fatalf("pending record remains after finalization: %v", err)
+	}
+	if _, err := os.Lstat(binaryPath + ".previous"); !os.IsNotExist(err) {
+		t.Fatalf("previous binary remains after finalization: %v", err)
+	}
+	installed, err := TakeInstalledUpdate(dataDir)
+	if err != nil || installed != nil {
+		t.Fatalf("TakeInstalledUpdate() = %#v, %v; manual supervisor should not queue a duplicate notification", installed, err)
+	}
+}
+
+func TestSuperviseManualUpdateRollsBackWhenCandidateTimesOut(t *testing.T) {
+	dataDir, binaryPath := prepareManualUpdateFixture(t)
+	stopped, started := false, false
+	err := superviseManualUpdateAt(dataDir, binaryPath, "1.2.4", 5*time.Millisecond, time.Millisecond,
+		func() error { stopped = true; return nil }, func() error { started = true; return nil })
+	if err == nil || !strings.Contains(err.Error(), "previous version 1.2.3 was restored") {
+		t.Fatalf("superviseManualUpdateAt() error = %v, want successful rollback notice", err)
+	}
+	if !stopped || !started {
+		t.Fatalf("service stop/start = %t/%t, want true/true", stopped, started)
+	}
+	binary, err := os.ReadFile(binaryPath)
+	if err != nil || string(binary) != "previous executable" {
+		t.Fatalf("restored binary = %q, %v", binary, err)
+	}
+	rollback, err := TakeUpdateRollback(dataDir)
+	want := UpdateRollback{PreviousVersion: "1.2.3", AttemptedVersion: "1.2.4", FailureStage: "readiness", Reason: "candidate_not_ready"}
+	if err != nil || rollback == nil || *rollback != want {
+		t.Fatalf("TakeUpdateRollback() = %#v, %v; want %#v", rollback, err, want)
+	}
+	if _, err := os.Lstat(binaryPath + ".update-pending.json"); !os.IsNotExist(err) {
+		t.Fatalf("pending record remains after rollback: %v", err)
+	}
+}
+
+func TestSuperviseManualUpdateKeepsPendingStateWhenRestoreFails(t *testing.T) {
+	dataDir, binaryPath := prepareManualUpdateFixture(t)
+	if err := os.Remove(binaryPath + ".previous"); err != nil {
+		t.Fatal(err)
+	}
+	started := false
+	err := superviseManualUpdateAt(dataDir, binaryPath, "1.2.4", 5*time.Millisecond, time.Millisecond,
+		func() error { return nil }, func() error { started = true; return nil })
+	if err == nil {
+		t.Fatal("superviseManualUpdateAt() succeeded without a rollback binary")
+	}
+	if started {
+		t.Fatal("service restarted after rollback failed")
+	}
+	if _, err := os.Lstat(binaryPath + ".update-pending.json"); err != nil {
+		t.Fatalf("pending record was not preserved: %v", err)
+	}
+	rollback, err := TakeUpdateRollback(dataDir)
+	if err != nil || rollback == nil || !rollback.RollbackFailed || rollback.Reason != "restore_failed" {
+		t.Fatalf("TakeUpdateRollback() = %#v, %v; want recorded restore failure", rollback, err)
+	}
+}
+
+func TestSuperviseManualUpdateRecordsServiceRestartFailure(t *testing.T) {
+	dataDir, binaryPath := prepareManualUpdateFixture(t)
+	err := superviseManualUpdateAt(dataDir, binaryPath, "1.2.4", 5*time.Millisecond, time.Millisecond,
+		func() error { return nil }, func() error { return errors.New("service start failed") })
+	if err == nil || !strings.Contains(err.Error(), "service start failed") {
+		t.Fatalf("superviseManualUpdateAt() error = %v, want service start failure", err)
+	}
+	binary, readErr := os.ReadFile(binaryPath)
+	if readErr != nil || string(binary) != "previous executable" {
+		t.Fatalf("restored binary = %q, %v", binary, readErr)
+	}
+	rollback, readErr := TakeUpdateRollback(dataDir)
+	if readErr != nil || rollback == nil || !rollback.RollbackFailed || rollback.Reason != "service_restart_failed" {
+		t.Fatalf("TakeUpdateRollback() = %#v, %v; want recorded service restart failure", rollback, readErr)
+	}
+}
+
+func prepareManualUpdateFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(filepath.Join(dataDir, "update"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binaryPath := filepath.Join(dir, "ipgaze")
+	if err := os.WriteFile(binaryPath, []byte("previous executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := preparePendingUpdate(binaryPath, "1.2.3", "1.2.4", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binaryPath, []byte("candidate executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dataDir, binaryPath
 }
 
 func TestTakeUpdateRollbackIsOneTime(t *testing.T) {

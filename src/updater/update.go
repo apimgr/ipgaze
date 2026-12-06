@@ -85,6 +85,7 @@ type UpdateRollback struct {
 	AttemptedVersion string `json:"attempted_version"`
 	FailureStage     string `json:"failure_stage"`
 	Reason           string `json:"reason"`
+	RollbackFailed   bool   `json:"rollback_failed,omitempty"`
 }
 
 // InstalledUpdate records the versions of an automatically installed release
@@ -531,31 +532,29 @@ func UpdateAttemptMatches(version string) bool {
 }
 
 // MarkUpdateReady records readiness only for the matching pending candidate.
-func MarkUpdateReady(dataDir, version string) error {
+func MarkUpdateReady(dataDir, version string) (*InstalledUpdate, error) {
 	currentPath, err := executablePath()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pending, err := readPendingUpdate(currentPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if pending.AttemptedVersion != version || strings.TrimSpace(os.Getenv(updateAttemptEnv)) != version {
-		return errors.New("update attempt marker does not match the pending candidate")
+		return nil, errors.New("update attempt marker does not match the pending candidate")
 	}
 	updateDir := filepath.Join(dataDir, "update")
 	if err := os.MkdirAll(updateDir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
 	if err := writePrivateMarker(filepath.Join(updateDir, version+".ready"), version); err != nil {
-		return err
+		return nil, err
 	}
-	if pending.AutoInstall {
-		if err := writeInstalledUpdate(dataDir, InstalledUpdate{PreviousVersion: pending.PreviousVersion, NewVersion: version}); err != nil {
-			log.Printf("Warning: could not record installed update notification: %v", err)
-		}
+	if err := os.Unsetenv(updateAttemptEnv); err != nil {
+		return nil, err
 	}
-	return os.Unsetenv(updateAttemptEnv)
+	return &InstalledUpdate{PreviousVersion: pending.PreviousVersion, NewVersion: version}, nil
 }
 
 // RecoverPendingUpdate finalizes a ready update or restores the previous
@@ -607,6 +606,85 @@ func validatePendingServiceAttemptAt(dataDir, currentPath, currentVersion string
 		return nil
 	}
 	return errors.New("windows service update attempt was already consumed and is not ready")
+}
+
+// SuperviseManualUpdate waits for a user service manager to report readiness
+// and finalizes or rolls back the pending manual update.
+func SuperviseManualUpdate(dataDir, version string, stopService, startService func() error) error {
+	if runtime.GOOS == "windows" {
+		return errors.New("manual Windows service updates require the elevated SCM supervisor")
+	}
+	currentPath, err := executablePath()
+	if err != nil {
+		return fmt.Errorf("resolve executable path for update supervision: %w", err)
+	}
+	return superviseManualUpdateAt(dataDir, currentPath, version, 90*time.Second, 250*time.Millisecond, stopService, startService)
+}
+
+func superviseManualUpdateAt(dataDir, currentPath, version string, timeout, interval time.Duration, stopService, startService func() error) error {
+	if stopService == nil || startService == nil {
+		return errors.New("manual update supervision requires service stop and start operations")
+	}
+	pending, err := readPendingUpdate(currentPath)
+	if err != nil {
+		return fmt.Errorf("read pending manual update: %w", err)
+	}
+	if pending.AttemptedVersion != version {
+		return errors.New("pending manual update version does not match the candidate")
+	}
+	readyPath := filepath.Join(dataDir, "update", version+".ready")
+	deadline := time.Now().Add(timeout)
+	for {
+		if markerMatches(readyPath, version) {
+			return finalizeManualUpdate(dataDir, currentPath, pending)
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		wait := interval
+		if wait > remaining {
+			wait = remaining
+		}
+		time.Sleep(wait)
+	}
+
+	if err := stopService(); err != nil {
+		rollback := failedUpdateRollback(pending, "service_stop_failed")
+		return errors.Join(fmt.Errorf("stop service before update rollback: %w", err), writeUpdateRollback(dataDir, rollback))
+	}
+	if markerMatches(readyPath, version) {
+		if err := finalizeManualUpdate(dataDir, currentPath, pending); err != nil {
+			return err
+		}
+		return startService()
+	}
+	_, err = rollbackPendingUpdateAt(dataDir, currentPath, pending)
+	if err != nil {
+		return err
+	}
+	if err := startService(); err != nil {
+		rollback := failedUpdateRollback(pending, "service_restart_failed")
+		return errors.Join(fmt.Errorf("start service after update rollback: %w", err), writeUpdateRollback(dataDir, rollback))
+	}
+	return fmt.Errorf("update candidate %s did not become ready; previous version %s was restored", version, pending.PreviousVersion)
+}
+
+func finalizeManualUpdate(dataDir, currentPath string, pending pendingUpdate) error {
+	if err := finalizePendingUpdate(dataDir, currentPath, pending.AttemptedVersion); err != nil {
+		return fmt.Errorf("finalize ready manual update: %w", err)
+	}
+	return nil
+}
+
+func failedUpdateRollback(pending pendingUpdate, reason string) UpdateRollback {
+	return UpdateRollback{
+		PreviousVersion:  pending.PreviousVersion,
+		AttemptedVersion: pending.AttemptedVersion,
+		FailureStage:     "rollback",
+		Reason:           reason,
+		RollbackFailed:   true,
+	}
 }
 
 func consumePendingUpdateAttemptAt(dataDir, currentPath, currentVersion string) (bool, error) {
@@ -680,48 +758,71 @@ func recoverPendingUpdateAt(dataDir, currentPath, currentVersion string) (bool, 
 		}
 		return false, nil
 	}
-	previousPath := currentPath + ".previous"
-	info, err := os.Lstat(previousPath)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return false, errors.New("pending update backup is missing or invalid")
-	}
-	restorePath := currentPath + ".rollback"
-	if err := removeIfExists(restorePath); err != nil {
+	_, err = rollbackPendingUpdateAt(dataDir, currentPath, pending)
+	if err != nil {
 		return false, err
 	}
-	if err := copyFileAtomic(previousPath, restorePath, info.Mode().Perm()); err != nil {
-		return false, fmt.Errorf("prepare previous update binary: %w", err)
+	log.Printf("update rollback started previous_version=%s attempted_version=%s failure_stage=readiness reason=candidate_not_ready", pending.PreviousVersion, pending.AttemptedVersion)
+	if err := restartSelf(); err != nil {
+		rollback := failedUpdateRollback(pending, "restored_binary_restart_failed")
+		return false, errors.Join(fmt.Errorf("restart restored update binary: %w", err), writeUpdateRollback(dataDir, rollback))
 	}
-	if err := replaceBinary(currentPath, restorePath); err != nil {
-		return false, fmt.Errorf("restore previous update binary: %w", err)
-	}
-	if err := os.Chmod(currentPath, info.Mode().Perm()); err != nil {
-		return false, fmt.Errorf("restore previous update permissions: %w", err)
-	}
+	return true, nil
+}
+
+func rollbackPendingUpdateAt(dataDir, currentPath string, pending pendingUpdate) (UpdateRollback, error) {
 	rollback := UpdateRollback{
 		PreviousVersion:  pending.PreviousVersion,
 		AttemptedVersion: pending.AttemptedVersion,
 		FailureStage:     "readiness",
 		Reason:           "candidate_not_ready",
 	}
-	contents, err := json.Marshal(rollback)
-	if err != nil {
-		return false, err
+	previousPath := currentPath + ".previous"
+	info, err := os.Lstat(previousPath)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return rollback, recordRollbackFailure(dataDir, pending, rollback, errors.New("pending update backup is missing or invalid"))
 	}
-	if err := writePrivateFile(filepath.Join(dataDir, "update_rollback.json"), contents); err != nil {
-		return false, fmt.Errorf("persist update rollback result: %w", err)
+	restorePath := currentPath + ".rollback"
+	if err := removeIfExists(restorePath); err != nil {
+		return rollback, recordRollbackFailure(dataDir, pending, rollback, fmt.Errorf("remove stale update rollback file: %w", err))
 	}
-	if err := os.Chmod(filepath.Join(dataDir, "update_rollback.json"), 0o644); err != nil {
-		return false, fmt.Errorf("make update rollback result readable after privilege drop: %w", err)
+	if err := copyFileAtomic(previousPath, restorePath, info.Mode().Perm()); err != nil {
+		return rollback, recordRollbackFailure(dataDir, pending, rollback, fmt.Errorf("prepare previous update binary: %w", err))
+	}
+	if err := replaceBinary(currentPath, restorePath); err != nil {
+		return rollback, recordRollbackFailure(dataDir, pending, rollback, fmt.Errorf("restore previous update binary: %w", err))
+	}
+	if err := os.Chmod(currentPath, info.Mode().Perm()); err != nil {
+		return rollback, recordRollbackFailure(dataDir, pending, rollback, fmt.Errorf("restore previous update permissions: %w", err))
+	}
+	if err := writeUpdateRollback(dataDir, rollback); err != nil {
+		return rollback, fmt.Errorf("persist update rollback result: %w", err)
 	}
 	if err := clearPendingUpdateAttempt(dataDir, currentPath, pending.AttemptedVersion); err != nil {
-		return false, fmt.Errorf("clear rolled back update state: %w", err)
+		failed := failedUpdateRollback(pending, "rollback_state_cleanup_failed")
+		return rollback, errors.Join(fmt.Errorf("clear rolled back update state: %w", err), writeUpdateRollback(dataDir, failed))
 	}
-	log.Printf("update rollback started previous_version=%s attempted_version=%s failure_stage=readiness reason=candidate_not_ready", pending.PreviousVersion, pending.AttemptedVersion)
-	if err := restartSelf(); err != nil {
-		return false, fmt.Errorf("restart restored update binary: %w", err)
+	return rollback, nil
+}
+
+func recordRollbackFailure(dataDir string, pending pendingUpdate, rollback UpdateRollback, cause error) error {
+	failed := failedUpdateRollback(pending, "restore_failed")
+	return errors.Join(cause, writeUpdateRollback(dataDir, failed))
+}
+
+func writeUpdateRollback(dataDir string, rollback UpdateRollback) error {
+	contents, err := json.Marshal(rollback)
+	if err != nil {
+		return err
 	}
-	return true, nil
+	path := filepath.Join(dataDir, "update_rollback.json")
+	if err := writePrivateFile(path, contents); err != nil {
+		return fmt.Errorf("persist update rollback result: %w", err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		return fmt.Errorf("make update rollback result readable after privilege drop: %w", err)
+	}
+	return nil
 }
 
 // TakeUpdateRollback reads and removes the one-time rollback result.
