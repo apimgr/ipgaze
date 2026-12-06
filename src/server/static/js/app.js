@@ -643,7 +643,7 @@ function setBusy(form, busy, submitter) {
           button.removeAttribute('name');
         }
       }
-      button.style.minWidth = button.offsetWidth + 'px';
+      button.style.setProperty('--btn-hold-width', button.offsetWidth + 'px');
       button.setAttribute('aria-busy', 'true');
       button.setAttribute('aria-disabled', 'true');
       if (button.dataset.loadingText) {
@@ -662,7 +662,7 @@ function setBusy(form, busy, submitter) {
         delete button.dataset.idleName;
         delete button.dataset.submitterNameStored;
       }
-      button.style.minWidth = '';
+      button.style.removeProperty('--btn-hold-width');
     }
   });
   if (!busy) {

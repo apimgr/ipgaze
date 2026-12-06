@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
 	"github.com/apimgr/ipgaze/src/paths"
@@ -7330,11 +7331,7 @@ func appendDomainCORSOrigins(origins []string) []string {
 	for _, origin := range origins {
 		seen[origin] = struct{}{}
 	}
-	for _, domain := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		domain = strings.TrimSpace(domain)
-		if domain == "" {
-			continue
-		}
+	for _, domain := range domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")) {
 		origin := "https://" + domain
 		if _, exists := seen[origin]; !exists {
 			origins = append(origins, origin)

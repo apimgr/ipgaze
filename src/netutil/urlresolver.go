@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/config"
 	"golang.org/x/net/publicsuffix"
 )
@@ -269,14 +270,22 @@ func invalidHostEnvironment(cfg *config.AppConfig) bool {
 	if cfg != nil && strings.TrimSpace(cfg.Server.Mode) != "" {
 		mode = strings.TrimSpace(cfg.Server.Mode)
 	}
-	for _, host := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		host = strings.TrimSpace(host)
+	invalid := false
+	for _, entry := range strings.Split(os.Getenv("DOMAIN"), ",") {
+		host := domainutil.NormalizeDomainEntry(entry)
+		if host == "" && strings.TrimSpace(entry) != "" {
+			invalid = true
+			continue
+		}
+		if host != entry {
+			log.Printf("INFO: normalized DOMAIN entry %q to %q", strings.TrimSpace(entry), host)
+		}
 		if host != "" && !validStartupHostname(host, mode) {
-			return true
+			invalid = true
 		}
 	}
 	hostname := strings.TrimSpace(os.Getenv("HOSTNAME"))
-	return hostname != "" && !validStartupHostname(hostname, mode)
+	return invalid || hostname != "" && !validStartupHostname(hostname, mode)
 }
 
 // ShareTrustURLResolver makes request and process-level URL helpers use one snapshot.
@@ -538,11 +547,7 @@ func (resolver *URLResolver) ObserveTrustedRequest(r *http.Request) {
 
 func configuredURLDomains() []string {
 	var domains []string
-	for _, value := range strings.Split(strings.TrimSpace(os.Getenv("DOMAIN")), ",") {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
+	for _, value := range domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")) {
 		if strings.Contains(value, ":") && net.ParseIP(value) == nil {
 			continue
 		}

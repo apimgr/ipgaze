@@ -39,6 +39,7 @@ import (
 	"github.com/apimgr/ipgaze/src/blocklist"
 	"github.com/apimgr/ipgaze/src/cache"
 	"github.com/apimgr/ipgaze/src/common/banner"
+	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
 	"github.com/apimgr/ipgaze/src/config"
@@ -8165,8 +8166,7 @@ func resolveCertificateDomains(cfg *config.AppConfig) []string {
 			domains = append(domains, parsed.Hostname())
 		}
 	}
-	for _, domain := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	for _, domain := range domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")) {
 		if validCertificateDomain(domain) {
 			domains = append(domains, domain)
 		}

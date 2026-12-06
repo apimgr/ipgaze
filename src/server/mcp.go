@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	applog "github.com/apimgr/ipgaze/src/log"
@@ -192,11 +193,8 @@ func (s *Server) validMCPOrigin(r *http.Request) bool {
 		return true
 	}
 	configured := []string{s.BaseURL}
-	for _, domain := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		domain = strings.TrimSpace(domain)
-		if domain != "" {
-			configured = append(configured, "https://"+domain)
-		}
+	for _, domain := range domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")) {
+		configured = append(configured, "https://"+domain)
 	}
 	if cfg := config.Get(); cfg != nil {
 		configured = append(configured, strings.Split(config.GetCORS(), ",")...)

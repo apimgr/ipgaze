@@ -73,6 +73,7 @@
 .btn--block { display: flex; width: 100%; }
 .btn[disabled],
 .btn[aria-busy="true"] { opacity: var(--opacity-disabled); cursor: not-allowed; }
+.btn[aria-busy="true"] { min-width: var(--btn-hold-width, auto); }
 .btn[aria-busy="true"],
 .site-banner-close[aria-busy="true"] { pointer-events: none; }
 .btn[aria-busy="true"]::before,

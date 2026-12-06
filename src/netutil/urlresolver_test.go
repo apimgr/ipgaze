@@ -213,7 +213,7 @@ func TestStartupHostnameValidationUsesMode(t *testing.T) {
 }
 
 func TestResolveFQDNWithSettingsSkipsInvalidDomainEntries(t *testing.T) {
-	t.Setenv("DOMAIN", "invalid host,valid.example.com")
+	t.Setenv("DOMAIN", "invalid host,https://Valid.Example.com:8443/path")
 	cfg := config.DefaultConfig()
 	resolver := NewURLResolver(cfg)
 
@@ -235,6 +235,9 @@ func TestInvalidHostEnvironment(t *testing.T) {
 		{name: "invalid domain entry", domain: "bad host,example.com", hostname: "node.example.com", want: true},
 		{name: "invalid hostname fallback", domain: "example.com", hostname: "singlelabel", want: true},
 		{name: "overlay hostname", domain: "example.com", hostname: "service.onion", want: true},
+		{name: "normalized domain entries", domain: "https://Example.com:8443/path", hostname: "node.example.com"},
+		{name: "unsupported domain scheme", domain: "ftp://example.com", hostname: "node.example.com", want: true},
+		{name: "IP domain", domain: "https://192.0.2.1:8443", hostname: "node.example.com", want: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("DOMAIN", test.domain)

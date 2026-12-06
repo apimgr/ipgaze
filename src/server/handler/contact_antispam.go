@@ -22,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/security"
@@ -344,9 +345,9 @@ func contactLinkHostAllowed(host string, h *PagesHandler, r *http.Request) bool 
 	if err == nil && strings.EqualFold(host, canonical.Hostname()) {
 		return true
 	}
-	domains := strings.Split(os.Getenv("DOMAIN"), ",")
+	domains := domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN"))
 	for _, domain := range domains {
-		if strings.EqualFold(host, strings.TrimSpace(domain)) {
+		if strings.EqualFold(host, domain) {
 			return true
 		}
 	}

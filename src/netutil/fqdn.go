@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -79,17 +80,8 @@ func getHostFromRequest(r *http.Request) string {
 // (comma-separated). Used for CORS configuration and SSL certificate provisioning
 // per AI.md PART 15. Falls back to [getFQDN()] when DOMAIN is not set.
 func getAllDomains() []string {
-	if domain := os.Getenv("DOMAIN"); domain != "" {
-		parts := strings.Split(domain, ",")
-		domains := make([]string, 0, len(parts))
-		for _, p := range parts {
-			if d := strings.TrimSpace(p); d != "" {
-				domains = append(domains, d)
-			}
-		}
-		if len(domains) > 0 {
-			return domains
-		}
+	if domains := domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")); len(domains) > 0 {
+		return domains
 	}
 	// Fallback: build list from discoverable host names / IPs.
 	return getServerDomains()
