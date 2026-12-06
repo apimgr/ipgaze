@@ -895,14 +895,17 @@ func TestSSLRenewedNotificationRequiresRenewalAndConfiguration(t *testing.T) {
 		}
 		return true
 	}
-	if !sendSSLRenewedNotification(cfg, true, vars, send) {
+	if !sendSSLRenewedNotification(cfg, true, true, vars, send) {
 		t.Fatal("configured successful renewal was not sent")
 	}
-	if sendSSLRenewedNotification(cfg, false, vars, send) {
+	if sendSSLRenewedNotification(cfg, true, false, vars, send) {
+		t.Fatal("notification attempted without working SMTP")
+	}
+	if sendSSLRenewedNotification(cfg, false, true, vars, send) {
 		t.Fatal("notification sent without a successful renewal")
 	}
 	cfg.Server.Notifications.Email.Events.SSLRenewed = false
-	if sendSSLRenewedNotification(cfg, true, vars, send) {
+	if sendSSLRenewedNotification(cfg, true, true, vars, send) {
 		t.Fatal("notification sent while disabled")
 	}
 	if calls != 1 {

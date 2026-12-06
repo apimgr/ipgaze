@@ -1551,7 +1551,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						if (daysLeft == 7 || daysLeft == 3 || daysLeft == 1) && cfg.Server.Notifications.Email.Events.SSLExpiring {
 							sendOperatorEmail(cfg, emailMgr, "ssl_expiring", vars)
 						}
-						sendSSLRenewedNotification(cfg, renewed, vars, func(template string, data map[string]string) bool {
+						sendSSLRenewedNotification(cfg, renewed, emailMgr != nil && emailMgr.IsEnabled(), vars, func(template string, data map[string]string) bool {
 							return sendOperatorEmail(cfg, emailMgr, template, data)
 						})
 					}
@@ -8464,8 +8464,8 @@ func sendOperatorEmail(cfg *config.AppConfig, emailMgr *email.EmailManager, temp
 	return true
 }
 
-func sendSSLRenewedNotification(cfg *config.AppConfig, renewed bool, vars map[string]string, send func(string, map[string]string) bool) bool {
-	if !renewed || cfg == nil || !cfg.Server.Notifications.Email.Events.SSLRenewed || send == nil {
+func sendSSLRenewedNotification(cfg *config.AppConfig, renewed, smtpAvailable bool, vars map[string]string, send func(string, map[string]string) bool) bool {
+	if !renewed || !smtpAvailable || cfg == nil || !cfg.Server.Notifications.Email.Events.SSLRenewed || send == nil {
 		return false
 	}
 	return send("ssl_renewed", vars)
