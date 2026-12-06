@@ -189,7 +189,7 @@ web:
 		"server.pages.terms.content", "server.admin.email", "server.admin.path", "server.admin_path", "server.admin.password",
 		"server.admin.token", "server.admin.username", "server.admin.two_factor", "server.https_port",
 		"server.privacy.content",
-		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain", "server.ssl.letsencrypt.domains",
+		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain",
 		"server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window", "server.maintenance_mode",
 		"server.mcp", "server.secret_key", "server.geoip.dir", "server.geoip.databases", "server.geoip.country_mode",
 		"server.database.sqlite", "server.metrics.endpoint", "server.notifications.email_enabled",
@@ -390,7 +390,7 @@ func TestMigrateLegacyKeysDestinationWinsAndCreatesPrivateBackup(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyKeysConvertsCustomHTMLAndRemovesInvalidDNSMetadata(t *testing.T) {
+func TestMigrateLegacyKeysPreservesCertificateDomains(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
 	content := []byte(`web:
   footer:
@@ -421,10 +421,13 @@ server:
 	if got := findConfigNode(root, "server.ssl.letsencrypt.credentials_encrypted"); got == nil || got.Value != "legacy-credential" {
 		t.Fatalf("unconvertible legacy DNS credential = %v, want preserved legacy value", got)
 	}
-	for _, key := range []string{"validated_at", "domain", "domains"} {
+	for _, key := range []string{"validated_at", "domain"} {
 		if findConfigNode(root, "server.ssl.letsencrypt."+key) != nil {
 			t.Errorf("obsolete DNS field %s was retained", key)
 		}
+	}
+	if got := findConfigNode(root, "server.ssl.letsencrypt.domains"); got == nil || len(got.Content) != 1 || got.Content[0].Value != "example.com" {
+		t.Errorf("certificate domains = %v, want preserved example.com", got)
 	}
 }
 

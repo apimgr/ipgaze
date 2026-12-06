@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -1092,9 +1093,51 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		},
 	})
-	sslDomains := []string{}
-	if cfg.Server.FQDN != "" {
-		sslDomains = []string{cfg.Server.FQDN}
+	sslDomainsMu := sync.RWMutex{}
+	sslDomains := resolveCertificateDomains(cfg)
+	getSSLDomains := func() []string {
+		sslDomainsMu.RLock()
+		defer sslDomainsMu.RUnlock()
+		return append([]string(nil), sslDomains...)
+	}
+	setSSLDomains := func(domains []string) {
+		sslDomainsMu.Lock()
+		sslDomains = append([]string(nil), domains...)
+		sslDomainsMu.Unlock()
+	}
+	sslDomainReissueMu := sync.Mutex{}
+	sslDomainReissuePending := false
+	var sslPreviousDomains []string
+	var sslDomainReissueGeneration uint64
+	queueSSLDomainReissue := func(previousDomains []string) {
+		sslDomainReissueMu.Lock()
+		defer sslDomainReissueMu.Unlock()
+		if len(sslPreviousDomains) == 0 {
+			sslPreviousDomains = append([]string(nil), previousDomains...)
+		}
+		sslDomainReissuePending = true
+		sslDomainReissueGeneration++
+	}
+	takeSSLDomainReissue := func() (bool, []string, uint64) {
+		sslDomainReissueMu.Lock()
+		defer sslDomainReissueMu.Unlock()
+		if !sslDomainReissuePending {
+			return false, nil, 0
+		}
+		sslDomainReissuePending = false
+		return true, append([]string(nil), sslPreviousDomains...), sslDomainReissueGeneration
+	}
+	finishSSLDomainReissue := func(generation uint64, err error) {
+		sslDomainReissueMu.Lock()
+		defer sslDomainReissueMu.Unlock()
+		if generation != sslDomainReissueGeneration {
+			return
+		}
+		if err != nil {
+			sslDomainReissuePending = true
+			return
+		}
+		sslPreviousDomains = nil
 	}
 
 	// Initialize email manager per AI.md PART 17.
@@ -1261,22 +1304,30 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.SSLRenewal),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.SSLRenewal),
 			Fn: func() error {
-				if len(sslDomains) == 0 {
+				domains := getSSLDomains()
+				if len(domains) == 0 {
 					return nil
 				}
 				log.Println("DEBUG scheduler: running ssl_renewal")
-				_, preNotAfter, preOK := sslMgr.CertExpiry(sslDomains)
+				_, preNotAfter, preOK := sslMgr.CertExpiry(domains)
 				preDaysLeft := 0
 				if preOK {
 					preDaysLeft = int(time.Until(preNotAfter).Hours() / 24)
 					if preDaysLeft == 30 || preDaysLeft == 14 {
-						log.Printf("WARN SSL certificate expiring: domain=%s expires_in=%d expiry_date=%s", sslDomains[0], preDaysLeft, preNotAfter.Format("2006-01-02"))
+						log.Printf("WARN SSL certificate expiring: domain=%s expires_in=%d expiry_date=%s", domains[0], preDaysLeft, preNotAfter.Format("2006-01-02"))
 					}
 				}
 				wasExpiring := preOK && preDaysLeft <= 30
-				renewErr := sslMgr.RenewIfExpiring(sslDomains, 30)
+				var renewErr error
+				if reissue, previousDomains, generation := takeSSLDomainReissue(); reissue {
+					domains = getSSLDomains()
+					renewErr = sslMgr.IssueCertificate(previousDomains, domains)
+					finishSSLDomainReissue(generation, renewErr)
+				} else {
+					renewErr = sslMgr.RenewIfExpiring(domains, 30)
+				}
 				if renewErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.SSLRenewalFailed {
-					certificateDomain := sslDomains[0]
+					certificateDomain := domains[0]
 					expiresIn, expiryDate := "unknown", "unknown"
 					if preOK {
 						expiresIn = fmt.Sprintf("%d", int(time.Until(preNotAfter).Hours()/24))
@@ -1301,7 +1352,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				// after the attempt (no renewal happened); ssl_renewed fires when
 				// it now expires further out (a renewal actually took place).
 				if wasExpiring && renewErr == nil {
-					if certificateDomain, notAfter, ok := sslMgr.CertExpiry(sslDomains); ok {
+					if certificateDomain, notAfter, ok := sslMgr.CertExpiry(domains); ok {
 						daysLeft := int(time.Until(notAfter).Hours() / 24)
 						if notAfter.After(preNotAfter.Add(24 * time.Hour)) {
 							log.Printf("INFO SSL certificate renewed: domain=%s valid_until=%s", certificateDomain, notAfter.Format("2006-01-02"))
@@ -2656,6 +2707,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		for _, path := range changed {
 			if strings.HasPrefix(path, "server.ssl.letsencrypt.") || path == "server.security.encryption_key" {
+				previousDomains := getSSLDomains()
+				newDomains := resolveCertificateDomains(newCfg)
 				sslMgr.UpdateLetsEncryptConfig(ssl.LetsEncryptConfig{
 					Enabled:        newCfg.Server.SSL.Enabled && newCfg.Server.SSL.LetsEncrypt.Enabled,
 					Email:          newCfg.Server.SSL.LetsEncrypt.Email,
@@ -2664,6 +2717,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					DNSProvider:    newCfg.Server.SSL.LetsEncrypt.DNSProvider,
 					DNSCredentials: newCfg.Server.SSL.LetsEncrypt.DNSCredentials.Values,
 				}, newCfg.Server.Security.EncryptionKey)
+				sslMgr.UpdateDomains(newDomains)
+				setSSLDomains(newDomains)
+				if newCfg.Server.SSL.Enabled && newCfg.Server.SSL.LetsEncrypt.Enabled && newCfg.Server.SSL.Cert == "" {
+					for _, changedPath := range changed {
+						if changedPath == "server.ssl.letsencrypt.domains" {
+							queueSSLDomainReissue(previousDomains)
+							break
+						}
+					}
+				}
 				break
 			}
 		}
@@ -2796,7 +2859,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// so the servers here only ever call Serve on an already-open socket.
 	if httpsListener != nil {
 		// Resolve TLS config from an existing certificate or Let's Encrypt.
-		tlsCfg, tlsErr := sslMgr.GetTLSConfig(sslDomains)
+		tlsCfg, tlsErr := sslMgr.GetTLSConfig(getSSLDomains())
 		if tlsErr != nil {
 			httpListener.Close()  //nolint:errcheck
 			httpsListener.Close() //nolint:errcheck
@@ -7763,6 +7826,60 @@ func operatorRecipients(cfg *config.AppConfig) []string {
 		return []string{to}
 	}
 	return nil
+}
+
+func resolveCertificateDomains(cfg *config.AppConfig) []string {
+	if cfg == nil {
+		return nil
+	}
+	configured := cfg.Server.SSL.LetsEncrypt.Domains
+	if len(configured) > 0 {
+		return append([]string(nil), configured...)
+	}
+	domains := make([]string, 0, len(strings.Split(os.Getenv("DOMAIN"), ","))+1)
+	if startupURL, ok := netutil.BuildStartupURL(""); ok {
+		if parsed, err := url.Parse(startupURL); err == nil {
+			domains = append(domains, parsed.Hostname())
+		}
+	}
+	for _, domain := range strings.Split(os.Getenv("DOMAIN"), ",") {
+		domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+		if validCertificateDomain(domain) {
+			domains = append(domains, domain)
+		}
+	}
+	seen := make(map[string]struct{}, len(domains))
+	unique := domains[:0]
+	for _, domain := range domains {
+		key := strings.ToLower(domain)
+		if domain == "" {
+			continue
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, domain)
+	}
+	return unique
+}
+
+func validCertificateDomain(domain string) bool {
+	domain = strings.TrimPrefix(domain, "*.")
+	if len(domain) == 0 || len(domain) > 253 || net.ParseIP(domain) != nil {
+		return false
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, char := range label {
+			if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func applicationFQDN(_ *config.AppConfig) string {

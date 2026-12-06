@@ -475,6 +475,22 @@ func TestValidateConfigReplacesInvalidMetricsHistogramBuckets(t *testing.T) {
 	}
 }
 
+func TestValidateLetsEncryptDomains(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.SSL.LetsEncrypt.Domains = []string{" WWW.Example.Test. ", "www.example.test", "api.example.test"}
+	validateConfig(cfg)
+	want := []string{"www.example.test", "api.example.test"}
+	if !reflect.DeepEqual(cfg.Server.SSL.LetsEncrypt.Domains, want) {
+		t.Fatalf("normalized certificate domains = %v, want %v", cfg.Server.SSL.LetsEncrypt.Domains, want)
+	}
+
+	cfg.Server.SSL.LetsEncrypt.Domains = []string{"valid.example.test", "bad_domain.example.test"}
+	validateConfig(cfg)
+	if len(cfg.Server.SSL.LetsEncrypt.Domains) != 0 {
+		t.Fatalf("invalid certificate domains = %v, want empty defaults", cfg.Server.SSL.LetsEncrypt.Domains)
+	}
+}
+
 func TestDefaultConfig_LoggingDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Server.Logging.Access.Format != "apache" {
@@ -3078,6 +3094,7 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	resetGlobals()
 	original := DefaultConfig()
 	original.Server.Token = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	original.Server.SSL.LetsEncrypt.Domains = []string{"app.example.test", "www.example.test"}
 	original.Server.Database.Driver = "libsql"
 	original.Server.Database.URL = "libsql://example.turso.io"
 	original.Server.Database.Token = "db-token-abc123"
@@ -3141,6 +3158,9 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 
 	if loaded.Server.Token != original.Server.Token {
 		t.Errorf("Round-trip Token: got %q, want %q", loaded.Server.Token, original.Server.Token)
+	}
+	if !reflect.DeepEqual(loaded.Server.SSL.LetsEncrypt.Domains, original.Server.SSL.LetsEncrypt.Domains) {
+		t.Errorf("Round-trip certificate domains: got %v, want %v", loaded.Server.SSL.LetsEncrypt.Domains, original.Server.SSL.LetsEncrypt.Domains)
 	}
 	if loaded.Server.Logging.Remote.Loki.Enabled != original.Server.Logging.Remote.Loki.Enabled || loaded.Server.Logging.Remote.Syslog.TLS.ClientKeyFile != "client-key.pem" {
 		t.Error("remote logging settings did not round-trip")

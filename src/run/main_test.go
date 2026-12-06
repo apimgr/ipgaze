@@ -798,6 +798,34 @@ func TestValidateStartupDNSCredentialsWhenDNSChallengeSelected(t *testing.T) {
 	}
 }
 
+func TestResolveCertificateDomainsUsesResolvedHostAndAllConfiguredDomains(t *testing.T) {
+	t.Setenv("DOMAIN", "app.example.test,api.example.test")
+	cfg := config.DefaultConfig()
+	cfg.Server.FQDN = "reference-only.example.test"
+	domains := resolveCertificateDomains(cfg)
+	contains := func(want string) bool {
+		for _, domain := range domains {
+			if domain == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"app.example.test", "api.example.test"} {
+		if !contains(want) {
+			t.Errorf("certificate domains %v do not include DOMAIN value %q", domains, want)
+		}
+	}
+	if contains(cfg.Server.FQDN) {
+		t.Fatalf("certificate domains use reference-only server.fqdn: %v", domains)
+	}
+
+	cfg.Server.SSL.LetsEncrypt.Domains = []string{"cert.example.test", "www.cert.example.test"}
+	if got := resolveCertificateDomains(cfg); len(got) != 2 || got[0] != "cert.example.test" || got[1] != "www.cert.example.test" {
+		t.Fatalf("explicit certificate domains = %v, want configured order", got)
+	}
+}
+
 func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
 	t.Setenv("DOMAIN", "app.example.test")
 	cfg := config.DefaultConfig()

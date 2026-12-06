@@ -1213,6 +1213,8 @@ type LetsEncryptConfig struct {
 	Staging bool `yaml:"staging"`
 	// Challenge selects the ACME challenge type: "http-01" (default), "tls-alpn-01", or "dns-01".
 	Challenge string `yaml:"challenge"`
+	// Domains overrides the host names covered by managed certificates.
+	Domains []string `yaml:"domains"`
 	// DNSProvider is the lego DNS provider name (e.g. "cloudflare", "route53", "digitalocean"),
 	// used only when Challenge is "dns-01". See https://go-acme.github.io/lego/dns/ for the full list.
 	DNSProvider string `yaml:"dns_provider"`
@@ -3724,6 +3726,7 @@ func validateConfigValues(cfg *AppConfig) {
 	validatePrivacyConfig(&cfg.Server.Privacy, def.Server.Privacy)
 	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
 	validateContactWebhookURLs(cfg)
+	validateLetsEncryptDomains(&cfg.Server.SSL.LetsEncrypt, def.Server.SSL.LetsEncrypt)
 	for _, item := range []struct {
 		key    string
 		values *[]float64
@@ -4107,6 +4110,46 @@ func validateConfigValues(cfg *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+func validateLetsEncryptDomains(cfg *LetsEncryptConfig, defaults LetsEncryptConfig) {
+	if cfg == nil {
+		return
+	}
+	seen := make(map[string]struct{}, len(cfg.Domains))
+	normalized := make([]string, 0, len(cfg.Domains))
+	for _, value := range cfg.Domains {
+		domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(value), "."))
+		if !validCertificateDomain(domain) {
+			warnConfigReplaced("server.ssl.letsencrypt.domains", cfg.Domains, defaults.Domains)
+			cfg.Domains = append([]string(nil), defaults.Domains...)
+			return
+		}
+		if _, exists := seen[domain]; exists {
+			continue
+		}
+		seen[domain] = struct{}{}
+		normalized = append(normalized, domain)
+	}
+	cfg.Domains = normalized
+}
+
+func validCertificateDomain(domain string) bool {
+	domain = strings.TrimPrefix(domain, "*.")
+	if len(domain) == 0 || len(domain) > 253 || net.ParseIP(domain) != nil {
+		return false
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, char := range label {
+			if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validateI18nConfig(value *I18nConfig, defaults I18nConfig) {
@@ -6446,6 +6489,7 @@ server:
       email: "%s"
       staging: %t
       challenge: "%s"
+      domains: %s
       dns_provider: "%s"
       dns_credentials:
 %s
@@ -6957,6 +7001,7 @@ data:
 		cfg.Server.SSL.LetsEncrypt.Email,
 		cfg.Server.SSL.LetsEncrypt.Staging,
 		cfg.Server.SSL.LetsEncrypt.Challenge,
+		formatStringSlice(cfg.Server.SSL.LetsEncrypt.Domains),
 		cfg.Server.SSL.LetsEncrypt.DNSProvider,
 		formatDNSCredentials(cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values),
 		cfg.Server.Security.EncryptionKey,

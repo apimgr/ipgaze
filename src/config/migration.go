@@ -95,7 +95,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 		}
 	}
 	for _, key := range []string{
-		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain", "server.ssl.letsencrypt.domains",
+		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain",
 		"server.ssl.dns01.validated_at", "server.ssl.dns01.domain", "server.ssl.dns01.domains",
 	} {
 		remove(key)

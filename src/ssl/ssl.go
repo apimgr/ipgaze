@@ -85,6 +85,7 @@ type SSLManager struct {
 	config          SSLManagerConfig
 	challengeServer *ChallengeServer
 	mu              sync.RWMutex
+	domains         []string
 }
 
 // NewSSLManager creates a new SSL manager
@@ -109,6 +110,13 @@ func (m *SSLManager) UpdateLetsEncryptConfig(cfg LetsEncryptConfig, encryptionKe
 	m.config.EncryptionKey = encryptionKey
 }
 
+// UpdateDomains replaces the host names used for automatic certificate lookup.
+func (m *SSLManager) UpdateDomains(domains []string) {
+	m.mu.Lock()
+	m.domains = append([]string(nil), domains...)
+	m.mu.Unlock()
+}
+
 // GetTLSConfig returns TLS configuration for the server.
 // Certificate lookup follows the priority order from AI.md PART 15:
 //  1. /etc/letsencrypt/live/domain/     (literal "domain" — certbot shared setup)
@@ -123,6 +131,7 @@ func (m *SSLManager) GetTLSConfig(domains []string) (*tls.Config, error) {
 	if !m.config.Enabled {
 		return nil, nil
 	}
+	m.domains = append([]string(nil), domains...)
 	if (m.config.CertFile == "") != (m.config.KeyFile == "") {
 		return nil, fmt.Errorf("both explicit TLS certificate and key paths must be configured")
 	}
@@ -169,8 +178,9 @@ func (m *SSLManager) GetTLSConfig(domains []string) (*tls.Config, error) {
 		} else {
 			log.Printf("Using existing certificate: %s", cert)
 			return &tls.Config{
-				Certificates: []tls.Certificate{tlsCert},
-				MinVersion:   m.minTLSVersion(),
+				Certificates:   []tls.Certificate{tlsCert},
+				GetCertificate: m.getCertificateForCurrentDomains,
+				MinVersion:     m.minTLSVersion(),
 			}, nil
 		}
 	}
@@ -196,9 +206,36 @@ func (m *SSLManager) getLetsEncryptTLSConfig(domains []string) (*tls.Config, err
 		return nil, fmt.Errorf("failed to load issued certificate: %w", err)
 	}
 	return &tls.Config{
-		Certificates: []tls.Certificate{tlsCert},
-		MinVersion:   m.minTLSVersion(),
+		Certificates:   []tls.Certificate{tlsCert},
+		GetCertificate: m.getCertificateForCurrentDomains,
+		MinVersion:     m.minTLSVersion(),
 	}, nil
+}
+
+func (m *SSLManager) getCertificateForCurrentDomains(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	certPath, keyPath := m.findCertByPriority(m.domains)
+	if certPath == "" || keyPath == "" {
+		return nil, fmt.Errorf("no certificate available for configured domains")
+	}
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("load certificate for configured domains: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse certificate for configured domains: %w", err)
+	}
+	hostname := ""
+	if hello != nil {
+		hostname = hello.ServerName
+	}
+	if err := validateCertForFQDN(leaf, hostname); err != nil {
+		return nil, fmt.Errorf("certificate is not valid for %q: %w", hostname, err)
+	}
+	cert.Leaf = leaf
+	return &cert, nil
 }
 
 func (m *SSLManager) minTLSVersion() uint16 {
@@ -1042,6 +1079,25 @@ func (m *SSLManager) RenewIfExpiring(domains []string, daysBeforeExpiry int) err
 	defer m.mu.Unlock()
 	if _, _, err := m.obtainLetsEncryptCert(domains); err != nil {
 		return fmt.Errorf("renew app-managed certificate for %v: %w", domains, err)
+	}
+	return nil
+}
+
+// IssueCertificate requests a managed certificate for an updated domain set.
+// It is used after a live domains configuration change, not for external certs.
+func (m *SSLManager) IssueCertificate(previousDomains, domains []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.config.Enabled || !m.config.LetsEncrypt.Enabled || m.config.CertFile != "" || len(domains) == 0 {
+		return nil
+	}
+	previousCert, _ := m.findCertByPriority(previousDomains)
+	managedPrefix := filepath.Join(m.config.CertPath, "letsencrypt") + string(os.PathSeparator)
+	if previousCert == "" || !strings.HasPrefix(previousCert, managedPrefix) {
+		return nil
+	}
+	if _, _, err := m.obtainLetsEncryptCert(domains); err != nil {
+		return fmt.Errorf("issue managed certificate for %v: %w", domains, err)
 	}
 	return nil
 }

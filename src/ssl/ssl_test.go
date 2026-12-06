@@ -324,6 +324,112 @@ func TestGetTLSConfig_AppManagedLECert(t *testing.T) {
 	}
 }
 
+func TestAutomaticTLSConfigUsesUpdatedDomainsWithoutRestart(t *testing.T) {
+	dir := tempDir(t)
+	oldDomain := "old.example.test"
+	newDomain := "new.example.test"
+	for _, domain := range []string{oldDomain, newDomain} {
+		sourceDir := filepath.Join(dir, "source", domain)
+		if err := os.MkdirAll(sourceDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		cert, key := generateSelfSignedCert(t, sourceDir, domain)
+		targetDir := filepath.Join(dir, "letsencrypt", domain)
+		if err := os.MkdirAll(targetDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		certData, err := os.ReadFile(cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyData, err := os.ReadFile(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(targetDir, "fullchain.pem"), certData, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(targetDir, "privkey.pem"), keyData, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := NewSSLManager(SSLManagerConfig{Enabled: true, CertPath: dir})
+	tlsConfig, err := m.GetTLSConfig([]string{oldDomain})
+	if err != nil {
+		t.Fatalf("GetTLSConfig: %v", err)
+	}
+	m.UpdateDomains([]string{newDomain})
+	cert, err := tlsConfig.GetCertificate(&tls.ClientHelloInfo{ServerName: newDomain})
+	if err != nil {
+		t.Fatalf("GetCertificate after domain update: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse updated certificate: %v", err)
+	}
+	if leaf.Subject.CommonName != newDomain {
+		t.Fatalf("certificate CN = %q, want %q", leaf.Subject.CommonName, newDomain)
+	}
+}
+
+func TestIssueCertificateUsesUpdatedDomainSet(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "ACME endpoint unavailable", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	dir := tempDir(t)
+	previousDomain := "old-managed.example.test"
+	previousDir := filepath.Join(dir, "letsencrypt", previousDomain)
+	if err := os.MkdirAll(previousDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, contents := range map[string]string{"fullchain.pem": "old certificate", "privkey.pem": "old key"} {
+		if err := os.WriteFile(filepath.Join(previousDir, name), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewSSLManager(SSLManagerConfig{
+		Enabled:  true,
+		CertPath: dir,
+		LetsEncrypt: LetsEncryptConfig{
+			Enabled:  true,
+			Email:    "test@example.com",
+			caDirURL: server.URL,
+		},
+	})
+	if err := m.IssueCertificate([]string{previousDomain}, []string{"new.example.test"}); err == nil {
+		t.Fatal("IssueCertificate should attempt ACME with the updated domain set")
+	}
+}
+
+func TestIssueCertificateDoesNotReplaceExternalCertificate(t *testing.T) {
+	dir := tempDir(t)
+	previousDomain := "external.example.test"
+	previousDir := filepath.Join(dir, "local", previousDomain)
+	if err := os.MkdirAll(previousDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, contents := range map[string]string{"cert.pem": "external certificate", "key.pem": "external key"} {
+		if err := os.WriteFile(filepath.Join(previousDir, name), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewSSLManager(SSLManagerConfig{
+		Enabled:  true,
+		CertPath: dir,
+		LetsEncrypt: LetsEncryptConfig{
+			Enabled: true,
+		},
+	})
+	if err := m.IssueCertificate([]string{previousDomain}, []string{"new.example.test"}); err != nil {
+		t.Fatalf("IssueCertificate with external certificate should not issue: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "letsencrypt", "new.example.test")); !os.IsNotExist(err) {
+		t.Fatalf("external certificate caused managed certificate creation, stat error: %v", err)
+	}
+}
+
 // TestGetTLSConfig_LetsEncryptEnabled verifies the Let's Encrypt issuance
 // path is exercised (ACME client construction against a hermetic local
 // directory endpoint) without ever contacting the real Let's Encrypt API.
