@@ -173,6 +173,75 @@ func TestDatabaseReplicaSyncReturnsWatermarkReadErrors(t *testing.T) {
 	}
 }
 
+func TestDatabaseReplicaSyncRollsBackRowsWithMetadata(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := primary.Exec(`INSERT INTO owners(id) VALUES(?)`, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(replica.close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("sync initial snapshot: %v", err)
+	}
+	var previousValue int
+	if err := replica.cache.QueryRow(`SELECT last_seen_at FROM owners WHERE id=?`, "owner-a").Scan(&previousValue); err != nil {
+		t.Fatal(err)
+	}
+	var previousSyncedAt string
+	if err := replica.cache.QueryRow(`SELECT synced_at FROM cache_meta WHERE table_name=?`, "owners").Scan(&previousSyncedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := primary.writeDB.ExecContext(ctx, `UPDATE owners SET last_seen_at=last_seen_at+1 WHERE id=?`, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := replica.cache.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_owner_metadata BEFORE UPDATE ON cache_meta WHEN OLD.table_name='owners' BEGIN SELECT RAISE(ABORT,'forced metadata failure'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := replica.sync(ctx); err == nil {
+		t.Fatal("sync succeeded despite the forced cache metadata failure")
+	}
+	var currentValue int
+	if err := replica.cache.QueryRow(`SELECT last_seen_at FROM owners WHERE id=?`, "owner-a").Scan(&currentValue); err != nil {
+		t.Fatal(err)
+	}
+	if currentValue != previousValue {
+		t.Fatalf("cached owner row changed to %d after a failed batch, want prior value %d", currentValue, previousValue)
+	}
+	var currentSyncedAt string
+	if err := replica.cache.QueryRow(`SELECT synced_at FROM cache_meta WHERE table_name=?`, "owners").Scan(&currentSyncedAt); err != nil {
+		t.Fatal(err)
+	}
+	if currentSyncedAt != previousSyncedAt {
+		t.Fatalf("owners metadata changed to %q after failed batch, want %q", currentSyncedAt, previousSyncedAt)
+	}
+	var previousTableSyncedAt string
+	if err := replica.cache.QueryRow(`SELECT synced_at FROM cache_meta WHERE table_name=?`, "scheduler_tasks").Scan(&previousTableSyncedAt); err != nil {
+		t.Fatalf("earlier table batch was not committed: %v", err)
+	}
+	var dirty int
+	if err := replica.cache.QueryRow(`SELECT dirty FROM cache_state WHERE id=1`).Scan(&dirty); err != nil {
+		t.Fatal(err)
+	}
+	if dirty != 1 || !replica.dirty.Load() {
+		t.Fatal("failed sync did not leave the mirror dirty")
+	}
+}
+
 func TestDatabaseReplicaRejectsInvalidCachePath(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
 	if err != nil {

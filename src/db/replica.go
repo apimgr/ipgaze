@@ -27,17 +27,17 @@ var replicaTables = []string{
 }
 
 type databaseReplica struct {
-	primary     *Store
-	cache       *Store
-	interval    time.Duration
-	maxAge      time.Duration
-	dirty       atomic.Bool
-	offline     atomic.Bool
-	started     atomic.Bool
-	stop        chan struct{}
-	done        chan struct{}
-	syncMu      sync.Mutex
-	closeOnce   sync.Once
+	primary   *Store
+	cache     *Store
+	interval  time.Duration
+	maxAge    time.Duration
+	dirty     atomic.Bool
+	offline   atomic.Bool
+	started   atomic.Bool
+	stop      chan struct{}
+	done      chan struct{}
+	syncMu    sync.Mutex
+	closeOnce sync.Once
 }
 
 func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir string, pool config.DatabasePoolConfig) (*databaseReplica, error) {
@@ -298,33 +298,28 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 		return fmt.Errorf("mark cache dirty before sync: %w", err)
 	}
 
-	for i := len(replicaTables) - 1; i >= 0; i-- {
-		table := replicaTables[i]
-		info := infos[table]
-		if info.updatedAt >= 0 {
-			continue
-		}
-		if err := r.deleteReplicaRows(ctx, table, info.primaryKeys, fullDeleteRows[table]); err != nil {
-			return fmt.Errorf("clear cached %s: %w", table, err)
-		}
-	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, table := range replicaTables {
 		info := infos[table]
-		if err := r.writeReplicaRows(ctx, table, info, remoteRows[table]); err != nil {
-			return fmt.Errorf("write cached %s rows: %w", table, err)
-		}
-		if len(info.primaryKeys) > 0 {
-			if err := r.deleteReplicaRows(ctx, table, info.primaryKeys, staleRows[table]); err != nil {
-				return fmt.Errorf("reconcile cached %s deletions: %w", table, err)
-			}
-		}
-		watermark := watermarks[table]
 		if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
+			if info.updatedAt < 0 {
+				if err := deleteReplicaRowsTx(ctx, tx, table, info.primaryKeys, fullDeleteRows[table]); err != nil {
+					return fmt.Errorf("clear cached rows: %w", err)
+				}
+			}
+			if err := writeReplicaRowsTx(ctx, tx, table, info, remoteRows[table]); err != nil {
+				return fmt.Errorf("write cached rows: %w", err)
+			}
+			if len(info.primaryKeys) > 0 {
+				if err := deleteReplicaRowsTx(ctx, tx, table, info.primaryKeys, staleRows[table]); err != nil {
+					return fmt.Errorf("reconcile cached deletions: %w", err)
+				}
+			}
+			watermark := watermarks[table]
 			_, err := tx.ExecContext(ctx, `INSERT INTO cache_meta(table_name,synced_at,watermark) VALUES(?,?,?) ON CONFLICT(table_name) DO UPDATE SET synced_at=excluded.synced_at,watermark=excluded.watermark`, table, now, watermark)
 			return err
 		}); err != nil {
-			return fmt.Errorf("update cache metadata for %s: %w", table, err)
+			return fmt.Errorf("apply cached %s batch: %w", table, err)
 		}
 	}
 	if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
@@ -349,7 +344,7 @@ func (r *databaseReplica) readWatermark(ctx context.Context, table string) (stri
 	return watermark, nil
 }
 
-func (r *databaseReplica) writeReplicaRows(ctx context.Context, table string, info replicaTableInfo, rows [][]any) error {
+func writeReplicaRowsTx(ctx context.Context, tx *sql.Tx, table string, info replicaTableInfo, rows [][]any) error {
 	if len(info.columns) == 0 || len(rows) == 0 {
 		return nil
 	}
@@ -376,30 +371,19 @@ func (r *databaseReplica) writeReplicaRows(ctx context.Context, table string, in
 			statement += `DO UPDATE SET ` + strings.Join(updateColumns, ",")
 		}
 	}
-	for start := 0; start < len(rows); start += 500 {
-		end := min(start+500, len(rows))
-		batch := rows[start:end]
-		if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
-			for _, row := range batch {
-				if _, err := tx.ExecContext(ctx, statement, row...); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
+	for _, row := range rows {
+		if _, err := tx.ExecContext(ctx, statement, row...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *databaseReplica) deleteReplicaRows(ctx context.Context, table string, primaryKeys []string, rows [][]any) error {
+func deleteReplicaRowsTx(ctx context.Context, tx *sql.Tx, table string, primaryKeys []string, rows [][]any) error {
 	if len(primaryKeys) == 0 {
 		if len(rows) == 0 {
-			return r.cache.Write(ctx, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `DELETE FROM `+table)
-				return err
-			})
+			_, err := tx.ExecContext(ctx, `DELETE FROM `+table)
+			return err
 		}
 		return fmt.Errorf("cannot delete rows from %s without primary keys", table)
 	}
@@ -412,17 +396,8 @@ func (r *databaseReplica) deleteReplicaRows(ctx context.Context, table string, p
 		conditions[i] = key + `=?`
 	}
 	statement := `DELETE FROM ` + table + ` WHERE ` + strings.Join(conditions, ` AND `)
-	for start := 0; start < len(rows); start += 500 {
-		end := min(start+500, len(rows))
-		batch := rows[start:end]
-		if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
-			for _, row := range batch {
-				if _, err := tx.ExecContext(ctx, statement, row...); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
+	for _, row := range rows {
+		if _, err := tx.ExecContext(ctx, statement, row...); err != nil {
 			return err
 		}
 	}
