@@ -1536,7 +1536,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if wasExpiring && renewErr == nil {
 					if certificateDomain, notAfter, ok := sslMgr.CertExpiry(domains); ok {
 						daysLeft := int(time.Until(notAfter).Hours() / 24)
-						if notAfter.After(preNotAfter.Add(24 * time.Hour)) {
+						renewed := notAfter.After(preNotAfter.Add(24 * time.Hour))
+						if renewed {
 							log.Printf("INFO SSL certificate renewed: domain=%s valid_until=%s", certificateDomain, notAfter.Format("2006-01-02"))
 						}
 						vars := map[string]string{
@@ -1550,6 +1551,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						if (daysLeft == 7 || daysLeft == 3 || daysLeft == 1) && cfg.Server.Notifications.Email.Events.SSLExpiring {
 							sendOperatorEmail(cfg, emailMgr, "ssl_expiring", vars)
 						}
+						sendSSLRenewedNotification(cfg, renewed, vars, func(template string, data map[string]string) bool {
+							return sendOperatorEmail(cfg, emailMgr, template, data)
+						})
 					}
 				}
 				return renewErr
@@ -8458,6 +8462,13 @@ func sendOperatorEmail(cfg *config.AppConfig, emailMgr *email.EmailManager, temp
 		return false
 	}
 	return true
+}
+
+func sendSSLRenewedNotification(cfg *config.AppConfig, renewed bool, vars map[string]string, send func(string, map[string]string) bool) bool {
+	if !renewed || cfg == nil || !cfg.Server.Notifications.Email.Events.SSLRenewed || send == nil {
+		return false
+	}
+	return send("ssl_renewed", vars)
 }
 
 func operatorEmailVars(cfg *config.AppConfig, vars map[string]string) map[string]string {

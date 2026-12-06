@@ -880,6 +880,36 @@ func TestCriticalTaskNotificationSuppressesSchedulerEmailOnlyAfterDelivery(t *te
 	}
 }
 
+func TestSSLRenewedNotificationRequiresRenewalAndConfiguration(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Notifications.Email.Events.SSLRenewed = true
+	vars := map[string]string{"certificate_domain": "example.test", "valid_until": "2030-01-01"}
+	calls := 0
+	send := func(template string, got map[string]string) bool {
+		calls++
+		if template != "ssl_renewed" {
+			t.Errorf("template = %q, want ssl_renewed", template)
+		}
+		if got["certificate_domain"] != vars["certificate_domain"] || got["valid_until"] != vars["valid_until"] {
+			t.Errorf("template variables = %v, want renewal details", got)
+		}
+		return true
+	}
+	if !sendSSLRenewedNotification(cfg, true, vars, send) {
+		t.Fatal("configured successful renewal was not sent")
+	}
+	if sendSSLRenewedNotification(cfg, false, vars, send) {
+		t.Fatal("notification sent without a successful renewal")
+	}
+	cfg.Server.Notifications.Email.Events.SSLRenewed = false
+	if sendSSLRenewedNotification(cfg, true, vars, send) {
+		t.Fatal("notification sent while disabled")
+	}
+	if calls != 1 {
+		t.Fatalf("send callback calls = %d, want 1", calls)
+	}
+}
+
 func TestCommandHelpIsDetectedBeforeMainFlagParsing(t *testing.T) {
 	tests := []struct {
 		args []string
