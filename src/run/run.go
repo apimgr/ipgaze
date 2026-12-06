@@ -1863,7 +1863,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if previousDailyErr != nil && !os.IsNotExist(previousDailyErr) {
 					return fmt.Errorf("backup_daily: read existing incremental: %w", previousDailyErr)
 				}
-				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB)}
+				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Server.Database.NormalizedDriver()}
 				if len(fulls) > 0 && backupBaseSupportsIncremental(fulls[0].path, cfg, dailyLayout) {
 					if err := maintenanceBackupAtWithSnapshot(cfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr); err != nil {
 						if notifyBackupFailed(cfg, emailMgr, projectName, err) {
@@ -1936,7 +1936,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if listErr != nil {
 					return fmt.Errorf("backup_hourly: list full backups: %w", listErr)
 				}
-				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB)}
+				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Server.Database.NormalizedDriver()}
 				if len(fulls) == 0 || !backupBaseSupportsIncremental(fulls[0].path, cfg, hourlyLayout) {
 					log.Println("scheduler: backup_hourly skipped: no compatible full backup exists yet")
 					return nil
@@ -6483,30 +6483,35 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 	encrypted := password != ""
 
 	layout := backupArchiveLayout{
-		configDir:   configDir,
-		dataDir:     dataDir,
-		dbDir:       dbDir,
-		cacheDBPath: configuredCacheDBPath(cfg, dbDir),
-		includeSSL:  includeSSL,
-		includeData: includeData,
+		configDir:    configDir,
+		dataDir:      dataDir,
+		dbDir:        dbDir,
+		cacheDBPath:  configuredCacheDBPath(cfg, dbDir),
+		sourceDriver: cfg.Server.Database.NormalizedDriver(),
+		includeSSL:   includeSSL,
+		includeData:  includeData,
 	}
 
 	// Build manifest before archiving. checksum and contents are filled in by
 	// buildBackupArchive from what this layout actually includes.
 	now := snapshotAt.UTC()
 	manifest := map[string]interface{}{
-		"version":     Version,
-		"created_at":  now.Format(time.RFC3339),
-		"snapshot_at": now.Format(time.RFC3339Nano),
-		"created_by":  "scheduler",
-		"app_version": Version,
-		"encrypted":   encrypted,
+		"version":       Version,
+		"created_at":    now.Format(time.RFC3339),
+		"snapshot_at":   now.Format(time.RFC3339Nano),
+		"created_by":    "scheduler",
+		"app_version":   Version,
+		"encrypted":     encrypted,
+		"source_driver": strings.ToLower(cfg.Server.Database.NormalizedDriver()),
 		"required_secrets": []string{
 			string(security.SecretInstallationSecret),
 			string(security.SecretCookieSigningKey),
 			string(security.SecretCSRFTokenSecret),
 			"server.security.encryption_key",
 		},
+	}
+	if sourceDriver := strings.ToLower(cfg.Server.Database.NormalizedDriver()); sourceDriver != "sqlite" {
+		log.Printf("INFO backup: database driver %s is backed up by its provider; local mirror excluded", sourceDriver)
 	}
 	if interactive {
 		manifest["created_by"] = "operator"
@@ -6689,7 +6694,7 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 	if err := conn.Close(); err != nil {
 		return nil, fmt.Errorf("close database after secret initialization: %w", err)
 	}
-	layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), includeSSL: includeSSL, includeData: includeData}
+	layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Server.Database.NormalizedDriver(), includeSSL: includeSSL, includeData: includeData}
 	if cfg.Server.Database.NormalizedDriver() == "sqlite" {
 		dbSnapshotDir := filepath.Join(tmpDir, "db")
 		if err := os.MkdirAll(dbSnapshotDir, 0o700); err != nil {
@@ -6732,57 +6737,6 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 			return nil, fmt.Errorf("close SQLite snapshot after app secrets export: %w", closeErr)
 		}
 		layout.dbDir = dbSnapshotDir
-	} else if cfg.Server.Database.NormalizedDriver() == "libsql" {
-		layout.dbDir = filepath.Join(tmpDir, "no-local-database")
-		cachePath := strings.TrimSpace(cfg.Server.Database.Cache.Path)
-		if cachePath == "" {
-			cachePath = filepath.Join(dbDir, "cache.db")
-		} else if !filepath.IsAbs(cachePath) {
-			cachePath = filepath.Join(dbDir, cachePath)
-		}
-		if _, statErr := os.Stat(cachePath); statErr == nil {
-			dbSnapshotDir := filepath.Join(tmpDir, "db")
-			if err := os.MkdirAll(dbSnapshotDir, 0o700); err != nil {
-				return nil, fmt.Errorf("create cache snapshot directory: %w", err)
-			}
-			cacheStore, err := db.OpenSQLite(cachePath)
-			if err != nil {
-				return nil, fmt.Errorf("open local SQLite cache for snapshot: %w", err)
-			}
-			snapshotDB := filepath.Join(dbSnapshotDir, "server.db")
-			snapshotCtx, cancelSnapshot := context.WithTimeout(context.Background(), 60*time.Second)
-			err = cacheStore.VacuumInto(snapshotCtx, snapshotDB)
-			cancelSnapshot()
-			closeErr := cacheStore.Close()
-			if err != nil {
-				return nil, fmt.Errorf("create local cache snapshot: %w", err)
-			}
-			if closeErr != nil {
-				return nil, fmt.Errorf("close local cache after snapshot: %w", closeErr)
-			}
-			if err := os.Chmod(snapshotDB, 0o600); err != nil {
-				return nil, fmt.Errorf("secure local cache snapshot: %w", err)
-			}
-			snapshotStore, err := db.OpenSQLite(snapshotDB)
-			if err != nil {
-				return nil, fmt.Errorf("open local cache snapshot for secrets: %w", err)
-			}
-			var secretRows []backupSecretRecord
-			if err := json.Unmarshal(appSecrets, &secretRows); err != nil {
-				_ = snapshotStore.Close()
-				return nil, fmt.Errorf("parse app secrets for local cache snapshot: %w", err)
-			}
-			if err := importBackupAppSecrets(snapshotStore, secretRows); err != nil {
-				_ = snapshotStore.Close()
-				return nil, fmt.Errorf("include app secrets in local cache snapshot: %w", err)
-			}
-			if err := snapshotStore.Close(); err != nil {
-				return nil, fmt.Errorf("close local cache snapshot: %w", err)
-			}
-			layout.dbDir = dbSnapshotDir
-		} else if !os.IsNotExist(statErr) {
-			return nil, fmt.Errorf("inspect local SQLite cache: %w", statErr)
-		}
 	}
 	files, err := collectBackupFiles(layout)
 	if err != nil {
@@ -6983,9 +6937,17 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 		}
 	}
 
-	// Check 7: database integrity — find every .db and run SQLite integrity_check.
+	// Check 7: database integrity — check every archived SQLite file, when present.
+	if err := verifyBackupDatabaseIntegrity(tmpDir, manifest); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func verifyBackupDatabaseIntegrity(root string, manifest map[string]interface{}) error {
 	var dbFiles []string
-	err = filepath.Walk(tmpDir, func(p string, fi os.FileInfo, e error) error {
+	err := filepath.Walk(root, func(p string, fi os.FileInfo, e error) error {
 		if e != nil {
 			return e
 		}
@@ -6997,7 +6959,7 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 	if err != nil {
 		return fmt.Errorf("check 7 (db integrity): walk error: %w", err)
 	}
-	if len(dbFiles) == 0 {
+	if len(dbFiles) == 0 && backupManifestListsContent(manifest, "server.db") {
 		return fmt.Errorf("check 7 (db integrity): backup contains no database file")
 	}
 	for _, dbFile := range dbFiles {
@@ -7022,6 +6984,19 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 	}
 
 	return nil
+}
+
+func backupManifestListsContent(manifest map[string]interface{}, expected string) bool {
+	contents, ok := manifest["contents"].([]interface{})
+	if !ok {
+		return false
+	}
+	for _, content := range contents {
+		if content == expected {
+			return true
+		}
+	}
+	return false
 }
 
 func decryptBackupPayload(backupFile string, raw []byte, password string) ([]byte, error) {
@@ -7146,6 +7121,31 @@ func readBackupManifest(archiveBytes []byte) (map[string]interface{}, error) {
 	return nil, errors.New("manifest.json is missing")
 }
 
+func backupManifestSourceDriver(manifest map[string]interface{}) string {
+	if value, exists := manifest["source_driver"]; exists {
+		driver, ok := value.(string)
+		if !ok {
+			return ""
+		}
+		switch strings.ToLower(strings.TrimSpace(driver)) {
+		case "sqlite", "postgres", "mysql", "mariadb", "libsql", "mssql":
+			return strings.ToLower(strings.TrimSpace(driver))
+		default:
+			return ""
+		}
+	}
+	contents, ok := manifest["contents"].([]interface{})
+	if !ok {
+		return ""
+	}
+	for _, entry := range contents {
+		if entry == "server.db" {
+			return "sqlite"
+		}
+	}
+	return ""
+}
+
 func validateRestoredBackupSecrets(configDir, dbDir string, cfg *config.AppConfig) error {
 	if cfg == nil {
 		loaded, err := config.LoadConfigFromFile(filepath.Join(configDir, "server.yml"))
@@ -7235,6 +7235,29 @@ func importBackupAppSecrets(store *db.Store, secrets []backupSecretRecord) error
 		}
 		return nil
 	})
+}
+
+func importBackupAppSecretsIfAbsent(store *db.Store, secrets []backupSecretRecord) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	imported := false
+	err := store.Write(ctx, func(tx *sql.Tx) error {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_secrets`).Scan(&count); err != nil {
+			return err
+		}
+		if count != 0 {
+			return nil
+		}
+		for _, secret := range secrets {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name, value, updated_at) VALUES(?, ?, ?) ON CONFLICT(name) DO NOTHING`, secret.Name, secret.Value, secret.UpdatedAt); err != nil {
+				return err
+			}
+		}
+		imported = true
+		return nil
+	})
+	return imported, err
 }
 
 // maintenanceRestore unpacks a backup archive and replaces configDir, dbDir,
@@ -7364,14 +7387,20 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: incremental base file manifest invalid: %v", fileErr)
 			os.Exit(exIoErr)
 		}
-		baseLayout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), includeSSL: true, includeData: true}
+		baseLayout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Server.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 		if verifyErr := verifyBackupWithLimits(basePath, backupPassword, baseLayout, restoreLimits); verifyErr != nil {
 			log.Printf("Restore: incremental base verification failed: %v", verifyErr)
 			os.Exit(exIoErr)
 		}
 	}
+	sourceDriver := backupManifestSourceDriver(manifest)
+	if sourceDriver == "" && backupType == "incremental" {
+		if baseManifest, readErr := readBackupManifest(baseArchiveBytes); readErr == nil {
+			sourceDriver = backupManifestSourceDriver(baseManifest)
+		}
+	}
 	if backupType == "incremental" || manifest["type"] == "full" {
-		layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), includeSSL: true, includeData: true}
+		layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Server.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 		if verifyErr := verifyBackupWithLimits(backupFile, backupPassword, layout, restoreLimits); verifyErr != nil {
 			log.Printf("Restore: backup verification failed: %v", verifyErr)
 			os.Exit(exIoErr)
@@ -7451,6 +7480,12 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		cleanupTempDir()
 		os.Exit(exIoErr)
 	}
+	restoredConfig, loadErr := config.LoadConfigFromFile(filepath.Join(extractedConfig, "server.yml"))
+	if loadErr != nil {
+		log.Printf("Restore: load restored server.yml: %v", loadErr)
+		cleanupTempDir()
+		os.Exit(exIoErr)
+	}
 	if _, err := os.Stat(extractedConfig); err == nil {
 		if err := restoreBackupOperatorToken(extractedConfig, targetOperatorToken); err != nil {
 			log.Printf("Restore: preserve target operator token: %v", err)
@@ -7491,8 +7526,19 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	// New archives carry the database in a fixed top-level "db" entry. Older
 	// archives nested server.db under data/db, so restore that one file through
 	// the live database target before replacing the rest of data/.
+	remoteTarget := restoredConfig.Server.Database.NormalizedDriver() != "sqlite"
+	seedDatabasePath := ""
 	dbRestored := false
-	if regularDatabaseFile(filepath.Join(extractedDB, "server.db")) {
+	archiveDatabasePath := filepath.Join(extractedDB, "server.db")
+	if regularDatabaseFile(archiveDatabasePath) && remoteTarget && sourceDriver == "sqlite" {
+		seedDatabasePath = filepath.Join(tmpDir, "sqlite-seed.db")
+		if err := restoreCopyFile(archiveDatabasePath, seedDatabasePath, 0o600); err != nil {
+			log.Printf("Restore: stage SQLite database for remote seeding: %v", err)
+			cleanupTempDir()
+			os.Exit(exIoErr)
+		}
+		dbRestored = true
+	} else if regularDatabaseFile(archiveDatabasePath) && !remoteTarget {
 		var restoreErr error
 		if legacyDatabase {
 			restoreErr = restoreLegacyDatabaseFile(filepath.Join(extractedDB, "server.db"), dbDir)
@@ -7537,16 +7583,9 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	} else {
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_data_missing"))
 	}
-	restoredConfig := cfg
-	if loadedConfig, loadErr := config.LoadConfigFromFile(filepath.Join(configDir, "server.yml")); loadErr == nil {
-		restoredConfig = loadedConfig
-	} else {
-		log.Printf("Restore: load restored server.yml: %v", loadErr)
-	}
 	if conn, openErr := openMaintenanceDB(restoredConfig, dirs); openErr == nil {
-		if restoredConfig.Server.Database.NormalizedDriver() == "libsql" {
-			snapshotDB := filepath.Join(dirs.DB, "server.db")
-			if fileExists(snapshotDB) {
+		if remoteTarget {
+			if sourceDriver == "sqlite" && fileExists(seedDatabasePath) {
 				hasData, dataErr := remoteDatabaseHasData(conn)
 				if dataErr != nil {
 					log.Printf("Restore: inspect remote database before seeding: %v", dataErr)
@@ -7555,14 +7594,14 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 				}
 				if !hasData {
 					seedCtx, cancelSeed := context.WithTimeout(context.Background(), 30*time.Minute)
-					seedErr := conn.SeedFromSQLite(seedCtx, snapshotDB)
+					seedErr := conn.SeedFromSQLite(seedCtx, seedDatabasePath)
 					cancelSeed()
 					if seedErr != nil {
-						log.Printf("Restore: seed empty remote database from server.db: %v", seedErr)
+						log.Printf("Restore: seed empty remote database from SQLite-source archive: %v", seedErr)
 						_ = conn.Close()
 						os.Exit(exIoErr)
 					}
-					log.Printf("Restore: seeded empty remote database from server.db")
+					log.Printf("Restore: seeded empty remote database from SQLite-source archive")
 				}
 			}
 		}
@@ -7570,6 +7609,15 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: read app_secrets.json: %v", secretErr)
 			_ = conn.Close()
 			os.Exit(exIoErr)
+		} else if remoteTarget {
+			imported, importErr := importBackupAppSecretsIfAbsent(conn, secrets)
+			if importErr != nil {
+				log.Printf("Restore: import app_secrets.json: %v", importErr)
+				_ = conn.Close()
+				os.Exit(exIoErr)
+			} else if !imported {
+				log.Printf("Restore: kept existing remote app_secrets rows")
+			}
 		} else if secretErr = importBackupAppSecrets(conn, secrets); secretErr != nil {
 			log.Printf("Restore: import app_secrets.json: %v", secretErr)
 			_ = conn.Close()
@@ -7737,7 +7785,7 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 			return err
 		}
 	}
-	liveLayout := backupArchiveLayout{configDir: configDir, dataDir: dirs.Data, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), includeSSL: true, includeData: true}
+	liveLayout := backupArchiveLayout{configDir: configDir, dataDir: dirs.Data, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Server.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 	failures := make([]error, 0, 4)
 	if verifyErr := verifyBackup(archivePath, password, liveLayout); verifyErr != nil {
 		printBackupTestResult("Archive integrity, manifest, checksum, and extraction", "fail", verifyErr)

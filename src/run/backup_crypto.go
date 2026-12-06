@@ -262,14 +262,15 @@ func resolveBackupEncryptionPassword(cfg *config.AppConfig, interactive bool) (s
 // includes. Per AI.md PART 21, backups are non-credential by default: the
 // secrets.yml copy blanks the host token and backup password, SSL private keys
 // and the full data directory are excluded unless --include-ssl / --include-data
-// is set, while server.yml, server.db, template/, and theme/ are always included.
+// is set, and a local server.db is included only for the SQLite driver.
 type backupArchiveLayout struct {
-	configDir   string
-	dataDir     string
-	dbDir       string
-	cacheDBPath string
-	includeSSL  bool
-	includeData bool
+	configDir    string
+	dataDir      string
+	dbDir        string
+	cacheDBPath  string
+	sourceDriver string
+	includeSSL   bool
+	includeData  bool
 }
 
 // backupFileRecord describes one regular file in a full or incremental
@@ -409,14 +410,22 @@ func collectConnectionTLSPaths(node *yaml.Node, prefix string, paths *[]string) 
 	}
 }
 
-// dataExcludes returns subtrees of dataDir to skip when hashing/archiving it:
-// dbDir's subtree, if it happens to be nested under dataDir on this
-// platform, so the db/ archive entry is never duplicated.
+// dataExcludes returns runtime database files and subtrees to skip when
+// hashing or archiving dataDir.
 func (l backupArchiveLayout) dataExcludes() []string {
+	var excludes []string
 	if l.dbNestedInData() {
-		return []string{l.dbDir}
+		excludes = append(excludes, l.dbDir)
 	}
-	return nil
+	if l.isRemoteDatabase() && isUnderDir(l.cacheDBPath, l.dataDir) {
+		excludes = append(excludes,
+			l.cacheDBPath,
+			l.cacheDBPath+"-wal",
+			l.cacheDBPath+"-shm",
+			l.cacheDBPath+"-journal",
+		)
+	}
+	return excludes
 }
 
 // isUnderDir reports whether path equals dir or is nested inside it.
@@ -467,7 +476,7 @@ func backupArchiveContents(layout backupArchiveLayout) []string {
 	if dirExists(dropInDir) {
 		contents = append(contents, filepath.Base(dropInDir)+"/")
 	}
-	if fileExists(filepath.Join(layout.dbDir, "server.db")) || (layout.cacheDBPath != "" && fileExists(layout.cacheDBPath)) {
+	if !layout.isRemoteDatabase() && fileExists(filepath.Join(layout.dbDir, "server.db")) {
 		contents = append(contents, "server.db")
 	}
 	if dirExists(filepath.Join(layout.configDir, "template")) {
@@ -493,9 +502,32 @@ func backupArchiveContents(layout backupArchiveLayout) []string {
 	return contents
 }
 
+func (layout backupArchiveLayout) isRemoteDatabase() bool {
+	driver := strings.ToLower(strings.TrimSpace(layout.sourceDriver))
+	if driver != "" {
+		return driver != "sqlite"
+	}
+	return layout.cacheDBPath != ""
+}
+
+func ensureBackupSourceDriver(manifest map[string]interface{}, layout backupArchiveLayout) {
+	if _, ok := manifest["source_driver"]; ok {
+		return
+	}
+	driver := strings.ToLower(strings.TrimSpace(layout.sourceDriver))
+	if driver == "" {
+		if layout.isRemoteDatabase() {
+			driver = "libsql"
+		} else {
+			driver = "sqlite"
+		}
+	}
+	manifest["source_driver"] = driver
+}
+
 // computeBackupContentChecksum returns the "sha256:<hex>" digest of every
-// file this layout includes: configDir (minus ssl/ unless included), dbDir
-// (always), then dataDir (minus dbDir's subtree) if includeData. Used both to
+// file this layout includes: configDir (minus ssl/ unless included), local
+// SQLite dbDir, then dataDir (minus dbDir's subtree) if includeData. Used both to
 // populate manifest.json's checksum field at backup time and to re-verify
 // content integrity after extraction (AI.md PART 21 verification: "Checksum
 // valid").
@@ -588,8 +620,10 @@ func collectBackupFiles(layout backupArchiveLayout) ([]backupFileRecord, error) 
 			})
 		}
 	}
-	if err := walk(layout.dbDir, "db"); err != nil {
-		return nil, err
+	if !layout.isRemoteDatabase() {
+		if err := walk(layout.dbDir, "db"); err != nil {
+			return nil, err
+		}
 	}
 	if layout.includeData {
 		if err := walk(layout.dataDir, filepath.Base(layout.dataDir), layout.dataExcludes()...); err != nil {
@@ -748,6 +782,7 @@ func buildBackupArchive(manifest map[string]interface{}, layout backupArchiveLay
 }
 
 func buildBackupArchiveFromFiles(manifest map[string]interface{}, layout backupArchiveLayout, files []backupFileRecord) ([]byte, error) {
+	ensureBackupSourceDriver(manifest, layout)
 	checksum := checksumBackupFiles(files)
 	manifest["checksum"] = checksum
 	manifest["sha256"] = checksum
@@ -762,6 +797,7 @@ func buildBackupArchiveFromFiles(manifest map[string]interface{}, layout backupA
 }
 
 func buildIncrementalBackupArchiveFromFiles(manifest map[string]interface{}, current []backupFileRecord, baseArchiveBytes []byte, baseName, baseSHA256 string, layout backupArchiveLayout) ([]byte, error) {
+	ensureBackupSourceDriver(manifest, layout)
 	baseManifest, err := readBackupManifest(baseArchiveBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read base manifest: %w", err)

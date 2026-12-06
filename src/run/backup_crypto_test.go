@@ -647,6 +647,111 @@ func TestBuildBackupArchive_MissingDirsSkipped(t *testing.T) {
 	}
 }
 
+func TestRemoteBackupExcludesLocalMirrorAndRecordsSourceDriver(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dbDir := filepath.Join(root, "db")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, contents := range map[string]string{"server.db": "stale local database", "cache.db": "remote replica"} {
+		if err := os.WriteFile(filepath.Join(dbDir, name), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	layout := backupArchiveLayout{
+		configDir:    configDir,
+		dbDir:        dbDir,
+		cacheDBPath:  filepath.Join(dbDir, "cache.db"),
+		sourceDriver: "libsql",
+	}
+	files, err := collectBackupFiles(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("remote backup files = %#v, want no local database files", files)
+	}
+	if contents := backupArchiveContents(layout); containsBackupContent(contents, "server.db") {
+		t.Fatalf("remote backup contents include server.db: %#v", contents)
+	}
+	archive, err := buildBackupArchiveFromFiles(map[string]interface{}{}, layout, []backupFileRecord{
+		backupRecord("app_secrets.json", []byte("[]")),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := readBackupManifest(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := manifest["source_driver"]; got != "libsql" {
+		t.Fatalf("source_driver = %#v, want libsql", got)
+	}
+}
+
+func TestRemoteBackupExcludesCacheSidecarsFromIncludedData(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	cacheDir := filepath.Join(dataDir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cachePath := filepath.Join(cacheDir, "cache.db")
+	for name, contents := range map[string]string{
+		"cache.db":         "mirror",
+		"cache.db-wal":     "wal",
+		"cache.db-shm":     "shm",
+		"cache.db-journal": "journal",
+		"keep.txt":         "user data",
+	} {
+		path := filepath.Join(cacheDir, name)
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	layout := backupArchiveLayout{
+		dataDir:      dataDir,
+		dbDir:        filepath.Join(root, "db"),
+		cacheDBPath:  cachePath,
+		sourceDriver: "libsql",
+		includeData:  true,
+	}
+	files, err := collectBackupFiles(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Path != "data/cache/keep.txt" {
+		t.Fatalf("remote backup data files = %#v, want only data/cache/keep.txt", files)
+	}
+}
+
+func TestVerifyBackupDatabaseIntegrityHonorsArchivedContents(t *testing.T) {
+	root := t.TempDir()
+	if err := verifyBackupDatabaseIntegrity(root, map[string]interface{}{
+		"contents": []interface{}{"app_secrets.json"},
+	}); err != nil {
+		t.Fatalf("remote archive without local database failed integrity check: %v", err)
+	}
+	if err := verifyBackupDatabaseIntegrity(root, map[string]interface{}{
+		"contents": []interface{}{"app_secrets.json", "server.db"},
+	}); err == nil {
+		t.Fatal("SQLite archive missing its declared server.db passed integrity check")
+	}
+}
+
+func containsBackupContent(contents []string, target string) bool {
+	for _, content := range contents {
+		if content == target {
+			return true
+		}
+	}
+	return false
+}
+
 func TestExtractBackupArchive_EncryptedRoundTrip(t *testing.T) {
 	srcDir := t.TempDir()
 	configDir := filepath.Join(srcDir, "config")

@@ -4,7 +4,80 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/apimgr/ipgaze/src/db"
 )
+
+func TestBackupManifestSourceDriverLegacyFallback(t *testing.T) {
+	if got := backupManifestSourceDriver(map[string]interface{}{"contents": []interface{}{"app_secrets.json", "server.db"}}); got != "sqlite" {
+		t.Fatalf("legacy source driver = %q, want sqlite", got)
+	}
+	if got := backupManifestSourceDriver(map[string]interface{}{"contents": []interface{}{"app_secrets.json"}}); got != "" {
+		t.Fatalf("remote legacy source driver = %q, want unknown", got)
+	}
+	if got := backupManifestSourceDriver(map[string]interface{}{"source_driver": "libsql", "contents": []interface{}{"server.db"}}); got != "libsql" {
+		t.Fatalf("explicit source driver = %q, want libsql", got)
+	}
+	if got := backupManifestSourceDriver(map[string]interface{}{"source_driver": "unknown", "contents": []interface{}{"server.db"}}); got != "" {
+		t.Fatalf("invalid explicit source driver = %q, want unknown", got)
+	}
+}
+
+func TestImportBackupAppSecretsIfAbsentKeepsExistingRows(t *testing.T) {
+	store, err := db.OpenSQLite(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := db.EnsureSchema(store); err != nil {
+		t.Fatal(err)
+	}
+	current := []backupSecretRecord{{Name: "installation_secret", Value: "live", UpdatedAt: "2026-01-01T00:00:00Z"}}
+	if err := importBackupAppSecrets(store, current); err != nil {
+		t.Fatal(err)
+	}
+	archive := []backupSecretRecord{{Name: "installation_secret", Value: "archive", UpdatedAt: "2025-01-01T00:00:00Z"}}
+	imported, err := importBackupAppSecretsIfAbsent(store, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imported {
+		t.Fatal("existing app_secrets rows were replaced")
+	}
+	var got string
+	if err := store.QueryRowContext(t.Context(), `SELECT value FROM app_secrets WHERE name = ?`, "installation_secret").Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != "live" {
+		t.Fatalf("installation_secret = %q, want live", got)
+	}
+}
+
+func TestImportBackupAppSecretsIfAbsentImportsEmptyTable(t *testing.T) {
+	store, err := db.OpenSQLite(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := db.EnsureSchema(store); err != nil {
+		t.Fatal(err)
+	}
+	archive := []backupSecretRecord{{Name: "installation_secret", Value: "archive", UpdatedAt: "2025-01-01T00:00:00Z"}}
+	imported, err := importBackupAppSecretsIfAbsent(store, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !imported {
+		t.Fatal("empty app_secrets table was not initialized from the archive")
+	}
+	var got string
+	if err := store.QueryRowContext(t.Context(), `SELECT value FROM app_secrets WHERE name = ?`, "installation_secret").Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != "archive" {
+		t.Fatalf("installation_secret = %q, want archive", got)
+	}
+}
 
 func TestRestoredDatabaseSourcePrefersTopLevelAndFindsLegacyDataDatabase(t *testing.T) {
 	root := t.TempDir()
