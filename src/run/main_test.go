@@ -22,6 +22,7 @@ import (
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/scheduler"
+	"github.com/apimgr/ipgaze/src/updater"
 )
 
 func TestRuntimeLogWriterKeepsNormalActivityOffConsole(t *testing.T) {
@@ -55,6 +56,24 @@ func TestMaintenanceUsageErrorOutputIncludesHintAndOnlyFirstUsageLine(t *testing
 	want := "Usage: ipgaze command\nAvailable: one, two\nRun ipgaze --help for usage."
 	if got != want {
 		t.Fatalf("maintenanceUsageErrorOutput() = %q, want %q", got, want)
+	}
+}
+
+func TestUpdateRollbackEmailVarsUseTemplateVariablesAndIncludeBothVersions(t *testing.T) {
+	vars := updateRollbackEmailVars(&updater.UpdateRollback{
+		PreviousVersion:  "1.2.3",
+		AttemptedVersion: "1.2.4",
+		FailureStage:     "rollback",
+		Reason:           "restore_failed",
+	})
+	if vars["version"] != "1.2.4" || vars["stage"] != "replace" {
+		t.Fatalf("update_failed template variables = %#v, want attempted version and replace stage", vars)
+	}
+	if vars["reason"] != "previous_version=1.2.3; failure_stage=rollback; reason=restore_failed" {
+		t.Fatalf("update_failed reason = %q, want both versions and failure details", vars["reason"])
+	}
+	if len(vars) != 3 {
+		t.Fatalf("update_failed variables = %#v, want only the documented template variables", vars)
 	}
 }
 

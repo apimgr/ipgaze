@@ -431,9 +431,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		} else {
 			recoveredUpdate, recoveryErr := updater.RecoverPendingUpdate(dataDirPath, Version)
 			if recoveryErr != nil {
-				return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("recover pending update: %w", recoveryErr)}
-			}
-			if recoveredUpdate {
+				reportStartupUpdateRecoveryFailure(dirs.Logs, dirs.Config, dataDirPath, runtimeCfg.App, recoveryErr)
+				return &ExitCodeError{Code: exSoftware, Err: errors.New("pending update recovery failed; server startup stopped for manual recovery")}
+			} else if recoveredUpdate {
 				return nil
 			}
 		}
@@ -1176,37 +1176,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	var databaseDegradedSince time.Time
 	databaseLastError := "remote database is unreachable"
 	databaseStateEvents := make(chan db.DatabaseStateEvent, 16)
-	smtpCfg := smtpConfigFromAppConfig(cfg)
-	var emailMgr *email.EmailManager
-	if smtpCfg.From == "" {
-		if strings.TrimSpace(cfg.Server.Notifications.Email.From.Email) == "" && applicationFQDN(cfg) == "" {
-			log.Println("Warning: email.configured=false: FQDN unresolved; no email will be sent")
-		} else {
-			log.Println("Warning: email.configured=false: sender address is empty; no email will be sent")
-		}
-	} else {
-		if smtpCfg.Host == "" {
-			fqdn := applicationFQDN(cfg)
-			globalIPv4, _ := netutil.FetchPublicIP()
-			if probe, probErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probErr == nil {
-				smtpCfg.Host = probe.Host
-				smtpCfg.Port = probe.Port
-				log.Printf("email: auto-detected SMTP at %s:%d", probe.Host, probe.Port)
-			}
-		}
-		if smtpCfg.Host != "" {
-			if connErr := email.TestConnection(smtpCfg); connErr == nil {
-				smtpCfg.Enabled = true
-				log.Printf("email.configured=true smtp=%s:%d", smtpCfg.Host, smtpCfg.Port)
-			} else {
-				log.Printf("Warning: email.configured=false: SMTP test failed: %v", connErr)
-			}
-		} else {
-			log.Println("Warning: email.configured=false: no SMTP server found")
-		}
-	}
-	emailMgr = email.NewEmailManager(smtpCfg, configDir)
-	emailMgr.SetTemplateGlobals(operatorEmailVars(cfg, nil))
+	emailMgr, smtpCfg := configuredEmailManager(cfg, configDir)
 	applyDatabaseState := func(event db.DatabaseStateEvent) {
 		currentCfg := config.Get()
 		if currentCfg == nil {
@@ -1358,30 +1328,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if rollback, rollbackErr := updater.TakeUpdateRollback(dataDirPath); rollbackErr != nil {
 		log.Printf("Warning: could not read update rollback result: %v", rollbackErr)
 	} else if rollback != nil {
-		fields := map[string]any{
-			"previous_version":  rollback.PreviousVersion,
-			"attempted_version": rollback.AttemptedVersion,
-			"failure_stage":     rollback.FailureStage,
-			"reason":            rollback.Reason,
-		}
-		if logMgr != nil {
-			logMgr.WriteAuditEvent("", "update.rollback_started", "update", "warn", "success", "", fields)
-			resultEvent := "update.rolled_back"
-			result := "success"
-			if rollback.RollbackFailed {
-				resultEvent = "update.rollback_failed"
-				result = "failure"
-			}
-			logMgr.WriteAuditEvent("", resultEvent, "update", "error", result, "", fields)
-		}
-		if emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
-			sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
-				"app_name": projectName, "app_url": cfg.Server.BaseURL,
-				"current_version": rollback.PreviousVersion,
-				"new_version":     rollback.AttemptedVersion,
-				"error":           rollback.FailureStage + ": " + rollback.Reason,
-			})
-		}
+		reportUpdateRollback(rollback, cfg, emailMgr, logMgr)
 	}
 	if installedUpdate, takeErr := updater.TakeInstalledUpdate(dataDirPath); takeErr != nil {
 		log.Printf("Warning: could not read installed update notification: %v", takeErr)
@@ -1394,7 +1341,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			"current_version": Version, "error": startupUpdateErr.Error(),
 		})
 	}
-
 	var updateRestartRequested atomic.Bool
 	var gracefulShutdownRequested atomic.Bool
 	restartRequests := make(chan struct{}, 1)
@@ -8417,6 +8363,43 @@ func smtpConfigFromAppConfig(cfg *config.AppConfig) email.SMTPConfig {
 	return smtpCfg
 }
 
+func configuredEmailManager(cfg *config.AppConfig, configDir string) (*email.EmailManager, email.SMTPConfig) {
+	if cfg == nil {
+		return nil, email.SMTPConfig{}
+	}
+	smtpCfg := smtpConfigFromAppConfig(cfg)
+	if smtpCfg.From == "" {
+		if strings.TrimSpace(cfg.Server.Notifications.Email.From.Email) == "" && applicationFQDN(cfg) == "" {
+			log.Println("Warning: email.configured=false: FQDN unresolved; no email will be sent")
+		} else {
+			log.Println("Warning: email.configured=false: sender address is empty; no email will be sent")
+		}
+	} else {
+		if smtpCfg.Host == "" {
+			fqdn := applicationFQDN(cfg)
+			globalIPv4, _ := netutil.FetchPublicIP()
+			if probe, probErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probErr == nil {
+				smtpCfg.Host = probe.Host
+				smtpCfg.Port = probe.Port
+				log.Printf("email: auto-detected SMTP at %s:%d", probe.Host, probe.Port)
+			}
+		}
+		if smtpCfg.Host != "" {
+			if connErr := email.TestConnection(smtpCfg); connErr == nil {
+				smtpCfg.Enabled = true
+				log.Printf("email.configured=true smtp=%s:%d", smtpCfg.Host, smtpCfg.Port)
+			} else {
+				log.Printf("Warning: email.configured=false: SMTP test failed: %v", connErr)
+			}
+		} else {
+			log.Println("Warning: email.configured=false: no SMTP server found")
+		}
+	}
+	emailMgr := email.NewEmailManager(smtpCfg, configDir)
+	emailMgr.SetTemplateGlobals(operatorEmailVars(cfg, nil))
+	return emailMgr, smtpCfg
+}
+
 func smtpDefaultFromAddress(configured, fqdn string) string {
 	if configured = strings.TrimSpace(configured); configured != "" {
 		return configured
@@ -8476,6 +8459,90 @@ func reportInstalledUpdate(update *updater.InstalledUpdate, cfg *config.AppConfi
 			"previous_version": update.PreviousVersion,
 			"new_version":      update.NewVersion,
 			"time":             time.Now().Format(time.RFC3339),
+		})
+	}
+}
+
+func reportUpdateRollback(rollback *updater.UpdateRollback, cfg *config.AppConfig, emailMgr *email.EmailManager, logMgr *applog.Manager) {
+	if rollback == nil {
+		return
+	}
+	fields := map[string]any{
+		"previous_version":  rollback.PreviousVersion,
+		"attempted_version": rollback.AttemptedVersion,
+		"failure_stage":     rollback.FailureStage,
+		"reason":            rollback.Reason,
+	}
+	if logMgr != nil {
+		logMgr.WriteAuditEvent("", "update.rollback_started", "update", "warn", "success", "", fields)
+		resultEvent := "update.rolled_back"
+		result := "success"
+		if rollback.RollbackFailed {
+			resultEvent = "update.rollback_failed"
+			result = "failure"
+		}
+		logMgr.WriteAuditEvent("", resultEvent, "update", "error", result, "", fields)
+	}
+	if cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
+		sendOperatorEmail(cfg, emailMgr, "update_failed", updateRollbackEmailVars(rollback))
+	}
+}
+
+func updateRollbackEmailVars(rollback *updater.UpdateRollback) map[string]string {
+	if rollback == nil {
+		return nil
+	}
+	return map[string]string{
+		"version": rollback.AttemptedVersion,
+		"stage":   "replace",
+		"reason":  "previous_version=" + rollback.PreviousVersion + "; failure_stage=" + rollback.FailureStage + "; reason=" + rollback.Reason,
+	}
+}
+
+func reportStartupUpdateRecoveryFailure(logDir, configDir, dataDir string, cfg *config.AppConfig, recoveryErr error) {
+	log.Printf("pending update recovery failed; manual recovery is required: %v", recoveryErr)
+	if cfg == nil {
+		return
+	}
+	systemMode := paths.StartedElevated()
+	auditPermissionsSystemMode.Store(systemMode)
+	serviceUID := -1
+	if systemMode {
+		if serviceUser, lookupErr := user.Lookup(projectName); lookupErr == nil {
+			serviceUID, _ = strconv.Atoi(serviceUser.Uid)
+		}
+	}
+	if err := os.MkdirAll(logDir, 0o750); err != nil {
+		log.Printf("Warning: could not create log directory for update recovery report: %v", err)
+	}
+	if err := configureAuditLogPermissions(filepath.Join(configDir, "server.yml"), logDir, systemMode, serviceUID, cfg.Server.Logging.Audit.Group); err != nil {
+		log.Printf("Warning: could not apply audit log permissions for update recovery report: %v", err)
+	}
+	logMgr, logErr := applog.NewManager(logDir, buildLogConfig(cfg))
+	if logErr != nil {
+		log.Printf("Warning: could not open logs to report update rollback failure: %v", logErr)
+	} else {
+		defer logMgr.Close()
+	}
+	emailMgr, _ := configuredEmailManager(cfg, configDir)
+	rollback, rollbackErr := updater.TakeUpdateRollback(dataDir)
+	if rollbackErr == nil && rollback != nil {
+		reportUpdateRollback(rollback, cfg, emailMgr, logMgr)
+		return
+	}
+	const reason = "pending update recovery failed; manual recovery is required"
+	if logMgr != nil {
+		logMgr.WriteAuditEvent("", "update.rollback_failed", "update", "error", "failure", "", map[string]any{
+			"version":       Version,
+			"failure_stage": "rollback",
+			"reason":        reason,
+		})
+	}
+	if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
+		sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
+			"version": Version,
+			"stage":   "replace",
+			"reason":  reason,
 		})
 	}
 }
