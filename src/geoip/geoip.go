@@ -140,6 +140,10 @@ func (l *liveReader) IsEmpty() bool {
 	return (*l.current.Load()).IsEmpty()
 }
 
+func (l *liveReader) HasCountryDatabase() bool {
+	return (*l.current.Load()).HasCountryDatabase()
+}
+
 // Initialize downloads databases if needed and loads them
 func (m *GeoIPManager) Initialize() error {
 	// Create data directory

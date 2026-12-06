@@ -278,6 +278,8 @@ func (t *testDb) ASN(net.IP) (geo.ASN, error) {
 
 func (t *testDb) IsEmpty() bool { return false }
 
+func (t *testDb) HasCountryDatabase() bool { return true }
+
 func testServer() *Server {
 	return &Server{
 		HealthHandler: serverhandler.NewHealthHandler("test", "", "", "development", time.Now()),

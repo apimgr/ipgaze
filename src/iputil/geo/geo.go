@@ -15,6 +15,7 @@ type Reader interface {
 	City(net.IP) (City, error)
 	ASN(net.IP) (ASN, error)
 	IsEmpty() bool
+	HasCountryDatabase() bool
 }
 
 // Country holds the country-level GeoIP record for an address.
@@ -247,4 +248,8 @@ func (g *geoip) ASN(ip net.IP) (ASN, error) {
 
 func (g *geoip) IsEmpty() bool {
 	return g.country == nil && g.cityV4 == nil && g.cityV6 == nil && g.asn == nil
+}
+
+func (g *geoip) HasCountryDatabase() bool {
+	return g.country != nil
 }

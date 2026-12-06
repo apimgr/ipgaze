@@ -23,6 +23,7 @@ func (s *stubReader) Country(_ net.IP) (geo.Country, error) { s.lookups++; retur
 func (s *stubReader) City(_ net.IP) (geo.City, error)       { s.lookups++; return s.city, nil }
 func (s *stubReader) ASN(_ net.IP) (geo.ASN, error)         { s.lookups++; return s.asn, nil }
 func (s *stubReader) IsEmpty() bool                         { return s.empty }
+func (s *stubReader) HasCountryDatabase() bool              { return !s.empty }
 
 // stubCache satisfies IPCache in memory.
 type stubCache struct {

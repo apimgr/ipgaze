@@ -176,6 +176,7 @@ func (e *emptyGeoReader) Country(net.IP) (geo.Country, error) { return geo.Count
 func (e *emptyGeoReader) City(net.IP) (geo.City, error)       { return geo.City{}, nil }
 func (e *emptyGeoReader) ASN(net.IP) (geo.ASN, error)         { return geo.ASN{}, nil }
 func (e *emptyGeoReader) IsEmpty() bool                       { return true }
+func (e *emptyGeoReader) HasCountryDatabase() bool            { return false }
 
 func TestGeoIPMiddlewareEmptyReader(t *testing.T) {
 	called := false
@@ -191,5 +192,31 @@ func TestGeoIPMiddlewareEmptyReader(t *testing.T) {
 
 	if !called {
 		t.Error("expected next handler to be called when geo reader is empty")
+	}
+}
+
+type countryUnavailableGeoReader struct{}
+
+func (countryUnavailableGeoReader) Country(net.IP) (geo.Country, error) { return geo.Country{}, nil }
+func (countryUnavailableGeoReader) City(net.IP) (geo.City, error)       { return geo.City{}, nil }
+func (countryUnavailableGeoReader) ASN(net.IP) (geo.ASN, error)         { return geo.ASN{}, nil }
+func (countryUnavailableGeoReader) IsEmpty() bool                       { return false }
+func (countryUnavailableGeoReader) HasCountryDatabase() bool            { return false }
+
+func TestGeoIPMiddlewareMissingCountryDatabaseFailsOpen(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+
+	handler := GeoIPMiddleware(countryUnavailableGeoReader{}, nil, nil, "deny")(next)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "8.8.8.8:1234"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if !called || rec.Code != http.StatusOK {
+		t.Fatalf("missing country database blocked request: called=%v status=%d", called, rec.Code)
 	}
 }

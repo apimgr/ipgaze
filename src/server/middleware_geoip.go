@@ -88,7 +88,7 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 				next.ServeHTTP(w, r)
 				return
 			}
-			if noop || ip == nil || isPrivateIP(ip) {
+			if noop || ip == nil || isPrivateIP(ip) || !gr.HasCountryDatabase() {
 				next.ServeHTTP(w, r)
 				return
 			}
