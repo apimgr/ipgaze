@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/textproto"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -634,4 +635,21 @@ func BuildURL(r *http.Request, tr *TrustResolver, path string) string {
 		return fmt.Sprintf("%s://%s%s", proto, authority, path)
 	}
 	return fmt.Sprintf("%s://%s%s", proto, authority, path)
+}
+
+// BuildAbsoluteURL returns an absolute URL only when request resolution finds
+// a valid origin. Consumers that cannot send relative URLs must check ok.
+func BuildAbsoluteURL(r *http.Request, path string) (string, bool) {
+	return BuildAbsoluteURLWithTrust(r, nil, path)
+}
+
+// BuildAbsoluteURLWithTrust is BuildAbsoluteURL with the request's trust
+// resolver, for server components that already hold one.
+func BuildAbsoluteURLWithTrust(r *http.Request, tr *TrustResolver, path string) (string, bool) {
+	value := BuildURL(r, tr, path)
+	u, err := url.Parse(value)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", false
+	}
+	return value, true
 }

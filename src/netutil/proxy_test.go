@@ -19,6 +19,21 @@ func TestGetProto_Default(t *testing.T) {
 	}
 }
 
+func TestBuildAbsoluteURLWithTrustUsesResolvedOrigin(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	cfg := config.DefaultConfig()
+	cfg.Server.Port = "8080"
+	cfg.Server.BaseURL = "/mounted"
+	trust := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	trust.SetURLConfig(cfg)
+	trust.SetBaseURLPath(cfg.Server.BaseURL)
+	request := httptest.NewRequest(http.MethodGet, "http://example.com:8080/", nil)
+	got, ok := BuildAbsoluteURLWithTrust(request, trust, "/api")
+	if !ok || got != "http://example.com:8080/mounted/api" {
+		t.Fatalf("BuildAbsoluteURLWithTrust() = %q, %t; want absolute URL, true", got, ok)
+	}
+}
+
 func TestGetProto_HTTPSScheme_ReturnsTLS(t *testing.T) {
 	// httptest.NewRequest with an https URL automatically sets r.TLS to a non-nil
 	// tls.ConnectionState, so getProto must return "https".
