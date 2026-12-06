@@ -79,15 +79,20 @@ func SecurePrivateFile(path string) error {
 }
 
 func secureWindowsPrivateACL(path string, isDir bool) error {
-	args := []string{path, "/inheritance:r", "/grant:r"}
-	if isDir {
-		args = append(args, "NT SERVICE\\"+internalName+":(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F", "BUILTIN\\Administrators:(OI)(CI)F")
-	} else {
-		args = append(args, "NT SERVICE\\"+internalName+":F", "NT AUTHORITY\\SYSTEM:F", "BUILTIN\\Administrators:F")
-	}
+	args := windowsPrivateACLArgs(path, isDir)
 	cmd := exec.Command("icacls", args...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("secure private path %s with icacls: %w: %s", path, err, output)
 	}
 	return nil
+}
+
+func windowsPrivateACLArgs(path string, isDir bool) []string {
+	args := []string{path, "/reset", "/inheritance:r", "/grant:r"}
+	if isDir {
+		args = append(args, "NT SERVICE\\"+internalName+":(OI)(CI)F", "NT AUTHORITY\\SYSTEM:(OI)(CI)F", "BUILTIN\\Administrators:(OI)(CI)F")
+	} else {
+		args = append(args, "NT SERVICE\\"+internalName+":F", "NT AUTHORITY\\SYSTEM:F", "BUILTIN\\Administrators:F")
+	}
+	return args
 }
