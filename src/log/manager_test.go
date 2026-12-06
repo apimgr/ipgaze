@@ -61,6 +61,51 @@ func TestNewManager_MkdirFails(t *testing.T) {
 	}
 }
 
+func TestOpenWriterRepairsConfiguredFileMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	if err := os.WriteFile(path, []byte("existing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := openWriter(dir, LogFileConfig{
+		Enabled: true, Filename: "audit.log", Format: "json", FileMode: 0o600,
+	}, "json", false)
+	if err != nil {
+		t.Fatalf("openWriter: %v", err)
+	}
+	defer writer.close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("audit mode = %04o, want 0600", got)
+	}
+}
+
+func TestOpenWriterRejectsSymlinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "outside.log")
+	if err := os.WriteFile(target, []byte("keep mode\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "audit.log")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_, err := openWriter(dir, LogFileConfig{Enabled: true, Filename: "audit.log", FileMode: 0o600}, "json", false)
+	if err == nil {
+		t.Fatal("openWriter accepted a symlink log path")
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o644 {
+		t.Fatalf("symlink target mode = %04o, want 0644", got)
+	}
+}
+
 func TestManager_NilSafe(t *testing.T) {
 	var m *Manager
 	// None of these must panic

@@ -411,7 +411,7 @@ first run; credentials are stored in `secrets.yml`.
 | `server.geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
 | `server.rate_limit` | Per-class (read/write/health) request limits |
 | `server.cache` | `none`, `memory` (default), `valkey`, `redis`, or `memcache` |
-| `server.logs` | Global + per-log level, rotation, retention, optional Loki/syslog delivery |
+| `server.logs` | Global + per-log level, rotation, retention, system-mode audit group permissions, optional Loki/syslog delivery |
 | `server.ssl` | TLS and Let's Encrypt (DNS-01/HTTP-01) |
 | `server.trusted_proxies` | Additional trusted proxy CIDRs (private ranges always trusted) |
 | `server.cors.allowed_origins` | CORS origin list; `DOMAIN` entries and trusted-proxy hosts are also included |

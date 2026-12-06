@@ -1833,6 +1833,7 @@ type AuditEventFilterConfig struct {
 // AuditLogFileConfig extends LogFileConfig with audit-specific options.
 type AuditLogFileConfig struct {
 	LogFileConfig    `yaml:",inline"`
+	Group            string                 `yaml:"group"`
 	Compress         bool                   `yaml:"compress"`
 	Events           AuditEventFilterConfig `yaml:"events"`
 	IncludeUserAgent bool                   `yaml:"include_user_agent"`
@@ -3727,6 +3728,14 @@ func validateConfigValues(cfg *AppConfig) {
 	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
 	validateContactWebhookURLs(cfg)
 	validateLetsEncryptDomains(&cfg.Server.SSL.LetsEncrypt, def.Server.SSL.LetsEncrypt)
+	if cfg.Server.Logging.Audit.Filename != "" && !auditFilenamePattern.MatchString(cfg.Server.Logging.Audit.Filename) {
+		warnConfigReplaced("server.logs.audit.filename", cfg.Server.Logging.Audit.Filename, def.Server.Logging.Audit.Filename)
+		cfg.Server.Logging.Audit.Filename = def.Server.Logging.Audit.Filename
+	}
+	if cfg.Server.Logging.Audit.Group != "" && !auditGroupPattern.MatchString(cfg.Server.Logging.Audit.Group) {
+		warnConfigReplaced("server.logs.audit.group", cfg.Server.Logging.Audit.Group, "")
+		cfg.Server.Logging.Audit.Group = ""
+	}
 	for _, item := range []struct {
 		key    string
 		values *[]float64
@@ -4110,6 +4119,20 @@ func validateConfigValues(cfg *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+var auditFilenamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var auditGroupPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,31}$`)
+
+// AuditFilenameValid reports whether a configured audit filename is a plain
+// filename accepted by the startup permission check.
+func AuditFilenameValid(filename string) bool {
+	return auditFilenamePattern.MatchString(filename)
+}
+
+// AuditGroupValid reports whether an audit group has a Unix group-name form.
+func AuditGroupValid(group string) bool {
+	return auditGroupPattern.MatchString(group)
 }
 
 func validateLetsEncryptDomains(cfg *LetsEncryptConfig, defaults LetsEncryptConfig) {
@@ -6122,6 +6145,9 @@ func formatScheduleTasks(t ScheduleTasksConfig) string {
 func formatLogFile(name string, l LogFileConfig, defaults LoggingDefaultsConfig) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "    %s:\n", name)
+	if l.Filename != "" && l.Filename != name+".log" {
+		fmt.Fprintf(&b, "      filename: %q\n", l.Filename)
+	}
 	if !l.Enabled {
 		b.WriteString("      enabled: false\n")
 	}
@@ -6143,6 +6169,9 @@ func formatLogFile(name string, l LogFileConfig, defaults LoggingDefaultsConfig)
 func formatAuditLogFile(a AuditLogFileConfig, defaults LoggingDefaultsConfig) string {
 	var b strings.Builder
 	b.WriteString(formatLogFile("audit", a.LogFileConfig, defaults))
+	if a.Group != "" {
+		fmt.Fprintf(&b, "      group: %q\n", a.Group)
+	}
 	fmt.Fprintf(&b, "      compress: %t\n", a.Compress)
 	fmt.Fprintf(&b, "      include_user_agent: %t\n", a.IncludeUserAgent)
 	b.WriteString("      events:\n")
@@ -7372,6 +7401,54 @@ func PeekServerPort(path string) (string, error) {
 		return "", nil
 	}
 	return "", nil
+}
+
+// PeekAuditLogPermissions reads only the audit group and filename scalars from
+// the base file and ordered drop-ins. Invalid YAML documents are skipped so
+// the full configuration load can report them later.
+func PeekAuditLogPermissions(path string) (string, string, error) {
+	files := []string{path}
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
+	if err != nil {
+		return "", "", err
+	}
+	files = append(files, dropins...)
+	group, filename := "", ""
+	for _, file := range files {
+		data, readErr := os.ReadFile(file)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return "", "", readErr
+		}
+		var document yaml.Node
+		if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
+			continue
+		}
+		server := yamlMappingValue(document.Content[0], "server")
+		logs := yamlMappingValue(server, "logs")
+		audit := yamlMappingValue(logs, "audit")
+		if value := yamlMappingValue(audit, "group"); value != nil {
+			group = strings.TrimSpace(value.Value)
+		}
+		if value := yamlMappingValue(audit, "filename"); value != nil {
+			filename = strings.TrimSpace(value.Value)
+		}
+	}
+	return group, filename, nil
+}
+
+func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1]
+		}
+	}
+	return nil
 }
 
 // IsDebug returns true when debug mode is active (--debug flag or DEBUG=true env var).

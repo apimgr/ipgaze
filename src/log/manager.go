@@ -19,6 +19,7 @@ var ConsoleMu sync.Mutex
 
 // LogFileConfig configures a single log file.
 type LogFileConfig struct {
+	FileMode os.FileMode
 	// Enabled controls whether this log file is written (true by default).
 	Enabled bool `yaml:"enabled"`
 	// Filename is the base file name (e.g. "access.log"). Resolved relative to logDir.
@@ -113,6 +114,7 @@ type writer struct {
 	keep   keepPolicy
 	// compress gzips each archive immediately after rotation.
 	compress     bool
+	fileMode     os.FileMode
 	lastLineHash string
 	onRotate     func(string, string) error
 }
@@ -226,10 +228,21 @@ func openWriter(logDir string, cfg LogFileConfig, defaultFormat string, compress
 		return nil, fmt.Errorf("log: mkdir %s: %w", logDir, err)
 	}
 	path := filepath.Join(logDir, cfg.Filename)
+	if err := rejectSymlinkLogPath(path); err != nil {
+		return nil, err
+	}
 	// O_APPEND + O_CREATE is the only safe combination for append-only logs.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+	fileMode := cfg.FileMode
+	if fileMode == 0 {
+		fileMode = 0o640
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, fileMode)
 	if err != nil {
 		return nil, fmt.Errorf("log: open %s: %w", path, err)
+	}
+	if err := f.Chmod(fileMode); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("log: secure %s: %w", path, err)
 	}
 	w.file = f
 	w.dir = logDir
@@ -237,6 +250,7 @@ func openWriter(logDir string, cfg LogFileConfig, defaultFormat string, compress
 	w.rotate = parseRotate(cfg.Rotate)
 	w.keep = parseKeep(cfg.Keep)
 	w.compress = compress
+	w.fileMode = fileMode
 	w.size = fileSize(f)
 	// Anchor the rotation period to the file's own mtime so a restart does not
 	// reset a period that already rolled over while the process was down.
@@ -245,6 +259,23 @@ func openWriter(logDir string, cfg LogFileConfig, defaultFormat string, compress
 		w.opened = info.ModTime()
 	}
 	return w, nil
+}
+
+func rejectSymlinkLogPath(path string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("log: inspect %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("log: refusing symlink log path %s", path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("log: refusing non-regular log path %s", path)
+	}
+	return nil
 }
 
 // LoggerConfig holds per-file config for all log types.

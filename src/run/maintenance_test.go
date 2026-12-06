@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -376,6 +377,20 @@ func TestBuildLogConfig_MapsLoggingFields(t *testing.T) {
 		if !strings.Contains(strings.Join(lc.Remote.RedactValues, "\x00"), secret) {
 			t.Errorf("remote redaction values do not contain configured secret %q", secret)
 		}
+	}
+}
+
+func TestBuildLogConfigKeepsSystemAuditModeAfterPrivilegeDrop(t *testing.T) {
+	if _, err := user.LookupGroup("root"); err != nil {
+		t.Skipf("root group unavailable: %v", err)
+	}
+	previous := auditPermissionsSystemMode.Load()
+	auditPermissionsSystemMode.Store(true)
+	t.Cleanup(func() { auditPermissionsSystemMode.Store(previous) })
+	cfg := config.DefaultConfig()
+	cfg.Server.Logging.Audit.Group = "root"
+	if got := buildLogConfig(cfg).Audit.FileMode; got != 0o640 {
+		t.Fatalf("system audit file mode = %04o after privilege drop, want 0640", got)
 	}
 }
 

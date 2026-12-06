@@ -1502,6 +1502,28 @@ func TestPeekServerPort(t *testing.T) {
 	}
 }
 
+func TestPeekAuditLogPermissionsMergesDropIns(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  logs:\n    audit:\n      group: readers\n      filename: audit.log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-audit.yml"), []byte("server:\n  logs:\n    audit:\n      filename: security-events.log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	group, filename, err := PeekAuditLogPermissions(path)
+	if err != nil {
+		t.Fatalf("PeekAuditLogPermissions: %v", err)
+	}
+	if group != "readers" || filename != "security-events.log" {
+		t.Fatalf("peek returned group %q and filename %q", group, filename)
+	}
+}
+
 func TestLoadConfigEncryptsPlaintextDNSCredentialsAtomically(t *testing.T) {
 	resetGlobals()
 	path := writeTempYAML(t, `server:
@@ -3067,6 +3089,8 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	original := DefaultConfig()
 	original.Server.Port = "7890"
 	original.Server.Logging.Level = "debug"
+	original.Server.Logging.Audit.Group = "auditreaders"
+	original.Server.Logging.Audit.Filename = "security-events.log"
 
 	yamlContent := generateConfigYAML(original)
 
@@ -3085,6 +3109,12 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	}
 	if loaded.Server.Logging.Level != "debug" {
 		t.Errorf("Round-trip Level: got %q, want %q", loaded.Server.Logging.Level, "debug")
+	}
+	if loaded.Server.Logging.Audit.Group != "auditreaders" {
+		t.Errorf("Round-trip audit group: got %q, want %q", loaded.Server.Logging.Audit.Group, "auditreaders")
+	}
+	if loaded.Server.Logging.Audit.Filename != "security-events.log" {
+		t.Errorf("Round-trip audit filename: got %q, want %q", loaded.Server.Logging.Audit.Filename, "security-events.log")
 	}
 }
 

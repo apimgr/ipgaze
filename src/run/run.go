@@ -87,6 +87,8 @@ func configuredBlocklistSources(cfg *config.AppConfig) []blocklist.Source {
 	return sources
 }
 
+var auditPermissionsSystemMode atomic.Bool
+
 func configuredBlocklistTypes(cfg *config.AppConfig) map[string]string {
 	types := make(map[string]string)
 	if cfg == nil || !cfg.Server.Security.Blocklists.Enabled {
@@ -642,6 +644,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				log.Printf("Warning: Failed to set ownership on backup directory %s: %v", dirs.Backup, chownErr)
 			}
 		}
+	}
+	systemMode := isElevated()
+	auditPermissionsSystemMode.Store(systemMode)
+	if err := configureAuditLogPermissions(configPath, dirs.Logs, systemMode, serviceUID, cfg.Server.Logging.Audit.Group); err != nil {
+		log.Printf("Warning: could not apply audit log permissions: %v", err)
 	}
 	if err := repairSQLiteTarget(databaseFile, isElevated(), serviceUID, serviceGID); err != nil {
 		log.Printf("WARN: could not repair SQLite target %s: %v", databaseFile, err)
@@ -3891,6 +3898,12 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 	resolve("audit", &logging.Audit.LogFileConfig)
 	resolve("security", &logging.Security)
 	resolve("debug", &logging.Debug)
+	auditMode := os.FileMode(0o600)
+	if auditPermissionsSystemMode.Load() && strings.TrimSpace(logging.Audit.Group) != "" {
+		if _, lookupErr := user.LookupGroup(logging.Audit.Group); lookupErr == nil {
+			auditMode = 0o640
+		}
+	}
 	return applog.LoggerConfig{
 		Level: effectiveLogLevel(cfg),
 		// Syslog and CEF lines carry the process identity (AI.md PART 11).
@@ -3944,6 +3957,7 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 				Custom:   logging.Audit.Custom,
 				Rotate:   logging.Audit.Rotate,
 				Keep:     logging.Audit.Keep,
+				FileMode: auditMode,
 			},
 			Compress:         logging.Audit.Compress,
 			IncludeUserAgent: logging.Audit.IncludeUserAgent,
@@ -3989,6 +4003,81 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 			},
 		},
 	}
+}
+
+func configureAuditLogPermissions(configPath, logDir string, systemMode bool, serviceUID int, configuredGroup string) (result error) {
+	filename := "audit.log"
+	groupName := configuredGroup
+	if systemMode {
+		var configuredFilename string
+		var err error
+		groupName, configuredFilename, err = config.PeekAuditLogPermissions(configPath)
+		if err != nil && !os.IsNotExist(err) {
+			log.Printf("Warning: could not read early audit log settings: %v", err)
+		}
+		if config.AuditFilenameValid(configuredFilename) {
+			filename = configuredFilename
+		}
+	} else if strings.TrimSpace(groupName) != "" {
+		log.Printf("Warning: server.logs.audit.group is ignored in user mode")
+		groupName = ""
+	}
+	mode := os.FileMode(0o700)
+	fileMode := os.FileMode(0o600)
+	groupID := -1
+	if systemMode {
+		mode = 0o755
+		if config.AuditGroupValid(groupName) {
+			if group, err := user.LookupGroup(groupName); err == nil {
+				if parsed, parseErr := strconv.Atoi(group.Gid); parseErr == nil {
+					groupID = parsed
+					mode = 0o2750
+					fileMode = 0o640
+				}
+			} else {
+				log.Printf("Warning: unknown audit log group %q; using private audit log permissions", groupName)
+			}
+		}
+	}
+	if systemMode && serviceUID >= 0 {
+		if err := os.Chown(logDir, serviceUID, groupIDOr(groupID, -1)); err != nil {
+			return fmt.Errorf("set log directory owner/group: %w", err)
+		}
+	}
+	if err := os.Chmod(logDir, mode); err != nil {
+		return fmt.Errorf("set log directory mode: %w", err)
+	}
+	path := filepath.Join(logDir, filename)
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("audit log path %s is a symlink", path)
+	} else if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("inspect audit log path: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fileMode)
+	if err != nil {
+		return fmt.Errorf("create audit log: %w", err)
+	}
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			result = errors.Join(result, fmt.Errorf("close audit log: %w", closeErr))
+		}
+	}()
+	if systemMode && serviceUID >= 0 {
+		if err := file.Chown(serviceUID, groupIDOr(groupID, -1)); err != nil {
+			return fmt.Errorf("set audit log owner/group: %w", err)
+		}
+	}
+	if err := file.Chmod(fileMode); err != nil {
+		return fmt.Errorf("set audit log mode: %w", err)
+	}
+	return nil
+}
+
+func groupIDOr(groupID, fallback int) int {
+	if groupID < 0 {
+		return fallback
+	}
+	return groupID
 }
 
 func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
@@ -6124,10 +6213,10 @@ func complianceCounts(conn *db.Store) (owners, activeTokens, openReports int64, 
 
 func configuredAuditFilename(cfg *config.AppConfig) string {
 	filename := strings.TrimSpace(cfg.Server.Logging.Audit.Filename)
-	if filename == "" {
+	if !config.AuditFilenameValid(filename) {
 		return "audit.log"
 	}
-	return filepath.Base(filename)
+	return filename
 }
 
 func recentComplianceEvents(path string, since time.Time) (map[string]int, error) {

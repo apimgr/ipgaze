@@ -179,6 +179,9 @@ func (w *writer) rotateLocked(now time.Time) error {
 		return nil
 	}
 	path := filepath.Join(w.dir, w.filename)
+	if err := rejectSymlinkLogPath(path); err != nil {
+		return err
+	}
 	archive := filepath.Join(w.dir, archiveName(w.filename, now))
 	if err := w.file.Close(); err != nil {
 		return err
@@ -187,7 +190,7 @@ func (w *writer) rotateLocked(now time.Time) error {
 	if err := os.Rename(path, archive); err != nil {
 		// The active file is gone or unmovable; reopen the original path so
 		// subsequent writes still land somewhere rather than being dropped.
-		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, w.fileMode)
 		if openErr == nil {
 			w.file = f
 			w.size = fileSize(f)
@@ -200,7 +203,7 @@ func (w *writer) rotateLocked(now time.Time) error {
 			if renameErr := os.Rename(archive, path); renameErr != nil {
 				return errors.Join(fmt.Errorf("write audit anchor before rotation: %w", err), renameErr)
 			}
-			f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+			f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, w.fileMode)
 			if openErr == nil {
 				w.file = f
 				w.size = fileSize(f)
@@ -209,15 +212,20 @@ func (w *writer) rotateLocked(now time.Time) error {
 			return fmt.Errorf("write audit anchor before rotation: %w", err)
 		}
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, w.fileMode)
 	if err != nil {
 		return err
 	}
 	w.file = f
+	if err := f.Chmod(w.fileMode); err != nil {
+		_ = f.Close()
+		w.file = nil
+		return err
+	}
 	w.size = 0
 	w.opened = now
 	if w.compress {
-		if err := compressFile(archive); err != nil {
+		if err := compressFile(archive, w.fileMode); err != nil {
 			return err
 		}
 	}
@@ -304,7 +312,7 @@ func (w *writer) rotateIfDue(now time.Time) error {
 }
 
 // compressFile gzips path in place, replacing it with path+".gz".
-func compressFile(path string) error {
+func compressFile(path string, mode os.FileMode) error {
 	in, err := os.Open(path)
 	if err != nil {
 		return err
@@ -312,7 +320,7 @@ func compressFile(path string) error {
 	defer func() { _ = in.Close() }()
 
 	gzPath := path + ".gz"
-	out, err := os.OpenFile(gzPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	out, err := os.OpenFile(gzPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}
@@ -324,6 +332,9 @@ func compressFile(path string) error {
 		return errors.Join(err, out.Close(), os.Remove(gzPath))
 	}
 	if err := out.Close(); err != nil {
+		return errors.Join(err, os.Remove(gzPath))
+	}
+	if err := os.Chmod(gzPath, mode); err != nil {
 		return errors.Join(err, os.Remove(gzPath))
 	}
 	return os.Remove(path)

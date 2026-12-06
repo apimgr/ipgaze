@@ -961,6 +961,8 @@ server:
       format: apache
       rotate: monthly
     audit:
+      # filename: audit.log
+      # group: "" # system mode only; sets group-readable audit log access
       format: json
       rotate: daily
       compress: false
@@ -973,8 +975,13 @@ server:
 ```
 
 Each log kind inherits `custom`, `rotate`, and `keep` from `defaults`; a kind
-can override those values. Filenames are derived from the kind, such as
-`access.log` and `audit.log`.
+can override those values. Filenames default to the kind name, such as
+`access.log` and `audit.log`; set `server.logs.audit.filename` to choose a
+different plain filename. In system mode, a valid `server.logs.audit.group`
+sets the log directory to mode `2750` and the audit file to `0640` for that
+group. Without a valid group, the directory remains `0755` and the audit file
+is `0600`. User mode ignores a nonempty group and keeps the directory at
+`0700` and the audit file at `0600`.
 
 ### Remote Log Delivery
 
