@@ -1,7 +1,10 @@
 package netutil
 
 import (
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -230,6 +233,52 @@ func TestGetOutboundIP_NotLoopback(t *testing.T) {
 // ---------------------------------------------------------------------------
 // FetchPublicIP — best-effort; network may be blocked in test environment
 // ---------------------------------------------------------------------------
+
+func TestPublicIPSourceURLsMatchSpecification(t *testing.T) {
+	want := []string{
+		"http://ifcfg.us",
+		"http://ifconfig.co/ip",
+		"http://ifconfig.me/ip",
+		"http://api.ipify.org",
+		"http://icanhazip.com",
+		"http://checkip.amazonaws.com",
+	}
+	got := PublicIPSourceURLs()
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("PublicIPSourceURLs() = %v, want %v", got, want)
+	}
+}
+
+func TestFetchPublicIPFallsThroughToFirst200BareAddress(t *testing.T) {
+	responses := []struct {
+		status int
+		body   string
+	}{
+		{status: http.StatusForbidden, body: "automated clients denied"},
+		{status: http.StatusOK, body: "not an address"},
+		{status: http.StatusOK, body: "198.51.100.42\n"},
+	}
+	var index int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		response := responses[index]
+		index++
+		w.WriteHeader(response.status)
+		_, _ = w.Write([]byte(response.body))
+	}))
+	defer server.Close()
+
+	sources := []string{server.URL + "/first", server.URL + "/second", server.URL + "/third"}
+	got, err := fetchPublicIP(server.Client(), sources)
+	if err != nil {
+		t.Fatalf("fetchPublicIP() error = %v", err)
+	}
+	if got != "198.51.100.42" {
+		t.Fatalf("fetchPublicIP() = %q, want %q", got, "198.51.100.42")
+	}
+	if index != len(responses) {
+		t.Fatalf("queried %d sources, want %d", index, len(responses))
+	}
+}
 
 func TestFetchPublicIP_ReturnsValidIPOrError(t *testing.T) {
 	ip, err := FetchPublicIP()

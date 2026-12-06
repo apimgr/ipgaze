@@ -113,10 +113,12 @@ func formatURLWithHost(hostname, port string) string {
 // publicIPSources is the ordered list of external services used by FetchPublicIP.
 // Each endpoint returns the public IP as plain text (no JSON parsing required).
 var publicIPSources = []string{
-	"https://api4.ipify.org",
-	"https://api.ipify.org",
-	"https://ifconfig.me/ip",
-	"https://checkip.amazonaws.com",
+	"http://ifcfg.us",
+	"http://ifconfig.co/ip",
+	"http://ifconfig.me/ip",
+	"http://api.ipify.org",
+	"http://icanhazip.com",
+	"http://checkip.amazonaws.com",
 }
 
 // PublicIPSourceURLs returns the built-in public-IP lookup endpoints for
@@ -130,9 +132,12 @@ func PublicIPSourceURLs() []string {
 // response or an error if all sources fail. Used by the public_ip_refresh
 // scheduler task (AI.md PART 18).
 func FetchPublicIP() (string, error) {
-	client := tor.NewHTTPClient(10 * time.Second)
+	return fetchPublicIP(tor.NewHTTPClient(10*time.Second), publicIPSources)
+}
+
+func fetchPublicIP(client *http.Client, sources []string) (string, error) {
 	var lastErr error
-	for index, src := range publicIPSources {
+	for index, src := range sources {
 		id := fmt.Sprintf("public_ip_%d", index+1)
 		resp, err := client.Get(src)
 		if err != nil {
@@ -158,6 +163,9 @@ func FetchPublicIP() (string, error) {
 			return ip, nil
 		}
 		lastErr = fmt.Errorf("source %s: invalid IP %q", src, ip)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no public IP sources configured")
 	}
 	return "", fmt.Errorf("FetchPublicIP: all sources failed: %w", lastErr)
 }
