@@ -152,7 +152,7 @@ for the active language.
 - Title: `{project_name} — your public IP`
 - Description: `Check your public IP address and explore the network details available for it.`
 - Actions: none.
-- Section `lookup-result`: title `Your IP details`; component `Public IP lookup`.
+- Section `lookup-result`: component `Public IP lookup`, rendered directly on the page without a title or card.
 - Section `lookup`: title `Lookup options`; description `Choose a format for your public IP details or explore the API.`
   - Item `json`: label `JSON response`; URL `/json`; description `Get your public IP address and available network details as JSON.`
   - Item `plain-text`: label `Plain-text response`; URL `/ip`; description `Get only your public IP address as plain text.`
