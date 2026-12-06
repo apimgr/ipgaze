@@ -87,6 +87,10 @@ func configuredBlocklistSources(cfg *config.AppConfig) []blocklist.Source {
 	return sources
 }
 
+func mayApplyStagedUpdate(startedElevated, windowsService bool) bool {
+	return startedElevated && !windowsService
+}
+
 var auditPermissionsSystemMode atomic.Bool
 
 func configuredBlocklistTypes(cfg *config.AppConfig) map[string]string {
@@ -586,7 +590,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// A root-started service applies a staged update before provisioning users,
 	// directories, or any other root-only resources.
 	var startupUpdateErr error
-	if paths.StartedElevated() {
+	if mayApplyStagedUpdate(paths.StartedElevated(), runtime.GOOS == "windows" && svc.IsRunningAsService()) {
 		stagedVersion := updater.StagedVersion(dataDirPath)
 		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Server.Update.AutoInstall)
 		if applyErr != nil {
