@@ -18,7 +18,7 @@ var sourceStates = struct {
 // MarkGone records a permanent source failure and emits at most one warning
 // per source per UTC day. A fail-open source may pass "degraded" as its state.
 func MarkGone(id, rawURL string, status int, healthState string) bool {
-	if status != 404 && status != 410 {
+	if id == "" || (status != 404 && status != 410) {
 		return false
 	}
 	if healthState != "degraded" {
@@ -42,12 +42,23 @@ func markGoneAt(id, rawURL string, status int, healthState string, now time.Time
 	}
 }
 
-// Status returns a permanent failure state recorded for id, if one exists.
+// Status returns the recorded health state for id, if one exists.
 func Status(id string) (string, bool) {
 	sourceStates.RLock()
 	defer sourceStates.RUnlock()
 	status, ok := sourceStates.states[id]
 	return status, ok
+}
+
+// MarkDegraded records a recoverable source failure without logging a
+// permanent-gone warning. A later successful fetch clears this state.
+func MarkDegraded(id string) {
+	if id == "" {
+		return
+	}
+	sourceStates.Lock()
+	sourceStates.states[id] = "degraded"
+	sourceStates.Unlock()
 }
 
 // Clear removes a previous permanent failure after a successful source fetch.

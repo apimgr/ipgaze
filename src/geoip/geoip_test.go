@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/sourcehealth"
 	maxminddb "github.com/oschwald/maxminddb-golang"
 )
 
@@ -557,9 +558,14 @@ func TestDownloadFile_Success(t *testing.T) {
 	dir := t.TempDir()
 	m := NewGeoIPManager(dir)
 	dest := filepath.Join(dir, "origin-asn.mmdb")
+	sourcehealth.MarkDegraded("geoip_asn")
+	t.Cleanup(func() { sourcehealth.Clear("geoip_asn") })
 
 	if err := m.downloadFile(srv.URL, dest); err != nil {
 		t.Fatalf("downloadFile failed: %v", err)
+	}
+	if status, ok := sourcehealth.Status("geoip_asn"); ok {
+		t.Fatalf("successful refresh retained degraded status %q", status)
 	}
 	got, err := os.ReadFile(dest)
 	if err != nil {
@@ -578,9 +584,13 @@ func TestDownloadFile_HTTP404(t *testing.T) {
 
 	dir := t.TempDir()
 	m := NewGeoIPManager(dir)
-	err := m.downloadFile(srv.URL, filepath.Join(dir, "out.mmdb"))
+	t.Cleanup(func() { sourcehealth.Clear("geoip_asn") })
+	err := m.downloadFile(srv.URL, m.asnFile)
 	if err == nil {
 		t.Fatal("expected error for HTTP 404")
+	}
+	if status, ok := sourcehealth.Status("geoip_asn"); !ok || status != "degraded" {
+		t.Fatalf("missing source health = %q, %v; want degraded, true", status, ok)
 	}
 }
 
@@ -592,19 +602,59 @@ func TestDownloadFile_HTTP500(t *testing.T) {
 
 	dir := t.TempDir()
 	m := NewGeoIPManager(dir)
-	err := m.downloadFile(srv.URL, filepath.Join(dir, "out.mmdb"))
+	t.Cleanup(func() { sourcehealth.Clear("geoip_asn") })
+	err := m.downloadFile(srv.URL, m.asnFile)
 	if err == nil {
 		t.Fatal("expected error for HTTP 500")
+	}
+	if status, ok := sourcehealth.Status("geoip_asn"); !ok || status != "degraded" {
+		t.Fatalf("failed refresh health = %q, %v; want degraded, true", status, ok)
 	}
 }
 
 func TestDownloadFile_ConnectionRefused(t *testing.T) {
 	dir := t.TempDir()
 	m := NewGeoIPManager(dir)
+	t.Cleanup(func() { sourcehealth.Clear("geoip_asn") })
 	// Use a port that is not listening
-	err := m.downloadFile("http://127.0.0.1:0/noexist", filepath.Join(dir, "out.mmdb"))
+	err := m.downloadFile("http://127.0.0.1:0/noexist", m.asnFile)
 	if err == nil {
 		t.Fatal("expected error when connection is refused")
+	}
+	if status, ok := sourcehealth.Status("geoip_asn"); !ok || status != "degraded" {
+		t.Fatalf("failed refresh health = %q, %v; want degraded, true", status, ok)
+	}
+}
+
+func TestDownloadFile_InvalidMMDBKeepsLiveDatabaseAndDegradesHealth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := w.Write([]byte("invalid database")); err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer srv.Close()
+
+	m := NewGeoIPManager(t.TempDir())
+	t.Cleanup(func() { sourcehealth.Clear("geoip_asn") })
+	if err := os.MkdirAll(filepath.Dir(m.asnFile), 0755); err != nil {
+		t.Fatal(err)
+	}
+	previous := []byte("existing live database")
+	if err := os.WriteFile(m.asnFile, previous, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.downloadFile(srv.URL, m.asnFile); err == nil {
+		t.Fatal("expected invalid MMDB to be rejected")
+	}
+	got, err := os.ReadFile(m.asnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(previous) {
+		t.Fatalf("live database changed to %q after invalid refresh", got)
+	}
+	if status, ok := sourcehealth.Status("geoip_asn"); !ok || status != "degraded" {
+		t.Fatalf("invalid refresh health = %q, %v; want degraded, true", status, ok)
 	}
 }
 

@@ -367,7 +367,13 @@ func (m *GeoIPManager) DownloadDatabases() error {
 }
 
 // downloadFile downloads a file from URL to local path
-func (m *GeoIPManager) downloadFile(url, localPath string) error {
+func (m *GeoIPManager) downloadFile(url, localPath string) (resultErr error) {
+	healthID := databaseHealthID(localPath)
+	defer func() {
+		if resultErr != nil {
+			sourcehealth.MarkDegraded(healthID)
+		}
+	}()
 	// 5-minute timeout for large GeoIP database downloads (~50 MB each)
 	client := tor.NewHTTPClient(5 * time.Minute)
 	resp, err := client.Get(url)
@@ -377,8 +383,7 @@ func (m *GeoIPManager) downloadFile(url, localPath string) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		ids := map[string]string{asnDownloadURL: "geoip_asn", countryDownloadURL: "geoip_country", cityV4DownloadURL: "geoip_city_ipv4", cityV6DownloadURL: "geoip_city_ipv6"}
-		sourcehealth.MarkGone(ids[url], url, resp.StatusCode, "error")
+		sourcehealth.MarkGone(healthID, url, resp.StatusCode, "degraded")
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}
 	// Download to a temp file in the same directory, then atomically rename
@@ -431,13 +436,22 @@ func (m *GeoIPManager) downloadFile(url, localPath string) error {
 	if err := os.Rename(tmpPath, localPath); err != nil {
 		return errors.Join(err, os.Remove(tmpPath))
 	}
-	ids := map[string]string{asnDownloadURL: "geoip_asn", countryDownloadURL: "geoip_country", cityV4DownloadURL: "geoip_city_ipv4", cityV6DownloadURL: "geoip_city_ipv6"}
-	sourcehealth.Clear(ids[url])
+	sourcehealth.Clear(healthID)
 	marker := databaseMarkerPath(localPath)
 	if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0644); err != nil {
 		return err
 	}
 	return nil
+}
+
+func databaseHealthID(databasePath string) string {
+	ids := map[string]string{
+		"origin-asn.mmdb":     "geoip_asn",
+		"user-country.mmdb":   "geoip_country",
+		"dbip-city-ipv4.mmdb": "geoip_city_ipv4",
+		"dbip-city-ipv6.mmdb": "geoip_city_ipv6",
+	}
+	return ids[filepath.Base(databasePath)]
 }
 
 func databaseMarkerPath(databasePath string) string {
