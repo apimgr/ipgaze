@@ -760,6 +760,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Selected port %s and saved it to %s", serverPort, configPath)
 		}
 	}
+	netutil.ConfigureURLResolver(cfg)
 
 	// Build listen address
 	// Per AI.md: [::] binds to all interfaces IPv4/IPv6 (dual-stack)
@@ -771,7 +772,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// SSL is on when explicitly enabled with an FQDN, or whenever a dual-port
 	// spec named a dedicated HTTPS port.
-	sslEnabled := (cfg.Server.SSL.Enabled && cfg.Server.FQDN != "") || httpsPort != ""
+	_, startupURLResolved := netutil.BuildStartupURL("")
+	sslEnabled := (cfg.Server.SSL.Enabled && startupURLResolved) || httpsPort != ""
 
 	// AI.md PART 23 step 4/5: bind every listener while still root, then drop.
 	// Binding after the drop makes any port below 1024 fail with EACCES, which
@@ -2964,18 +2966,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			// The banner follows successful Serve startup; overlay lookup never
 			// delays binding or accepting normal HTTP traffic.
-			bannerProto := "http"
-			bannerPort := httpPort
-			if httpsListener != nil {
-				bannerProto = "https"
-				bannerPort = "443"
-				if httpsPort != "" {
-					bannerPort = httpsPort
-				}
-			}
 			bannerURLs := make([]string, 0, 1)
-			if bannerURL, ok := buildStartupBannerURL(bannerProto, bannerPort, cfg.Server.BaseURL); ok {
+			if bannerURL, ok := netutil.BuildStartupURL(""); ok {
 				bannerURLs = append(bannerURLs, bannerURL)
+			} else {
+				log.Printf("WARN: startup URL omitted because no host could be resolved")
 			}
 			addressWaitDeadline := time.Now().Add(5 * time.Second)
 			torAddress := torMgr.WaitForAddress(time.Until(addressWaitDeadline))
@@ -3245,20 +3240,6 @@ func parseDurationOrDefault(s string, fallback time.Duration) time.Duration {
 	return d
 }
 
-// buildStartupBannerURL uses the resolved startup host and configured base path.
-func buildStartupBannerURL(proto, port, baseURL string) (string, bool) {
-	host, ok := netutil.ResolveStartupFQDN()
-	if !ok {
-		log.Printf("WARN: startup URL omitted because no host could be resolved")
-		return "", false
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		host = "[" + host + "]"
-	}
-	url := proto + "://" + host + bannerPortSuffix(proto, port)
-	return appendStartupBaseURL(url, baseURL), true
-}
-
 func appendStartupBaseURL(url, baseURL string) string {
 	baseURL = strings.TrimSpace(baseURL)
 	if baseURL != "" && baseURL != "/" {
@@ -3268,20 +3249,6 @@ func appendStartupBaseURL(url, baseURL string) string {
 		url += strings.TrimRight(baseURL, "/")
 	}
 	return url
-}
-
-// bannerPortSuffix returns ":{port}" unless port is the default for proto,
-// in which case the banner shows the URL without an explicit port.
-func bannerPortSuffix(proto, port string) string {
-	switch {
-	case port == "":
-		return ""
-	case proto == "http" && port == "80":
-		return ""
-	case proto == "https" && port == "443":
-		return ""
-	}
-	return ":" + port
 }
 
 func printHelp(binaryName, lang string) {

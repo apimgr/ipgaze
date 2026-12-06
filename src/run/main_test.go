@@ -19,6 +19,7 @@ import (
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
+	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/scheduler"
 )
@@ -1097,43 +1098,19 @@ func TestHandleI2PCommand_StatusEnabledNoProvider(t *testing.T) {
 	}
 }
 
-func TestBuildStartupBannerURL(t *testing.T) {
+func TestStartupBannerUsesConfiguredURLResolver(t *testing.T) {
 	t.Setenv("DOMAIN", "example.test,other.test")
-	tests := []struct {
-		proto   string
-		port    string
-		baseURL string
-		want    string
-	}{
-		{proto: "http", port: "80", baseURL: "/", want: "http://example.test"},
-		{proto: "https", port: "8443", baseURL: "/mounted/", want: "https://example.test:8443/mounted"},
-	}
-	for _, tt := range tests {
-		got, ok := buildStartupBannerURL(tt.proto, tt.port, tt.baseURL)
-		if !ok || got != tt.want {
-			t.Errorf("buildStartupBannerURL(%q, %q, %q) = %q, %t; want %q, true", tt.proto, tt.port, tt.baseURL, got, ok, tt.want)
-		}
+	cfg := config.DefaultConfig()
+	cfg.Server.Mode = "development"
+	cfg.Server.Port = "8080,8443"
+	cfg.Server.BaseURL = "/mounted/"
+	netutil.ConfigureURLResolver(cfg)
+	got, ok := netutil.BuildStartupURL("")
+	if !ok || got != "https://example.test:8443/mounted" {
+		t.Errorf("BuildStartupURL() = %q, %t; want https://example.test:8443/mounted, true", got, ok)
 	}
 	if got := appendStartupBaseURL("http://service.onion", "/mounted"); got != "http://service.onion/mounted" {
 		t.Errorf("appendStartupBaseURL() = %q, want http://service.onion/mounted", got)
-	}
-}
-
-func TestBannerPortSuffix(t *testing.T) {
-	tests := []struct {
-		proto string
-		port  string
-		want  string
-	}{
-		{proto: "http", port: "", want: ""},
-		{proto: "http", port: "80", want: ""},
-		{proto: "https", port: "443", want: ""},
-		{proto: "https", port: "8443", want: ":8443"},
-	}
-	for _, tt := range tests {
-		if got := bannerPortSuffix(tt.proto, tt.port); got != tt.want {
-			t.Errorf("bannerPortSuffix(%q, %q) = %q, want %q", tt.proto, tt.port, got, tt.want)
-		}
 	}
 }
 

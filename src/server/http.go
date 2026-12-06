@@ -309,6 +309,10 @@ func (s *Server) SetConfig(cfg interface{}) {
 	s.cfg = cfg
 	if c, ok := cfg.(*config.AppConfig); ok {
 		s.config = c
+		netutil.ConfigureURLResolver(c)
+		if s.trust != nil {
+			s.trust.SetURLConfig(c)
+		}
 		i18n.SetLanguageConfig(c.Server.I18n.DefaultLanguage, c.Server.I18n.AvailableLanguages)
 		// The browser-report endpoints are unauthenticated, so their per-IP
 		// ceiling must exist as soon as config is known (AI.md PART 11
@@ -1250,6 +1254,9 @@ func (s *Server) SetTrust(tr *netutil.TrustResolver) {
 	s.trust = tr
 	if tr != nil {
 		tr.SetBaseURLPath(s.BaseURL)
+		if s.config != nil {
+			tr.SetURLConfig(s.config)
+		}
 	}
 }
 

@@ -24,6 +24,7 @@ type TrustResolver struct {
 	// BaseURLPath is the configured mount prefix used when no trusted proxy provides one.
 	BaseURLPath string
 	mu          sync.RWMutex
+	urlResolver *URLResolver
 	// dnsCache maps DNS names to their last-resolved IPs.
 	dnsCache map[string][]net.IP
 	// OnionAddress is the live .onion hostname published by the Tor manager (AI.md PART 12).
@@ -43,6 +44,7 @@ func NewTrustResolver(cfg config.TrustedProxiesConfig, listenAddr string) *Trust
 		additional:     cfg.Additional,
 		clientIPHeader: cfg.ClientIPHeader,
 		dnsCache:       make(map[string][]net.IP),
+		urlResolver:    NewURLResolver(config.Get()),
 	}
 	if tr.clientIPHeader == "" {
 		tr.clientIPHeader = "auto"
@@ -64,6 +66,13 @@ func NewTrustResolver(cfg config.TrustedProxiesConfig, listenAddr string) *Trust
 	}
 	tr.refreshDNS()
 	return tr
+}
+
+// SetURLConfig atomically refreshes the URL settings used by this resolver.
+func (tr *TrustResolver) SetURLConfig(cfg *config.AppConfig) {
+	if tr != nil && tr.urlResolver != nil {
+		tr.urlResolver.Update(cfg)
+	}
 }
 
 // SetBaseURLPath updates the configured mount prefix used by URL generation.

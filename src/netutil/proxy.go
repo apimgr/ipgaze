@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/textproto"
-	"os"
 	"strconv"
 	"strings"
 )
@@ -496,14 +495,15 @@ func getURLVars(r *http.Request, tr *TrustResolver) (proto, fqdn, port string) {
 
 	proto = getProto(r, trusted)
 
-	fqdn = resolveRequestHost(r, trusted)
+	resolver := requestURLResolver(tr)
+	fqdn = resolveRequestHost(r, trusted, resolver.current())
 
 	port = getPort(r, trusted)
 
 	return proto, fqdn, port
 }
 
-func resolveRequestHost(r *http.Request, trusted bool) string {
+func resolveRequestHost(r *http.Request, trusted bool, settings *urlResolverSettings) string {
 	if trusted {
 		for _, name := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
 			if host, ok := validatedRequestHost(firstHeaderValue(r.Header.Get(name))); ok {
@@ -515,10 +515,10 @@ func resolveRequestHost(r *http.Request, trusted bool) string {
 	if requestHost == "" {
 		requestHost = r.URL.Host
 	}
-	if host, ok := validatedRequestHost(requestHost); ok && requestHostAllowed(host) {
+	if host, ok := validatedRequestHost(requestHost); ok && requestHostAllowed(host, settings.domains) {
 		return host
 	}
-	if host := primaryConfiguredDomain(); host != "" {
+	if host := primaryConfiguredDomain(settings.domains); host != "" {
 		return host
 	}
 	if host, ok := ResolveStartupFQDN(); ok {
@@ -603,23 +603,17 @@ func validatedPort(value string) (string, bool) {
 	return strconv.Itoa(port), true
 }
 
-func primaryConfiguredDomain() string {
-	for _, value := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		if host, ok := validatedRequestHost(strings.TrimSpace(value)); ok {
-			return host
-		}
+func primaryConfiguredDomain(domains []string) string {
+	if len(domains) > 0 {
+		return domains[0]
 	}
 	return ""
 }
 
-func requestHostAllowed(host string) bool {
-	var domains []string
-	for _, value := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		if domain, ok := validatedRequestHost(strings.TrimSpace(value)); ok {
-			domains = append(domains, domain)
-			if host == domain {
-				return true
-			}
+func requestHostAllowed(host string, domains []string) bool {
+	for _, domain := range domains {
+		if host == domain {
+			return true
 		}
 	}
 	if len(domains) == 0 {
