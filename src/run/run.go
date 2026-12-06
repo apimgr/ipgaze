@@ -989,7 +989,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// application to db.NewDB so this logic has a single implementation.
 	// dirs.DB (not dataDir) is authoritative per PART 4/12: it honors the
 	// independently-relocatable DATABASE_DIR env var.
-	if dbConn, dbErr := db.NewDB(&dbCfg, dirs.DB); dbErr != nil {
+	if dbConn, dbErr := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Server.Security.EncryptionKey); dbErr != nil {
 		markStartupDatabaseFailure(fmt.Errorf("open %s database: %w", dbDriver, dbErr))
 	} else {
 		serverDB = dbConn
@@ -2460,7 +2460,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		srv.SetLogManager(logMgr)
 	}
 	srv.SetDatabaseRecovery(func() (*db.Store, error) {
-		recovered, recoverErr := db.NewDB(&dbCfg, dirs.DB)
+		recovered, recoverErr := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Server.Security.EncryptionKey)
 		if recoverErr != nil {
 			return nil, fmt.Errorf("reopen %s database: %w", dbDriver, recoverErr)
 		}
@@ -4033,7 +4033,7 @@ func openMaintenanceDB(cfg *config.AppConfig, dirs paths.Directories) (*db.Store
 	// (mirrors the server's own DB open in main()). dirs.DB (not dirs.Data)
 	// is authoritative per PART 4/12: it honors the independently-relocatable
 	// DATABASE_DIR env var.
-	conn, err := db.NewDB(&dbCfg, dirs.DB)
+	conn, err := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Server.Security.EncryptionKey)
 	if err != nil {
 		return nil, fmt.Errorf("open %s database: %w", dbCfg.NormalizedDriver(), err)
 	}
@@ -4726,6 +4726,9 @@ func finishStagedEncryptionKeyRotation(conn *db.Store, cfg *config.AppConfig, ne
 		cfg.Server.Security.EncryptionKeyVersion = oldVersion
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
 		return fmt.Errorf("activate staged secrets file: %w", err)
+	}
+	if err := conn.RotateMirrorEncryptionKey(newKey); err != nil {
+		return fmt.Errorf("re-encrypt database mirror secrets: %w", err)
 	}
 	logMgr.WriteAuditEvent("", "security.encryption_key_rotated", "security", "warn", "success", "", map[string]any{
 		"grace_period": "30d",

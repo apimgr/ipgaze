@@ -301,7 +301,7 @@ func (r *Reader) QueryContext(ctx context.Context, query string, args ...any) (*
 	queryCtx, cancel := context.WithTimeout(nonNilContext(ctx, r.ctx), queryTimeout(query))
 	readDB := r.store.readDB
 	if r.store.replica != nil && r.store.replica.useCache(query) {
-		rows, err := r.store.replica.cache.readDB.QueryContext(queryCtx, query, args...)
+		rows, err := r.store.replica.cache.readDB.QueryContext(queryCtx, mirrorReadQuery(query), args...)
 		if err == nil {
 			time.AfterFunc(queryTimeout(query), cancel)
 			return rows, nil
@@ -312,7 +312,7 @@ func (r *Reader) QueryContext(ctx context.Context, query string, args ...any) (*
 		if r.store.replica != nil {
 			r.store.replica.confirmAvailability()
 			if r.store.replica.useCache(query) {
-				rows, cacheErr := r.store.replica.cache.readDB.QueryContext(queryCtx, query, args...)
+				rows, cacheErr := r.store.replica.cache.readDB.QueryContext(queryCtx, mirrorReadQuery(query), args...)
 				if cacheErr == nil {
 					time.AfterFunc(queryTimeout(query), cancel)
 					return rows, nil
@@ -339,6 +339,7 @@ func (r *Reader) QueryRowContext(ctx context.Context, query string, args ...any)
 	readDB := r.store.readDB
 	if r.store.replica != nil && r.store.replica.useCache(query) {
 		readDB = r.store.replica.cache.readDB
+		query = mirrorReadQuery(query)
 	}
 	row := readDB.QueryRowContext(queryCtx, query, args...)
 	// QueryRow has no Close method. Its context is deliberately deadline-bounded

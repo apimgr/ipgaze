@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/security/cryptoutil"
 )
 
 var replicaTablePattern = regexp.MustCompile("(?i)\\b(?:from|join|update|into)\\s+[\"`\\[]?([a-z_][a-z0-9_]*)")
@@ -30,6 +32,7 @@ var replicaTables = []string{
 type databaseReplica struct {
 	primary   *Store
 	cache     *Store
+	secretKey []byte
 	interval  time.Duration
 	maxAge    time.Duration
 	dirty     atomic.Bool
@@ -39,10 +42,16 @@ type databaseReplica struct {
 	stop      chan struct{}
 	done      chan struct{}
 	syncMu    sync.Mutex
+	syncRun   sync.Mutex
+	replaying atomic.Bool
 	closeOnce sync.Once
 }
 
-func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir string, pool config.DatabasePoolConfig) (*databaseReplica, error) {
+func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir string, pool config.DatabasePoolConfig, secretKey []byte) (*databaseReplica, error) {
+	if len(secretKey) != 32 {
+		return nil, fmt.Errorf("database mirror requires a 32-byte encryption key")
+	}
+	setMirrorSecretKey(secretKey)
 	interval, err := time.ParseDuration(strings.TrimSpace(cfg.SyncInterval))
 	if err != nil || interval <= 0 {
 		interval = 30 * time.Second
@@ -84,6 +93,9 @@ func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir st
 		if _, err := tx.ExecContext(ctx, `ALTER TABLE cache_state ADD COLUMN offline INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return fmt.Errorf("add cache offline state: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE cache_state ADD COLUMN suppress_journal INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("add cache journal suppression state: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cache_state(id,dirty) VALUES(1,1) ON CONFLICT(id) DO NOTHING`); err != nil {
 			return fmt.Errorf("initialize cache state: %w", err)
 		}
@@ -103,10 +115,13 @@ func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir st
 	}); err != nil {
 		return nil, errorsJoinClose(fmt.Errorf("initialize cache metadata: %w", err), cache)
 	}
+	if err := protectMirrorSecrets(ctx, cache); err != nil {
+		return nil, errorsJoinClose(fmt.Errorf("encrypt cached app secrets: %w", err), cache)
+	}
 	if err := createMirrorJournalTriggers(ctx, cache); err != nil {
 		return nil, errorsJoinClose(fmt.Errorf("create mirror journal triggers: %w", err), cache)
 	}
-	replica := &databaseReplica{primary: primary, cache: cache, interval: interval, maxAge: maxAge, stop: make(chan struct{}), done: make(chan struct{})}
+	replica := &databaseReplica{primary: primary, cache: cache, secretKey: append([]byte(nil), secretKey...), interval: interval, maxAge: maxAge, stop: make(chan struct{}), done: make(chan struct{})}
 	replica.dirty.Store(!replica.hasFreshSnapshot())
 	var offline int
 	if err := cache.readDB.QueryRowContext(ctx, `SELECT offline FROM cache_state WHERE id=1`).Scan(&offline); err == nil {
@@ -158,6 +173,45 @@ func createMirrorJournalTriggers(ctx context.Context, cache *Store) error {
 	})
 }
 
+func protectMirrorSecrets(ctx context.Context, cache *Store) error {
+	return cache.Write(ctx, func(tx *sql.Tx) error {
+		var offline int
+		if err := tx.QueryRowContext(ctx, `SELECT offline FROM cache_state WHERE id=1`).Scan(&offline); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE cache_state SET offline=0 WHERE id=1`); err != nil {
+			return err
+		}
+		for _, trigger := range []struct{ name, operation string }{{"insert", "INSERT"}, {"update", "UPDATE OF value"}} {
+			name := "mirror_encrypt_app_secrets_" + trigger.name
+			if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+quoteSQLiteIdentifier(name)); err != nil {
+				return err
+			}
+			statement := `CREATE TRIGGER ` + quoteSQLiteIdentifier(name) + ` AFTER ` + trigger.operation + ` ON app_secrets
+				WHEN mirror_is_encrypted_secret(NEW.value)=0 AND (SELECT suppress_journal FROM cache_state WHERE id=1)=0
+				BEGIN
+				UPDATE cache_state SET suppress_journal=1 WHERE id=1;
+				UPDATE app_secrets SET value=mirror_encrypt_secret(NEW.value) WHERE name=NEW.name;
+				UPDATE cache_state SET suppress_journal=0 WHERE id=1;
+				END`
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value=mirror_encrypt_secret(value)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE mirror_journal SET row_data=json_set(row_data,'$.value',mirror_encrypt_secret(json_extract(row_data,'$.value'))) WHERE table_name='app_secrets' AND row_data IS NOT NULL`); err != nil {
+			return fmt.Errorf("encrypt existing app_secrets journal values: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE mirror_journal SET base_row=json_set(base_row,'$.value',mirror_encrypt_secret(json_extract(base_row,'$.value'))) WHERE table_name='app_secrets' AND base_row IS NOT NULL`); err != nil {
+			return fmt.Errorf("encrypt existing app_secrets journal baselines: %w", err)
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE cache_state SET offline=? WHERE id=1`, offline)
+		return err
+	})
+}
+
 func createMirrorJournalTableTriggers(ctx context.Context, tx *sql.Tx, table string, columns, primaryKeys []string) error {
 	quotedTable := quoteSQLiteIdentifier(table)
 	jsonObject := func(prefix string, names []string) string {
@@ -189,20 +243,41 @@ func createMirrorJournalTableTriggers(ctx context.Context, tx *sql.Tx, table str
 		} else {
 			rowData = jsonObject(definition.dataPrefix, columns)
 		}
+		baseRow := definition.baseRow
+		if table == "app_secrets" {
+			if definition.dataPrefix != "" {
+				rowData = mirrorSecretJSON(definition.dataPrefix, columns)
+			}
+			if definition.baseRow != "NULL" {
+				baseRow = mirrorSecretJSON("OLD", columns)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+triggerName); err != nil {
 			return fmt.Errorf("replace %s trigger for %s: %w", definition.op, table, err)
 		}
 		statement := fmt.Sprintf(`CREATE TRIGGER %s AFTER %s ON %s
-			WHEN (SELECT offline FROM cache_state WHERE id=1)=1
+			WHEN (SELECT offline FROM cache_state WHERE id=1)=1 AND (SELECT suppress_journal FROM cache_state WHERE id=1)=0
 			BEGIN
 			INSERT INTO mirror_journal(table_name,row_key,op,row_data,base_updated_at,base_row,written_at)
 			VALUES('%s',%s,'%s',%s,%s,%s,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
-			END`, triggerName, definition.event, quotedTable, table, jsonObject(definition.keyPrefix, primaryKeys), definition.op, rowData, definition.baseUpdatedAt, definition.baseRow)
+			END`, triggerName, definition.event, quotedTable, table, jsonObject(definition.keyPrefix, primaryKeys), definition.op, rowData, definition.baseUpdatedAt, baseRow)
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("create %s trigger for %s: %w", definition.op, table, err)
 		}
 	}
 	return nil
+}
+
+func mirrorSecretJSON(prefix string, columns []string) string {
+	parts := make([]string, 0, len(columns)*2)
+	for _, column := range columns {
+		value := prefix + "." + quoteSQLiteIdentifier(column)
+		if column == "value" {
+			value = "mirror_encrypt_secret(" + value + ")"
+		}
+		parts = append(parts, "'"+strings.ReplaceAll(column, "'", "''")+"'", value)
+	}
+	return "json_object(" + strings.Join(parts, ",") + ")"
 }
 
 func oldUpdatedAtExpression(column string) string {
@@ -291,6 +366,14 @@ func boolToInt(value bool) int {
 
 func (r *databaseReplica) writeOffline(ctx context.Context, fn func(*sql.Tx) error) error {
 	r.syncMu.Lock()
+	if r.syncing.Load() {
+		r.syncMu.Unlock()
+		return ErrDatabaseSync
+	}
+	if !r.offline.Load() {
+		r.syncMu.Unlock()
+		return r.primary.Write(ctx, fn)
+	}
 	defer r.syncMu.Unlock()
 	if r.dirty.Load() || !r.hasSnapshot() {
 		return ErrOfflineReadOnly
@@ -414,8 +497,21 @@ func (r *databaseReplica) useCache(query string) bool {
 }
 
 func (r *databaseReplica) sync(ctx context.Context) error {
+	r.syncRun.Lock()
+	defer r.syncRun.Unlock()
 	r.syncMu.Lock()
-	defer r.syncMu.Unlock()
+	locked := true
+	syncingSet := false
+	defer func() {
+		if syncingSet {
+			r.syncing.Store(false)
+		}
+	}()
+	defer func() {
+		if locked {
+			r.syncMu.Unlock()
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -432,16 +528,32 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 	conflicts := 0
 	recoveryCompleted := false
 	if pending > 0 {
-		var err error
-		conflicts, err = r.replayJournal(ctx)
-		if err != nil {
-			r.setOffline(true)
-			return fmt.Errorf("replay mirror journal: %w", err)
+		r.syncMu.Unlock()
+		locked = false
+		for {
+			r.replaying.Store(true)
+			newConflicts, replayErr := r.replayJournal(ctx)
+			r.syncMu.Lock()
+			locked = true
+			r.replaying.Store(false)
+			if replayErr != nil {
+				r.setOffline(true)
+				return fmt.Errorf("replay mirror journal: %w", replayErr)
+			}
+			conflicts += newConflicts
+			if err := r.cache.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil {
+				return fmt.Errorf("recount mirror journal after replay: %w", err)
+			}
+			if pending == 0 {
+				break
+			}
+			r.syncMu.Unlock()
+			locked = false
 		}
 	}
 	if recovery {
 		r.syncing.Store(true)
-		defer r.syncing.Store(false)
+		syncingSet = true
 		defer func() {
 			if !recoveryCompleted {
 				if err := r.setJournalCapture(context.Background(), true); err != nil {
@@ -578,6 +690,15 @@ func (r *databaseReplica) replayJournal(ctx context.Context) (int, error) {
 		if err != nil {
 			return conflicts, err
 		}
+		if entry.table == "app_secrets" {
+			entry.rowData, err = r.decryptJournalSecretJSON(entry.rowData)
+			if err == nil {
+				entry.baseRow, err = r.decryptJournalSecretJSON(entry.baseRow)
+			}
+			if err != nil {
+				return conflicts, fmt.Errorf("decrypt app_secrets journal entry %d: %w", entry.seq, err)
+			}
+		}
 		if !containsReplicaTable(entry.table) {
 			return conflicts, fmt.Errorf("journal references unsupported table %q", entry.table)
 		}
@@ -612,6 +733,135 @@ func (r *databaseReplica) replayJournal(ctx context.Context) (int, error) {
 			return conflicts, fmt.Errorf("remove committed mirror journal entry %d: %w", entry.seq, err)
 		}
 	}
+}
+
+func (r *databaseReplica) decryptJournalSecretJSON(value sql.NullString) (sql.NullString, error) {
+	if !value.Valid || value.String == "" {
+		return value, nil
+	}
+	var row map[string]any
+	if err := json.Unmarshal([]byte(value.String), &row); err != nil {
+		return sql.NullString{}, err
+	}
+	encoded, ok := row["value"].(string)
+	if !ok {
+		return value, nil
+	}
+	plaintext, err := decryptMirrorSecret(r.secretKey, encoded)
+	if err != nil {
+		return sql.NullString{}, err
+	}
+	row["value"] = plaintext
+	decoded, err := json.Marshal(row)
+	if err != nil {
+		return sql.NullString{}, err
+	}
+	return sql.NullString{String: string(decoded), Valid: true}, nil
+}
+
+func decryptMirrorSecret(key []byte, value string) (string, error) {
+	if !strings.HasPrefix(value, "enc:v1:") {
+		return value, nil
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "enc:v1:"))
+	if err != nil {
+		return "", fmt.Errorf("decode encrypted mirror secret")
+	}
+	plaintext, err := cryptoutil.DecryptWithSecret(key, ciphertext, mirrorSecretInfo)
+	if err != nil {
+		return "", fmt.Errorf("decrypt mirror secret")
+	}
+	return string(plaintext), nil
+}
+
+func encryptMirrorSecret(key []byte, value string) (string, error) {
+	if strings.HasPrefix(value, "enc:v1:") {
+		if _, err := decryptMirrorSecret(key, value); err == nil {
+			return value, nil
+		}
+	}
+	ciphertext, err := cryptoutil.EncryptWithSecret(key, []byte(value), mirrorSecretInfo)
+	if err != nil {
+		return "", err
+	}
+	return "enc:v1:" + base64.StdEncoding.EncodeToString(ciphertext), nil
+}
+
+// RotateMirrorEncryptionKey updates the mirror's app_secrets ciphertext after
+// the remote rotation commits, while preserving the in-memory read interface.
+func (s *Store) RotateMirrorEncryptionKey(newKey []byte) error {
+	if s == nil || s.replica == nil {
+		return nil
+	}
+	r := s.replica
+	if len(newKey) != 32 || s.OfflineReadOnly() {
+		return errors.New("database mirror encryption key cannot be rotated while degraded")
+	}
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	var pending int
+	if err := r.cache.readDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil {
+		return err
+	} else if pending != 0 {
+		return errors.New("database mirror encryption key cannot be rotated with pending journal entries")
+	}
+	oldKey := append([]byte(nil), r.secretKey...)
+	if err := r.cache.Write(context.Background(), func(tx *sql.Tx) error {
+		var offline int
+		if err := tx.QueryRow(`SELECT offline FROM cache_state WHERE id=1`).Scan(&offline); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE cache_state SET offline=0 WHERE id=1`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE cache_state SET suppress_journal=1 WHERE id=1`); err != nil {
+			return err
+		}
+		rows, err := tx.Query(`SELECT name,value FROM app_secrets`)
+		if err != nil {
+			return err
+		}
+		type secretRow struct{ name, value string }
+		var secrets []secretRow
+		for rows.Next() {
+			var secret secretRow
+			if err := rows.Scan(&secret.name, &secret.value); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			secrets = append(secrets, secret)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, secret := range secrets {
+			plain, err := decryptMirrorSecret(oldKey, secret.value)
+			if err != nil {
+				return err
+			}
+			encoded, err := encryptMirrorSecret(newKey, plain)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE app_secrets SET value=? WHERE name=?`, encoded, secret.name); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE cache_state SET suppress_journal=0 WHERE id=1`); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE cache_state SET offline=? WHERE id=1`, offline)
+		return err
+	}); err != nil {
+		return err
+	}
+	r.secretKey = append([]byte(nil), newKey...)
+	setMirrorSecretKey(newKey)
+	return nil
 }
 
 func containsReplicaTable(table string) bool {

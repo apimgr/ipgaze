@@ -6,11 +6,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
 )
+
+var replicaTestEncryptionKey = []byte("01234567890123456789012345678901")
 
 func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
@@ -26,7 +30,7 @@ func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), root, config.DefaultDatabasePoolConfig())
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), root, config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,13 +103,142 @@ func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 		t.Fatalf("persist dirty state: %v", err)
 	}
 	replica.close()
-	reopened, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), root, config.DefaultDatabasePoolConfig())
+	reopened, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), root, config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(reopened.close)
 	if reopened.hasFreshSnapshot() || reopened.useCache(`SELECT id FROM owners`) {
 		t.Fatal("cache with a persisted dirty marker was served after restart")
+	}
+}
+
+func TestDatabaseReplicaEncryptsAppSecretsAndReplaysOfflineChanges(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	original := "enc:v1:application-layer-ciphertext"
+	updatedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := primary.Exec(`INSERT INTO app_secrets(name,value,updated_at) VALUES(?,?,?)`, "mirror_test", original, updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary.replica = replica
+	t.Cleanup(replica.close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("sync initial snapshot: %v", err)
+	}
+	var stored string
+	if err := replica.cache.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, "mirror_test").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stored, "enc:v1:") || strings.Contains(stored, original) {
+		t.Fatalf("mirror app_secrets value is not encrypted")
+	}
+	if err := primary.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, "mirror_test").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != original {
+		t.Fatalf("cache read changed an application-encrypted value")
+	}
+	replica.setOffline(true)
+	updated := "mirror-secret-updated"
+	updatedAt = time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
+	if err := primary.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value=?,updated_at=? WHERE name=?`, updated, updatedAt, "mirror_test")
+		return err
+	}); err != nil {
+		t.Fatalf("write offline secret: %v", err)
+	}
+	if err := primary.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, "mirror_test").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != updated {
+		t.Fatalf("degraded app_secrets read = %q, want plaintext %q", stored, updated)
+	}
+	var journalCount int
+	if err := replica.cache.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&journalCount); err != nil {
+		t.Fatal(err)
+	}
+	if journalCount != 1 {
+		t.Fatalf("offline secret update generated %d journal entries, want 1", journalCount)
+	}
+	var journalData string
+	if err := replica.cache.QueryRow(`SELECT row_data FROM mirror_journal`).Scan(&journalData); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(journalData, updated) || !strings.Contains(journalData, "enc:v1:") {
+		t.Fatal("mirror journal contains plaintext app_secrets data")
+	}
+	var journalBase string
+	if err := replica.cache.QueryRow(`SELECT base_row FROM mirror_journal`).Scan(&journalBase); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(journalBase, original) || !strings.Contains(journalBase, "enc:v1:") {
+		t.Fatal("mirror journal baseline contains plaintext app_secrets data")
+	}
+	for i := 0; i < 100; i++ {
+		name := "replay_seed_" + strconv.Itoa(i)
+		if err := primary.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,updated_at) VALUES(?,?,?)`, name, name, updatedAt)
+			return err
+		}); err != nil {
+			t.Fatalf("seed replay journal: %v", err)
+		}
+	}
+	syncDone := make(chan error, 1)
+	go func() { syncDone <- replica.sync(ctx) }()
+	replayDeadline := time.After(5 * time.Second)
+	for !replica.replaying.Load() {
+		select {
+		case err := <-syncDone:
+			t.Fatalf("recovery finished before replay write: %v", err)
+		case <-replayDeadline:
+			t.Fatal("recovery did not enter journal replay")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if err := primary.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,updated_at) VALUES(?,?,?)`, "during_replay", "replay-write", updatedAt)
+		return err
+	}); err != nil {
+		t.Fatalf("write during replay: %v", err)
+	}
+	if err := <-syncDone; err != nil {
+		t.Fatalf("recover encrypted secret journal: %v", err)
+	}
+	var replayed string
+	if err := primary.readDB.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, "during_replay").Scan(&replayed); err != nil {
+		t.Fatal(err)
+	}
+	if replayed != "replay-write" {
+		t.Fatalf("write made during replay = %q, want replay-write", replayed)
+	}
+	if err := primary.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, "mirror_test").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != updated {
+		t.Fatalf("remote app_secrets value = %q, want %q", stored, updated)
+	}
+	newKey := []byte("abcdefghijklmnopqrstuvwxyz123456")
+	if err := primary.RotateMirrorEncryptionKey(newKey); err != nil {
+		t.Fatalf("rotate mirror encryption key: %v", err)
+	}
+	if err := primary.QueryRow(`SELECT value FROM app_secrets WHERE name=?`, "mirror_test").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != updated {
+		t.Fatalf("app_secrets read after key rotation = %q, want %q", stored, updated)
 	}
 }
 
@@ -118,7 +251,7 @@ func TestDatabaseReplicaOfflineWriteIsJournaledAtomically(t *testing.T) {
 	if err := EnsureSchema(primary); err != nil {
 		t.Fatal(err)
 	}
-	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +316,7 @@ func TestDatabaseReplicaJournalConflictKeepsRemoteRow(t *testing.T) {
 	if _, err := primary.Exec(`INSERT INTO owners(id,last_seen_at) VALUES(?,?)`, "owner-conflict", 10); err != nil {
 		t.Fatal(err)
 	}
-	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +368,7 @@ func TestDatabaseReplicaKeepsFreshCacheWhenRemoteSyncFails(t *testing.T) {
 	if _, err := primary.Exec(`INSERT INTO owners(id) VALUES(?)`, "owner-a"); err != nil {
 		t.Fatal(err)
 	}
-	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +402,7 @@ func TestDatabaseReplicaSyncReturnsWatermarkReadErrors(t *testing.T) {
 	if err := EnsureSchema(primary); err != nil {
 		t.Fatal(err)
 	}
-	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +432,7 @@ func TestDatabaseReplicaSyncRollsBackRowsWithMetadata(t *testing.T) {
 	if _, err := primary.Exec(`INSERT INTO owners(id) VALUES(?)`, "owner-a"); err != nil {
 		t.Fatal(err)
 	}
-	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +505,7 @@ func TestDatabaseReplicaRejectsInvalidCachePath(t *testing.T) {
 	}
 	cfg := config.DefaultDatabaseCacheConfig()
 	cfg.Path = filepath.Join(path, "cache.db")
-	if _, err := newDatabaseReplica(primary, cfg, root, config.DefaultDatabasePoolConfig()); err == nil {
+	if _, err := newDatabaseReplica(primary, cfg, root, config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey); err == nil {
 		t.Fatal("expected invalid cache directory error")
 	}
 }
@@ -392,7 +525,7 @@ func TestDatabaseReplicaRepairsConfiguredAbsoluteParentPermissions(t *testing.T)
 	}
 	cfg := config.DefaultDatabaseCacheConfig()
 	cfg.Path = filepath.Join(root, "cache.db")
-	replica, err := newDatabaseReplica(primary, cfg, t.TempDir(), config.DefaultDatabasePoolConfig())
+	replica, err := newDatabaseReplica(primary, cfg, t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +560,7 @@ func TestDatabaseReplicaUsesResolvedCacheSymlinkTarget(t *testing.T) {
 	}
 	cfg := config.DefaultDatabaseCacheConfig()
 	cfg.Path = link
-	replica, err := newDatabaseReplica(primary, cfg, root, config.DefaultDatabasePoolConfig())
+	replica, err := newDatabaseReplica(primary, cfg, root, config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -54,6 +55,16 @@ func applyPool(db *sql.DB, pool config.DatabasePoolConfig, sqliteConn bool) {
 // /data/db/sqlite in Docker, but is independently relocatable via the
 // DATABASE_DIR env var) — callers must pass dirs.DB, not the data directory.
 func NewDB(cfg *config.DatabaseConfig, dbDir string) (*Store, error) {
+	return newDB(cfg, dbDir, "")
+}
+
+// NewDBWithEncryptionKey opens the database and protects mirrored app_secrets
+// rows with the server's configured at-rest encryption key.
+func NewDBWithEncryptionKey(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, error) {
+	return newDB(cfg, dbDir, encryptionKey)
+}
+
+func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, error) {
 	driver := cfg.NormalizedDriver()
 
 	var dsn string
@@ -98,7 +109,12 @@ func NewDB(cfg *config.DatabaseConfig, dbDir string) (*Store, error) {
 		return nil, fmt.Errorf("db: open %s: %w", driver, err)
 	}
 	if driver == "libsql" {
-		replica, replicaErr := newDatabaseReplica(store, cfg.Cache, dbDir, cfg.Pool)
+		key, decodeErr := base64.StdEncoding.DecodeString(encryptionKey)
+		if decodeErr != nil || len(key) != 32 {
+			return nil, errors.Join(fmt.Errorf("db: remote database mirror requires a valid encryption key"), store.Close())
+		}
+		setMirrorSecretKey(key)
+		replica, replicaErr := newDatabaseReplica(store, cfg.Cache, dbDir, cfg.Pool, key)
 		if replicaErr != nil {
 			return nil, errors.Join(fmt.Errorf("db: initialize local database cache: %w", replicaErr), store.Close())
 		}

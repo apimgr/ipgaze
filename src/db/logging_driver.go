@@ -9,7 +9,10 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"fmt"
 	"log/slog"
+	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,7 +26,73 @@ var (
 	queryLogEnabled      atomic.Bool
 	slowQueryThresholdNs atomic.Int64
 	registerOnce         sync.Once
+	secretMirrorKey      atomic.Value
 )
+
+const mirrorSecretInfo = "app-secrets"
+
+var appSecretsReadTablePattern = regexp.MustCompile("(?i)\\b(FROM|JOIN)\\s+[\"`]?app_secrets[\"`]?\\b")
+
+func mirrorReadQuery(query string) string {
+	return appSecretsReadTablePattern.ReplaceAllString(query, `$1 (SELECT name, mirror_decrypt_secret(value) AS value, updated_at FROM app_secrets) AS app_secrets`)
+}
+
+func setMirrorSecretKey(key []byte) {
+	secretMirrorKey.Store(append([]byte(nil), key...))
+}
+
+func registerMirrorSecretFunctions() {
+	if err := sqlite.RegisterScalarFunction("mirror_encrypt_secret", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		value, ok := args[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("mirror secret value must be text")
+		}
+		key, ok := secretMirrorKey.Load().([]byte)
+		if !ok || len(key) != 32 {
+			return nil, fmt.Errorf("mirror encryption key is unavailable")
+		}
+		encoded, err := encryptMirrorSecret(key, value)
+		if err != nil {
+			return nil, err
+		}
+		return encoded, nil
+	}); err != nil {
+		panic(err)
+	}
+	if err := sqlite.RegisterScalarFunction("mirror_is_encrypted_secret", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		value, ok := args[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("mirror secret value must be text")
+		}
+		key, ok := secretMirrorKey.Load().([]byte)
+		if !ok || len(key) != 32 {
+			return nil, fmt.Errorf("mirror encryption key is unavailable")
+		}
+		if _, err := decryptMirrorSecret(key, value); err == nil && strings.HasPrefix(value, "enc:v1:") {
+			return int64(1), nil
+		}
+		return int64(0), nil
+	}); err != nil {
+		panic(err)
+	}
+	if err := sqlite.RegisterScalarFunction("mirror_decrypt_secret", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		value, ok := args[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("mirror secret value must be text")
+		}
+		key, ok := secretMirrorKey.Load().([]byte)
+		if !ok || len(key) != 32 {
+			return nil, fmt.Errorf("mirror encryption key is unavailable")
+		}
+		plaintext, err := decryptMirrorSecret(key, value)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt mirror secret")
+		}
+		return plaintext, nil
+	}); err != nil {
+		panic(err)
+	}
+}
 
 // SetQueryLogging enables or disables SQL query logging for all connections
 // opened via OpenSQLite/OpenLibSQL, including ones already open. Callers
@@ -48,7 +117,14 @@ func SetSlowQueryThreshold(d time.Duration) {
 // is currently enabled — SetQueryLogging toggles the behavior at call time.
 func registerLoggingDrivers() {
 	registerOnce.Do(func() {
-		sql.Register("sqlite+logged", &loggingDriver{inner: &sqlite.Driver{}})
+		registerMirrorSecretFunctions()
+		defaultSQLite, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			panic(err)
+		}
+		sqliteDriver := defaultSQLite.Driver()
+		_ = defaultSQLite.Close()
+		sql.Register("sqlite+logged", &loggingDriver{inner: sqliteDriver})
 		sql.Register("libsql+logged", &loggingDriver{inner: libsql.Driver{}, remote: true})
 	})
 }
