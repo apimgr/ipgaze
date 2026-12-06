@@ -734,7 +734,11 @@ func EnsureDirectories(dirs Directories) error {
 	}
 	for _, dir := range dirsToCreate {
 		if dir != "" {
-			if err := EnsureDir(dir, isRoot); err != nil {
+			perm := dirPermFor(isRoot)
+			if filepath.Clean(dir) == filepath.Clean(dirs.SSL) || filepath.Clean(dir) == filepath.Clean(dirs.Security) {
+				perm = 0o700
+			}
+			if err := ensureDirWithMode(dir, perm); err != nil {
 				return err
 			}
 		}
@@ -757,10 +761,15 @@ func ensureSharedRoot(path string) error {
 // writable by creating, writing, and removing a probe file. Creation of a new
 // directory is logged at INFO level.
 func EnsureDir(path string, isRoot bool) error {
-	perm := dirPermFor(isRoot)
+	return ensureDirWithMode(path, dirPermFor(isRoot))
+}
 
-	_, statErr := os.Stat(path)
+func ensureDirWithMode(path string, perm os.FileMode) error {
+	info, statErr := os.Stat(path)
 	missing := os.IsNotExist(statErr)
+	if statErr != nil && !missing {
+		return fmt.Errorf("failed to inspect directory %s: %w", path, statErr)
+	}
 
 	if err := os.MkdirAll(path, perm); err != nil {
 		return fmt.Errorf("failed to create directory %s: %w", path, err)
@@ -768,6 +777,21 @@ func EnsureDir(path string, isRoot bool) error {
 
 	if missing {
 		log.Printf("INFO: created directory %s (mode %#o)", path, perm)
+	} else if info.Mode().Perm() != perm || info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+		oldMode := info.Mode().Perm()
+		if info.Mode()&os.ModeSetuid != 0 {
+			oldMode |= 0o4000
+		}
+		if info.Mode()&os.ModeSetgid != 0 {
+			oldMode |= 0o2000
+		}
+		if info.Mode()&os.ModeSticky != 0 {
+			oldMode |= 0o1000
+		}
+		if err := os.Chmod(path, perm); err != nil {
+			return fmt.Errorf("failed to set directory permissions %s: %w", path, err)
+		}
+		log.Printf("INFO: repaired directory permissions %s (mode %#o -> %#o)", path, oldMode, perm)
 	}
 
 	testFile := filepath.Join(path, ".write-test")

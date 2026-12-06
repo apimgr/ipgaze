@@ -1086,6 +1086,39 @@ func TestEnsureDir_RootModePermissions(t *testing.T) {
 	}
 }
 
+func TestEnsureDir_RepairsExistingMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+		root bool
+		want os.FileMode
+	}{
+		{name: "user", mode: 0o755, want: 0o700},
+		{name: "system", mode: 0o700, root: true, want: 0o755},
+		{name: "system clears setgid", mode: 0o2755, root: true, want: 0o755},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "existing")
+			if err := os.Mkdir(target, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(target, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := EnsureDir(target, tc.root); err != nil {
+				t.Fatalf("EnsureDir() error = %v", err)
+			}
+			info, err := os.Stat(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != tc.want {
+				t.Errorf("EnsureDir() mode = %#o, want %#o", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEnsureSharedRoot_SetsTraversableMode(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "shared")
 	if err := os.Mkdir(target, 0o700); err != nil {
