@@ -256,3 +256,13 @@ var iso3166Names = map[string]string{
 	"ZM": "Zambia",
 	"ZW": "Zimbabwe",
 }
+
+// IsISO3166Alpha2 reports whether code is an uppercase ISO 3166-1 alpha-2
+// country code present in the GeoIP country-name table.
+func IsISO3166Alpha2(code string) bool {
+	if len(code) != 2 || code[0] < 'A' || code[0] > 'Z' || code[1] < 'A' || code[1] > 'Z' {
+		return false
+	}
+	_, ok := iso3166Names[code]
+	return ok
+}

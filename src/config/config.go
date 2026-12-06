@@ -27,6 +27,7 @@ import (
 	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
+	"github.com/apimgr/ipgaze/src/iputil/geo"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/security/cryptoutil"
 	"github.com/google/uuid"
@@ -1939,47 +1940,16 @@ type GeoIPConfig struct {
 	Presets map[string][]string `yaml:"presets"`
 }
 
-// ResolvedDenyCountries returns DenyCountries with any preset names expanded
-// to their country codes, per AI.md PART 19.
+// ResolvedDenyCountries returns the explicit deny list. Presets are not
+// resolved at runtime; operators copy their country codes into this list.
 func (g GeoIPConfig) ResolvedDenyCountries() []string {
-	return g.expandCountryList(g.DenyCountries)
+	return append([]string(nil), g.DenyCountries...)
 }
 
-// ResolvedAllowCountries returns AllowCountries with any preset names expanded
-// to their country codes, per AI.md PART 19.
+// ResolvedAllowCountries returns the explicit allow list. Presets are not
+// resolved at runtime; operators copy their country codes into this list.
 func (g GeoIPConfig) ResolvedAllowCountries() []string {
-	return g.expandCountryList(g.AllowCountries)
-}
-
-// expandCountryList replaces every entry that names a preset with that
-// preset's country codes, keeps literal codes as-is, and drops duplicates.
-// Entries inside a preset are always treated as literal codes, so a preset can
-// never expand into another preset.
-func (g GeoIPConfig) expandCountryList(list []string) []string {
-	resolved := make([]string, 0, len(list))
-	seen := make(map[string]struct{}, len(list))
-	add := func(code string) {
-		code = strings.ToUpper(strings.TrimSpace(code))
-		if code == "" {
-			return
-		}
-		if _, dup := seen[code]; dup {
-			return
-		}
-		seen[code] = struct{}{}
-		resolved = append(resolved, code)
-	}
-	for _, entry := range list {
-		name := strings.TrimSpace(entry)
-		if codes, ok := g.Presets[name]; ok {
-			for _, code := range codes {
-				add(code)
-			}
-			continue
-		}
-		add(entry)
-	}
-	return resolved
+	return append([]string(nil), g.AllowCountries...)
 }
 
 // SecurityConfig contains server-level security settings (allowlist, etc.)
@@ -3727,6 +3697,7 @@ func validateConfigValues(cfg *AppConfig) {
 	validateRateLimitConfig(&cfg.Server.RateLimit, def.Server.RateLimit)
 	validatePrivacyConfig(&cfg.Server.Privacy, def.Server.Privacy)
 	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
+	validateGeoIPConfig(&cfg.Server.GeoIP, def.Server.GeoIP)
 	validateContactWebhookURLs(cfg)
 	validateLetsEncryptDomains(&cfg.Server.SSL.LetsEncrypt, def.Server.SSL.LetsEncrypt)
 	if cfg.Server.Logging.Audit.Filename != "" && !auditFilenamePattern.MatchString(cfg.Server.Logging.Audit.Filename) {
@@ -4120,6 +4091,77 @@ func validateConfigValues(cfg *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+func validateGeoIPConfig(value *GeoIPConfig, defaults GeoIPConfig) {
+	for _, item := range []struct {
+		key   string
+		value *string
+		def   string
+	}{
+		{key: "unknown_behavior", value: &value.UnknownBehavior, def: defaults.UnknownBehavior},
+		{key: "tor_behavior", value: &value.TorBehavior, def: defaults.TorBehavior},
+	} {
+		configured := strings.TrimSpace(*item.value)
+		if configured == "" {
+			*item.value = item.def
+			continue
+		}
+		normalized := strings.ToLower(configured)
+		if normalized != "allow" && normalized != "deny" {
+			key := "server.geoip." + item.key
+			warnConfigReplaced(key, *item.value, item.def)
+			*item.value = item.def
+		} else {
+			*item.value = normalized
+		}
+	}
+
+	for _, item := range []struct {
+		key    string
+		values *[]string
+		def    []string
+	}{
+		{key: "deny_countries", values: &value.DenyCountries, def: defaults.DenyCountries},
+		{key: "allow_countries", values: &value.AllowCountries, def: defaults.AllowCountries},
+	} {
+		valid := true
+		for _, code := range *item.values {
+			if !geo.IsISO3166Alpha2(code) {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			key := "server.geoip." + item.key
+			warnConfigReplaced(key, *item.values, item.def)
+			*item.values = append([]string(nil), item.def...)
+		}
+	}
+
+	validPresets := true
+	for name, codes := range value.Presets {
+		if strings.TrimSpace(name) == "" {
+			validPresets = false
+			break
+		}
+		for _, code := range codes {
+			if !geo.IsISO3166Alpha2(code) {
+				validPresets = false
+				break
+			}
+		}
+		if !validPresets {
+			break
+		}
+	}
+	if !validPresets {
+		warnConfigReplaced("server.geoip.presets", value.Presets, defaults.Presets)
+		value.Presets = make(map[string][]string, len(defaults.Presets))
+		for name, codes := range defaults.Presets {
+			value.Presets[name] = append([]string(nil), codes...)
+		}
+	}
 }
 
 var auditFilenamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)

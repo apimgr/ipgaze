@@ -1312,28 +1312,20 @@ func TestGeoIPPresets_DefaultEmpty(t *testing.T) {
 	}
 }
 
-func TestGeoIPPresets_ExpandInDenyAndAllow(t *testing.T) {
+func TestGeoIPPresetsAreNotResolvedAtRuntime(t *testing.T) {
 	g := GeoIPConfig{
-		DenyCountries:  []string{"blocked", "kp"},
+		DenyCountries:  []string{"blocked", "KP"},
 		AllowCountries: []string{"trusted"},
 		Presets: map[string][]string{
-			"blocked": {"cn", "RU", "CN"},
+			"blocked": {"CN", "RU"},
 			"trusted": {"US", "CA"},
 		},
 	}
-	deny := g.ResolvedDenyCountries()
-	want := []string{"CN", "RU", "KP"}
-	if len(deny) != len(want) {
-		t.Fatalf("ResolvedDenyCountries: got %v, want %v", deny, want)
+	if got, want := g.ResolvedDenyCountries(), []string{"blocked", "KP"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ResolvedDenyCountries: got %v, want explicit list %v", got, want)
 	}
-	for i := range want {
-		if deny[i] != want[i] {
-			t.Fatalf("ResolvedDenyCountries: got %v, want %v", deny, want)
-		}
-	}
-	allow := g.ResolvedAllowCountries()
-	if len(allow) != 2 || allow[0] != "US" || allow[1] != "CA" {
-		t.Errorf("ResolvedAllowCountries: got %v, want [US CA]", allow)
+	if got, want := g.ResolvedAllowCountries(), []string{"trusted"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ResolvedAllowCountries: got %v, want explicit list %v", got, want)
 	}
 }
 
@@ -1346,6 +1338,59 @@ func TestGeoIPPresets_NeverAutoApplied(t *testing.T) {
 	}
 	if got := g.ResolvedAllowCountries(); len(got) != 0 {
 		t.Errorf("ResolvedAllowCountries: got %v, want empty — presets are never auto-applied", got)
+	}
+}
+
+func TestValidateConfigRejectsPresetNamesAndInvalidGeoIPCodes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	data := []byte("server:\n  geoip:\n    deny_countries: [blocked]\n    allow_countries: [ZZ]\n    presets:\n      blocked: [CN, RU]\n")
+	cfg, err := parseMergedConfig(path, data)
+	if err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	var output strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	validateConfig(cfg)
+	if len(cfg.Server.GeoIP.DenyCountries) != 0 {
+		t.Errorf("deny_countries = %v, want empty default", cfg.Server.GeoIP.DenyCountries)
+	}
+	if len(cfg.Server.GeoIP.AllowCountries) != 0 {
+		t.Errorf("allow_countries = %v, want empty default", cfg.Server.GeoIP.AllowCountries)
+	}
+	if !reflect.DeepEqual(cfg.Server.GeoIP.Presets["blocked"], []string{"CN", "RU"}) {
+		t.Errorf("valid operator preset was not retained: %v", cfg.Server.GeoIP.Presets)
+	}
+	for _, want := range []string{
+		`key=server.geoip.deny_countries`, `key=server.geoip.allow_countries`,
+		`file=` + path, `line=3`, `line=4`,
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("validation warning %q missing %q", output.String(), want)
+		}
+	}
+}
+
+func TestValidateConfigRejectsInvalidGeoIPPresetCodes(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.GeoIP.Presets = map[string][]string{"invalid": {"ZZ"}}
+	validateConfig(cfg)
+	if len(cfg.Server.GeoIP.Presets) != 0 {
+		t.Errorf("invalid GeoIP presets = %v, want empty defaults", cfg.Server.GeoIP.Presets)
+	}
+}
+
+func TestValidateConfigGeoIPBehaviorValues(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.GeoIP.UnknownBehavior = "invalid"
+	cfg.Server.GeoIP.TorBehavior = " DENY "
+	validateConfig(cfg)
+	if cfg.Server.GeoIP.UnknownBehavior != "allow" {
+		t.Errorf("unknown_behavior = %q, want invalid-value default allow", cfg.Server.GeoIP.UnknownBehavior)
+	}
+	if cfg.Server.GeoIP.TorBehavior != "deny" {
+		t.Errorf("tor_behavior = %q, want normalized deny", cfg.Server.GeoIP.TorBehavior)
 	}
 }
 
