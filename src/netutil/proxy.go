@@ -490,20 +490,21 @@ func getURLVars(r *http.Request, tr *TrustResolver) (proto, fqdn, port string) {
 	if isI2PRequest(r, i2pAddress) {
 		return "http", i2pAddress, ""
 	}
+	tr.ObserveTrustedURLRequest(r)
 
 	trusted := tr.IsTrustedPeer(r)
 
 	proto = getProto(r, trusted)
 
 	resolver := requestURLResolver(tr)
-	fqdn = resolveRequestHost(r, trusted, resolver.current())
+	fqdn = resolveRequestHost(r, trusted, resolver.current(), resolver)
 
 	port = getPort(r, trusted)
 
 	return proto, fqdn, port
 }
 
-func resolveRequestHost(r *http.Request, trusted bool, settings *urlResolverSettings) string {
+func resolveRequestHost(r *http.Request, trusted bool, settings *urlResolverSettings, resolver *URLResolver) string {
 	if trusted {
 		for _, name := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
 			if host, ok := validatedRequestHost(firstHeaderValue(r.Header.Get(name))); ok {
@@ -515,16 +516,17 @@ func resolveRequestHost(r *http.Request, trusted bool, settings *urlResolverSett
 	if requestHost == "" {
 		requestHost = r.URL.Host
 	}
-	if host, ok := validatedRequestHost(requestHost); ok && requestHostAllowed(host, settings.domains) {
+	if host, ok := validatedRequestHost(requestHost); ok && resolver.HostAllowed(host) {
 		return host
 	}
 	if host := primaryConfiguredDomain(settings.domains); host != "" {
 		return host
 	}
-	if host, ok := ResolveStartupFQDN(); ok {
-		if validated, valid := validatedRequestHost(host); valid {
-			return validated
-		}
+	if settings.learnedPrimary != "" {
+		return settings.learnedPrimary
+	}
+	if host := startupURLHost(settings); host != "" {
+		return host
 	}
 	return ""
 }
@@ -608,40 +610,6 @@ func primaryConfiguredDomain(domains []string) string {
 		return domains[0]
 	}
 	return ""
-}
-
-func requestHostAllowed(host string, domains []string) bool {
-	for _, domain := range domains {
-		if host == domain {
-			return true
-		}
-	}
-	if len(domains) == 0 {
-		return true
-	}
-	base := extractBaseDomain(domains[0])
-	if base == "" {
-		labels := strings.Split(domains[0], ".")
-		if len(labels) >= 2 {
-			base = strings.Join(labels[len(labels)-2:], ".")
-		}
-	}
-	if base == "" {
-		return false
-	}
-	for _, domain := range domains[1:] {
-		domainBase := extractBaseDomain(domain)
-		if domainBase == "" {
-			labels := strings.Split(domain, ".")
-			if len(labels) >= 2 {
-				domainBase = strings.Join(labels[len(labels)-2:], ".")
-			}
-		}
-		if domainBase != base {
-			return false
-		}
-	}
-	return host == base || strings.HasSuffix(host, "."+base)
 }
 
 // BuildURL constructs the full canonical URL for the given path.

@@ -2,28 +2,46 @@ package netutil
 
 import (
 	"fmt"
+	"log"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
 	"golang.org/x/net/publicsuffix"
 )
 
 type urlResolverSettings struct {
-	domains     []string
-	mode        string
-	detection   config.URLDetectionConfig
-	baseURLPath string
-	port        string
-	sslEnabled  bool
+	domains         []string
+	mode            string
+	detection       config.URLDetectionConfig
+	baseURLPath     string
+	port            string
+	sslEnabled      bool
+	learnedPrimary  string
+	learnedBase     string
+	learnedWildcard string
+	learnedDomains  []string
+	learnedProto    string
 }
 
 // URLResolver stores one immutable effective URL configuration snapshot.
 // Updates replace the snapshot atomically so requests never see partial settings.
 type URLResolver struct {
-	settings atomic.Pointer[urlResolverSettings]
+	settings     atomic.Pointer[urlResolverSettings]
+	learningMu   sync.Mutex
+	observations []urlDomainObservation
+}
+
+type urlDomainObservation struct {
+	host  string
+	proto string
+	at    time.Time
 }
 
 var startupURLResolver atomic.Pointer[URLResolver]
@@ -51,7 +69,168 @@ func (resolver *URLResolver) Update(cfg *config.AppConfig) {
 		port:        cfg.Server.Port,
 		sslEnabled:  cfg.Server.SSL.Enabled,
 	}
+	resolver.learningMu.Lock()
+	if previous := resolver.settings.Load(); previous != nil {
+		settings.learnedPrimary = previous.learnedPrimary
+		settings.learnedBase = previous.learnedBase
+		settings.learnedWildcard = previous.learnedWildcard
+		settings.learnedProto = previous.learnedProto
+	}
+	resolver.publishLearningState(settings, time.Now())
+	resolver.learningMu.Unlock()
+}
+
+// ObserveProxyRequest records a validated host and protocol from a trusted proxy.
+func (resolver *URLResolver) ObserveProxyRequest(host, proto string, now time.Time) {
+	if resolver == nil {
+		return
+	}
+	host, ok := validatedRequestHost(host)
+	if !ok {
+		return
+	}
+	proto = strings.ToLower(strings.TrimSpace(proto))
+	if proto != "http" && proto != "https" {
+		return
+	}
+	resolver.learningMu.Lock()
+	defer resolver.learningMu.Unlock()
+	settings := cloneURLResolverSettings(resolver.current())
+	if !eligibleURLObservation(host, settings) {
+		return
+	}
+	window := urlSampleWindow(settings.detection.SampleWindow)
+	resolver.pruneObservations(now.Add(-window))
+	if len(resolver.observations) >= 4096 {
+		resolver.observations = append([]urlDomainObservation(nil), resolver.observations[len(resolver.observations)-4095:]...)
+	}
+	resolver.observations = append(resolver.observations, urlDomainObservation{host: host, proto: proto, at: now})
+	resolver.publishLearningState(settings, now)
+}
+
+func (resolver *URLResolver) publishLearningState(settings *urlResolverSettings, now time.Time) {
+	window := urlSampleWindow(settings.detection.SampleWindow)
+	resolver.pruneObservations(now.Add(-window))
+	if settings.detection.Learning && settings.detection.LiveReload && len(settings.domains) < 2 {
+		settings.learnedPrimary, settings.learnedBase, settings.learnedWildcard, settings.learnedDomains = inferObservedDomains(resolver.observations, settings)
+		if len(resolver.observations) > 0 {
+			latestProto := resolver.observations[len(resolver.observations)-1].proto
+			if settings.learnedProto != "" && settings.learnedProto != latestProto && settings.detection.LogChanges {
+				if settings.learnedProto == "http" && latestProto == "https" {
+					log.Printf("INFO: upgraded detected public protocol from http to https")
+				} else {
+					log.Printf("WARN: detected public protocol changed from %s to %s", settings.learnedProto, latestProto)
+				}
+			}
+			settings.learnedProto = latestProto
+		}
+	} else {
+		settings.learnedPrimary = ""
+		settings.learnedBase = ""
+		settings.learnedWildcard = ""
+		settings.learnedDomains = nil
+		settings.learnedProto = ""
+	}
 	resolver.settings.Store(settings)
+}
+
+func cloneURLResolverSettings(settings *urlResolverSettings) *urlResolverSettings {
+	if settings == nil {
+		return &urlResolverSettings{}
+	}
+	cloned := *settings
+	cloned.domains = append([]string(nil), settings.domains...)
+	cloned.learnedDomains = append([]string(nil), settings.learnedDomains...)
+	return &cloned
+}
+
+func (resolver *URLResolver) pruneObservations(cutoff time.Time) {
+	first := 0
+	for first < len(resolver.observations) && resolver.observations[first].at.Before(cutoff) {
+		first++
+	}
+	if first > 0 {
+		resolver.observations = append([]urlDomainObservation(nil), resolver.observations[first:]...)
+	}
+}
+
+func inferObservedDomains(observations []urlDomainObservation, settings *urlResolverSettings) (string, string, string, []string) {
+	counts := make(map[string]int)
+	latest := make(map[string]time.Time)
+	for _, observation := range observations {
+		counts[observation.host]++
+		latest[observation.host] = observation.at
+	}
+	primary := ""
+	domainsByBase := make(map[string]struct{})
+	mostRecent := ""
+	for _, observation := range observations {
+		if net.ParseIP(observation.host) == nil {
+			domainsByBase[urlDomainBase(observation.host)] = struct{}{}
+		}
+		if mostRecent == "" || observation.at.After(latest[mostRecent]) {
+			mostRecent = observation.host
+		}
+	}
+	preferDomain := len(domainsByBase) > 0
+	for host := range counts {
+		if preferDomain && net.ParseIP(host) != nil {
+			continue
+		}
+		if primary == "" || counts[host] > counts[primary] || counts[host] == counts[primary] && latest[host].After(latest[primary]) || counts[host] == counts[primary] && latest[host].Equal(latest[primary]) && strings.HasPrefix(primary, "www.") && !strings.HasPrefix(host, "www.") {
+			primary = host
+		}
+	}
+	if len(domainsByBase) > 1 {
+		primary = mostRecent
+		if settings.detection.LogChanges && primary != settings.learnedPrimary {
+			log.Printf("WARN: conflicting proxy host domains observed; using most recent host %s", primary)
+		}
+	}
+	if len(settings.domains) == 1 {
+		primary = settings.domains[0]
+	}
+	base := urlDomainBase(primary)
+	if base == "" && len(settings.domains) == 1 {
+		base = urlDomainBase(settings.domains[0])
+	}
+	learned := make([]string, 0, len(counts))
+	distinct := make(map[string]struct{})
+	for host := range counts {
+		learned = append(learned, host)
+		if urlDomainBase(host) == base && base != "" {
+			distinct[host] = struct{}{}
+		}
+	}
+	wildcard := ""
+	minimum := settings.detection.MinSamples
+	if minimum < 1 {
+		minimum = 3
+	}
+	if len(observations) >= minimum && len(distinct) >= 2 {
+		wildcard = "*." + base
+	}
+	if settings.detection.LogChanges && primary != "" && primary != settings.learnedPrimary {
+		if settings.learnedPrimary == "" {
+			log.Printf("INFO: learned public hostname %s", primary)
+		} else if net.ParseIP(settings.learnedPrimary) != nil && net.ParseIP(primary) == nil {
+			log.Printf("INFO: upgraded learned public hostname from IP to %s", primary)
+		} else {
+			log.Printf("WARN: learned public hostname changed from %s to %s", settings.learnedPrimary, primary)
+		}
+	}
+	if settings.detection.LogChanges && wildcard != "" && wildcard != settings.learnedWildcard {
+		log.Printf("INFO: inferred public hostname wildcard %s", wildcard)
+	}
+	return primary, base, wildcard, learned
+}
+
+func urlSampleWindow(value string) time.Duration {
+	window, err := time.ParseDuration(strings.TrimSpace(value))
+	if err != nil || window <= 0 {
+		return 5 * time.Minute
+	}
+	return window
 }
 
 func (resolver *URLResolver) current() *urlResolverSettings {
@@ -73,7 +252,15 @@ func requestURLResolver(tr *TrustResolver) *URLResolver {
 // ConfigureURLResolver replaces the process startup resolver after config load
 // and reload. Request resolvers use their matching TrustResolver snapshot.
 func ConfigureURLResolver(cfg *config.AppConfig) {
-	startupURLResolver.Store(NewURLResolver(cfg))
+	resolver := processURLResolver()
+	resolver.Update(cfg)
+}
+
+// ShareTrustURLResolver makes request and process-level URL helpers use one snapshot.
+func ShareTrustURLResolver(tr *TrustResolver) {
+	if tr != nil && tr.urlResolver != nil {
+		startupURLResolver.Store(tr.urlResolver)
+	}
 }
 
 func processURLResolver() *URLResolver {
@@ -153,6 +340,9 @@ func startupURLPath(baseURLPath, path string) string {
 }
 
 func startupURLHost(settings *urlResolverSettings) string {
+	if len(settings.domains) == 0 && settings.learnedPrimary != "" {
+		return settings.learnedPrimary
+	}
 	for _, domain := range settings.domains {
 		if validStartupHostname(domain, settings.mode) && !strings.EqualFold(domain, "localhost") {
 			return domain
@@ -219,11 +409,11 @@ func GetBaseDomain() string {
 // BaseDomain returns the registrable base for the configured primary domain.
 func (resolver *URLResolver) BaseDomain() string {
 	settings := resolver.current()
+	if settings.learnedBase != "" && len(settings.domains) == 0 {
+		return settings.learnedBase
+	}
 	if len(settings.domains) == 0 {
-		if host, ok := ResolveStartupFQDN(); ok {
-			return extractBaseDomain(host)
-		}
-		return ""
+		return urlDomainBase(startupURLHost(settings))
 	}
 	return urlDomainBase(settings.domains[0])
 }
@@ -238,7 +428,7 @@ func GetWildcardDomain() string {
 func (resolver *URLResolver) WildcardDomain() string {
 	settings := resolver.current()
 	if len(settings.domains) < 2 {
-		return ""
+		return settings.learnedWildcard
 	}
 	base := urlDomainBase(settings.domains[0])
 	if base == "" {
@@ -250,6 +440,77 @@ func (resolver *URLResolver) WildcardDomain() string {
 		}
 	}
 	return "*." + base
+}
+
+func (resolver *URLResolver) HostAllowed(host string) bool {
+	settings := resolver.current()
+	for _, domain := range settings.domains {
+		if host == domain {
+			return true
+		}
+	}
+	for _, domain := range settings.learnedDomains {
+		if host == domain {
+			return true
+		}
+	}
+	if len(settings.domains) == 0 {
+		return true
+	}
+	wildcard := resolver.WildcardDomain()
+	if wildcard == "" {
+		return false
+	}
+	base := strings.TrimPrefix(wildcard, "*.")
+	return host != base && strings.HasSuffix(host, "."+base)
+}
+
+func (resolver *URLResolver) CanLearnDomains() bool {
+	settings := resolver.current()
+	return settings.detection.Learning && settings.detection.LiveReload && len(settings.domains) < 2
+}
+
+func (resolver *URLResolver) CanLearnProxyHost(host string) bool {
+	if resolver == nil {
+		return false
+	}
+	settings := resolver.current()
+	host, ok := validatedRequestHost(host)
+	return ok && eligibleURLObservation(host, settings)
+}
+
+func eligibleURLObservation(host string, settings *urlResolverSettings) bool {
+	if !settings.detection.Learning || !settings.detection.LiveReload || len(settings.domains) > 1 {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !isPublicIP(ip) {
+			return false
+		}
+	} else if !validStartupHostname(host, settings.mode) {
+		return false
+	}
+	if len(settings.domains) == 1 {
+		base := urlDomainBase(settings.domains[0])
+		if host != settings.domains[0] && base != "" && host != base && !strings.HasSuffix(host, "."+base) {
+			return false
+		}
+	}
+	return true
+}
+
+func (resolver *URLResolver) ObserveTrustedRequest(r *http.Request) {
+	if r == nil || !resolver.CanLearnDomains() {
+		return
+	}
+	for _, name := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
+		value := firstHeaderValue(r.Header.Get(name))
+		if value == "" {
+			continue
+		}
+		resolver.ObserveProxyRequest(value, getProto(r, true), time.Now())
+		return
+	}
 }
 
 func configuredURLDomains() []string {
@@ -278,4 +539,26 @@ func urlDomainBase(domain string) string {
 		return strings.Join(labels[len(labels)-2:], ".")
 	}
 	return ""
+}
+
+// WildcardOriginAllowed checks whether an origin's hostname matches a learned wildcard.
+func WildcardOriginAllowed(origin, wildcard string) bool {
+	base := strings.TrimPrefix(strings.TrimSpace(wildcard), "*.")
+	if base == "" || base == wildcard {
+		return false
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != "" && parsed.Path != "/" {
+		return false
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return false
+	}
+	host, ok := validatedRequestHost(parsed.Host)
+	if !ok || net.ParseIP(host) != nil {
+		return false
+	}
+	host = strings.ToLower(host)
+	base = strings.ToLower(base)
+	return host != base && strings.HasSuffix(host, "."+base)
 }

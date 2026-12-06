@@ -36,6 +36,8 @@ type TrustResolver struct {
 	I2PAddress string
 }
 
+type urlObservationContextKey struct{}
+
 // NewTrustResolver creates a resolver from TrustedProxiesConfig and the server's listen address.
 // listenAddr must be a bare IP (not host:port). Pass "" or "0.0.0.0" or "::" to skip /24 auto-trust.
 // DNS names in cfg.Additional are resolved immediately. Call Start(ctx) to keep them fresh.
@@ -73,6 +75,40 @@ func (tr *TrustResolver) SetURLConfig(cfg *config.AppConfig) {
 	if tr != nil && tr.urlResolver != nil {
 		tr.urlResolver.Update(cfg)
 	}
+}
+
+// CanLearnURLDomains reports whether current URL settings permit proxy learning.
+func (tr *TrustResolver) CanLearnURLDomains() bool {
+	return tr != nil && tr.urlResolver != nil && tr.urlResolver.CanLearnDomains()
+}
+
+// CanLearnURLRequest verifies trusted-proxy and domain eligibility for CORS learning.
+func (tr *TrustResolver) CanLearnURLRequest(r *http.Request) bool {
+	if tr == nil || tr.urlResolver == nil || r == nil || !tr.IsTrustedPeer(r) || !tr.CanLearnURLDomains() {
+		return false
+	}
+	host := firstHeaderValue(r.Header.Get("X-Forwarded-Host"))
+	return host != "" && tr.urlResolver.CanLearnProxyHost(host)
+}
+
+// ObserveTrustedURLRequest records URL settings only when the direct peer is trusted.
+func (tr *TrustResolver) ObserveTrustedURLRequest(r *http.Request) {
+	if tr == nil || tr.urlResolver == nil || r == nil || !tr.IsTrustedPeer(r) {
+		return
+	}
+	if observed, _ := r.Context().Value(urlObservationContextKey{}).(bool); observed {
+		return
+	}
+	*r = *r.WithContext(context.WithValue(r.Context(), urlObservationContextKey{}, true))
+	tr.urlResolver.ObserveTrustedRequest(r)
+}
+
+// WildcardDomain returns the configured or currently learned host wildcard.
+func (tr *TrustResolver) WildcardDomain() string {
+	if tr == nil || tr.urlResolver == nil {
+		return ""
+	}
+	return tr.urlResolver.WildcardDomain()
 }
 
 // SetBaseURLPath updates the configured mount prefix used by URL generation.

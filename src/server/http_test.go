@@ -72,6 +72,23 @@ func TestBaseURLPrefixMiddleware(t *testing.T) {
 	}
 }
 
+func TestBaseURLPrefixMiddlewareLearnsTrustedProxyDomains(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	trust.SetURLConfig(config.DefaultConfig())
+	handler := baseURLPrefixMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), trust)
+	for _, host := range []string{"example.com", "www.example.com", "api.example.com"} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = "192.168.1.8:1234"
+		r.Header.Set("X-Forwarded-Host", host)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		handler.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	if got := trust.WildcardDomain(); got != "*.example.com" {
+		t.Fatalf("WildcardDomain() = %q, want *.example.com", got)
+	}
+}
+
 func TestCacheStartupUnavailableIsReportedAsFallback(t *testing.T) {
 	s := &Server{}
 	if s.cacheFallbackActive() {
@@ -111,6 +128,9 @@ func TestTrustedProxyCORSOriginLearning(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	learned := &sync.Map{}
 	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	urlConfig := config.DefaultConfig()
+	urlConfig.Server.Mode = "development"
+	trust.SetURLConfig(urlConfig)
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {
 			if _, ok := learned.Load(origin); !ok {
@@ -130,16 +150,52 @@ func TestTrustedProxyCORSOriginLearning(t *testing.T) {
 	}
 }
 
-func TestTrustedProxyCORSLearningDisabledWhenDomainIsSet(t *testing.T) {
-	t.Setenv("DOMAIN", "api.example.test")
+func TestTrustedProxyCORSLearningDisabledWhenMultipleDomainsAreSet(t *testing.T) {
+	t.Setenv("DOMAIN", "api.example.test,other.example.test")
 	learned := &sync.Map{}
-	handler := learnTrustedProxyCORSOrigins(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""), learned)
+	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	urlConfig := config.DefaultConfig()
+	urlConfig.Server.Mode = "development"
+	trust.SetURLConfig(urlConfig)
+	handler := learnTrustedProxyCORSOrigins(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), trust, learned)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.RemoteAddr = "192.168.1.8:1234"
 	req.Header.Set("X-Forwarded-Host", "other.example.test")
 	handler.ServeHTTP(httptest.NewRecorder(), req)
 	if _, ok := learned.Load("https://other.example.test"); ok {
-		t.Fatal("proxy host should not be learned when DOMAIN is set")
+		t.Fatal("proxy host should not be learned when multiple DOMAIN entries are set")
+	}
+}
+
+func TestTrustedProxyCORSLearningAllowsSubdomainsForSingleDomain(t *testing.T) {
+	t.Setenv("DOMAIN", "example.test")
+	learned := &sync.Map{}
+	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	urlConfig := config.DefaultConfig()
+	urlConfig.Server.Mode = "development"
+	trust.SetURLConfig(urlConfig)
+	handler := learnTrustedProxyCORSOrigins(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), trust, learned)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.168.1.8:1234"
+	req.Header.Set("X-Forwarded-Host", "api.example.test")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	if _, ok := learned.Load("https://api.example.test"); !ok {
+		t.Fatal("proxy subdomain was not learned with a single DOMAIN entry")
+	}
+}
+
+func TestTrustedProxyCORSLearningRejectsOffDomainHost(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	learned := &sync.Map{}
+	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	trust.SetURLConfig(config.DefaultConfig())
+	handler := learnTrustedProxyCORSOrigins(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), trust, learned)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.168.1.8:1234"
+	req.Header.Set("X-Forwarded-Host", "attacker.example.net")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	if _, ok := learned.Load("https://attacker.example.net"); ok {
+		t.Fatal("off-domain host was learned into the CORS allow-list")
 	}
 }
 

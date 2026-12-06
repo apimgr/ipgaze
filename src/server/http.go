@@ -312,6 +312,7 @@ func (s *Server) SetConfig(cfg interface{}) {
 		netutil.ConfigureURLResolver(c)
 		if s.trust != nil {
 			s.trust.SetURLConfig(c)
+			netutil.ShareTrustURLResolver(s.trust)
 		}
 		i18n.SetLanguageConfig(c.Server.I18n.DefaultLanguage, c.Server.I18n.AvailableLanguages)
 		// The browser-report endpoints are unauthenticated, so their per-IP
@@ -1235,17 +1236,21 @@ func (s *Server) getTrust() *netutil.TrustResolver {
 	if s.trust != nil {
 		return s.trust
 	}
+	var tr *netutil.TrustResolver
 	if s.config == nil {
-		tr := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+		tr = netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
 		tr.SetBaseURLPath(s.BaseURL)
-		return tr
+	} else {
+		tr = netutil.NewTrustResolver(s.config.Server.TrustedProxies, "")
+		tr.SetBaseURLPath(s.BaseURL)
+		tr.SetURLConfig(s.config)
+		if s.TorStatus != nil && s.TorStatus.IsAvailable() && s.TorStatus.IsRunning() {
+			tr.OnionAddress = s.TorStatus.GetHostname()
+		}
 	}
-	tr := netutil.NewTrustResolver(s.config.Server.TrustedProxies, "")
-	tr.SetBaseURLPath(s.BaseURL)
-	if s.TorStatus != nil && s.TorStatus.IsAvailable() && s.TorStatus.IsRunning() {
-		tr.OnionAddress = s.TorStatus.GetHostname()
-	}
-	return tr
+	s.trust = tr
+	netutil.ShareTrustURLResolver(tr)
+	return s.trust
 }
 
 // SetTrust wires the pre-built TrustResolver into the server.
@@ -1257,6 +1262,7 @@ func (s *Server) SetTrust(tr *netutil.TrustResolver) {
 		if s.config != nil {
 			tr.SetURLConfig(s.config)
 		}
+		netutil.ShareTrustURLResolver(tr)
 	}
 }
 
@@ -1707,7 +1713,7 @@ func (s *Server) buildHandler() http.Handler {
 				return true
 			}
 			_, ok := learnedOrigins.Load(origin)
-			return ok
+			return ok || netutil.WildcardOriginAllowed(origin, s.getTrust().WildcardDomain())
 		}
 	}
 	// Automatically add the Tor onion origin when the hidden service is running.
@@ -1757,6 +1763,9 @@ func (s *Server) buildHandler() http.Handler {
 
 func baseURLPrefixMiddleware(next http.Handler, trust *netutil.TrustResolver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !netutil.IsTorRequest(r, trust) && !netutil.IsI2PRequest(r, trust) {
+			trust.ObserveTrustedURLRequest(r)
+		}
 		prefix := netutil.BaseURLPath(r, trust)
 		w = &baseURLResponseWriter{ResponseWriter: w, prefix: prefix}
 		if prefix != "/" {
@@ -1845,7 +1854,7 @@ func (w *baseURLResponseWriter) Unwrap() http.ResponseWriter {
 
 func learnTrustedProxyCORSOrigins(next http.Handler, trust *netutil.TrustResolver, learned *sync.Map) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimSpace(os.Getenv("DOMAIN")) == "" && trust != nil && trust.IsTrustedPeer(r) {
+		if trust != nil && trust.CanLearnURLRequest(r) {
 			if origin := trustedProxyOrigin(r); origin != "" {
 				learned.Store(origin, struct{}{})
 			}

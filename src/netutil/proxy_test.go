@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
 )
@@ -533,6 +534,10 @@ func TestBuildURLUsesPrimaryDomainForUnlistedHost(t *testing.T) {
 func TestBuildURLAllowsInferredDomainSubdomain(t *testing.T) {
 	t.Setenv("DOMAIN", "example.com")
 	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	observedAt := time.Now()
+	for index, host := range []string{"example.com", "www.example.com", "api.example.com"} {
+		tr.urlResolver.ObserveProxyRequest(host, "http", observedAt.Add(time.Duration(index)*time.Second))
+	}
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "203.0.113.8:12345"
 	r.Host = "me.example.com"
