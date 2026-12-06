@@ -367,6 +367,83 @@ func TestRefreshScriptDefinitionSkipsMissingAndWritesOnlyDifferences(t *testing.
 	}
 }
 
+func TestRefreshSysVinitDefinitionAtUsesAIPathsAndLeavesMissingUninstalled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "init.d", appName)
+	if err := refreshSysVinitDefinitionAt(path, "/usr/local/bin/ipgaze"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("refresh created missing SysVinit service: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("old definition\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshSysVinitDefinitionAt(path, "/usr/local/bin/ipgaze"); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"PIDFILE=/var/run/apimgr-ipgaze.pid",
+		"--pidfile $PIDFILE --exec $DAEMON",
+		"LOGFILE=/var/log/apimgr/ipgaze/server.log",
+	} {
+		if !strings.Contains(string(content), expected) {
+			t.Errorf("SysVinit definition missing %q", expected)
+		}
+	}
+	if strings.Contains(string(content), "--chuid") {
+		t.Fatal("SysVinit script prevents the binary from binding before privilege drop")
+	}
+}
+
+func TestRefreshRunitDefinitionAtOnlyUpdatesInstalledFiles(t *testing.T) {
+	serviceDir := filepath.Join(t.TempDir(), "sv", appName)
+	if err := refreshRunitDefinitionAt(serviceDir, "/usr/local/bin/ipgaze", "/var/log/apimgr/ipgaze"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(serviceDir); !os.IsNotExist(err) {
+		t.Fatalf("refresh created missing runit service: %v", err)
+	}
+	if err := os.MkdirAll(serviceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshRunitDefinitionAt(serviceDir, "/usr/local/bin/ipgaze", "/var/log/apimgr/ipgaze"); err != nil {
+		t.Fatal(err)
+	}
+	for path, expected := range map[string]string{
+		filepath.Join(serviceDir, "run"):        "exec '/usr/local/bin/ipgaze' 2>&1",
+		filepath.Join(serviceDir, "log", "run"): "exec svlogd -tt '/var/log/apimgr/ipgaze'",
+	} {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(content), expected) {
+			t.Errorf("runit definition %s missing %q", path, expected)
+		}
+	}
+}
+
+func TestBSDRCContentUsesSupervisorPIDAndNonRestartingRefreshScript(t *testing.T) {
+	content := bsdRCContent("/usr/local/bin/ipgaze")
+	for _, expected := range []string{
+		`pidfile="/var/run/apimgr-ipgaze.pid"`,
+		`command="/usr/sbin/daemon"`,
+		`command_args="-P ${pidfile} -r -f /usr/local/bin/ipgaze"`,
+		`install -d -m 0755 /var/run/apimgr/ipgaze /var/log/apimgr/ipgaze`,
+	} {
+		if !strings.Contains(content, expected) {
+			t.Errorf("BSD rc script missing %q", expected)
+		}
+	}
+}
+
 func TestRefreshS6DefinitionAtOnlyRescansChangedInstalledService(t *testing.T) {
 	serviceDir := filepath.Join(t.TempDir(), "sv", appName)
 	if err := os.MkdirAll(filepath.Join(serviceDir, "log"), 0o755); err != nil {
