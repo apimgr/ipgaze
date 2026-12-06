@@ -117,6 +117,10 @@ func openRegularFileNoFollowAs(path string, expectedOwner *windows.SID) (*os.Fil
 }
 
 func openDirectoryNoFollow(path string) (windows.Handle, error) {
+	return openDirectoryNoFollowWithShare(path, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+}
+
+func openDirectoryNoFollowWithShare(path string, shareMode uint32) (windows.Handle, error) {
 	pointer, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
@@ -124,7 +128,7 @@ func openDirectoryNoFollow(path string) (windows.Handle, error) {
 	handle, err := windows.CreateFile(
 		pointer,
 		windows.GENERIC_READ,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		shareMode,
 		nil,
 		windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,
@@ -141,6 +145,10 @@ func openDirectoryNoFollow(path string) (windows.Handle, error) {
 }
 
 func openChildNoFollow(parent windows.Handle, name string, directory bool) (windows.Handle, error) {
+	return openChildNoFollowWithShare(parent, name, directory, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE)
+}
+
+func openChildNoFollowWithShare(parent windows.Handle, name string, directory bool, shareMode uint32) (windows.Handle, error) {
 	objectName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return 0, err
@@ -167,7 +175,7 @@ func openChildNoFollow(parent windows.Handle, name string, directory bool) (wind
 		&status,
 		&allocationSize,
 		0,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		shareMode,
 		windows.FILE_OPEN,
 		options,
 		0,
