@@ -99,6 +99,9 @@ func TestMigrateLegacyKeysMapsAndRemovesLegacySettings(t *testing.T) {
     country_mode: allow
   database:
     sqlite: /old/db.sqlite
+    cache:
+      enabled: true
+      offline_mode: false
   metrics:
     endpoint: /old/metrics
   notifications:
@@ -190,6 +193,7 @@ web:
 		"server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window", "server.maintenance_mode",
 		"server.mcp", "server.secret_key", "server.geoip.dir", "server.geoip.databases", "server.geoip.country_mode",
 		"server.database.sqlite", "server.metrics.endpoint", "server.notifications.email_enabled",
+		"server.database.cache.enabled", "server.database.cache.offline_mode",
 		"server.notifications.webhook_enabled", "server.i18n.auto_detect", "server.i18n.rtl_languages",
 		"server.i18n.show_selector", "server.i18n.translations_dir", "web.permissions_policy", "web.honor_dnt", "web.robots.ai_bots",
 	} {

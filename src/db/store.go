@@ -267,7 +267,7 @@ func (s *Store) Read(ctx context.Context) *Reader {
 // OfflineReadOnly reports whether the remote database is unavailable while a
 // valid local replica is serving reads.
 func (s *Store) OfflineReadOnly() bool {
-	return s != nil && s.replica != nil && s.replica.offlineMode && s.replica.offline.Load() && !s.replica.dirty.Load()
+	return s != nil && s.replica != nil && s.replica.offline.Load() && !s.replica.dirty.Load()
 }
 
 // Reader performs only reads against the store's query-only handle.
@@ -290,7 +290,7 @@ func (r *Reader) QueryContext(ctx context.Context, query string, args ...any) (*
 	if err != nil {
 		if r.store.replica != nil {
 			r.store.replica.confirmAvailability()
-			if r.store.replica.offlineMode && r.store.replica.useCache(query) {
+			if r.store.replica.useCache(query) {
 				rows, cacheErr := r.store.replica.cache.readDB.QueryContext(queryCtx, query, args...)
 				if cacheErr == nil {
 					time.AfterFunc(queryTimeout(query), cancel)

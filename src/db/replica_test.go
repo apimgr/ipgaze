@@ -73,14 +73,9 @@ func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 		t.Fatal("stale table was cache eligible")
 	}
 	replica.maxAge = time.Hour
-	replica.offlineMode = false
 	replica.setOffline(true)
-	if replica.useCache(`SELECT id FROM owners`) {
-		t.Fatal("offline cache was used while offline mode was disabled")
-	}
-	replica.offlineMode = true
 	if !replica.useCache(`SELECT id FROM owners`) {
-		t.Fatal("fresh cache was not available in offline mode")
+		t.Fatal("fresh cache was not available while remote was offline")
 	}
 	rows, err := primary.QueryContext(ctx, `SELECT id FROM owners WHERE id=?`, "owner-a")
 	if err != nil {
@@ -193,7 +188,6 @@ func TestDatabaseReplicaRejectsInvalidCachePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.DefaultDatabaseCacheConfig()
-	cfg.Enabled = true
 	cfg.Path = filepath.Join(path, "cache.db")
 	if _, err := newDatabaseReplica(primary, cfg, root, config.DefaultDatabasePoolConfig()); err == nil {
 		t.Fatal("expected invalid cache directory error")
@@ -214,7 +208,6 @@ func TestDatabaseReplicaRepairsConfiguredAbsoluteParentPermissions(t *testing.T)
 		t.Fatal(err)
 	}
 	cfg := config.DefaultDatabaseCacheConfig()
-	cfg.Enabled = true
 	cfg.Path = filepath.Join(root, "cache.db")
 	replica, err := newDatabaseReplica(primary, cfg, t.TempDir(), config.DefaultDatabasePoolConfig())
 	if err != nil {

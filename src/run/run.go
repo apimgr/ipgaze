@@ -573,7 +573,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("resolve SQLite database file: %w", err)}
 	}
 	cacheDatabaseFile := ""
-	if cfg.Server.Database.NormalizedDriver() == "libsql" && cfg.Server.Database.Cache.Enabled {
+	if cfg.Server.Database.NormalizedDriver() == "libsql" {
 		cacheDatabaseFile, err = db.ResolveSQLiteCacheFile(&cfg.Server.Database.Cache, dirs.DB)
 		if err != nil {
 			return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("resolve SQLite cache file: %w", err)}
@@ -6447,56 +6447,54 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 		layout.dbDir = dbSnapshotDir
 	} else if cfg.Server.Database.NormalizedDriver() == "libsql" {
 		layout.dbDir = filepath.Join(tmpDir, "no-local-database")
-		if cfg.Server.Database.Cache.Enabled {
-			cachePath := strings.TrimSpace(cfg.Server.Database.Cache.Path)
-			if cachePath == "" {
-				cachePath = filepath.Join(dbDir, "cache.db")
-			} else if !filepath.IsAbs(cachePath) {
-				cachePath = filepath.Join(dbDir, cachePath)
+		cachePath := strings.TrimSpace(cfg.Server.Database.Cache.Path)
+		if cachePath == "" {
+			cachePath = filepath.Join(dbDir, "cache.db")
+		} else if !filepath.IsAbs(cachePath) {
+			cachePath = filepath.Join(dbDir, cachePath)
+		}
+		if _, statErr := os.Stat(cachePath); statErr == nil {
+			dbSnapshotDir := filepath.Join(tmpDir, "db")
+			if err := os.MkdirAll(dbSnapshotDir, 0o700); err != nil {
+				return nil, fmt.Errorf("create cache snapshot directory: %w", err)
 			}
-			if _, statErr := os.Stat(cachePath); statErr == nil {
-				dbSnapshotDir := filepath.Join(tmpDir, "db")
-				if err := os.MkdirAll(dbSnapshotDir, 0o700); err != nil {
-					return nil, fmt.Errorf("create cache snapshot directory: %w", err)
-				}
-				cacheStore, err := db.OpenSQLite(cachePath)
-				if err != nil {
-					return nil, fmt.Errorf("open local SQLite cache for snapshot: %w", err)
-				}
-				snapshotDB := filepath.Join(dbSnapshotDir, "server.db")
-				snapshotCtx, cancelSnapshot := context.WithTimeout(context.Background(), 60*time.Second)
-				err = cacheStore.VacuumInto(snapshotCtx, snapshotDB)
-				cancelSnapshot()
-				closeErr := cacheStore.Close()
-				if err != nil {
-					return nil, fmt.Errorf("create local cache snapshot: %w", err)
-				}
-				if closeErr != nil {
-					return nil, fmt.Errorf("close local cache after snapshot: %w", closeErr)
-				}
-				if err := os.Chmod(snapshotDB, 0o600); err != nil {
-					return nil, fmt.Errorf("secure local cache snapshot: %w", err)
-				}
-				snapshotStore, err := db.OpenSQLite(snapshotDB)
-				if err != nil {
-					return nil, fmt.Errorf("open local cache snapshot for secrets: %w", err)
-				}
-				var secretRows []backupSecretRecord
-				if err := json.Unmarshal(appSecrets, &secretRows); err != nil {
-					_ = snapshotStore.Close()
-					return nil, fmt.Errorf("parse app secrets for local cache snapshot: %w", err)
-				}
-				if err := importBackupAppSecrets(snapshotStore, secretRows); err != nil {
-					_ = snapshotStore.Close()
-					return nil, fmt.Errorf("include app secrets in local cache snapshot: %w", err)
-				}
-				if err := snapshotStore.Close(); err != nil {
-					return nil, fmt.Errorf("close local cache snapshot: %w", err)
-				}
-				layout.dbDir = dbSnapshotDir
-			} else if !os.IsNotExist(statErr) {
-				return nil, fmt.Errorf("inspect local SQLite cache: %w", statErr)
+			cacheStore, err := db.OpenSQLite(cachePath)
+			if err != nil {
+				return nil, fmt.Errorf("open local SQLite cache for snapshot: %w", err)
 			}
+			snapshotDB := filepath.Join(dbSnapshotDir, "server.db")
+			snapshotCtx, cancelSnapshot := context.WithTimeout(context.Background(), 60*time.Second)
+			err = cacheStore.VacuumInto(snapshotCtx, snapshotDB)
+			cancelSnapshot()
+			closeErr := cacheStore.Close()
+			if err != nil {
+				return nil, fmt.Errorf("create local cache snapshot: %w", err)
+			}
+			if closeErr != nil {
+				return nil, fmt.Errorf("close local cache after snapshot: %w", closeErr)
+			}
+			if err := os.Chmod(snapshotDB, 0o600); err != nil {
+				return nil, fmt.Errorf("secure local cache snapshot: %w", err)
+			}
+			snapshotStore, err := db.OpenSQLite(snapshotDB)
+			if err != nil {
+				return nil, fmt.Errorf("open local cache snapshot for secrets: %w", err)
+			}
+			var secretRows []backupSecretRecord
+			if err := json.Unmarshal(appSecrets, &secretRows); err != nil {
+				_ = snapshotStore.Close()
+				return nil, fmt.Errorf("parse app secrets for local cache snapshot: %w", err)
+			}
+			if err := importBackupAppSecrets(snapshotStore, secretRows); err != nil {
+				_ = snapshotStore.Close()
+				return nil, fmt.Errorf("include app secrets in local cache snapshot: %w", err)
+			}
+			if err := snapshotStore.Close(); err != nil {
+				return nil, fmt.Errorf("close local cache snapshot: %w", err)
+			}
+			layout.dbDir = dbSnapshotDir
+		} else if !os.IsNotExist(statErr) {
+			return nil, fmt.Errorf("inspect local SQLite cache: %w", statErr)
 		}
 	}
 	files, err := collectBackupFiles(layout)
@@ -6509,7 +6507,7 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 }
 
 func configuredCacheDBPath(cfg *config.AppConfig, dbDir string) string {
-	if cfg == nil || cfg.Server.Database.NormalizedDriver() != "libsql" || !cfg.Server.Database.Cache.Enabled {
+	if cfg == nil || cfg.Server.Database.NormalizedDriver() != "libsql" {
 		return ""
 	}
 	path := strings.TrimSpace(cfg.Server.Database.Cache.Path)

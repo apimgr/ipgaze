@@ -31,7 +31,6 @@ type databaseReplica struct {
 	cache       *Store
 	interval    time.Duration
 	maxAge      time.Duration
-	offlineMode bool
 	dirty       atomic.Bool
 	offline     atomic.Bool
 	started     atomic.Bool
@@ -87,7 +86,7 @@ func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir st
 	}); err != nil {
 		return nil, errorsJoinClose(fmt.Errorf("initialize cache metadata: %w", err), cache)
 	}
-	replica := &databaseReplica{primary: primary, cache: cache, interval: interval, maxAge: maxAge, offlineMode: cfg.OfflineMode, stop: make(chan struct{}), done: make(chan struct{})}
+	replica := &databaseReplica{primary: primary, cache: cache, interval: interval, maxAge: maxAge, stop: make(chan struct{}), done: make(chan struct{})}
 	replica.dirty.Store(!replica.hasFreshSnapshot())
 	return replica, nil
 }
@@ -203,7 +202,7 @@ func (r *databaseReplica) finishWrite(previousDirty, committed bool) {
 }
 
 func (r *databaseReplica) useCache(query string) bool {
-	if r.dirty.Load() || (r.offline.Load() && !r.offlineMode) || replicaExcludedTablePattern.MatchString(query) {
+	if r.dirty.Load() || replicaExcludedTablePattern.MatchString(query) {
 		return false
 	}
 	matches := replicaTablePattern.FindAllStringSubmatch(query, -1)

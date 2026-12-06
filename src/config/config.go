@@ -1601,18 +1601,16 @@ type DatabaseConfig struct {
 	SlowQueryThreshold string `yaml:"slow_query_threshold"`
 }
 
-// DatabaseCacheConfig describes the local SQLite read replica for a remote
-// libSQL database. The cache remains disabled unless explicitly enabled.
+// DatabaseCacheConfig describes the always-on local SQLite mirror for a remote
+// libSQL database.
 type DatabaseCacheConfig struct {
-	Enabled      bool   `yaml:"enabled"`
 	Path         string `yaml:"path"`
 	SyncInterval string `yaml:"sync_interval"`
-	OfflineMode  bool   `yaml:"offline_mode"`
 	MaxAge       string `yaml:"max_age"`
 }
 
 func DefaultDatabaseCacheConfig() DatabaseCacheConfig {
-	return DatabaseCacheConfig{SyncInterval: "30s", OfflineMode: true, MaxAge: "1h"}
+	return DatabaseCacheConfig{SyncInterval: "30s", MaxAge: "1h"}
 }
 
 func resolveDatabaseDriverFromURL(cfg *AppConfig, root *yaml.Node) {
@@ -6180,12 +6178,10 @@ server:
       max_idle: %d
       max_lifetime: "%s"
       max_idle_time: "%s"
-    # Optional local SQLite read replica when using the remote libSQL driver
+    # Always-on local SQLite mirror when using the remote libSQL driver
     cache:
-      enabled: %t
       path: %q
       sync_interval: %q
-      offline_mode: %t
       max_age: %q
 
   healthz:
@@ -6772,10 +6768,8 @@ data:
 		cfg.Server.Database.Pool.MaxIdle,
 		cfg.Server.Database.Pool.MaxLifetime,
 		cfg.Server.Database.Pool.MaxIdleTime,
-		cfg.Server.Database.Cache.Enabled,
 		cfg.Server.Database.Cache.Path,
 		cfg.Server.Database.Cache.SyncInterval,
-		cfg.Server.Database.Cache.OfflineMode,
 		cfg.Server.Database.Cache.MaxAge,
 		cfg.Server.Healthz.Root.Enabled,
 		cfg.Server.Schedule.Enabled,

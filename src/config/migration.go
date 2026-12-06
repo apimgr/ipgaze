@@ -104,6 +104,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	for _, key := range []string{
 		"server.branding.theme_color", "server.branding.source_code_url", "server.privacy.content",
 		"server.mcp", "server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window",
+		"server.database.cache.enabled", "server.database.cache.offline_mode",
 		"server.maintenance_mode", "server.i18n.auto_detect", "server.i18n.rtl_languages",
 		"server.i18n.show_selector", "server.i18n.translations_dir", "server.geoip.enabled", "server.geoip.dir",
 		"server.geoip.databases", "server.geoip.country_mode", "server.database.sqlite",

@@ -335,8 +335,8 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	if emailEvents.IPBlocked || !emailEvents.UpdateFailed || !emailEvents.UpdateStaged {
 		t.Errorf("email event defaults = %+v, want ip_blocked off and update failure/staging on", emailEvents)
 	}
-	if got := cfg.Server.Database.Cache; got.Enabled || got.Path != "" || got.SyncInterval != "30s" || !got.OfflineMode || got.MaxAge != "1h" {
-		t.Errorf("database cache defaults = %+v, want disabled/auto-path/30s/offline/1h", got)
+	if got := cfg.Server.Database.Cache; got.Path != "" || got.SyncInterval != "30s" || got.MaxAge != "1h" {
+		t.Errorf("database cache defaults = %+v, want auto-path/30s/1h", got)
 	}
 }
 
@@ -1882,20 +1882,29 @@ func TestLoadConfigFromFile_MissingFieldsGetDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadConfigDatabaseCacheEnabledUsesOfflineDefaults(t *testing.T) {
+func TestLoadConfigRemovesLegacyDatabaseCacheSwitches(t *testing.T) {
 	resetGlobals()
 	path := writeTempYAML(t, `server:
   database:
     cache:
       enabled: true
+      offline_mode: false
 `)
 	cfg, err := LoadConfigFromFile(path)
 	if err != nil {
-		t.Fatalf("LoadConfigFromFile: %v", err)
+		data, readErr := os.ReadFile(path)
+		t.Fatalf("LoadConfigFromFile: %v (source after migration %q, read error %v)", err, data, readErr)
 	}
 	cache := cfg.Server.Database.Cache
-	if !cache.Enabled || cache.SyncInterval != "30s" || !cache.OfflineMode || cache.MaxAge != "1h" {
-		t.Fatalf("database cache settings = %+v, want enabled/30s/offline/1h", cache)
+	if cache.SyncInterval != "30s" || cache.MaxAge != "1h" {
+		t.Fatalf("database cache settings = %+v, want always-on 30s/1h defaults", cache)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "enabled:") || strings.Contains(string(data), "offline_mode:") {
+		t.Fatalf("legacy mirror switches remain in config: %s", data)
 	}
 }
 
@@ -3067,7 +3076,7 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original.Server.Database.URL = "libsql://example.turso.io"
 	original.Server.Database.Token = "db-token-abc123"
 	original.Server.Database.Cache = DatabaseCacheConfig{
-		Enabled: true, Path: "cache.db", SyncInterval: "45s", OfflineMode: false, MaxAge: "2h",
+		Path: "cache.db", SyncInterval: "45s", MaxAge: "2h",
 	}
 	original.Server.Security.Allowlist = []AllowlistEntry{
 		{CIDR: "127.0.0.1/32", Description: "loopback"},
@@ -3109,6 +3118,15 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	}
 
 	yamlContent := generateConfigYAML(original)
+	var generated yaml.Node
+	if err := yaml.Unmarshal([]byte(yamlContent), &generated); err != nil {
+		t.Fatalf("parse generated YAML: %v", err)
+	}
+	for _, key := range []string{"server.database.cache.enabled", "server.database.cache.offline_mode"} {
+		if findConfigNode(generated.Content[0], key) != nil {
+			t.Errorf("generated config includes removed database mirror switch %s", key)
+		}
+	}
 	path := writeTempYAML(t, yamlContent)
 	loaded, err := LoadConfigFromFile(path)
 	if err != nil {

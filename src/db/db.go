@@ -97,10 +97,7 @@ func NewDB(cfg *config.DatabaseConfig, dbDir string) (*Store, error) {
 		}
 		return nil, fmt.Errorf("db: open %s: %w", driver, err)
 	}
-	if cfg.Cache.Enabled {
-		if driver != "libsql" {
-			return nil, errors.Join(errors.New("db: server.database.cache.enabled requires the libsql driver"), store.Close())
-		}
+	if driver == "libsql" {
 		replica, replicaErr := newDatabaseReplica(store, cfg.Cache, dbDir, cfg.Pool)
 		if replicaErr != nil {
 			return nil, errors.Join(fmt.Errorf("db: initialize local database cache: %w", replicaErr), store.Close())
@@ -111,7 +108,7 @@ func NewDB(cfg *config.DatabaseConfig, dbDir string) (*Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := store.PingContext(ctx); err != nil {
-		if store.replica != nil && store.replica.offlineMode && store.replica.hasFreshSnapshot() {
+		if store.replica != nil && store.replica.hasFreshSnapshot() {
 			store.replica.setOffline(true)
 			store.replica.start()
 			return store, nil

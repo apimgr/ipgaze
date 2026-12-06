@@ -719,6 +719,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 		return nil, nil, nil, nil, fmt.Errorf("%s: parse configuration: %w", path, err)
 	}
 	if len(primaryDoc.Content) == 0 {
+		primaryDoc.Kind = yaml.DocumentNode
 		primaryDoc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
 	}
 	if err := sanitizeConfigYAMLNode(primaryDoc.Content[0], "", path); err != nil {
