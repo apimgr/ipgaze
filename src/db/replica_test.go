@@ -53,7 +53,7 @@ func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 	if replica.dirty.Load() || !replica.useCache(`SELECT id FROM owners`) {
 		t.Fatal("rejected write changed or invalidated the local cache")
 	}
-	if replica.useCache(`SELECT key FROM rate_limits`) || replica.useCache(`SELECT value FROM app_secrets`) || replica.useCache(`SELECT * FROM unknown_table`) {
+	if replica.useCache(`SELECT key FROM rate_limits`) || !replica.useCache(`SELECT value FROM app_secrets`) || replica.useCache(`SELECT * FROM unknown_table`) {
 		t.Fatal("excluded or unknown table was cache eligible")
 	}
 
@@ -106,6 +106,120 @@ func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 	t.Cleanup(reopened.close)
 	if reopened.hasFreshSnapshot() || reopened.useCache(`SELECT id FROM owners`) {
 		t.Fatal("cache with a persisted dirty marker was served after restart")
+	}
+}
+
+func TestDatabaseReplicaOfflineWriteIsJournaledAtomically(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary.replica = replica
+	t.Cleanup(replica.close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("sync initial snapshot: %v", err)
+	}
+	replica.setOffline(true)
+	if err := primary.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO owners(id) VALUES(?)`, "owner-offline")
+		return err
+	}); err != nil {
+		t.Fatalf("write through offline mirror: %v", err)
+	}
+	var owner string
+	if err := replica.cache.QueryRow(`SELECT id FROM owners WHERE id=?`, "owner-offline").Scan(&owner); err != nil || owner != "owner-offline" {
+		t.Fatalf("offline mirror row = %q, err = %v", owner, err)
+	}
+	var count int
+	var op, baseUpdatedAt, baseRow string
+	if err := replica.cache.QueryRow(`SELECT COUNT(*), MIN(op), MIN(COALESCE(base_updated_at,'')), MIN(COALESCE(base_row,'')) FROM mirror_journal`).Scan(&count, &op, &baseUpdatedAt, &baseRow); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || op != "insert" || baseUpdatedAt != "" || baseRow != "" {
+		t.Fatalf("journal state = (%d, %q, %q, %q), want one insert with null baseline", count, op, baseUpdatedAt, baseRow)
+	}
+	if err := primary.readDB.QueryRow(`SELECT COUNT(*) FROM owners WHERE id=?`, "owner-offline").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("offline mirror write unexpectedly changed the remote primary")
+	}
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("replay offline journal and complete full sync: %v", err)
+	}
+	if err := primary.readDB.QueryRow(`SELECT COUNT(*) FROM owners WHERE id=?`, "owner-offline").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("journal replay did not apply the offline insert to the remote primary")
+	}
+	if err := replica.cache.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 || replica.offline.Load() {
+		t.Fatalf("post-recovery state has %d journal entries and offline=%v", count, replica.offline.Load())
+	}
+}
+
+func TestDatabaseReplicaJournalConflictKeepsRemoteRow(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := primary.Exec(`INSERT INTO owners(id,last_seen_at) VALUES(?,?)`, "owner-conflict", 10); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary.replica = replica
+	t.Cleanup(replica.close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("sync initial snapshot: %v", err)
+	}
+	replica.setOffline(true)
+	if err := primary.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE owners SET last_seen_at=? WHERE id=?`, 20, "owner-conflict")
+		return err
+	}); err != nil {
+		t.Fatalf("write offline owner update: %v", err)
+	}
+	if _, err := primary.writeDB.ExecContext(ctx, `UPDATE owners SET last_seen_at=? WHERE id=?`, 30, "owner-conflict"); err != nil {
+		t.Fatalf("simulate concurrent remote update: %v", err)
+	}
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("replay conflicted journal and complete full sync: %v", err)
+	}
+	var lastSeen int
+	if err := primary.readDB.QueryRowContext(ctx, `SELECT last_seen_at FROM owners WHERE id=?`, "owner-conflict").Scan(&lastSeen); err != nil {
+		t.Fatal(err)
+	}
+	if lastSeen != 30 {
+		t.Fatalf("remote last_seen_at = %d, want remote value 30", lastSeen)
+	}
+	var conflicts int
+	if err := primary.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log WHERE action='database.sync_conflict' AND target_id=?`, `{"id":"owner-conflict"}`).Scan(&conflicts); err != nil {
+		t.Fatal(err)
+	}
+	if conflicts != 1 {
+		t.Fatalf("database.sync_conflict audit events = %d, want 1", conflicts)
 	}
 }
 

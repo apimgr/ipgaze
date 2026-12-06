@@ -14,6 +14,8 @@ func TestDatabaseObjectName(t *testing.T) {
 	}{
 		{name: "sqlite unchanged", driver: "sqlite", input: "api_tokens", want: "api_tokens"},
 		{name: "remote table", driver: "libsql", input: "api_tokens", want: "srv_api_tokens"},
+		{name: "remote state table", driver: "libsql", input: "server_state", want: "srv_server_state"},
+		{name: "remote token nonce table", driver: "libsql", input: "token_view_nonces", want: "srv_token_view_nonces"},
 		{name: "remote index", driver: "libsql", input: "idx_api_tokens_hash", want: "srv_idx_api_tokens_hash"},
 		{name: "already mapped", driver: "libsql", input: "srv_api_tokens", want: "srv_api_tokens"},
 		{name: "unknown unchanged", driver: "libsql", input: "custom_table", want: "custom_table"},

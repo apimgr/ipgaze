@@ -4575,6 +4575,10 @@ func handleSecretMaintenance(args []string, configDir, logsDir string, cfg *conf
 		os.Exit(exIoErr)
 	}
 	defer func() { _ = conn.Close() }()
+	if conn.OfflineReadOnly() {
+		log.Printf("secret rotate: refusing rotation while the remote database is unreachable")
+		os.Exit(exSoftware)
+	}
 
 	logMgr, logMgrErr := applog.NewManager(logsDir, buildLogConfig(cfg))
 	if logMgrErr != nil {

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,11 +20,11 @@ import (
 )
 
 var replicaTablePattern = regexp.MustCompile("(?i)\\b(?:from|join|update|into)\\s+[\"`\\[]?([a-z_][a-z0-9_]*)")
-var replicaExcludedTablePattern = regexp.MustCompile(`(?i)\b(?:rate_limits|audit_log|app_secrets)\b`)
+var replicaExcludedTablePattern = regexp.MustCompile(`(?i)\brate_limits\b`)
 
 var replicaTables = []string{
-	"scheduler_tasks", "scheduler_history", "backups", "owners", "api_tokens",
-	"pgp_keypairs", "ip_blocks", "security_reports", "captcha_challenges",
+	"server_state", "audit_log", "scheduler_tasks", "scheduler_history", "backups", "owners", "api_tokens",
+	"token_view_nonces", "pgp_keypairs", "ip_blocks", "security_reports", "captcha_challenges", "app_secrets",
 }
 
 type databaseReplica struct {
@@ -34,6 +35,7 @@ type databaseReplica struct {
 	dirty     atomic.Bool
 	offline   atomic.Bool
 	started   atomic.Bool
+	syncing   atomic.Bool
 	stop      chan struct{}
 	done      chan struct{}
 	syncMu    sync.Mutex
@@ -79,16 +81,139 @@ func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir st
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS cache_state (id INTEGER PRIMARY KEY CHECK(id=1), dirty INTEGER NOT NULL)`); err != nil {
 			return fmt.Errorf("create cache state: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE cache_state ADD COLUMN offline INTEGER NOT NULL DEFAULT 0`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("add cache offline state: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO cache_state(id,dirty) VALUES(1,1) ON CONFLICT(id) DO NOTHING`); err != nil {
 			return fmt.Errorf("initialize cache state: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mirror_journal (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			table_name TEXT NOT NULL,
+			row_key TEXT NOT NULL,
+			op TEXT NOT NULL CHECK(op IN ('insert','update','delete')),
+			row_data TEXT,
+			base_updated_at TEXT,
+			base_row TEXT,
+			written_at TEXT NOT NULL
+		)`); err != nil {
+			return fmt.Errorf("create mirror journal: %w", err)
 		}
 		return nil
 	}); err != nil {
 		return nil, errorsJoinClose(fmt.Errorf("initialize cache metadata: %w", err), cache)
 	}
+	if err := createMirrorJournalTriggers(ctx, cache); err != nil {
+		return nil, errorsJoinClose(fmt.Errorf("create mirror journal triggers: %w", err), cache)
+	}
 	replica := &databaseReplica{primary: primary, cache: cache, interval: interval, maxAge: maxAge, stop: make(chan struct{}), done: make(chan struct{})}
 	replica.dirty.Store(!replica.hasFreshSnapshot())
+	var offline int
+	if err := cache.readDB.QueryRowContext(ctx, `SELECT offline FROM cache_state WHERE id=1`).Scan(&offline); err == nil {
+		replica.offline.Store(offline != 0)
+	}
+	var journalCount int
+	if err := cache.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM mirror_journal`).Scan(&journalCount); err == nil && journalCount > 0 {
+		replica.offline.Store(true)
+	}
 	return replica, nil
+}
+
+func createMirrorJournalTriggers(ctx context.Context, cache *Store) error {
+	return cache.Write(ctx, func(tx *sql.Tx) error {
+		for _, table := range replicaTables {
+			rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+quoteSQLiteIdentifier(table)+`)`)
+			if err != nil {
+				return fmt.Errorf("inspect cache table %s: %w", table, err)
+			}
+			var columns, primaryKeys []string
+			for rows.Next() {
+				var cid, notNull, primaryKey int
+				var name, dataType string
+				var defaultValue any
+				if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("read cache table %s column: %w", table, err)
+				}
+				columns = append(columns, name)
+				if primaryKey > 0 {
+					primaryKeys = append(primaryKeys, name)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("read cache table %s columns: %w", table, err)
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if len(columns) == 0 || len(primaryKeys) == 0 {
+				return fmt.Errorf("cache table %s has no columns or primary key", table)
+			}
+			if err := createMirrorJournalTableTriggers(ctx, tx, table, columns, primaryKeys); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func createMirrorJournalTableTriggers(ctx context.Context, tx *sql.Tx, table string, columns, primaryKeys []string) error {
+	quotedTable := quoteSQLiteIdentifier(table)
+	jsonObject := func(prefix string, names []string) string {
+		parts := make([]string, 0, len(names)*2)
+		for _, name := range names {
+			parts = append(parts, "'"+strings.ReplaceAll(name, "'", "''")+"'", prefix+"."+quoteSQLiteIdentifier(name))
+		}
+		return "json_object(" + strings.Join(parts, ",") + ")"
+	}
+	updatedAtColumn := ""
+	for _, column := range columns {
+		if strings.EqualFold(column, "updated_at") {
+			updatedAtColumn = quoteSQLiteIdentifier(column)
+			break
+		}
+	}
+	definitions := []struct {
+		op, event, keyPrefix, dataPrefix, baseUpdatedAt, baseRow string
+	}{
+		{op: "insert", event: "INSERT", keyPrefix: "NEW", dataPrefix: "NEW", baseUpdatedAt: "NULL", baseRow: "NULL"},
+		{op: "update", event: "UPDATE", keyPrefix: "OLD", dataPrefix: "NEW", baseUpdatedAt: oldUpdatedAtExpression(updatedAtColumn), baseRow: jsonObject("OLD", columns)},
+		{op: "delete", event: "DELETE", keyPrefix: "OLD", dataPrefix: "", baseUpdatedAt: oldUpdatedAtExpression(updatedAtColumn), baseRow: jsonObject("OLD", columns)},
+	}
+	for _, definition := range definitions {
+		triggerName := quoteSQLiteIdentifier("mirror_journal_" + table + "_" + definition.op)
+		var rowData string
+		if definition.dataPrefix == "" {
+			rowData = "NULL"
+		} else {
+			rowData = jsonObject(definition.dataPrefix, columns)
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS `+triggerName); err != nil {
+			return fmt.Errorf("replace %s trigger for %s: %w", definition.op, table, err)
+		}
+		statement := fmt.Sprintf(`CREATE TRIGGER %s AFTER %s ON %s
+			WHEN (SELECT offline FROM cache_state WHERE id=1)=1
+			BEGIN
+			INSERT INTO mirror_journal(table_name,row_key,op,row_data,base_updated_at,base_row,written_at)
+			VALUES('%s',%s,'%s',%s,%s,%s,strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ','now'));
+			END`, triggerName, definition.event, quotedTable, table, jsonObject(definition.keyPrefix, primaryKeys), definition.op, rowData, definition.baseUpdatedAt, definition.baseRow)
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("create %s trigger for %s: %w", definition.op, table, err)
+		}
+	}
+	return nil
+}
+
+func oldUpdatedAtExpression(column string) string {
+	if column == "" {
+		return "NULL"
+	}
+	return "CAST(OLD." + column + " AS TEXT)"
+}
+
+func quoteSQLiteIdentifier(value string) string {
+	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
 func errorsJoinClose(err error, store *Store) error {
@@ -136,7 +261,65 @@ func (r *databaseReplica) close() {
 	})
 }
 
-func (r *databaseReplica) setOffline(offline bool) { r.offline.Store(offline) }
+func (r *databaseReplica) setOffline(offline bool) {
+	if !offline {
+		var pending int
+		if err := r.cache.readDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil || pending > 0 {
+			r.offline.Store(true)
+			return
+		}
+	}
+	if r.offline.Swap(offline) == offline {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE cache_state SET offline=? WHERE id=1`, boolToInt(offline))
+		return err
+	}); err != nil {
+		slog.Warn("persist database mirror availability", "error", err)
+	}
+}
+
+func boolToInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func (r *databaseReplica) writeOffline(ctx context.Context, fn func(*sql.Tx) error) error {
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	if r.dirty.Load() || !r.hasSnapshot() {
+		return ErrOfflineReadOnly
+	}
+	r.setOffline(true)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	return r.cache.Write(writeCtx, fn)
+}
+
+func (r *databaseReplica) hasSnapshot() bool {
+	var dirty int
+	if err := r.cache.readDB.QueryRow(`SELECT dirty FROM cache_state WHERE id=1`).Scan(&dirty); err != nil || dirty != 0 {
+		return false
+	}
+	for _, table := range replicaTables {
+		var syncedAt string
+		if err := r.cache.readDB.QueryRow(`SELECT synced_at FROM cache_meta WHERE table_name=?`, table).Scan(&syncedAt); err != nil {
+			return false
+		}
+		if _, err := time.Parse(time.RFC3339Nano, syncedAt); err != nil {
+			return false
+		}
+	}
+	return true
+}
 
 func (r *databaseReplica) confirmAvailability() {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -223,7 +406,7 @@ func (r *databaseReplica) useCache(query string) bool {
 			return false
 		}
 		synced, err := time.Parse(time.RFC3339Nano, syncedAt)
-		if err != nil || time.Since(synced) > r.maxAge || synced.After(time.Now().Add(time.Minute)) {
+		if err != nil || (!r.offline.Load() && time.Since(synced) > r.maxAge) || synced.After(time.Now().Add(time.Minute)) {
 			return false
 		}
 	}
@@ -240,7 +423,37 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 		r.setOffline(true)
 		return err
 	}
-	r.setOffline(false)
+	wasOffline := r.offline.Load()
+	var pending int
+	if err := r.cache.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil {
+		return fmt.Errorf("count mirror journal: %w", err)
+	}
+	recovery := wasOffline || pending > 0
+	conflicts := 0
+	recoveryCompleted := false
+	if pending > 0 {
+		var err error
+		conflicts, err = r.replayJournal(ctx)
+		if err != nil {
+			r.setOffline(true)
+			return fmt.Errorf("replay mirror journal: %w", err)
+		}
+	}
+	if recovery {
+		r.syncing.Store(true)
+		defer r.syncing.Store(false)
+		defer func() {
+			if !recoveryCompleted {
+				if err := r.setJournalCapture(context.Background(), true); err != nil {
+					slog.Error("could not restore mirror journal capture after failed recovery", "error", err)
+				}
+				r.setOffline(true)
+			}
+		}()
+		if err := r.setJournalCapture(ctx, false); err != nil {
+			return fmt.Errorf("disable journal capture for full sync: %w", err)
+		}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -256,7 +469,7 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 		}
 		infos[table] = info
 		watermark := ""
-		if info.updatedAt >= 0 {
+		if !recovery && info.updatedAt >= 0 {
 			watermark, err = r.readWatermark(ctx, table)
 			if err != nil {
 				return err
@@ -276,7 +489,12 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 			}
 		}
 		watermarks[table] = watermark
-		if info.updatedAt >= 0 && len(info.primaryKeys) > 0 {
+		if recovery && len(info.primaryKeys) > 0 {
+			fullDeleteRows[table], err = r.cacheKeys(ctx, table, info.primaryKeys)
+			if err != nil {
+				return fmt.Errorf("read cached %s keys before full replacement: %w", table, err)
+			}
+		} else if info.updatedAt >= 0 && len(info.primaryKeys) > 0 {
 			staleRows[table], err = r.staleCacheRows(ctx, table, info.primaryKeys)
 			if err != nil {
 				return fmt.Errorf("reconcile cached %s deletions: %w", table, err)
@@ -302,7 +520,7 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 	for _, table := range replicaTables {
 		info := infos[table]
 		if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
-			if info.updatedAt < 0 {
+			if recovery || info.updatedAt < 0 {
 				if err := deleteReplicaRowsTx(ctx, tx, table, info.primaryKeys, fullDeleteRows[table]); err != nil {
 					return fmt.Errorf("clear cached rows: %w", err)
 				}
@@ -329,7 +547,233 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 		return fmt.Errorf("mark cache clean: %w", err)
 	}
 	r.dirty.Store(false)
+	r.setOffline(false)
+	if recovery {
+		recoveryCompleted = true
+		slog.Info("database mirror recovery completed", "conflicts", conflicts)
+	}
 	return nil
+}
+
+type mirrorJournalEntry struct {
+	seq           int64
+	table         string
+	rowKey        string
+	op            string
+	rowData       sql.NullString
+	baseUpdatedAt sql.NullString
+	baseRow       sql.NullString
+}
+
+func (r *databaseReplica) replayJournal(ctx context.Context) (int, error) {
+	conflicts := 0
+	for {
+		var entry mirrorJournalEntry
+		err := r.cache.readDB.QueryRowContext(ctx, `SELECT seq,table_name,row_key,op,row_data,base_updated_at,base_row FROM mirror_journal ORDER BY seq LIMIT 1`).Scan(
+			&entry.seq, &entry.table, &entry.rowKey, &entry.op, &entry.rowData, &entry.baseUpdatedAt, &entry.baseRow,
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return conflicts, nil
+		}
+		if err != nil {
+			return conflicts, err
+		}
+		if !containsReplicaTable(entry.table) {
+			return conflicts, fmt.Errorf("journal references unsupported table %q", entry.table)
+		}
+		info, err := r.remoteTableInfo(ctx, entry.table)
+		if err != nil {
+			return conflicts, err
+		}
+		conflict := false
+		if err := func() error {
+			_, err := r.primary.writeOnce(ctx, func(tx *sql.Tx) error {
+				remoteRow, exists, err := readJournalRemoteRow(ctx, tx, entry, info)
+				if err != nil {
+					return err
+				}
+				conflict = !journalBaselineMatches(entry, info, remoteRow, exists)
+				if conflict {
+					return insertSyncConflictAudit(ctx, tx, entry, info, remoteRow, exists)
+				}
+				return applyJournalEntry(ctx, tx, entry, info)
+			})
+			return err
+		}(); err != nil {
+			return conflicts, err
+		}
+		if conflict {
+			conflicts++
+		}
+		if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `DELETE FROM mirror_journal WHERE seq=?`, entry.seq)
+			return err
+		}); err != nil {
+			return conflicts, fmt.Errorf("remove committed mirror journal entry %d: %w", entry.seq, err)
+		}
+	}
+}
+
+func containsReplicaTable(table string) bool {
+	for _, candidate := range replicaTables {
+		if candidate == table {
+			return true
+		}
+	}
+	return false
+}
+
+func readJournalRemoteRow(ctx context.Context, tx *sql.Tx, entry mirrorJournalEntry, info replicaTableInfo) (map[string]any, bool, error) {
+	var key map[string]any
+	if err := json.Unmarshal([]byte(entry.rowKey), &key); err != nil {
+		return nil, false, fmt.Errorf("decode journal key: %w", err)
+	}
+	where, args, err := journalKeyWhere(key, info.primaryKeys)
+	if err != nil {
+		return nil, false, err
+	}
+	values := make([]any, len(info.columns))
+	dest := make([]any, len(info.columns))
+	for i := range values {
+		dest[i] = &values[i]
+	}
+	err = tx.QueryRowContext(ctx, `SELECT `+strings.Join(quoteSQLIdentifiers(info.columns), ",")+` FROM `+entry.table+` WHERE `+where, args...).Scan(dest...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	row := make(map[string]any, len(values))
+	for i, value := range values {
+		if bytes, ok := value.([]byte); ok {
+			value = append([]byte(nil), bytes...)
+		}
+		row[info.columns[i]] = value
+	}
+	return row, true, nil
+}
+
+func journalKeyWhere(key map[string]any, primaryKeys []string) (string, []any, error) {
+	conditions := make([]string, 0, len(primaryKeys))
+	args := make([]any, 0, len(primaryKeys))
+	for _, column := range primaryKeys {
+		value, exists := key[column]
+		if !exists {
+			return "", nil, fmt.Errorf("journal key is missing primary key %q", column)
+		}
+		conditions = append(conditions, quoteSQLiteIdentifier(column)+`=?`)
+		args = append(args, value)
+	}
+	return strings.Join(conditions, ` AND `), args, nil
+}
+
+func journalBaselineMatches(entry mirrorJournalEntry, info replicaTableInfo, remote map[string]any, exists bool) bool {
+	if entry.op == "insert" {
+		return !exists
+	}
+	if !exists {
+		return false
+	}
+	if info.updatedAt >= 0 {
+		updatedAt := fmt.Sprint(remote[info.columns[info.updatedAt]])
+		return entry.baseUpdatedAt.Valid && updatedAt == entry.baseUpdatedAt.String
+	}
+	if !entry.baseRow.Valid {
+		return false
+	}
+	var base map[string]any
+	if json.Unmarshal([]byte(entry.baseRow.String), &base) != nil {
+		return false
+	}
+	for _, column := range info.columns {
+		if !equivalentJournalValue(base[column], remote[column]) {
+			return false
+		}
+	}
+	return true
+}
+
+func equivalentJournalValue(left, right any) bool {
+	if raw, ok := right.([]byte); ok {
+		right = string(raw)
+	}
+	if number, ok := left.(json.Number); ok {
+		return number.String() == fmt.Sprint(right)
+	}
+	return fmt.Sprint(left) == fmt.Sprint(right)
+}
+
+func applyJournalEntry(ctx context.Context, tx *sql.Tx, entry mirrorJournalEntry, info replicaTableInfo) error {
+	var key map[string]any
+	if err := json.Unmarshal([]byte(entry.rowKey), &key); err != nil {
+		return err
+	}
+	where, args, err := journalKeyWhere(key, info.primaryKeys)
+	if err != nil {
+		return err
+	}
+	if entry.op == "delete" {
+		_, err := tx.ExecContext(ctx, `DELETE FROM `+entry.table+` WHERE `+where, args...)
+		return err
+	}
+	var row map[string]any
+	if !entry.rowData.Valid || json.Unmarshal([]byte(entry.rowData.String), &row) != nil {
+		return fmt.Errorf("decode journal row for %s", entry.table)
+	}
+	values := make([]any, len(info.columns))
+	for i, column := range info.columns {
+		values[i] = row[column]
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(info.columns)), ",")
+	statement := `INSERT INTO ` + entry.table + ` (` + strings.Join(quoteSQLIdentifiers(info.columns), ",") + `) VALUES (` + placeholders + `)`
+	if len(info.primaryKeys) > 0 {
+		keys := quoteSQLIdentifiers(info.primaryKeys)
+		keySet := make(map[string]struct{}, len(info.primaryKeys))
+		for _, column := range info.primaryKeys {
+			keySet[strings.ToLower(column)] = struct{}{}
+		}
+		updates := make([]string, 0, len(info.columns)-len(info.primaryKeys))
+		for _, column := range info.columns {
+			if _, isKey := keySet[strings.ToLower(column)]; !isKey {
+				quoted := quoteSQLiteIdentifier(column)
+				updates = append(updates, quoted+`=excluded.`+quoted)
+			}
+		}
+		statement += ` ON CONFLICT (` + strings.Join(keys, ",") + `) DO UPDATE SET ` + strings.Join(updates, ",")
+	}
+	_, err = tx.ExecContext(ctx, statement, values...)
+	return err
+}
+
+func insertSyncConflictAudit(ctx context.Context, tx *sql.Tx, entry mirrorJournalEntry, info replicaTableInfo, remote map[string]any, exists bool) error {
+	var remoteUpdatedAt any
+	if exists && info.updatedAt >= 0 {
+		remoteUpdatedAt = remote[info.columns[info.updatedAt]]
+	}
+	details, err := json.Marshal(map[string]any{
+		"table": entry.table, "row_key": entry.rowKey,
+		"local_updated_at": nullStringValue(entry.baseUpdatedAt), "remote_updated_at": remoteUpdatedAt,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_log(level,category,action,target_type,target_id,details,success) VALUES('warn','database','database.sync_conflict',?,?,?,0)`, entry.table, entry.rowKey, string(details))
+	return err
+}
+
+func nullStringValue(value sql.NullString) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.String
+}
+
+func (r *databaseReplica) setJournalCapture(ctx context.Context, enabled bool) error {
+	return r.cache.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE cache_state SET offline=? WHERE id=1`, boolToInt(enabled))
+		return err
+	})
 }
 
 func (r *databaseReplica) readWatermark(ctx context.Context, table string) (string, error) {

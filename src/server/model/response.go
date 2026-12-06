@@ -132,14 +132,20 @@ type I2PInfo struct {
 
 // FeaturesInfo lists optional feature states
 type FeaturesInfo struct {
-	Tor   TorInfo   `json:"tor"`
-	I2P   I2PInfo   `json:"i2p"`
-	GeoIP string    `json:"geoip"`
-	Cache CacheInfo `json:"cache"`
+	Tor      TorInfo       `json:"tor"`
+	I2P      I2PInfo       `json:"i2p"`
+	GeoIP    string        `json:"geoip"`
+	Cache    CacheInfo     `json:"cache"`
+	Database *DatabaseInfo `json:"database,omitempty"`
 }
 
 // CacheInfo reports whether rate limiting is using its in-process fallback.
 type CacheInfo struct {
+	Fallback bool `json:"fallback"`
+}
+
+// DatabaseInfo reports local mirror fallback for a remote database.
+type DatabaseInfo struct {
 	Fallback bool `json:"fallback"`
 }
 

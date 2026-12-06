@@ -11,9 +11,9 @@ var legacyIndexDropPattern = regexp.MustCompile(`(?i)^\s*DROP\s+INDEX\s+([a-z_][
 
 var databaseObjectNames = func() map[string]struct{} {
 	names := []string{
-		"rate_limits", "audit_log", "scheduler_tasks", "scheduler_history", "backups",
+		"rate_limits", "audit_log", "server_state", "scheduler_tasks", "scheduler_history", "backups",
 		"owners", "api_tokens", "app_secrets", "app_secrets_legacy", "pgp_keypairs", "ip_blocks",
-		"security_reports", "captcha_challenges",
+		"security_reports", "captcha_challenges", "token_view_nonces",
 		"idx_rate_limits_window", "idx_audit_timestamp", "idx_audit_category", "idx_audit_actor_ip", "idx_audit_target",
 		"idx_scheduler_next_run", "idx_scheduler_enabled", "idx_scheduler_history_task", "idx_scheduler_history_started",
 		"idx_backups_created", "idx_api_tokens_primary", "idx_api_tokens_linked_name", "idx_api_tokens_hash",

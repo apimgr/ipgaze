@@ -346,9 +346,15 @@ func (h *HealthHandler) checkDatabase() string {
 		}
 		return "error"
 	}
+	if h.DB.DatabaseFallback() {
+		return "degraded"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), healthCheckTimeout)
 	defer cancel()
 	if err := h.DB.ProbeContext(ctx); err != nil {
+		if h.DB.DatabaseFallback() {
+			return "degraded"
+		}
 		return "error"
 	}
 	return "ok"
@@ -509,6 +515,9 @@ func getOverallStatus(checks model.ChecksInfo, degraded bool, cacheFallback ...b
 	if checks.Database == "error" || checks.Disk == "error" || checks.Scheduler == "error" {
 		return statusUnhealthy
 	}
+	if checks.Database == "degraded" {
+		degraded = true
+	}
 	if checks.Cache == "error" {
 		if len(cacheFallback) == 0 || !cacheFallback[0] {
 			return statusUnhealthy
@@ -558,6 +567,10 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 	torCheck := h.checkTor()
 	i2pCheck := h.checkI2P()
 	checks := h.coreChecksSnapshot()
+	databaseFallback := h.DB != nil && h.DB.DatabaseFallback()
+	if databaseFallback {
+		checks.Database = "degraded"
+	}
 	checks.Tor = torCheck
 	checks.I2P = i2pCheck
 	checks.Datasets = h.datasetChecks()
@@ -632,7 +645,7 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 			Tagline:     h.ProjectTagline,
 			Description: h.ProjectDescription,
 		},
-		Status:    getOverallStatus(checks, false, h.CacheFallback != nil && h.CacheFallback()),
+		Status:    getOverallStatus(checks, databaseFallback, h.CacheFallback != nil && h.CacheFallback()),
 		Version:   h.Version,
 		GoVersion: runtime.Version(),
 		Build: model.BuildInfo{
@@ -652,6 +665,9 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 		},
 		Checks: checks,
 		Stats:  model.StatsInfo{},
+	}
+	if h.DB != nil && h.DB.HasRemoteMirror() {
+		resp.Features.Database = &model.DatabaseInfo{Fallback: databaseFallback}
 	}
 	if h.MaintenanceInfo != nil {
 		resp.Maintenance = h.MaintenanceInfo()
@@ -949,6 +965,9 @@ func writeAPIHealthText(w http.ResponseWriter, health model.HealthResponse, code
 	}
 	_, _ = fmt.Fprintf(w, " provider=%s state=%s\n", health.Features.I2P.Provider, health.Features.I2P.State)
 	_, _ = fmt.Fprintf(w, "features.cache.fallback: %t\nfeatures.geoip: %s\nchecks.database: %s\nchecks.cache: %s\nchecks.disk: %s\nchecks.scheduler: %s\n", health.Features.Cache.Fallback, health.Features.GeoIP, health.Checks.Database, health.Checks.Cache, health.Checks.Disk, health.Checks.Scheduler)
+	if health.Features.Database != nil {
+		_, _ = fmt.Fprintf(w, "features.database.fallback: %t\n", health.Features.Database.Fallback)
+	}
 	if health.Checks.Tor != "" {
 		_, _ = fmt.Fprintf(w, "checks.tor: %s\n", health.Checks.Tor)
 	}
@@ -980,6 +999,9 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	w.WriteHeader(code)
 	_, _ = fmt.Fprintf(w, "%s - %s\n\n%s: %s\n%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s %s\n\n%s\n", health.Project.Name, health.Project.Tagline, i18n.Translate(lang, "health.status"), statusLabel, i18n.Translate(lang, "health.version"), health.Version, i18n.Translate(lang, "health.build"), health.Build.Commit, frontendTimestampString(health.Build.Date), i18n.Translate(lang, "health.go_version"), health.GoVersion, i18n.Translate(lang, "health.uptime"), commonformat.Duration(healthUptimeDuration(health.Uptime), lang), i18n.Translate(lang, "health.mode"), health.Mode, i18n.Translate(lang, "health.last_checked"), frontendTimestamp(health.Timestamp), i18n.Translate(lang, "health.features"))
 	_, _ = fmt.Fprintf(w, "  %s: %s (%s)\n", i18n.Translate(lang, "healthz.check_database"), health.DBType, health.DBLocality)
+	if health.Features.Database != nil {
+		_, _ = fmt.Fprintf(w, "  features.database.fallback: %t\n", health.Features.Database.Fallback)
+	}
 	if health.PendingRestart {
 		_, _ = fmt.Fprintf(w, "  %s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(health.RestartReason, ", "))
 	}

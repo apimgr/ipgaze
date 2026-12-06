@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
@@ -28,6 +30,7 @@ const (
 )
 
 var ErrOfflineReadOnly = errors.New("db: remote database is unavailable; cache mode is read-only")
+var ErrDatabaseSync = errors.New("db: mirror recovery is synchronizing")
 
 var memoryDatabaseID atomic.Uint64
 var schemaMigrationDegraded atomic.Bool
@@ -270,6 +273,24 @@ func (s *Store) OfflineReadOnly() bool {
 	return s != nil && s.replica != nil && s.replica.offline.Load() && !s.replica.dirty.Load()
 }
 
+// DatabaseSyncing reports whether a remote reconnect is in its full mirror
+// replacement phase, when database writes must be rejected temporarily.
+func (s *Store) DatabaseSyncing() bool {
+	return s != nil && s.replica != nil && s.replica.syncing.Load()
+}
+
+// HasRemoteMirror reports whether this store has a remote primary and a local
+// SQLite mirror.
+func (s *Store) HasRemoteMirror() bool {
+	return s != nil && s.replica != nil
+}
+
+// DatabaseFallback reports whether the local mirror is serving a remote
+// database outage from a valid snapshot.
+func (s *Store) DatabaseFallback() bool {
+	return s.OfflineReadOnly()
+}
+
 // Reader performs only reads against the store's query-only handle.
 type Reader struct {
 	store *Store
@@ -371,8 +392,11 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	if fn == nil {
 		return errors.New("db: nil write callback")
 	}
+	if s.replica != nil && s.replica.syncing.Load() {
+		return ErrDatabaseSync
+	}
 	if s.OfflineReadOnly() {
-		return ErrOfflineReadOnly
+		return s.replica.writeOffline(ctx, fn)
 	}
 	var previousDirty bool
 	replicaHeld := false
@@ -432,8 +456,28 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 		s.replica.finishWrite(previousDirty, false)
 		replicaHeld = false
 		s.replica.confirmAvailability()
+		if isConnectionError(lastErr) {
+			return s.replica.writeOffline(ctx, fn)
+		}
 	}
 	return lastErr
+}
+
+func isConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{"connection refused", "connection reset", "connection closed", "broken pipe", "network is unreachable", "no such host", "failed to connect", "dial tcp", "i/o timeout", "temporarily unavailable"} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) writeOnce(ctx context.Context, fn func(*sql.Tx) error) (time.Duration, error) {

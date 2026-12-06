@@ -172,6 +172,13 @@ func TestGetOverallStatus_UnhealthyDatabase(t *testing.T) {
 	}
 }
 
+func TestGetOverallStatus_DegradedDatabaseMirror(t *testing.T) {
+	checks := model.ChecksInfo{Database: "degraded", Cache: "ok", Disk: "ok", Scheduler: "ok"}
+	if got := getOverallStatus(checks, false); got != "degraded" {
+		t.Fatalf("getOverallStatus() = %q, want degraded for database mirror fallback", got)
+	}
+}
+
 func TestGetOverallStatus_UnhealthyCache(t *testing.T) {
 	checks := model.ChecksInfo{Database: "ok", Cache: "error", Disk: "ok", Scheduler: "ok"}
 	if got := getOverallStatus(checks, false); got != "unhealthy" {

@@ -46,8 +46,9 @@ type maintenanceState struct {
 // (AI.md PART 12 "API Responses in Maintenance Mode"). They are deliberately
 // coarse: the full reason text names internal subsystems and stays in the logs.
 const (
-	maintenanceCodeDatabase = "database_connection"
-	maintenanceCodeDataDir  = "data_directory_write"
+	maintenanceCodeDatabase     = "database_connection"
+	maintenanceCodeDataDir      = "data_directory_write"
+	maintenanceCodeDatabaseSync = "database_sync"
 )
 
 // MaintenanceActive reports whether the server is currently in maintenance mode.
@@ -389,13 +390,19 @@ func (s *Server) probeDataDirWritable() error {
 // status endpoint and every read path stay available to operators.
 func (s *Server) MaintenanceMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.MaintenanceActive() || isReadOnlyMethod(r.Method) {
+		databaseSyncing := s.database() != nil && s.database().DatabaseSyncing()
+		if (!s.MaintenanceActive() && !databaseSyncing) || isReadOnlyMethod(r.Method) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Set("Retry-After", "30")
-		w.Header().Set("X-Maintenance-Mode", "true")
+		retryAfter := "30"
 		code := s.MaintenanceCode()
+		if databaseSyncing {
+			retryAfter = "5"
+			code = maintenanceCodeDatabaseSync
+		}
+		w.Header().Set("Retry-After", retryAfter)
+		w.Header().Set("X-Maintenance-Mode", "true")
 		if code != "" {
 			w.Header().Set("X-Maintenance-Reason", code)
 		}
