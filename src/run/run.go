@@ -607,6 +607,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if err := paths.EnsureDirectories(dirs); err != nil {
 		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("create runtime directories: %w", err)}
 	}
+	if err := svc.NewSystemServiceManager().RefreshInstalledDefinition(); err != nil {
+		log.Printf("WARN: could not refresh installed service definition: %v", err)
+	}
 	if err := migrateLegacyBrandingAssets(configDir, dataDirPath); err != nil {
 		return &ExitCodeError{Code: exIoErr, Err: err}
 	}

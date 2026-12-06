@@ -178,6 +178,74 @@ func TestSystemdEscapeQuotesAndEscapesPath(t *testing.T) {
 	}
 }
 
+func TestSystemdUnitGenerators(t *testing.T) {
+	systemUnit := systemdSystemUnitContent("/usr/local/bin/ipgaze")
+	if !strings.Contains(systemUnit, "ExecStart=/usr/local/bin/ipgaze") || strings.Contains(systemUnit, "User=") {
+		t.Fatalf("systemd system unit does not match the service contract: %s", systemUnit)
+	}
+	for _, expected := range []string{
+		"ReadWritePaths=-/etc/apimgr/ipgaze", "ReadWritePaths=-/var/lib/apimgr/ipgaze",
+		"ReadWritePaths=-/var/cache/apimgr/ipgaze", "ReadWritePaths=-/var/log/apimgr/ipgaze",
+		"ReadWritePaths=-/var/run/apimgr/ipgaze", "ReadWritePaths=-/mnt/Backups/apimgr/ipgaze",
+	} {
+		if !strings.Contains(systemUnit, expected) {
+			t.Errorf("system unit missing %q", expected)
+		}
+	}
+	if strings.Contains(systemUnit, "%!") {
+		t.Fatalf("systemd system unit contains an unexpanded format directive: %s", systemUnit)
+	}
+	dirs := paths.Directories{Config: "/etc/apimgr/ipgaze", Data: "/var/lib/apimgr/ipgaze"}
+	userUnit := systemdUserUnitContent("/home/test/ipgaze", dirs)
+	for _, expected := range []string{"ExecStart=\"/home/test/ipgaze\"", "ReadWritePaths=\"/etc/apimgr/ipgaze\" \"/var/lib/apimgr/ipgaze\""} {
+		if !strings.Contains(userUnit, expected) {
+			t.Errorf("user unit missing %q: %s", expected, userUnit)
+		}
+	}
+}
+
+func TestWriteDefinitionIfDifferent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ipgaze.service")
+	changed, err := writeDefinitionIfDifferent(path, "new unit\n")
+	if err != nil || changed {
+		t.Fatalf("missing definition result = (%t, %v), want (false, nil)", changed, err)
+	}
+	if err := os.WriteFile(path, []byte("old unit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = writeDefinitionIfDifferent(path, "old unit\n")
+	if err != nil || changed {
+		t.Fatalf("identical definition result = (%t, %v), want (false, nil)", changed, err)
+	}
+	changed, err = writeDefinitionIfDifferent(path, "new unit\n")
+	if err != nil || !changed {
+		t.Fatalf("changed definition result = (%t, %v), want (true, nil)", changed, err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || string(content) != "new unit\n" {
+		t.Fatalf("updated definition = %q, %v", content, err)
+	}
+}
+
+func TestWriteDefinitionIfDifferentRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.service")
+	if err := os.WriteFile(target, []byte("operator data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "ipgaze.service")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := writeDefinitionIfDifferent(link, "generated unit\n"); err == nil {
+		t.Fatal("writeDefinitionIfDifferent accepted a symlink")
+	}
+	content, err := os.ReadFile(target)
+	if err != nil || string(content) != "operator data\n" {
+		t.Fatalf("symlink target changed: %q, %v", content, err)
+	}
+}
+
 func TestShellQuoteEscapesSingleQuotes(t *testing.T) {
 	got := shellQuote(`/usr/local/bin/owner's app`)
 	want := `'/usr/local/bin/owner'\''s app'`
