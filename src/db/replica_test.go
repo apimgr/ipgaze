@@ -16,6 +16,52 @@ import (
 
 var replicaTestEncryptionKey = []byte("01234567890123456789012345678901")
 
+func TestDatabaseMirrorReportsDegradedUntilFullSyncCompletes(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary.replica = replica
+	t.Cleanup(replica.close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("sync initial snapshot: %v", err)
+	}
+	var events []DatabaseStateEvent
+	primary.SetDatabaseStateHandler(func(event DatabaseStateEvent) { events = append(events, event) })
+	replica.setOffline(true, errors.New("test outage"))
+	if err := primary.ProbeContext(ctx); err != nil {
+		t.Fatalf("probe during outage simulation: %v", err)
+	}
+	if !primary.DatabaseFallback() || len(events) != 1 || !events[0].Degraded {
+		t.Fatalf("successful probe cleared degraded state or missed transition: fallback=%t events=%+v", primary.DatabaseFallback(), events)
+	}
+	if err := primary.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO owners(id) VALUES(?)`, "owner-replayed")
+		return err
+	}); err != nil {
+		t.Fatalf("write to offline mirror: %v", err)
+	}
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("complete recovery sync: %v", err)
+	}
+	if primary.DatabaseFallback() || len(events) != 2 || events[1].Degraded {
+		t.Fatalf("full sync did not report recovery: fallback=%t events=%+v", primary.DatabaseFallback(), events)
+	}
+	if events[1].ReplayedWrites != 1 || events[1].Conflicts != 0 {
+		t.Fatalf("recovery counters = %+v, want one replay and no conflicts", events[1])
+	}
+}
+
 func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
 	if err != nil {
@@ -77,7 +123,7 @@ func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 		t.Fatal("stale table was cache eligible")
 	}
 	replica.maxAge = time.Hour
-	replica.setOffline(true)
+	replica.setOffline(true, errors.New("test outage"))
 	if !replica.useCache(`SELECT id FROM owners`) {
 		t.Fatal("fresh cache was not available while remote was offline")
 	}
@@ -151,7 +197,7 @@ func TestDatabaseReplicaEncryptsAppSecretsAndReplaysOfflineChanges(t *testing.T)
 	if stored != original {
 		t.Fatalf("cache read changed an application-encrypted value")
 	}
-	replica.setOffline(true)
+	replica.setOffline(true, errors.New("test outage"))
 	updated := "mirror-secret-updated"
 	updatedAt = time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
 	if err := primary.Write(ctx, func(tx *sql.Tx) error {
@@ -262,7 +308,7 @@ func TestDatabaseReplicaOfflineWriteIsJournaledAtomically(t *testing.T) {
 	if err := replica.sync(ctx); err != nil {
 		t.Fatalf("sync initial snapshot: %v", err)
 	}
-	replica.setOffline(true)
+	replica.setOffline(true, errors.New("test outage"))
 	if err := primary.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO owners(id) VALUES(?)`, "owner-offline")
 		return err
@@ -327,7 +373,7 @@ func TestDatabaseReplicaJournalConflictKeepsRemoteRow(t *testing.T) {
 	if err := replica.sync(ctx); err != nil {
 		t.Fatalf("sync initial snapshot: %v", err)
 	}
-	replica.setOffline(true)
+	replica.setOffline(true, errors.New("test outage"))
 	if err := primary.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE owners SET last_seen_at=? WHERE id=?`, 20, "owner-conflict")
 		return err

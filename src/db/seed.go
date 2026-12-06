@@ -131,7 +131,6 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 		}
 	}
 	if s.replica != nil {
-		s.replica.setOffline(false)
 		s.replica.afterWrite()
 	}
 	return nil

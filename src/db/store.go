@@ -326,9 +326,6 @@ func (r *Reader) QueryContext(ctx context.Context, query string, args ...any) (*
 		cancel()
 		return nil, err
 	}
-	if r.store.replica != nil {
-		r.store.replica.setOffline(false)
-	}
 	// The timer releases the query context if a caller abandons these rows.
 	time.AfterFunc(queryTimeout(query), cancel)
 	return rows, nil
@@ -438,7 +435,6 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 			if s.replica != nil {
 				s.replica.finishWrite(previousDirty, true)
 				replicaHeld = false
-				s.replica.setOffline(false)
 				s.replica.afterWrite()
 			}
 			return nil
@@ -578,13 +574,15 @@ func (s *Store) VacuumInto(ctx context.Context, destination string) error {
 func (s *Store) PingContext(ctx context.Context) error {
 	if err := s.readDB.PingContext(ctx); err != nil {
 		if s.replica != nil {
-			s.replica.setOffline(true)
+			s.replica.setOffline(true, err)
 		}
 		return err
 	}
 	err := s.writeDB.PingContext(ctx)
 	if s.replica != nil {
-		s.replica.setOffline(err != nil)
+		if err != nil {
+			s.replica.setOffline(true, err)
+		}
 	}
 	return err
 }
@@ -608,14 +606,12 @@ func (s *Store) ProbeContext(ctx context.Context) error {
 		cancel()
 		if err != nil {
 			if s.replica != nil {
-				s.replica.setOffline(true)
+				s.replica.setOffline(true, err)
 			}
 			return fmt.Errorf("db: %s handle probe: %w", probe.name, err)
 		}
 	}
-	if s.replica != nil {
-		s.replica.setOffline(false)
-	}
+	// A successful probe does not clear degraded state; sync owns recovery.
 	return nil
 }
 

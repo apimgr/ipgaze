@@ -403,7 +403,7 @@ first run; credentials are stored in `secrets.yml`.
 |---------|---------|
 | `server.port` / `server.address` | Listen port/address (default: random `64xxx`, `[::]`) |
 | `server.mode` | `production` (default) or `development` |
-| `server.database` | `sqlite` (default) or `libsql`/Turso; remote mode mirrors locally, journals outage writes, and reconciles them on reconnect with remote values winning conflicts |
+| `server.database` | `sqlite` (default) or `libsql`/Turso; remote mode mirrors locally, journals outage writes, alerts on degraded/recovered transitions, and reconciles on reconnect with remote values winning conflicts |
 | `server.geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
 | `server.rate_limit` | Per-class (read/write/health) request limits |
 | `server.cache` | `none`, `memory` (default), `valkey`, `redis`, or `memcache` |

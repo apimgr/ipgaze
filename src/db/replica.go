@@ -30,21 +30,53 @@ var replicaTables = []string{
 }
 
 type databaseReplica struct {
-	primary   *Store
-	cache     *Store
-	secretKey []byte
-	interval  time.Duration
-	maxAge    time.Duration
-	dirty     atomic.Bool
-	offline   atomic.Bool
-	started   atomic.Bool
-	syncing   atomic.Bool
-	stop      chan struct{}
-	done      chan struct{}
-	syncMu    sync.Mutex
-	syncRun   sync.Mutex
-	replaying atomic.Bool
-	closeOnce sync.Once
+	primary           *Store
+	cache             *Store
+	secretKey         []byte
+	interval          time.Duration
+	maxAge            time.Duration
+	dirty             atomic.Bool
+	offline           atomic.Bool
+	started           atomic.Bool
+	syncing           atomic.Bool
+	stop              chan struct{}
+	done              chan struct{}
+	syncMu            sync.Mutex
+	syncRun           sync.Mutex
+	replaying         atomic.Bool
+	closeOnce         sync.Once
+	stateMu           sync.RWMutex
+	stateHook         func(DatabaseStateEvent)
+	degradedAt        time.Time
+	recoveryWrites    int
+	recoveryConflicts int
+}
+
+// DatabaseStateEvent reports a completed remote-mirror state transition.
+type DatabaseStateEvent struct {
+	Degraded       bool
+	Error          string
+	Since          time.Time
+	ReplayedWrites int
+	Conflicts      int
+}
+
+func (s *Store) SetDatabaseStateHandler(handler func(DatabaseStateEvent)) {
+	if s == nil || s.replica == nil {
+		return
+	}
+	r := s.replica
+	r.stateMu.Lock()
+	r.stateHook = handler
+	degraded := r.offline.Load()
+	if degraded && r.degradedAt.IsZero() {
+		r.degradedAt = time.Now()
+	}
+	since := r.degradedAt
+	if degraded && handler != nil {
+		handler(DatabaseStateEvent{Degraded: true, Error: "remote database was unreachable at startup", Since: since})
+	}
+	r.stateMu.Unlock()
 }
 
 func newDatabaseReplica(primary *Store, cfg config.DatabaseCacheConfig, dbDir string, pool config.DatabasePoolConfig, secretKey []byte) (*databaseReplica, error) {
@@ -311,7 +343,9 @@ func (r *databaseReplica) start() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				err := r.primary.PingContext(ctx)
 				cancel()
-				r.setOffline(err != nil)
+				if err != nil {
+					r.setOffline(true, err)
+				}
 				if err == nil {
 					syncCtx, syncCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 					if syncErr := r.sync(syncCtx); syncErr != nil {
@@ -336,25 +370,49 @@ func (r *databaseReplica) close() {
 	})
 }
 
-func (r *databaseReplica) setOffline(offline bool) {
+func (r *databaseReplica) setOffline(offline bool, cause error) {
 	if !offline {
 		var pending int
 		if err := r.cache.readDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil || pending > 0 {
-			r.offline.Store(true)
 			return
 		}
 	}
-	if r.offline.Swap(offline) == offline {
+	r.stateMu.Lock()
+	if r.offline.Load() == offline {
+		r.stateMu.Unlock()
 		return
 	}
+	r.offline.Store(offline)
+	since := r.degradedAt
+	if offline {
+		r.degradedAt = time.Now()
+		since = r.degradedAt
+	} else {
+		r.degradedAt = time.Time{}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
 	if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE cache_state SET offline=? WHERE id=1`, boolToInt(offline))
 		return err
 	}); err != nil {
 		slog.Warn("persist database mirror availability", "error", err)
 	}
+	cancel()
+	message := ""
+	if cause != nil {
+		message = cause.Error()
+	}
+	event := DatabaseStateEvent{Degraded: offline, Error: message, Since: since}
+	if !offline {
+		event.ReplayedWrites = r.recoveryWrites
+		event.Conflicts = r.recoveryConflicts
+		r.recoveryWrites = 0
+		r.recoveryConflicts = 0
+	}
+	if r.stateHook != nil {
+		r.stateHook(event)
+	}
+	r.stateMu.Unlock()
 }
 
 func boolToInt(value bool) int {
@@ -378,7 +436,7 @@ func (r *databaseReplica) writeOffline(ctx context.Context, fn func(*sql.Tx) err
 	if r.dirty.Load() || !r.hasSnapshot() {
 		return ErrOfflineReadOnly
 	}
-	r.setOffline(true)
+	r.setOffline(true, errors.New("remote database is unreachable"))
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -408,7 +466,9 @@ func (r *databaseReplica) confirmAvailability() {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	err := r.primary.PingContext(ctx)
 	cancel()
-	r.setOffline(err != nil)
+	if err != nil {
+		r.setOffline(true, err)
+	}
 }
 
 func (r *databaseReplica) hasFreshSnapshot() bool {
@@ -516,7 +576,7 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	if err := r.primary.PingContext(ctx); err != nil {
-		r.setOffline(true)
+		r.setOffline(true, err)
 		return err
 	}
 	wasOffline := r.offline.Load()
@@ -526,21 +586,23 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 	}
 	recovery := wasOffline || pending > 0
 	conflicts := 0
+	replayedWrites := 0
 	recoveryCompleted := false
 	if pending > 0 {
 		r.syncMu.Unlock()
 		locked = false
 		for {
 			r.replaying.Store(true)
-			newConflicts, replayErr := r.replayJournal(ctx)
+			newConflicts, newWrites, replayErr := r.replayJournal(ctx)
 			r.syncMu.Lock()
 			locked = true
 			r.replaying.Store(false)
 			if replayErr != nil {
-				r.setOffline(true)
+				r.setOffline(true, replayErr)
 				return fmt.Errorf("replay mirror journal: %w", replayErr)
 			}
 			conflicts += newConflicts
+			replayedWrites += newWrites
 			if err := r.cache.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil {
 				return fmt.Errorf("recount mirror journal after replay: %w", err)
 			}
@@ -559,7 +621,7 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 				if err := r.setJournalCapture(context.Background(), true); err != nil {
 					slog.Error("could not restore mirror journal capture after failed recovery", "error", err)
 				}
-				r.setOffline(true)
+				r.setOffline(true, errors.New("database mirror recovery did not complete"))
 			}
 		}()
 		if err := r.setJournalCapture(ctx, false); err != nil {
@@ -659,7 +721,11 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 		return fmt.Errorf("mark cache clean: %w", err)
 	}
 	r.dirty.Store(false)
-	r.setOffline(false)
+	r.stateMu.Lock()
+	r.recoveryWrites = replayedWrites
+	r.recoveryConflicts = conflicts
+	r.stateMu.Unlock()
+	r.setOffline(false, nil)
 	if recovery {
 		recoveryCompleted = true
 		slog.Info("database mirror recovery completed", "conflicts", conflicts)
@@ -677,18 +743,19 @@ type mirrorJournalEntry struct {
 	baseRow       sql.NullString
 }
 
-func (r *databaseReplica) replayJournal(ctx context.Context) (int, error) {
+func (r *databaseReplica) replayJournal(ctx context.Context) (int, int, error) {
 	conflicts := 0
+	replayed := 0
 	for {
 		var entry mirrorJournalEntry
 		err := r.cache.readDB.QueryRowContext(ctx, `SELECT seq,table_name,row_key,op,row_data,base_updated_at,base_row FROM mirror_journal ORDER BY seq LIMIT 1`).Scan(
 			&entry.seq, &entry.table, &entry.rowKey, &entry.op, &entry.rowData, &entry.baseUpdatedAt, &entry.baseRow,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
-			return conflicts, nil
+			return conflicts, replayed, nil
 		}
 		if err != nil {
-			return conflicts, err
+			return conflicts, replayed, err
 		}
 		if entry.table == "app_secrets" {
 			entry.rowData, err = r.decryptJournalSecretJSON(entry.rowData)
@@ -696,15 +763,15 @@ func (r *databaseReplica) replayJournal(ctx context.Context) (int, error) {
 				entry.baseRow, err = r.decryptJournalSecretJSON(entry.baseRow)
 			}
 			if err != nil {
-				return conflicts, fmt.Errorf("decrypt app_secrets journal entry %d: %w", entry.seq, err)
+				return conflicts, replayed, fmt.Errorf("decrypt app_secrets journal entry %d: %w", entry.seq, err)
 			}
 		}
 		if !containsReplicaTable(entry.table) {
-			return conflicts, fmt.Errorf("journal references unsupported table %q", entry.table)
+			return conflicts, replayed, fmt.Errorf("journal references unsupported table %q", entry.table)
 		}
 		info, err := r.remoteTableInfo(ctx, entry.table)
 		if err != nil {
-			return conflicts, err
+			return conflicts, replayed, err
 		}
 		conflict := false
 		if err := func() error {
@@ -721,7 +788,7 @@ func (r *databaseReplica) replayJournal(ctx context.Context) (int, error) {
 			})
 			return err
 		}(); err != nil {
-			return conflicts, err
+			return conflicts, replayed, err
 		}
 		if conflict {
 			conflicts++
@@ -730,7 +797,10 @@ func (r *databaseReplica) replayJournal(ctx context.Context) (int, error) {
 			_, err := tx.ExecContext(ctx, `DELETE FROM mirror_journal WHERE seq=?`, entry.seq)
 			return err
 		}); err != nil {
-			return conflicts, fmt.Errorf("remove committed mirror journal entry %d: %w", entry.seq, err)
+			return conflicts, replayed, fmt.Errorf("remove committed mirror journal entry %d: %w", entry.seq, err)
+		}
+		if !conflict {
+			replayed++
 		}
 	}
 }

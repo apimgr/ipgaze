@@ -689,7 +689,7 @@ var localizedLabelKeys = []string{
 	"label_channel", "label_current_version", "label_new_version",
 	"label_previous_version",
 	"label_mode", "label_reason", "label_path", "label_used_percent", "label_free_space", "label_threshold",
-	"label_tracking_id", "label_status_link", "label_cause", "label_recovery_time", "label_status", "label_cve_id",
+	"label_tracking_id", "label_status_link", "label_cause", "label_recovery_time", "label_status", "label_cve_id", "label_replayed_writes", "label_conflicts",
 }
 
 // emailLocaleStem maps a template file name to the stem the locale files use
@@ -701,6 +701,7 @@ var emailLocaleStem = map[string]string{
 	"shutdown":               "shutdown",
 	"disk_low":               "disk_low",
 	"database_error":         "database_error",
+	"database_recovered":     "database_recovered",
 	"backup_complete":        "backup_completed",
 	"backup_failed":          "backup_failed",
 	"ssl_expiring":           "ssl_expiring",

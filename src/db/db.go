@@ -125,7 +125,7 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 	defer cancel()
 	if err := store.PingContext(ctx); err != nil {
 		if store.replica != nil && store.replica.hasFreshSnapshot() {
-			store.replica.setOffline(true)
+			store.replica.setOffline(true, err)
 			store.replica.start()
 			return store, nil
 		}

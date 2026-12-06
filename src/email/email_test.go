@@ -480,7 +480,7 @@ func TestDefaultTemplateNames_ReturnsKnownTemplates(t *testing.T) {
 		t.Fatalf("DefaultTemplateNames: %v", err)
 	}
 	expected := []string{
-		"backup_complete", "backup_failed", "database_error", "disk_low", "scheduler_error",
+		"backup_complete", "backup_failed", "database_error", "database_recovered", "disk_low", "scheduler_error",
 		"security_alert", "shutdown", "ssl_expiring", "ssl_renewal_failed", "ssl_renewed",
 		"startup", "test", "update_available", "update_failed", "update_installed", "update_staged", "maintenance_recovered",
 		"security_report_ack", "security_report_status",
@@ -533,8 +533,8 @@ func TestPreviewTemplatesIncludesAllLocalizedDefaults(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("PreviewTemplates errors = %v", errs)
 	}
-	if len(previews) != 19 {
-		t.Fatalf("PreviewTemplates returned %d templates, want 19", len(previews))
+	if len(previews) != 20 {
+		t.Fatalf("PreviewTemplates returned %d templates, want 20", len(previews))
 	}
 	seen := make(map[string]bool, len(previews))
 	for _, preview := range previews {
@@ -543,7 +543,7 @@ func TestPreviewTemplatesIncludesAllLocalizedDefaults(t *testing.T) {
 			t.Errorf("template %q got test subject %q", preview.Name, preview.Subject)
 		}
 	}
-	for _, name := range []string{"startup", "shutdown", "disk_low", "database_error", "update_staged"} {
+	for _, name := range []string{"startup", "shutdown", "disk_low", "database_error", "database_recovered", "update_staged"} {
 		if !seen[name] {
 			t.Errorf("preview missing %q", name)
 		}

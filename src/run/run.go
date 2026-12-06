@@ -1142,6 +1142,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Initialize email manager per AI.md PART 17.
 	// Build SMTPConfig from server.notifications.email; apply env var overrides; auto-detect if no host.
+	var databaseStateMu sync.Mutex
+	var databaseDegradedSince time.Time
+	databaseLastError := "remote database is unreachable"
+	databaseStateEvents := make(chan db.DatabaseStateEvent, 16)
 	smtpCfg := smtpConfigFromAppConfig(cfg)
 	var emailMgr *email.EmailManager
 	if smtpCfg.From == "" {
@@ -1173,6 +1177,154 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 	emailMgr = email.NewEmailManager(smtpCfg, configDir)
 	emailMgr.SetTemplateGlobals(operatorEmailVars(cfg, nil))
+	applyDatabaseState := func(event db.DatabaseStateEvent) {
+		currentCfg := config.Get()
+		if currentCfg == nil {
+			currentCfg = cfg
+		}
+		message := event.Error
+		for _, secret := range []string{currentCfg.Server.Database.URL, currentCfg.Server.Database.Token} {
+			if secret != "" {
+				message = strings.ReplaceAll(message, secret, "********")
+			}
+		}
+		databaseStateMu.Lock()
+		defer databaseStateMu.Unlock()
+		if event.Degraded {
+			if message == "" {
+				message = "remote database is unreachable"
+			}
+			databaseDegradedSince = event.Since
+			if databaseDegradedSince.IsZero() {
+				databaseDegradedSince = time.Now()
+			}
+			databaseLastError = message
+			text := "Database degraded: the remote database is unreachable (" + message + "); running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns."
+			log.Printf("ERROR %s", text)
+			if logMgr != nil {
+				logMgr.WriteServer("ERROR", text)
+				logMgr.WriteAuditEvent("", "database.degraded", "database", "error", "failure", "", map[string]any{"error": message})
+			}
+			if currentCfg.Server.Notifications.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
+				sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "since": databaseDegradedSince.Format(time.RFC3339), "error": message})
+			}
+			return
+		}
+		since := databaseDegradedSince
+		databaseDegradedSince = time.Time{}
+		log.Printf("INFO Database connection recovered, mirror synced")
+		if logMgr != nil {
+			logMgr.WriteServer("INFO", "Database connection recovered, mirror synced")
+			logMgr.WriteAuditEvent("", "database.recovered", "database", "info", "success", "", map[string]any{"outage_seconds": time.Since(since).Seconds(), "replayed_writes": event.ReplayedWrites, "conflicts": event.Conflicts})
+		}
+		if currentCfg.Server.Notifications.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
+			sendOperatorEmail(currentCfg, emailMgr, "database_recovered", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "outage_duration": time.Since(since).Round(time.Second).String(), "replayed_writes": strconv.Itoa(event.ReplayedWrites), "conflicts": strconv.Itoa(event.Conflicts)})
+		}
+	}
+	queueDatabaseState := func(event db.DatabaseStateEvent) {
+		select {
+		case databaseStateEvents <- event:
+		case <-ctx.Done():
+		}
+	}
+	resetRepeatTimer := func(timer *time.Timer, delay time.Duration) {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(delay)
+	}
+	degradedLogRepeat := time.NewTimer(time.Hour)
+	if !degradedLogRepeat.Stop() {
+		<-degradedLogRepeat.C
+	}
+	degradedEmailRepeat := time.NewTimer(time.Hour)
+	if !degradedEmailRepeat.Stop() {
+		<-degradedEmailRepeat.C
+	}
+	var degradedLogC, degradedEmailC <-chan time.Time
+	writeDegradedRepeat := func() {
+		databaseStateMu.Lock()
+		text := "Database degraded: the remote database is unreachable (" + databaseLastError + "); running from the local SQLite mirror. Fix the remote database now: writes are kept locally and synced when it returns."
+		databaseStateMu.Unlock()
+		log.Printf("ERROR %s", text)
+		if logMgr != nil {
+			logMgr.WriteServer("ERROR", text)
+		}
+	}
+	sendDegradedRepeat := func() {
+		currentCfg := config.Get()
+		if currentCfg == nil {
+			currentCfg = cfg
+		}
+		databaseStateMu.Lock()
+		since := databaseDegradedSince
+		message := databaseLastError
+		databaseStateMu.Unlock()
+		if currentCfg.Server.Notifications.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
+			sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "since": since.Format(time.RFC3339), "error": message})
+		}
+	}
+	go func() {
+		for {
+			select {
+			case event := <-databaseStateEvents:
+				applyDatabaseState(event)
+				if event.Degraded {
+					resetRepeatTimer(degradedLogRepeat, 15*time.Minute)
+					degradedLogC = degradedLogRepeat.C
+					currentCfg := config.Get()
+					if currentCfg == nil {
+						currentCfg = cfg
+					}
+					repeat, err := time.ParseDuration(currentCfg.Server.Notifications.DatabaseError.Repeat)
+					if err != nil || repeat <= 0 {
+						repeat = 24 * time.Hour
+					}
+					resetRepeatTimer(degradedEmailRepeat, repeat)
+					degradedEmailC = degradedEmailRepeat.C
+				} else {
+					degradedLogRepeat.Stop()
+					degradedEmailRepeat.Stop()
+					degradedLogC = nil
+					degradedEmailC = nil
+				}
+			case <-degradedLogC:
+				if dbConn := activeServerDB.Load(); dbConn != nil && dbConn.HasRemoteMirror() && dbConn.DatabaseFallback() {
+					writeDegradedRepeat()
+					resetRepeatTimer(degradedLogRepeat, 15*time.Minute)
+					degradedLogC = degradedLogRepeat.C
+				} else {
+					degradedLogC = nil
+				}
+			case <-degradedEmailC:
+				if dbConn := activeServerDB.Load(); dbConn != nil && dbConn.HasRemoteMirror() && dbConn.DatabaseFallback() {
+					sendDegradedRepeat()
+					currentCfg := config.Get()
+					if currentCfg == nil {
+						currentCfg = cfg
+					}
+					repeat, err := time.ParseDuration(currentCfg.Server.Notifications.DatabaseError.Repeat)
+					if err != nil || repeat <= 0 {
+						repeat = 24 * time.Hour
+					}
+					resetRepeatTimer(degradedEmailRepeat, repeat)
+					degradedEmailC = degradedEmailRepeat.C
+				} else {
+					degradedEmailC = nil
+				}
+			case <-ctx.Done():
+				degradedLogRepeat.Stop()
+				degradedEmailRepeat.Stop()
+				return
+			}
+		}
+	}()
+	if serverDB != nil {
+		serverDB.SetDatabaseStateHandler(queueDatabaseState)
+	}
 	if rollback, rollbackErr := updater.TakeUpdateRollback(dataDirPath); rollbackErr != nil {
 		log.Printf("Warning: could not read update rollback result: %v", rollbackErr)
 	} else if rollback != nil {
@@ -2116,12 +2268,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					currentCfg = cfg
 				}
 				noticeConfig := currentCfg.Server.Notifications.DatabaseError
+				probeCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				probeErr := dbConn.ProbeContext(probeCtx)
+				cancel()
+				if dbConn.HasRemoteMirror() {
+					return nil
+				}
 				if !noticeConfig.Enabled {
 					return nil
 				}
-				probeCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-				err := dbConn.ProbeContext(probeCtx)
-				cancel()
+				err := probeErr
 				now := time.Now()
 				databaseNoticeMu.Lock()
 				defer databaseNoticeMu.Unlock()
@@ -2464,6 +2620,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if recoverErr != nil {
 			return nil, fmt.Errorf("reopen %s database: %w", dbDriver, recoverErr)
 		}
+		recovered.SetDatabaseStateHandler(queueDatabaseState)
 		closeOnError := true
 		defer func() {
 			if closeOnError {
