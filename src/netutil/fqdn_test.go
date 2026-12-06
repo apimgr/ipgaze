@@ -194,17 +194,15 @@ func TestGetDisplayURL_NeverEmptyAndSchemeCorrect(t *testing.T) {
 	}
 }
 
-func TestGetDisplayURL_DevTLDFallsBackToGlobalIP(t *testing.T) {
+func TestGetDisplayURL_DevTLDFallsBackToGlobalIPOrStaysEmpty(t *testing.T) {
 	t.Setenv("DOMAIN", "box.ipgaze.local")
 
 	got := GetDisplayURL("ipgaze", "8080", false)
 	if strings.Contains(got, "box.ipgaze.local") {
-		if getGlobalIPv6() != "" || getGlobalIPv4() != "" {
-			t.Errorf("GetDisplayURL = %q, want a global IP fallback for a dev TLD", got)
-		}
+		t.Errorf("GetDisplayURL = %q, must not expose a dev TLD", got)
 	}
-	if !strings.HasPrefix(got, "http://") {
-		t.Errorf("GetDisplayURL = %q, want an http:// URL", got)
+	if got != "" && !strings.HasPrefix(got, "http://") {
+		t.Errorf("GetDisplayURL = %q, want an http:// URL or empty when no global IP resolves", got)
 	}
 }
 

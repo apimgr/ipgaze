@@ -256,6 +256,29 @@ func ConfigureURLResolver(cfg *config.AppConfig) {
 	resolver.Update(cfg)
 }
 
+// WarnInvalidHostEnvironment logs once when startup host variables contain an
+// invalid value; invalid entries are ignored during host resolution.
+func WarnInvalidHostEnvironment(cfg *config.AppConfig) {
+	if invalidHostEnvironment(cfg) {
+		log.Printf("WARN: invalid DOMAIN or HOSTNAME environment host values were ignored")
+	}
+}
+
+func invalidHostEnvironment(cfg *config.AppConfig) bool {
+	mode := "production"
+	if cfg != nil && strings.TrimSpace(cfg.Server.Mode) != "" {
+		mode = strings.TrimSpace(cfg.Server.Mode)
+	}
+	for _, host := range strings.Split(os.Getenv("DOMAIN"), ",") {
+		host = strings.TrimSpace(host)
+		if host != "" && !validStartupHostname(host, mode) {
+			return true
+		}
+	}
+	hostname := strings.TrimSpace(os.Getenv("HOSTNAME"))
+	return hostname != "" && !validStartupHostname(hostname, mode)
+}
+
 // ShareTrustURLResolver makes request and process-level URL helpers use one snapshot.
 func ShareTrustURLResolver(tr *TrustResolver) {
 	if tr != nil && tr.urlResolver != nil {

@@ -853,14 +853,14 @@ func TestParseEmailTestArgs_RejectsUnknownOperation(t *testing.T) {
 }
 
 func TestEmailTestSampleVariablesUsesConfiguredIdentity(t *testing.T) {
-	t.Setenv("DOMAIN", "ips.example.test")
+	t.Setenv("DOMAIN", "ips.example.com")
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Title = "Test IPGaze"
 	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.Notifications.Email.ReplyTo = "ops@example.test"
 	variables := emailTestSampleVariables(cfg)
-	if variables["app_name"] != "Test IPGaze" || variables["app_url"] != "https://ips.example.test" || variables["notification_reply_to"] != "ops@example.test" {
+	if variables["app_name"] != "Test IPGaze" || variables["app_url"] != "https://ips.example.com" || variables["notification_reply_to"] != "ops@example.test" {
 		t.Fatalf("sample variables = %#v", variables)
 	}
 }

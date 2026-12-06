@@ -775,6 +775,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 	}
 	netutil.ConfigureURLResolver(cfg)
+	netutil.WarnInvalidHostEnvironment(cfg)
 
 	// Build listen address
 	// Per AI.md: [::] binds to all interfaces IPv4/IPv6 (dual-stack)

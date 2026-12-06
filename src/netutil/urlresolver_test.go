@@ -111,3 +111,37 @@ func TestStartupHostnameValidationUsesMode(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveFQDNWithSettingsSkipsInvalidDomainEntries(t *testing.T) {
+	t.Setenv("DOMAIN", "invalid host,valid.example.com")
+	cfg := config.DefaultConfig()
+	resolver := NewURLResolver(cfg)
+
+	got, ok := resolveFQDNWithSettings(resolver.current())
+	if !ok || got != "valid.example.com" {
+		t.Fatalf("resolveFQDNWithSettings() = %q, %t; want valid.example.com, true", got, ok)
+	}
+}
+
+func TestInvalidHostEnvironment(t *testing.T) {
+	cfg := config.DefaultConfig()
+	for _, test := range []struct {
+		name     string
+		domain   string
+		hostname string
+		want     bool
+	}{
+		{name: "valid names", domain: "example.com,api.example.com", hostname: "node.example.com"},
+		{name: "invalid domain entry", domain: "bad host,example.com", hostname: "node.example.com", want: true},
+		{name: "invalid hostname fallback", domain: "example.com", hostname: "singlelabel", want: true},
+		{name: "overlay hostname", domain: "example.com", hostname: "service.onion", want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("DOMAIN", test.domain)
+			t.Setenv("HOSTNAME", test.hostname)
+			if got := invalidHostEnvironment(cfg); got != test.want {
+				t.Errorf("invalidHostEnvironment() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}

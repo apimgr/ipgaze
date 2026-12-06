@@ -35,7 +35,7 @@ repository:        https://github.com/apimgr/ipgaze
 - VPN/proxy detection using public threat intelligence
 - Tor exit-node detection using the Tor exit-node list
 - echoip-compatible API surface (same routes, response formats, user-agent detection behavior)
-- Service compatibility profiles: echoip, ifconfig.me, ipinfo.io, and ipify. The three service profiles expose their public-IP lookup conventions under `/compat/{service}/...` and, when `server.fqdn` is configured, on `me.{fqdn}`, `ipinfo.{fqdn}`, and `ipify.{fqdn}` respectively. They do not clone account, token, geolocation-database, or other paid/provider-specific APIs and do not change canonical or echoip behavior.
+- Service compatibility profiles: echoip, ifconfig.me, ipinfo.io, and ipify. The three service profiles expose their public-IP lookup conventions under `/compat/{service}/...` and, when a parent domain is listed in `DOMAIN` or safely learned by the PART 8 URL resolver, on `me.{fqdn}`, `ipinfo.{fqdn}`, and `ipify.{fqdn}` respectively. They do not clone account, token, geolocation-database, or other paid/provider-specific APIs and do not change canonical or echoip behavior.
 - Multiple output formats per endpoint: JSON, plain text, HTML (content negotiation)
 - Guest preferences for theme, language, and the default landing-page curl example; preference cookies persist only after that device accepts the Preferences cookie category, while a `?lang=` choice still applies to its current response. The UI and CLI support English, Spanish, French, German, Italian, Chinese, Arabic, and Japanese. Visitors can carry preferences between browsers, and these choices never alter echoip-compatible API responses
 - CLI user-agent detection: curl, wget, HTTPie, Go HTTP client, Mikrotik, ddclient, xh → plain text response
@@ -164,10 +164,11 @@ IPGaze's project-defined lookup API is public and requires no authentication.
 The versioned routes expose the canonical lookup operations under `/api/v1`.
 The echoip compatibility profile is implemented on the existing unversioned
 routes. The ifconfig.me, ipinfo.io, and ipify profiles are isolated under
-`/compat/{service}/...`; when `server.fqdn` is configured, `me.{fqdn}` serves
-ifconfig.me, `ipinfo.{fqdn}` serves ipinfo.io, and `ipify.{fqdn}` serves ipify
-using each profile's native paths. These profiles provide public caller-IP
-lookup only and do not change the canonical or echoip contracts.
+`/compat/{service}/...`; when a parent domain is listed in `DOMAIN` or safely
+learned by the PART 8 URL resolver, `me.{fqdn}` serves ifconfig.me,
+`ipinfo.{fqdn}` serves ipinfo.io, and `ipify.{fqdn}` serves ipify using each
+profile's native paths. These profiles provide public caller-IP lookup only
+and do not change the canonical or echoip contracts.
 
 | Method | Path | Auth | Purpose and request/response summary |
 |--------|------|------|--------------------------------------|

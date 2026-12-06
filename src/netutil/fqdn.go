@@ -10,13 +10,7 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-// getFQDN returns the best domain name for this server per AI.md PART 15 resolution order:
-//  1. DOMAIN env var (first entry when comma-separated)
-//  2. os.Hostname() — skip loopback/localhost
-//  3. HOSTNAME env var — skip loopback/localhost
-//  4. First global unicast IPv6 address
-//  5. First global unicast IPv4 address
-//  6. Empty when no usable host can be resolved
+// getFQDN returns the best validated host using the shared startup URL resolver.
 func getFQDN() string {
 	if host, ok := resolveFQDN(); ok {
 		return host
@@ -31,37 +25,14 @@ func ResolveStartupFQDN() (string, bool) {
 }
 
 func resolveFQDN() (string, bool) {
-	// 1. DOMAIN env var — explicit user override, comma-separated list
-	if domain := os.Getenv("DOMAIN"); domain != "" {
-		if idx := strings.Index(domain, ","); idx > 0 {
-			domain = domain[:idx]
-		}
-		if host := strings.TrimSpace(domain); host != "" {
-			return host, true
-		}
-	}
+	settings := cloneURLResolverSettings(processURLResolver().current())
+	settings.domains = configuredURLDomains()
+	return resolveFQDNWithSettings(settings)
+}
 
-	// 2. os.Hostname()
-	if hostname, err := os.Hostname(); err == nil && hostname != "" && !isLoopback(hostname) {
-		return hostname, true
-	}
-
-	// 3. $HOSTNAME env var
-	if hostname := os.Getenv("HOSTNAME"); hostname != "" && !isLoopback(hostname) {
-		return hostname, true
-	}
-
-	// 4. Global IPv6 (preferred for modern dual-stack networks)
-	if ipv6 := getGlobalIPv6(); ipv6 != "" {
-		return ipv6, true
-	}
-
-	// 5. Global IPv4
-	if ipv4 := getGlobalIPv4(); ipv4 != "" {
-		return ipv4, true
-	}
-
-	return "", false
+func resolveFQDNWithSettings(settings *urlResolverSettings) (string, bool) {
+	host := startupURLHost(settings)
+	return host, host != ""
 }
 
 // isLoopback returns true when host is a loopback address or "localhost".
@@ -243,10 +214,8 @@ func IsDevTLD(host, projectName string) bool {
 
 // GetDisplayURL returns the single URL to show in banners, logs, and status
 // output per AI.md PART 12 "Dev TLD Handling". A real production FQDN is used
-// as-is; a dev TLD or localhost falls back to this host's global IPv6
-// (bracketed) then global IPv4, so the printed URL is reachable from another
-// machine. The detected FQDN is the last resort when the host has no global
-// address at all.
+// as-is; a dev TLD or unresolved host falls back to global IPv6 then IPv4.
+// It returns an empty string when neither source resolves.
 func GetDisplayURL(projectName, port string, sslEnabled bool) string {
 	scheme := "http"
 	if sslEnabled {
@@ -262,7 +231,7 @@ func GetDisplayURL(projectName, port string, sslEnabled bool) string {
 	if ipv4 := getGlobalIPv4(); ipv4 != "" {
 		return formatURL(scheme, ipv4, port)
 	}
-	return formatURL(scheme, fqdn, port)
+	return ""
 }
 
 // formatURL builds a URL string from scheme, host, and port.
