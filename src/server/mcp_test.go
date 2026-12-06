@@ -75,6 +75,17 @@ func TestValidMCPOrigin(t *testing.T) {
 	}
 }
 
+func TestValidMCPOriginRejectsRequestHostEcho(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	server := &Server{}
+	request := httptest.NewRequest(http.MethodPost, "http://evil.example/mcp", nil)
+	request.Host = "evil.example"
+	request.Header.Set("Origin", "http://evil.example")
+	if server.validMCPOrigin(request) {
+		t.Fatal("request Host was trusted as the server's own origin")
+	}
+}
+
 func TestMCPHandlerMethodRules(t *testing.T) {
 	server := &Server{}
 	server.SetOperatorToken("adm_test_mcp_method_token")

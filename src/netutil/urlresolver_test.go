@@ -1,11 +1,111 @@
 package netutil
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
 )
+
+func TestIsOwnOriginUsesConfiguredListenerOrigins(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com,api.example.net")
+	cfg := config.DefaultConfig()
+	cfg.Server.Port = "8080,8443"
+	resolver := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	resolver.SetURLConfig(cfg)
+	for _, value := range []string{"http://example.com:8080", "https://api.example.net:8443"} {
+		origin, err := url.Parse(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !IsOwnOrigin(origin, resolver) {
+			t.Errorf("IsOwnOrigin(%q) = false, want true", value)
+		}
+	}
+	origin, _ := url.Parse("http://evil.example:8080")
+	if IsOwnOrigin(origin, resolver) {
+		t.Fatal("unconfigured origin was accepted")
+	}
+}
+
+func TestIsOwnOriginUsesLoopbackOnlyWithoutConfiguredDomain(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	cfg := config.DefaultConfig()
+	cfg.Server.Port = "64580"
+	resolver := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	resolver.SetURLConfig(cfg)
+	loopback, _ := url.Parse("http://127.0.0.1:64580")
+	if !IsOwnOrigin(loopback, resolver) {
+		t.Fatal("loopback listener origin was rejected")
+	}
+	requestHost, _ := url.Parse("http://evil.example:64580")
+	if IsOwnOrigin(requestHost, resolver) {
+		t.Fatal("arbitrary request Host was accepted as an own origin")
+	}
+}
+
+func TestIsOwnOriginUsesHTTPSForSingle443AndSSLEnabledPorts(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	for _, test := range []struct {
+		port string
+		ssl  bool
+		want string
+	}{
+		{port: "443", want: "https://example.com"},
+		{port: "8080", ssl: true, want: "https://example.com:8080"},
+	} {
+		cfg := config.DefaultConfig()
+		cfg.Server.Port = test.port
+		cfg.Server.SSL.Enabled = test.ssl
+		resolver := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+		resolver.SetURLConfig(cfg)
+		origin, err := url.Parse(test.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !IsOwnOrigin(origin, resolver) {
+			t.Errorf("IsOwnOrigin(%q) = false for port=%s ssl=%t", test.want, test.port, test.ssl)
+		}
+		wrongScheme := "http://example.com"
+		if test.port != "80" {
+			wrongScheme += ":" + test.port
+		}
+		wrong, _ := url.Parse(wrongScheme)
+		if IsOwnOrigin(wrong, resolver) {
+			t.Errorf("IsOwnOrigin(%q) = true for HTTPS listener", wrongScheme)
+		}
+	}
+}
+
+func TestIsOwnOriginUsesTrustedProxyLearnedHost(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	cfg := config.DefaultConfig()
+	cfg.Server.Port = "8080"
+	cfg.Server.URLDetection.MinSamples = 1
+	cfg.Server.URLDetection.Learning = true
+	cfg.Server.URLDetection.LiveReload = true
+	resolver := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	resolver.SetURLConfig(cfg)
+	resolver.urlResolver.ObserveProxyRequest("public.example.com", "http", time.Now())
+	origin, _ := url.Parse("http://public.example.com:8080")
+	if !IsOwnOrigin(origin, resolver) {
+		t.Fatal("trusted-proxy learned host origin was rejected")
+	}
+}
+
+func TestIsOwnOriginUsesOverlayHTTPOrigin(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	cfg := config.DefaultConfig()
+	cfg.Server.Port = "8080"
+	resolver := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	resolver.SetURLConfig(cfg)
+	resolver.SetOnionAddress("exampleonionaddress.onion")
+	origin, _ := url.Parse("http://exampleonionaddress.onion")
+	if !IsOwnOrigin(origin, resolver) {
+		t.Fatal("Tor overlay HTTP origin was rejected")
+	}
+}
 
 func TestBuildStartupURLUsesConfiguredURLSettings(t *testing.T) {
 	t.Setenv("DOMAIN", "example.test,other.test")

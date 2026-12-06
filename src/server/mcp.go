@@ -188,8 +188,7 @@ func (s *Server) validMCPOrigin(r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	effective, err := url.Parse(netutil.BuildURL(r, s.getTrust(), ""))
-	if err == nil && sameMCPOrigin(u, effective) {
+	if netutil.IsOwnOrigin(u, s.getTrust()) {
 		return true
 	}
 	configured := []string{s.BaseURL}
