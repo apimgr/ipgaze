@@ -45,6 +45,14 @@ func openRegularFileNoFollow(path string) (*os.File, error) {
 	return file, nil
 }
 
+func openAttemptMarkerNoFollow(path string) (*os.File, error) {
+	return openRegularFileNoFollow(path)
+}
+
 func openStagedUpdateFileNoFollow(path string) (*os.File, error) {
 	return openRegularFileNoFollow(path)
+}
+
+func pendingRecordModeIsPrivate(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Mode().Perm() == 0o600
 }

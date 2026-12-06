@@ -663,6 +663,45 @@ func (s *Service) Reload() error {
 	}
 }
 
+// IsInstalled reports whether this project has a definition in the detected
+// service manager.
+func IsInstalled() bool {
+	return serviceInstalledFor(DetectServiceManager(), isStatOK, func() bool {
+		return runtime.GOOS == "windows" && exec.Command("sc.exe", "query", appName).Run() == nil
+	})
+}
+
+func serviceInstalledFor(serviceType ServiceType, pathExists func(string) bool, windowsQuery func() bool) bool {
+	var path string
+	switch serviceType {
+	case ServiceSystemd:
+		if shouldUseUserSystemd() {
+			path = systemdUserUnitPath()
+		} else {
+			path = fmt.Sprintf("/etc/systemd/system/%s.service", appName)
+		}
+	case ServiceOpenRC, ServiceSysVinit:
+		path = filepath.Join("/etc/init.d", appName)
+	case ServiceRunit:
+		path = filepath.Join("/etc/sv", appName)
+	case ServiceS6:
+		path = s6ServiceDir()
+	case ServiceLaunchd:
+		if shouldUseUserLaunchAgent() {
+			path = launchAgentPlistPath()
+		} else {
+			path = launchdPlistPath()
+		}
+	case ServiceWindows:
+		return windowsQuery()
+	case ServiceBSDRC:
+		path = filepath.Join("/usr/local/etc/rc.d", appName)
+	default:
+		return false
+	}
+	return path != "" && pathExists(path)
+}
+
 // Status prints current service status to stdout in the canonical format
 // from AI.md PART 23 "Service Help Output": Service/State/Auto-start/PID.
 func (s *Service) Status() error {

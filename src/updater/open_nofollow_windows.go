@@ -18,6 +18,18 @@ func openRegularFileNoFollow(path string) (*os.File, error) {
 	return openRegularFileNoFollowAs(path, nil)
 }
 
+func openAttemptMarkerNoFollow(path string) (*os.File, error) {
+	expectedOwner, err := stagedUpdateOwnerSID()
+	if err != nil {
+		return nil, err
+	}
+	return openRegularFileNoFollowAs(path, expectedOwner)
+}
+
+func pendingRecordModeIsPrivate(info os.FileInfo) bool {
+	return info.Mode().IsRegular()
+}
+
 func openStagedUpdateFileNoFollow(path string) (*os.File, error) {
 	expectedOwner, err := stagedUpdateOwnerSID()
 	if err != nil {

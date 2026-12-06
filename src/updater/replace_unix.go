@@ -109,3 +109,21 @@ func restartServer() error {
 	}
 	return syscall.Exec(exe, args, os.Environ())
 }
+
+func writeAttemptMarker(dataDir, version string) error {
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		return fmt.Errorf("create update marker directory: %w", err)
+	}
+	if err := writePrivateMarker(filepath.Join(updateDir, version+".attempt"), version); err != nil {
+		return fmt.Errorf("write update attempt marker: %w", err)
+	}
+	return nil
+}
+
+func replacePrivateFile(sourcePath, destinationPath string) error {
+	if err := os.Rename(sourcePath, destinationPath); err != nil {
+		return fmt.Errorf("atomically replace private file: %w", err)
+	}
+	return nil
+}

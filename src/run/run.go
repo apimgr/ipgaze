@@ -418,12 +418,23 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	updateAttempt := false
 	stopUpdateWatchdog := func() {}
 	if serverStartup {
-		recoveredUpdate, recoveryErr := updater.RecoverPendingUpdate(dataDirPath, Version)
-		if recoveryErr != nil {
-			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("recover pending update: %w", recoveryErr)}
+		attemptConsumed, attemptErr := updater.ConsumePendingUpdateAttempt(dataDirPath, Version)
+		if attemptErr != nil {
+			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("consume pending update attempt: %w", attemptErr)}
 		}
-		if recoveredUpdate {
-			return nil
+		windowsService := runtime.GOOS == "windows" && svc.IsRunningAsService()
+		if windowsService {
+			if err := updater.ValidateWindowsServiceUpdateStartup(dataDirPath, Version, attemptConsumed); err != nil {
+				return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("validate pending Windows service update: %w", err)}
+			}
+		} else {
+			recoveredUpdate, recoveryErr := updater.RecoverPendingUpdate(dataDirPath, Version)
+			if recoveryErr != nil {
+				return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("recover pending update: %w", recoveryErr)}
+			}
+			if recoveredUpdate {
+				return nil
+			}
 		}
 		updateAttempt = updater.UpdateAttemptMatches(Version)
 		stopUpdateWatchdog = updater.BeginUpdateAttempt(dataDirPath, Version)
@@ -534,7 +545,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Handle --update flag
 	if *updateCmd != "" {
-		handleUpdateCommand(*updateCmd, cfg)
+		handleUpdateCommand(*updateCmd, cfg, dirs.Data)
 		return nil
 	}
 
@@ -5442,7 +5453,7 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 			}
 			cfg = loaded
 		}
-		handleUpdateCommand("yes", cfg)
+		handleUpdateCommand("yes", cfg, dataDir)
 	case "mode":
 		maintenanceMode(args, cfg)
 	case "setup":
@@ -8501,7 +8512,7 @@ func addUpdateStatusToReport(body []byte, cfg *config.AppConfig, dirs paths.Dire
 	return append(encoded, '\n'), nil
 }
 
-func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
+func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir string) {
 	args := flag.Args()
 	branch := cfg.Server.Update.Branch
 	if branch == "" {
@@ -8566,15 +8577,15 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 		}
 		latestVersion := strings.TrimPrefix(release.TagName, "v")
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_progress", "current", Version, "latest", latestVersion))
-		if err := updater.DoUpdate(ctx, release); err != nil {
+		if err := updater.DoUpdate(ctx, release, dataDir, Version); err != nil {
 			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", err.Error()))
 			os.Exit(exGeneral)
 		}
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_success", "version", latestVersion))
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_restarting"))
 		restart := updater.RestartServer
-		if svc.IsRunningAsService() {
-			restart = updater.RestartService
+		if svc.IsRunningAsService() || svc.IsInstalled() {
+			restart = svc.NewSystemServiceManager().Restart
 		}
 		if err := restart(); err != nil {
 			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_restart_failed", "error", err.Error()))

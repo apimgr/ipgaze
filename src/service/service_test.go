@@ -986,6 +986,35 @@ func TestStatus_SkippedInUnitContext(t *testing.T) {
 	t.Skip("Status() invokes systemctl/launchctl/sc.exe — integration test only")
 }
 
+func TestServiceInstalledForManager(t *testing.T) {
+	managerTypes := []ServiceType{
+		ServiceSystemd,
+		ServiceOpenRC,
+		ServiceSysVinit,
+		ServiceRunit,
+		ServiceS6,
+		ServiceLaunchd,
+		ServiceBSDRC,
+	}
+	for _, serviceType := range managerTypes {
+		if !serviceInstalledFor(serviceType, func(path string) bool { return path != "" }, func() bool { return false }) {
+			t.Errorf("serviceInstalledFor(%v) = false, want true for an existing definition", serviceType)
+		}
+	}
+	if serviceInstalledFor(ServiceUnknown, func(string) bool { return true }, func() bool { return true }) {
+		t.Fatal("unknown service manager reported an installed service")
+	}
+	if serviceInstalledFor(ServiceContainer, func(string) bool { return true }, func() bool { return true }) {
+		t.Fatal("container runtime reported an installed service")
+	}
+	if !serviceInstalledFor(ServiceWindows, func(string) bool { return false }, func() bool { return true }) {
+		t.Fatal("Windows service query success was ignored")
+	}
+	if serviceInstalledFor(ServiceWindows, func(string) bool { return true }, func() bool { return false }) {
+		t.Fatal("Windows service query failure reported an installed service")
+	}
+}
+
 func TestDaemonize_SkippedInUnitContext(t *testing.T) {
 	t.Skip("Daemonize() re-execs the binary or exits the process — integration test only")
 }

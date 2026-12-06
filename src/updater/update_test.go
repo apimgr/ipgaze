@@ -73,6 +73,16 @@ func TestServerRestartArgsRemoveUpdateCommand(t *testing.T) {
 			args: []string{"ipgaze", "--update", "--debug"},
 			want: []string{"ipgaze", "--debug"},
 		},
+		{
+			name: "maintenance update alias",
+			args: []string{"ipgaze", "--maintenance", "update", "yes", "--config", "/etc/ipgaze"},
+			want: []string{"ipgaze", "--config", "/etc/ipgaze"},
+		},
+		{
+			name: "branch command arguments",
+			args: []string{"ipgaze", "--update", "branch", "beta", "--debug"},
+			want: []string{"ipgaze", "--debug"},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -140,10 +150,21 @@ func TestPrepareAndFinalizePendingUpdate(t *testing.T) {
 	if err := writePrivateMarker(filepath.Join(updateDir, "1.2.4.ready"), "1.2.4"); err != nil {
 		t.Fatal(err)
 	}
+	for _, suffix := range []string{".attempt", ".attempt.consumed"} {
+		if err := os.WriteFile(filepath.Join(updateDir, "1.2.4"+suffix), []byte("1.2.4\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := finalizePendingUpdate(dataDir, binaryPath, "1.2.4"); err != nil {
 		t.Fatalf("finalizePendingUpdate() error = %v", err)
 	}
-	for _, path := range []string{binaryPath + ".previous", binaryPath + ".update-pending.json", filepath.Join(updateDir, "1.2.4.ready")} {
+	for _, path := range []string{
+		binaryPath + ".previous",
+		binaryPath + ".update-pending.json",
+		filepath.Join(updateDir, "1.2.4.ready"),
+		filepath.Join(updateDir, "1.2.4.attempt"),
+		filepath.Join(updateDir, "1.2.4.attempt.consumed"),
+	} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Errorf("finalized update left %s: %v", path, err)
 		}

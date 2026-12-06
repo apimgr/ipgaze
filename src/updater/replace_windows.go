@@ -4,9 +4,12 @@
 package updater
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -86,5 +89,55 @@ func restartServer() error {
 	}
 	time.Sleep(100 * time.Millisecond)
 	os.Exit(0)
+	return nil
+}
+
+func writeAttemptMarker(dataDir, version string) error {
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		return fmt.Errorf("create update marker directory: %w", err)
+	}
+	path := filepath.Join(updateDir, version+".attempt")
+	if err := writePrivateMarker(path, version); err != nil {
+		return fmt.Errorf("write update attempt marker: %w", err)
+	}
+	owner, err := stagedUpdateOwnerSID()
+	if err != nil {
+		cleanupErr := os.Remove(path)
+		if os.IsNotExist(cleanupErr) {
+			cleanupErr = nil
+		} else if cleanupErr != nil {
+			cleanupErr = fmt.Errorf("remove failed update attempt marker: %w", cleanupErr)
+		}
+		return errors.Join(fmt.Errorf("resolve Windows update marker owner: %w", err), cleanupErr)
+	}
+	if owner == nil {
+		return nil
+	}
+	output, err := exec.Command("icacls.exe", path, "/setowner", `NT SERVICE\ipgaze`).CombinedOutput()
+	if err != nil {
+		cleanupErr := os.Remove(path)
+		if os.IsNotExist(cleanupErr) {
+			cleanupErr = nil
+		} else if cleanupErr != nil {
+			cleanupErr = fmt.Errorf("remove failed update attempt marker: %w", cleanupErr)
+		}
+		return errors.Join(fmt.Errorf("set update attempt marker owner: %w: %s", err, strings.TrimSpace(string(output))), cleanupErr)
+	}
+	return nil
+}
+
+func replacePrivateFile(sourcePath, destinationPath string) error {
+	source, err := windows.UTF16PtrFromString(sourcePath)
+	if err != nil {
+		return fmt.Errorf("encode private source path: %w", err)
+	}
+	destination, err := windows.UTF16PtrFromString(destinationPath)
+	if err != nil {
+		return fmt.Errorf("encode private destination path: %w", err)
+	}
+	if err := windows.MoveFileEx(source, destination, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		return fmt.Errorf("atomically replace private file: %w", err)
+	}
 	return nil
 }
