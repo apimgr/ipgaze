@@ -645,6 +645,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		}
 	}
+	if err := paths.RepairModes(dirs, paths.StartedElevated()); err != nil {
+		return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("repair application path permissions: %w", err)}
+	}
 	systemMode := isElevated()
 	auditPermissionsSystemMode.Store(systemMode)
 	if err := configureAuditLogPermissions(configPath, dirs.Logs, systemMode, serviceUID, cfg.Server.Logging.Audit.Group); err != nil {
