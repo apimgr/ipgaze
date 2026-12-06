@@ -762,8 +762,9 @@ func TestEarlyUsageErrorIncludesLocalizedHint(t *testing.T) {
 }
 
 func TestSMTPFromDefaultsUsePublicApplicationIdentity(t *testing.T) {
+	t.Setenv("DOMAIN", "app.example.test")
 	cfg := config.DefaultConfig()
-	cfg.Server.FQDN = "app.example.test"
+	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.Branding.Title = "Example"
 	from, name := smtpFromDefaults(cfg)
 	if from != "no-reply@app.example.test" || name != "Example" {
@@ -796,9 +797,10 @@ func TestValidateStartupDNSCredentialsWhenDNSChallengeSelected(t *testing.T) {
 	}
 }
 
-func TestOperatorEmailUsesAdminOnlyAndAddsApplicationFQDN(t *testing.T) {
+func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
+	t.Setenv("DOMAIN", "app.example.test")
 	cfg := config.DefaultConfig()
-	cfg.Server.FQDN = "app.example.test"
+	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.BaseURL = "/ipgaze/"
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.Notifications.Email.From.Email = "no-reply@app.example.test"

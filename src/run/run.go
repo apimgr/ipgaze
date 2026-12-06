@@ -1107,10 +1107,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 	} else {
 		if smtpCfg.Host == "" {
-			fqdn := cfg.Server.FQDN
-			if fqdn == "" {
-				fqdn = netutil.GetFQDN()
-			}
+			fqdn := applicationFQDN(cfg)
 			globalIPv4, _ := netutil.FetchPublicIP()
 			if probe, probErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probErr == nil {
 				smtpCfg.Host = probe.Host
@@ -1222,8 +1219,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			sendOperatorEmail(cfg, emailMgr, "scheduler_error", map[string]string{
 				"app_name":  projectName,
-				"app_url":   cfg.Server.BaseURL,
-				"fqdn":      cfg.Server.FQDN,
+				"app_url":   applicationURL(cfg),
+				"fqdn":      applicationFQDN(cfg),
 				"task":      task.Name,
 				"task_name": task.Name,
 				"error":     taskErr.Error(),
@@ -2619,10 +2616,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if smtpSettingsChanged || smtpCfg.Host != "" || !smtpCfg.Enabled {
 			newSMTPConfig := smtpConfigFromAppConfig(newCfg)
 			if newSMTPConfig.From != "" && newSMTPConfig.Host == "" {
-				fqdn := newCfg.Server.FQDN
-				if fqdn == "" {
-					fqdn = netutil.GetFQDN()
-				}
+				fqdn := applicationFQDN(newCfg)
 				globalIPv4, _ := netutil.FetchPublicIP()
 				if detectSMTPForReload(&newSMTPConfig, netutil.DefaultGatewayIP(), fqdn, globalIPv4, email.AutoDetectSMTP) {
 					log.Printf("email: auto-detected SMTP at %s:%d", newSMTPConfig.Host, newSMTPConfig.Port)
@@ -2945,14 +2939,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				}
 			}
 			hostname, _ := os.Hostname()
-			fqdn := strings.TrimSpace(cfg.Server.FQDN)
-			if fqdn == "" {
-				fqdn = netutil.GetFQDN()
-			}
+			fqdn := applicationFQDN(cfg)
 			log.Printf("INFO: startup event version=%s mode=%s", Version, cfg.Server.Mode)
 			if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.Startup {
 				sendOperatorEmail(cfg, emailMgr, "startup", map[string]string{
-					"app_name": projectName, "app_url": cfg.Server.BaseURL, "fqdn": fqdn,
+					"app_name": projectName, "app_url": applicationURL(cfg), "fqdn": fqdn,
 					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
 					"timestamp": time.Now().UTC().Format(time.RFC3339),
 				})
@@ -3063,10 +3054,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		},
 		cleanup: func(ctx context.Context) error {
 			hostname, _ := os.Hostname()
-			fqdn := strings.TrimSpace(cfg.Server.FQDN)
-			if fqdn == "" {
-				fqdn = netutil.GetFQDN()
-			}
+			fqdn := applicationFQDN(cfg)
 			reason := "signal"
 			if updateRestartRequested.Load() {
 				reason = "update restart"
@@ -3076,7 +3064,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			if gracefulShutdownRequested.Load() && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.Shutdown {
 				sendOperatorEmailWithTimeout(cfg, emailMgr, "shutdown", map[string]string{
-					"app_name": projectName, "app_url": cfg.Server.BaseURL, "fqdn": fqdn,
+					"app_name": projectName, "app_url": applicationURL(cfg), "fqdn": fqdn,
 					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
 					"reason": reason, "timestamp": time.Now().UTC().Format(time.RFC3339),
 				}, 5*time.Second)
@@ -4869,10 +4857,7 @@ func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir
 		return
 	}
 	if smtpCfg.Host == "" {
-		fqdn := cfg.Server.FQDN
-		if fqdn == "" {
-			fqdn = netutil.GetFQDN()
-		}
+		fqdn := applicationFQDN(cfg)
 		globalIPv4, _ := netutil.FetchPublicIP()
 		if probe, probeErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probeErr == nil {
 			smtpCfg.Host, smtpCfg.Port = probe.Host, probe.Port
@@ -5317,10 +5302,7 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 		os.Exit(exConfig)
 	}
 	if smtpConfig.Host == "" {
-		fqdn := cfg.Server.FQDN
-		if fqdn == "" {
-			fqdn = netutil.GetFQDN()
-		}
+		fqdn := applicationFQDN(cfg)
 		globalIPv4, _ := netutil.FetchPublicIP()
 		if probe, probeErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probeErr == nil {
 			smtpConfig.Host, smtpConfig.Port = probe.Host, probe.Port
@@ -7816,10 +7798,7 @@ func operatorRecipients(cfg *config.AppConfig) []string {
 	return nil
 }
 
-func applicationFQDN(cfg *config.AppConfig) string {
-	if cfg != nil && strings.TrimSpace(cfg.Server.FQDN) != "" {
-		return strings.TrimSpace(cfg.Server.FQDN)
-	}
+func applicationFQDN(_ *config.AppConfig) string {
 	return netutil.GetFQDN()
 }
 

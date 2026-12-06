@@ -838,9 +838,10 @@ func TestParseEmailTestArgs_RejectsUnknownOperation(t *testing.T) {
 }
 
 func TestEmailTestSampleVariablesUsesConfiguredIdentity(t *testing.T) {
+	t.Setenv("DOMAIN", "ips.example.test")
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Title = "Test IPGaze"
-	cfg.Server.FQDN = "ips.example.test"
+	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.SSL.Enabled = true
 	cfg.Server.Notifications.Email.ReplyTo = "ops@example.test"
 	variables := emailTestSampleVariables(cfg)
