@@ -44,6 +44,7 @@
     <p class="alert alert-info" role="status">{{t .Lang "preferences.tokens_shown_once"}}</p>
     {{end}}
     <p>{{tf .Lang "preferences.tokens_primary_help" "resources" .ResourceLabelPlural}}</p>
+    {{if not .IsOperator}}
     <div class="form-actions">
       <form method="POST" action="{{path "/server/preferences/token/reveal"}}">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -59,6 +60,7 @@
         <button class="btn btn-ghost" type="button" popovertarget="rotate-primary-confirm" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
       </div>
     </div>
+    {{end}}
   </section>
   <section class="section-card" id="linked-token-list" data-token-section="linked-list" aria-labelledby="linked-tokens">
     <h2 id="linked-tokens">{{t .Lang "preferences.tokens_linked_heading"}} ({{len .LinkedTokens}})</h2>

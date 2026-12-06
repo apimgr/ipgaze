@@ -155,6 +155,9 @@ func (h *PagesHandler) ownerTokenForView(r *http.Request, card string) (string, 
 		return "", sql.ErrNoRows
 	}
 	if card == "primary" {
+		if identity.OwnerID == "system" {
+			return "", sql.ErrNoRows
+		}
 		return h.decryptOwnerToken(identity.Encrypted)
 	}
 	var encrypted string
@@ -259,6 +262,9 @@ func (h *PagesHandler) createPrimaryToken(ctx context.Context) (OwnerTokenIdenti
 }
 
 func (h *PagesHandler) validatePrimaryToken(ctx context.Context, token string) (OwnerTokenIdentity, error) {
+	if h.validOperatorOwnerToken(token) {
+		return operatorOwnerIdentity(token), nil
+	}
 	if h.DB == nil || !validOwnerPrimaryToken(token) {
 		return OwnerTokenIdentity{}, sql.ErrNoRows
 	}
@@ -271,7 +277,7 @@ func (h *PagesHandler) validatePrimaryToken(ctx context.Context, token string) (
 
 func (h *PagesHandler) findOwnerToken(ctx context.Context, token, kindClause string) (identity OwnerTokenIdentity, resultErr error) {
 	rows, err := h.DB.QueryContext(ctx, `SELECT `+h.DB.APITokenIDColumn()+`, owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc
-		FROM api_tokens WHERE token_prefix = ? AND owner_id <> 'system' AND `+kindClause+` AND revoked_at IS NULL
+		FROM api_tokens WHERE token_prefix = ? AND (owner_id <> 'system' OR kind = 'linked') AND `+kindClause+` AND revoked_at IS NULL
 		AND (expires_at IS NULL OR expires_at > strftime('%s', 'now'))`, ownerTokenPrefix(token))
 	if err != nil {
 		return OwnerTokenIdentity{}, err
@@ -306,6 +312,9 @@ func (h *PagesHandler) validatePrimaryBearer(r *http.Request) (OwnerTokenIdentit
 			h.TokenRejected(r, "")
 		}
 		return OwnerTokenIdentity{}, sql.ErrNoRows
+	}
+	if h.validOperatorOwnerToken(token) {
+		return operatorOwnerIdentity(token), nil
 	}
 	identity, err := h.findOwnerToken(r.Context(), token, "kind = 'primary'")
 	if err == nil {
@@ -583,6 +592,10 @@ func (h *PagesHandler) ServerPreferencesTokenRevealHandler(w http.ResponseWriter
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
+	if identity.OwnerID == "system" {
+		http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
+		return
+	}
 	if h.TokenAuditLogger != nil {
 		h.TokenAuditLogger("token.revealed", "web", identity.OwnerID, identity.Prefix)
 	}
@@ -612,6 +625,10 @@ func (h *PagesHandler) ServerPreferencesTokenRotateHandler(w http.ResponseWriter
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
+	if identity.OwnerID == "system" {
+		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
+		return
+	}
 	token, err := h.rotateOwnerToken(r.Context(), identity)
 	if err != nil {
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
@@ -638,6 +655,10 @@ func (h *PagesHandler) ServerPreferencesTokenRevokeHandler(w http.ResponseWriter
 	identity, err := h.validatePrimaryToken(r.Context(), cookie.Value)
 	if err != nil {
 		h.clearOwnerTokenCookie(w, r)
+		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
+		return
+	}
+	if identity.OwnerID == "system" {
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
@@ -674,23 +695,29 @@ func (h *PagesHandler) renderOwnerTokensPageState(w http.ResponseWriter, r *http
 	if r.Method != http.MethodHead && newToken != "" {
 		if identity, err := h.validatePrimaryToken(r.Context(), newToken); err == nil {
 			data.HasOwner = true
-			data.PrimaryMasked = maskOwnerTokenSuffix(identity.Last4)
+			data.IsOperator = identity.OwnerID == "system"
+			data.PrimaryMasked = maskOwnerToken(identity)
 			data.LinkedTokens = h.ownerLinkedTokens(r.Context(), identity.OwnerID)
-			data.RevokeLast4 = identity.Last4
-			data.RevokeTokens, data.RevokeResources, data.RevokeCountsAvailable = h.ownerTokenCounts(r.Context(), identity.OwnerID)
+			if !data.IsOperator {
+				data.RevokeLast4 = identity.Last4
+				data.RevokeTokens, data.RevokeResources, data.RevokeCountsAvailable = h.ownerTokenCounts(r.Context(), identity.OwnerID)
+			}
 		}
 	}
 	if cookie, err := r.Cookie(ownerTokenCookieName); r.Method != http.MethodHead && err == nil && !data.HasOwner {
 		identity, validationErr := h.validatePrimaryToken(r.Context(), cookie.Value)
 		if validationErr == nil {
 			data.HasOwner = true
+			data.IsOperator = identity.OwnerID == "system"
 			h.setOwnerTokenCookie(w, r, cookie.Value)
 			if revealedToken == "" || revealTokenID != "" {
-				data.PrimaryMasked = maskOwnerTokenSuffix(identity.Last4)
+				data.PrimaryMasked = maskOwnerToken(identity)
 			}
 			data.LinkedTokens = h.ownerLinkedTokens(r.Context(), identity.OwnerID)
-			data.RevokeLast4 = identity.Last4
-			data.RevokeTokens, data.RevokeResources, data.RevokeCountsAvailable = h.ownerTokenCounts(r.Context(), identity.OwnerID)
+			if !data.IsOperator {
+				data.RevokeLast4 = identity.Last4
+				data.RevokeTokens, data.RevokeResources, data.RevokeCountsAvailable = h.ownerTokenCounts(r.Context(), identity.OwnerID)
+			}
 		} else {
 			h.clearOwnerTokenCookie(w, r)
 		}
@@ -804,6 +831,13 @@ func maskOwnerTokenSuffix(suffix string) string {
 	return "own_••••••••••••••••••••••••" + suffix
 }
 
+func maskOwnerToken(identity OwnerTokenIdentity) string {
+	if identity.OwnerID == "system" {
+		return "adm_••••••••••••••••••••••••" + identity.Last4
+	}
+	return maskOwnerTokenSuffix(identity.Last4)
+}
+
 func formatOwnerTokenTime(unix int64) string {
 	return time.Unix(unix, 0).UTC().Format("2006-01-02")
 }
@@ -873,6 +907,12 @@ func (h *PagesHandler) APIV1ServerTokensIssueHandler(w http.ResponseWriter, r *h
 }
 
 func (h *PagesHandler) validateOwnerBearer(ctx context.Context, token string) (OwnerTokenIdentity, error) {
+	if h.validOperatorOwnerToken(token) {
+		identity := operatorOwnerIdentity(token)
+		hash := sha256.Sum256([]byte(token))
+		identity.TokenHash = hex.EncodeToString(hash[:])
+		return identity, nil
+	}
 	if h.DB == nil || !validOwnerPrimaryToken(token) {
 		return OwnerTokenIdentity{}, sql.ErrNoRows
 	}
@@ -884,6 +924,32 @@ func (h *PagesHandler) validateOwnerBearer(ctx context.Context, token string) (O
 	identity.TokenHash = hex.EncodeToString(hash[:])
 	h.DB.MarkOwnerUsage(identity.TokenID, identity.OwnerID, time.Now())
 	return identity, nil
+}
+
+func (h *PagesHandler) validOperatorOwnerToken(token string) bool {
+	if h.ValidateOperatorToken == nil || !validOperatorTokenFormat(token) {
+		return false
+	}
+	return h.ValidateOperatorToken(token)
+}
+
+func operatorOwnerIdentity(token string) OwnerTokenIdentity {
+	return OwnerTokenIdentity{
+		OwnerID: "system", Kind: "primary", Scope: OwnerTokenScopeGlobal,
+		Prefix: ownerTokenPrefix(token), Last4: ownerTokenSuffix(token),
+	}
+}
+
+func validOperatorTokenFormat(token string) bool {
+	if len(token) != len("adm_")+32 || !strings.HasPrefix(token, "adm_") {
+		return false
+	}
+	for _, char := range token[len("adm_"):] {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *PagesHandler) APIV1ServerTokensListHandler(w http.ResponseWriter, r *http.Request) {
@@ -936,6 +1002,13 @@ func (h *PagesHandler) APIV1ServerTokensListHandler(w http.ResponseWriter, r *ht
 		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "errors.server_error", nil)
 		return
 	}
+	if identity.OwnerID == "system" {
+		primary = map[string]any{
+			"id": "system", "kind": "primary", "scope": OwnerTokenScopeGlobal,
+			"token_masked": maskOwnerToken(identity), "status": "active",
+			"created_at": nil, "last_used_at": nil, "expires_at": nil,
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	maxLinked := 25
 	if h.Config != nil && h.Config.Server.Tokens.MaxLinked > 0 {
@@ -965,6 +1038,10 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenActionHandler(w http.ResponseWrite
 	identity, err := h.validatePrimaryBearer(r)
 	if err != nil {
 		writePrimaryBearerAuthError(w, r, err)
+		return
+	}
+	if identity.OwnerID == "system" {
+		SendAPIResponseErrorForRequest(w, r, http.StatusForbidden, "FORBIDDEN", "errors.forbidden", nil)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -999,6 +1076,10 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenRevokeHandler(w http.ResponseWrite
 	identity, err := h.validatePrimaryBearer(r)
 	if err != nil {
 		writePrimaryBearerAuthError(w, r, err)
+		return
+	}
+	if identity.OwnerID == "system" {
+		SendAPIResponseErrorForRequest(w, r, http.StatusForbidden, "FORBIDDEN", "errors.forbidden", nil)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

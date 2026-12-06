@@ -1167,6 +1167,22 @@ func TestFindOwnerTokenCachesHashedLookup(t *testing.T) {
 	}
 }
 
+func TestFindOwnerTokenAcceptsSystemOwnerLinkedTokens(t *testing.T) {
+	db := newAbuseTestDB(t)
+	token := "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	digest := sha256.Sum256([]byte(token))
+	if _, err := db.Exec(`INSERT INTO api_tokens(id, owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc)
+		VALUES ('system-linked', 'system', 'linked', 'read-write', ?, ?, 'RSTV', 'encrypted')`, hex.EncodeToString(digest[:]), token[:12]); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{}
+	srv.SetDB(db)
+	tokenID, ownerID, scope, ok := srv.findOwnerToken(token)
+	if !ok || tokenID != "system-linked" || ownerID != "system" || scope != "read-write" {
+		t.Fatalf("system linked lookup = (%q, %q, %q, %v)", tokenID, ownerID, scope, ok)
+	}
+}
+
 func TestValidateAPITokenHeadDoesNotRecordOwnerUsage(t *testing.T) {
 	db := newAbuseTestDB(t)
 	token := "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"

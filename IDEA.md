@@ -73,7 +73,7 @@ repository:        https://github.com/apimgr/ipgaze
 |------|-------------|-------------|
 | **Anonymous** | Any visitor or API client | Public IP/GeoIP lookups, public site pages, and token issuance without an account. |
 | **Owner** | Credential-only identity with no profile or login | Use owner-token features, including authenticated MCP access and linked-token management. |
-| **Operator** | Person who deploys and manages the server | Configure and maintain the service; there is no admin web UI. |
+| **Operator** | Person who deploys and manages the server | Configure and maintain the service; can restore `server.token` on the public tokens page to manage the system owner's scoped linked tokens and moderate resources; there is no separate admin web UI. |
 
 The product has no user accounts, passwords, or login sessions. Public lookup endpoints remain available without authentication.
 

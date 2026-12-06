@@ -19,6 +19,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
+	"github.com/apimgr/ipgaze/src/security"
 )
 
 func TestHeadDoesNotConsumeOwnerTokenViewCookie(t *testing.T) {
@@ -242,6 +243,134 @@ func TestRestorePrimaryTokenDoesNotChangeTokenOrOwnerRecords(t *testing.T) {
 	}
 	if afterHash != tokenHash || afterExpiry != tokenExpiry || afterLastUsed != lastUsed || afterOwnerLastSeen != ownerLastSeen {
 		t.Fatalf("restore changed token or owner records: token hash/expiry/last-used %q/%#v/%#v -> %q/%#v/%#v; owner last-seen %#v -> %#v", tokenHash, tokenExpiry, lastUsed, afterHash, afterExpiry, afterLastUsed, ownerLastSeen, afterOwnerLastSeen)
+	}
+}
+
+func TestRestoreOperatorTokenUsesSystemOwnerWithoutDatabaseToken(t *testing.T) {
+	database, err := db.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	if _, err := database.Exec(`CREATE TABLE owners (id TEXT PRIMARY KEY, last_seen_at INTEGER);
+		CREATE TABLE api_tokens (
+			id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL,
+			scope TEXT NOT NULL, name TEXT, token_hash TEXT NOT NULL,
+			token_prefix TEXT NOT NULL, token_last4 TEXT NOT NULL,
+			token_enc TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
+			last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER
+		);
+		INSERT INTO owners(id) VALUES('system');`); err != nil {
+		t.Fatal(err)
+	}
+	const operatorToken = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	handler := newTestPagesHandler()
+	handler.DB = database
+	handler.ValidateOperatorToken = func(token string) bool { return token == operatorToken }
+
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(url.Values{"token": {operatorToken}}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServerPreferencesTokenRestoreHandler(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("operator restore status = %d, want %d", response.Code, http.StatusSeeOther)
+	}
+	var restoredCookie *http.Cookie
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == OwnerTokenCookieName {
+			restoredCookie = cookie
+		}
+	}
+	if restoredCookie == nil || restoredCookie.Value != operatorToken || !restoredCookie.HttpOnly {
+		t.Fatalf("operator owner cookie = %#v, want HttpOnly cookie with configured token", restoredCookie)
+	}
+	var tokenRows int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM api_tokens WHERE owner_id = 'system'`).Scan(&tokenRows); err != nil {
+		t.Fatal(err)
+	}
+	if tokenRows != 0 {
+		t.Fatalf("operator restore created %d API token rows, want none", tokenRows)
+	}
+	identity, err := handler.validatePrimaryToken(request.Context(), operatorToken)
+	if err != nil || identity.OwnerID != "system" || identity.Kind != "primary" || identity.Scope != OwnerTokenScopeGlobal {
+		t.Fatalf("operator identity = %#v, %v; want system primary with global scope", identity, err)
+	}
+	if masked := maskOwnerToken(identity); !strings.HasPrefix(masked, "adm_") || !strings.HasSuffix(masked, identity.Last4) {
+		t.Fatalf("operator mask = %q, want adm_ mask ending in %q", masked, identity.Last4)
+	}
+	withoutDatabase := newTestPagesHandler()
+	withoutDatabase.ValidateOperatorToken = handler.ValidateOperatorToken
+	databaseFreeRequest := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(url.Values{"token": {operatorToken}}.Encode()))
+	databaseFreeRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	databaseFreeResponse := httptest.NewRecorder()
+	withoutDatabase.ServerPreferencesTokenRestoreHandler(databaseFreeResponse, databaseFreeRequest)
+	if databaseFreeResponse.Code != http.StatusSeeOther {
+		t.Fatalf("database-free operator restore status = %d, want %d", databaseFreeResponse.Code, http.StatusSeeOther)
+	}
+	if cookies := databaseFreeResponse.Result().Cookies(); len(cookies) == 0 || cookies[0].Name != OwnerTokenCookieName || cookies[0].Value != operatorToken {
+		t.Fatalf("database-free operator restore cookies = %#v, want operator owner cookie", cookies)
+	}
+}
+
+func TestSystemOwnerLinkedTokenValidatesForOwnerActions(t *testing.T) {
+	database, err := db.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	if _, err := database.Exec(`CREATE TABLE owners (id TEXT PRIMARY KEY, last_seen_at INTEGER);
+		CREATE TABLE api_tokens (
+			id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, kind TEXT NOT NULL,
+			scope TEXT NOT NULL, name TEXT, token_hash TEXT NOT NULL,
+			token_prefix TEXT NOT NULL, token_last4 TEXT NOT NULL,
+			token_enc TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0,
+			last_used_at INTEGER, expires_at INTEGER, revoked_at INTEGER
+		);
+		INSERT INTO owners(id) VALUES('system');`); err != nil {
+		t.Fatal(err)
+	}
+	const linkedToken = "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	const operatorToken = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	handler := newTestPagesHandler()
+	handler.DB = database
+	handler.Config = config.DefaultConfig()
+	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	handler.ValidateOperatorToken = func(token string) bool { return token == operatorToken }
+	key, err := handler.ownerTokenKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := security.EncryptWithSecret(key, []byte(linkedToken), ownerTokenEncryptionInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(linkedToken))
+	if _, err := database.Exec(`INSERT INTO api_tokens(id, owner_id, kind, scope, token_hash, token_prefix, token_last4, token_enc)
+		VALUES('system-linked', 'system', 'linked', 'read-write', ?, ?, 'RSTV', ?)`, hex.EncodeToString(digest[:]), ownerTokenPrefix(linkedToken), base64.StdEncoding.EncodeToString(encrypted)); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := handler.validateOwnerBearer(context.Background(), linkedToken)
+	if err != nil || identity.OwnerID != "system" || identity.Kind != "linked" || identity.Scope != OwnerTokenScopeReadWrite {
+		t.Fatalf("system linked identity = %#v, %v", identity, err)
+	}
+	if _, err := handler.validatePrimaryToken(context.Background(), linkedToken); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("system linked token restored a primary identity: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	request.AddCookie(&http.Cookie{Name: OwnerTokenCookieName, Value: operatorToken})
+	if _, err := handler.ownerTokenForView(request, "primary"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("operator primary token was revealable: %v", err)
+	}
+	if revealed, err := handler.ownerTokenForView(request, "system-linked"); err != nil || revealed != linkedToken {
+		t.Fatalf("operator linked-token reveal = %q, %v", revealed, err)
 	}
 }
 

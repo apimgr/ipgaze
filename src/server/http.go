@@ -496,7 +496,7 @@ func (s *Server) findOwnerToken(rawToken string) (tokenID string, ownerID string
 			}
 		}
 	}
-	rows, err := db.Query(`SELECT `+db.APITokenIDColumn()+`, owner_id, scope, token_hash, expires_at FROM api_tokens WHERE token_prefix = ? AND owner_id <> 'system' AND revoked_at IS NULL
+	rows, err := db.Query(`SELECT `+db.APITokenIDColumn()+`, owner_id, scope, token_hash, expires_at FROM api_tokens WHERE token_prefix = ? AND (owner_id <> 'system' OR kind = 'linked') AND revoked_at IS NULL
 		AND (expires_at IS NULL OR expires_at > strftime('%s', 'now'))`, rawToken[:12])
 	if err != nil {
 		return "", "", "", false
@@ -544,7 +544,7 @@ func (s *Server) existingOwnerTokenPrefix(rawToken string) string {
 		return ""
 	}
 	var found int
-	if db.QueryRowContext(context.Background(), `SELECT 1 FROM api_tokens WHERE token_prefix = ? AND owner_id <> 'system' LIMIT 1`, rawToken[:12]).Scan(&found) != nil {
+	if db.QueryRowContext(context.Background(), `SELECT 1 FROM api_tokens WHERE token_prefix = ? AND (owner_id <> 'system' OR kind = 'linked') LIMIT 1`, rawToken[:12]).Scan(&found) != nil {
 		return ""
 	}
 	return rawToken[:12]
@@ -1542,11 +1542,19 @@ func (s *Server) buildHandler() http.Handler {
 	}
 	s.PagesHandler.TokenAuditLogger = func(event, source, ownerID, prefix string) {
 		if s.logManager != nil {
-			s.logManager.WriteAudit(applog.AuditEvent{
+			audit := applog.AuditEvent{
 				Event: event, Source: source, Category: "auth", Severity: "info", Result: "success",
 				Target:  &applog.AuditTarget{Type: "owner", ID: ownerID},
 				Details: map[string]any{"token_prefix": prefix, "source": source},
-			})
+			}
+			if ownerID == "system" {
+				actorID := "operator"
+				if strings.HasPrefix(prefix, "own_") {
+					actorID += ":" + prefix
+				}
+				audit.Actor = applog.AuditActor{Type: "operator", ID: actorID}
+			}
+			s.logManager.WriteAudit(audit)
 		}
 	}
 	s.PagesHandler.ConsentAuditLogger = func(actorType, actorID, actorIP string, details map[string]any) {
@@ -1576,6 +1584,7 @@ func (s *Server) buildHandler() http.Handler {
 	}
 	s.PagesHandler.TokenRejected = s.auditRejectedCLIToken
 	s.PagesHandler.ValidateBearerToken = s.ValidateAPIToken
+	s.PagesHandler.ValidateOperatorToken = s.ValidateOperatorToken
 	s.PagesHandler.MCPTools = func(r *http.Request) []handler.MCPToolDescription {
 		return s.registeredMCPTools(r)
 	}

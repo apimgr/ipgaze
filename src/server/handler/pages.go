@@ -113,6 +113,7 @@ type PagesHandler struct {
 	TokenRestoreFailed     func(r *http.Request)
 	TokenRejected          func(r *http.Request, token string)
 	ValidateBearerToken    func(string) bool
+	ValidateOperatorToken  func(string) bool
 	CommitID               string
 }
 
@@ -3364,6 +3365,7 @@ type OwnerTokensPageData struct {
 	PageData
 	RestoreError          bool
 	HasOwner              bool
+	IsOperator            bool
 	PrimaryMasked         string
 	RevealToken           string
 	RevealTokenID         string
@@ -3411,16 +3413,23 @@ func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWrite
 		return
 	}
 	token := strings.TrimSpace(r.FormValue("token"))
-	if !validOwnerPrimaryToken(token) || h.DB == nil {
-		if !validOwnerPrimaryToken(token) && h.TokenRestoreFailed != nil {
+	operator := h.validOperatorOwnerToken(token)
+	if !operator && (!validOwnerPrimaryToken(token) || h.DB == nil) {
+		if !operator && !validOwnerPrimaryToken(token) && h.TokenRestoreFailed != nil {
 			h.TokenRestoreFailed(r)
 		}
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
-	identity, err := h.findOwnerToken(r.Context(), token, "kind = 'primary'")
-	if errors.Is(err, sql.ErrNoRows) && h.TokenRestoreFailed != nil {
-		h.TokenRestoreFailed(r)
+	var identity OwnerTokenIdentity
+	var err error
+	if operator {
+		identity = operatorOwnerIdentity(token)
+	} else {
+		identity, err = h.findOwnerToken(r.Context(), token, "kind = 'primary'")
+		if errors.Is(err, sql.ErrNoRows) && h.TokenRestoreFailed != nil {
+			h.TokenRestoreFailed(r)
+		}
 	}
 	if err != nil {
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
