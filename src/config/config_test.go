@@ -2364,67 +2364,27 @@ func TestLoadConfigFromFile_UpdatesCurrentGlobal(t *testing.T) {
 	}
 }
 
-// ──────────────────────────── migrateYamlToYml ────────────────────────────────
-
-func TestMigrateYamlToYml_NoYamlFileNoChange(t *testing.T) {
-	dir := t.TempDir()
-	ymlPath := filepath.Join(dir, "server.yml")
-	got := migrateYamlToYml(ymlPath)
-	if got != ymlPath {
-		t.Errorf("migrateYamlToYml: got %q, want %q", got, ymlPath)
-	}
-}
-
-func TestMigrateYamlToYml_RenamesWhenYmlMissing(t *testing.T) {
+func TestLoadConfigDoesNotMoveLegacyBaseYAML(t *testing.T) {
+	resetGlobals()
 	dir := t.TempDir()
 	yamlPath := filepath.Join(dir, "server.yaml")
 	ymlPath := filepath.Join(dir, "server.yml")
-
-	if err := os.WriteFile(yamlPath, []byte("server: {}"), 0644); err != nil {
+	original := []byte("server:\n  port: \"6553\"\n")
+	if err := os.WriteFile(yamlPath, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	got := migrateYamlToYml(ymlPath)
-	if got != ymlPath {
-		t.Errorf("migrateYamlToYml return: got %q, want %q", got, ymlPath)
+	if _, err := LoadConfigFromFile(ymlPath); err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
 	}
-	// .yaml should be gone, .yml should exist
-	if _, err := os.Stat(yamlPath); !os.IsNotExist(err) {
-		t.Error("migrateYamlToYml: .yaml file still exists after migration")
+	got, err := os.ReadFile(yamlPath)
+	if err != nil {
+		t.Fatalf("read legacy base YAML: %v", err)
 	}
-	if _, err := os.Stat(ymlPath); os.IsNotExist(err) {
-		t.Error("migrateYamlToYml: .yml file not created")
+	if !bytes.Equal(got, original) {
+		t.Fatalf("legacy base YAML changed: got %q, want %q", got, original)
 	}
-}
-
-func TestMigrateYamlToYml_BothExistNoRename(t *testing.T) {
-	dir := t.TempDir()
-	yamlPath := filepath.Join(dir, "server.yaml")
-	ymlPath := filepath.Join(dir, "server.yml")
-
-	if err := os.WriteFile(yamlPath, []byte("yaml: content"), 0644); err != nil {
-		t.Fatalf("write yaml file: %v", err)
-	}
-	if err := os.WriteFile(ymlPath, []byte("yml: content"), 0644); err != nil {
-		t.Fatalf("write yml file: %v", err)
-	}
-
-	got := migrateYamlToYml(ymlPath)
-	if got != ymlPath {
-		t.Errorf("migrateYamlToYml return: got %q, want %q", got, ymlPath)
-	}
-	// Both files should remain unchanged
-	if _, err := os.Stat(yamlPath); err != nil {
-		t.Error("migrateYamlToYml: .yaml file removed when both exist")
-	}
-}
-
-func TestMigrateYamlToYml_NonYmlPathPassthrough(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "server.yaml")
-	got := migrateYamlToYml(path)
-	if got != path {
-		t.Errorf("migrateYamlToYml with .yaml path: got %q, want original %q", got, path)
+	if _, err := os.Stat(ymlPath); err != nil {
+		t.Fatalf("server.yml was not created: %v", err)
 	}
 }
 

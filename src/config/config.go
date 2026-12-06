@@ -2839,31 +2839,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 	}
 }
 
-// migrateYamlToYml migrates .yaml files to .yml
-func migrateYamlToYml(path string) string {
-	// Only check if path ends with .yml
-	if !strings.HasSuffix(path, ".yml") {
-		return path
-	}
-
-	// Check if .yaml version exists
-	yamlPath := strings.TrimSuffix(path, ".yml") + ".yaml"
-	if _, err := os.Stat(yamlPath); err == nil {
-		// .yaml file exists, check if .yml doesn't exist
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			// Rename .yaml to .yml
-			if err := os.Rename(yamlPath, path); err == nil {
-				fmt.Printf("Migrated configuration: %s -> %s\n", yamlPath, path)
-			} else {
-				slog.Warn("configuration rename skipped; using existing YAML file", "source", yamlPath, "error", err)
-				return yamlPath
-			}
-		}
-	}
-
-	return path
-}
-
 // Load loads configuration from a YAML file
 // LoadConfigFromFile loads and returns configuration from the given YAML path.
 // Creates a default config file at path if it does not exist.
@@ -2872,8 +2847,6 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	defer mu.Unlock()
 	configurationMigrationDegraded.Store(false)
 
-	// Migrate .yaml to .yml if needed
-	path = migrateYamlToYml(path)
 	configPath = path
 	if err := prepareConfigDropInDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
