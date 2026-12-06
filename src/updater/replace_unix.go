@@ -95,3 +95,17 @@ func restartSelf() error {
 	}
 	return syscall.Exec(exe, os.Args, os.Environ())
 }
+
+func restartServer() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := serverRestartArgs(os.Args)
+	if len(args) == 0 {
+		args = []string{exe}
+	} else {
+		args[0] = exe
+	}
+	return syscall.Exec(exe, args, os.Environ())
+}

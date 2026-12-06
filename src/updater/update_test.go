@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -48,6 +49,38 @@ func TestVerifyStagedUpdate(t *testing.T) {
 	}
 	if _, err := verifyStagedUpdate(dataDir, "1.0.0", 0); err == nil {
 		t.Fatal("verifyStagedUpdate() accepted a checksum mismatch")
+	}
+}
+
+func TestServerRestartArgsRemoveUpdateCommand(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "separate update value",
+			args: []string{"ipgaze", "--config", "/etc/ipgaze", "--update", "yes"},
+			want: []string{"ipgaze", "--config", "/etc/ipgaze"},
+		},
+		{
+			name: "equals update value",
+			args: []string{"ipgaze", "--update=yes", "--data", "/var/lib/ipgaze"},
+			want: []string{"ipgaze", "--data", "/var/lib/ipgaze"},
+		},
+		{
+			name: "bare update before another flag",
+			args: []string{"ipgaze", "--update", "--debug"},
+			want: []string{"ipgaze", "--debug"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := serverRestartArgs(test.args)
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("serverRestartArgs() = %#v, want %#v", got, test.want)
+			}
+		})
 	}
 }
 

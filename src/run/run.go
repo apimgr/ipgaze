@@ -8572,7 +8572,7 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig) {
 		}
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_success", "version", latestVersion))
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_restarting"))
-		restart := updater.RestartSelf
+		restart := updater.RestartServer
 		if svc.IsRunningAsService() {
 			restart = updater.RestartService
 		}

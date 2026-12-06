@@ -1150,6 +1150,33 @@ func RestartSelf() error {
 	return restartSelf()
 }
 
+// RestartServer starts the installed binary as the server after a manual
+// update, preserving startup flags while removing the immediate update command.
+func RestartServer() error {
+	return restartServer()
+}
+
+func serverRestartArgs(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	result := []string{args[0]}
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--update" || arg == "-update" {
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "--update=") || strings.HasPrefix(arg, "-update=") {
+			continue
+		}
+		result = append(result, arg)
+	}
+	return result
+}
+
 // RestartService restarts the platform service manager entry for ipgaze.
 // On Linux it delegates to systemctl; on macOS to launchctl; on Windows to sc.exe.
 // Call this instead of RestartSelf when ipgaze is running as a managed service.

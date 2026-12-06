@@ -67,3 +67,24 @@ func restartSelf() error {
 	os.Exit(0)
 	return nil
 }
+
+func restartServer() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := serverRestartArgs(os.Args)
+	if len(args) > 0 {
+		args = args[1:]
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Stdin = os.Stdin
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("failed to start updated server: %w", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	os.Exit(0)
+	return nil
+}
