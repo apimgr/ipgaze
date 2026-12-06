@@ -265,11 +265,110 @@ func TestLaunchAgentPlistPathUsesCurrentUsersLibrary(t *testing.T) {
 }
 
 func TestS6ServicePathsUseServiceName(t *testing.T) {
-	if got, want := s6ServiceDir(), filepath.Join(s6RCSourceDir, appName); got != want {
+	if got, want := s6ServiceDir(), filepath.Join("/etc/s6/sv", appName); got != want {
 		t.Fatalf("s6ServiceDir() = %q, want %q", got, want)
 	}
-	if got, want := s6UserBundleDir, filepath.Join("/etc/s6-overlay/user-bundles.d/user/contents.d"); got != want {
-		t.Fatalf("s6UserBundleDir = %q, want %q", got, want)
+	if got := s6ScanDirectoryFromCommandLine("/command/s6-svscan\x00-t\x003\x00/run/service\x00"); got != "/run/service" {
+		t.Fatalf("s6ScanDirectoryFromCommandLine() = %q, want /run/service", got)
+	}
+	if got := s6ScanDirectoryFromCommandLine("/command/s6-svscan\x00"); got != "" {
+		t.Fatalf("s6ScanDirectoryFromCommandLine() without a scan path = %q, want empty", got)
+	}
+	if got, want := s6RunScript("/usr/local/bin/ipgaze"), "#!/bin/sh\nexec '/usr/local/bin/ipgaze' 2>&1\n"; got != want {
+		t.Fatalf("s6RunScript() = %q, want %q", got, want)
+	}
+	if got, want := s6LogRunScript("/var/log/apimgr/ipgaze"), "#!/bin/sh\nexec s6-log n10 s1000000 '/var/log/apimgr/ipgaze'\n"; got != want {
+		t.Fatalf("s6LogRunScript() = %q, want %q", got, want)
+	}
+}
+
+func TestRefreshS6DefinitionAtOnlyRescansChangedInstalledService(t *testing.T) {
+	serviceDir := filepath.Join(t.TempDir(), "sv", appName)
+	if err := os.MkdirAll(filepath.Join(serviceDir, "log"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scanDir := filepath.Join(t.TempDir(), "service")
+	if err := os.MkdirAll(scanDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serviceLink := filepath.Join(scanDir, appName)
+	if err := os.Symlink(serviceDir, serviceLink); err != nil {
+		t.Fatal(err)
+	}
+	runPath := filepath.Join(serviceDir, "run")
+	logRunPath := filepath.Join(serviceDir, "log", "run")
+	if err := os.WriteFile(runPath, []byte("old run\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logRunPath, []byte("old log\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var reloads []string
+	rescan := func(path string) error {
+		reloads = append(reloads, path)
+		return nil
+	}
+	if err := refreshS6DefinitionAt(serviceDir, serviceLink, "/usr/local/bin/ipgaze", "/var/log/apimgr/ipgaze", rescan); err != nil {
+		t.Fatal(err)
+	}
+	if len(reloads) != 1 || reloads[0] != scanDir {
+		t.Fatalf("s6 scan refresh calls = %v, want [%s]", reloads, scanDir)
+	}
+	reloads = nil
+	if err := refreshS6DefinitionAt(serviceDir, serviceLink, "/usr/local/bin/ipgaze", "/var/log/apimgr/ipgaze", rescan); err != nil {
+		t.Fatal(err)
+	}
+	if len(reloads) != 0 {
+		t.Fatalf("identical s6 definition triggered a scan refresh: %v", reloads)
+	}
+}
+
+func TestRefreshS6DefinitionAtLeavesMissingServiceUninstalled(t *testing.T) {
+	serviceDir := filepath.Join(t.TempDir(), appName)
+	reloaded := false
+	err := refreshS6DefinitionAt(serviceDir, filepath.Join(t.TempDir(), appName), "/usr/local/bin/ipgaze", "/var/log/apimgr/ipgaze", func(string) error {
+		reloaded = true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded {
+		t.Fatal("missing s6 definition triggered a scan refresh")
+	}
+	if _, err := os.Lstat(serviceDir); !os.IsNotExist(err) {
+		t.Fatalf("refresh created missing s6 definition: %v", err)
+	}
+}
+
+func TestRefreshS6DefinitionAtRejectsSymlinkedDefinition(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serviceDir := filepath.Join(root, appName)
+	if err := os.Symlink(target, serviceDir); err != nil {
+		t.Fatal(err)
+	}
+	err := refreshS6DefinitionAt(serviceDir, filepath.Join(root, "service", appName), "/usr/local/bin/ipgaze", "/var/log/apimgr/ipgaze", func(string) error { return nil })
+	if err == nil {
+		t.Fatal("refresh accepted a symlinked s6 definition")
+	}
+}
+
+func TestEnsureS6DirectoryRejectsSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(root, "linked")
+	if err := os.Symlink(target, linked); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureS6Directory(linked); err == nil {
+		t.Fatal("ensureS6Directory accepted a symlink")
 	}
 }
 

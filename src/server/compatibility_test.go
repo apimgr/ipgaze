@@ -10,7 +10,7 @@ import (
 )
 
 func TestCompatibilityProfilesAndServiceHosts(t *testing.T) {
-	t.Setenv("DOMAIN", "example.test")
+	t.Setenv("DOMAIN", "example.com")
 	cfg := config.DefaultConfig()
 	cfg.Server.FQDN = "reference-only.example.test"
 	srv := testServer()
@@ -26,11 +26,11 @@ func TestCompatibilityProfilesAndServiceHosts(t *testing.T) {
 		body        string
 		jsonFields  map[string]string
 	}{
-		{name: "ifconfig plain IP", host: "example.test", path: "/compat/ifconfig.me/ip", contentType: "text/plain; charset=utf-8", status: http.StatusOK, body: "192.0.2.1\n"},
-		{name: "ifconfig JSON", host: "me.example.test", path: "/all.json", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip_addr": "192.0.2.1", "method": "GET"}},
-		{name: "ipinfo JSON", host: "example.test", path: "/compat/ipinfo.io", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "192.0.2.1", "country": "EB", "city": "Bornyasherk", "org": "AS59795 Hosting4Real"}},
-		{name: "ipinfo lookup subdomain", host: "ipinfo.example.test", path: "/198.51.100.8", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "198.51.100.8"}},
-		{name: "ipify JSON subdomain", host: "ipify.example.test", path: "/?format=json", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "192.0.2.1"}},
+		{name: "ifconfig plain IP", host: "example.com", path: "/compat/ifconfig.me/ip", contentType: "text/plain; charset=utf-8", status: http.StatusOK, body: "192.0.2.1\n"},
+		{name: "ifconfig JSON", host: "me.example.com", path: "/all.json", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip_addr": "192.0.2.1", "method": "GET"}},
+		{name: "ipinfo JSON", host: "example.com", path: "/compat/ipinfo.io", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "192.0.2.1", "country": "EB", "city": "Bornyasherk", "org": "AS59795 Hosting4Real"}},
+		{name: "ipinfo lookup subdomain", host: "ipinfo.example.com", path: "/198.51.100.8", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "198.51.100.8"}},
+		{name: "ipify JSON subdomain", host: "ipify.example.com", path: "/?format=json", contentType: "application/json; charset=utf-8", status: http.StatusOK, jsonFields: map[string]string{"ip": "192.0.2.1"}},
 	}
 
 	for _, test := range tests {

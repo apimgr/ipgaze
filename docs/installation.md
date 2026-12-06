@@ -109,7 +109,7 @@ chmod +x ipgaze
 ## System Service
 
 The service command detects the active service manager and installs, enables,
-and starts ipgaze. On Linux, systemd, OpenRC, runit, SysVinit, and s6-overlay
+and starts ipgaze. On Linux, systemd, OpenRC, runit, SysVinit, and s6
 are supported; macOS uses launchd, and BSD uses rc.d. Run with `sudo` to
 install a system service. Without elevation, Linux systemd and macOS launchd
 install a service for the current user:
@@ -132,9 +132,11 @@ ipgaze --service --install
 ipgaze --service --help
 ```
 
-For s6-overlay, run the install command in the s6-overlay environment with
-the permissions needed to write `/etc/s6-overlay/s6-rc.d` and update its live
-service database. Installation enables and starts the service.
+For s6, run the install command with permission to write `/etc/s6/sv` and
+the active scan directory. The installer reads the scan directory from the
+running `s6-svscan` command line, falling back to `/run/service` when it
+cannot read it. Installation links and starts the service by signaling the
+scanner to rescan.
 
 On Windows, use an Administrator PowerShell session to register and start a
 Windows Service Control Manager service:

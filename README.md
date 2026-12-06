@@ -213,7 +213,7 @@ origin, and it omits the main URL when host resolution fails.
 | Command | Description |
 |---------|-------------|
 | `--service start\|stop\|restart\|reload\|status` | Control the installed OS service |
-| `--service --install\|--uninstall\|--disable` | Install, remove, or disable the detected service (Linux systemd/OpenRC/runit/SysVinit/s6-overlay, macOS launchd, BSD rc.d, or Windows Service Control Manager) |
+| `--service --install\|--uninstall\|--disable` | Install, remove, or disable the detected service (Linux systemd/OpenRC/runit/SysVinit/s6, macOS launchd, BSD rc.d, or Windows Service Control Manager) |
 | `--maintenance backup [file]` | Create and verify a timestamped full `.tar.gz` archive; backup modifiers `--include-ssl` and `--include-data` opt in to private keys and the full data directory |
 | `--maintenance backup test` | Dry-run restore the backup set and verify the encrypted PGP key decrypts |
 | `--maintenance restore <file>` | Restore from a backup archive |
