@@ -3,7 +3,10 @@
 {{define "meta_description"}}{{if .Description}}{{.Description}}{{else}}{{.Homepage.Description}}{{end}}{{end}}
 
 {{define "content"}}
-      <header class="page-header text-center">
+      <header class="page-header text-center stack">
+        {{if .Homepage.Badge}}
+        <p><span class="badge badge-{{.Homepage.Badge.Status}}">{{.Homepage.Badge.Label}}</span></p>
+        {{end}}
         <h1 class="page-title">{{.Homepage.Title}}</h1>
         <p class="page-lead">{{.Homepage.Description}}</p>
         {{if .Homepage.Actions}}
@@ -14,12 +17,16 @@
         </div>
         {{end}}
       </header>
+      {{if .Homepage.Stats}}
+      <dl class="stats-grid grid text-center">
+        {{range .Homepage.Stats}}
+        <div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>
+        {{end}}
+      </dl>
+      {{end}}
       {{range $section := .Homepage.Sections}}
-      <section class="section-card stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
-        <h2 id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
-        {{if $section.Description}}<p class="text-muted">{{$section.Description}}</p>{{end}}
         {{if eq $section.Component "Public IP lookup"}}
-        <h3>{{ t $.Lang "ip.address" }}</h3>
+      <div class="stack" id="homepage-section-{{$section.ID}}">
         <div class="cluster">
           <code class="copy-value" id="ip-address">{{ $.IP }}</code>
           <button type="button" class="copy-btn" data-js-copy data-copy="{{ $.IP }}" data-copied-label="{{ t $.Lang "common.copied" }}" aria-label="{{ t $.Lang "common.copy_ip_aria" }}">
@@ -33,7 +40,6 @@
 
         <div class="grid">
           <div class="stack">
-            <h3>{{ t $.Lang "index.column1_heading" }}</h3>
           <div class="table-wrapper">
             <table class="data-table">
               <thead class="visually-hidden">
@@ -162,7 +168,6 @@
         <!-- COLUMN 2 -->
         <div class="stack">
         <div class="stack" data-js-landing-widget data-base-url="{{$.BaseURL}}">
-          <h3>{{ t $.Lang "index.column2_heading" }}</h3>
           <p>{{ t $.Lang "index.column2_intro" }}</p>
 
           <!-- COMMAND WIDGET -->
@@ -208,7 +213,6 @@
 
       {{ if $.CoordinatesAvailable }}
       <div class="stack">
-        <h3 id="home-map-heading">{{ t $.Lang "index.map_title" }}</h3>
         {{if $.MapAllowed}}
         <div class="map-preview" data-map-status="loading">
           <img class="map-tile" data-js-map-tile src="{{locationMapTileURL $.Latitude $.Longitude}}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" width="256" height="256" alt="">
@@ -222,18 +226,44 @@
         {{end}}
       </div>
       {{ end }}
-      {{else if $section.Items}}
+      </div>
+        {{else if $section.Items}}
+      <section class="stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
+        <h2 class="text-center" id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
+        {{if $section.Description}}<p class="text-muted text-center">{{$section.Description}}</p>{{end}}
         <ul class="hub-list grid">
           {{range $section.Items}}
           <li class="hub-item">
-            <a class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}" href="{{.URL}}">
+            {{if .URL}}
+            <a class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}" href="{{.URLText}}">
               <span class="hub-title">{{.Label}}</span>
               {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
             </a>
+            {{else}}
+            <div class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}">
+              <span class="hub-title">{{.Label}}</span>
+              {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
+            </div>
+            {{end}}
           </li>
           {{end}}
         </ul>
+      </section>
+        {{else if $section.Commands}}
+      <section class="stack" id="homepage-section-{{$section.ID}}" aria-labelledby="homepage-section-title-{{$section.ID}}">
+        <h2 class="text-center" id="homepage-section-title-{{$section.ID}}">{{$section.Title}}</h2>
+        {{if $section.Description}}<p class="text-muted text-center">{{$section.Description}}</p>{{end}}
+        {{range $section.Commands}}
+        <div class="code-block">
+          <span class="badge">{{.Lang}}</span>
+          <code class="code-content" id="homepage-command-{{$section.ID}}-{{.ID}}">{{.Command}}</code>
+          <button type="button" class="copy-btn" data-js-copy data-copy="{{.Command}}" data-copied-label="{{t $.Lang "common.copied"}}" aria-label="{{t $.Lang "common.copy"}}">
+            <span class="copy-icon" aria-hidden="true">⧉</span>
+            <span class="copy-text" aria-live="polite">{{t $.Lang "common.copy"}}</span>
+          </button>
+        </div>
         {{end}}
       </section>
+        {{end}}
       {{end}}
 {{end}}

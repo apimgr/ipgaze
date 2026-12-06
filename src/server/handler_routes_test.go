@@ -158,8 +158,17 @@ func TestAPIV1HomepageReturnsCanonicalHomepageData(t *testing.T) {
 	if response.Data.Actions == nil {
 		t.Fatal("homepage actions must be an array, including when empty")
 	}
+	if response.Data.Badge != nil || response.Data.LeadComponent != nil {
+		t.Fatalf("homepage optional lead fields should be null when undeclared: %#v", response.Data)
+	}
+	if response.Data.Stats == nil || len(response.Data.Stats) != 0 {
+		t.Fatalf("homepage stats must be an empty array when undeclared: %#v", response.Data.Stats)
+	}
 	if len(response.Data.Sections) != 2 || response.Data.Sections[0].ID != "lookup-result" || response.Data.Sections[0].Component != "Public IP lookup" {
 		t.Fatalf("homepage sections = %#v, want the lookup result component and lookup links", response.Data.Sections)
+	}
+	if response.Data.Sections[0].Title != "" || response.Data.Sections[0].Description != "" {
+		t.Fatalf("homepage component section has a title or description: %#v", response.Data.Sections[0])
 	}
 	if response.Data.Sections[0].Items != nil {
 		t.Fatal("component homepage section must not include items")
@@ -171,6 +180,26 @@ func TestAPIV1HomepageReturnsCanonicalHomepageData(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(homepage), &rawHomepage); err != nil {
 		t.Fatalf("decode raw homepage section: %v", err)
+	}
+	var rawEnvelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(homepage), &rawEnvelope); err != nil {
+		t.Fatalf("decode raw homepage envelope: %v", err)
+	}
+	var rawData map[string]json.RawMessage
+	if err := json.Unmarshal(rawEnvelope["data"], &rawData); err != nil {
+		t.Fatalf("decode raw homepage data: %v", err)
+	}
+	wantFields := []string{"title", "description", "badge", "lead_component", "actions", "stats", "sections"}
+	for _, name := range wantFields {
+		if _, exists := rawData[name]; !exists {
+			t.Errorf("homepage data omitted contract field %q", name)
+		}
+	}
+	if len(rawData) != len(wantFields) {
+		t.Errorf("homepage data has %d fields, want exactly %d: %#v", len(rawData), len(wantFields), rawData)
+	}
+	if string(rawData["badge"]) != "null" || string(rawData["lead_component"]) != "null" {
+		t.Errorf("undeclared badge and lead component must serialize as null: badge=%s lead_component=%s", rawData["badge"], rawData["lead_component"])
 	}
 	if _, exists := rawHomepage.Data.Sections[0]["items"]; exists {
 		t.Fatal("component homepage section JSON must omit items")

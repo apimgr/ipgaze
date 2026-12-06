@@ -168,10 +168,17 @@ func TestRequiredServerPageContracts(t *testing.T) {
 			need: []string{
 				`<td class="long-string">{{ $.IP }}</td>`,
 				`<li class="hub-item">
-            <a class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}" href="{{.URL}}">
+            {{if .URL}}
+            <a class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}" href="{{.URLText}}">
               <span class="hub-title">{{.Label}}</span>
               {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
             </a>
+            {{else}}
+            <div class="hub-link" id="homepage-item-{{$section.ID}}-{{.ID}}">
+              <span class="hub-title">{{.Label}}</span>
+              {{if .Description}}<span class="hub-desc">{{.Description}}</span>{{end}}
+            </div>
+            {{end}}
           </li>`,
 				`<pre class="code-content" tabindex="0"><code id="command">{{$.Command}}</code></pre>`,
 				`<template data-js-widget-json>{{$.JSON}}</template>`,
@@ -228,17 +235,24 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		t.Error("homepage curl commands must use the shared code-block component")
 	}
 	for _, required := range []string{
-		`<header class="page-header text-center">`,
-		`class="section-card stack" id="homepage-section-{{$section.ID}}"`,
+		`<header class="page-header text-center stack">`,
+		`<div class="stack" id="homepage-section-{{$section.ID}}">`,
+		`<section class="stack" id="homepage-section-{{$section.ID}}"`,
 		`class="hub-list grid"`,
 		`id="homepage-item-{{$section.ID}}-{{.ID}}"`,
+		`{{range $section.Commands}}`,
+		`class="code-block"`,
+		`id="homepage-command-{{$section.ID}}-{{.ID}}"`,
 	} {
 		if !strings.Contains(string(homepage), required) {
 			t.Errorf("homepage is missing the shared catalog markup %q", required)
 		}
 	}
-	if got := strings.Count(string(homepage), `id="home-map-heading"`); got != 1 {
-		t.Errorf("homepage map section appears %d times, want exactly one", got)
+	if strings.Contains(string(homepage), `class="section-card`) {
+		t.Error("homepage tool component must not be wrapped in a section card")
+	}
+	if strings.Contains(string(homepage), `<h3`) || strings.Contains(string(homepage), `id="home-map-heading"`) {
+		t.Error("homepage tool component must not add headings around result blocks")
 	}
 	for _, required := range []string{
 		`{{ if $.CoordinatesAvailable }}`,
