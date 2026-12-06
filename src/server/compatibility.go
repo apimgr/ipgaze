@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/model"
 )
 
@@ -42,11 +43,12 @@ func (s *Server) compatibilityRequest(r *http.Request) (string, string, bool) {
 		return "", "", false
 	}
 
-	if s.config == nil || strings.TrimSpace(s.config.Server.FQDN) == "" {
+	root, resolved := netutil.ResolveStartupFQDN()
+	if !resolved {
 		return "", "", false
 	}
 	host := requestHostname(r.Host)
-	root := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s.config.Server.FQDN)), ".")
+	root = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(root)), ".")
 	profiles := map[string]string{
 		"me." + root:     "ifconfig.me",
 		"ipinfo." + root: "ipinfo.io",
