@@ -602,8 +602,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// A root-started service applies a staged update before provisioning users,
 	// directories, or any other root-only resources.
 	var startupUpdateErr error
+	var startupUpdateVersion string
 	if mayApplyStagedUpdate(paths.StartedElevated(), runtime.GOOS == "windows" && svc.IsRunningAsService()) {
 		stagedVersion := updater.StagedVersion(dataDirPath)
+		startupUpdateVersion = stagedVersion
 		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Server.Update.AutoInstall)
 		if applyErr != nil {
 			startupUpdateErr = applyErr
@@ -1336,10 +1338,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		reportInstalledUpdate(installedUpdate, cfg, emailMgr, logMgr)
 	}
 	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
-		sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
-			"app_name": projectName, "app_url": cfg.Server.BaseURL,
-			"current_version": Version, "error": startupUpdateErr.Error(),
-		})
+		sendOperatorEmail(cfg, emailMgr, "update_failed", updateFailureEmailVars(startupUpdateVersion, startupUpdateErr))
 	}
 	var updateRestartRequested atomic.Bool
 	var gracefulShutdownRequested atomic.Bool
@@ -1689,7 +1688,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 							logMgr.WriteAuditEvent("", "update.failed", "update", "error", "failure", "", map[string]any{"version": latestVersion, "error": stageErr.Error()})
 						}
 						if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
-							sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{"app_name": projectName, "app_url": cfg.Server.BaseURL, "current_version": Version, "new_version": latestVersion, "channel": branch, "error": stageErr.Error()})
+							sendOperatorEmail(cfg, emailMgr, "update_failed", updateFailureEmailVars(latestVersion, stageErr))
 						}
 						return fmt.Errorf("update staging failed: %w", stageErr)
 					}
@@ -8497,6 +8496,26 @@ func updateRollbackEmailVars(rollback *updater.UpdateRollback) map[string]string
 		"stage":   "replace",
 		"reason":  "previous_version=" + rollback.PreviousVersion + "; failure_stage=" + rollback.FailureStage + "; reason=" + rollback.Reason,
 	}
+}
+
+func updateFailureEmailVars(version string, failure error) map[string]string {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		version = "unknown"
+	}
+	stage := "replace"
+	reason := "staged update could not be installed"
+	if failure != nil {
+		description := strings.ToLower(failure.Error())
+		if strings.Contains(description, "checksum") {
+			stage = "checksum"
+			reason = "release checksum verification failed"
+		} else if strings.Contains(description, "download") || strings.Contains(description, "fetch") {
+			stage = "checksum"
+			reason = "release binary download or checksum retrieval failed"
+		}
+	}
+	return map[string]string{"version": version, "stage": stage, "reason": reason}
 }
 
 func reportStartupUpdateRecoveryFailure(logDir, configDir, dataDir string, cfg *config.AppConfig, recoveryErr error) {

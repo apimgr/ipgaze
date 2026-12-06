@@ -77,6 +77,52 @@ func TestUpdateRollbackEmailVarsUseTemplateVariablesAndIncludeBothVersions(t *te
 	}
 }
 
+func TestUpdateFailureEmailVarsUseDocumentedStagesAndSanitizeReasons(t *testing.T) {
+	tests := []struct {
+		name        string
+		version     string
+		failure     error
+		wantVersion string
+		wantStage   string
+		wantReason  string
+	}{
+		{
+			name:        "checksum failure",
+			version:     "1.2.4",
+			failure:     fmt.Errorf("checksum mismatch: private details"),
+			wantVersion: "1.2.4",
+			wantStage:   "checksum",
+			wantReason:  "release checksum verification failed",
+		},
+		{
+			name:        "download failure",
+			version:     "1.2.4",
+			failure:     fmt.Errorf("download failed: https://example.invalid/update?token=secret"),
+			wantVersion: "1.2.4",
+			wantStage:   "checksum",
+			wantReason:  "release binary download or checksum retrieval failed",
+		},
+		{
+			name:        "replacement failure",
+			failure:     fmt.Errorf("replace /tmp/private/update failed"),
+			wantVersion: "unknown",
+			wantStage:   "replace",
+			wantReason:  "staged update could not be installed",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			vars := updateFailureEmailVars(test.version, test.failure)
+			if vars["version"] != test.wantVersion || vars["stage"] != test.wantStage || vars["reason"] != test.wantReason {
+				t.Fatalf("update_failed variables = %#v; want version=%q stage=%q reason=%q", vars, test.wantVersion, test.wantStage, test.wantReason)
+			}
+			if len(vars) != 3 {
+				t.Fatalf("update_failed variables = %#v, want only the documented template variables", vars)
+			}
+		})
+	}
+}
+
 func TestConfiguredBlocklistSourcesHonorEnabledSettings(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Security.Blocklists.ExtraSources = []config.BlocklistSourceConfig{
