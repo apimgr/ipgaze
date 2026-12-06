@@ -144,26 +144,26 @@ func NewPagesHandler(version, buildDate string, trust *netutil.TrustResolver, re
 	}
 }
 
-func (h *PagesHandler) resolveContactRole(role string) config.ResolvedContact {
+func (h *PagesHandler) resolveContactRole(r *http.Request, role string) config.ResolvedContact {
 	if h.Config == nil {
 		return config.ResolvedContact{}
 	}
-	fqdn := strings.TrimSpace(h.Config.Server.FQDN)
-	if fqdn == "" {
-		fqdn = netutil.GetFQDN()
-	}
-	return config.ResolveContactRoleForFQDN(h.Config, role, fqdn)
+	return config.ResolveContactRoleForFQDN(h.Config, role, RequestFQDN(r, h.Trust))
 }
 
-func (h *PagesHandler) publicSecurityContact() string {
+func (h *PagesHandler) publicSecurityContact(r *http.Request) string {
 	if h.Config == nil {
 		return ""
 	}
-	fqdn := strings.TrimSpace(h.Config.Server.FQDN)
-	if fqdn == "" {
-		fqdn = netutil.GetFQDN()
+	return config.ResolvePublicSecurityContact(h.Config, RequestFQDN(r, h.Trust))
+}
+
+func RequestFQDN(r *http.Request, trust *netutil.TrustResolver) string {
+	appURL, err := url.Parse(netutil.BuildURL(r, trust, ""))
+	if err != nil || appURL == nil {
+		return ""
 	}
-	return config.ResolvePublicSecurityContact(h.Config, fqdn)
+	return appURL.Hostname()
 }
 
 // PageData is the template context for simple public pages.
@@ -574,8 +574,8 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		}
 	}
 	if h.Config != nil {
-		data.ContactEmail = h.resolveContactRole("general").Email
-		data.SecurityEmail = h.publicSecurityContact()
+		data.ContactEmail = h.resolveContactRole(r, "general").Email
+		data.SecurityEmail = h.publicSecurityContact(r)
 		abuse := h.Config.Server.Contact.Abuse.Email
 		if abuse == "" {
 			abuse = h.Config.Server.Contact.General.Email
@@ -2280,7 +2280,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	if err != nil {
 		return "", err
 	}
-	resolved := h.resolveContactRole("security")
+	resolved := h.resolveContactRole(r, "security")
 	researcherLanguage := i18n.DetectLocaleFromCookieOrHeader(r)
 	appURL := strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/")
 	statusURL := appURL + "/server/security/report/" + url.PathEscape(trackingID) + "?token=" + url.QueryEscape(accessToken)
@@ -2486,17 +2486,17 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 		return
 	}
 	role := "abuse"
-	resolved := h.resolveContactRole(role)
+	resolved := h.resolveContactRole(r, role)
 	if req.Type == "privacy" {
 		// DPO is a contact-only recipient. Privacy submissions use the
 		// general role's webhook transports, with DPO email taking priority.
 		role = "general"
-		resolved = h.resolveContactRole(role)
+		resolved = h.resolveContactRole(r, role)
 		if dpoEmail := strings.TrimSpace(h.Config.Server.Contact.DPO.Email); dpoEmail != "" {
 			resolved.Email = dpoEmail
 		}
 	}
-	appURL := "https://" + h.Config.Server.FQDN
+	appURL := strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/")
 	userAgent := fmt.Sprintf("%s/%s (+%s)", h.Config.Server.Branding.Title, h.Version, appURL)
 
 	appName := strings.TrimSpace(h.Config.Server.Branding.Title)

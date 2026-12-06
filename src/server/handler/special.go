@@ -32,7 +32,8 @@ type SpecialHandler struct {
 	TorContactEmail string
 	// SecurityContact is the public security contact resolved from
 	// server.contact.security.email. Empty omits the mailto Contact line.
-	SecurityContact string
+	SecurityContact         string
+	SecurityContactResolver func(*http.Request) string
 	// SecurityReportURL is the repository's private vulnerability reporting URL.
 	SecurityReportURL   string
 	ContactFormDisabled bool
@@ -195,6 +196,9 @@ func (h *SpecialHandler) SecurityTxtHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	contact := h.SecurityContact
+	if h.SecurityContactResolver != nil {
+		contact = h.SecurityContactResolver(r)
+	}
 	base := strings.TrimRight(netutil.BuildURL(r, h.Trust, ""), "/")
 	if h.SecurityReportURL != "" {
 		_, _ = fmt.Fprintln(w, "Contact: "+h.SecurityReportURL)
@@ -577,11 +581,7 @@ Authentication: None required for public endpoints
 	cfg := config.Get()
 	if cfg != nil {
 		apiContact := cfg.Server.Contact.General.Email
-		fqdn := strings.TrimSpace(cfg.Server.FQDN)
-		if fqdn == "" {
-			fqdn = netutil.GetFQDN()
-		}
-		securityContact := config.ResolvePublicSecurityContact(cfg, fqdn)
+		securityContact := config.ResolvePublicSecurityContact(cfg, RequestFQDN(r, h.Trust))
 		content += "Read rate limit: " + llmsReadRateLimit(cfg) + "\n"
 		content += "MCP: " + strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/") + "/mcp (Streamable HTTP; Bearer token required)\n\n"
 		content += "## Contact\nAPI issues: " + llmsContact(apiContact) + "\nSecurity: " + llmsContact(securityContact) + "\n"

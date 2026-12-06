@@ -2590,12 +2590,18 @@ func TestSecurityContactDefaultUsesEffectiveFQDN(t *testing.T) {
 	if got := ResolveContactRoleForFQDN(cfg, "security", cfg.Server.FQDN).Email; got != "security@lookup.example.test" {
 		t.Fatalf("internal security recipient = %q, want fqdn-derived address", got)
 	}
+	cfg.Server.Contact.Admin.Email = "admin@example.test"
+	if got := ResolvePublicSecurityContact(cfg, ""); got != "" {
+		t.Fatalf("unresolved public security contact = %q, want empty", got)
+	}
+	if got := ResolveContactRoleForFQDN(cfg, "security", "").Email; got != "admin@example.test" {
+		t.Fatalf("unresolved internal security recipient = %q, want admin fallback", got)
+	}
 
 	cfg.Server.Contact.Security.Email = ""
 	if got := ResolvePublicSecurityContact(cfg, cfg.Server.FQDN); got != "" {
 		t.Fatalf("explicitly empty public security contact = %q, want empty", got)
 	}
-	cfg.Server.Contact.Admin.Email = "admin@example.test"
 	if got := ResolveContactRoleForFQDN(cfg, "security", cfg.Server.FQDN).Email; got != "admin@example.test" {
 		t.Fatalf("internal fallback recipient = %q, want admin address", got)
 	}
@@ -2695,7 +2701,7 @@ func TestImportLegacyDatabaseSecretsInsertsBeforeRemoving(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"installation_secret_previous_until": "drop-in-expiry",
-		"encryption_key_previous_until":     "base-expiry",
+		"encryption_key_previous_until":      "base-expiry",
 	} {
 		if err := db.QueryRow(`SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&value); err != nil {
 			t.Fatalf("read imported %s: %v", name, err)

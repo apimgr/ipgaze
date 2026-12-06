@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/netutil"
 )
 
 func (s *Server) maintenanceExhaustedPath() string {
@@ -99,10 +101,15 @@ func (s *Server) notifyMaintenanceEvent(event, message string) {
 	if appName == "" {
 		appName = "IPGaze"
 	}
+	resolvedURL, _ := netutil.BuildStartupURL("")
+	fqdn := ""
+	if parsed, err := url.Parse(resolvedURL); err == nil && parsed != nil {
+		fqdn = parsed.Hostname()
+	}
 	if err := s.emailMgr.SendLocalizedTemplate("security_alert", operatorEmailLanguage(s.config), []string{s.config.Server.Contact.Admin.Email}, map[string]string{
 		"app_name": appName,
-		"app_url":  s.config.Server.BaseURL,
-		"fqdn":     s.config.Server.FQDN,
+		"app_url":  resolvedURL,
+		"fqdn":     fqdn,
 		"event":    event,
 		"ip":       "",
 		"message":  message,

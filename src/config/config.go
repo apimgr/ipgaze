@@ -638,11 +638,11 @@ func ResolveContactRoleForFQDN(cfg *AppConfig, role, fqdn string) ResolvedContac
 		return resolved
 	}
 	fqdn = strings.TrimSpace(fqdn)
-	if fqdn == "" && cfg != nil {
-		fqdn = strings.TrimSpace(cfg.Server.FQDN)
-	}
 	if fqdn != "" {
 		resolved.Email = "security@" + fqdn
+		return resolved
+	}
+	if cfg == nil {
 		return resolved
 	}
 	copy := *cfg
@@ -661,9 +661,6 @@ func ResolvePublicSecurityContact(cfg *AppConfig, fqdn string) string {
 		return email
 	}
 	fqdn = strings.TrimSpace(fqdn)
-	if fqdn == "" {
-		fqdn = strings.TrimSpace(cfg.Server.FQDN)
-	}
 	if fqdn == "" {
 		return ""
 	}

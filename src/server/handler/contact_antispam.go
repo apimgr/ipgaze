@@ -345,9 +345,6 @@ func contactLinkHostAllowed(host string, h *PagesHandler, r *http.Request) bool 
 		return true
 	}
 	domains := strings.Split(os.Getenv("DOMAIN"), ",")
-	if h.Config != nil && h.Config.Server.FQDN != "" {
-		domains = append(domains, h.Config.Server.FQDN)
-	}
 	for _, domain := range domains {
 		if strings.EqualFold(host, strings.TrimSpace(domain)) {
 			return true

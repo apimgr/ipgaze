@@ -1403,11 +1403,10 @@ func (s *Server) buildHandler() http.Handler {
 	// Wire the PGP keypair (AI.md PART 11 "GPG Keypair Management") into SpecialHandler
 	// so SecurityTxtHandler and PGPKeyHandler can serve it while the keypair exists.
 	if s.config != nil {
-		fqdn := strings.TrimSpace(s.config.Server.FQDN)
-		if fqdn == "" {
-			fqdn = netutil.GetFQDN()
+		s.SpecialHandler.SecurityContact = ""
+		s.SpecialHandler.SecurityContactResolver = func(r *http.Request) string {
+			return config.ResolvePublicSecurityContact(config.Get(), handler.RequestFQDN(r, s.SpecialHandler.Trust))
 		}
-		s.SpecialHandler.SecurityContact = config.ResolvePublicSecurityContact(s.config, fqdn)
 		s.SpecialHandler.SecurityReportURL = "https://github.com/apimgr/ipgaze/security/advisories/new"
 		s.SpecialHandler.PGPPublicKeyPath = filepath.Join(s.ConfigDir, "security", "pgp.pub.asc")
 	}
