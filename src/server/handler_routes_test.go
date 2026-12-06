@@ -632,7 +632,8 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 	}
 }
 
-func TestHomepageCommandShellQuotesRequestHost(t *testing.T) {
+func TestHomepageCommandRejectsMalformedRequestHost(t *testing.T) {
+	t.Setenv("DOMAIN", "example.test")
 	srv := testServer()
 	srv.Handler()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -641,7 +642,7 @@ func TestHomepageCommandShellQuotesRequestHost(t *testing.T) {
 	if appErr := srv.DefaultHandler(response, req); appErr != nil {
 		t.Fatalf("homepage handler returned an error: %v", appErr)
 	}
-	command := "curl -q -LSsf -4 " + shellQuote("http://"+req.Host)
+	command := "curl -q -LSsf -4 " + shellQuote("http://example.test")
 	if want := html.EscapeString(command); !strings.Contains(response.Body.String(), want) {
 		t.Fatalf("homepage command output does not contain shell-quoted %q", want)
 	}

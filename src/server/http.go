@@ -1364,7 +1364,7 @@ func (s *Server) buildHandler() http.Handler {
 
 	// Special files (PWA, robots, security)
 	if s.SpecialHandler == nil {
-		s.SpecialHandler = handler.NewSpecialHandler("")
+		s.SpecialHandler = handler.NewSpecialHandler()
 	}
 	s.SpecialHandler.BaseURLPath = s.BaseURL
 	// Embed the running build's commit into the service worker cache name
@@ -1390,13 +1390,6 @@ func (s *Server) buildHandler() http.Handler {
 	// Wire the PGP keypair (AI.md PART 11 "GPG Keypair Management") into SpecialHandler
 	// so SecurityTxtHandler and PGPKeyHandler can serve it while the keypair exists.
 	if s.config != nil {
-		site := strings.TrimSpace(s.config.Server.BaseURL)
-		if site == "" && strings.TrimSpace(s.config.Server.FQDN) != "" {
-			site = "https://" + strings.TrimSpace(s.config.Server.FQDN)
-		}
-		if site != "" {
-			s.SpecialHandler.OfficialSite = strings.TrimRight(site, "/")
-		}
 		fqdn := strings.TrimSpace(s.config.Server.FQDN)
 		if fqdn == "" {
 			fqdn = netutil.GetFQDN()

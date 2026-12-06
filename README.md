@@ -427,6 +427,9 @@ for `.txt`, `Accept: text/plain`, or a non-interactive client without an
 explicit `Accept` header. The root `/healthz` alias is disabled by default and
 can be enabled in `server.yml`.
 
+The public security contact file is served at `/.well-known/security.txt`; its
+absolute links use the resolved request host and trusted proxy protocol.
+
 The versioned API also provides `GET https://ifcfg.us/api/v1/server/contact` for the public
 report-form definition and `GET https://ifcfg.us/api/v1/server/auth/check` to validate an
 operator or owner Bearer token. Reports use a review-and-confirm submission

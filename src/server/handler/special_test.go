@@ -13,22 +13,8 @@ import (
 	"github.com/apimgr/ipgaze/src/swagger"
 )
 
-func TestNewSpecialHandler_Default(t *testing.T) {
-	h := NewSpecialHandler("")
-	if h.OfficialSite != "https://ifcfg.us" {
-		t.Errorf("OfficialSite = %q, want default https://ifcfg.us", h.OfficialSite)
-	}
-}
-
-func TestNewSpecialHandler_Custom(t *testing.T) {
-	h := NewSpecialHandler("https://example.com")
-	if h.OfficialSite != "https://example.com" {
-		t.Errorf("OfficialSite = %q, want %q", h.OfficialSite, "https://example.com")
-	}
-}
-
 func TestRobotsTxtHandler(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 	req := httptest.NewRequest(http.MethodGet, "/robots.txt", nil)
 	w := httptest.NewRecorder()
 
@@ -55,7 +41,7 @@ func TestRobotsTxtHandler(t *testing.T) {
 }
 
 func TestRobotsTxtHandlerUsesBaseURLPrefix(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 	h.BaseURLPath = "/myproject"
 	h.RobotsAllow = []string{"/", "/api"}
 	h.RobotsDeny = []string{"/server/private"}
@@ -78,9 +64,9 @@ func TestRobotsTxtHandlerUsesBaseURLPrefix(t *testing.T) {
 }
 
 func TestSecurityTxtHandler(t *testing.T) {
-	h := NewSpecialHandler("https://mysite.example")
+	h := NewSpecialHandler()
 	h.SecurityContact = "security@mysite.example"
-	req := httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://request.example/.well-known/security.txt", nil)
 	w := httptest.NewRecorder()
 
 	h.SecurityTxtHandler(w, req)
@@ -90,8 +76,8 @@ func TestSecurityTxtHandler(t *testing.T) {
 		t.Errorf("StatusCode = %d, want %d", res.StatusCode, http.StatusOK)
 	}
 	ct := res.Header.Get("Content-Type")
-	if ct != "text/plain" {
-		t.Errorf("Content-Type = %q, want %q", ct, "text/plain")
+	if ct != "text/plain; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want %q", ct, "text/plain; charset=utf-8")
 	}
 	body := w.Body.String()
 	if !strings.Contains(body, "Contact: mailto:") {
@@ -100,13 +86,19 @@ func TestSecurityTxtHandler(t *testing.T) {
 	if !strings.Contains(body, "Expires:") {
 		t.Errorf("body missing Expires field: %q", body)
 	}
-	if !strings.Contains(body, "https://mysite.example") {
-		t.Errorf("body missing canonical URL with OfficialSite: %q", body)
+	if !strings.Contains(body, "Canonical: https://request.example/.well-known/security.txt") {
+		t.Errorf("body missing request-resolved canonical URL: %q", body)
+	}
+	if strings.Contains(body, "reference-only.example") {
+		t.Errorf("security.txt used the cached reference-only site: %q", body)
+	}
+	if !strings.Contains(body, "Policy: https://request.example/server/security/policy") {
+		t.Errorf("body missing request-resolved policy URL: %q", body)
 	}
 }
 
 func TestSecurityTxtHandlerOmitsEmptySecurityContact(t *testing.T) {
-	h := NewSpecialHandler("https://mysite.example")
+	h := NewSpecialHandler()
 	w := httptest.NewRecorder()
 	h.SecurityTxtHandler(w, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
 	if strings.Contains(w.Body.String(), "Contact: mailto:") {
@@ -119,7 +111,7 @@ func TestSecurityTxtHandlerIncludesPGPFingerprintComment(t *testing.T) {
 	if err := os.WriteFile(keyPath, []byte("public key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := NewSpecialHandler("https://mysite.example")
+	h := NewSpecialHandler()
 	h.PGPPublicKeyPath = keyPath
 	h.PGPFingerprint = func() string { return strings.Repeat("a", 64) }
 	w := httptest.NewRecorder()
@@ -134,7 +126,7 @@ func TestSecurityTxtHandlerOmitsInvalidPGPFingerprint(t *testing.T) {
 	if err := os.WriteFile(keyPath, []byte("public key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h := NewSpecialHandler("https://mysite.example")
+	h := NewSpecialHandler()
 	h.PGPPublicKeyPath = keyPath
 	h.PGPFingerprint = func() string { return "invalid\nContact: mailto:attacker@example.test" }
 	w := httptest.NewRecorder()
@@ -145,7 +137,7 @@ func TestSecurityTxtHandlerOmitsInvalidPGPFingerprint(t *testing.T) {
 }
 
 func TestIsTorRequest(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 
 	// No onion address configured: never a Tor request.
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -172,7 +164,7 @@ func TestIsTorRequest(t *testing.T) {
 }
 
 func TestIsTorRequestUsesLiveTrustAddress(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 	h.Trust = netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
 	h.Trust.SetOnionAddress("generated.onion")
 	request := httptest.NewRequest(http.MethodGet, "http://generated.onion/.well-known/security.txt", nil)
@@ -182,7 +174,7 @@ func TestIsTorRequestUsesLiveTrustAddress(t *testing.T) {
 }
 
 func TestHasPGPKey(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 
 	// Disabled by default.
 	if h.hasPGPKey() {
@@ -215,7 +207,7 @@ func TestHasPGPKey(t *testing.T) {
 }
 
 func TestManifestHandler(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 	req := httptest.NewRequest(http.MethodGet, "/manifest.json", nil)
 	w := httptest.NewRecorder()
 
@@ -239,7 +231,7 @@ func TestManifestHandler(t *testing.T) {
 }
 
 func TestServiceWorkerHandler(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 	req := httptest.NewRequest(http.MethodGet, "/sw.js", nil)
 	w := httptest.NewRecorder()
 
@@ -265,7 +257,7 @@ func TestServiceWorkerHandler(t *testing.T) {
 // The emitted worker keeps navigation caches limited to explicitly public pages
 // and always synthesizes a translated offline response when no public copy exists.
 func TestServiceWorkerHandler_SpecContract(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 	req := httptest.NewRequest(http.MethodGet, "/sw.js", nil)
 	w := httptest.NewRecorder()
 
@@ -308,7 +300,7 @@ func TestServiceWorkerHandler_SpecContract(t *testing.T) {
 }
 
 func TestLLMsTxtHandler(t *testing.T) {
-	h := NewSpecialHandler("")
+	h := NewSpecialHandler()
 	req := httptest.NewRequest(http.MethodGet, "/.well-known/llms.txt", nil)
 	w := httptest.NewRecorder()
 

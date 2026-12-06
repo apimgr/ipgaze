@@ -495,6 +495,18 @@ func TestBuildURL_WithPort_IncludedInOutput(t *testing.T) {
 	}
 }
 
+func TestBuildURLBracketsIPv6Host(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "203.0.113.8:12345"
+	r.Host = "[2001:4860:4860::8888]:8080"
+
+	if got, want := BuildURL(r, tr, "/ip"), "http://[2001:4860:4860::8888]:8080/ip"; got != want {
+		t.Fatalf("BuildURL() = %q, want %q", got, want)
+	}
+}
+
 func TestBuildURL_ConfiguredBaseURLPath(t *testing.T) {
 	tr := NewTrustResolver(testTrustCfg(), "")
 	tr.SetBaseURLPath("/myproject/")
@@ -503,6 +515,55 @@ func TestBuildURL_ConfiguredBaseURLPath(t *testing.T) {
 	r.Host = "example.com"
 	if got, want := BuildURL(r, tr, "/server/healthz"), "http://example.com/myproject/server/healthz"; got != want {
 		t.Errorf("BuildURL() = %q, want %q", got, want)
+	}
+}
+
+func TestBuildURLUsesPrimaryDomainForUnlistedHost(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com,api.example.com")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "203.0.113.8:12345"
+	r.Host = "attacker.example.net"
+
+	if got, want := BuildURL(r, tr, "/security.txt"), "http://example.com/security.txt"; got != want {
+		t.Fatalf("BuildURL() = %q, want %q", got, want)
+	}
+}
+
+func TestBuildURLAllowsInferredDomainSubdomain(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "203.0.113.8:12345"
+	r.Host = "me.example.com"
+
+	if got, want := BuildURL(r, tr, "/ip"), "http://me.example.com/ip"; got != want {
+		t.Fatalf("BuildURL() = %q, want %q", got, want)
+	}
+}
+
+func TestBuildURLRejectsMalformedHost(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "203.0.113.8:12345"
+	r.Host = "attacker.example.com/path"
+
+	if got, want := BuildURL(r, tr, "/ip"), "http://example.com/ip"; got != want {
+		t.Fatalf("BuildURL() = %q, want %q", got, want)
+	}
+}
+
+func TestBuildURLUsesValidatedTrustedProxyHost(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Host = "internal"
+	r.Header.Set("X-Forwarded-Host", "public.example.net")
+
+	if got, want := BuildURL(r, tr, "/ip"), "http://public.example.net/ip"; got != want {
+		t.Fatalf("BuildURL() = %q, want %q", got, want)
 	}
 }
 

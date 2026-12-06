@@ -24,7 +24,6 @@ import (
 
 // SpecialHandler handles special file routes (robots.txt, security.txt, etc.)
 type SpecialHandler struct {
-	OfficialSite string
 	// OnionAddress is the live .onion hostname published by the Tor manager (AI.md PART 12).
 	// When non-empty, SecurityTxtHandler serves the Tor variant for matching requests.
 	OnionAddress string
@@ -76,15 +75,10 @@ type SpecialHandler struct {
 	APIV1Routes []swagger.Route
 }
 
-// NewSpecialHandler creates a new SpecialHandler
-func NewSpecialHandler(officialSite string) *SpecialHandler {
-	site := officialSite
-	if site == "" {
-		site = "https://ifcfg.us"
-	}
+// NewSpecialHandler creates a new SpecialHandler.
+func NewSpecialHandler() *SpecialHandler {
 	return &SpecialHandler{
-		OfficialSite: site,
-		RobotsAllow:  []string{"/", "/api"},
+		RobotsAllow: []string{"/", "/api"},
 	}
 }
 
@@ -171,48 +165,62 @@ func (h *SpecialHandler) PGPKeyAvailable() bool {
 // FQDN appears, Preferred-Languages is omitted, and server.tor.contact_email is used if set.
 // The Encryption: line (AI.md PART 11) is emitted while a project PGP keypair exists.
 func (h *SpecialHandler) SecurityTxtHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/plain")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	expires := time.Now().UTC().AddDate(1, 0, 0).Format("2006-01-02T15:04:05.000Z")
 	if h.isTorRequest(r) {
 		// Tor variant: all URLs use the onion address, no clearnet FQDN (AI.md PART 12).
-		base := "http://" + h.OnionAddress
+		base := strings.TrimRight(netutil.BuildURL(r, h.Trust, ""), "/")
 		if !h.ContactFormDisabled {
 			if securityID, err := h.currentSecurityID(); err == nil && securityID != "" {
-				_, _ = fmt.Fprintln(w, "Contact: "+base+"/server/contact?security_id="+securityID)
+				if base != "" {
+					_, _ = fmt.Fprintln(w, "Contact: "+base+"/server/contact?security_id="+securityID)
+				}
 			}
 		}
 		if h.TorContactEmail != "" {
 			_, _ = fmt.Fprintln(w, "Contact: mailto:"+h.TorContactEmail)
 		}
 		_, _ = fmt.Fprintln(w, "Expires: "+expires)
-		_, _ = fmt.Fprintln(w, "Policy: "+base+"/server/security")
-		if h.hasPGPKey() {
+		if base != "" {
+			_, _ = fmt.Fprintln(w, "Policy: "+base+"/server/security/policy")
+		}
+		if h.hasPGPKey() && base != "" {
 			_, _ = fmt.Fprintln(w, "Encryption: "+base+"/.well-known/pgp-key.asc")
 			h.writePGPFingerprintComment(w)
 		}
-		_, _ = fmt.Fprintln(w, "Canonical: "+base+"/.well-known/security.txt")
+		if base != "" {
+			_, _ = fmt.Fprintln(w, "Canonical: "+base+"/.well-known/security.txt")
+		}
 		return
 	}
 	contact := h.SecurityContact
+	base := strings.TrimRight(netutil.BuildURL(r, h.Trust, ""), "/")
 	if h.SecurityReportURL != "" {
 		_, _ = fmt.Fprintln(w, "Contact: "+h.SecurityReportURL)
 	}
 	if !h.ContactFormDisabled {
 		if securityID, err := h.currentSecurityID(); err == nil && securityID != "" {
-			_, _ = fmt.Fprintf(w, "Contact: %s/server/contact?security_id=%s\n", h.OfficialSite, securityID)
+			if base != "" {
+				_, _ = fmt.Fprintf(w, "Contact: %s/server/contact?security_id=%s\n", base, securityID)
+			}
 		}
 	}
 	if contact != "" {
 		_, _ = fmt.Fprintln(w, "Contact: mailto:"+contact)
 	}
 	_, _ = fmt.Fprintln(w, "Expires: "+expires)
-	if h.hasPGPKey() {
-		_, _ = fmt.Fprintf(w, "Encryption: %s/.well-known/pgp-key.asc\n", h.OfficialSite)
+	if base != "" {
+		_, _ = fmt.Fprintln(w, "Policy: "+base+"/server/security/policy")
+	}
+	if h.hasPGPKey() && base != "" {
+		_, _ = fmt.Fprintf(w, "Encryption: %s/.well-known/pgp-key.asc\n", base)
 		h.writePGPFingerprintComment(w)
 	}
 	_, _ = fmt.Fprintln(w, "Preferred-Languages: en")
-	_, _ = fmt.Fprintf(w, "Canonical: %s/.well-known/security.txt\n", h.OfficialSite)
+	if base != "" {
+		_, _ = fmt.Fprintln(w, "Canonical: "+base+"/.well-known/security.txt")
+	}
 }
 
 func (h *SpecialHandler) writePGPFingerprintComment(w http.ResponseWriter) {

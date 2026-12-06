@@ -222,6 +222,7 @@ lookup only and do not change the canonical or echoip contracts.
 | `GET` | `/feed.xml` | None | Serve the Atom feed; IPGaze returns a valid empty feed because it has no public item collection. |
 | `GET` | `/rss.xml` | None | Serve the RSS feed; IPGaze returns a valid empty feed because it has no public item collection. |
 | `GET` | `/favicon.ico` | None | Serve the embedded or configured browser icon. |
+| `GET` | `/.well-known/security.txt` | None | Publish security reporting contacts, disclosure policy, and request-resolved canonical links. |
 | `GET` | `/.well-known/llms.txt` | None | Serve the generated AI agent discovery document. |
 | `GET` | `/llms.txt` | None | Alias for the generated AI agent discovery document. |
 | `GET` | `/server/docs/swagger/theme.css` | None | Serve the Swagger UI theme stylesheet. |

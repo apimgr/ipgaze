@@ -44,14 +44,14 @@ var alwaysTrustedCIDRs = func() []*net.IPNet {
 //  5. "http" default
 func getProto(r *http.Request, trusted bool) string {
 	if trusted {
-		if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
-			return strings.ToLower(v)
+		if v := firstHeaderValue(r.Header.Get("X-Forwarded-Proto")); v == "http" || v == "https" {
+			return v
 		}
 		if v := r.Header.Get("X-Forwarded-Ssl"); strings.ToLower(v) == "on" {
 			return "https"
 		}
-		if v := r.Header.Get("X-Url-Scheme"); v != "" {
-			return strings.ToLower(v)
+		if v := firstHeaderValue(r.Header.Get("X-Url-Scheme")); v == "http" || v == "https" {
+			return v
 		}
 	}
 	if r.TLS != nil {
@@ -69,11 +69,13 @@ func getProto(r *http.Request, trusted bool) string {
 //  3. "" (fall through to proto default)
 func getPort(r *http.Request, trusted bool) string {
 	if trusted {
-		if v := strings.TrimSpace(r.Header.Get("X-Forwarded-Port")); v != "" {
-			if v != "80" && v != "443" {
-				return v
+		if v := firstHeaderValue(r.Header.Get("X-Forwarded-Port")); v != "" {
+			if port, ok := validatedPort(v); ok && port != "80" && port != "443" {
+				return port
 			}
-			return ""
+			if v == "80" || v == "443" {
+				return ""
+			}
 		}
 	}
 	host := r.Host
@@ -81,8 +83,8 @@ func getPort(r *http.Request, trusted bool) string {
 		host = r.URL.Host
 	}
 	if _, port, err := net.SplitHostPort(host); err == nil {
-		if port != "80" && port != "443" {
-			return port
+		if validated, ok := validatedPort(port); ok && validated != "80" && validated != "443" {
+			return validated
 		}
 	}
 	return ""
@@ -494,40 +496,158 @@ func getURLVars(r *http.Request, tr *TrustResolver) (proto, fqdn, port string) {
 
 	proto = getProto(r, trusted)
 
-	if trusted {
-		// When peer is trusted, proxy FQDN headers take highest priority.
-		// getHostFromRequest checks X-Forwarded-Host → X-Real-Host → X-Original-Host → r.Host.
-		fqdn = getHostFromRequest(r)
-	} else {
-		// When peer is not trusted, use r.Host directly — what the client sent.
-		host := r.Host
-		if host == "" {
-			host = r.URL.Host
-		}
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			fqdn = h
-		} else {
-			fqdn = host
-		}
-	}
-
-	if fqdn == "" {
-		// Fall back to DOMAIN env var, then server-level host discovery.
-		if domain := os.Getenv("DOMAIN"); domain != "" {
-			if idx := strings.IndexByte(domain, ','); idx > 0 {
-				fqdn = strings.TrimSpace(domain[:idx])
-			} else {
-				fqdn = strings.TrimSpace(domain)
-			}
-		}
-	}
-	if fqdn == "" {
-		fqdn = getFQDN()
-	}
+	fqdn = resolveRequestHost(r, trusted)
 
 	port = getPort(r, trusted)
 
 	return proto, fqdn, port
+}
+
+func resolveRequestHost(r *http.Request, trusted bool) string {
+	if trusted {
+		for _, name := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
+			if host, ok := validatedRequestHost(firstHeaderValue(r.Header.Get(name))); ok {
+				return host
+			}
+		}
+	}
+	requestHost := r.Host
+	if requestHost == "" {
+		requestHost = r.URL.Host
+	}
+	if host, ok := validatedRequestHost(requestHost); ok && requestHostAllowed(host) {
+		return host
+	}
+	if host := primaryConfiguredDomain(); host != "" {
+		return host
+	}
+	if host, ok := ResolveStartupFQDN(); ok {
+		if validated, valid := validatedRequestHost(host); valid {
+			return validated
+		}
+	}
+	return ""
+}
+
+func firstHeaderValue(value string) string {
+	if index := strings.IndexByte(value, ','); index >= 0 {
+		value = value[:index]
+	}
+	return strings.ToLower(strings.TrimSpace(value))
+}
+
+func validatedRequestHost(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.ContainsAny(value, " /\\?#@\r\n\t") {
+		return "", false
+	}
+	host := value
+	if strings.HasPrefix(value, "[") {
+		end := strings.IndexByte(value, ']')
+		if end < 0 {
+			return "", false
+		}
+		host = value[1:end]
+		rest := value[end+1:]
+		if rest != "" {
+			if !strings.HasPrefix(rest, ":") {
+				return "", false
+			}
+			if _, ok := validatedPort(strings.TrimPrefix(rest, ":")); !ok {
+				return "", false
+			}
+		}
+		if ip := net.ParseIP(host); ip == nil || ip.To4() != nil {
+			return "", false
+		}
+		return strings.ToLower(host), true
+	}
+	if strings.Count(value, ":") > 1 {
+		if ip := net.ParseIP(value); ip == nil || ip.To4() != nil {
+			return "", false
+		}
+		return strings.ToLower(value), true
+	}
+	if strings.Contains(value, ":") {
+		parts := strings.SplitN(value, ":", 2)
+		if _, ok := validatedPort(parts[1]); !ok {
+			return "", false
+		}
+		host = parts[0]
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if ip := net.ParseIP(host); ip != nil {
+		return host, true
+	}
+	if len(host) == 0 || len(host) > 253 {
+		return "", false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", false
+		}
+		for _, char := range label {
+			if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' {
+				return "", false
+			}
+		}
+	}
+	return host, true
+}
+
+func validatedPort(value string) (string, bool) {
+	port, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || port < 1 || port > 65535 {
+		return "", false
+	}
+	return strconv.Itoa(port), true
+}
+
+func primaryConfiguredDomain() string {
+	for _, value := range strings.Split(os.Getenv("DOMAIN"), ",") {
+		if host, ok := validatedRequestHost(strings.TrimSpace(value)); ok {
+			return host
+		}
+	}
+	return ""
+}
+
+func requestHostAllowed(host string) bool {
+	var domains []string
+	for _, value := range strings.Split(os.Getenv("DOMAIN"), ",") {
+		if domain, ok := validatedRequestHost(strings.TrimSpace(value)); ok {
+			domains = append(domains, domain)
+			if host == domain {
+				return true
+			}
+		}
+	}
+	if len(domains) == 0 {
+		return true
+	}
+	base := extractBaseDomain(domains[0])
+	if base == "" {
+		labels := strings.Split(domains[0], ".")
+		if len(labels) >= 2 {
+			base = strings.Join(labels[len(labels)-2:], ".")
+		}
+	}
+	if base == "" {
+		return false
+	}
+	for _, domain := range domains[1:] {
+		domainBase := extractBaseDomain(domain)
+		if domainBase == "" {
+			labels := strings.Split(domain, ".")
+			if len(labels) >= 2 {
+				domainBase = strings.Join(labels[len(labels)-2:], ".")
+			}
+		}
+		if domainBase != base {
+			return false
+		}
+	}
+	return host == base || strings.HasSuffix(host, "."+base)
 }
 
 // BuildURL constructs the full canonical URL for the given path.
@@ -537,12 +657,19 @@ func BuildURL(r *http.Request, tr *TrustResolver, path string) string {
 	if strings.TrimSpace(fqdn) == "" {
 		return ""
 	}
+	authority := fqdn
+	if ip := net.ParseIP(fqdn); ip != nil && strings.Contains(fqdn, ":") {
+		authority = "[" + fqdn + "]"
+	}
+	if port != "" {
+		authority = net.JoinHostPort(fqdn, port)
+	}
 	prefix := BaseURLPath(r, tr)
 	if prefix != "/" && path != prefix && !strings.HasPrefix(path, prefix+"/") {
 		path = prefix + "/" + strings.TrimLeft(path, "/")
 	}
 	if port == "" {
-		return fmt.Sprintf("%s://%s%s", proto, fqdn, path)
+		return fmt.Sprintf("%s://%s%s", proto, authority, path)
 	}
-	return fmt.Sprintf("%s://%s:%s%s", proto, fqdn, port, path)
+	return fmt.Sprintf("%s://%s%s", proto, authority, path)
 }
