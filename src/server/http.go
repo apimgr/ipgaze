@@ -166,6 +166,7 @@ type Server struct {
 	// publicIP is the cached external public IP of this server, refreshed every 12h
 	// by the public_ip_refresh scheduler task (AI.md PART 18).
 	publicIP   string
+	publicIPv6 string
 	publicIPMu sync.RWMutex
 	// logManager writes to per-category log files (AI.md PART 11).
 	logManager   *applog.Manager
@@ -357,9 +358,22 @@ func (s *Server) ReloadRuntimeConfig(cfg *config.AppConfig, baseURL string) {
 // SetPublicIP stores the server's cached external public IP.
 // Called by the public_ip_refresh scheduler task (AI.md PART 18).
 func (s *Server) SetPublicIP(ip string) {
+	s.SetPublicIPs(ip, s.PublicIPv6())
+}
+
+// SetPublicIPs stores the most recently discovered address of each family.
+func (s *Server) SetPublicIPs(ipv4, ipv6 string) {
 	s.publicIPMu.Lock()
-	s.publicIP = ip
+	s.publicIP = ""
+	s.publicIPv6 = ""
+	if parsed := net.ParseIP(ipv4); parsed != nil && parsed.To4() != nil {
+		s.publicIP = parsed.String()
+	}
+	if parsed := net.ParseIP(ipv6); parsed != nil && parsed.To4() == nil {
+		s.publicIPv6 = parsed.String()
+	}
 	s.publicIPMu.Unlock()
+	netutil.SetPublicIPAddresses(ipv4, ipv6)
 }
 
 // PublicIP returns the cached external public IP of this server.
@@ -369,14 +383,27 @@ func (s *Server) PublicIP() string {
 	return s.publicIP
 }
 
+// PublicIPv6 returns the cached external IPv6 address of this server.
+func (s *Server) PublicIPv6() string {
+	s.publicIPMu.RLock()
+	defer s.publicIPMu.RUnlock()
+	return s.publicIPv6
+}
+
 // RefreshPublicIP fetches the server's external public IP and caches it.
 // Used as the task body for the public_ip_refresh scheduler task (AI.md PART 18).
 func (s *Server) RefreshPublicIP() error {
-	ip, err := netutil.FetchPublicIP()
+	ipv4, ipv6, err := netutil.FetchPublicIPs()
 	if err != nil {
 		return err
 	}
-	s.SetPublicIP(ip)
+	if ipv4 == "" {
+		ipv4 = s.PublicIP()
+	}
+	if ipv6 == "" {
+		ipv6 = s.PublicIPv6()
+	}
+	s.SetPublicIPs(ipv4, ipv6)
 	return nil
 }
 

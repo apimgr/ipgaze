@@ -2446,7 +2446,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					log.Printf("scheduler: public_ip_refresh failed: %v", err)
 					return err
 				}
-				log.Printf("DEBUG scheduler: public_ip_refresh: server public IP is %s", srv.PublicIP())
+				log.Printf("DEBUG scheduler: public_ip_refresh: server public IPv4 is %s, IPv6 is %s", srv.PublicIP(), srv.PublicIPv6())
 				return nil
 			},
 		}); err != nil {

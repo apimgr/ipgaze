@@ -255,8 +255,10 @@ func TestFetchPublicIPFallsThroughToFirst200BareAddress(t *testing.T) {
 		body   string
 	}{
 		{status: http.StatusForbidden, body: "automated clients denied"},
+		{status: http.StatusOK, body: "2001:4860:4860::8888"},
+		{status: http.StatusOK, body: "127.0.0.1"},
 		{status: http.StatusOK, body: "not an address"},
-		{status: http.StatusOK, body: "198.51.100.42\n"},
+		{status: http.StatusOK, body: "8.8.8.8\n"},
 	}
 	var index int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -267,16 +269,37 @@ func TestFetchPublicIPFallsThroughToFirst200BareAddress(t *testing.T) {
 	}))
 	defer server.Close()
 
-	sources := []string{server.URL + "/first", server.URL + "/second", server.URL + "/third"}
-	got, err := fetchPublicIP(server.Client(), sources)
+	sources := []string{server.URL + "/first", server.URL + "/second", server.URL + "/third", server.URL + "/fourth", server.URL + "/fifth"}
+	got, err := fetchPublicIP(server.Client(), sources, 4)
 	if err != nil {
 		t.Fatalf("fetchPublicIP() error = %v", err)
 	}
-	if got != "198.51.100.42" {
-		t.Fatalf("fetchPublicIP() = %q, want %q", got, "198.51.100.42")
+	if got != "8.8.8.8" {
+		t.Fatalf("fetchPublicIP() = %q, want %q", got, "8.8.8.8")
 	}
 	if index != len(responses) {
 		t.Fatalf("queried %d sources, want %d", index, len(responses))
+	}
+}
+
+func TestFetchPublicIPv6UsesIPv6Endpoint(t *testing.T) {
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("2001:4860:4860::8888\n"))
+	}))
+	server.Listener = listener
+	server.Start()
+	defer server.Close()
+
+	ip, err := fetchPublicIP(server.Client(), []string{server.URL}, 6)
+	if err != nil {
+		t.Fatalf("fetchPublicIP() error = %v", err)
+	}
+	if ip != "2001:4860:4860::8888" {
+		t.Fatalf("fetchPublicIP() = %q, want %q", ip, "2001:4860:4860::8888")
 	}
 }
 

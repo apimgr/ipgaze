@@ -917,6 +917,8 @@ func TestIPLookupOrNotFoundUncoveredBranches(t *testing.T) {
 
 func TestServerLogManagerAndPublicIPSetters(t *testing.T) {
 	s := testServer()
+	oldIPv4, oldIPv6 := netutil.PublicIPAddresses()
+	t.Cleanup(func() { netutil.SetPublicIPAddresses(oldIPv4, oldIPv6) })
 
 	// SetLogManager stores the manager (nil is a valid, no-op value).
 	s.SetLogManager(nil)
@@ -928,6 +930,13 @@ func TestServerLogManagerAndPublicIPSetters(t *testing.T) {
 	s.SetPublicIP("203.0.113.5")
 	if got := s.PublicIP(); got != "203.0.113.5" {
 		t.Errorf("PublicIP() = %q, want %q", got, "203.0.113.5")
+	}
+	s.SetPublicIPs("203.0.113.6", "2001:db8::6")
+	if got := s.PublicIP(); got != "203.0.113.6" {
+		t.Errorf("PublicIP() after SetPublicIPs = %q, want %q", got, "203.0.113.6")
+	}
+	if got := s.PublicIPv6(); got != "2001:db8::6" {
+		t.Errorf("PublicIPv6() = %q, want %q", got, "2001:db8::6")
 	}
 }
 

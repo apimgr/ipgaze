@@ -243,6 +243,9 @@ func formatURL(scheme, host, port string) string {
 
 // getGlobalIPv6 returns the first global unicast IPv6 address of this host, or empty string.
 func getGlobalIPv6() string {
+	if _, ipv6 := PublicIPAddresses(); ipv6 != "" {
+		return ipv6
+	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
@@ -276,6 +279,9 @@ func getGlobalIPv6() string {
 
 // getGlobalIPv4 returns the first global unicast IPv4 address of this host, or empty string.
 func getGlobalIPv4() string {
+	if ipv4, _ := PublicIPAddresses(); ipv4 != "" {
+		return ipv4
+	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""

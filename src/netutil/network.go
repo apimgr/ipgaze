@@ -1,14 +1,17 @@
 package netutil
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/sourcehealth"
@@ -121,6 +124,33 @@ var publicIPSources = []string{
 	"http://checkip.amazonaws.com",
 }
 
+var publicIPCache struct {
+	sync.RWMutex
+	ipv4 string
+	ipv6 string
+}
+
+// PublicIPAddresses returns the last successfully discovered address of each family.
+func PublicIPAddresses() (ipv4, ipv6 string) {
+	publicIPCache.RLock()
+	defer publicIPCache.RUnlock()
+	return publicIPCache.ipv4, publicIPCache.ipv6
+}
+
+// SetPublicIPAddresses replaces the cached addresses with valid family matches.
+func SetPublicIPAddresses(ipv4, ipv6 string) {
+	publicIPCache.Lock()
+	defer publicIPCache.Unlock()
+	publicIPCache.ipv4 = ""
+	publicIPCache.ipv6 = ""
+	if parsed := net.ParseIP(ipv4); parsed != nil && parsed.To4() != nil {
+		publicIPCache.ipv4 = parsed.String()
+	}
+	if parsed := net.ParseIP(ipv6); parsed != nil && parsed.To4() == nil {
+		publicIPCache.ipv6 = parsed.String()
+	}
+}
+
 // PublicIPSourceURLs returns the built-in public-IP lookup endpoints for
 // operational checks without exposing the mutable internal slice.
 func PublicIPSourceURLs() []string {
@@ -132,14 +162,41 @@ func PublicIPSourceURLs() []string {
 // response or an error if all sources fail. Used by the public_ip_refresh
 // scheduler task (AI.md PART 18).
 func FetchPublicIP() (string, error) {
-	return fetchPublicIP(tor.NewHTTPClient(10*time.Second), publicIPSources)
+	return fetchPublicIP(tor.NewHTTPClient(10*time.Second), publicIPSources, 4)
 }
 
-func fetchPublicIP(client *http.Client, sources []string) (string, error) {
+// FetchPublicIPs queries the ordered services independently over IPv4 and
+// IPv6. Local global-unicast IPv6 is the fallback when external IPv6 lookup
+// fails, as required for hosts without a reachable IPv6 echo service.
+func FetchPublicIPs() (string, string, error) {
+	client := tor.NewHTTPClient(10 * time.Second)
+	ipv4, err4 := fetchPublicIP(client, publicIPSources, 4)
+	ipv6, err6 := fetchPublicIP(client, publicIPSources, 6)
+	if err6 != nil {
+		ipv6 = getGlobalIPv6()
+	}
+	if ipv4 == "" && ipv6 == "" {
+		return "", "", fmt.Errorf("FetchPublicIPs: IPv4 lookup: %v; IPv6 lookup: %w", err4, err6)
+	}
+	return ipv4, ipv6, nil
+}
+
+func fetchPublicIP(client *http.Client, sources []string, family int) (string, error) {
 	var lastErr error
 	for index, src := range sources {
 		id := fmt.Sprintf("public_ip_%d", index+1)
-		resp, err := client.Get(src)
+		requestURL, host, err := publicIPSourceURL(src, family)
+		if err != nil {
+			lastErr = fmt.Errorf("source %s: resolve IPv%d endpoint: %w", src, family, err)
+			continue
+		}
+		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, requestURL.String(), nil)
+		if err != nil {
+			lastErr = fmt.Errorf("source %s: create request: %w", src, err)
+			continue
+		}
+		request.Host = host
+		resp, err := client.Do(request)
 		if err != nil {
 			lastErr = err
 			continue
@@ -158,16 +215,46 @@ func fetchPublicIP(client *http.Client, sources []string) (string, error) {
 			continue
 		}
 		ip := strings.TrimSpace(string(body))
-		if parsed := net.ParseIP(ip); parsed != nil {
+		if parsed := net.ParseIP(ip); parsed != nil && parsed.IsGlobalUnicast() && isPublicIP(parsed) && ((family == 4 && parsed.To4() != nil) || (family == 6 && parsed.To4() == nil)) {
 			sourcehealth.Clear(id)
 			return ip, nil
 		}
-		lastErr = fmt.Errorf("source %s: invalid IP %q", src, ip)
+		lastErr = fmt.Errorf("source %s: invalid IPv%d address %q", src, family, ip)
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no public IP sources configured")
 	}
 	return "", fmt.Errorf("FetchPublicIP: all sources failed: %w", lastErr)
+}
+
+func publicIPSourceURL(source string, family int) (*url.URL, string, error) {
+	u, err := url.Parse(source)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, "", fmt.Errorf("invalid source URL")
+	}
+	host := u.Host
+	network := map[int]string{4: "ip4", 6: "ip6"}[family]
+	if network == "" {
+		return nil, "", fmt.Errorf("unsupported IP family %d", family)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, network, u.Hostname())
+	if err != nil {
+		return nil, "", err
+	}
+	if len(ips) == 0 {
+		return nil, "", fmt.Errorf("no IPv%d endpoint address", family)
+	}
+	address := ips[0].String()
+	if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort(address, port)
+	} else if family == 6 {
+		u.Host = "[" + address + "]"
+	} else {
+		u.Host = address
+	}
+	return u, host, nil
 }
 
 // PublicIPHealthStatus reports a cached permanent failure for one echo source.
