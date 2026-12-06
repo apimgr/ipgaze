@@ -2649,7 +2649,17 @@ func TestMigrateLegacyKeysKeepsNewValuesAndBacksUpOriginal(t *testing.T) {
 func TestImportLegacyDatabaseSecretsInsertsBeforeRemoving(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  security:\n    installation_secret: legacy-secret\n"), 0o600); err != nil {
+	base := []byte("# keep base comment\nserver:\n  port: \"6553\"\n  security:\n    installation_secret: base-secret\n    encryption_key_previous_expires: base-expiry\n")
+	if err := os.WriteFile(path, base, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropInDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropInDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dropInPath := filepath.Join(dropInDir, "90-legacy.yml")
+	dropIn := []byte("# keep drop-in comment\nserver:\n  security:\n    installation_secret: drop-in-secret\n    installation_secret_previous_expires: drop-in-expiry\n")
+	if err := os.WriteFile(dropInPath, dropIn, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("sqlite", filepath.Join(dir, "test.db"))
@@ -2671,15 +2681,38 @@ func TestImportLegacyDatabaseSecretsInsertsBeforeRemoving(t *testing.T) {
 	if err := db.QueryRow(`SELECT value FROM app_secrets WHERE name = 'installation_secret'`).Scan(&value); err != nil {
 		t.Fatal(err)
 	}
-	if value != "legacy-secret" {
-		t.Fatalf("imported value = %q, want legacy secret", value)
+	if value != "drop-in-secret" {
+		t.Fatalf("imported value = %q, want highest-priority drop-in secret", value)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	for name, want := range map[string]string{
+		"installation_secret_previous_until": "drop-in-expiry",
+		"encryption_key_previous_until":     "base-expiry",
+	} {
+		if err := db.QueryRow(`SELECT value FROM app_secrets WHERE name = ?`, name).Scan(&value); err != nil {
+			t.Fatalf("read imported %s: %v", name, err)
+		}
+		if value != want {
+			t.Errorf("imported %s = %q, want %q", name, value, want)
+		}
 	}
-	if strings.Contains(string(data), "legacy-secret") {
-		t.Fatalf("legacy secret remains in config: %s", data)
+	for path, original := range map[string][]byte{path: base, dropInPath: dropIn} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "secret:") || strings.Contains(string(data), "previous_expires") {
+			t.Errorf("legacy secrets remain in %s: %s", path, data)
+		}
+		if !strings.Contains(string(data), "keep") || !strings.Contains(string(data), "6553") && path == filepath.Join(dir, "server.yml") {
+			t.Errorf("unrelated configuration content changed in %s: %s", path, data)
+		}
+		backup, err := os.ReadFile(path + ".bak")
+		if err != nil {
+			t.Fatalf("read source backup %s: %v", path, err)
+		}
+		if !bytes.Equal(backup, original) {
+			t.Errorf("backup for %s differs from the original source", path)
+		}
 	}
 }
 
