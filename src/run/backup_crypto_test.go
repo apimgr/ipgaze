@@ -4,14 +4,19 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/pgp"
+	"github.com/apimgr/ipgaze/src/security"
 	"gopkg.in/yaml.v3"
 )
 
@@ -975,6 +980,151 @@ func TestRestoreBackupOperatorTokenPreservesOtherSecrets(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("restored secrets.yml permissions = %#o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestBackupKeyMaterialMismatches(t *testing.T) {
+	archiveSecret := bytes.Repeat([]byte{1}, 32)
+	liveSecret := bytes.Repeat([]byte{1}, 32)
+	tests := []struct {
+		name           string
+		archiveSecret  []byte
+		liveSecret     []byte
+		archivePGP     string
+		livePGP        string
+		wantMismatches []string
+	}{
+		{name: "matching key material", archiveSecret: archiveSecret, liveSecret: liveSecret, archivePGP: "abcd", livePGP: "ABCD"},
+		{name: "installation secret mismatch", archiveSecret: archiveSecret, liveSecret: bytes.Repeat([]byte{2}, 32), archivePGP: "abcd", livePGP: "abcd", wantMismatches: []string{"installation_secret"}},
+		{name: "PGP fingerprint mismatch", archiveSecret: archiveSecret, liveSecret: liveSecret, archivePGP: "abcd", livePGP: "ef01", wantMismatches: []string{"pgp_fingerprint"}},
+		{name: "both differ", archiveSecret: archiveSecret, liveSecret: bytes.Repeat([]byte{2}, 32), archivePGP: "abcd", livePGP: "ef01", wantMismatches: []string{"installation_secret", "pgp_fingerprint"}},
+		{name: "missing live secret", archiveSecret: archiveSecret, archivePGP: "abcd", livePGP: "abcd", wantMismatches: []string{"installation_secret"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := backupKeyMaterialMismatches(test.archiveSecret, test.liveSecret, test.archivePGP, test.livePGP)
+			if !reflect.DeepEqual(got, test.wantMismatches) {
+				t.Fatalf("backupKeyMaterialMismatches() = %v, want %v", got, test.wantMismatches)
+			}
+		})
+	}
+}
+
+func TestRemoteBackupKeyMaterialMismatchesChecksFreshRemoteSecret(t *testing.T) {
+	archiveSecret := bytes.Repeat([]byte{1}, 32)
+	archiveConfig := t.TempDir()
+	archiveSecretsPath := filepath.Join(t.TempDir(), "app_secrets.json")
+	archiveSecrets, err := json.Marshal([]backupSecretRecord{{
+		Name:      string(security.SecretInstallationSecret),
+		Value:     base64.StdEncoding.EncodeToString(archiveSecret),
+		UpdatedAt: "2026-01-01T00:00:00Z",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archiveSecretsPath, archiveSecrets, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	liveDB := openTestDB(t)
+	if err := importBackupAppSecrets(liveDB, []backupSecretRecord{{
+		Name:      string(security.SecretInstallationSecret),
+		Value:     base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 32)),
+		UpdatedAt: "2026-01-01T00:00:00Z",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	mismatches, present, err := remoteBackupKeyMaterialMismatches(liveDB, archiveConfig, archiveSecretsPath)
+	if err != nil {
+		t.Fatalf("remoteBackupKeyMaterialMismatches: %v", err)
+	}
+	if !present || !reflect.DeepEqual(mismatches, []string{"installation_secret"}) {
+		t.Fatalf("remote key comparison = %v, %t; want installation_secret mismatch, true", mismatches, present)
+	}
+
+	emptyDB := openTestDB(t)
+	mismatches, present, err = remoteBackupKeyMaterialMismatches(emptyDB, archiveConfig, archiveSecretsPath)
+	if err != nil {
+		t.Fatalf("remoteBackupKeyMaterialMismatches without live key material: %v", err)
+	}
+	if present || len(mismatches) != 0 {
+		t.Fatalf("empty remote key comparison = %v, %t; want no mismatch and no live key material", mismatches, present)
+	}
+
+	archiveKey, err := pgp.Generate("ipgaze", "security@example.com")
+	if err != nil {
+		t.Fatalf("generate archived PGP key: %v", err)
+	}
+	archiveSecurityDir := filepath.Join(archiveConfig, "security")
+	if err := os.MkdirAll(archiveSecurityDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archiveSecurityDir, "pgp.pub.asc"), []byte(archiveKey.PublicArmor), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pgpDB := openTestDB(t)
+	if err := importBackupAppSecrets(pgpDB, []backupSecretRecord{{
+		Name:      string(security.SecretInstallationSecret),
+		Value:     base64.StdEncoding.EncodeToString(archiveSecret),
+		UpdatedAt: "2026-01-01T00:00:00Z",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgp.InsertRecord(pgpDB, "live-pgp-fingerprint", time.Now(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	mismatches, present, err = remoteBackupKeyMaterialMismatches(pgpDB, archiveConfig, archiveSecretsPath)
+	if err != nil {
+		t.Fatalf("remoteBackupKeyMaterialMismatches with a live PGP key: %v", err)
+	}
+	if !present || !reflect.DeepEqual(mismatches, []string{"pgp_fingerprint"}) {
+		t.Fatalf("remote PGP comparison = %v, %t; want PGP fingerprint mismatch, true", mismatches, present)
+	}
+}
+
+func TestPreserveRemoteBackupKeyMaterial(t *testing.T) {
+	root := t.TempDir()
+	liveConfig := filepath.Join(root, "live")
+	extractedConfig := filepath.Join(root, "extracted")
+	for _, dir := range []string{
+		filepath.Join(liveConfig, "security", "archive"),
+		filepath.Join(extractedConfig, "security", "archive"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string]string{
+		filepath.Join(liveConfig, "secrets.yml"):                         "server:\n  token: live-token\n",
+		filepath.Join(extractedConfig, "secrets.yml"):                    "server:\n  token: archived-token\n",
+		filepath.Join(liveConfig, "security", "pgp.pub.asc"):             "live-public-key",
+		filepath.Join(extractedConfig, "security", "pgp.pub.asc"):        "archived-public-key",
+		filepath.Join(liveConfig, "security", "archive", "live.key"):     "live-retired-key",
+		filepath.Join(extractedConfig, "security", "archive", "old.key"): "archive-only-key",
+	}
+	for path, contents := range files {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := preserveRemoteBackupKeyMaterial(liveConfig, extractedConfig); err != nil {
+		t.Fatalf("preserveRemoteBackupKeyMaterial: %v", err)
+	}
+	for path, want := range map[string]string{
+		filepath.Join(extractedConfig, "secrets.yml"):                     "server:\n  token: live-token\n",
+		filepath.Join(extractedConfig, "security", "pgp.pub.asc"):         "live-public-key",
+		filepath.Join(extractedConfig, "security", "archive", "live.key"): "live-retired-key",
+	} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read preserved file %s: %v", path, err)
+		}
+		if string(got) != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(extractedConfig, "security", "archive", "old.key")); !os.IsNotExist(err) {
+		t.Errorf("archive-only retired key remained after preservation: err=%v", err)
 	}
 }
 

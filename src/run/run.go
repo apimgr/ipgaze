@@ -7487,9 +7487,40 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		cleanupTempDir()
 		os.Exit(exIoErr)
 	}
+	remoteTarget := restoredConfig.Server.Database.NormalizedDriver() != "sqlite"
+	keepRemoteKeyMaterial := false
+	if remoteTarget {
+		liveRemoteDB, openErr := openMaintenanceDB(restoredConfig, dirs)
+		if openErr != nil {
+			log.Printf("Restore: inspect remote key material: %v", openErr)
+			cleanupTempDir()
+			os.Exit(exIoErr)
+		}
+		mismatches, _, compareErr := remoteBackupKeyMaterialMismatches(liveRemoteDB, extractedConfig, filepath.Join(tmpDir, "app_secrets.json"))
+		if compareErr != nil {
+			log.Printf("Restore: compare remote key material: %v", compareErr)
+			_ = liveRemoteDB.Close()
+			cleanupTempDir()
+			os.Exit(exIoErr)
+		}
+		if len(mismatches) > 0 {
+			keepRemoteKeyMaterial = true
+			log.Printf("WARN: restore.key_material_kept: mismatch=%s; reports encrypted under the archived key remain unreadable unless that key is imported with --maintenance pgp import", strings.Join(mismatches, ","))
+		}
+		if closeErr := liveRemoteDB.Close(); closeErr != nil {
+			log.Printf("Restore: close remote key material inspection: %v", closeErr)
+		}
+	}
 	if _, err := os.Stat(extractedConfig); err == nil {
 		if err := restoreBackupOperatorToken(extractedConfig, targetOperatorToken); err != nil {
 			log.Printf("Restore: preserve target operator token: %v", err)
+			cleanupTempDir()
+			os.Exit(exIoErr)
+		}
+	}
+	if keepRemoteKeyMaterial {
+		if err := preserveRemoteBackupKeyMaterial(configDir, extractedConfig); err != nil {
+			log.Printf("Restore: preserve live remote key material: %v", err)
 			cleanupTempDir()
 			os.Exit(exIoErr)
 		}
@@ -7527,7 +7558,6 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	// New archives carry the database in a fixed top-level "db" entry. Older
 	// archives nested server.db under data/db, so restore that one file through
 	// the live database target before replacing the rest of data/.
-	remoteTarget := restoredConfig.Server.Database.NormalizedDriver() != "sqlite"
 	seedDatabasePath := ""
 	dbRestored := false
 	archiveDatabasePath := filepath.Join(extractedDB, "server.db")
@@ -7593,7 +7623,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 					_ = conn.Close()
 					os.Exit(exIoErr)
 				}
-				if !hasData {
+				if !hasData && !keepRemoteKeyMaterial {
 					seedCtx, cancelSeed := context.WithTimeout(context.Background(), 30*time.Minute)
 					seedErr := conn.SeedFromSQLite(seedCtx, seedDatabasePath)
 					cancelSeed()
@@ -7610,6 +7640,8 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: read app_secrets.json: %v", secretErr)
 			_ = conn.Close()
 			os.Exit(exIoErr)
+		} else if remoteTarget && keepRemoteKeyMaterial {
+			log.Printf("Restore: kept live remote app_secrets after key material mismatch")
 		} else if remoteTarget {
 			imported, importErr := importBackupAppSecretsIfAbsent(conn, secrets)
 			if importErr != nil {
@@ -7699,6 +7731,122 @@ func remoteDatabaseHasData(store *db.Store) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func remoteBackupKeyMaterialMismatches(store *db.Store, archiveConfigDir, archiveSecretsPath string) ([]string, bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var liveSecret string
+	secretErr := store.QueryRowContext(ctx, `SELECT value FROM app_secrets WHERE name = ?`, string(security.SecretInstallationSecret)).Scan(&liveSecret)
+	if secretErr != nil && !errors.Is(secretErr, sql.ErrNoRows) {
+		return nil, false, fmt.Errorf("read live installation_secret: %w", secretErr)
+	}
+	var liveSecretBytes []byte
+	if secretErr == nil {
+		var err error
+		liveSecretBytes, err = base64.StdEncoding.DecodeString(liveSecret)
+		if err != nil || len(liveSecretBytes) != 32 {
+			return nil, false, errors.New("live installation_secret is invalid")
+		}
+	}
+	liveRecord, err := pgp.ActiveRecord(store)
+	if err != nil {
+		return nil, false, fmt.Errorf("read live PGP fingerprint: %w", err)
+	}
+	hasLiveKeyMaterial := secretErr == nil || liveRecord != nil
+	if !hasLiveKeyMaterial {
+		return nil, false, nil
+	}
+
+	archiveSecrets, err := readBackupAppSecrets(archiveSecretsPath)
+	if err != nil {
+		return nil, true, err
+	}
+	var archiveSecret string
+	for _, secret := range archiveSecrets {
+		if secret.Name == string(security.SecretInstallationSecret) {
+			archiveSecret = secret.Value
+			break
+		}
+	}
+	archiveSecretBytes, err := base64.StdEncoding.DecodeString(archiveSecret)
+	if err != nil || len(archiveSecretBytes) != 32 {
+		return nil, true, errors.New("archive installation_secret is missing or invalid")
+	}
+	archiveFingerprint, err := backupPGPFingerprint(archiveConfigDir)
+	if err != nil {
+		return nil, true, fmt.Errorf("read archived PGP fingerprint: %w", err)
+	}
+	liveFingerprint := ""
+	if liveRecord != nil {
+		liveFingerprint = liveRecord.Fingerprint
+	}
+
+	return backupKeyMaterialMismatches(archiveSecretBytes, liveSecretBytes, archiveFingerprint, liveFingerprint), true, nil
+}
+
+func backupPGPFingerprint(configDir string) (string, error) {
+	path := filepath.Join(configDir, "security", "pgp.pub.asc")
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	entities, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	if len(entities) != 1 {
+		return "", fmt.Errorf("expected one PGP public key, found %d", len(entities))
+	}
+	return pgp.Fingerprint(entities[0]), nil
+}
+
+func backupKeyMaterialMismatches(archiveSecret, liveSecret []byte, archiveFingerprint, liveFingerprint string) []string {
+	var mismatches []string
+	if len(archiveSecret) != 32 || len(liveSecret) != 32 || subtle.ConstantTimeCompare(archiveSecret, liveSecret) != 1 {
+		mismatches = append(mismatches, "installation_secret")
+	}
+	if !strings.EqualFold(archiveFingerprint, liveFingerprint) {
+		mismatches = append(mismatches, "pgp_fingerprint")
+	}
+	return mismatches
+}
+
+func preserveRemoteBackupKeyMaterial(liveConfigDir, extractedConfigDir string) error {
+	liveSecrets := filepath.Join(liveConfigDir, "secrets.yml")
+	extractedSecrets := filepath.Join(extractedConfigDir, "secrets.yml")
+	if _, err := os.Stat(liveSecrets); err == nil {
+		if err := restoreCopyFile(liveSecrets, extractedSecrets, 0o600); err != nil {
+			return fmt.Errorf("preserve secrets.yml: %w", err)
+		}
+	} else if os.IsNotExist(err) {
+		if err := os.Remove(extractedSecrets); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove archived secrets.yml: %w", err)
+		}
+	} else {
+		return fmt.Errorf("inspect live secrets.yml: %w", err)
+	}
+
+	liveSecurity := filepath.Join(liveConfigDir, "security")
+	extractedSecurity := filepath.Join(extractedConfigDir, "security")
+	if _, err := os.Stat(liveSecurity); err == nil {
+		if err := os.RemoveAll(extractedSecurity); err != nil {
+			return fmt.Errorf("remove archived security directory: %w", err)
+		}
+		if err := restoreCopyDir(liveSecurity, extractedSecurity); err != nil {
+			return fmt.Errorf("preserve live security directory: %w", err)
+		}
+	} else if os.IsNotExist(err) {
+		if err := os.RemoveAll(extractedSecurity); err != nil {
+			return fmt.Errorf("remove archived security directory: %w", err)
+		}
+	} else {
+		return fmt.Errorf("inspect live security directory: %w", err)
+	}
+	return nil
 }
 
 func backupRestoreLimits(cfg *config.AppConfig) BackupRestoreLimits {
