@@ -38,11 +38,6 @@ func (s *Server) MCPHandler() http.Handler {
 			handler.WriteAPIError(w, http.StatusForbidden, "FORBIDDEN", handler.ErrorMessageForStatus(r, http.StatusForbidden))
 			return
 		}
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", handler.ErrorMessageForStatus(r, http.StatusMethodNotAllowed))
-			return
-		}
 		token := mcpBearerToken(r)
 		if token == "" || !s.ValidateAPIToken(token) {
 			s.auditRejectedCLIToken(r, token)
@@ -55,6 +50,11 @@ func (s *Server) MCPHandler() http.Handler {
 				s.rateLimiter.RecordAuthFailure(s.authClientIP(r), prefix)
 			}
 			s.writeMCPUnauthorized(w, r, token != "")
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", handler.ErrorMessageForStatus(r, http.StatusMethodNotAllowed))
 			return
 		}
 		if !s.validMCPRequestHeaders(w, r) {
@@ -99,8 +99,9 @@ func (s *Server) validMCPRequestHeaders(w http.ResponseWriter, r *http.Request) 
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	var envelope struct {
-		Method string         `json:"method"`
-		Meta   map[string]any `json:"_meta"`
+		Method string           `json:"method"`
+		ID     *json.RawMessage `json:"id"`
+		Meta   map[string]any   `json:"_meta"`
 		Params struct {
 			ProtocolVersion string `json:"protocolVersion"`
 			Name            string `json:"name"`
@@ -109,17 +110,22 @@ func (s *Server) validMCPRequestHeaders(w http.ResponseWriter, r *http.Request) 
 	}
 	parsed := json.Unmarshal(body, &envelope) == nil
 	version := r.Header.Get("MCP-Protocol-Version")
-	if version == "" && parsed && envelope.Method == "initialize" {
-		version = envelope.Params.ProtocolVersion
-	}
-	if version == mcpProtocolVersion {
-		if r.Header.Get("MCP-Protocol-Version") == "" {
-			return s.writeMCPHeaderError(w, "MCP-Protocol-Version header is required", mcp.CodeHeaderMismatch, nil)
+	if parsed && envelope.Method == "initialize" {
+		requested := version
+		if requested == "" {
+			requested = envelope.Params.ProtocolVersion
 		}
-	} else if version != "" {
+		return s.writeMCPHeaderError(w, "unsupported protocol version", mcp.CodeUnsupportedProtocolVersion,
+			mcp.UnsupportedProtocolVersionData{Supported: []string{mcpProtocolVersion}, Requested: requested})
+	}
+	if version != "" && version != mcpProtocolVersion {
 		return s.writeMCPHeaderError(w, "unsupported protocol version", mcp.CodeUnsupportedProtocolVersion,
 			mcp.UnsupportedProtocolVersionData{Supported: []string{mcpProtocolVersion}, Requested: version})
-	} else {
+	}
+	if parsed && envelope.ID == nil {
+		return s.writeMCPHeaderError(w, "Invalid Request", -32600, nil)
+	}
+	if version == "" {
 		return s.writeMCPHeaderError(w, "MCP-Protocol-Version header is required", mcp.CodeHeaderMismatch, nil)
 	}
 	if !parsed {

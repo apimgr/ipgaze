@@ -88,7 +88,9 @@ func TestMCPHandlerMethodRules(t *testing.T) {
 		t.Fatalf("enabled GET: status=%d Allow=%q, want 405 and POST", get.Code, get.Header().Get("Allow"))
 	}
 	head := httptest.NewRecorder()
-	handler.ServeHTTP(head, httptest.NewRequest(http.MethodHead, "/mcp", nil))
+	headRequest := httptest.NewRequest(http.MethodHead, "/mcp", nil)
+	headRequest.Header.Set("Authorization", "Bearer adm_test_mcp_method_token")
+	handler.ServeHTTP(head, headRequest)
 	if head.Code != http.StatusMethodNotAllowed || head.Header().Get("Allow") != http.MethodPost {
 		t.Fatalf("HEAD: status=%d Allow=%q, want 405 and POST", head.Code, head.Header().Get("Allow"))
 	}
@@ -134,6 +136,48 @@ func TestMCPHandlerRequiresOnlyConfiguredProtocolRevision(t *testing.T) {
 				t.Errorf("error code = %d, want %d", response.Error.Code, test.code)
 			}
 		})
+	}
+	initialize := httptest.NewRecorder()
+	initializeRequest := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}`))
+	initializeRequest.Header.Set("Authorization", "Bearer adm_test_mcp_operator_token")
+	handler.ServeHTTP(initialize, initializeRequest)
+	var initializeResponse struct {
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(initialize.Body.Bytes(), &initializeResponse); err != nil {
+		t.Fatalf("decode initialize response: %v", err)
+	}
+	if initialize.Code != http.StatusBadRequest || initializeResponse.Error.Code != mcp.CodeUnsupportedProtocolVersion {
+		t.Fatalf("initialize response = %d %s, want unsupported protocol error", initialize.Code, initialize.Body.String())
+	}
+}
+
+func TestMCPNotificationRejectedBeforeRoutingHeaderValidation(t *testing.T) {
+	server := &Server{}
+	server.SetOperatorToken("adm_test_mcp_notification_token")
+	handler := server.MCPHandler()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/cancelled"}`))
+	request.Header.Set("Authorization", "Bearer adm_test_mcp_notification_token")
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      any    `json:"id"`
+		Error   struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode JSON-RPC response: %v", err)
+	}
+	if response.JSONRPC != "2.0" || response.ID != nil || response.Error.Code != -32600 || response.Error.Message != "Invalid Request" {
+		t.Fatalf("response = %#v, want JSON-RPC -32600 Invalid Request", response)
 	}
 }
 
