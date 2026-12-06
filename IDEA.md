@@ -41,6 +41,7 @@ repository:        https://github.com/apimgr/ipgaze
 - CLI user-agent detection: curl, wget, HTTPie, Go HTTP client, Mikrotik, ddclient, xh → plain text response
 - Reverse DNS hostname lookup
 - TCP port reachability testing
+- Remote libSQL deployments keep serving from a local SQLite mirror during remote outages and retain offline writes for replay after reconnection
 - Automatic maintenance that keeps lookup data, threat data, certificates, tokens, logs, backups, and service health current
 - Integrity-checked self-updates retain the prior binary until the replacement passes local readiness; a failed startup restores the prior version and alerts the operator
 - Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available
