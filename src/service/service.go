@@ -215,6 +215,8 @@ func (s *Service) RefreshInstalledDefinition() error {
 	switch DetectServiceManager() {
 	case ServiceS6:
 		return refreshS6Definition()
+	case ServiceOpenRC:
+		return refreshScriptDefinition(fmt.Sprintf("/etc/init.d/%s", appName), openRCInitScriptContent(GetBinaryPath()))
 	case ServiceSystemd:
 	default:
 		return nil
@@ -269,6 +271,30 @@ func writeDefinitionIfDifferent(path, content string) (bool, error) {
 		return false, fmt.Errorf("refresh service definition %s: %w", path, err)
 	}
 	return true, nil
+}
+
+func refreshScriptDefinition(path, content string) error {
+	// OpenRC reads the init script for each service action and has no separate
+	// definition cache to reload; invoking an action here could interrupt service.
+	if _, err := writeDefinitionIfDifferent(path, content); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect OpenRC service definition %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("OpenRC service definition %s is not a regular file", path)
+	}
+	if info.Mode().Perm() != 0o755 {
+		if err := os.Chmod(path, 0o755); err != nil {
+			return fmt.Errorf("set OpenRC service definition mode %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 // Uninstall stops, disables, removes the service file, deletes ALL data, and removes the OS user.
@@ -1070,7 +1096,7 @@ func refreshS6DefinitionAt(serviceDir, serviceLink, binaryPath, logDir string, r
 		{path: filepath.Join(serviceDir, "run"), content: s6RunScript(binaryPath)},
 		{path: filepath.Join(logServiceDir, "run"), content: s6LogRunScript(logDir)},
 	} {
-		fileChanged, err := writeS6DefinitionFile(file.path, file.content, 0o755)
+		fileChanged, err := writeServiceDefinitionFile(file.path, file.content, 0o755)
 		if err != nil {
 			return err
 		}
@@ -1105,27 +1131,27 @@ func ensureS6Directory(path string) error {
 	return nil
 }
 
-func writeS6DefinitionFile(path, content string, mode os.FileMode) (bool, error) {
+func writeServiceDefinitionFile(path, content string, mode os.FileMode) (bool, error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 		if err != nil {
-			return false, fmt.Errorf("create s6 service definition %s: %w", path, err)
+			return false, fmt.Errorf("create service definition %s: %w", path, err)
 		}
 		if _, err := file.WriteString(content); err != nil {
 			_ = file.Close()
-			return false, fmt.Errorf("write s6 service definition %s: %w", path, err)
+			return false, fmt.Errorf("write service definition %s: %w", path, err)
 		}
 		if err := file.Close(); err != nil {
-			return false, fmt.Errorf("close s6 service definition %s: %w", path, err)
+			return false, fmt.Errorf("close service definition %s: %w", path, err)
 		}
 		return true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("inspect s6 service definition %s: %w", path, err)
+		return false, fmt.Errorf("inspect service definition %s: %w", path, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return false, fmt.Errorf("s6 service definition %s is not a regular file", path)
+		return false, fmt.Errorf("service definition %s is not a regular file", path)
 	}
 	changed, err := writeDefinitionIfDifferent(path, content)
 	if err != nil {
@@ -1133,7 +1159,7 @@ func writeS6DefinitionFile(path, content string, mode os.FileMode) (bool, error)
 	}
 	if info.Mode().Perm() != mode {
 		if err := os.Chmod(path, mode); err != nil {
-			return false, fmt.Errorf("set s6 service definition mode %s: %w", path, err)
+			return false, fmt.Errorf("set service definition mode %s: %w", path, err)
 		}
 		changed = true
 	}
@@ -1158,10 +1184,10 @@ func installS6() error {
 			return fmt.Errorf("install binary for s6: %w", err)
 		}
 	}
-	if _, err := writeS6DefinitionFile(filepath.Join(s6ServiceDir(), "run"), s6RunScript(binaryPath), 0o755); err != nil {
+	if _, err := writeServiceDefinitionFile(filepath.Join(s6ServiceDir(), "run"), s6RunScript(binaryPath), 0o755); err != nil {
 		return fmt.Errorf("write s6 run script: %w", err)
 	}
-	if _, err := writeS6DefinitionFile(filepath.Join(serviceLogDir, "run"), s6LogRunScript(logDir), 0o755); err != nil {
+	if _, err := writeServiceDefinitionFile(filepath.Join(serviceLogDir, "run"), s6LogRunScript(logDir), 0o755); err != nil {
 		return fmt.Errorf("write s6 log run script: %w", err)
 	}
 	scanDir := s6ScanDirectory()
@@ -1324,40 +1350,7 @@ func uninstallSystemd(dirs paths.Directories) error {
 func installOpenRC() error {
 	binaryPath := GetBinaryPath()
 	initPath := fmt.Sprintf("/etc/init.d/%s", appName)
-
-	initContent := fmt.Sprintf(`#!/sbin/openrc-run
-name="%s"
-description="%s service"
-command="%s"
-command_args=""
-pidfile="/var/run/%s/%s/%s.pid"
-command_background=true
-output_log="/var/log/%s/%s/server.log"
-error_log="/var/log/%s/%s/error.log"
-
-depend() {
-    need net
-    after firewall
-    use dns logger
-}
-
-start_pre() {
-    mkdir -p /var/run/%s/%s /var/log/%s/%s
-    checkpath -d -m 0755 /var/run/%s/%s
-    checkpath -d -m 0755 /var/log/%s/%s
-}
-`,
-		appName, appName, binaryPath,
-		orgName, appName, appName,
-		orgName, appName,
-		orgName, appName,
-		orgName, appName,
-		orgName, appName,
-		orgName, appName,
-		orgName, appName,
-	)
-
-	if err := os.WriteFile(initPath, []byte(initContent), 0755); err != nil {
+	if _, err := writeServiceDefinitionFile(initPath, openRCInitScriptContent(binaryPath), 0o755); err != nil {
 		return fmt.Errorf("failed to write OpenRC init script: %w", err)
 	}
 
@@ -1377,6 +1370,42 @@ start_pre() {
 
 	fmt.Printf("OpenRC service installed and started: %s\n", initPath)
 	return nil
+}
+
+func openRCInitScriptContent(binaryPath string) string {
+	return fmt.Sprintf(`#!/sbin/openrc-run
+name="%s"
+description="%s"
+command="%s"
+command_args=""
+pidfile="/var/run/%s-%s.pid"
+command_background=true
+output_log="/var/log/%s/%s/server.log"
+error_log="/var/log/%s/%s/error.log"
+
+depend() {
+    need net
+    after firewall
+    use dns logger
+}
+
+start_pre() {
+    checkpath -d -m 0755 /var/run/%s
+    checkpath -d -m 0755 /var/log/%s
+    checkpath -d -m 0755 -o %s:%s /var/run/%s/%s
+    checkpath -d -m 0755 -o %s:%s /var/log/%s/%s
+}
+`,
+		appName, appName, binaryPath,
+		orgName, appName,
+		orgName, appName,
+		orgName, appName,
+		orgName, orgName,
+		appName, appName,
+		orgName, appName,
+		appName, appName,
+		orgName, appName,
+	)
 }
 
 // uninstallOpenRC removes an OpenRC service and all its data.

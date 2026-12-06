@@ -282,6 +282,91 @@ func TestS6ServicePathsUseServiceName(t *testing.T) {
 	}
 }
 
+func TestOpenRCInitScriptMatchesAIRequirements(t *testing.T) {
+	content := openRCInitScriptContent("/usr/local/bin/ipgaze")
+	for _, expected := range []string{
+		"pidfile=\"/var/run/apimgr-ipgaze.pid\"",
+		"output_log=\"/var/log/apimgr/ipgaze/server.log\"",
+		"error_log=\"/var/log/apimgr/ipgaze/error.log\"",
+		"checkpath -d -m 0755 -o ipgaze:ipgaze /var/run/apimgr/ipgaze",
+		"checkpath -d -m 0755 -o ipgaze:ipgaze /var/log/apimgr/ipgaze",
+	} {
+		if !strings.Contains(content, expected) {
+			t.Errorf("OpenRC init script does not contain %q", expected)
+		}
+	}
+	if strings.Contains(content, "pidfile=\"/var/run/apimgr/ipgaze/ipgaze.pid\"") {
+		t.Fatal("OpenRC init script reuses the app's own PID file")
+	}
+}
+
+func TestWriteServiceDefinitionFileRejectsSymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.WriteFile(target, []byte("do not replace\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(root, "init.d", appName)
+	if err := os.MkdirAll(filepath.Dir(linked), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, linked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeServiceDefinitionFile(linked, "replacement\n", 0o755); err == nil {
+		t.Fatal("writeServiceDefinitionFile accepted a symlink")
+	}
+	content, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "do not replace\n" {
+		t.Fatalf("symlink target changed to %q", content)
+	}
+}
+
+func TestRefreshScriptDefinitionSkipsMissingAndWritesOnlyDifferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "init.d", appName)
+	if err := refreshScriptDefinition(path, "generated\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("refresh created a missing service definition: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("old\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshScriptDefinition(path, "generated\n"); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "generated\n" {
+		t.Fatalf("refreshed script = %q, want generated script", content)
+	}
+	if err := refreshScriptDefinition(path, "generated\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshScriptDefinition(path, "generated\n"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Fatalf("OpenRC script mode = %04o, want 0755", info.Mode().Perm())
+	}
+}
+
 func TestRefreshS6DefinitionAtOnlyRescansChangedInstalledService(t *testing.T) {
 	serviceDir := filepath.Join(t.TempDir(), "sv", appName)
 	if err := os.MkdirAll(filepath.Join(serviceDir, "log"), 0o755); err != nil {

@@ -763,13 +763,13 @@ func TestEarlyUsageErrorIncludesLocalizedHint(t *testing.T) {
 }
 
 func TestSMTPFromDefaultsUsePublicApplicationIdentity(t *testing.T) {
-	t.Setenv("DOMAIN", "app.example.test")
+	t.Setenv("DOMAIN", "app.example.com")
 	cfg := config.DefaultConfig()
 	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.Branding.Title = "Example"
 	from, name := smtpFromDefaults(cfg)
-	if from != "no-reply@app.example.test" || name != "Example" {
-		t.Fatalf("SMTP identity = (%q, %q), want (%q, %q)", from, name, "no-reply@app.example.test", "Example")
+	if from != "no-reply@app.example.com" || name != "Example" {
+		t.Fatalf("SMTP identity = (%q, %q), want (%q, %q)", from, name, "no-reply@app.example.com", "Example")
 	}
 }
 
@@ -827,12 +827,12 @@ func TestResolveCertificateDomainsUsesResolvedHostAndAllConfiguredDomains(t *tes
 }
 
 func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
-	t.Setenv("DOMAIN", "app.example.test")
+	t.Setenv("DOMAIN", "app.example.com")
 	cfg := config.DefaultConfig()
 	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.BaseURL = "/ipgaze/"
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.Notifications.Email.From.Email = "no-reply@app.example.test"
+	cfg.Server.Notifications.Email.From.Email = "no-reply@app.example.com"
 	if got := operatorRecipients(cfg); len(got) != 0 {
 		t.Fatalf("recipients without configured admin = %v, want none", got)
 	}
@@ -841,7 +841,7 @@ func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
 		t.Fatalf("recipients = %v, want configured admin", got)
 	}
 	vars := operatorEmailVars(cfg, map[string]string{"fqdn": "certificate.example.test", "app_url": "/wrong", "event": "test"})
-	if vars["fqdn"] != "app.example.test" || vars["app_url"] != "https://app.example.test/ipgaze" || vars["event"] != "test" {
+	if vars["fqdn"] != "app.example.com" || vars["app_url"] != "https://app.example.com/ipgaze" || vars["event"] != "test" {
 		t.Fatalf("operator email vars = %v, want public FQDN and event preserved", vars)
 	}
 	for _, key := range []string{"app_name", "onion_url", "onion_address", "i2p_url", "i2p_address", "notification_reply_to", "timestamp", "year"} {
