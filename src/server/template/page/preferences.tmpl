@@ -79,7 +79,7 @@
 
 
   <div class="form-actions">
-    <button type="submit" class="btn btn-primary">{{t .Lang "preferences.save"}}</button>
+    <button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.save"}}</button>
     <a class="btn btn-secondary" href="{{.CancelURL}}">{{t .Lang "common.cancel"}}</a>
     <button type="button" class="btn btn-danger" popovertarget="preferences-reset-popover">{{t .Lang "preferences.reset"}}</button>
   </div>
@@ -88,7 +88,7 @@
     <p>{{t .Lang "preferences.reset_warning"}}</p>
     <div class="modal-actions">
       <button type="button" class="btn btn-secondary" popovertarget="preferences-reset-popover" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
-      <button type="submit" class="btn btn-danger" name="action" value="reset">{{t .Lang "preferences.erase_everything"}}</button>
+      <button type="submit" class="btn btn-danger" name="action" value="reset" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.erase_everything"}}</button>
     </div>
   </div>
 </form>

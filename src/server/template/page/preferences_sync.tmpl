@@ -26,7 +26,7 @@
       <input type="text" id="preferences-import-code" name="code" class="input" autocomplete="off">
       <p class="form-group-help">{{t .Lang "preferences.import_intro"}}</p>
     </div>
-    <button type="submit" class="btn btn-primary">{{t .Lang "preferences.import_submit"}}</button>
+    <button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.import_submit"}}</button>
   </form>
 </section>
 {{end}}

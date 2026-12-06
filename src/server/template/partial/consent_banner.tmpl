@@ -16,6 +16,7 @@
         <button
           class="btn btn-secondary btn-sm"
           type="submit"
+          data-loading-text="{{t .Lang "common.loading"}}"
           data-action="consent-decline"
         >{{.ConsentDeclineText}}</button>
       </form>
@@ -26,6 +27,7 @@
         <button
           class="btn btn-primary btn-sm"
           type="submit"
+          data-loading-text="{{t .Lang "common.loading"}}"
           data-action="consent-accept"
         >{{if .ConsentAcceptText}}{{.ConsentAcceptText}}{{else}}{{t .Lang "cookie_consent.accept"}}{{end}}</button>
       </form>
@@ -47,8 +49,8 @@
     {{if .Tracking.Type}}<div><strong>{{t .Lang "privacy.analytics_cookies"}}</strong><p>{{t .Lang "cookie_consent.analytics_description"}}</p></div>{{end}}
   </div>
   <div class="dialog-actions">
-    <form method="post" action="{{path "/server/consent"}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="choice" value="decline"><button type="submit" class="btn btn-secondary" data-action="consent-decline">{{t .Lang "cookie_consent.decline"}}</button></form>
-    <form method="post" action="{{path "/server/consent"}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="choice" value="accept"><button type="submit" class="btn btn-primary" data-action="consent-accept">{{t .Lang "cookie_consent.accept"}}</button></form>
+    <form method="post" action="{{path "/server/consent"}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="choice" value="decline"><button type="submit" class="btn btn-secondary" data-loading-text="{{t .Lang "common.loading"}}" data-action="consent-decline">{{t .Lang "cookie_consent.decline"}}</button></form>
+    <form method="post" action="{{path "/server/consent"}}"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="choice" value="accept"><button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}" data-action="consent-accept">{{t .Lang "cookie_consent.accept"}}</button></form>
   </div>
 </dialog>
 {{end}}

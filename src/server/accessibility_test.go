@@ -192,6 +192,12 @@ func assertPageConformance(t *testing.T, page, source string) {
 			if node.Data == "form" && strings.EqualFold(elementAttribute(node, "method"), "post") && findNamedInput(node, "csrf_token") == nil {
 				t.Errorf("%s: POST form %q is missing csrf_token", page, elementAttribute(node, "action"))
 			}
+			if isSubmitControl(node) {
+				form := associatedForm(doc, node)
+				if form != nil && !strings.EqualFold(elementAttribute(form, "method"), "dialog") && elementAttribute(node, "data-loading-text") == "" {
+					t.Errorf("%s: submit control for %q is missing data-loading-text", page, elementAttribute(form, "action"))
+				}
+			}
 			if node.Data == "table" {
 				if findElement(node, "thead") == nil {
 					t.Errorf("%s: table is missing a thead", page)
@@ -613,6 +619,35 @@ func isFormControl(node *html.Node) bool {
 	}
 }
 
+func isSubmitControl(node *html.Node) bool {
+	if node.Type != html.ElementNode {
+		return false
+	}
+	switch node.Data {
+	case "button":
+		return elementAttribute(node, "type") == "" || strings.EqualFold(elementAttribute(node, "type"), "submit")
+	case "input":
+		return strings.EqualFold(elementAttribute(node, "type"), "submit")
+	default:
+		return false
+	}
+}
+
+func associatedForm(doc, control *html.Node) *html.Node {
+	if id := elementAttribute(control, "form"); id != "" {
+		if form := findElementByID(doc, id); form != nil && form.Data == "form" {
+			return form
+		}
+		return nil
+	}
+	for parent := control.Parent; parent != nil; parent = parent.Parent {
+		if parent.Type == html.ElementNode && parent.Data == "form" {
+			return parent
+		}
+	}
+	return nil
+}
+
 func hasAssociatedLabel(doc, control *html.Node) bool {
 	if strings.TrimSpace(elementAttribute(control, "aria-label")) != "" {
 		return true
@@ -754,6 +789,23 @@ func testPageData() handler.PageData {
 // AI.md PART 30 Testing Requirements.
 func TestAccessibility(t *testing.T) {
 	log.SetOutput(io.Discard)
+	t.Run("shared submission banners", func(t *testing.T) {
+		render := NewPageRenderer("0.0.0-testcommit")
+		data := testPageData()
+		data.CSRFToken = "test-csrf-token"
+		data.ShowConsentBanner = true
+		data.ConsentMessage = "Cookie preferences"
+		data.ConsentDeclineText = "Decline"
+		data.ConsentAcceptText = "Accept"
+		data.ConsentPreferencesText = "Cookie settings"
+		data.Announcements = []config.AnnouncementMessage{{ID: "test", Type: "info", Message: "Service notice", Dismissible: true}}
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+		if err := render(response, request, "about.tmpl", data); err != nil {
+			t.Fatalf("render shared submission banners: %v", err)
+		}
+		assertPageConformance(t, "shared submission banners", response.Body.String())
+	})
 
 	t.Run("landing page", func(t *testing.T) {
 		ts := httptest.NewServer(testServer().Handler())

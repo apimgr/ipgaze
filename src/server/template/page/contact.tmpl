@@ -93,7 +93,7 @@
       <input type="hidden" name="review_token" value="{{.ContactReviewToken}}">
       {{template "contact-hidden-fields" .}}
       <label class="check"><input class="check-box" type="checkbox" name="confirmed" value="true" required><span class="check-label">{{t .Lang "contact.review_confirm"}}</span></label>
-      <button type="submit" class="btn btn-primary">{{t .Lang "contact.confirm_report"}}</button>
+      <button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "contact.confirm_report"}}</button>
     </form>
     <form method="POST" action="{{path "/server/contact"}}">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -101,7 +101,7 @@
       <input type="hidden" name="website" value="">
       <input type="hidden" name="step" value="edit">
       {{template "contact-hidden-fields" .}}
-      <button type="submit" class="btn btn-secondary">{{t .Lang "contact.edit_report"}}</button>
+      <button type="submit" class="btn btn-secondary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "contact.edit_report"}}</button>
     </form>
 </section>
 {{else if and .CSRFToken .ContactForm.Type}}
@@ -160,7 +160,7 @@
     <div class="form-group"><label class="form-group-label" for="message">{{t .Lang "contact.message"}} <span>({{t .Lang "contact.required"}})</span></label><textarea id="message" name="message" class="input" maxlength="5000" rows="5" required>{{.ContactForm.Message}}</textarea></div>
     {{end}}
     {{template "contact-captcha" .}}
-    <button type="submit" class="btn btn-primary">{{t .Lang "contact.review_report"}}</button>
+    <button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "contact.review_report"}}</button>
   </form>
 </section>
 {{end}}

@@ -168,14 +168,14 @@
       <form method="post" action="{{path "/server/ccpa"}}">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="choice" value="opt-in">
-        <button type="submit" class="btn btn-secondary">{{t .Lang "privacy.ccpa_opt_back_in"}}</button>
+        <button type="submit" class="btn btn-secondary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "privacy.ccpa_opt_back_in"}}</button>
       </form>
       {{ end }}
       {{ else if .CSRFToken }}
       <form method="post" action="{{path "/server/ccpa"}}">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="choice" value="opt-out">
-        <button type="submit" class="btn btn-primary">{{t .Lang "privacy.ccpa_do_not_sell"}}</button>
+        <button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "privacy.ccpa_do_not_sell"}}</button>
       </form>
       {{ end }}
     </div>

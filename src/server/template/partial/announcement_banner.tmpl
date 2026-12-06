@@ -6,8 +6,9 @@
   <span class="site-banner-text">{{if .Title}}<strong>{{.Title}}</strong> {{end}}{{.Message}}</span>
   {{if .Dismissible}}
   <form method="post" action="{{path "/server/announcements/dismiss"}}" class="site-banner-dismiss">
+    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
     <input type="hidden" name="id" value="{{.ID}}">
-    <button type="submit" class="site-banner-close" aria-label="{{t $.Lang "announcements.dismiss_aria"}}">&times;</button>
+    <button type="submit" class="site-banner-close" aria-label="{{t $.Lang "announcements.dismiss_aria"}}" data-loading-text="{{t $.Lang "common.loading"}}">&times;</button>
   </form>
   {{end}}
 </div>

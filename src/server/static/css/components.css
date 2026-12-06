@@ -73,6 +73,25 @@
 .btn--block { display: flex; width: 100%; }
 .btn[disabled],
 .btn[aria-busy="true"] { opacity: var(--opacity-disabled); cursor: not-allowed; }
+.btn[aria-busy="true"],
+.site-banner-close[aria-busy="true"] { pointer-events: none; }
+.btn[aria-busy="true"]::before,
+.site-banner-close[aria-busy="true"]::before {
+  content: "";
+  display: inline-block;
+  vertical-align: -0.125em;
+  width: 1em;
+  height: 1em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: var(--radius-full);
+  animation: btn-spin 0.8s linear infinite;
+}
+@keyframes btn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .btn[aria-busy="true"]::before,
+  .site-banner-close[aria-busy="true"]::before { animation-duration: 2.4s; }
+}
 .btn[aria-pressed="true"] { border-color: var(--color-primary); background: var(--color-primary); color: var(--color-on-primary); }
 .btn-sm { --control-height: var(--size-sm); min-height: var(--tap-target); }
 .btn-lg { --control-height: var(--size-lg); }
