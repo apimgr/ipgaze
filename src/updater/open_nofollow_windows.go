@@ -4,20 +4,113 @@ package updater
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc/mgr"
 )
 
 func openRegularFileNoFollow(path string) (*os.File, error) {
-	directoryPtr, err := windows.UTF16PtrFromString(filepath.Dir(path))
+	return openRegularFileNoFollowAs(path, nil)
+}
+
+func openStagedUpdateFileNoFollow(path string) (*os.File, error) {
+	expectedOwner, err := stagedUpdateOwnerSID()
 	if err != nil {
 		return nil, err
 	}
-	directoryHandle, err := windows.CreateFile(
-		directoryPtr,
+	return openRegularFileNoFollowAs(path, expectedOwner)
+}
+
+func openRegularFileNoFollowAs(path string, expectedOwner *windows.SID) (*os.File, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	volume := filepath.VolumeName(absolute)
+	if volume == "" {
+		return nil, errors.New("staged update path has no volume")
+	}
+	volumeRoot := volume + string(filepath.Separator)
+	relativeParent, err := filepath.Rel(volumeRoot, filepath.Dir(absolute))
+	if err != nil {
+		return nil, errors.New("cannot resolve staged update parent")
+	}
+	if relativeParent == ".." || strings.HasPrefix(relativeParent, ".."+string(filepath.Separator)) {
+		return nil, errors.New("staged update parent escapes its volume")
+	}
+
+	directoryHandle, err := openDirectoryNoFollow(volumeRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = windows.CloseHandle(directoryHandle) }()
+	if relativeParent != "." {
+		for _, component := range strings.Split(relativeParent, string(filepath.Separator)) {
+			if component == "" || component == "." {
+				continue
+			}
+			next, openErr := openChildNoFollow(directoryHandle, component, true)
+			if openErr != nil {
+				return nil, openErr
+			}
+			_ = windows.CloseHandle(directoryHandle)
+			directoryHandle = next
+		}
+	}
+
+	if expectedOwner == nil {
+		security, err := windows.GetSecurityInfo(directoryHandle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+		if err != nil {
+			return nil, err
+		}
+		expectedOwner, _, err = security.Owner()
+		if err != nil {
+			return nil, err
+		}
+	}
+	fileHandle, err := openChildNoFollow(directoryHandle, filepath.Base(absolute), false)
+	if err != nil {
+		return nil, err
+	}
+	fileSecurity, err := windows.GetSecurityInfo(fileHandle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		_ = windows.CloseHandle(fileHandle)
+		return nil, err
+	}
+	fileOwner, _, err := fileSecurity.Owner()
+	if err != nil {
+		_ = windows.CloseHandle(fileHandle)
+		return nil, err
+	}
+	if !fileOwner.Equals(expectedOwner) {
+		_ = windows.CloseHandle(fileHandle)
+		return nil, errors.New("staged update file owner does not match the expected account")
+	}
+	file := os.NewFile(uintptr(fileHandle), path)
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, errors.New("staged update entry is not a regular file")
+	}
+	return file, nil
+}
+
+func openDirectoryNoFollow(path string) (windows.Handle, error) {
+	pointer, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	handle, err := windows.CreateFile(
+		pointer,
 		windows.GENERIC_READ,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil,
@@ -26,85 +119,102 @@ func openRegularFileNoFollow(path string) (*os.File, error) {
 		0,
 	)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer func() { _ = windows.CloseHandle(directoryHandle) }()
-	var directoryInfo windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(directoryHandle, &directoryInfo); err != nil {
-		return nil, err
+	if err := validateDirectoryHandle(handle); err != nil {
+		_ = windows.CloseHandle(handle)
+		return 0, err
 	}
-	if directoryInfo.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || directoryInfo.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-		return nil, errors.New("staged update parent is not a regular directory")
-	}
-	directorySecurity, err := windows.GetSecurityInfo(directoryHandle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	return handle, nil
+}
+
+func openChildNoFollow(parent windows.Handle, name string, directory bool) (windows.Handle, error) {
+	objectName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	directoryOwner, _, err := directorySecurity.Owner()
-	if err != nil {
-		return nil, err
-	}
-	objectName, err := windows.NewNTUnicodeString(filepath.Base(path))
-	if err != nil {
-		return nil, err
-	}
-	objectAttributes := &windows.OBJECT_ATTRIBUTES{
+	attributes := &windows.OBJECT_ATTRIBUTES{
 		Length:        uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})),
-		RootDirectory: directoryHandle,
+		RootDirectory: parent,
 		ObjectName:    objectName,
 		Attributes:    windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
 	}
+	options := uint32(windows.FILE_OPEN_REPARSE_POINT | windows.FILE_SYNCHRONOUS_IO_NONALERT)
+	if directory {
+		options |= windows.FILE_DIRECTORY_FILE
+	} else {
+		options |= windows.FILE_NON_DIRECTORY_FILE
+	}
 	var handle windows.Handle
-	var ioStatus windows.IO_STATUS_BLOCK
+	var status windows.IO_STATUS_BLOCK
 	var allocationSize int64
-	err = windows.NtCreateFile(
+	if err := windows.NtCreateFile(
 		&handle,
 		windows.FILE_GENERIC_READ,
-		objectAttributes,
-		&ioStatus,
+		attributes,
+		&status,
 		&allocationSize,
 		0,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		windows.FILE_OPEN,
-		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT,
+		options,
 		0,
 		0,
-	)
-	if err != nil {
-		return nil, err
+	); err != nil {
+		return 0, err
 	}
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		_ = windows.CloseHandle(handle)
-		return nil, err
+		return 0, err
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		_ = windows.CloseHandle(handle)
-		return nil, errors.New("staged update entry is a reparse point")
+		return 0, errors.New("staged update path contains a reparse point")
 	}
-	fileSecurity, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
+	if directory && info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
 		_ = windows.CloseHandle(handle)
-		return nil, err
+		return 0, errors.New("staged update parent is not a directory")
 	}
-	fileOwner, _, err := fileSecurity.Owner()
+	return handle, nil
+}
+
+func validateDirectoryHandle(handle windows.Handle) error {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return errors.New("staged update parent is not a regular directory")
+	}
+	return nil
+}
+
+func stagedUpdateOwnerSID() (*windows.SID, error) {
+	manager, err := mgr.Connect()
 	if err != nil {
-		_ = windows.CloseHandle(handle)
-		return nil, err
+		return nil, fmt.Errorf("connect to Windows Service Control Manager: %w", err)
 	}
-	if !fileOwner.Equals(directoryOwner) {
-		_ = windows.CloseHandle(handle)
-		return nil, errors.New("staged update file owner does not match its directory")
+	defer manager.Disconnect()
+	service, err := manager.OpenService("ipgaze")
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return nil, nil
 	}
-	file := os.NewFile(uintptr(handle), path)
-	fileInfo, err := file.Stat()
 	if err != nil {
-		_ = file.Close()
-		return nil, err
+		return nil, fmt.Errorf("inspect Windows service account: %w", err)
 	}
-	if !fileInfo.Mode().IsRegular() {
-		_ = file.Close()
-		return nil, errors.New("staged update entry is not a regular file")
+	defer service.Close()
+	configuration, err := service.Config()
+	if err != nil {
+		return nil, fmt.Errorf("read Windows service account: %w", err)
 	}
-	return file, nil
+	const expectedAccount = `NT SERVICE\ipgaze`
+	if !strings.EqualFold(configuration.ServiceStartName, expectedAccount) {
+		return nil, fmt.Errorf("Windows service account does not match %s", expectedAccount)
+	}
+	owner, _, _, err := windows.LookupSID("", configuration.ServiceStartName)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Windows service account: %w", err)
+	}
+	return owner, nil
 }

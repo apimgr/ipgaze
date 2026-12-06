@@ -44,3 +44,7 @@ func openRegularFileNoFollow(path string) (*os.File, error) {
 	}
 	return file, nil
 }
+
+func openStagedUpdateFileNoFollow(path string) (*os.File, error) {
+	return openRegularFileNoFollow(path)
+}
