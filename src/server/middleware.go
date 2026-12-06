@@ -189,6 +189,10 @@ func RecoverMiddleware(lm *applog.Manager) func(http.Handler) http.Handler {
 // console or response, and the log write can never prevent that response.
 func recoverAndRespond(lm *applog.Manager, rw *recoverResponseWriter, w http.ResponseWriter, r *http.Request) {
 	rec := recover()
+	respondToRecoveredPanic(lm, rw, w, r, rec)
+}
+
+func respondToRecoveredPanic(lm *applog.Manager, rw *recoverResponseWriter, w http.ResponseWriter, r *http.Request, rec interface{}) {
 	if rec == nil {
 		return
 	}

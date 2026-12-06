@@ -226,6 +226,8 @@ function initThemeToggleForms() {
         }
       } catch (error) {
         form.submit();
+      } finally {
+        setBusy(form, false);
       }
     });
   });
@@ -618,39 +620,71 @@ if (installAction) {
 }
 
 // ============================================================================
-// Submit button behavior — AI.md PART 16 "Buttons": disable immediately on
-// click (single submit only), swap to loading text when opted in via
-// data-loading-text, preserve width, re-enable on return to the page.
-// Applies to real (non-AJAX) form POSTs only — <form method="dialog"> and
-// forms already intercepted by a click handler (e.preventDefault() before
-// the submit event fires) are unaffected.
-// ============================================================================
-
-document.addEventListener('submit', function(e) {
-  const form = e.target;
-  if ((form.getAttribute('method') || '').toLowerCase() === 'dialog') { return; }
-  const btn = form.querySelector('button[type="submit"]:not([disabled])');
-  if (!btn) { return; }
-  const loadingText = btn.dataset.loadingText;
-  if (loadingText) {
-    btn.style.minWidth = btn.offsetWidth + 'px';
-    btn.dataset.originalText = btn.textContent;
-    btn.textContent = loadingText;
-  }
-  btn.disabled = true;
-});
-
-// Re-enable submit buttons left disabled by a page restored from bfcache
-// (browser back/forward) so a failed/aborted submit never leaves the button
-// stuck — this is the "re-enable on success OR error" half of the rule for
-// forms that navigate rather than fetch().
-window.addEventListener('pageshow', function() {
-  document.querySelectorAll('button[type="submit"][disabled]').forEach(function(btn) {
-    btn.disabled = false;
-    if (btn.dataset.originalText) {
-      btn.textContent = btn.dataset.originalText;
-      delete btn.dataset.originalText;
+// setBusy marks every submit control while preserving the active input's submitted value.
+function setBusy(form, busy, submitter) {
+  Array.from(form.elements).filter(function(control) {
+    return control.type === 'submit';
+  }).forEach(function(button) {
+    if (busy) {
+      if (button.dataset.idleText === undefined) {
+        button.dataset.idleText = button.tagName === 'INPUT' ? button.value : button.textContent;
+      }
+      if (button.tagName === 'INPUT' && button === submitter) {
+        const name = button.name;
+        button.dataset.idleName = name;
+        button.dataset.submitterNameStored = 'true';
+        if (name) {
+          const value = document.createElement('input');
+          value.type = 'hidden';
+          value.name = name;
+          value.value = button.value;
+          value.dataset.submitterRestore = 'true';
+          form.appendChild(value);
+          button.removeAttribute('name');
+        }
+      }
+      button.style.minWidth = button.offsetWidth + 'px';
+      button.setAttribute('aria-busy', 'true');
+      button.setAttribute('aria-disabled', 'true');
+      if (button.dataset.loadingText) {
+        if (button.tagName === 'INPUT') { button.value = button.dataset.loadingText; }
+        else { button.textContent = button.dataset.loadingText; }
+      }
+    } else {
+      button.removeAttribute('aria-busy');
+      button.removeAttribute('aria-disabled');
+      if (button.dataset.idleText !== undefined) {
+        if (button.tagName === 'INPUT') { button.value = button.dataset.idleText; }
+        else { button.textContent = button.dataset.idleText; }
+      }
+      if (button.dataset.submitterNameStored) {
+        button.name = button.dataset.idleName;
+        delete button.dataset.idleName;
+        delete button.dataset.submitterNameStored;
+      }
+      button.style.minWidth = '';
     }
+  });
+  if (!busy) {
+    form.querySelectorAll('input[data-submitter-restore="true"]').forEach(function(control) {
+      control.remove();
+    });
+  }
+  if (busy) { form.dataset.submitting = 'true'; }
+  else { delete form.dataset.submitting; }
+}
+
+document.addEventListener('submit', function(event) {
+  const form = event.target;
+  if (form.method === 'dialog') { return; }
+  if (form.dataset.submitting) { event.preventDefault(); return; }
+  setBusy(form, true, event.submitter);
+}, true);
+
+window.addEventListener('pageshow', function(event) {
+  if (!event.persisted) { return; }
+  document.querySelectorAll('form[data-submitting]').forEach(function(form) {
+    setBusy(form, false);
   });
 });
 

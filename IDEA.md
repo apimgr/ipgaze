@@ -243,6 +243,7 @@ are never masked by country-based content restrictions.
 |-----------|------------------------------|----------|--------|
 | Public IP lookup | `.stack`, `.cluster`, `.copy-value`, `.copy-btn`, `.copy-icon`, `.copy-text`, `.table-wrapper`, `.data-table`, `.long-string`, `.visually-hidden`, `.grid`, `.form-group`, `.form-group-label`, `.input`, `.btn`, `.code-block`, `.code-content`, `.alert`, `.alert-info`, `.map-preview`, `.map-tile`, `.map-marker-overlay` | Caller IP and available GeoIP details, a lookup-format widget with CLI examples, and the GeoIP map preview; map attribution and coordinate fallback stay visible when required | GeoIP fields may be unavailable; the Tor/I2P notice appears for hidden services; map tiles load lazily and coordinates remain visible when unavailable |
 | GeoIP map preview | `.map-preview`, `.map-tile`, `.map-marker-overlay` | Homepage map tile with location marker; coordinates and view-larger link remain available if the tile fails, while Tor/I2P shows coordinates only | Tile loading, loaded, unavailable; coordinates remain visible when available |
+| Form submission | `.btn` | Actions show visible progress and suppress accidental repeat submissions | Normal, busy, and ready again after an error or restored page |
 
 ### Page routes
 
