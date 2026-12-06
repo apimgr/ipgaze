@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,8 +67,8 @@ type GeoIPManager struct {
 	lastUpdate     time.Time
 	updateInterval time.Duration
 	// liveReader is the single geo.Reader instance handed out by Reader().
-	// It is a thin wrapper that atomically swaps to a freshly opened
-	// reader every time loadDatabases() runs, so a caller that stashes
+	// It is a thin wrapper that swaps to a freshly opened reader every time
+	// loadDatabases() runs, so a caller that stashes
 	// the value returned by Reader() once (main.go passes it into
 	// server.NewHTTPServer at startup) still sees the weekly-refreshed
 	// databases instead of the mmdb file handles that were open at
@@ -104,44 +105,58 @@ func NewGeoIPManagerAtPath(geoipDir string) *GeoIPManager {
 }
 
 // liveReader implements geo.Reader by delegating to whichever reader is
-// currently installed via set(). It exists so the single geo.Reader value
-// handed out by GeoIPManager.Reader() keeps working across background
-// refreshes: refreshLiveReader() swaps the delegate atomically after every
-// successful loadDatabases(), so in-flight lookups always see either the
-// old or the new database, never a torn/partial one, and never stale data
-// after a refresh has completed.
+// currently installed via set(). Reads hold a shared lock during lookup;
+// set waits for them to finish before closing the replaced reader, so a
+// caller that stashes the Reader() value continues to work across refreshes.
 type liveReader struct {
-	current atomic.Pointer[geo.Reader]
+	mu      sync.RWMutex
+	current geo.Reader
 }
 
 func newLiveReader(r geo.Reader) *liveReader {
-	lr := &liveReader{}
-	lr.set(r)
-	return lr
+	return &liveReader{current: r}
 }
 
 func (l *liveReader) set(r geo.Reader) {
-	l.current.Store(&r)
+	l.mu.Lock()
+	old := l.current
+	l.current = r
+	if closer, ok := old.(interface{ Close() error }); ok {
+		if err := closer.Close(); err != nil {
+			log.Printf("geoip: close replaced live reader: %v", err)
+		}
+	}
+	l.mu.Unlock()
 }
 
 func (l *liveReader) Country(ip net.IP) (geo.Country, error) {
-	return (*l.current.Load()).Country(ip)
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.current.Country(ip)
 }
 
 func (l *liveReader) City(ip net.IP) (geo.City, error) {
-	return (*l.current.Load()).City(ip)
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.current.City(ip)
 }
 
 func (l *liveReader) ASN(ip net.IP) (geo.ASN, error) {
-	return (*l.current.Load()).ASN(ip)
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.current.ASN(ip)
 }
 
 func (l *liveReader) IsEmpty() bool {
-	return (*l.current.Load()).IsEmpty()
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.current.IsEmpty()
 }
 
 func (l *liveReader) HasCountryDatabase() bool {
-	return (*l.current.Load()).HasCountryDatabase()
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.current.HasCountryDatabase()
 }
 
 // Initialize downloads databases if needed and loads them

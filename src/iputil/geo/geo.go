@@ -1,6 +1,7 @@
 package geo
 
 import (
+	"errors"
 	"math"
 	"net"
 
@@ -84,36 +85,36 @@ type geoip struct {
 // Per AI.md PART 19, city is two separate databases (IPv4 and IPv6) —
 // City() picks cityV4DB or cityV6DB based on the looked-up IP's family.
 func Open(countryDB, cityV4DB, cityV6DB, asnDB string) (Reader, error) {
-	var country, cityV4, cityV6, asn *maxminddb.Reader
+	g := &geoip{}
 	if countryDB != "" {
 		r, err := maxminddb.Open(countryDB)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(err, g.Close())
 		}
-		country = r
+		g.country = r
 	}
 	if cityV4DB != "" {
 		r, err := maxminddb.Open(cityV4DB)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(err, g.Close())
 		}
-		cityV4 = r
+		g.cityV4 = r
 	}
 	if cityV6DB != "" {
 		r, err := maxminddb.Open(cityV6DB)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(err, g.Close())
 		}
-		cityV6 = r
+		g.cityV6 = r
 	}
 	if asnDB != "" {
 		r, err := maxminddb.Open(asnDB)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(err, g.Close())
 		}
-		asn = r
+		g.asn = r
 	}
-	return &geoip{country: country, cityV4: cityV4, cityV6: cityV6, asn: asn}, nil
+	return g, nil
 }
 
 // euMembers is the set of ISO 3166-1 alpha-2 codes for EU member states.
@@ -252,4 +253,16 @@ func (g *geoip) IsEmpty() bool {
 
 func (g *geoip) HasCountryDatabase() bool {
 	return g.country != nil
+}
+
+func (g *geoip) Close() error {
+	var errs []error
+	for _, reader := range []*maxminddb.Reader{g.country, g.cityV4, g.cityV6, g.asn} {
+		if reader != nil {
+			if err := reader.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }

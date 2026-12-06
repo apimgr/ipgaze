@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/iputil/geo"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
 	maxminddb "github.com/oschwald/maxminddb-golang"
 )
@@ -334,6 +335,41 @@ func TestReader_IsEmptyWithNoDatabases(t *testing.T) {
 	r := m.Reader()
 	if !r.IsEmpty() {
 		t.Error("Reader() should be empty when no databases are loaded")
+	}
+}
+
+type closeTrackingReader struct {
+	name   string
+	closed bool
+}
+
+func (r *closeTrackingReader) Country(net.IP) (geo.Country, error) {
+	return geo.Country{Name: r.name}, nil
+}
+
+func (*closeTrackingReader) City(net.IP) (geo.City, error) { return geo.City{}, nil }
+func (*closeTrackingReader) ASN(net.IP) (geo.ASN, error)   { return geo.ASN{}, nil }
+func (*closeTrackingReader) IsEmpty() bool                 { return false }
+func (*closeTrackingReader) HasCountryDatabase() bool      { return true }
+func (r *closeTrackingReader) Close() error {
+	r.closed = true
+	return nil
+}
+
+func TestLiveReaderSetClosesReplacedReader(t *testing.T) {
+	old := &closeTrackingReader{name: "old"}
+	current := newLiveReader(old)
+	current.set(&closeTrackingReader{name: "new"})
+
+	if !old.closed {
+		t.Fatal("replaced live reader was not closed")
+	}
+	country, err := current.Country(net.ParseIP("8.8.8.8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if country.Name != "new" {
+		t.Fatalf("live reader country = %q, want new delegate", country.Name)
 	}
 }
 
