@@ -51,10 +51,27 @@ func TestIPLookupHandler(t *testing.T) {
 
 func TestHeadMatchesPublicGetRoutesWithoutBodyOrCookieMutation(t *testing.T) {
 	log.SetOutput(io.Discard)
-	ts := httptest.NewServer(testServer().Handler())
+	srv := testServer()
+	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	for _, path := range []string{"/", "/contact", "/api/v1/server/contact", "/api/v1/ip", "/8.8.8.8", "/server/preferences/tokens"} {
+	for _, route := range srv.RegisteredAPIRoutes() {
+		if route.Method != http.MethodGet || strings.Contains(strings.ToLower(route.Summary), "websocket upgrade") {
+			continue
+		}
+		path := route.RuntimePath
+		if path == "" {
+			path = route.Path
+		}
+		path = strings.Replace(path, "*", "route-check", 1)
+		for strings.Contains(path, "{") {
+			start := strings.Index(path, "{")
+			end := strings.Index(path[start:], "}")
+			if end < 0 {
+				break
+			}
+			path = path[:start] + "route-check" + path[start+end+1:]
+		}
 		t.Run(path, func(t *testing.T) {
 			getResponse, err := http.Get(ts.URL + path)
 			if err != nil {
@@ -85,14 +102,31 @@ func TestHeadMatchesPublicGetRoutesWithoutBodyOrCookieMutation(t *testing.T) {
 			if headResponse.Header.Get("Content-Type") != getResponse.Header.Get("Content-Type") {
 				t.Errorf("HEAD content type = %q, GET content type = %q", headResponse.Header.Get("Content-Type"), getResponse.Header.Get("Content-Type"))
 			}
+			for _, header := range []string{"Cache-Control", "ETag", "Last-Modified", "Location", "Vary", "WWW-Authenticate", "Allow"} {
+				if got, want := headResponse.Header.Values(header), getResponse.Header.Values(header); !equalStringSlices(got, want) {
+					t.Errorf("HEAD %s = %q, GET %s = %q", header, got, header, want)
+				}
+			}
 			if len(body) != 0 {
 				t.Errorf("HEAD returned body of %d bytes", len(body))
 			}
-			if path == "/server/preferences/tokens" && len(headResponse.Header.Values("Set-Cookie")) != 0 {
-				t.Errorf("HEAD mutated token cookies: %v", headResponse.Header.Values("Set-Cookie"))
+			if cookies := headResponse.Header.Values("Set-Cookie"); len(cookies) != 0 {
+				t.Errorf("HEAD mutated cookies: %v", cookies)
 			}
 		})
 	}
+}
+
+func equalStringSlices(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestAPItV1InfoHandler(t *testing.T) {
@@ -100,15 +134,24 @@ func TestAPItV1InfoHandler(t *testing.T) {
 	ts := httptest.NewServer(testServer().Handler())
 	defer ts.Close()
 
-	out, status, err := httpGet(ts.URL+"/api/v1/", jsonMediaType, "")
+	out, status, err := httpGet(ts.URL+"/api/v1", jsonMediaType, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if status != http.StatusOK {
 		t.Errorf("status = %d, want 200", status)
 	}
-	if !strings.Contains(out, `"ip"`) {
-		t.Errorf("response missing ip field: %s", out)
+	if !strings.Contains(out, `"current_version": "v1"`) {
+		t.Errorf("discovery response missing current API version: %s", out)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Get(ts.URL + "/api/v1/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusMovedPermanently || response.Header.Get("Location") != "/api/v1" {
+		t.Errorf("trailing slash response = %d Location %q, want 301 to /api/v1", response.StatusCode, response.Header.Get("Location"))
 	}
 }
 

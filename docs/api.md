@@ -67,7 +67,7 @@ Health endpoints are the exception and return the bare health document.
 | Request | Description |
 |---------|-------------|
 | `GET https://ifcfg.us/api/v1/homepage` | Localized homepage data (`title`, `description`, and `sections`) |
-| `GET https://ifcfg.us/api/v1` | Caller lookup information |
+| `GET https://ifcfg.us/api/v1` | API discovery document (same contract as `/api/autodiscover`) |
 | `GET https://ifcfg.us/api/v1/json` | Caller lookup information (JSON alias) |
 | `GET https://ifcfg.us/api/v1/ip` | Caller IP |
 | `GET https://ifcfg.us/api/v1/ip/{ip}` | Lookup a specific IP address |

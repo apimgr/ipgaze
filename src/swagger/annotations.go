@@ -240,8 +240,8 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.announcements_dismiss.summary":              "Dismiss an announcement",
 	"swagger.paths.announcements_dismiss.description":          "Marks a site announcement as dismissed for this browser.",
 
-	"swagger.paths.v1_info.summary":                        "Get full IP info (API v1)",
-	"swagger.paths.v1_info.description":                    "Returns the complete IP record as JSON, identical to /json.",
+	"swagger.paths.v1_info.summary":                        "API discovery document (API v1)",
+	"swagger.paths.v1_info.description":                    "Returns the same version and service discovery envelope as /api/autodiscover.",
 	"swagger.paths.v1_homepage.summary":                    "Get homepage content (API v1)",
 	"swagger.paths.v1_homepage.description":                "Returns the localized title, description and sections rendered by the homepage.",
 	"swagger.paths.v1_ip.summary":                          "Get your IP (API v1)",
@@ -634,7 +634,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/server/preferences/sync/import", method: "get", id: "server_preferences_sync_import", tagSlug: "pages", params: prefsQuery, okSlug: "redirect", statusOK: "303", Handler: h.ServerPreferencesSyncImport},
 		{path: "/server/announcements/dismiss", method: "post", id: "announcements_dismiss", tagSlug: "pages", okSlug: "redirect", content: htmlPage(), statusOK: "303", bodySlug: "dismiss", bodySchema: &Schema{Type: "object"}, Handler: h.Dismiss},
 
-		{path: "/api/v1", runtimePath: "/api/v1/", method: "get", id: "v1_info", tagSlug: "api_v1", params: ipQuery, okSlug: "ip_info", content: jsonRef("IPResponse"), Response: model.IPLookupResponse{}, Handler: h.Info},
+		{path: "/api/v1", method: "get", id: "v1_info", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: map[string]any{}, Handler: h.Info},
 		{path: "/api/v1/homepage", method: "get", id: "v1_homepage", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.HomepageEnvelope{}, Handler: h.Homepage},
 		{path: "/api/v1/ip", method: "get", id: "v1_ip", tagSlug: "api_v1", okSlug: "text_value", content: textPlain("203.0.113.42"), Primary: "ip", GraphQLField: "myIP", Response: model.IPLookupResponse{}, Handler: h.IP},
 		{path: "/api/v1/ip/{ip}", runtimePath: "/api/v1/ip/*", method: "get", id: "v1_ip_lookup", tagSlug: "api_v1", params: ipPath, okSlug: "ip_info", content: jsonRef("IPResponse"), errs: []apiErr{{"400", "invalid_ip"}}, Response: model.IPLookupResponse{}, GraphQLField: "lookupIP", Handler: h.IPLookup},

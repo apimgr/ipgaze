@@ -211,14 +211,14 @@ func TestOpenAPISchemaModelsPreserveIPAndTimeScalarTypes(t *testing.T) {
 	}
 	var ipRoute Route
 	for _, route := range APIV1RouteDefinitions() {
-		if route.OperationID == "v1Info" {
+		if route.OperationID == "v1Json" {
 			ipRoute = route
 			break
 		}
 	}
 	operation := OperationForRoute(ipRoute, "en")
 	if operation == nil {
-		t.Fatal("IP route has no OpenAPI operation")
+		t.Fatal("IP JSON route has no OpenAPI operation")
 	}
 	schema := resolve(operation.Responses["200"].Content["application/json"].Schema)
 	if schema.Properties["ip"].Type != "string" || schema.Properties["ip_decimal"].Type != "integer" {

@@ -14,6 +14,7 @@ import (
 // apiRoutes returns the canonical versioned API route values with their live
 // handlers attached. Router, docs and discovery consume the same values.
 func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler) []swagger.Route {
+	discoveryHandler := s.autodiscoverHandler()
 	staticHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("v") == s.AssetStamp() {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
@@ -70,7 +71,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		IPRoot:                appHandlerToHTTP(s.CLIHandler),
 		IPTxtRoot:             appHandlerToHTTP(s.CLIHandler),
 		IPLookupRoot:          s.ipLookupOrNotFound(),
-		Info:                  appHandlerToHTTP(s.APIV1InfoHandler),
+		Info:                  discoveryHandler,
 		JSON:                  appHandlerToHTTP(s.APIV1InfoHandler),
 		Homepage:              appHandlerToHTTP(s.APIV1HomepageHandler),
 		IP:                    appHandlerToHTTP(s.APIV1IPHandler),
@@ -120,7 +121,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		SwaggerAlias:         s.SwaggerJSONHandler,
 		GraphQLGetAlias:      s.GraphQLHandler,
 		GraphQLPostAlias:     s.GraphQLHandler,
-		Autodiscover:         s.autodiscoverHandler(),
+		Autodiscover:         discoveryHandler,
 		MCPAlias:             mcpHandler.ServeHTTP,
 		MCPRootAlias:         mcpHandler.ServeHTTP,
 		ServerIndex:          s.PagesHandler.ServerRedirectHandler,

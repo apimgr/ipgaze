@@ -1645,6 +1645,7 @@ func (s *Server) buildHandler() http.Handler {
 
 	// API v1 routes
 	mcpHandler := s.MCPHandler()
+	var apiRootRoute *swagger.Route
 	r.Route("/api/v1", func(r chi.Router) {
 		// A `.txt` suffix on ANY /api/v1 route forces plain text (AI.md PART 14
 		// "Content Negotiation Priority"); the middleware strips it before
@@ -1669,6 +1670,10 @@ func (s *Server) buildHandler() http.Handler {
 				continue
 			}
 			s.apiOperationIDs[route.OperationID] = struct{}{}
+			if route.OperationID == "v1Info" {
+				apiRootRoute = &route
+				continue
+			}
 			if route.RuntimeAlias && route.Path != route.RuntimePath {
 				continue
 			}
@@ -1691,6 +1696,11 @@ func (s *Server) buildHandler() http.Handler {
 			s.SpecialHandler.APIV1Routes = append([]swagger.Route(nil), routes...)
 		}
 	})
+	if apiRootRoute != nil {
+		rootHandler := bindRoutePathParams(*apiRootRoute, apiRootRoute.Handler)
+		r.Method(apiRootRoute.Method, apiRootRoute.Path, rootHandler)
+		r.Method(http.MethodHead, apiRootRoute.Path, rootHandler)
+	}
 	// Mount every handler-bearing root and server route from the same registry
 	// values used by API documentation and discovery.
 	for _, route := range s.RegisteredAPIRoutes() {
