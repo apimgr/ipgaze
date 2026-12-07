@@ -55,6 +55,8 @@ const (
 	textMediaType = "text/plain"
 )
 
+var cliMinVersionWarnings sync.Map
+
 // cliVersionEntry holds a platform-specific CLI binary version and its SHA-256 digest.
 // Used in the /api/autodiscover response (AI.md PART 32).
 type cliVersionEntry struct {
@@ -2073,6 +2075,123 @@ func scanCLIBinaries(binDir string) map[string]cliVersionEntry {
 	return result
 }
 
+func cliVersionFormat(value string) (string, bool) {
+	if isCLISemVer(value) {
+		return "stable", true
+	}
+	if strings.HasSuffix(value, "-beta") && len(value) == len("20060102150405-beta") {
+		if _, err := time.Parse("20060102150405", strings.TrimSuffix(value, "-beta")); err == nil {
+			return "beta", true
+		}
+	}
+	if len(value) >= 7 && len(value) < 40 {
+		for _, char := range value {
+			if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
+				return "", false
+			}
+		}
+		return "devel", true
+	}
+	return "", false
+}
+
+func isCLISemVer(value string) bool {
+	if value == "" || strings.HasPrefix(value, "v") {
+		return false
+	}
+	coreAndBuild := strings.Split(value, "+")
+	if len(coreAndBuild) > 2 {
+		return false
+	}
+	if len(coreAndBuild) == 2 && !validCLIIdentifiers(coreAndBuild[1], false) {
+		return false
+	}
+	coreAndPrerelease := strings.Split(coreAndBuild[0], "-")
+	core := strings.Split(coreAndPrerelease[0], ".")
+	if len(core) != 3 {
+		return false
+	}
+	for _, component := range core {
+		if !validCLINumeric(component) {
+			return false
+		}
+	}
+	if len(coreAndPrerelease) > 1 && !validCLIIdentifiers(strings.Join(coreAndPrerelease[1:], "-"), true) {
+		return false
+	}
+	return true
+}
+
+func validCLIIdentifiers(value string, rejectNumericLeadingZero bool) bool {
+	if value == "" {
+		return false
+	}
+	for _, identifier := range strings.Split(value, ".") {
+		if identifier == "" {
+			return false
+		}
+		numeric := true
+		for _, char := range identifier {
+			if char < '0' || char > '9' {
+				numeric = false
+			}
+			if (char < '0' || char > '9') && (char < 'A' || char > 'Z') && (char < 'a' || char > 'z') && char != '-' {
+				return false
+			}
+		}
+		if rejectNumericLeadingZero && numeric && len(identifier) > 1 && identifier[0] == '0' {
+			return false
+		}
+	}
+	return true
+}
+
+func validCLINumeric(value string) bool {
+	if value == "" || len(value) > 1 && value[0] == '0' {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validatedCLIMinVersion(minimum string, versions map[string]cliVersionEntry) string {
+	if minimum == "" {
+		return ""
+	}
+	minimumFormat, valid := cliVersionFormat(minimum)
+	reason := "malformed version"
+	artifactFormat := ""
+	if valid {
+		for _, artifact := range versions {
+			format, ok := cliVersionFormat(artifact.Version)
+			if !ok || artifactFormat != "" && format != artifactFormat {
+				valid = false
+				reason = "published CLI artifacts do not have one valid version format"
+				break
+			}
+			artifactFormat = format
+		}
+		if artifactFormat == "" {
+			valid = false
+			reason = "no verified CLI artifact is published"
+		} else if artifactFormat != minimumFormat {
+			valid = false
+			reason = "version format does not match the published CLI artifacts"
+		}
+	}
+	if valid {
+		return minimum
+	}
+	if _, loaded := cliMinVersionWarnings.LoadOrStore(minimum, struct{}{}); !loaded {
+		log.Printf("WARN: server.update.cli_min_version ignored: %s", reason)
+	}
+	return ""
+}
+
 // cliBinaryDir resolves the configured release directory, defaulting to
 // {data_dir}/cli as prescribed by AI.md PART 32.
 func (s *Server) cliBinaryDir() string {
@@ -2113,7 +2232,7 @@ func (s *Server) autodiscoverHandler() http.HandlerFunc {
 			Onion         string                     `json:"onion,omitempty"`
 			I2P           string                     `json:"i2p,omitempty"`
 			CLIVersions   map[string]cliVersionEntry `json:"cli_versions"`
-			CLIMinVersion string                     `json:"cli_min_version"`
+			CLIMinVersion string                     `json:"cli_min_version,omitempty"`
 		}
 		type autodiscoverEnvelope struct {
 			OK   bool             `json:"ok"`
@@ -2124,6 +2243,7 @@ func (s *Server) autodiscoverHandler() http.HandlerFunc {
 		// priority 0 = Tor onion match, then reverse-proxy headers, then DOMAIN env, etc.
 		baseURL := netutil.BuildURL(r, s.getTrust(), "")
 
+		cliVersions := scanCLIBinaries(s.cliBinaryDir())
 		resp := autodiscoverEnvelope{OK: true, Data: autodiscoverData{
 			Name:    "ipgaze",
 			Version: s.Version,
@@ -2131,12 +2251,12 @@ func (s *Server) autodiscoverHandler() http.HandlerFunc {
 			URLs:    []string{baseURL},
 			// Scan the provisioned CLI release artifacts on each request so changes
 			// to the directory are reflected without restarting the server.
-			CLIVersions: scanCLIBinaries(s.cliBinaryDir()),
+			CLIVersions: cliVersions,
 			// CLIMinVersion from config (AI.md PART 32 — config-driven, not hardcoded)
 			CLIMinVersion: "",
 		}}
 		if s.config != nil {
-			resp.Data.CLIMinVersion = s.config.Server.Update.CLIMinVersion
+			resp.Data.CLIMinVersion = validatedCLIMinVersion(s.config.Server.Update.CLIMinVersion, cliVersions)
 			if s.config.Server.Tor.Expose && s.TorStatus != nil && s.TorStatus.IsAvailable() && s.TorStatus.IsRunning() {
 				resp.Data.Onion = s.TorStatus.GetHostname()
 			}

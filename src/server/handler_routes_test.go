@@ -308,6 +308,8 @@ func TestAPIV1ScalarHandlersNegotiate(t *testing.T) {
 func TestAutodiscoverHandler(t *testing.T) {
 	log.SetOutput(io.Discard)
 	s := testServer()
+	s.DataDir = t.TempDir()
+	writeTestCLIBinary(t, filepath.Join(s.DataDir, "cli"), "1.3.0")
 	cfg := config.DefaultConfig()
 	cfg.Server.Tor.Expose = true
 	cfg.Server.Update.CLIMinVersion = "1.2.3"
@@ -348,6 +350,28 @@ func TestAutodiscoverHandler(t *testing.T) {
 	}
 	if envelope.Data["cli_min_version"] != "1.2.3" {
 		t.Errorf("data.cli_min_version = %v, want 1.2.3", envelope.Data["cli_min_version"])
+	}
+}
+
+func TestAutodiscoverOmitsInvalidCLIMinVersion(t *testing.T) {
+	log.SetOutput(io.Discard)
+	s := testServer()
+	s.DataDir = t.TempDir()
+	writeTestCLIBinary(t, filepath.Join(s.DataDir, "cli"), "1.3.0")
+	cfg := config.DefaultConfig()
+	cfg.Server.Update.CLIMinVersion = "20251205143022-beta"
+	s.SetConfig(cfg)
+
+	w := httptest.NewRecorder()
+	s.autodiscoverHandler()(w, httptest.NewRequest(http.MethodGet, "/api/autodiscover", nil))
+	var envelope struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode autodiscover: %v", err)
+	}
+	if _, ok := envelope.Data["cli_min_version"]; ok {
+		t.Errorf("invalid cli_min_version was published: %s", envelope.Data["cli_min_version"])
 	}
 }
 

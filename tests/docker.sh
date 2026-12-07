@@ -369,7 +369,7 @@ __check 'well-known security.txt' __body_has 'contact' "$DOCKER_TEST_URL/.well-k
 __check 'legacy security.txt is absent' __expect_status 404 "$DOCKER_TEST_URL/security.txt"
 __check 'autodiscover response' sh -c '
 	curl -q -sS --max-time 20 "$1/api/autodiscover" -o "$2" &&
-	jq -e ".ok == true and (.data.name | length > 0) and (.data.version | length > 0) and (.data.api.current_version | length > 0) and (.data.cli_min_version != null)" "$2" >/dev/null
+	jq -e ".ok == true and (.data.name | length > 0) and (.data.version | length > 0) and (.data.api.current_version | length > 0) and (.data.cli_min_version == null or (.data.cli_min_version | length == 0))" "$2" >/dev/null
 ' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 
 __check 'root HTML negotiation' __content_type_is text/html -H 'Accept: text/html' "$DOCKER_TEST_URL/"
