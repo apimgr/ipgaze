@@ -57,7 +57,7 @@ __cleanup() {
 	local c
 	if [ -n "$DOCKER_BUILD_CONTAINER" ]; then
 		docker stop --time 10 "$DOCKER_BUILD_CONTAINER" >/dev/null 2>&1 || true
-		docker rm "$DOCKER_BUILD_CONTAINER" >/dev/null 2>&1 || true
+		docker rm -v "$DOCKER_BUILD_CONTAINER" >/dev/null 2>&1 || true
 	fi
 	for c in "${CONTAINERS[@]}"; do timeout "$INCUS_OP_TIMEOUT" incus delete "$c" --force 2>/dev/null || true; done
 	if [ -n "$TEST_TEMP" ] && [ -d "$TEST_TEMP" ] && [ ! -L "$TEST_TEMP" ]; then

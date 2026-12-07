@@ -27,7 +27,7 @@ __cleanup() {
 	set +e
 	if [ -n "$IMAGE_TEST_SERVER" ]; then
 		docker stop --time 10 "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || true
-		docker rm "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || true
+		docker rm -v "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || true
 	fi
 	if [ -n "$IMAGE_TEST_TEMP" ] && [ -d "$IMAGE_TEST_TEMP" ] && [ ! -L "$IMAGE_TEST_TEMP" ]; then
 		case "$IMAGE_TEST_TEMP" in

@@ -76,7 +76,7 @@ __cleanup() {
 		IFS='|' read -r IPGAZE_PERF_CONTAINER_ID IPGAZE_PERF_CONTAINER_RUN_ID <<<"$IPGAZE_PERF_CONTAINER_INFO"
 		if [ -n "$IPGAZE_PERF_CONTAINER_ID" ] && [ "$IPGAZE_PERF_CONTAINER_RUN_ID" = "$IPGAZE_PERF_RUN_ID" ]; then
 			docker stop --time 10 "$IPGAZE_PERF_CONTAINER_ID" >/dev/null 2>&1
-			docker rm "$IPGAZE_PERF_CONTAINER_ID" >/dev/null 2>&1
+			docker rm -v "$IPGAZE_PERF_CONTAINER_ID" >/dev/null 2>&1
 		fi
 	fi
 	if [ -n "$IPGAZE_PERF_RUN_DIR" ] && [ -d "$IPGAZE_PERF_RUN_DIR" ] && [ ! -L "$IPGAZE_PERF_RUN_DIR" ]; then

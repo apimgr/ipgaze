@@ -35,7 +35,7 @@ __cleanup() {
 	set +e
 	if [ -n "$DOCKER_TEST_CONTAINER" ]; then
 		docker stop --time 10 "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
-		docker rm "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
+		docker rm -v "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
 	fi
 	if [ -n "$DOCKER_TEST_TEMP" ] && [ -d "$DOCKER_TEST_TEMP" ] && [ ! -L "$DOCKER_TEST_TEMP" ]; then
 		case "$DOCKER_TEST_TEMP" in

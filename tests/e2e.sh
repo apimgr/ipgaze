@@ -75,15 +75,15 @@ __cleanup() {
 	local status=$?
 	set +e
 	docker stop --time 10 "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1 || true
-	docker rm "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1 || true
+	docker rm -v "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1 || true
 	docker stop --time 10 "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1 || true
-	docker rm "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1 || true
+	docker rm -v "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1 || true
 	if docker inspect "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1; then
 		if [ -n "$IPGAZE_E2E_ARTIFACTS" ]; then
 			docker logs "$IPGAZE_E2E_BROWSER_CONTAINER" >"${IPGAZE_E2E_ARTIFACTS}/chromium.log" 2>&1
 		fi
 		docker stop --time 10 "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || true
-		docker rm "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || true
+		docker rm -v "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || true
 		__log "Removed Chromium sidecar ${IPGAZE_E2E_BROWSER_CONTAINER}"
 	fi
 	if [ -n "$IPGAZE_E2E_ARTIFACTS" ] && [ -d "$IPGAZE_E2E_ARTIFACTS" ] && [ ! -L "$IPGAZE_E2E_ARTIFACTS" ]; then
