@@ -96,7 +96,14 @@ func watchPage(t *testing.T, ctx context.Context) *pageWatcher {
 			}
 			parts := make([]string, 0, len(ev.Args))
 			for _, arg := range ev.Args {
-				parts = append(parts, string(arg.Value))
+				message := strings.TrimSpace(string(arg.Value))
+				if message == "" {
+					message = arg.Description
+				}
+				if message == "" {
+					message = string(arg.Type)
+				}
+				parts = append(parts, message)
 			}
 			watcher.mu.Lock()
 			watcher.consoleProblems = append(watcher.consoleProblems, strings.Join(parts, " "))
@@ -602,36 +609,44 @@ func TestBrowserAxeAccessibilityEveryRegisteredPage(t *testing.T) {
 	}
 }
 
-func TestBrowserMobileNavigationDrawerCoversViewport(t *testing.T) {
+func TestBrowserSingleLinkNavigationStaysInline(t *testing.T) {
 	ctx := newBrowserContext(t)
 	for _, lang := range []string{"en", "ar"} {
-		if err := chromedp.Run(ctx,
-			network.SetCookie("lang", lang).WithURL(baseURL),
-			emulation.SetDeviceMetricsOverride(375, 812, 1, false),
-			chromedp.Navigate(baseURL+"/"),
-			chromedp.WaitVisible(".nav-toggle", chromedp.ByQuery),
-			chromedp.Click(".nav-toggle", chromedp.ByQuery),
-		); err != nil {
-			t.Fatalf("opening the %s mobile navigation drawer: %v", lang, err)
-		}
-		var checks map[string]bool
-		if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
-		  const panel = document.querySelector('#nav-panel');
-		  const headerLinks = document.querySelectorAll('.site-header .nav-links .nav-link').length;
-		  const panelLinks = panel?.querySelectorAll('.nav-link').length || 0;
-		  const box = panel?.getBoundingClientRect();
-		  return {
-		    drawerVisible: !!panel && getComputedStyle(panel).visibility === 'visible',
-		    drawerCoversViewport: !!box && box.height >= window.innerHeight - 1,
-		    drawerHasEveryNavigationLink: headerLinks > 0 && panelLinks === headerLinks,
-		    drawerUsesRequestedDirection: document.documentElement.dir === '`+map[string]string{"en": "ltr", "ar": "rtl"}[lang]+`'
-		  };
-		})()`, &checks)); err != nil {
-			t.Fatalf("checking the %s mobile navigation drawer: %v", lang, err)
-		}
-		for check, passed := range checks {
-			if !passed {
-				t.Errorf("%s mobile navigation drawer failed %s", lang, check)
+		for _, page := range []struct {
+			path            string
+			wantNavigation  int
+		}{{path: "/", wantNavigation: 0}, {path: "/server/about", wantNavigation: 1}} {
+			if err := chromedp.Run(ctx,
+				network.SetCookie("lang", lang).WithURL(baseURL),
+				emulation.SetDeviceMetricsOverride(375, 812, 1, false),
+				chromedp.Navigate(baseURL+page.path),
+				chromedp.WaitVisible("#navigation", chromedp.ByQuery),
+			); err != nil {
+				t.Fatalf("loading %s navigation in %s at mobile width: %v", page.path, lang, err)
+			}
+			var checks struct {
+				NavigationCount int  `json:"navigationCount"`
+				NavigationShown bool `json:"navigationShown"`
+				NoDrawer        bool `json:"noDrawer"`
+				Direction       string `json:"direction"`
+			}
+			if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+			  const navigation = document.querySelector('#navigation');
+			  return {
+			    navigationCount: navigation.querySelectorAll('.nav-link').length,
+			    navigationShown: getComputedStyle(navigation).display !== 'none',
+			    noDrawer: !document.getElementById('nav-toggle') && !document.getElementById('nav-panel') && !document.querySelector('.nav-overlay'),
+			    direction: document.documentElement.dir
+			  };
+			})()`, &checks)); err != nil {
+				t.Fatalf("checking %s navigation in %s: %v", page.path, lang, err)
+			}
+			if checks.NavigationCount != page.wantNavigation || !checks.NavigationShown || !checks.NoDrawer {
+				t.Errorf("%s navigation in %s: got %+v, want %d visible link(s) and no drawer", page.path, lang, checks, page.wantNavigation)
+			}
+			wantDirection := map[string]string{"en": "ltr", "ar": "rtl"}[lang]
+			if checks.Direction != wantDirection {
+				t.Errorf("%s direction in %s = %q, want %q", page.path, lang, checks.Direction, wantDirection)
 			}
 		}
 	}
@@ -749,7 +764,7 @@ func TestBrowserLandingPageRendersEnhancedContent(t *testing.T) {
 		    footerLastUpdateIsLast: !!(lastRow && lastRow.querySelector('a[href="/server/healthz"]')),
 		    footerRowsFollowAIOrder: footerOrder.every((index, position) => position === 0 || footerOrder[position - 1] < index),
 			  overlayRowsHaveAddresses,
-			  pwaPromptIsOutsideFooter: !!(main && document.getElementById('pwa-install-btn') && main.contains(document.getElementById('pwa-install-btn'))),
+		    pwaInstallActionIsHelpOnly: !document.getElementById('pwa-install-btn') && !document.querySelector('[data-install-action]'),
 		    headerPrecedesMain: !!(brand && main && (brand.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING))
 		  };
 		})()`, &homepageChecks),
@@ -820,7 +835,7 @@ func TestBrowserCopyButtonGivesFeedback(t *testing.T) {
 		chromedp.Sleep(300*time.Millisecond),
 		chromedp.Text(".copy-btn", &labelAfter, chromedp.ByQuery),
 		chromedp.AttributeValue(".copy-btn", "aria-live", &ariaLive, nil, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelector('.copy-btn').classList.contains('copied')`, &copiedClass),
+		chromedp.Evaluate(`document.querySelector('.copy-btn').classList.contains('is-copied')`, &copiedClass),
 	); err != nil {
 		t.Fatalf("clicking the copy button: %v", err)
 	}
@@ -837,6 +852,8 @@ func TestBrowserCopyButtonGivesFeedback(t *testing.T) {
 
 func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 	ctx := newBrowserContext(t)
+	setBrowserPreferenceConsent(t, ctx)
+	watcher := watchPage(t, ctx)
 	var postMu sync.Mutex
 	preferencePosts := 0
 	chromedp.ListenTarget(ctx, func(event any) {
@@ -849,19 +866,34 @@ func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 		postMu.Unlock()
 	})
 
-	var classBefore, classAfter, colorBefore, colorAfter, iconDisplay string
+	var classBefore, classAfter, colorBefore, colorAfter, iconDisplay, themeCookieAfter string
+	var csrfCookieMatchesForm bool
 	if err := chromedp.Run(ctx,
 		network.Enable(),
 		chromedp.Navigate(baseURL+"/"),
 		chromedp.WaitVisible(".theme-toggle-form button[type=submit]", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+		  const cookie = document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith('csrf_token='));
+		  const field = document.querySelector('.theme-toggle-form [name="csrf_token"]');
+		  return !!cookie && !!field && decodeURIComponent(cookie.slice('csrf_token='.length)) === field.value;
+		})()`, &csrfCookieMatchesForm),
 		chromedp.AttributeValue("html", "class", &classBefore, nil, chromedp.ByQuery),
 		chromedp.Evaluate(`getComputedStyle(document.body).backgroundColor`, &colorBefore),
+	); err != nil {
+		t.Fatalf("loading the theme toggle: %v", err)
+	}
+	if !csrfCookieMatchesForm {
+		t.Fatal("theme form token does not match the browser CSRF cookie")
+	}
+	if err := chromedp.Run(ctx,
 		chromedp.Click(".theme-toggle-form button[type=submit]", chromedp.ByQuery),
 		chromedp.Poll(`document.documentElement.classList.contains('theme-light')`, nil, chromedp.WithPollingInterval(25*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.AttributeValue("html", "class", &classAfter, nil, chromedp.ByQuery),
 		chromedp.Evaluate(`getComputedStyle(document.body).backgroundColor`, &colorAfter),
 		chromedp.Evaluate(`getComputedStyle(document.querySelector('.theme-button .icon-light')).display`, &iconDisplay),
+		chromedp.Evaluate(`document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith('theme=')) || ''`, &themeCookieAfter),
 	); err != nil {
+		watcher.report(t, "/")
 		t.Fatalf("toggling the theme with JavaScript: %v", err)
 	}
 
@@ -874,6 +906,9 @@ func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 	}
 	if iconDisplay == "none" {
 		t.Error("light theme icon remains hidden after switching")
+	}
+	if themeCookieAfter != "theme=light" {
+		t.Errorf("theme cookie after switching = %q, want theme=light", themeCookieAfter)
 	}
 	postMu.Lock()
 	postCount := preferencePosts
@@ -897,6 +932,7 @@ func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 
 func TestBrowserEveryThemeRendersDistinctly(t *testing.T) {
 	ctx := newBrowserContext(t)
+	setBrowserPreferenceConsent(t, ctx)
 
 	colors := map[string]string{}
 	for _, theme := range []string{"dark", "light", "auto"} {
@@ -924,6 +960,7 @@ func TestBrowserEveryThemeRendersDistinctly(t *testing.T) {
 
 func TestBrowserLanguageSwitchingChangesRenderedStrings(t *testing.T) {
 	ctx := newBrowserContext(t)
+	setBrowserPreferenceConsent(t, ctx)
 
 	var english, spanish, langAttr string
 	if err := chromedp.Run(ctx,
@@ -958,17 +995,14 @@ func TestBrowserMobileViewportHasNoHorizontalScroll(t *testing.T) {
 
 	for _, page := range []string{"/", "/server/about", "/server/preferences", "/server/healthz"} {
 		var overflow int64
-		var burgerVisible bool
+		var navigationControlsVisible bool
 		if err := chromedp.Run(ctx,
 			chromedp.Navigate(baseURL+page),
 			chromedp.WaitVisible("main", chromedp.ByQuery),
 			chromedp.Evaluate(`document.documentElement.scrollWidth - document.documentElement.clientWidth`, &overflow),
 			chromedp.Evaluate(`(() => {
-				const burger = document.querySelector('.nav-toggle');
-				if (!burger) { return false; }
-				const box = burger.getBoundingClientRect();
-				return box.width > 0 && box.height > 0;
-			})()`, &burgerVisible),
+				return !!document.querySelector('.nav-checkbox, .nav-toggle, .nav-panel, .nav-overlay');
+			})()`, &navigationControlsVisible),
 		); err != nil {
 			t.Errorf("loading %s at 375x812: %v", page, err)
 			continue
@@ -976,8 +1010,8 @@ func TestBrowserMobileViewportHasNoHorizontalScroll(t *testing.T) {
 		if overflow > 0 {
 			t.Errorf("%s scrolls horizontally by %dpx at 375x812", page, overflow)
 		}
-		if !burgerVisible {
-			t.Errorf("%s has no usable navigation control at 375x812", page)
+		if navigationControlsVisible {
+			t.Errorf("%s renders a drawer control for its single-link navigation at 375x812", page)
 		}
 	}
 }
@@ -994,10 +1028,11 @@ func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 		chromedp.Evaluate(`document.querySelectorAll('.swagger-ui .opblock').length > 0`, &swaggerOperations),
 		chromedp.Evaluate(`(() => {
 		  const control = document.querySelector('.opblock-summary-control');
+		  const accessibleName = control?.getAttribute('aria-label') || control?.innerText || '';
 		  return !!control && control.tagName === 'BUTTON' && control.tabIndex === 0 &&
 		    (!control.hasAttribute('role') || control.getAttribute('role') === 'button') &&
 		    (control.getAttribute('aria-expanded') === 'true' || control.getAttribute('aria-expanded') === 'false') &&
-		    !!control.getAttribute('aria-label')?.trim();
+		    !!accessibleName.trim();
 		})()`, &swaggerDisclosure),
 		chromedp.Navigate(baseURL+"/server/docs/graphql"),
 		chromedp.WaitVisible("#graphiql .graphiql-container", chromedp.ByQuery),

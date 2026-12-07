@@ -205,7 +205,8 @@ function initThemeToggleForms() {
       try {
         const response = await fetch(form.action, {
           method: 'POST',
-          body: new FormData(form),
+          body: new URLSearchParams(new FormData(form)),
+          headers: { 'X-CSRF-Token': form.elements.csrf_token.value },
           credentials: 'same-origin',
           redirect: 'manual'
         });
@@ -620,7 +621,9 @@ if (installAction) {
 }
 
 // ============================================================================
-// setBusy marks every submit control while preserving the active input's submitted value.
+// Preserve server-rendered button content while showing loading feedback.
+const submitButtonContents = new WeakMap();
+
 function setBusy(form, busy, submitter) {
   Array.from(form.elements).filter(function(control) {
     return control.type === 'submit';
@@ -628,6 +631,9 @@ function setBusy(form, busy, submitter) {
     if (busy) {
       if (button.dataset.idleText === undefined) {
         button.dataset.idleText = button.tagName === 'INPUT' ? button.value : button.textContent;
+      }
+      if (button.tagName !== 'INPUT' && !submitButtonContents.has(button)) {
+        submitButtonContents.set(button, Array.from(button.childNodes));
       }
       if (button.tagName === 'INPUT' && button === submitter) {
         const name = button.name;
@@ -654,8 +660,17 @@ function setBusy(form, busy, submitter) {
       button.removeAttribute('aria-busy');
       button.removeAttribute('aria-disabled');
       if (button.dataset.idleText !== undefined) {
-        if (button.tagName === 'INPUT') { button.value = button.dataset.idleText; }
-        else { button.textContent = button.dataset.idleText; }
+        if (button.tagName === 'INPUT') {
+          button.value = button.dataset.idleText;
+        } else {
+          const content = submitButtonContents.get(button);
+          if (content) {
+            button.replaceChildren(...content);
+            submitButtonContents.delete(button);
+          } else {
+            button.textContent = button.dataset.idleText;
+          }
+        }
       }
       if (button.dataset.submitterNameStored) {
         button.name = button.dataset.idleName;
@@ -916,7 +931,8 @@ if ('serviceWorker' in navigator) {
 
   window.addEventListener('load', function() {
     const basePath = document.documentElement.dataset.baseurlPath || '';
-    navigator.serviceWorker.register(appURL('/sw.js'), { scope: basePath + '/' }).then(function(reg) {
+    const scope = !basePath || basePath === '/' ? '/' : basePath + '/';
+    navigator.serviceWorker.register(appURL('/sw.js'), { scope: scope }).then(function(reg) {
       if (reg.waiting && navigator.serviceWorker.controller) {
         showUpdateNotification(reg.waiting, reg);
       }

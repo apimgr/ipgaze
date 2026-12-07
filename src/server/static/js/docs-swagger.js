@@ -20,22 +20,14 @@ function mountSwagger() {
       servers.setAttribute('aria-label', [el.dataset.serversLabel, label].filter(Boolean).join(': '));
     }
     el.querySelectorAll('.opblock-summary-control').forEach(function(control) {
-      const summary = control.closest('.opblock-summary');
-      const operationName = summary ? [
-        summary.querySelector('.opblock-summary-method')?.textContent,
-        summary.querySelector('.opblock-summary-path')?.textContent,
-        summary.querySelector('.opblock-summary-description')?.textContent
-      ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim() : '';
-      const expanded = control.getAttribute('aria-expanded') === 'true';
-      const action = expanded ? el.dataset.collapseLabel : el.dataset.expandLabel;
-      if (operationName) {
-        control.setAttribute('aria-label', [operationName, action].filter(Boolean).join(' '));
-      }
+      control.removeAttribute('aria-label');
+      control.querySelectorAll('.opblock-summary-path a[href]').forEach(function(link) {
+        link.removeAttribute('href');
+        link.setAttribute('tabindex', '-1');
+      });
       control.querySelectorAll('button, [role="button"]').forEach(function(button) {
-        const visibleText = button.textContent.trim().replace(/\s+/g, ' ');
-        const expanded = button.getAttribute('aria-expanded') === 'true';
-        const action = expanded ? el.dataset.collapseLabel : el.dataset.expandLabel;
-        button.setAttribute('aria-label', [visibleText, action, operationName].filter(Boolean).join(' '));
+        button.setAttribute('tabindex', '-1');
+        button.setAttribute('aria-hidden', 'true');
       });
     });
   };

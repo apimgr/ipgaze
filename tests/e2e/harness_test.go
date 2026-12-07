@@ -27,6 +27,7 @@ import (
 	"github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/security"
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 )
 
@@ -385,6 +386,14 @@ func newBrowserContext(t *testing.T) context.Context {
 		t.Fatalf("setting isolated browser language: %v", err)
 	}
 	return timeoutCtx
+}
+
+func setBrowserPreferenceConsent(t *testing.T, ctx context.Context) {
+	t.Helper()
+	consent := `%7B%22essential%22%3Atrue%2C%22preferences%22%3Atrue%2C%22analytics%22%3Atrue%2C%22timestamp%22%3A1%7D`
+	if err := chromedp.Run(ctx, network.SetCookie("cookie_consent", consent).WithURL(baseURL)); err != nil {
+		t.Fatalf("setting browser preference consent: %v", err)
+	}
 }
 
 // saveArtifact writes a browser artifact (page HTML, a screenshot) into the

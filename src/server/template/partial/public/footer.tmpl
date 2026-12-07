@@ -3,7 +3,7 @@
   {{if .FooterCustomHTML}}<div>{{.FooterCustomHTML}}</div>{{end}}
   {{ if and .TorEnabled .TorRunning .OnionAddress }}
   <p class="footer-onion">
-    <a href="{{path "/server/help#tor-access"}}" aria-label="{{t .Lang "help.tor_access"}}">🧅</a>
+    <a class="nav-link" href="{{path "/server/help#tor-access"}}" aria-label="{{t .Lang "help.tor_access"}}">🧅</a>
     <code class="onion-address">{{.OnionAddress}}</code>
     <button type="button" class="copy-btn" data-js-copy data-copy="{{.OnionAddress}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite" aria-label="{{t .Lang "common.copy_onion_aria"}}">📋</button>
   </p>
@@ -11,36 +11,36 @@
 
   {{ if and .I2PEnabled .I2PRunning .I2PAddress }}
   <p class="footer-i2p">
-    <a href="{{path "/server/help#i2p-access"}}" aria-label="{{t .Lang "help.i2p_access"}}">🔗</a>
+    <a class="nav-link" href="{{path "/server/help#i2p-access"}}" aria-label="{{t .Lang "help.i2p_access"}}">🔗</a>
     <code class="i2p-address">{{.I2PAddress}}</code>
     <button type="button" class="copy-btn" data-js-copy data-copy="{{.I2PAddress}}" data-copied-label="{{t .Lang "common.copied"}}" aria-live="polite" aria-label="{{t .Lang "common.copy_i2p_aria"}}">📋</button>
   </p>
   {{ end }}
 
   <p>
-    <a href="{{path "/server/about"}}">{{t .Lang "nav.about"}}</a>
+    <a class="nav-link" href="{{path "/server/about"}}">{{t .Lang "nav.about"}}</a>
     <span>&bull;</span>
-    <a href="{{path "/server/privacy"}}">{{t .Lang "nav.privacy"}}</a>
+    <a class="nav-link" href="{{path "/server/privacy"}}">{{t .Lang "nav.privacy"}}</a>
     <span>&bull;</span>
-    <a href="{{path "/server/terms"}}">{{t .Lang "nav.terms"}}</a>
+    <a class="nav-link" href="{{path "/server/terms"}}">{{t .Lang "nav.terms"}}</a>
     <span>&bull;</span>
-    <a href="{{path "/server/help"}}">{{t .Lang "nav.help"}}</a>
+    <a class="nav-link" href="{{path "/server/help"}}">{{t .Lang "nav.help"}}</a>
     <span>&bull;</span>
-    <a href="{{path "/server/docs/swagger"}}">{{t .Lang "nav.api_docs"}}</a>
+    <a class="nav-link" href="{{path "/server/docs/swagger"}}">{{t .Lang "nav.api_docs"}}</a>
     <span>&bull;</span>
-    <a href="{{path "/server/preferences"}}">{{t .Lang "nav.preferences"}}</a>
+    <a class="nav-link" href="{{path "/server/preferences"}}">{{t .Lang "nav.preferences"}}</a>
     <span>&bull;</span>
-    <a href="{{path "/server/preferences#language"}}" lang="{{.Lang}}">{{.LanguageName}}</a>
+    <a class="nav-link" href="{{path "/server/preferences#language"}}" lang="{{.Lang}}">{{.LanguageName}}</a>
   </p>
 
   <p>
-    <a href="{{.RepoURL}}" target="_blank" rel="noopener noreferrer">{{t .Lang "common.made_with"}}</a> &#10084;&#65039;
+    <a class="nav-link" href="{{.RepoURL}}" target="_blank" rel="noopener noreferrer">{{t .Lang "common.made_with"}}</a> &#10084;&#65039;
     <span>&bull;</span>
     <span>{{.Version}}</span>
   </p>
 
   <p>
-    <a href="{{path "/server/healthz"}}">{{tf .Lang "common.last_updated" "datetime" .BuildDate}}</a>
+    <a class="nav-link" href="{{path "/server/healthz"}}">{{tf .Lang "common.last_updated" "datetime" .BuildDate}}</a>
   </p>
 </footer>
 {{end}}

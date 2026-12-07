@@ -1090,7 +1090,7 @@ func validUpdateVersionToken(version string) bool {
 		return false
 	}
 	for _, char := range version {
-		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '.' || char == '-' || char == '+') {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') && char != '.' && char != '-' && char != '+' {
 			return false
 		}
 	}
