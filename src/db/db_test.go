@@ -75,6 +75,98 @@ func TestSQLiteConcurrentReadersAndWriters(t *testing.T) {
 	})
 }
 
+func TestSQLiteWriteFailuresLeaveConnectionUsable(t *testing.T) {
+	t.Run("callback error", func(t *testing.T) {
+		store, err := OpenSQLite(filepath.Join(t.TempDir(), "callback-error.db"))
+		if err != nil {
+			t.Fatalf("open SQLite store: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := store.Close(); err != nil {
+				t.Errorf("close SQLite store: %v", err)
+			}
+		})
+		if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`CREATE TABLE callback_probe (id INTEGER PRIMARY KEY)`)
+			return err
+		}); err != nil {
+			t.Fatalf("create callback probe: %v", err)
+		}
+
+		callbackErr := fmt.Errorf("callback failed")
+		err = store.Write(context.Background(), func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`INSERT INTO callback_probe(id) VALUES(1)`); err != nil {
+				return err
+			}
+			return callbackErr
+		})
+		if err != callbackErr {
+			t.Fatalf("Write() error = %v, want callback error %v", err, callbackErr)
+		}
+
+		var count int
+		if err := store.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM callback_probe`).Scan(&count); err != nil {
+			t.Fatalf("count callback probe rows after rollback: %v", err)
+		}
+		if count != 0 {
+			t.Fatalf("callback failure committed %d rows, want 0", count)
+		}
+		if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO callback_probe(id) VALUES(2)`)
+			return err
+		}); err != nil {
+			t.Fatalf("next write after callback failure: %v", err)
+		}
+	})
+
+	t.Run("commit error", func(t *testing.T) {
+		store, err := OpenSQLite(filepath.Join(t.TempDir(), "commit-error.db"))
+		if err != nil {
+			t.Fatalf("open SQLite store: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := store.Close(); err != nil {
+				t.Errorf("close SQLite store: %v", err)
+			}
+		})
+		if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`CREATE TABLE commit_parent (id INTEGER PRIMARY KEY)`)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(`CREATE TABLE commit_child (parent_id INTEGER, FOREIGN KEY(parent_id) REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED)`)
+			return err
+		}); err != nil {
+			t.Fatalf("create deferred foreign-key probe: %v", err)
+		}
+
+		err = store.Write(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`INSERT INTO commit_child(parent_id) VALUES(1)`)
+			return err
+		})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "foreign key") {
+			t.Fatalf("Write() error = %v, want deferred foreign-key commit failure", err)
+		}
+
+		var count int
+		if err := store.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM commit_child`).Scan(&count); err != nil {
+			t.Fatalf("count commit probe rows after rollback: %v", err)
+		}
+		if count != 0 {
+			t.Fatalf("failed commit left %d child rows, want 0", count)
+		}
+		if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`INSERT INTO commit_parent(id) VALUES(1)`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`INSERT INTO commit_child(parent_id) VALUES(1)`)
+			return err
+		}); err != nil {
+			t.Fatalf("next write after commit failure: %v", err)
+		}
+	})
+}
+
 func TestStoreProbeContextQueriesReadAndWriteHandles(t *testing.T) {
 	store, err := OpenSQLite(filepath.Join(t.TempDir(), "probe.db"))
 	if err != nil {
