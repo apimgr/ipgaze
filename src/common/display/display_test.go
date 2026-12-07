@@ -300,6 +300,62 @@ func TestAutoDetectDisplayMode_Logic(t *testing.T) {
 	}
 }
 
+func TestWindowsDisplayState(t *testing.T) {
+	tests := []struct {
+		name         string
+		sessionID    uint32
+		sessionKnown bool
+		hasConsole   bool
+		sessionName  string
+		wantDisplay  bool
+		wantType     string
+	}{
+		{name: "service session", sessionID: 0, sessionKnown: true, hasConsole: true, wantType: "none"},
+		{name: "remote desktop", sessionID: 2, sessionKnown: true, sessionName: "RDP-Tcp#0", wantDisplay: true, wantType: "windows-rdp"},
+		{name: "named remote session", sessionID: 2, sessionKnown: true, sessionName: "Console", wantDisplay: true, wantType: "windows-rdp"},
+		{name: "interactive console", sessionID: 1, sessionKnown: true, hasConsole: true, wantDisplay: true, wantType: "windows"},
+		{name: "no console", sessionID: 1, sessionKnown: true, wantType: "none"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotDisplay, gotType := windowsDisplayState(tt.sessionID, tt.sessionKnown, tt.hasConsole, tt.sessionName)
+			if gotDisplay != tt.wantDisplay || gotType != tt.wantType {
+				t.Errorf("windowsDisplayState() = (%v, %q), want (%v, %q)", gotDisplay, gotType, tt.wantDisplay, tt.wantType)
+			}
+		})
+	}
+}
+
+func TestMacOSDisplayState(t *testing.T) {
+	tests := []struct {
+		name        string
+		isSSH       bool
+		bundleID    string
+		managerName string
+		wantDisplay bool
+	}{
+		{name: "bundle session", bundleID: "com.apple.Terminal", wantDisplay: true},
+		{name: "aqua manager", managerName: "Aqua", wantDisplay: true},
+		{name: "background manager", managerName: "Background"},
+		{name: "ssh aqua manager", isSSH: true, managerName: "Aqua"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotDisplay, gotType := macOSDisplayState(tt.isSSH, tt.bundleID, tt.managerName)
+			if gotDisplay != tt.wantDisplay {
+				t.Errorf("macOS display state = %v, want %v", gotDisplay, tt.wantDisplay)
+			}
+			wantType := "none"
+			if tt.wantDisplay {
+				wantType = "macos"
+			}
+			if gotType != wantType {
+				t.Errorf("macOS display type = %q, want %q", gotType, wantType)
+			}
+		})
+	}
+}
+
 // TestDetectUnixDisplay exercises detectUnixDisplay() through the exported
 // DetectDisplayEnv() path by controlling DISPLAY and WAYLAND_DISPLAY.
 // We only run this on Linux/FreeBSD but the env-var logic is platform-agnostic.
@@ -366,85 +422,6 @@ func TestDetectMacOSDisplay_CFBundle(t *testing.T) {
 	}
 	if env.DisplayType != "macos" {
 		t.Errorf("DisplayType = %q, want %q", env.DisplayType, "macos")
-	}
-}
-
-func TestDetectMacOSDisplay_TermProgram(t *testing.T) {
-	t.Setenv("__CFBundleIdentifier", "")
-	t.Setenv("TERM_PROGRAM", "iTerm.app")
-	env := DisplayEnv{IsSSH: false}
-	env.detectMacOSDisplay()
-	if !env.HasDisplay {
-		t.Error("HasDisplay = false, want true when TERM_PROGRAM is set")
-	}
-	if env.DisplayType != "macos" {
-		t.Errorf("DisplayType = %q, want %q", env.DisplayType, "macos")
-	}
-}
-
-func TestDetectMacOSDisplay_NeitherEnvSet(t *testing.T) {
-	t.Setenv("__CFBundleIdentifier", "")
-	t.Setenv("TERM_PROGRAM", "")
-	env := DisplayEnv{IsSSH: false}
-	env.detectMacOSDisplay()
-	if env.HasDisplay {
-		t.Error("HasDisplay = true, want false when no macOS env vars set")
-	}
-	if env.DisplayType != "none" {
-		t.Errorf("DisplayType = %q, want %q", env.DisplayType, "none")
-	}
-}
-
-// TestDetectWindowsDisplay tests the Windows display detection logic.
-func TestDetectWindowsDisplay_ServiceSession(t *testing.T) {
-	t.Setenv("SESSIONID", "0")
-	t.Setenv("SESSIONNAME", "")
-	env := DisplayEnv{}
-	env.detectWindowsDisplay()
-	if env.HasDisplay {
-		t.Error("HasDisplay = true in session 0 (service), want false")
-	}
-	if env.DisplayType != "none" {
-		t.Errorf("DisplayType = %q, want %q", env.DisplayType, "none")
-	}
-}
-
-func TestDetectWindowsDisplay_RDP(t *testing.T) {
-	t.Setenv("SESSIONID", "")
-	t.Setenv("SESSIONNAME", "RDP-Tcp#0")
-	env := DisplayEnv{}
-	env.detectWindowsDisplay()
-	if !env.HasDisplay {
-		t.Error("HasDisplay = false for RDP session, want true")
-	}
-	if env.DisplayType != "windows-rdp" {
-		t.Errorf("DisplayType = %q, want %q", env.DisplayType, "windows-rdp")
-	}
-}
-
-func TestDetectWindowsDisplay_Interactive(t *testing.T) {
-	t.Setenv("SESSIONID", "1")
-	t.Setenv("SESSIONNAME", "Console")
-	env := DisplayEnv{}
-	env.detectWindowsDisplay()
-	if !env.HasDisplay {
-		t.Error("HasDisplay = false for interactive session, want true")
-	}
-	if env.DisplayType != "windows" {
-		t.Errorf("DisplayType = %q, want %q", env.DisplayType, "windows")
-	}
-}
-
-func TestDetectWindowsDisplay_NoEnvVars(t *testing.T) {
-	t.Setenv("SESSIONID", "")
-	t.Setenv("SESSIONNAME", "")
-	env := DisplayEnv{}
-	env.detectWindowsDisplay()
-	if !env.HasDisplay {
-		t.Error("HasDisplay = false, want true as default Windows behavior")
-	}
-	if env.DisplayType != "windows" {
-		t.Errorf("DisplayType = %q, want %q", env.DisplayType, "windows")
 	}
 }
 

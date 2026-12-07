@@ -3,8 +3,8 @@ package display
 import (
 	"io"
 	"os"
+	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -168,51 +168,37 @@ func (e *DisplayEnv) detectMacOSDisplay() {
 	// macOS typically has a display unless:
 	// - Running over SSH
 	// - Running as a LaunchDaemon (no GUI session)
-	if !e.IsSSH && os.Getenv("__CFBundleIdentifier") != "" {
-		e.HasDisplay = true
-		e.DisplayType = "macos"
-		return
-	}
-
-	// Check if we're in an Aqua session
-	// This is a simplified check; full implementation would use launchctl
-	if !e.IsSSH && os.Getenv("TERM_PROGRAM") != "" {
-		e.HasDisplay = true
-		e.DisplayType = "macos"
-		return
-	}
-
-	e.HasDisplay = false
-	e.DisplayType = "none"
-}
-
-// detectWindowsDisplay detects Windows display availability
-func (e *DisplayEnv) detectWindowsDisplay() {
-	// Check for service mode (session 0)
-	sessionIDStr := os.Getenv("SESSIONID")
-	if sessionIDStr != "" {
-		sessionID, err := strconv.Atoi(sessionIDStr)
-		if err == nil && sessionID == 0 {
-			// Running as a service (session 0) - no interactive desktop
-			e.HasDisplay = false
-			e.DisplayType = "none"
-			return
+	managerName := ""
+	if !e.IsSSH {
+		bundleID := os.Getenv("__CFBundleIdentifier")
+		if bundleID == "" {
+			cmd := exec.Command("launchctl", "managername")
+			if output, err := cmd.Output(); err == nil {
+				managerName = string(output)
+			}
 		}
 	}
+	e.HasDisplay, e.DisplayType = macOSDisplayState(e.IsSSH, os.Getenv("__CFBundleIdentifier"), managerName)
+}
 
-	// Check for remote desktop session
-	sessionName := os.Getenv("SESSIONNAME")
-	if strings.HasPrefix(sessionName, "RDP-Tcp") {
-		// Remote desktop - has display but may want different behavior
-		e.HasDisplay = true
-		e.DisplayType = "windows-rdp"
-		return
+func macOSDisplayState(isSSH bool, bundleID, managerName string) (bool, string) {
+	if !isSSH && (bundleID != "" || strings.Contains(managerName, "Aqua")) {
+		return true, "macos"
 	}
+	return false, "none"
+}
 
-	// Default: assume Windows has a display unless proven otherwise
-	// Full implementation would use Windows API (GetConsoleWindow)
-	e.HasDisplay = true
-	e.DisplayType = "windows"
+func windowsDisplayState(sessionID uint32, sessionKnown, hasConsole bool, sessionName string) (bool, string) {
+	if sessionKnown && sessionID == 0 {
+		return false, "none"
+	}
+	if sessionName != "" {
+		return true, "windows-rdp"
+	}
+	if hasConsole {
+		return true, "windows"
+	}
+	return false, "none"
 }
 
 // IsAutoDetectDisplayModeGUI returns true when the detected mode is GUI.
