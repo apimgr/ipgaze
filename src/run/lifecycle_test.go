@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server"
 	"github.com/apimgr/ipgaze/src/server/handler"
 )
@@ -34,6 +35,43 @@ func TestServerRuntimeResolvesCurrentServersAfterReload(t *testing.T) {
 	}
 	if runtime.activeHTTPSServer() != currentHTTPS {
 		t.Fatal("activeHTTPSServer() did not resolve the replacement HTTPS server")
+	}
+}
+
+func TestServerRuntimeSupportsHTTPSOnly(t *testing.T) {
+	tlsTemplate := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	tlsConfig := tlsTemplate.TLS.Clone()
+	tlsTemplate.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for HTTPS runtime: %v", err)
+	}
+	ready := make(chan struct{})
+	runtime := &serverRuntime{
+		httpsServer: &http.Server{TLSConfig: tlsConfig},
+		httpsHub:    netutil.NewListenerHub(listener),
+	}
+	config := &Config{Ready: ready, runtime: runtime}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		result <- run(ctx, config)
+	}()
+
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		cancel()
+		t.Fatal("HTTPS-only server did not report readiness")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("HTTPS-only server shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("HTTPS-only server did not stop after cancellation")
 	}
 }
 

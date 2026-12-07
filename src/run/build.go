@@ -307,7 +307,7 @@ func run(ctx context.Context, cfg *Config) error {
 	if ctx == nil {
 		return fmt.Errorf("missing run context")
 	}
-	if cfg == nil || cfg.runtime == nil || cfg.runtime.httpServer == nil {
+	if cfg == nil || cfg.runtime == nil || cfg.runtime.httpServer == nil && cfg.runtime.httpsServer == nil {
 		return fmt.Errorf("missing server runtime")
 	}
 	runtime := cfg.runtime
@@ -315,11 +315,13 @@ func run(ctx context.Context, cfg *Config) error {
 	if runtime.httpHub != nil {
 		httpListener = runtime.httpHub.Listener()
 	}
-	if httpListener == nil {
+	if runtime.httpServer != nil && httpListener == nil {
 		return fmt.Errorf("missing HTTP listener")
 	}
 	serveErrors := make(chan error, 2)
-	go serveHTTP(runtime.httpServer, httpListener, serveErrors, false)
+	if runtime.httpServer != nil {
+		go serveHTTP(runtime.httpServer, httpListener, serveErrors, false)
+	}
 	if runtime.httpsServer != nil {
 		if runtime.httpsHub == nil {
 			return fmt.Errorf("missing HTTPS listener hub")
@@ -363,7 +365,7 @@ func run(ctx context.Context, cfg *Config) error {
 				}
 			}
 		}
-		if runtime.httpHub == nil {
+		if runtime.httpHub == nil && httpListener != nil {
 			if err := httpListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 				shutdownErr = errors.Join(shutdownErr, err)
 			}

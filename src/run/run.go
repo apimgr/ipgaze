@@ -782,7 +782,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Split the port setting into its HTTP and HTTPS halves per AI.md PART 12
 	// "Dual Port Support": "8090,8443" declares HTTP on 8090 and HTTPS on 8443.
-	httpPort, httpsPort := parsePortSpec(serverPort)
+	_, httpsPort := parsePortSpec(serverPort)
 
 	// AI.md PART 12: once selected, the port persists in server.yml. Only the
 	// first run picks one at random; every later start reuses the saved value.
@@ -799,34 +799,22 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Build listen address
 	// Per AI.md: [::] binds to all interfaces IPv4/IPv6 (dual-stack)
-	listen := listenAddress(serverAddress, httpPort)
 
 	// Log startup information
 	log.Printf("ipgaze %s (commit: %s, built: %s)", Version, CommitID, BuildDate)
 	log.Println("IPv6 support enabled - server will accept both IPv4 and IPv6 connections")
 
-	// SSL is on when explicitly enabled with an FQDN, or whenever a dual-port
-	// spec named a dedicated HTTPS port.
-	_, startupURLResolved := netutil.BuildStartupURL("")
-	sslEnabled := (cfg.Server.SSL.Enabled && startupURLResolved) || httpsPort != ""
+	httpListenAddr, httpsListenAddr, sslEnabled := resolveListenerAddresses(serverAddress, serverPort, cfg.Server.SSL.Enabled)
 
 	// AI.md PART 23 step 4/5: bind every listener while still root, then drop.
 	// Binding after the drop makes any port below 1024 fail with EACCES, which
 	// is exactly what `--port 80` used to hit.
-	httpListenAddr := listen
-	httpsListenAddr := ""
-	switch {
-	case httpsPort != "":
-		httpsListenAddr = listenAddress(serverAddress, httpsPort)
-	case sslEnabled:
-		// Single-port SSL mode serves HTTPS on 443 and redirects from 80.
-		httpsListenAddr = listenAddress(serverAddress, "443")
-		httpListenAddr = listenAddress(serverAddress, "80")
+	var httpListener net.Listener
+	if httpListenAddr != "" {
+		httpListener = runtimeCfg.Listener
 	}
-
-	httpListener := runtimeCfg.Listener
 	var listenErr error
-	if httpListener == nil && !schedulerRunInCLI {
+	if httpListenAddr != "" && httpListener == nil && !schedulerRunInCLI {
 		httpListener, listenErr = net.Listen("tcp", httpListenAddr)
 	}
 	if listenErr != nil {
@@ -837,7 +825,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if httpsListenAddr != "" && !schedulerRunInCLI {
 		httpsListener, listenErr = net.Listen("tcp", httpsListenAddr)
 		if listenErr != nil {
-			httpListener.Close() //nolint:errcheck
+			if httpListener != nil {
+				_ = httpListener.Close()
+			}
 			log.Printf("Failed to bind HTTPS listener on %s: %v", httpsListenAddr, listenErr)
 			return fmt.Errorf("bind HTTPS listener on %s: %w", httpsListenAddr, listenErr)
 		}
@@ -3049,8 +3039,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		// Resolve TLS config from an existing certificate or Let's Encrypt.
 		tlsCfg, tlsErr := sslMgr.GetTLSConfig(getSSLDomains())
 		if tlsErr != nil {
-			httpListener.Close()  //nolint:errcheck
-			httpsListener.Close() //nolint:errcheck
+			if httpListener != nil {
+				_ = httpListener.Close()
+			}
+			_ = httpsListener.Close()
 			return &ExitCodeError{Code: exConfig, Err: fmt.Errorf("obtain TLS config: %w", tlsErr)}
 		}
 
@@ -3065,43 +3057,45 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		httpsServer = newHTTPSServer(readTimeout, writeTimeout, idleTimeout)
 
-		// In dual-port mode ("8090,8443") the HTTP half serves the application
-		// directly; in single-port SSL mode it redirects to HTTPS and answers
-		// ACME HTTP-01 challenges via autocert.Manager (AI.md PART 12, PART 15).
-		httpHandler := appHandler
-		if httpsPort == "" {
-			httpHandler = sslMgr.GetHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				target := "https://" + r.Host + r.URL.RequestURI()
-				http.Redirect(w, r, target, http.StatusMovedPermanently)
-			}))
-		}
-		newHTTPServer = func(read, write, idle time.Duration) *http.Server {
-			return &http.Server{
-				Handler:      httpHandler,
-				ReadTimeout:  read,
-				WriteTimeout: write,
-				IdleTimeout:  idle,
+		if httpListener != nil {
+			// Dual-port HTTP serves the app and answers ACME HTTP-01 challenges.
+			httpHandler := sslMgr.GetHTTPHandler(appHandler)
+			newHTTPServer = func(read, write, idle time.Duration) *http.Server {
+				return &http.Server{
+					Handler:      httpHandler,
+					ReadTimeout:  read,
+					WriteTimeout: write,
+					IdleTimeout:  idle,
+				}
 			}
+			httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
 		}
-		httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
-
-		log.Printf("Listening on HTTPS %s (HTTP %s)", httpsListenAddr, httpListenAddr)
-		if logMgr != nil {
-			logMgr.WriteServer("info", fmt.Sprintf("listening on HTTPS %s (HTTP %s)", httpsListenAddr, httpListenAddr))
+		if httpListenAddr == "" {
+			log.Printf("Listening on HTTPS %s", httpsListenAddr)
+			if logMgr != nil {
+				logMgr.WriteServer("info", fmt.Sprintf("listening on HTTPS %s", httpsListenAddr))
+			}
+		} else {
+			log.Printf("Listening on HTTPS %s (HTTP %s)", httpsListenAddr, httpListenAddr)
+			if logMgr != nil {
+				logMgr.WriteServer("info", fmt.Sprintf("listening on HTTPS %s (HTTP %s)", httpsListenAddr, httpListenAddr))
+			}
 		}
 	} else {
 		// Plain HTTP server on the listener bound while still privileged.
-		newHTTPServer = func(read, write, idle time.Duration) *http.Server {
-			return &http.Server{
-				Handler:      appHandler,
-				ReadTimeout:  read,
-				WriteTimeout: write,
-				IdleTimeout:  idle,
+		if httpListener != nil {
+			newHTTPServer = func(read, write, idle time.Duration) *http.Server {
+				return &http.Server{
+					Handler:      appHandler,
+					ReadTimeout:  read,
+					WriteTimeout: write,
+					IdleTimeout:  idle,
+				}
 			}
-		}
-		httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
-		if logMgr != nil {
-			logMgr.WriteServer("info", fmt.Sprintf("listening on HTTP %s", httpListenAddr))
+			httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
+			if logMgr != nil {
+				logMgr.WriteServer("info", fmt.Sprintf("listening on HTTP %s", httpListenAddr))
+			}
 		}
 	}
 	reloadHTTPTimeouts = func(newCfg *config.AppConfig) error {
@@ -8273,6 +8267,17 @@ func parsePortSpec(spec string) (string, string) {
 		return first, ""
 	}
 	return first, strings.TrimSpace(second)
+}
+
+func resolveListenerAddresses(address, portSpec string, configuredSSL bool) (httpAddr, httpsAddr string, sslEnabled bool) {
+	httpPort, httpsPort := parsePortSpec(portSpec)
+	if httpsPort != "" {
+		return listenAddress(address, httpPort), listenAddress(address, httpsPort), true
+	}
+	if configuredSSL || httpPort == "443" {
+		return "", listenAddress(address, httpPort), true
+	}
+	return listenAddress(address, httpPort), "", false
 }
 
 // resolveServerPort follows the startup precedence in AI.md PART 8: CLI flag,

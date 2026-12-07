@@ -1202,10 +1202,12 @@ including the nested `server`, `web`, `pages`, `data`, `output`, and legacy
 
 ### TLS and Let's Encrypt
 
-Set `server.ssl.enabled: true` to serve HTTPS when the configured listener
-includes an HTTPS port. `server.ssl.cert` and `server.ssl.key` are an optional
-manual certificate/key pair; configure both or leave both empty for automatic
-certificate discovery. With no explicit pair, ipgaze checks system certbot
+Set `server.ssl.enabled: true` to serve HTTPS on the configured single port.
+For dual ports, the first port serves HTTP and the second serves HTTPS; a
+single port of `443` serves HTTPS only even when SSL is disabled. `server.ssl.cert`
+and `server.ssl.key` are an optional manual certificate/key pair; configure
+both or leave both empty for automatic certificate discovery. With no explicit
+pair, ipgaze checks system certbot
 paths under `/etc/letsencrypt/live/`, then
 `{config_dir}/ssl/letsencrypt/{fqdn}/`, then
 `{config_dir}/ssl/local/{fqdn}/`. Certificates must match the configured FQDN

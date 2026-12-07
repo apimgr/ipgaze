@@ -326,6 +326,27 @@ func TestParsePortSpec(t *testing.T) {
 	}
 }
 
+func TestResolveListenerAddresses(t *testing.T) {
+	tests := []struct {
+		name, address, portSpec, wantHTTP, wantHTTPS string
+		configuredSSL                            bool
+		wantSSLEnabled                           bool
+	}{
+		{name: "single HTTP", address: "127.0.0.1", portSpec: "8080", wantHTTP: "127.0.0.1:8080"},
+		{name: "single port 443 is HTTPS only", address: "127.0.0.1", portSpec: "443", wantHTTPS: "127.0.0.1:443", wantSSLEnabled: true},
+		{name: "configured SSL uses selected port", address: "127.0.0.1", portSpec: "8080", wantHTTPS: "127.0.0.1:8080", configuredSSL: true, wantSSLEnabled: true},
+		{name: "dual ports", address: "127.0.0.1", portSpec: "8080,8443", wantHTTP: "127.0.0.1:8080", wantHTTPS: "127.0.0.1:8443", wantSSLEnabled: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotHTTP, gotHTTPS, gotSSLEnabled := resolveListenerAddresses(test.address, test.portSpec, test.configuredSSL)
+			if gotHTTP != test.wantHTTP || gotHTTPS != test.wantHTTPS || gotSSLEnabled != test.wantSSLEnabled {
+				t.Errorf("resolveListenerAddresses() = (%q, %q, %t), want (%q, %q, %t)", gotHTTP, gotHTTPS, gotSSLEnabled, test.wantHTTP, test.wantHTTPS, test.wantSSLEnabled)
+			}
+		})
+	}
+}
+
 func TestResolveServerPortPrecedence(t *testing.T) {
 	t.Setenv("PORT", " 9090 ")
 	if got := resolveServerPort(" 8080 ", &config.AppConfig{}); got != "8080" {
