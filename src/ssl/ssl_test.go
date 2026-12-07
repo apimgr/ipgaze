@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -1442,6 +1443,41 @@ func TestValidateDNSCredentials_NoDNSProviderFails(t *testing.T) {
 	})
 	if err := m.ValidateDNSCredentials(); err == nil {
 		t.Fatal("expected error when no dns_provider is configured")
+	}
+}
+
+func TestSafeDNSProviderErrorReportsOnlyCredentialVariable(t *testing.T) {
+	secret := "sensitive-provider-value"
+	err := safeDNSProviderError("cloudflare", errors.New("invalid CLOUDFLARE_DNS_API_TOKEN value "+secret), map[string]string{
+		"CLOUDFLARE_DNS_API_TOKEN": secret,
+	})
+	want := `dns provider "cloudflare": invalid or missing credential variable CLOUDFLARE_DNS_API_TOKEN`
+	if err.Error() != want {
+		t.Fatalf("safeDNSProviderError() = %q, want %q", err, want)
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("safeDNSProviderError() exposed credential value: %v", err)
+	}
+}
+
+func TestSafeDNSProviderErrorDoesNotAlterVariableContainingCredentialText(t *testing.T) {
+	err := safeDNSProviderError("cloudflare", errors.New("invalid CLOUDFLARE_DNS_API_TOKEN value API"), map[string]string{
+		"CLOUDFLARE_DNS_API_TOKEN": "API",
+	})
+	want := `dns provider "cloudflare": invalid or missing credential variable CLOUDFLARE_DNS_API_TOKEN`
+	if err.Error() != want {
+		t.Fatalf("safeDNSProviderError() = %q, want %q", err, want)
+	}
+}
+
+func TestSafeDNSProviderErrorOmitsUnrecognizedProviderText(t *testing.T) {
+	secret := "sensitive-provider-value"
+	err := safeDNSProviderError("cloudflare", errors.New("API response echoed "+secret), map[string]string{
+		"CLOUDFLARE_DNS_API_TOKEN": secret,
+	})
+	want := `dns provider "cloudflare": credential validation failed`
+	if err.Error() != want {
+		t.Fatalf("safeDNSProviderError() = %q, want %q", err, want)
 	}
 }
 

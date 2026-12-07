@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -551,19 +552,35 @@ func (m *SSLManager) dnsProvider() (challenge.Provider, error) {
 		if name == "rfc2136" {
 			return nil, fmt.Errorf("dns provider %q: invalid or missing RFC 2136 configuration (check DNSUPDATE_NAMESERVER and TSIG variable names)", name)
 		}
-		message := err.Error()
-		for _, value := range creds {
-			if value != "" {
-				message = strings.ReplaceAll(message, value, "********")
-			}
-		}
-		return nil, fmt.Errorf("dns provider %q: %s", name, message)
+		return nil, safeDNSProviderError(name, err, creds)
 	}
 	if name == "rfc2136" {
 		provider = safeRFC2136Provider{Provider: provider}
 	}
 	return provider, nil
 }
+
+// safeDNSProviderError preserves only a provider variable name from lego's
+// error text and never returns provider-controlled values or response bodies.
+func safeDNSProviderError(provider string, cause error, credentials map[string]string) error {
+	message := cause.Error()
+	for _, match := range dnsCredentialVariablePattern.FindAllStringSubmatch(message, -1) {
+		variable := match[1]
+		isCredentialValue := false
+		for _, value := range credentials {
+			if value != "" && strings.EqualFold(variable, value) {
+				isCredentialValue = true
+				break
+			}
+		}
+		if !isCredentialValue {
+			return fmt.Errorf("dns provider %q: invalid or missing credential variable %s", provider, variable)
+		}
+	}
+	return fmt.Errorf("dns provider %q: credential validation failed", provider)
+}
+
+var dnsCredentialVariablePattern = regexp.MustCompile(`(?i)(?:missing|invalid)[^A-Z0-9_]{0,64}([A-Z][A-Z0-9]*_[A-Z0-9_]+)`)
 
 func resolveRFC2136TSIGFile(sslDir, configuredPath string) (string, error) {
 	if strings.TrimSpace(sslDir) == "" || strings.TrimSpace(configuredPath) == "" || filepath.IsAbs(configuredPath) {
