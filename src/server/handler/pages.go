@@ -1979,7 +1979,7 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 		result.Status = http.StatusBadRequest
 	}
 	if result.Status == http.StatusServiceUnavailable {
-		SendAPIResponseErrorForRequest(w, r, result.Status, "CAPTCHA_UNAVAILABLE", "errors.maintenance_mode", map[string]any{"form_token": result.FormToken})
+		SendAPIResponseErrorForRequest(w, r, result.Status, "MAINTENANCE", "errors.maintenance_mode", map[string]any{"form_token": result.FormToken})
 		return
 	}
 	details := map[string]any{

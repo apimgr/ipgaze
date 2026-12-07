@@ -1419,6 +1419,52 @@ func TestAPIV1ServerContactHandler_EmptyBody_BadRequest(t *testing.T) {
 	}
 }
 
+func TestAPIV1ServerContactHandler_CaptchaProviderFailureUsesMaintenanceCode(t *testing.T) {
+	database, err := db.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+	if err := db.EnsureSchema(database); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newTestPagesHandler()
+	h.DB = database
+	config := config.DefaultConfig()
+	config.Server.Pages.Contact.Captcha = "hcaptcha"
+	config.Server.Pages.Contact.CaptchaSiteKey = "test-site-key"
+	config.Server.Pages.Contact.CaptchaSecretKey = "test-secret"
+	config.Server.Pages.Contact.Antispam.MinFillSeconds = 0
+	h.Config = config
+	formToken := h.newContactFormToken(time.Now().Add(-4 * time.Second))
+	body, err := json.Marshal(ContactRequest{
+		Name: "Example User", Email: "user@example.com", Type: "privacy", RequestKind: "access",
+		Subject: "Question", Message: "Hello", FormToken: formToken, CaptchaResponse: "test-response",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/contact", strings.NewReader(string(body))).WithContext(ctx)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+
+	h.APIV1ServerContactHandler(response, request)
+
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusServiceUnavailable, response.Body.String())
+	}
+	var envelope APIResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if envelope.Error != "MAINTENANCE" {
+		t.Errorf("error code = %q, want MAINTENANCE", envelope.Error)
+	}
+}
+
 func TestAPIV1ServerContactHandler_MethodNotAllowed(t *testing.T) {
 	h := newTestPagesHandler()
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/server/contact", nil)
