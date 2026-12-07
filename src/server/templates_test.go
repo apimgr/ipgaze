@@ -235,7 +235,7 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		t.Error("homepage curl commands must use the shared code-block component")
 	}
 	for _, required := range []string{
-		`<header class="page-header text-center stack">`,
+		`<header class="page-header page-header--hero text-center stack">`,
 		`<div class="stack" id="homepage-section-{{$section.ID}}">`,
 		`<section class="stack" id="homepage-section-{{$section.ID}}"`,
 		`class="hub-list grid"`,

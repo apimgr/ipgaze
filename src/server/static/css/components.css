@@ -100,6 +100,44 @@
 .btn-icon,
 .copy-btn { min-width: var(--tap-target); min-height: var(--tap-target); padding: var(--space-1); }
 
+/* Shared search forms */
+.search-form {
+  display: grid;
+  gap: var(--space-3);
+  width: 100%;
+}
+
+.search-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.search-form-input {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.search-form--lead {
+  max-width: var(--container-sm);
+  margin-inline: auto;
+}
+
+.search-form--lead .search-form-row { justify-content: center; }
+
+.search-form-row .search-form-input,
+.search-form-row .btn {
+  width: 100%;
+  min-height: var(--tap-target);
+}
+
+.search-form-row .btn { font-size: var(--font-size-base); }
+
+@media (min-width: 768px) {
+  .search-form-row .search-form-input,
+  .search-form-row .btn { width: auto; }
+}
+
 /* Form components */
 .form-group {
   display: flex;

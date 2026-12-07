@@ -3,12 +3,19 @@
 {{define "meta_description"}}{{if .Description}}{{.Description}}{{else}}{{.Homepage.Description}}{{end}}{{end}}
 
 {{define "content"}}
-      <header class="page-header text-center stack">
+      <header class="page-header page-header--hero text-center stack">
         {{if .Homepage.Badge}}
         <p><span class="badge badge-{{.Homepage.Badge.Status}}">{{.Homepage.Badge.Label}}</span></p>
         {{end}}
         <h1 class="page-title">{{.Homepage.Title}}</h1>
         <p class="page-lead">{{.Homepage.Description}}</p>
+        <form class="search-form search-form--lead" role="search" aria-label="{{t .Lang "index.widget_check_ip_label"}}" method="get" action="{{path "/"}}">
+          <div class="search-form-row">
+            <label class="visually-hidden" for="homepage-ip-query">{{t .Lang "index.widget_check_ip_label"}}</label>
+            <input class="input search-form-input" id="homepage-ip-query" name="ip" type="search" value="{{.IP}}" placeholder="{{t .Lang "index.widget_ip_placeholder"}}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+            <button class="btn btn-primary" type="submit" data-loading-text="{{t .Lang "common.search"}}">{{t .Lang "common.search"}}</button>
+          </div>
+        </form>
         {{if .Homepage.Actions}}
         <div class="cluster">
           {{range .Homepage.Actions}}

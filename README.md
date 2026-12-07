@@ -476,6 +476,9 @@ curl -q -LSsf https://ifcfg.us/json
 
 #### Lookup Specific IP
 
+The homepage lookup form accepts an IPv4 or IPv6 address and submits it with a
+plain GET request, so it works without JavaScript.
+
 ```bash
 # IPv4
 curl -q -LSsf https://ifcfg.us/8.8.8.8

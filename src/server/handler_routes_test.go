@@ -562,6 +562,21 @@ func TestDefaultHandler(t *testing.T) {
 	if !strings.Contains(string(body), `<main id="main-content" role="main" class="site-main page-home">`) {
 		t.Errorf("landing page main must carry the site-main and page classes")
 	}
+	page := string(body)
+	formStart := strings.Index(page, `<form class="search-form search-form--lead"`)
+	if formStart < 0 {
+		t.Fatal("landing page must render its shared lookup form in the lead")
+	}
+	formEnd := strings.Index(page[formStart:], `</form>`)
+	if formEnd < 0 {
+		t.Fatal("landing page lookup form is not closed")
+	}
+	lookupForm := page[formStart : formStart+formEnd]
+	for _, required := range []string{`role="search"`, `method="get"`, `action="/"`, `type="search"`, `name="ip"`, `value="8.8.8.8"`, `required`} {
+		if !strings.Contains(lookupForm, required) {
+			t.Errorf("landing page lookup form is missing %q: %s", required, lookupForm)
+		}
+	}
 	if !strings.Contains(string(body), `<option value="city" selected>city</option>`) {
 		t.Errorf("landing page did not render the preferred widget as selected")
 	}
@@ -572,7 +587,6 @@ func TestDefaultHandler(t *testing.T) {
 		t.Errorf("landing page JSON preview data was not rendered as template content")
 	}
 	mapURL := `src="https://tile.openstreetmap.org/6/33/17.png"`
-	page := string(body)
 	for _, required := range []string{mapURL, `loading="lazy"`, `referrerpolicy="strict-origin-when-cross-origin"`, `© OpenStreetMap contributors`} {
 		if !strings.Contains(page, required) {
 			mapMarkup := "map section missing"

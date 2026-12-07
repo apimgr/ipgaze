@@ -125,6 +125,17 @@
   </div>
 </section>
 
+<section class="section-card" aria-labelledby="gallery-search-form">
+  <h2 id="gallery-search-form">{{t .Lang "common.search"}}</h2>
+  <form class="search-form search-form--lead" role="search" aria-label="{{t .Lang "index.widget_check_ip_label"}}" method="get" action="{{path "/"}}">
+    <div class="search-form-row">
+      <label class="visually-hidden" for="gallery-ip-query">{{t .Lang "index.widget_check_ip_label"}}</label>
+      <input class="input search-form-input" id="gallery-ip-query" name="ip" type="search" value="203.0.113.42" placeholder="{{t .Lang "index.widget_ip_placeholder"}}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <button class="btn btn-primary" type="submit" data-loading-text="{{t .Lang "common.search"}}">{{t .Lang "common.search"}}</button>
+    </div>
+  </form>
+</section>
+
 <section class="section-card" aria-labelledby="gallery-table">
   <h2 id="gallery-table">{{t .Lang "debug.components.table_heading"}}</h2>
   <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.empty_state"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td colspan="2">{{t .Lang "debug.components.no_rows"}}</td></tr></tbody></table></div>
