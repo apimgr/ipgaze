@@ -722,7 +722,8 @@ func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args
 // detectMode returns "gui", "tui", "cli", or "plain" based on environment and args (AI.md PART 32).
 // TUI auto-detection uses display.DetectDisplayEnv() per AI.md PART 32.
 // override is the cli.yml display.mode value ("auto"/"gui"/"tui"); a non-auto
-// value forces the requested interactive display mode instead of auto-detecting it.
+// value forces the requested interactive display mode except that TERM=dumb
+// prevents the TUI from launching.
 func detectMode(args []string, override string) string {
 	// Exit-immediately flags — never TUI.
 	for _, arg := range args[1:] {
@@ -736,6 +737,9 @@ func detectMode(args []string, override string) string {
 
 	// Use display.DetectDisplayEnv() for TUI auto-detection per AI.md PART 32.
 	denv := display.DetectDisplayEnv()
+	if override == "tui" && denv.IsDumbTerminal() {
+		return "cli"
+	}
 
 	// Headless or plain CLI environment → plain output, unless the operator
 	// explicitly forced an interactive mode via cli.yml display.mode.

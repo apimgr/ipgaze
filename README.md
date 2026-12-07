@@ -292,7 +292,7 @@ ipgaze-cli --update check
 ipgaze-cli --update yes
 ```
 
-Running `ipgaze-cli` with no arguments and no piped output launches the interactive TUI.
+Running `ipgaze-cli` with no arguments and no piped output launches the interactive TUI unless `TERM=dumb`, which forces CLI output even when `display.mode: tui` is configured.
 The TUI and GUI show the actual client binary name, version, and resolved server URL in their startup banner; one-shot CLI commands print only their result.
 
 ### Configuration

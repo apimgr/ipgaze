@@ -308,6 +308,14 @@ func TestDetectMode_ValueFlagWithSpaceSyntax(t *testing.T) {
 	}
 }
 
+func TestDetectMode_TermDumbOverridesConfiguredTUI(t *testing.T) {
+	t.Setenv("TERM", "dumb")
+
+	if got := detectMode([]string{"ipgaze-cli"}, "tui"); got != "cli" {
+		t.Errorf("TERM=dumb with configured TUI mode = %q, want cli", got)
+	}
+}
+
 func TestDetectMode_PositionalArgForcesCLI(t *testing.T) {
 	args := []string{"ipgaze-cli", "--server", "https://example.com", "8.8.8.8"}
 	if got := detectMode(args, "tui"); got != "cli" {
