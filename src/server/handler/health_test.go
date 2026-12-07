@@ -13,6 +13,7 @@ import (
 	commonformat "github.com/apimgr/ipgaze/src/common/format"
 	"github.com/apimgr/ipgaze/src/scheduler"
 	"github.com/apimgr/ipgaze/src/server/model"
+	"github.com/mattn/go-runewidth"
 )
 
 // stubTorStatus is a minimal TorStatusProvider for tests.
@@ -671,11 +672,41 @@ func TestHealthzHandler_PlainText(t *testing.T) {
 		t.Errorf("Content-Type = %q, want %q", ct, "text/plain")
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "Status: Healthy") {
+	if !strings.Contains(body, "Healthy") {
 		t.Errorf("body missing human-readable healthy status: %q", body)
 	}
-	if !strings.Contains(body, "Version: 1.2.3") {
+	if !strings.Contains(body, "1.2.3") {
 		t.Errorf("body missing human-readable version: %q", body)
+	}
+	databaseStart := strings.Index(body, "Database:")
+	checkedStart := strings.Index(body, "Last checked:")
+	featuresStart := strings.Index(body, "\nFeatures\n")
+	if databaseStart < 0 || checkedStart <= databaseStart || featuresStart <= checkedStart {
+		t.Fatalf("frontend health summary fields are out of order: %q", body)
+	}
+	lineEnd := strings.IndexByte(body[databaseStart:], '\n')
+	if lineEnd < 0 || !strings.Contains(body[databaseStart:databaseStart+lineEnd], "SQLite (local)") {
+		t.Errorf("database summary is not human-readable: %q", body)
+	}
+}
+
+func TestHealthTextLabelPaddingUsesDisplayWidth(t *testing.T) {
+	labels := []string{"ステータス:", "Go バージョン:", "最終確認："}
+	width := 10
+	for _, label := range labels {
+		if labelWidth := runewidth.StringWidth(label); labelWidth > width {
+			width = labelWidth
+		}
+	}
+	var renderedWidths []int
+	for _, label := range labels {
+		rendered := label + strings.Repeat(" ", healthTextLabelPadding(label, width))
+		renderedWidths = append(renderedWidths, runewidth.StringWidth(rendered))
+	}
+	for _, renderedWidth := range renderedWidths[1:] {
+		if renderedWidth != renderedWidths[0] {
+			t.Fatalf("Japanese health labels are not aligned by display width: %v", renderedWidths)
+		}
 	}
 }
 
@@ -1104,6 +1135,15 @@ func TestAPIV1HealthzHandler_TextNegotiation(t *testing.T) {
 			body := w.Body.String()
 			if !strings.Contains(body, "status: healthy") {
 				t.Errorf("text body missing %q, got:\n%s", "status: healthy", body)
+			}
+			fields := []string{"build.date:", "uptime:", "mode:", "db_type:", "db_locality:", "timestamp:", "features.tor:"}
+			previous := -1
+			for _, field := range fields {
+				position := strings.Index(body, field)
+				if position <= previous {
+					t.Errorf("API text field %q is missing or out of order:\n%s", field, body)
+				}
+				previous = position
 			}
 		})
 	}

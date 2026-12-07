@@ -24,6 +24,7 @@ import (
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/scheduler"
 	"github.com/apimgr/ipgaze/src/server/model"
+	"github.com/mattn/go-runewidth"
 )
 
 const (
@@ -794,6 +795,17 @@ func healthFeatureStatus(lang, status string) string {
 	return status
 }
 
+func frontendDatabaseEngine(engine string) string {
+	switch strings.ToLower(engine) {
+	case "sqlite":
+		return "SQLite"
+	case "libsql":
+		return "libSQL"
+	default:
+		return engine
+	}
+}
+
 func frontendTimestamp(t time.Time) string {
 	return t.UTC().Format("January 02, 2006 at 15:04:05 MST")
 }
@@ -954,7 +966,7 @@ func writeAPIHealthText(w http.ResponseWriter, health model.HealthResponse, code
 			_, _ = fmt.Fprintln(w, "maintenance.self_healing.next_attempt: null")
 		}
 	}
-	_, _ = fmt.Fprintf(w, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\ndb_type: %s\ndb_locality: %s\nuptime: %s\nmode: %s\ntimestamp: %s\n", health.Version, health.GoVersion, health.Build.Commit, health.Build.Date, health.DBType, health.DBLocality, health.Uptime, health.Mode, health.Timestamp.Format(time.RFC3339))
+	_, _ = fmt.Fprintf(w, "version: %s\ngo_version: %s\nbuild.commit: %s\nbuild.date: %s\nuptime: %s\nmode: %s\ndb_type: %s\ndb_locality: %s\ntimestamp: %s\n", health.Version, health.GoVersion, health.Build.Commit, health.Build.Date, health.Uptime, health.Mode, health.DBType, health.DBLocality, health.Timestamp.Format(time.RFC3339))
 	_, _ = fmt.Fprintf(w, "features.tor: %s", health.Features.Tor.Status)
 	if health.Features.Tor.Hostname != "" {
 		_, _ = fmt.Fprintf(w, " %s", health.Features.Tor.Hostname)
@@ -998,8 +1010,33 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	}
 	w.Header().Set("Content-Type", textMediaType)
 	w.WriteHeader(code)
-	_, _ = fmt.Fprintf(w, "%s - %s\n\n%s: %s\n%s: %s\n%s: %s (%s)\n%s: %s\n%s: %s\n%s: %s\n%s %s\n\n%s\n", health.Project.Name, health.Project.Tagline, i18n.Translate(lang, "health.status"), statusLabel, i18n.Translate(lang, "health.version"), health.Version, i18n.Translate(lang, "health.build"), health.Build.Commit, frontendTimestampString(health.Build.Date), i18n.Translate(lang, "health.go_version"), health.GoVersion, i18n.Translate(lang, "health.uptime"), commonformat.Duration(healthUptimeDuration(health.Uptime), lang), i18n.Translate(lang, "health.mode"), health.Mode, i18n.Translate(lang, "health.last_checked"), frontendTimestamp(health.Timestamp), i18n.Translate(lang, "health.features"))
-	_, _ = fmt.Fprintf(w, "  %s: %s (%s)\n", i18n.Translate(lang, "healthz.check_database"), health.DBType, health.DBLocality)
+	labels := []string{
+		i18n.Translate(lang, "health.status") + ":",
+		i18n.Translate(lang, "health.version") + ":",
+		i18n.Translate(lang, "health.build") + ":",
+		i18n.Translate(lang, "health.go_version") + ":",
+		i18n.Translate(lang, "health.uptime") + ":",
+		i18n.Translate(lang, "health.mode") + ":",
+		i18n.Translate(lang, "healthz.check_database") + ":",
+		i18n.Translate(lang, "health.last_checked"),
+	}
+	values := []string{
+		statusLabel,
+		health.Version,
+		health.Build.Commit + " (" + frontendTimestampString(health.Build.Date) + ")",
+		health.GoVersion,
+		commonformat.Duration(healthUptimeDuration(health.Uptime), lang),
+		health.Mode,
+		frontendDatabaseEngine(health.DBType) + " (" + health.DBLocality + ")",
+		frontendTimestamp(health.Timestamp),
+	}
+	labelWidth := healthTextLabelWidth(labels, 10)
+	_, _ = fmt.Fprintf(w, "%s - %s\n\n", health.Project.Name, health.Project.Tagline)
+	for i, label := range labels {
+		padding := healthTextLabelPadding(label, labelWidth)
+		_, _ = fmt.Fprintf(w, "%s%*s %s\n", label, padding, "", values[i])
+	}
+	_, _ = fmt.Fprintf(w, "\n%s\n", i18n.Translate(lang, "health.features"))
 	if health.Features.Database != nil {
 		_, _ = fmt.Fprintf(w, "  features.database.fallback: %t\n", health.Features.Database.Fallback)
 	}
@@ -1059,10 +1096,39 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	for _, check := range health.Checks.Datasets {
 		checks = append(checks, struct{ name, value string }{healthCheckLabel(lang, check.Key), i18n.Translate(lang, "health."+check.Status)})
 	}
-	for _, check := range checks {
-		_, _ = fmt.Fprintf(w, "  %-22s %s\n", check.name+":", check.value)
+	checkLabels := make([]string, len(checks))
+	for i, check := range checks {
+		checkLabels[i] = check.name + ":"
 	}
-	_, _ = fmt.Fprintf(w, "\n%s\n  %-22s %s\n  %-22s %s\n  %-22s %s\n", i18n.Translate(lang, "health.server_statistics"), i18n.Translate(lang, "health.total_requests")+":", commonformat.Count(health.Stats.RequestsTotal, lang), i18n.Translate(lang, "health.requests_24h")+":", commonformat.Count(health.Stats.Requests24h, lang), i18n.Translate(lang, "health.active_connections")+":", commonformat.Count(int64(health.Stats.ActiveConns), lang))
+	checkLabelWidth := healthTextLabelWidth(checkLabels, 22)
+	for i, check := range checks {
+		writeHealthTextRow(w, "  ", checkLabels[i], check.value, checkLabelWidth)
+	}
+	statLabels := []string{i18n.Translate(lang, "health.total_requests") + ":", i18n.Translate(lang, "health.requests_24h") + ":", i18n.Translate(lang, "health.active_connections") + ":"}
+	statValues := []string{commonformat.Count(health.Stats.RequestsTotal, lang), commonformat.Count(health.Stats.Requests24h, lang), commonformat.Count(int64(health.Stats.ActiveConns), lang)}
+	_, _ = fmt.Fprintf(w, "\n%s\n", i18n.Translate(lang, "health.server_statistics"))
+	statLabelWidth := healthTextLabelWidth(statLabels, 22)
+	for i, label := range statLabels {
+		writeHealthTextRow(w, "  ", label, statValues[i], statLabelWidth)
+	}
+}
+
+func healthTextLabelWidth(labels []string, minimum int) int {
+	width := minimum
+	for _, label := range labels {
+		if labelWidth := runewidth.StringWidth(label); labelWidth > width {
+			width = labelWidth
+		}
+	}
+	return width
+}
+
+func healthTextLabelPadding(label string, width int) int {
+	return max(0, width-runewidth.StringWidth(label))
+}
+
+func writeHealthTextRow(w http.ResponseWriter, indent, label, value string, width int) {
+	_, _ = fmt.Fprintf(w, "%s%s%*s %s\n", indent, label, healthTextLabelPadding(label, width), "", value)
 }
 
 func frontendTimestampString(value string) string {
