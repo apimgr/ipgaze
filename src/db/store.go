@@ -24,9 +24,11 @@ import (
 )
 
 const (
-	writeTimeout     = 10 * time.Second
-	readTimeout      = 5 * time.Second
-	maxWriteAttempts = 5
+	writeTimeout             = 10 * time.Second
+	remoteTransactionTimeout = 30 * time.Second
+	bulkOperationTimeout     = 60 * time.Second
+	readTimeout              = 5 * time.Second
+	maxWriteAttempts         = 5
 )
 
 var ErrOfflineReadOnly = errors.New("db: remote database is unavailable; cache mode is read-only")
@@ -385,8 +387,42 @@ func (s *Store) QueryRow(query string, args ...any) *sql.Row {
 }
 
 // Write executes fn in one immediate write transaction. Busy/locked failures
-// are retried with bounded exponential backoff, always within a 10s deadline.
+// are retried with bounded exponential backoff, within the driver-specific
+// transaction deadline.
 func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.writeWithTimeout(ctx, fn, s.transactionWriteTimeout())
+}
+
+func (s *Store) writeBulk(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.writeWithTimeout(ctx, fn, s.bulkWriteTimeout())
+}
+
+func (s *Store) writeMigration(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.writeWithTimeout(ctx, fn, s.migrationWriteTimeout())
+}
+
+func (s *Store) transactionWriteTimeout() time.Duration {
+	if s != nil && s.remoteDB {
+		return remoteTransactionTimeout
+	}
+	return writeTimeout
+}
+
+func (s *Store) bulkWriteTimeout() time.Duration {
+	if s != nil && s.remoteDB {
+		return bulkOperationTimeout
+	}
+	return writeTimeout
+}
+
+func (s *Store) migrationWriteTimeout() time.Duration {
+	if s != nil && s.remoteDB {
+		return migrationTimeout
+	}
+	return writeTimeout
+}
+
+func (s *Store) writeWithTimeout(ctx context.Context, fn func(*sql.Tx) error, timeout time.Duration) error {
 	if fn == nil {
 		return errors.New("db: nil write callback")
 	}
@@ -410,7 +446,7 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 			}
 		}()
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
+	writeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var totalWait time.Duration
 	var lastErr error

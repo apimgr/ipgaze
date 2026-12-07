@@ -167,6 +167,30 @@ func TestSQLiteWriteFailuresLeaveConnectionUsable(t *testing.T) {
 	})
 }
 
+func TestStoreWriteTimeoutBudgets(t *testing.T) {
+	sqlite := &Store{}
+	remote := &Store{remoteDB: true}
+	cases := []struct {
+		name string
+		got  time.Duration
+		want time.Duration
+	}{
+		{name: "SQLite transaction", got: sqlite.transactionWriteTimeout(), want: 10 * time.Second},
+		{name: "remote transaction", got: remote.transactionWriteTimeout(), want: 30 * time.Second},
+		{name: "SQLite bulk", got: sqlite.bulkWriteTimeout(), want: 10 * time.Second},
+		{name: "remote bulk", got: remote.bulkWriteTimeout(), want: 60 * time.Second},
+		{name: "SQLite migration", got: sqlite.migrationWriteTimeout(), want: 10 * time.Second},
+		{name: "remote migration", got: remote.migrationWriteTimeout(), want: 5 * time.Minute},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Errorf("timeout = %s, want %s", tc.got, tc.want)
+			}
+		})
+	}
+}
+
 func TestStoreProbeContextQueriesReadAndWriteHandles(t *testing.T) {
 	store, err := OpenSQLite(filepath.Join(t.TempDir(), "probe.db"))
 	if err != nil {

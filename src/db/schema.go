@@ -293,7 +293,7 @@ func EnsureSchema(store *Store) error {
 // shutdown signal or an outer deadline can abort a migration in progress.
 func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 	schemaMigrationDegraded.Store(false)
-	if err := store.Write(ctx, func(tx *sql.Tx) error {
+	if err := store.writeMigration(ctx, func(tx *sql.Tx) error {
 		if store.remoteDB {
 			if err := adoptLegacyRemoteNames(ctx, tx); err != nil {
 				return fmt.Errorf("db: remote naming migration: %w", err)

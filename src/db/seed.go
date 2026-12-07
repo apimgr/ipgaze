@@ -111,7 +111,7 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 			if len(batch) == 0 {
 				break
 			}
-			if err := s.Write(ctx, func(tx *sql.Tx) error {
+			if err := s.writeBulk(ctx, func(tx *sql.Tx) error {
 				for _, values := range batch {
 					if _, err := tx.ExecContext(ctx, query, values...); err != nil {
 						return err
