@@ -64,7 +64,11 @@ func sanitizeLogQuery(rawQuery string) string {
 }
 
 func isSensitiveLogQueryKey(key string) bool {
-	switch strings.ToLower(strings.ReplaceAll(key, "-", "_")) {
+	normalized := strings.ToLower(strings.ReplaceAll(key, "-", "_"))
+	if normalized == "key" || strings.HasSuffix(normalized, "_key") {
+		return true
+	}
+	switch normalized {
 	case "token", "session", "code", "key", "password", "secret", "auth", "pwd", "api_key", "apikey", "access_token", "refresh_token", "security_id", "csrf_token":
 		return true
 	default:
@@ -751,6 +755,10 @@ func LoggingMiddleware(tr *netutil.TrustResolver, lm *applog.Manager, debug bool
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			var requestHeaders http.Header
+			if debug {
+				requestHeaders = r.Header.Clone()
+			}
 
 			// Create a response writer wrapper to capture status code and bytes
 			wrapped := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
@@ -770,7 +778,7 @@ func LoggingMiddleware(tr *netutil.TrustResolver, lm *applog.Manager, debug bool
 
 			// Get referer and user-agent (use "-" if empty). Sanitized so a client
 			// cannot inject CR/LF into the log stream to forge extra log lines.
-			referer := sanitizeLogValue(r.Header.Get("Referer"))
+			referer := sanitizeLogHeaderValue("Referer", r.Referer())
 			if referer == "" {
 				referer = "-"
 			}
@@ -782,7 +790,7 @@ func LoggingMiddleware(tr *netutil.TrustResolver, lm *applog.Manager, debug bool
 			requestURI := requestURIForLog(r)
 			requestID := sanitizeLogValue(RequestIDFromContext(r.Context()))
 
-			debugLogRequest(lm, debug, r, wrapped.statusCode, time.Since(start), wrapped.bytesWritten)
+			debugLogRequest(lm, debug, r, wrapped.statusCode, time.Since(start), wrapped.bytesWritten, requestHeaders, wrapped.Header().Clone())
 
 			suppressed := suppressAccessLog(r, wrapped.statusCode, debug)
 			if lm != nil && !suppressed {

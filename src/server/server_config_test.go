@@ -213,13 +213,13 @@ func TestContextHelpers(t *testing.T) {
 func TestDebugLogNoop(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	// Should not panic when debug is disabled.
-	debugLogRequest(nil, false, r, 200, 0, 0)
+	debugLogRequest(nil, false, r, 200, 0, 0, r.Header.Clone(), nil)
 }
 
 func TestDebugLogActive(t *testing.T) {
 	r := httptest.NewRequest("GET", "/test", nil)
 	// Should not panic when debug is enabled and no log manager is attached.
-	debugLogRequest(nil, true, r, 200, 0, 0)
+	debugLogRequest(nil, true, r, 200, 0, 0, r.Header.Clone(), nil)
 }
 
 func TestDebugMemoryHandler(t *testing.T) {

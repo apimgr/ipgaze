@@ -121,20 +121,20 @@ func TestRecoverMiddlewareLogsStackOnlyToErrorFile(t *testing.T) {
 
 func TestRequestURIForLogRedactsSensitiveQueryValues(t *testing.T) {
 	lm, dir := newTestLogManager(t)
-	serveThrough(t, lm, false, http.MethodGet, "/server/security/report/sec_test?token=one-shot-secret&security_id=rotating-secret&keep=visible")
+	serveThrough(t, lm, false, http.MethodGet, "/server/security/report/sec_test?token=one-shot-secret&security_id=rotating-secret&client-key=access-url-key-secret&keep=visible")
 	lm.Close()
 	logged := readLogFile(t, dir, "access.log")
-	for _, secret := range []string{"one-shot-secret", "rotating-secret"} {
+	for _, secret := range []string{"one-shot-secret", "rotating-secret", "access-url-key-secret"} {
 		if strings.Contains(logged, secret) {
 			t.Errorf("access log contains sensitive query value %q: %s", secret, logged)
 		}
 	}
-	for _, redacted := range []string{"token=xxxxx", "security_id=xxxxx", "keep=visible"} {
+	for _, redacted := range []string{"token=xxxxx", "security_id=xxxxx", "client-key=xxxxx", "keep=visible"} {
 		if !strings.Contains(logged, redacted) {
 			t.Errorf("access log does not contain %q: %s", redacted, logged)
 		}
 	}
-	if got := sanitizeLogQuery("%74oken=hidden&api-key=another-secret&keep=visible"); got != "%74oken=xxxxx&api-key=xxxxx&keep=visible" {
+	if got := sanitizeLogQuery("%74oken=hidden&api-key=another-secret&client_key=client-secret&keep=visible"); got != "%74oken=xxxxx&api-key=xxxxx&client_key=xxxxx&keep=visible" {
 		t.Errorf("sanitizeLogQuery() = %q", got)
 	}
 	debugConfig := applog.DefaultConfig()
@@ -144,12 +144,68 @@ func TestRequestURIForLogRedactsSensitiveQueryValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	debugRequest := httptest.NewRequest(http.MethodGet, "/server/security/report/sec_test?token=one-shot-secret", nil)
-	debugLogRequest(debugManager, true, debugRequest, http.StatusOK, time.Millisecond, 0)
+	debugRequest := httptest.NewRequest(http.MethodGet, "/server/security/report/sec_test?token=one-shot-secret&client_key=debug-url-key-secret", nil)
+	debugLogRequest(debugManager, true, debugRequest, http.StatusOK, time.Millisecond, 0, debugRequest.Header.Clone(), nil)
 	debugManager.Close()
 	debugLog := readLogFile(t, debugDir, "debug.log")
-	if strings.Contains(debugLog, "one-shot-secret") || !strings.Contains(debugLog, "query=token=xxxxx") {
+	if strings.Contains(debugLog, "one-shot-secret") || strings.Contains(debugLog, "debug-url-key-secret") || !strings.Contains(debugLog, "client_key=xxxxx") {
 		t.Errorf("debug log failed to redact query token: %s", debugLog)
+	}
+}
+
+func TestDebugLoggingIncludesRedactedRequestAndResponseHeaders(t *testing.T) {
+	debugConfig := applog.DefaultConfig()
+	debugConfig.Debug.Enabled = true
+	debugDir := t.TempDir()
+	manager, err := applog.NewManager(debugDir, debugConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tr := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	handler := LoggingMiddleware(tr, manager, true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/malformed") {
+			w.Header().Set("Location", "https://example.com/%zz?access_token=malformed-response-secret")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("X-Visible-Response", "response-visible")
+		w.Header().Set("Set-Cookie", "session=response-cookie-secret; HttpOnly")
+		w.Header().Set("X-Key", "response-key-secret")
+		w.Header().Set("Location", "https://example.com/next?access_token=response-url-secret&client-key=response-url-key-secret&keep=visible")
+		w.WriteHeader(http.StatusOK)
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/debug/header-test", nil)
+	request.Header.Set("Authorization", "Bearer request-token-secret")
+	request.Header.Set("Cookie", "session=request-cookie-secret")
+	request.Header.Set("X-Key", "request-key-secret")
+	request.Header.Set("Referer", "https://example.com/start?access_token=request-url-secret&refresh_token=request-refresh-secret&client_key=request-url-key-secret")
+	request.Header.Set("X-Visible-Request", "request-visible")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	malformedRequest := httptest.NewRequest(http.MethodGet, "/debug/header-test/malformed", nil)
+	malformedRequest.Header.Set("Referer", "https://example.com/%zz?access_token=malformed-request-secret")
+	handler.ServeHTTP(httptest.NewRecorder(), malformedRequest)
+	manager.Close()
+
+	for _, logName := range []string{"debug.log", "access.log"} {
+		logged := readLogFile(t, debugDir, logName)
+		for _, secret := range []string{"request-token-secret", "request-cookie-secret", "response-cookie-secret", "request-key-secret", "response-key-secret", "request-url-secret", "request-refresh-secret", "response-url-secret", "request-url-key-secret", "response-url-key-secret", "malformed-request-secret", "malformed-response-secret"} {
+			if strings.Contains(logged, secret) {
+				t.Errorf("%s exposed header credential %q: %s", logName, secret, logged)
+			}
+		}
+	}
+	debugLogged := readLogFile(t, debugDir, "debug.log")
+	for _, expected := range []string{"request-visible", "response-visible", `"Authorization":["xxxxx"]`, `"Cookie":["xxxxx"]`, `"Set-Cookie":["xxxxx"]`, `"X-Key":["xxxxx"]`, "access_token=xxxxx", "refresh_token=xxxxx", "client_key=xxxxx", "client-key=xxxxx", "keep=visible", "[url omitted: invalid]"} {
+		if !strings.Contains(debugLogged, expected) {
+			t.Errorf("debug log missing sanitized header value %q: %s", expected, debugLogged)
+		}
+	}
+	accessLogged := readLogFile(t, debugDir, "access.log")
+	for _, expected := range []string{"access_token=xxxxx", "refresh_token=xxxxx", "client_key=xxxxx", "[url omitted: invalid]"} {
+		if !strings.Contains(accessLogged, expected) {
+			t.Errorf("access log missing sanitized referer value %q: %s", expected, accessLogged)
+		}
 	}
 }
 

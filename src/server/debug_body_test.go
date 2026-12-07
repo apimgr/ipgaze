@@ -6,14 +6,14 @@ import (
 )
 
 func TestSanitizeDebugBodyRedactsJSONCredentials(t *testing.T) {
-	body := []byte(`{"access_token":"token-secret","profile":{"password":"pass-secret","message":"Bearer bearer-secret; token=inline-secret"},"visible":"hello"}`)
+	body := []byte(`{"access_token":"token-secret","profile":{"password":"pass-secret","key":"generic-key-secret","message":"Bearer bearer-secret; token=inline-secret; key=inline-key-secret; client_key=inline-client-key-secret"},"visible":"hello"}`)
 	got := sanitizeDebugBody("application/json; charset=utf-8", body)
-	for _, secret := range []string{"token-secret", "pass-secret", "bearer-secret", "inline-secret"} {
+	for _, secret := range []string{"token-secret", "pass-secret", "generic-key-secret", "bearer-secret", "inline-secret", "inline-key-secret", "inline-client-key-secret"} {
 		if strings.Contains(got, secret) {
 			t.Errorf("sanitized JSON body contains %q: %s", secret, got)
 		}
 	}
-	for _, expected := range []string{`"access_token":"xxxxx"`, `"password":"xxxxx"`, `"visible":"hello"`} {
+	for _, expected := range []string{`"access_token":"xxxxx"`, `"password":"xxxxx"`, `"key":"xxxxx"`, "client_key=xxxxx", `"visible":"hello"`} {
 		if !strings.Contains(got, expected) {
 			t.Errorf("sanitized JSON body missing %q: %s", expected, got)
 		}

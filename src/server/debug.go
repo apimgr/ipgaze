@@ -389,7 +389,10 @@ func sanitizeDebugJSON(value any) any {
 
 func sensitiveDebugBodyKey(key string) bool {
 	lower := strings.ToLower(strings.ReplaceAll(key, "-", "_"))
-	for _, marker := range []string{"token", "password", "passwd", "secret", "apikey", "api_key", "credential", "authorization", "encryption_key", "private_key"} {
+	if lower == "key" || strings.HasSuffix(lower, "_key") {
+		return true
+	}
+	for _, marker := range []string{"token", "password", "passwd", "secret", "apikey", "api_key", "credential", "authorization", "cookie", "session", "encryption_key", "private_key"} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
@@ -397,7 +400,7 @@ func sensitiveDebugBodyKey(key string) bool {
 	return false
 }
 
-var debugBodyInlineCredential = regexp.MustCompile(`(?i)\b(password|passwd|token|secret|api[-_]?key|authorization|credential|encryption[-_]?key|private[-_]?key)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)`)
+var debugBodyInlineCredential = regexp.MustCompile(`(?i)\b((?:[a-z0-9]+[-_])?key|password|passwd|token|secret|api[-_]?key|authorization|credential|encryption[-_]?key|private[-_]?key)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)`)
 
 func sanitizeDebugBodyText(value string) string {
 	value = debugBodyInlineCredential.ReplaceAllString(value, "${1}${2}xxxxx")
