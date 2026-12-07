@@ -670,9 +670,50 @@ func TestHealthzHandler_HTML(t *testing.T) {
 	}
 }
 
+func TestHealthzHandler_HTMLMaintenanceUsesHumanValues(t *testing.T) {
+	h := newTestHandler()
+	h.ProjectName = "IPGaze"
+	h.Mode = "debug"
+	h.DBType = "sqlite"
+	h.DBLocality = "local"
+	h.MaintenanceActive = func() bool { return true }
+	h.MaintenanceInfo = func() *model.MaintenanceInfo {
+		return &model.MaintenanceInfo{
+			Reason: "database_connection", Message: "Check database connectivity.", Since: "2026-01-02T03:04:05Z",
+			SelfHealing: model.SelfHealingInfo{Enabled: true, Attempts: 1234},
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+	h.HealthzHandler(w, req)
+	body := w.Body.String()
+	for _, want := range []string{
+		"Database connectivity",
+		"January 02, 2026 at 03:04:05 UTC",
+		`badge-debug">Debug</span>`,
+		"SQLite (Local)",
+		"GeoIP (Always active)",
+		"Cache fallback: Disabled",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("health HTML missing human-readable value %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "database_connection") || strings.Contains(body, "Cache fallback: false") {
+		t.Errorf("health HTML exposed a machine value: %s", body)
+	}
+	maintenanceStart := strings.Index(body, `id="healthz-maintenance-heading"`)
+	versionStart := strings.Index(body, `id="healthz-version-heading"`)
+	if maintenanceStart < 0 || versionStart <= maintenanceStart {
+		t.Fatalf("maintenance guidance must follow status and precede health sections: %s", body)
+	}
+}
+
 func TestHealthzHandler_HTMLWithTorRow(t *testing.T) {
 	h := newTestHandler()
 	h.TorStatus = &stubTorStatus{available: true, running: true, status: "healthy"}
+	h.I2PStatus = &stubI2PStatus{available: true, running: true, status: "healthy", provider: "i2pd"}
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Header.Set("Accept", "text/html")
 	w := httptest.NewRecorder()
@@ -682,6 +723,30 @@ func TestHealthzHandler_HTMLWithTorRow(t *testing.T) {
 	body := w.Body.String()
 	if !strings.Contains(body, "Tor</td><td>ok") {
 		t.Errorf("response body missing Tor component row")
+	}
+	for _, want := range []string{`class="status status-ok">✅ Healthy`, `I2P: <span class="status status-ok">✅ Healthy`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("response body missing state-aware overlay status %q: %s", want, body)
+		}
+	}
+}
+
+func TestHealthFeatureStatusStyle(t *testing.T) {
+	tests := []struct {
+		status string
+		class  string
+		icon   string
+	}{
+		{status: "healthy", class: "status-ok", icon: "✅"},
+		{status: "starting", class: "status-warning", icon: "⚠️"},
+		{status: "unavailable", class: "status-error", icon: "❌"},
+		{status: "disabled", class: "", icon: "—"},
+	}
+	for _, test := range tests {
+		class, icon := healthFeatureStatusStyle(test.status)
+		if class != test.class || icon != test.icon {
+			t.Errorf("healthFeatureStatusStyle(%q) = (%q, %q), want (%q, %q)", test.status, class, icon, test.class, test.icon)
+		}
 	}
 }
 
@@ -891,7 +956,7 @@ func TestHealthzHandler_HTMLIncludesI2P(t *testing.T) {
 
 	body := w.Body.String()
 	for _, want := range []string{
-		"I2P: Healthy",
+		`I2P: <span class="status status-ok">✅ Healthy</span>`,
 		"abc.b32.i2p",
 		"sam",
 	} {

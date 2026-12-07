@@ -289,6 +289,9 @@
     "disconnected": "Déconnecté",
     "production": "Production",
     "development": "Développement",
+    "debug": "Débogage",
+    "local": "Local",
+    "remote": "Distant",
     "check": {
       "unknown": "Vérification : {key}"
     }
@@ -1349,6 +1352,10 @@
     "maintenance": "Maintenance en cours",
     "maintenance_label": "Maintenance",
     "reason_label": "Raison",
+    "maintenance_reason_database_connection": "Connexion à la base de données",
+    "maintenance_reason_data_directory_write": "Stockage des données de l’application",
+    "maintenance_reason_database_sync": "Synchronisation de la base de données",
+    "maintenance_reason_unknown": "Récupération du service",
     "since_label": "Depuis",
     "recovery_label": "Récupération",
     "attempts_label": "Tentatives",
@@ -1357,6 +1364,7 @@
     "recovery_retrying": "La récupération automatique réessaie.",
     "recovery_exhausted": "La récupération automatique est épuisée. Une intervention et un redémarrage du service sont requis.",
     "shutting_down": "Arrêt en cours",
+    "unavailable": "Indisponible",
     "restart_pending": "Redémarrage en attente :",
     "restart_settings_server": "Paramètres du serveur",
     "restart_settings_ssl": "Paramètres SSL",
@@ -1370,6 +1378,8 @@
     "column_component": "Composant",
     "check_database": "Base de données",
     "cache_fallback": "Solution de repli du cache",
+    "database_fallback": "Solution de repli de la base de données",
+    "always_active": "Toujours actif",
     "check_cache": "Cache",
     "check_disk": "Disque",
     "check_scheduler": "Planificateur",

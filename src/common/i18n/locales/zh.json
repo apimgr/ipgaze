@@ -289,6 +289,9 @@
     "disconnected": "已断开",
     "production": "生产",
     "development": "开发",
+    "debug": "调试",
+    "local": "本地",
+    "remote": "远程",
     "check": {
       "unknown": "检查：{key}"
     }
@@ -1334,6 +1337,10 @@
     "maintenance": "正在维护",
     "maintenance_label": "维护",
     "reason_label": "原因",
+    "maintenance_reason_database_connection": "数据库连接",
+    "maintenance_reason_data_directory_write": "应用数据存储",
+    "maintenance_reason_database_sync": "数据库同步",
+    "maintenance_reason_unknown": "服务恢复",
     "since_label": "开始时间",
     "recovery_label": "恢复",
     "attempts_label": "尝试次数",
@@ -1342,6 +1349,7 @@
     "recovery_retrying": "正在重试自动恢复。",
     "recovery_exhausted": "自动恢复重试次数已用尽。请处理问题并重启服务。",
     "shutting_down": "正在关闭",
+    "unavailable": "不可用",
     "restart_pending": "重启待处理：",
     "restart_settings_server": "服务器设置",
     "restart_settings_ssl": "SSL 设置",
@@ -1355,6 +1363,8 @@
     "column_component": "组件",
     "check_database": "数据库",
     "cache_fallback": "缓存回退",
+    "database_fallback": "数据库回退",
+    "always_active": "始终启用",
     "check_cache": "缓存",
     "check_disk": "磁盘",
     "check_scheduler": "调度器",

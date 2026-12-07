@@ -289,6 +289,9 @@
     "disconnected": "غير متصل",
     "production": "إنتاج",
     "development": "تطوير",
+    "debug": "تصحيح",
+    "local": "محلي",
+    "remote": "بعيد",
     "check": {
       "unknown": "فحص: {key}"
     }
@@ -1406,6 +1409,10 @@
     "maintenance": "الصيانة جارية",
     "maintenance_label": "الصيانة",
     "reason_label": "السبب",
+    "maintenance_reason_database_connection": "اتصال قاعدة البيانات",
+    "maintenance_reason_data_directory_write": "تخزين بيانات التطبيق",
+    "maintenance_reason_database_sync": "مزامنة قاعدة البيانات",
+    "maintenance_reason_unknown": "استعادة الخدمة",
     "since_label": "منذ",
     "recovery_label": "الاستعادة",
     "attempts_label": "المحاولات",
@@ -1414,6 +1421,7 @@
     "recovery_retrying": "تجري إعادة محاولة الاستعادة التلقائية.",
     "recovery_exhausted": "انتهت محاولات الاستعادة التلقائية. يلزم تدخل المشغل وإعادة تشغيل الخدمة.",
     "shutting_down": "جارٍ إيقاف التشغيل",
+    "unavailable": "غير متاح",
     "restart_pending": "إعادة التشغيل معلقة:",
     "restart_settings_server": "إعدادات الخادم",
     "restart_settings_ssl": "إعدادات SSL",
@@ -1427,6 +1435,8 @@
     "column_component": "المكوّن",
     "check_database": "قاعدة البيانات",
     "cache_fallback": "الرجوع إلى التخزين المؤقت",
+    "database_fallback": "الرجوع إلى قاعدة البيانات",
+    "always_active": "نشط دائمًا",
     "check_cache": "التخزين المؤقت",
     "check_disk": "القرص",
     "check_scheduler": "المجدول",

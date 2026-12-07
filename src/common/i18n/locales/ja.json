@@ -289,6 +289,9 @@
     "disconnected": "切断",
     "production": "本番",
     "development": "開発",
+    "debug": "デバッグ",
+    "local": "ローカル",
+    "remote": "リモート",
     "check": {
       "unknown": "チェック: {key}"
     }
@@ -1334,6 +1337,10 @@
     "maintenance": "メンテナンス中",
     "maintenance_label": "メンテナンス",
     "reason_label": "理由",
+    "maintenance_reason_database_connection": "データベース接続",
+    "maintenance_reason_data_directory_write": "アプリケーションデータの保存",
+    "maintenance_reason_database_sync": "データベース同期",
+    "maintenance_reason_unknown": "サービスの復旧",
     "since_label": "開始",
     "recovery_label": "復旧",
     "attempts_label": "試行回数",
@@ -1342,6 +1349,7 @@
     "recovery_retrying": "自動復旧を再試行しています。",
     "recovery_exhausted": "自動復旧の試行回数に達しました。対応後にサービスを再起動してください。",
     "shutting_down": "シャットダウン中",
+    "unavailable": "利用不可",
     "restart_pending": "再起動保留中：",
     "restart_settings_server": "サーバー設定",
     "restart_settings_ssl": "SSL 設定",
@@ -1355,6 +1363,8 @@
     "column_component": "コンポーネント",
     "check_database": "データベース",
     "cache_fallback": "キャッシュのフォールバック",
+    "database_fallback": "データベースのフォールバック",
+    "always_active": "常時有効",
     "check_cache": "キャッシュ",
     "check_disk": "ディスク",
     "check_scheduler": "スケジューラー",

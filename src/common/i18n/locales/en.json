@@ -289,6 +289,9 @@
     "disconnected": "Disconnected",
     "production": "Production",
     "development": "Development",
+    "debug": "Debug",
+    "local": "Local",
+    "remote": "Remote",
     "check": {
       "unknown": "Check: {key}"
     }
@@ -1349,6 +1352,10 @@
     "maintenance": "Maintenance in Progress",
     "maintenance_label": "Maintenance",
     "reason_label": "Reason",
+    "maintenance_reason_database_connection": "Database connectivity",
+    "maintenance_reason_data_directory_write": "Application data storage",
+    "maintenance_reason_database_sync": "Database synchronization",
+    "maintenance_reason_unknown": "Service recovery",
     "since_label": "Since",
     "recovery_label": "Recovery",
     "attempts_label": "Attempts",
@@ -1357,6 +1364,7 @@
     "recovery_retrying": "Automatic recovery is retrying.",
     "recovery_exhausted": "Automatic recovery is exhausted. Operator action and a service restart are required.",
     "shutting_down": "Shutting Down",
+    "unavailable": "Unavailable",
     "restart_pending": "Restart pending:",
     "restart_settings_server": "Server settings",
     "restart_settings_ssl": "SSL settings",
@@ -1370,6 +1378,8 @@
     "column_component": "Component",
     "check_database": "Database",
     "cache_fallback": "Cache fallback",
+    "database_fallback": "Database fallback",
+    "always_active": "Always active",
     "check_cache": "Cache",
     "check_disk": "Disk",
     "check_scheduler": "Scheduler",

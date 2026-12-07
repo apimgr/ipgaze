@@ -289,6 +289,9 @@
     "disconnected": "Getrennt",
     "production": "Produktion",
     "development": "Entwicklung",
+    "debug": "Debug",
+    "local": "Lokal",
+    "remote": "Entfernt",
     "check": {
       "unknown": "Prüfung: {key}"
     }
@@ -1349,6 +1352,10 @@
     "maintenance": "Wartungsarbeiten",
     "maintenance_label": "Wartung",
     "reason_label": "Grund",
+    "maintenance_reason_database_connection": "Datenbankverbindung",
+    "maintenance_reason_data_directory_write": "Anwendungsdatenspeicher",
+    "maintenance_reason_database_sync": "Datenbanksynchronisierung",
+    "maintenance_reason_unknown": "Dienstwiederherstellung",
     "since_label": "Seit",
     "recovery_label": "Wiederherstellung",
     "attempts_label": "Versuche",
@@ -1357,6 +1364,7 @@
     "recovery_retrying": "Die automatische Wiederherstellung wird erneut versucht.",
     "recovery_exhausted": "Die automatische Wiederherstellung ist ausgeschöpft. Ein Neustart durch den Betreiber ist erforderlich.",
     "shutting_down": "Wird heruntergefahren",
+    "unavailable": "Nicht verfügbar",
     "restart_pending": "Neustart ausstehend:",
     "restart_settings_server": "Servereinstellungen",
     "restart_settings_ssl": "SSL-Einstellungen",
@@ -1370,6 +1378,8 @@
     "column_component": "Komponente",
     "check_database": "Datenbank",
     "cache_fallback": "Cache-Fallback",
+    "database_fallback": "Datenbank-Fallback",
+    "always_active": "Immer aktiv",
     "check_cache": "Cache",
     "check_disk": "Festplatte",
     "check_scheduler": "Scheduler",

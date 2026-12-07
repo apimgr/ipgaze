@@ -289,6 +289,9 @@
     "disconnected": "Disconnesso",
     "production": "Produzione",
     "development": "Sviluppo",
+    "debug": "Debug",
+    "local": "Locale",
+    "remote": "Remoto",
     "check": {
       "unknown": "Controllo: {key}"
     }
@@ -1364,6 +1367,10 @@
     "maintenance": "Manutenzione in corso",
     "maintenance_label": "Manutenzione",
     "reason_label": "Motivo",
+    "maintenance_reason_database_connection": "Connessione al database",
+    "maintenance_reason_data_directory_write": "Archiviazione dei dati dell’applicazione",
+    "maintenance_reason_database_sync": "Sincronizzazione del database",
+    "maintenance_reason_unknown": "Ripristino del servizio",
     "since_label": "Da",
     "recovery_label": "Ripristino",
     "attempts_label": "Tentativi",
@@ -1372,6 +1379,7 @@
     "recovery_retrying": "Ripristino automatico in corso di nuovo tentativo.",
     "recovery_exhausted": "I tentativi di ripristino automatico sono terminati. È necessario intervenire e riavviare il servizio.",
     "shutting_down": "Arresto in corso",
+    "unavailable": "Non disponibile",
     "restart_pending": "Riavvio in sospeso:",
     "restart_settings_server": "Impostazioni del server",
     "restart_settings_ssl": "Impostazioni SSL",
@@ -1385,6 +1393,8 @@
     "column_component": "Componente",
     "check_database": "Banca dati",
     "cache_fallback": "Fallback della cache",
+    "database_fallback": "Fallback del database",
+    "always_active": "Sempre attivo",
     "check_cache": "Cache",
     "check_disk": "Disco",
     "check_scheduler": "Pianificatore",

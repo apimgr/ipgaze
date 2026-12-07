@@ -28,12 +28,12 @@
   <h2 id="healthz-maintenance-heading">{{t .Lang "healthz.maintenance_label"}}</h2>
   <p>{{.Health.Maintenance.Message}}</p>
   <dl class="info-list">
-    <dt>{{t .Lang "healthz.reason_label"}}:</dt><dd>{{.Health.Maintenance.Reason}}</dd>
-    <dt>{{t .Lang "healthz.since_label"}}:</dt><dd><time datetime="{{.Health.Maintenance.Since}}">{{.Health.Maintenance.Since}}</time></dd>
+    <dt>{{t .Lang "healthz.reason_label"}}:</dt><dd>{{.MaintenanceDisplay.ReasonText}}</dd>
+    <dt>{{t .Lang "healthz.since_label"}}:</dt><dd><time datetime="{{.Health.Maintenance.Since}}">{{.MaintenanceDisplay.SinceText}}</time></dd>
     <dt>{{t .Lang "healthz.recovery_label"}}:</dt><dd>{{if .Health.Maintenance.SelfHealing.Exhausted}}{{t .Lang "healthz.recovery_exhausted"}}{{else}}{{t .Lang "healthz.recovery_retrying"}}{{end}}</dd>
-    <dt>{{t .Lang "healthz.attempts_label"}}:</dt><dd>{{.Health.Maintenance.SelfHealing.Attempts}}</dd>
-    {{with .Health.Maintenance.SelfHealing.LastAttempt}}<dt>{{t $.Lang "healthz.last_attempt_label"}}:</dt><dd>{{.}}</dd>{{end}}
-    {{with .Health.Maintenance.SelfHealing.NextAttempt}}<dt>{{t $.Lang "healthz.next_attempt_label"}}:</dt><dd>{{.}}</dd>{{end}}
+    <dt>{{t .Lang "healthz.attempts_label"}}:</dt><dd>{{.MaintenanceDisplay.AttemptsText}}</dd>
+    {{with .Health.Maintenance.SelfHealing.LastAttempt}}<dt>{{t $.Lang "healthz.last_attempt_label"}}:</dt><dd><time datetime="{{.}}">{{$.MaintenanceDisplay.LastAttemptText}}</time></dd>{{end}}
+    {{with .Health.Maintenance.SelfHealing.NextAttempt}}<dt>{{t $.Lang "healthz.next_attempt_label"}}:</dt><dd><time datetime="{{.}}">{{$.MaintenanceDisplay.NextAttemptText}}</time></dd>{{end}}
   </dl>
 </section>
 {{end}}
@@ -52,8 +52,8 @@
   <h2 id="healthz-runtime-heading">{{t .Lang "healthz.runtime_heading"}}</h2>
   <dl class="info-list">
     <dt data-health-field="uptime">{{t .Lang "health.uptime"}}:</dt><dd>{{.UptimeText}}</dd>
-    <dt data-health-field="mode">{{t .Lang "health.mode"}}:</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></dd>
-    <dt data-health-field="database">{{t .Lang "healthz.check_database"}}:</dt><dd><code>{{.Health.DBType}} ({{.Health.DBLocality}})</code></dd>
+    <dt data-health-field="mode">{{t .Lang "health.mode"}}:</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.ModeText}}</span></dd>
+    <dt data-health-field="database">{{t .Lang "healthz.check_database"}}:</dt><dd>{{.DatabaseSummaryText}}</dd>
     <dt data-health-field="timestamp">{{t .Lang "healthz.timestamp_label"}}:</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd>
   </dl>
 </section>
@@ -62,7 +62,7 @@
   <h2 id="healthz-section-3">{{t .Lang "health.features"}}</h2>
   <ul class="feature-list">
     <li class="{{if .Health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">🧅 {{t .Lang "healthz.check_tor"}}
-      <span class="status">{{t .Lang "health.status"}}: {{.TorStatusText}}</span>
+      <span class="status {{.TorStatusClass}}">{{.TorStatusIcon}} {{.TorStatusText}}</span>
       {{if and .Health.Features.Tor.Enabled .Health.Features.Tor.Running}}
       <div class="code-block">
         <code class="code-content onion-address">{{.Health.Features.Tor.Hostname}}</code>
@@ -76,7 +76,7 @@
     <!-- I2P row mirrors the Tor row exactly (AI.md PART 31.2) — only rendered when the I2P feature is enabled -->
     {{if .Health.Features.I2P.Enabled}}
     <li class="feature-enabled">🔗 {{t .Lang "healthz.check_i2p"}}
-      <span class="status">{{t .Lang "health.status"}}: {{.I2PStatusText}}</span>
+      <span class="status {{.I2PStatusClass}}">{{.I2PStatusIcon}} {{.I2PStatusText}}</span>
       <span>{{t .Lang "healthz.provider_label"}}: {{.Health.Features.I2P.Provider}}</span>
       {{if .Health.Features.I2P.Running}}
       <div class="code-block">
@@ -89,8 +89,9 @@
       {{end}}
     </li>
     {{end}}
-    <li class="feature-enabled">🌍 {{t .Lang "admin.geoip"}}: {{.Health.Features.GeoIP}}</li>
-    <li>{{t .Lang "healthz.cache_fallback"}}: {{.Health.Features.Cache.Fallback}}</li>
+    <li class="feature-enabled">🌍 {{t .Lang "admin.geoip"}} ({{t .Lang "healthz.always_active"}})</li>
+    <li>{{t .Lang "healthz.cache_fallback"}}: {{if .Health.Features.Cache.Fallback}}{{t .Lang "common.enabled"}}{{else}}{{t .Lang "common.disabled"}}{{end}}</li>
+    {{if .Health.Features.Database}}<li>{{t .Lang "healthz.database_fallback"}}: {{if .Health.Features.Database.Fallback}}{{t .Lang "common.enabled"}}{{else}}{{t .Lang "common.disabled"}}{{end}}</li>{{end}}
   </ul>
 </section>
 
