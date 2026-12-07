@@ -1423,6 +1423,7 @@
     "err_no_server": "Kein Server konfiguriert. Verwenden Sie --server URL oder setzen Sie server.primary in der Konfigurationsdatei.",
     "version_server_label": "Server",
     "version_server_version_label": "Serverversion",
+    "warn_version_major_mismatch": "Warnung: Die Hauptversion des Clients {client} unterscheidet sich von der Hauptversion des Servers {server}.",
     "version_build_info_label": "Build-Informationen",
     "err_update_check": "Die Aktualisierungsprüfung ist fehlgeschlagen: {error}",
     "err_cli_too_old": "Dieser Client ist älter als die vom Server geforderte Mindestversion {version}. Führen Sie {binary} --update yes aus.",

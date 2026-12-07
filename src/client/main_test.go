@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -340,10 +345,164 @@ func TestBuildEpoch_DerivesBuildDate(t *testing.T) {
 	}
 }
 
+func TestPrintVersionAlwaysWritesServerFormat(t *testing.T) {
+	originalArgs := os.Args
+	os.Args = []string{"renamed-ipgaze-cli"}
+	t.Cleanup(func() { os.Args = originalArgs })
+
+	shortCommit := CommitID
+	if len(shortCommit) > 7 {
+		shortCommit = shortCommit[:7]
+	}
+	wantLines := []string{
+		"renamed-ipgaze-cli " + Version + " (" + shortCommit + ")",
+		"Built: " + BuildDate,
+		"Go: " + runtime.Version(),
+		"OS/Arch: " + runtime.GOOS + "/" + runtime.GOARCH,
+	}
+
+	for _, serverURL := range []string{"", "http://127.0.0.1:0"} {
+		output := captureClientVersionOutput(t, func() { printVersion("renamed-ipgaze-cli", serverURL, "en") })
+		lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
+		if len(lines) < len(wantLines) {
+			t.Fatalf("printVersion(%q) emitted %d lines, want at least %d:\n%s", serverURL, len(lines), len(wantLines), output)
+		}
+		for i, want := range wantLines {
+			if lines[i] != want {
+				t.Errorf("printVersion(%q) line %d = %q, want %q", serverURL, i+1, lines[i], want)
+			}
+		}
+	}
+}
+
+func TestPrintVersionAppendsReachableServerDetails(t *testing.T) {
+	originalArgs := os.Args
+	os.Args = []string{"renamed-ipgaze-cli"}
+	t.Cleanup(func() { os.Args = originalArgs })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"ipgaze","version":"9.8.7"}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	output := captureClientVersionOutput(t, func() { printVersion("renamed-ipgaze-cli", server.URL, "en") })
+	lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
+	shortCommit := CommitID
+	if len(shortCommit) > 7 {
+		shortCommit = shortCommit[:7]
+	}
+	wantLines := []string{
+		"renamed-ipgaze-cli " + Version + " (" + shortCommit + ")",
+		"Built: " + BuildDate,
+		"Go: " + runtime.Version(),
+		"OS/Arch: " + runtime.GOOS + "/" + runtime.GOARCH,
+	}
+	if len(lines) < len(wantLines)+2 {
+		t.Fatalf("printVersion did not append reachable-server details:\n%s", output)
+	}
+	for i, want := range wantLines {
+		if lines[i] != want {
+			t.Errorf("printVersion line %d = %q, want %q", i+1, lines[i], want)
+		}
+	}
+	if !strings.Contains(output, server.URL) || !strings.Contains(output, "9.8.7") {
+		t.Errorf("printVersion output lacks reachable-server details:\n%s", output)
+	}
+}
+
+func TestPrintVersionWarnsOnlyWhenServerMajorDiffers(t *testing.T) {
+	originalVersion := Version
+	Version = "1.2.3"
+	t.Cleanup(func() { Version = originalVersion })
+
+	tests := []struct {
+		name          string
+		serverVersion string
+		wantWarning   bool
+	}{
+		{name: "same major", serverVersion: "1.9.8"},
+		{name: "different major", serverVersion: "2.0.0", wantWarning: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var autodiscoverCalls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/autodiscover" {
+					http.NotFound(w, r)
+					return
+				}
+				autodiscoverCalls++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"ipgaze","version":"` + tt.serverVersion + `"}}`))
+			}))
+			t.Cleanup(server.Close)
+
+			output := captureClientVersionOutput(t, func() {
+				printVersion("ipgaze-cli", server.URL, "en")
+			})
+			if autodiscoverCalls != 1 {
+				t.Fatalf("autodiscover calls = %d, want 1 before displaying compatibility", autodiscoverCalls)
+			}
+			if !strings.Contains(output, "Server Version: "+tt.serverVersion) {
+				t.Fatalf("version output does not contain server version %q:\n%s", tt.serverVersion, output)
+			}
+
+			gotWarning := strings.Contains(output, "Warning: client major version 1.2.3 differs from server major version 2.0.0.")
+			if gotWarning != tt.wantWarning {
+				t.Errorf("major-version warning present = %v, want %v:\n%s", gotWarning, tt.wantWarning, output)
+			}
+		})
+	}
+}
+
+func TestResolveVersionServerURLDoesNotCreateFirstRunConfig(t *testing.T) {
+	configRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	t.Setenv("IPGAZE_SERVER_PRIMARY", "")
+	t.Setenv("DOMAIN", "")
+	t.Setenv("PORT", "")
+	originalSite := OfficialSite
+	OfficialSite = ""
+	t.Cleanup(func() { OfficialSite = originalSite })
+
+	if got := resolveVersionServerURL(context.Background(), "", "", "en"); got != "" {
+		t.Fatalf("resolveVersionServerURL() = %q, want no configured server", got)
+	}
+	if _, err := os.Stat(paths.ConfigDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("version lookup created the config directory: stat error = %v", err)
+	}
+}
+
+func captureClientVersionOutput(t *testing.T, run func()) string {
+	t.Helper()
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create stdout pipe: %v", err)
+	}
+	originalStdout := os.Stdout
+	os.Stdout = writer
+	defer func() { os.Stdout = originalStdout }()
+
+	run()
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close stdout pipe: %v", err)
+	}
+	output, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read captured stdout: %v", err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatalf("close captured stdout: %v", err)
+	}
+	return string(output)
+}
+
 func TestClientTranslationsExistForEveryLocale(t *testing.T) {
 	for _, locale := range i18n.SupportedLocales {
 		for _, key := range []string{"client.err_invalid_color", "client.warn_create_dirs", "client.warn_file_permissions", "client.warn_save_config", "client.shell_init_no_completion",
-			"client.prefix_ok", "client.prefix_error", "client.prefix_warning", "client.prefix_info"} {
+			"client.warn_version_major_mismatch", "client.prefix_ok", "client.prefix_error", "client.prefix_warning", "client.prefix_info"} {
 			if got := i18n.Translate(locale, key); got == key {
 				t.Errorf("locale %q has no translation for %s", locale, key)
 			}

@@ -1480,6 +1480,7 @@
     "err_no_server": "لم يتم ضبط أي خادم. استخدم ‎--server URL أو اضبط server.primary في ملف الإعدادات.",
     "version_server_label": "الخادم",
     "version_server_version_label": "إصدار الخادم",
+    "warn_version_major_mismatch": "تحذير: الإصدار الرئيسي للعميل {client} يختلف عن الإصدار الرئيسي للخادم {server}.",
     "version_build_info_label": "معلومات البناء",
     "err_update_check": "فشل التحقق من التحديثات: {error}",
     "err_cli_too_old": "هذا العميل أقدم من الإصدار الأدنى {version} الذي يطلبه الخادم. نفّذ ‎{binary} --update yes.",

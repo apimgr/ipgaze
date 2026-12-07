@@ -22,6 +22,7 @@ import (
 	"github.com/apimgr/ipgaze/src/common/banner"
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
 )
 
@@ -226,6 +227,12 @@ func main() {
 		os.Exit(exitGeneral)
 	}
 	lang = getLanguage(langFlag)
+	if showVersion.Bool() {
+		printVersionHeader(binaryName)
+		serverURL := resolveVersionServerURL(context.Background(), serverURL, configFlag, lang)
+		printVersionServerDetails(serverURL, lang)
+		return
+	}
 
 	// Capture the raw --server/--token flag values before the priority
 	// fallback chain below overwrites serverURL with env/config/default
@@ -317,17 +324,6 @@ func main() {
 		os.Exit(exitSuccess)
 	}
 
-	// --version exits before first-run setup and does not require a server.
-	if showVersion.Bool() {
-		versionURL, _, versionErr := resolveServerAddress(context.Background(), flagServerURL, cfg, OfficialSite, clientServerEnvironment())
-		if isExplicitServerResolutionError(versionErr) {
-			fmt.Fprintf(os.Stderr, "%s\n", versionErr)
-			os.Exit(exitCodeForError(versionErr))
-		}
-		serverURL = versionURL
-		printVersion(serverURL, lang)
-		os.Exit(exitSuccess)
-	}
 	args := flag.Args()
 	serverURL, _, resolveErr := resolveServerAddress(context.Background(), flagServerURL, cfg, OfficialSite, clientServerEnvironment())
 	if resolveErr != nil {
@@ -520,10 +516,40 @@ func printUsage(w *os.File, binaryName, lang string) error {
 	return resultErr
 }
 
-// printVersion writes the PART 32 version line plus, when the server answers,
-// the extended server and build-info block.
-func printVersion(serverURL, lang string) {
-	fmt.Printf("%s-cli %s (%s) built %s\n", projectName, Version, CommitID, BuildDate)
+func resolveVersionServerURL(ctx context.Context, flagURL, configFlag, lang string) string {
+	var cfg *setup.CLIConfig
+	configPath, err := paths.ResolveConfigPath(configFlag)
+	if err == nil {
+		if _, statErr := os.Stat(configPath); statErr == nil {
+			cfg, _ = loadConfig(configPath, lang)
+		}
+	}
+	serverURL, _, err := resolveServerAddress(ctx, flagURL, cfg, OfficialSite, clientServerEnvironment())
+	if err != nil {
+		return ""
+	}
+	return serverURL
+}
+
+func printVersionHeader(binaryName string) {
+	shortCommit := strings.TrimSpace(CommitID)
+	if len(shortCommit) > 7 {
+		shortCommit = shortCommit[:7]
+	}
+	fmt.Printf("%s %s (%s)\n", binaryName, Version, shortCommit)
+	fmt.Printf("Built: %s\n", BuildDate)
+	fmt.Printf("Go: %s\n", runtime.Version())
+	fmt.Printf("OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+}
+
+// printVersion writes the PART 32 server-format version block and optional
+// server details.
+func printVersion(binaryName, serverURL, lang string) {
+	printVersionHeader(binaryName)
+	printVersionServerDetails(serverURL, lang)
+}
+
+func printVersionServerDetails(serverURL, lang string) {
 
 	if serverURL == "" {
 		return
@@ -542,10 +568,28 @@ func printVersion(serverURL, lang string) {
 	fmt.Println()
 	fmt.Printf("%s: %s\n", trf(lang, "client.version_server_label"), serverURL)
 	fmt.Printf("%s: %s\n", trf(lang, "client.version_server_version_label"), info.Version)
+	printVersionCompatibilityWarning(lang, Version, info.Version)
 	fmt.Println()
 	fmt.Printf("%s:\n", trf(lang, "client.version_build_info_label"))
 	fmt.Printf("  Go: %s\n", runtime.Version())
 	fmt.Printf("  OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+}
+
+func printVersionCompatibilityWarning(lang, clientVersion, serverVersion string) {
+	clientMajor, clientOK := versionMajor(clientVersion)
+	serverMajor, serverOK := versionMajor(serverVersion)
+	if !clientOK || !serverOK || clientMajor == serverMajor {
+		return
+	}
+	fmt.Println(trf(lang, "client.warn_version_major_mismatch", "client", clientVersion, "server", serverVersion))
+}
+
+func versionMajor(value string) (string, bool) {
+	if _, valid := commonversion.FormatOf(value); !valid {
+		return "", false
+	}
+	major, _, ok := strings.Cut(value, ".")
+	return major, ok
 }
 
 // handleUpdate runs --update check or --update yes and returns the exit code.

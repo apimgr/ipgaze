@@ -1408,6 +1408,7 @@
     "err_no_server": "未配置服务器。请使用 --server URL，或在配置文件中设置 server.primary。",
     "version_server_label": "服务器",
     "version_server_version_label": "服务器版本",
+    "warn_version_major_mismatch": "警告：客户端主版本 {client} 与服务器主版本 {server} 不同。",
     "version_build_info_label": "构建信息",
     "err_update_check": "检查更新失败：{error}",
     "err_cli_too_old": "此客户端低于服务器要求的最低版本 {version}。请运行 {binary} --update yes。",

@@ -1438,6 +1438,7 @@
     "err_no_server": "Nessun server configurato. Utilizza l'URL --server o imposta server.primary nel file di configurazione.",
     "version_server_label": "Server",
     "version_server_version_label": "Versione del server",
+    "warn_version_major_mismatch": "Avviso: la versione principale del client {client} differisce da quella del server {server}.",
     "version_build_info_label": "Informazioni sulla build",
     "err_update_check": "Controllo aggiornamento non riuscito: {error}",
     "err_cli_too_old": "Questo client è precedente alla versione minima {version} richiesta dal server. Esegui {binary} --update yes.",
