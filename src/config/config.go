@@ -2645,7 +2645,7 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			SSL: SSLConfig{
 				Enabled:     false,
 				MinVersion:  "TLS1.2",
-				LetsEncrypt: LetsEncryptConfig{Enabled: false, Staging: false},
+				LetsEncrypt: LetsEncryptConfig{Enabled: false, Staging: false, Challenge: "http-01"},
 			},
 			Maintenance: MaintenanceConfig{
 				SelfHealing: MaintenanceSelfHealingConfig{
@@ -3700,6 +3700,7 @@ func validateConfigValues(cfg *AppConfig) {
 	validateGeoIPConfig(&cfg.Server.GeoIP, def.Server.GeoIP)
 	validateContactWebhookURLs(cfg)
 	validateLetsEncryptDomains(&cfg.Server.SSL.LetsEncrypt, def.Server.SSL.LetsEncrypt)
+	validateLetsEncryptChallenge(&cfg.Server.SSL.LetsEncrypt, def.Server.SSL.LetsEncrypt)
 	if cfg.Server.Logging.Audit.Filename != "" && !auditFilenamePattern.MatchString(cfg.Server.Logging.Audit.Filename) {
 		warnConfigReplaced("server.logs.audit.filename", cfg.Server.Logging.Audit.Filename, def.Server.Logging.Audit.Filename)
 		cfg.Server.Logging.Audit.Filename = def.Server.Logging.Audit.Filename
@@ -4198,6 +4199,23 @@ func validateLetsEncryptDomains(cfg *LetsEncryptConfig, defaults LetsEncryptConf
 		normalized = append(normalized, domain)
 	}
 	cfg.Domains = normalized
+}
+
+func validateLetsEncryptChallenge(cfg *LetsEncryptConfig, defaults LetsEncryptConfig) {
+	if cfg == nil {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Challenge)) {
+	case "", "http-01", "http01", "http":
+		cfg.Challenge = "http-01"
+	case "tls-alpn-01", "tlsalpn01", "tls-alpn", "tls":
+		cfg.Challenge = "tls-alpn-01"
+	case "dns-01", "dns01", "dns":
+		cfg.Challenge = "dns-01"
+	default:
+		warnConfigReplaced("server.ssl.letsencrypt.challenge", cfg.Challenge, defaults.Challenge)
+		cfg.Challenge = defaults.Challenge
+	}
 }
 
 func validCertificateDomain(domain string) bool {

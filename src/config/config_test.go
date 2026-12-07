@@ -491,6 +491,27 @@ func TestValidateLetsEncryptDomains(t *testing.T) {
 	}
 }
 
+func TestValidateLetsEncryptChallenge(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.SSL.LetsEncrypt.Challenge = "  DNS01 "
+	validateConfig(cfg)
+	if got := cfg.Server.SSL.LetsEncrypt.Challenge; got != "dns-01" {
+		t.Fatalf("challenge alias normalized to %q, want dns-01", got)
+	}
+
+	cfg.Server.SSL.LetsEncrypt.Challenge = "unknown-challenge"
+	validateConfig(cfg)
+	if got := cfg.Server.SSL.LetsEncrypt.Challenge; got != "http-01" {
+		t.Fatalf("invalid challenge = %q, want default http-01", got)
+	}
+
+	cfg.Server.SSL.LetsEncrypt.Challenge = ""
+	validateConfig(cfg)
+	if got := cfg.Server.SSL.LetsEncrypt.Challenge; got != "http-01" {
+		t.Fatalf("empty challenge = %q, want default http-01", got)
+	}
+}
+
 func TestDefaultConfig_LoggingDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	if cfg.Server.Logging.Access.Format != "apache" {
