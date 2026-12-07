@@ -52,7 +52,7 @@ func (s *Server) debugRouteDefinitions() []swagger.Route {
 		routes = append(routes, swagger.Route{Method: method, Path: "/debug/" + strings.TrimPrefix(path, "/"), OperationID: "debug_" + id, Auth: "operator", Listed: false, Internal: true, Handler: h.ServeHTTP})
 	}
 	if s.config.Server.Debug.Pprof {
-		add(http.MethodGet, "pprof/", "pprof_index", http.HandlerFunc(pprof.Index))
+		add(http.MethodGet, "pprof", "pprof_index", http.HandlerFunc(pprof.Index))
 		add(http.MethodGet, "pprof/cmdline", "pprof_cmdline", http.HandlerFunc(s.handleDebugPprofCmdline))
 		add(http.MethodGet, "pprof/profile", "pprof_profile", http.HandlerFunc(pprof.Profile))
 		add(http.MethodGet, "pprof/symbol", "pprof_symbol", http.HandlerFunc(pprof.Symbol))

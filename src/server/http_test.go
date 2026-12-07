@@ -714,6 +714,40 @@ func TestDebugEndpointsRequireOperatorBearer(t *testing.T) {
 	}
 }
 
+func TestDebugPprofIndexUsesCanonicalPath(t *testing.T) {
+	t.Setenv("DEBUG", "true")
+	srv := testServer()
+	srv.SetConfig(&config.AppConfig{Server: config.ServerConfig{Debug: config.DebugConfig{Pprof: true}}})
+	srv.SetOperatorToken("debug-token")
+	handler := srv.Handler()
+
+	withoutToken := httptest.NewRecorder()
+	handler.ServeHTTP(withoutToken, httptest.NewRequest(http.MethodGet, "/debug/pprof", nil))
+	if withoutToken.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized canonical pprof index status = %d, want %d", withoutToken.Code, http.StatusUnauthorized)
+	}
+
+	trailingSlash := httptest.NewRecorder()
+	handler.ServeHTTP(trailingSlash, httptest.NewRequest(http.MethodGet, "/debug/pprof/", nil))
+	if trailingSlash.Code != http.StatusMovedPermanently {
+		t.Fatalf("trailing-slash pprof index status = %d, want %d", trailingSlash.Code, http.StatusMovedPermanently)
+	}
+	if got := trailingSlash.Header().Get("Location"); got != "/debug/pprof" {
+		t.Fatalf("trailing-slash pprof index redirect = %q, want %q", got, "/debug/pprof")
+	}
+
+	authorized := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/debug/pprof", nil)
+	request.Header.Set("Authorization", "Bearer debug-token")
+	handler.ServeHTTP(authorized, request)
+	if authorized.Code != http.StatusOK {
+		t.Fatalf("authorized canonical pprof index status = %d, want %d", authorized.Code, http.StatusOK)
+	}
+	if !strings.Contains(authorized.Body.String(), "Types of profiles") {
+		t.Fatal("authorized canonical pprof index did not render the profile index")
+	}
+}
+
 func TestDebugError500UsesNegotiatedErrorRenderer(t *testing.T) {
 	t.Setenv("DEBUG", "true")
 	srv := testServer()
