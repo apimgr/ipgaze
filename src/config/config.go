@@ -3896,6 +3896,14 @@ func validateConfigValues(cfg *AppConfig) {
 	}
 	cfg.Server.Update.Branch = canonicalBranch
 	cfg.Server.UpdateBranch = canonicalBranch
+	if cfg.Server.Update.DeferDays < 0 || cfg.Server.Update.DeferDays > 365 {
+		warnConfigReplaced("server.update.defer_days", cfg.Server.Update.DeferDays, def.Server.Update.DeferDays)
+		cfg.Server.Update.DeferDays = def.Server.Update.DeferDays
+	}
+	if cfg.Server.Tokens.IdlePurgeDays < 0 {
+		warnConfigReplaced("server.tokens.idle_purge_days", cfg.Server.Tokens.IdlePurgeDays, def.Server.Tokens.IdlePurgeDays)
+		cfg.Server.Tokens.IdlePurgeDays = def.Server.Tokens.IdlePurgeDays
+	}
 	if err := ValidateTracking(&cfg.Server.Tracking); err != nil {
 		warnConfigReplaced("server.tracking", err.Error(), "disabled")
 		cfg.Server.Tracking = def.Server.Tracking
@@ -4106,7 +4114,7 @@ func validateConfigValues(cfg *AppConfig) {
 
 	// CSP mode must be enforce, report-only, or empty (automatic).
 	switch strings.ToLower(strings.TrimSpace(cfg.Web.CSP.Mode)) {
-	case "", "enforce", "report-only", "report_only", "reportonly":
+	case "", "enforce", "report-only":
 	default:
 		warnConfigReplaced("web.csp.mode", cfg.Web.CSP.Mode, def.Web.CSP.Mode)
 		cfg.Web.CSP.Mode = def.Web.CSP.Mode

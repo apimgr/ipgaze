@@ -398,6 +398,58 @@ func TestValidateScheduleOverridesRestoreBuiltInDefaults(t *testing.T) {
 	}
 }
 
+func TestValidateUpdateDeferDaysBounds(t *testing.T) {
+	defaultDays := DefaultConfig().Server.Update.DeferDays
+	for _, value := range []int{-1, 366} {
+		cfg := DefaultConfig()
+		cfg.Server.Update.DeferDays = value
+		validateConfig(cfg)
+		if got := cfg.Server.Update.DeferDays; got != defaultDays {
+			t.Errorf("defer_days for invalid value %d = %d, want default %d", value, got, defaultDays)
+		}
+	}
+	cfg := DefaultConfig()
+	cfg.Server.Update.DeferDays = 365
+	validateConfig(cfg)
+	if got := cfg.Server.Update.DeferDays; got != 365 {
+		t.Errorf("valid defer_days = %d, want 365", got)
+	}
+}
+
+func TestValidateIdlePurgeDaysRejectsNegativeValue(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Tokens.IdlePurgeDays = -1
+	validateConfig(cfg)
+	if got := cfg.Server.Tokens.IdlePurgeDays; got != 0 {
+		t.Errorf("negative idle_purge_days = %d, want default 0", got)
+	}
+	cfg = DefaultConfig()
+	cfg.Server.Tokens.IdlePurgeDays = 1
+	validateConfig(cfg)
+	if got := cfg.Server.Tokens.IdlePurgeDays; got != 1 {
+		t.Errorf("positive idle_purge_days = %d, want 1", got)
+	}
+}
+
+func TestValidateCSPModeRejectsUndocumentedAliases(t *testing.T) {
+	for _, mode := range []string{"report_only", "reportonly"} {
+		cfg := DefaultConfig()
+		cfg.Web.CSP.Mode = mode
+		validateConfig(cfg)
+		if got := cfg.Web.CSP.Mode; got != "" {
+			t.Errorf("CSP mode alias %q normalized to %q, want default empty mode", mode, got)
+		}
+	}
+	for _, mode := range []string{"enforce", "report-only"} {
+		cfg := DefaultConfig()
+		cfg.Web.CSP.Mode = mode
+		validateConfig(cfg)
+		if got := cfg.Web.CSP.Mode; got != mode {
+			t.Errorf("CSP mode %q normalized to %q, want preserved", mode, got)
+		}
+	}
+}
+
 func TestDefaultConfig_TorDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	tor := cfg.Server.Tor
