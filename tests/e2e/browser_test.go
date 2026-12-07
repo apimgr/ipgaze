@@ -1016,6 +1016,33 @@ func TestBrowserMobileViewportHasNoHorizontalScroll(t *testing.T) {
 	}
 }
 
+func TestBrowserHealthRuntimeSectionOrder(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var ordered bool
+	var databaseInVersion bool
+	var runtimeFieldOrder string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/server/healthz"),
+		chromedp.WaitVisible("#healthz-runtime-heading", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+		  const version = document.querySelector('#healthz-version-heading')?.parentElement;
+		  const runtime = document.querySelector('#healthz-runtime-heading')?.parentElement;
+		  if (!version || !runtime) return false;
+		  return !!(version.compareDocumentPosition(runtime) & Node.DOCUMENT_POSITION_FOLLOWING);
+		})()`, &ordered),
+		chromedp.Evaluate(`document.querySelector('#healthz-version-heading').parentElement.textContent.toLowerCase().includes('sqlite') || document.querySelector('#healthz-version-heading').parentElement.textContent.toLowerCase().includes('libsql')`, &databaseInVersion),
+		chromedp.Evaluate(`Array.from(document.querySelectorAll('#healthz-runtime-heading + dl [data-health-field]'), field => field.dataset.healthField).join(',')`, &runtimeFieldOrder),
+	); err != nil {
+		t.Fatalf("loading health page runtime sections: %v", err)
+	}
+	if !ordered {
+		t.Error("health runtime section does not follow the version section")
+	}
+	if databaseInVersion || runtimeFieldOrder != "uptime,mode,database,timestamp" {
+		t.Errorf("health fields are misplaced: version_database=%t runtime_order=%q", databaseInVersion, runtimeFieldOrder)
+	}
+}
+
 func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 	ctx := newBrowserContext(t)
 

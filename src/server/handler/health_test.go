@@ -615,6 +615,22 @@ func TestHealthzHandler_HTML(t *testing.T) {
 	if !strings.Contains(body, `data-health-status="healthy"`) {
 		t.Errorf("response body missing machine health state")
 	}
+	versionStart := strings.Index(body, `id="healthz-version-heading"`)
+	runtimeStart := strings.Index(body, `id="healthz-runtime-heading"`)
+	featuresStart := strings.Index(body, `id="healthz-features-heading"`)
+	databaseRow := strings.Index(body, `data-health-field="database"`)
+	if versionStart < 0 || runtimeStart <= versionStart || databaseRow < runtimeStart || featuresStart <= runtimeStart {
+		t.Fatalf("database runtime details are not ordered in a separate runtime section")
+	}
+	runtimeSection := body[runtimeStart:featuresStart]
+	lastField := -1
+	for _, field := range []string{"uptime", "mode", "database", "timestamp"} {
+		position := strings.Index(runtimeSection, `data-health-field="`+field+`"`)
+		if position <= lastField {
+			t.Errorf("runtime field %q is missing or out of order", field)
+		}
+		lastField = position
+	}
 }
 
 func TestHealthzHandler_HTMLWithTorRow(t *testing.T) {

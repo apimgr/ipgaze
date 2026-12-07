@@ -40,23 +40,23 @@
 </section>
 {{end}}
 
-<section class="section-card" aria-labelledby="healthz-section-1">
-  <h2 id="healthz-section-1">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2>
+<section class="section-card" aria-labelledby="healthz-version-heading">
+  <h2 id="healthz-version-heading">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2>
   <dl class="info-list">
     <dt>{{t .Lang "health.version"}}:</dt><dd><code>{{.Health.Version}}</code></dd>
     <dt>{{t .Lang "health.go_version"}}:</dt><dd><code>{{.Health.GoVersion}}</code></dd>
-    <dt>{{t .Lang "healthz.check_database"}}:</dt><dd><code>{{.Health.DBType}} ({{.Health.DBLocality}})</code></dd>
     <dt>{{t .Lang "healthz.commit_label"}}:</dt><dd><code>{{.Health.Build.Commit}}</code></dd>
     <dt>{{t .Lang "healthz.build_date_label"}}:</dt><dd><time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></dd>
   </dl>
 </section>
 
-<section class="section-card" aria-labelledby="healthz-section-2">
-  <h2 id="healthz-section-2">{{t .Lang "healthz.runtime_heading"}}</h2>
+<section class="section-card" aria-labelledby="healthz-runtime-heading">
+  <h2 id="healthz-runtime-heading">{{t .Lang "healthz.runtime_heading"}}</h2>
   <dl class="info-list">
-    <dt>{{t .Lang "health.uptime"}}:</dt><dd>{{.UptimeText}}</dd>
-    <dt>{{t .Lang "health.mode"}}:</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></dd>
-    <dt>{{t .Lang "healthz.timestamp_label"}}:</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd>
+    <dt data-health-field="uptime">{{t .Lang "health.uptime"}}:</dt><dd>{{.UptimeText}}</dd>
+    <dt data-health-field="mode">{{t .Lang "health.mode"}}:</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.Health.Mode}}</span></dd>
+    <dt data-health-field="database">{{t .Lang "healthz.check_database"}}:</dt><dd><code>{{.Health.DBType}} ({{.Health.DBLocality}})</code></dd>
+    <dt data-health-field="timestamp">{{t .Lang "healthz.timestamp_label"}}:</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd>
   </dl>
 </section>
 
