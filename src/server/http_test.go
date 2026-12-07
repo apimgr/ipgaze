@@ -262,6 +262,22 @@ func TestApplyVersionPurgeNavigationGate(t *testing.T) {
 	}
 }
 
+func TestApplyVersionPurgeEmptyBuildCookie(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.AddCookie(&http.Cookie{Name: versionCookieName, Value: ""})
+	response := httptest.NewRecorder()
+
+	applyVersionPurge(response, request, "new-build", netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+
+	if got := response.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
+		t.Errorf("Clear-Site-Data = %q, want cache and storage purge", got)
+	}
+	cookies := response.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Value != "new-build" {
+		t.Errorf("build cookies = %#v, want refreshed new-build cookie", cookies)
+	}
+}
+
 type testDb struct{}
 
 func (t *testDb) Country(net.IP) (geo.Country, error) {

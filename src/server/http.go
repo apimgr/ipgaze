@@ -281,7 +281,7 @@ func applyVersionPurge(w http.ResponseWriter, r *http.Request, stamp string, tru
 			return
 		}
 	}
-	if c, err := r.Cookie(versionCookieName); err == nil && c.Value != "" && c.Value != stamp {
+	if c, err := r.Cookie(versionCookieName); err == nil && c.Value != stamp {
 		w.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 	}
 	http.SetCookie(w, &http.Cookie{
