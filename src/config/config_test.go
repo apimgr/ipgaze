@@ -4422,6 +4422,81 @@ func TestTrackingConfig_TypeName_Known(t *testing.T) {
 	}
 }
 
+func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
+	secretData := []byte("server:\n  port: \"9123\"\n  address: {}\n  security: {}\n")
+	if err := os.WriteFile(secretPath, secretData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`server:
+  unknown_probe_key:
+    ignored_child: true
+  branding:
+    content:
+      x-custom-locale:
+        format: markdown
+        body: translated content
+  geoip:
+    unknown_geoip_probe: true
+    presets:
+      operator-list: [US, CA]
+    content_restrictions:
+      custom-category: [US]
+  contact:
+    admin:
+      webhooks:
+        custom_receiver: https://example.test/hook
+  ssl:
+    letsencrypt:
+      dns_credentials:
+        TEST_DNS_API_TOKEN: test-value
+`)
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	for range 2 {
+		cfg, err := parseMergedConfig(path, data)
+		if err != nil {
+			t.Fatalf("parse config: %v", err)
+		}
+		if cfg.Server.Branding.Content["x-custom-locale"].Format != "markdown" {
+			t.Error("dynamic branding locale was not retained")
+		}
+		if !reflect.DeepEqual(cfg.Server.GeoIP.Presets["operator-list"], []string{"US", "CA"}) {
+			t.Error("dynamic GeoIP preset was not retained")
+		}
+		if cfg.Server.Contact.Admin.Webhooks.Custom["custom_receiver"].URL != "https://example.test/hook" {
+			t.Error("custom webhook transport was not retained")
+		}
+		if cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values["TEST_DNS_API_TOKEN"] != "test-value" {
+			t.Error("dynamic DNS credential name was not retained")
+		}
+		if cfg.Server.Port != DefaultConfig().Server.Port {
+			t.Errorf("non-credential secret override changed server port to %q", cfg.Server.Port)
+		}
+		if cfg.Server.Address != DefaultConfig().Server.Address {
+			t.Errorf("empty non-credential secret mapping changed server address to %q", cfg.Server.Address)
+		}
+	}
+	if count := strings.Count(output.String(), "unknown configuration key ignored"); count != 2 {
+		t.Errorf("unknown-key warning count = %d, want 2; output: %s", count, output.String())
+	}
+	if count := strings.Count(output.String(), "non-credential configuration key ignored in secrets.yml"); count != 2 {
+		t.Errorf("non-credential warning count = %d, want 2; output: %s", count, output.String())
+	}
+	for _, want := range []string{"key=server.unknown_probe_key", "key=server.geoip.unknown_geoip_probe", "key=server.port", "key=server.address", "file=" + path, "file=" + secretPath, "line=2"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("unknown-key warning missing %q: %s", want, output.String())
+		}
+	}
+	if current, err := os.ReadFile(secretPath); err != nil || !bytes.Equal(current, secretData) {
+		t.Errorf("non-credential key was changed in secrets.yml: %q, %v", current, err)
+	}
+}
+
 func TestTrackingConfig_TypeName_Unknown(t *testing.T) {
 	tr := TrackingConfig{Type: "not-a-real-provider"}
 	if got := tr.TypeName(); got != "" {

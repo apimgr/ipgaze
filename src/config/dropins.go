@@ -29,6 +29,14 @@ var insecureDropInFiles sync.Map
 var legacyConfigWarnings sync.Map
 var legacyKeyMigrationWarnings sync.Map
 var resolvedConfigPathWarnings sync.Map
+var unknownConfigKeyWarnings sync.Map
+var secretConfigAllowedKeys = map[string]bool{
+	"server.token": true, "server.security.encryption_key": true,
+	"server.security.encryption_key_version": true, "server.notifications.email.smtp.password": true,
+	"server.cache.password": true, "server.database.password": true, "server.database.token": true,
+	"server.pages.contact.captcha_secret_key": true, "server.ssl.letsencrypt.dns_credentials": true,
+	"data.cve.api_key": true, "server.backup.encryption_password": true,
+}
 
 func configDropInDirectory(configDir string) string {
 	current := filepath.Join(configDir, "server.d")
@@ -162,6 +170,7 @@ func readConfigSourceMode(path string, migrateLegacy, preserveDNSAliases bool) (
 	if doc.Content[0].Kind != yaml.MappingNode {
 		return configSource{}, invalidConfigSourceError{err: fmt.Errorf("%s:%d: configuration root must be a mapping", path, doc.Content[0].Line)}
 	}
+	warnUnknownConfigYAMLKeys(doc.Content[0], path)
 	return configSource{path: path, node: &doc, invalidValue: invalidValue}, nil
 }
 
@@ -235,6 +244,110 @@ func validateConfigYAMLNode(node *yaml.Node, keyPath, path string) error {
 		}
 	}
 	return nil
+}
+
+func warnUnknownConfigYAMLKeys(node *yaml.Node, path string) {
+	warnUnknownConfigYAMLFields(node, reflect.TypeOf(AppConfig{}), "", path)
+}
+
+func warnConfigKeyOnce(key, path string, line int, message string) {
+	if _, loaded := unknownConfigKeyWarnings.LoadOrStore(key, struct{}{}); !loaded {
+		slog.Warn(message, "file", path, "line", line, "key", key)
+	}
+}
+
+func warnUnknownConfigYAMLFields(node *yaml.Node, valueType reflect.Type, keyPath, path string) {
+	if node == nil || valueType == nil {
+		return
+	}
+	for valueType.Kind() == reflect.Pointer {
+		if valueType.Implements(reflect.TypeOf((*yaml.Unmarshaler)(nil)).Elem()) {
+			return
+		}
+		valueType = valueType.Elem()
+	}
+	if valueType == reflect.TypeOf(yaml.Node{}) || reflect.PointerTo(valueType).Implements(reflect.TypeOf((*yaml.Unmarshaler)(nil)).Elem()) {
+		return
+	}
+	switch valueType.Kind() {
+	case reflect.Struct:
+		if node.Kind != yaml.MappingNode {
+			return
+		}
+		fields := configYAMLFieldTypes(valueType)
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key, child := node.Content[index], node.Content[index+1]
+			fullKey := key.Value
+			if keyPath != "" {
+				fullKey = keyPath + "." + key.Value
+			}
+			fieldType, known := fields[key.Value]
+			if !known {
+				warnConfigKeyOnce(fullKey, path, key.Line, "unknown configuration key ignored")
+				continue
+			}
+			warnUnknownConfigYAMLFields(child, fieldType, fullKey, path)
+		}
+	case reflect.Map:
+		if node.Kind != yaml.MappingNode {
+			return
+		}
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key, child := node.Content[index], node.Content[index+1]
+			fullKey := key.Value
+			if keyPath != "" {
+				fullKey = keyPath + "." + key.Value
+			}
+			warnUnknownConfigYAMLFields(child, valueType.Elem(), fullKey, path)
+		}
+	case reflect.Slice, reflect.Array:
+		if node.Kind != yaml.SequenceNode {
+			return
+		}
+		for index, child := range node.Content {
+			warnUnknownConfigYAMLFields(child, valueType.Elem(), fmt.Sprintf("%s[%d]", keyPath, index), path)
+		}
+	}
+}
+
+func configYAMLFieldTypes(valueType reflect.Type) map[string]reflect.Type {
+	fields := make(map[string]reflect.Type, valueType.NumField())
+	var addFields func(reflect.Type)
+	addFields = func(current reflect.Type) {
+		for current.Kind() == reflect.Pointer {
+			current = current.Elem()
+		}
+		for index := 0; index < current.NumField(); index++ {
+			field := current.Field(index)
+			parts := strings.Split(field.Tag.Get("yaml"), ",")
+			name := parts[0]
+			inline := false
+			for _, option := range parts[1:] {
+				if option == "inline" {
+					inline = true
+				}
+			}
+			if name == "-" {
+				continue
+			}
+			if inline {
+				inlineType := field.Type
+				for inlineType.Kind() == reflect.Pointer {
+					inlineType = inlineType.Elem()
+				}
+				if inlineType.Kind() == reflect.Struct {
+					addFields(inlineType)
+				}
+				continue
+			}
+			if name == "" {
+				name = strings.ToLower(field.Name)
+			}
+			fields[name] = field.Type
+		}
+	}
+	addFields(valueType)
+	return fields
 }
 
 func sanitizeConfigYAMLNode(node *yaml.Node, keyPath, path string) error {
@@ -731,6 +844,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	if primaryDoc.Content[0].Kind != yaml.MappingNode {
 		return nil, nil, nil, nil, fmt.Errorf("%s:%d: configuration root must be a mapping", path, primaryDoc.Content[0].Line)
 	}
+	warnUnknownConfigYAMLKeys(primaryDoc.Content[0], path)
 	sources := []configSource{{path: path, node: &primaryDoc}}
 	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
 	if err != nil {
@@ -782,9 +896,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 			if readErr != nil {
 				return nil, nil, nil, nil, readErr
 			}
-			if err := validateSecretKeys(secret.node.Content[0], "", secretPath); err != nil {
-				return nil, nil, nil, nil, err
-			}
+			filterNonSecretConfigKeys(secret.node.Content[0], "", secretPath)
 			mergeConfigNodes(primaryDoc.Content[0], secret.node.Content[0], "", secretPath, winners, locations, &overrides)
 			sources = append(sources, secret)
 		}
@@ -843,21 +955,69 @@ func validateSecretKeys(node *yaml.Node, prefix, path string) error {
 			}
 			continue
 		}
-		allowed := map[string]bool{
-			"server.token": true, "server.security.encryption_key": true,
-			"server.security.encryption_key_version": true, "server.notifications.email.smtp.password": true,
-			"server.cache.password": true, "server.database.password": true, "server.database.token": true,
-			"server.pages.contact.captcha_secret_key": true, "server.ssl.letsencrypt.dns_credentials": true,
-			"data.cve.api_key": true, "server.backup.encryption_password": true,
-		}
-		secret := allowed[full] || isSecretConfigValue(full, value) || strings.HasPrefix(full, "server.ssl.letsencrypt.dns_credentials.") || strings.HasPrefix(full, "server.metrics.auth.tokens.") ||
-			strings.Contains(full, ".webhooks.") && (strings.HasSuffix(full, "_secret") || strings.HasSuffix(full, "telegram") || strings.HasSuffix(full, "discord") || strings.HasSuffix(full, "slack") || strings.HasSuffix(full, "mattermost") || strings.HasSuffix(full, "pushover") || strings.HasSuffix(full, "gotify") || strings.HasSuffix(full, "generic")) ||
-			strings.Contains(full, ".providers.") && (strings.HasSuffix(full, ".bind_password") || strings.HasSuffix(full, ".client_secret"))
-		if !secret {
+		if !secretConfigKeyAllowed(full, value) {
 			return fmt.Errorf("%s:%d: key %s is not allowed in secrets.yml", path, value.Line, full)
 		}
 	}
 	return nil
+}
+
+func secretConfigKeyAllowed(full string, value *yaml.Node) bool {
+	return secretConfigAllowedKeys[full] || isSecretConfigValue(full, value) || strings.HasPrefix(full, "server.ssl.letsencrypt.dns_credentials.") || strings.HasPrefix(full, "server.metrics.auth.tokens.") ||
+		strings.Contains(full, ".webhooks.") && (strings.HasSuffix(full, "_secret") || strings.HasSuffix(full, "telegram") || strings.HasSuffix(full, "discord") || strings.HasSuffix(full, "slack") || strings.HasSuffix(full, "mattermost") || strings.HasSuffix(full, "pushover") || strings.HasSuffix(full, "gotify") || strings.HasSuffix(full, "generic")) ||
+		strings.Contains(full, ".providers.") && (strings.HasSuffix(full, ".bind_password") || strings.HasSuffix(full, ".client_secret"))
+}
+
+func filterNonSecretConfigKeys(node *yaml.Node, prefix, path string) bool {
+	if node.Kind != yaml.MappingNode {
+		return false
+	}
+	cleaned := make([]*yaml.Node, 0, len(node.Content))
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key, value := node.Content[index], node.Content[index+1]
+		full := key.Value
+		if prefix != "" {
+			full = prefix + "." + key.Value
+		}
+		if secretConfigKeyAllowed(full, value) {
+			cleaned = append(cleaned, key, value)
+			continue
+		}
+		if value.Kind == yaml.MappingNode {
+			if len(value.Content) == 0 && !isSecretConfigNamespace(full) {
+				warnConfigKeyOnce(full, path, key.Line, "non-credential configuration key ignored in secrets.yml")
+				continue
+			}
+			if filterNonSecretConfigKeys(value, full, path) {
+				cleaned = append(cleaned, key, value)
+			}
+			continue
+		}
+		warnConfigKeyOnce(full, path, key.Line, "non-credential configuration key ignored in secrets.yml")
+	}
+	node.Content = cleaned
+	return len(cleaned) > 0
+}
+
+func isSecretConfigNamespace(key string) bool {
+	for secretKey := range secretConfigAllowedKeys {
+		if strings.HasPrefix(secretKey, key+".") {
+			return true
+		}
+	}
+	for _, namespace := range []string{
+		"server.contact", "server.metrics.auth.tokens", "server.ssl.letsencrypt.dns_credentials", "server.logs.remote.loki.auth",
+	} {
+		if strings.HasPrefix(namespace, key+".") || namespace == key {
+			return true
+		}
+	}
+	for _, role := range []string{"admin", "security", "abuse", "general"} {
+		if key == "server.contact."+role {
+			return true
+		}
+	}
+	return false
 }
 
 func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
