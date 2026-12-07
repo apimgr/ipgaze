@@ -3152,7 +3152,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					log.Printf("could not write update readiness marker: %v", err)
 				} else {
 					stopUpdateWatchdog()
-					if runtime.GOOS != "windows" || !svc.IsRunningAsService() {
+					if runtime.GOOS == "windows" && !svc.IsRunningAsService() {
+						installedUpdate, err = updater.FinalizeReadyUpdate(dataDirPath, Version)
+						if err != nil {
+							log.Printf("could not finalize per-user Windows update: %v", err)
+						}
+					}
+					if (runtime.GOOS != "windows" || !svc.IsRunningAsService()) && installedUpdate != nil && err == nil {
 						reportInstalledUpdate(installedUpdate, cfg, emailMgr, logMgr)
 					}
 				}

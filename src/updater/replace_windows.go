@@ -211,7 +211,7 @@ func validateManualUpdateTargetWithService(currentPath string, allowService bool
 	if err := os.Remove(probePath); err != nil {
 		return fmt.Errorf("remove Windows update permission probe: %w", err)
 	}
-	return errors.New("per-user Windows updates require readiness supervision")
+	return nil
 }
 
 func openInstalledWindowsService() (*mgr.Service, string, error) {

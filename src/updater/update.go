@@ -583,6 +583,33 @@ func MarkUpdateReady(dataDir, version string) (*InstalledUpdate, error) {
 	return &InstalledUpdate{PreviousVersion: pending.PreviousVersion, NewVersion: version}, nil
 }
 
+// FinalizeReadyUpdate removes the pending state after a per-user candidate has
+// written its readiness marker. The installing user owns all update files.
+func FinalizeReadyUpdate(dataDir, version string) (*InstalledUpdate, error) {
+	currentPath, err := executablePath()
+	if err != nil {
+		return nil, fmt.Errorf("resolve executable path for update finalization: %w", err)
+	}
+	return finalizeReadyUpdateAt(dataDir, currentPath, version)
+}
+
+func finalizeReadyUpdateAt(dataDir, currentPath, version string) (*InstalledUpdate, error) {
+	pending, err := readPendingUpdate(currentPath)
+	if err != nil {
+		return nil, fmt.Errorf("read pending update before finalization: %w", err)
+	}
+	if version == "" || pending.AttemptedVersion != version || pending.Attempt != version {
+		return nil, errors.New("pending update does not match the ready candidate")
+	}
+	if !markerMatches(filepath.Join(dataDir, "update", version+".ready"), version) {
+		return nil, errors.New("candidate readiness marker is missing or invalid")
+	}
+	if err := finalizePendingUpdate(dataDir, currentPath, version); err != nil {
+		return nil, fmt.Errorf("finalize ready update: %w", err)
+	}
+	return &InstalledUpdate{PreviousVersion: pending.PreviousVersion, NewVersion: version}, nil
+}
+
 // RecoverPendingUpdate finalizes a ready update or restores the previous
 // executable after a candidate failed before readiness. It returns true when
 // recovery re-executed the restored binary.

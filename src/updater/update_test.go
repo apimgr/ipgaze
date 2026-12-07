@@ -279,6 +279,28 @@ func TestInstallManualUpdateWithServiceRestoresAfterReadinessTimeout(t *testing.
 	}
 }
 
+func TestFinalizeReadyUpdateRemovesPerUserPendingState(t *testing.T) {
+	dataDir, binaryPath := prepareManualServiceUpdateFixture(t)
+	if err := preparePendingUpdateAttempt(dataDir, binaryPath, "1.2.3", "1.2.4"); err != nil {
+		t.Fatalf("preparePendingUpdateAttempt() error = %v", err)
+	}
+	if err := writePrivateMarker(filepath.Join(dataDir, "update", "1.2.4.ready"), "1.2.4"); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := finalizeReadyUpdateAt(dataDir, binaryPath, "1.2.4")
+	if err != nil {
+		t.Fatalf("finalizeReadyUpdateAt() error = %v", err)
+	}
+	if installed == nil || installed.PreviousVersion != "1.2.3" || installed.NewVersion != "1.2.4" {
+		t.Fatalf("finalized update = %#v", installed)
+	}
+	for _, path := range []string{binaryPath + ".update-pending.json", binaryPath + ".previous", filepath.Join(dataDir, "update", "1.2.4.ready"), filepath.Join(dataDir, "update", "1.2.4.attempt.consumed")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("finalized update left %s: %v", path, err)
+		}
+	}
+}
+
 func TestSuperviseManualUpdateRollsBackWhenCandidateTimesOut(t *testing.T) {
 	dataDir, binaryPath := prepareManualUpdateFixture(t)
 	stopped, started := false, false
