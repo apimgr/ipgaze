@@ -356,9 +356,30 @@ func TestMacOSDisplayState(t *testing.T) {
 	}
 }
 
-// TestDetectUnixDisplay exercises detectUnixDisplay() through the exported
-// DetectDisplayEnv() path by controlling DISPLAY and WAYLAND_DISPLAY.
-// We only run this on Linux/FreeBSD but the env-var logic is platform-agnostic.
+func TestUsesUnixDisplayEnvironment(t *testing.T) {
+	tests := []struct {
+		goos string
+		want bool
+	}{
+		{goos: "linux", want: true},
+		{goos: "freebsd", want: true},
+		{goos: "netbsd", want: true},
+		{goos: "openbsd", want: true},
+		{goos: "dragonfly", want: true},
+		{goos: "darwin", want: false},
+		{goos: "windows", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.goos, func(t *testing.T) {
+			if got := usesUnixDisplayEnvironment(test.goos); got != test.want {
+				t.Errorf("usesUnixDisplayEnvironment(%q) = %t, want %t", test.goos, got, test.want)
+			}
+		})
+	}
+}
+
+// TestDetectUnixDisplay exercises detectUnixDisplay() with controlled DISPLAY
+// and WAYLAND_DISPLAY values; this environment-variable logic is platform-agnostic.
 func TestDetectUnixDisplay_WaylandPreferred(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 	t.Setenv("DISPLAY", "")

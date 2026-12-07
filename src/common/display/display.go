@@ -130,9 +130,11 @@ func detectContainer() bool {
 
 // detectPlatformDisplay detects platform-specific display availability
 func (e *DisplayEnv) detectPlatformDisplay() {
-	switch runtime.GOOS {
-	case "linux", "freebsd":
+	if usesUnixDisplayEnvironment(runtime.GOOS) {
 		e.detectUnixDisplay()
+		return
+	}
+	switch runtime.GOOS {
 	case "darwin":
 		e.detectMacOSDisplay()
 	case "windows":
@@ -140,6 +142,15 @@ func (e *DisplayEnv) detectPlatformDisplay() {
 	default:
 		e.HasDisplay = false
 		e.DisplayType = "none"
+	}
+}
+
+func usesUnixDisplayEnvironment(goos string) bool {
+	switch goos {
+	case "linux", "freebsd", "netbsd", "openbsd", "dragonfly":
+		return true
+	default:
+		return false
 	}
 }
 
