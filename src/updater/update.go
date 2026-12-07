@@ -215,18 +215,25 @@ func DoUpdate(ctx context.Context, release *Release, dataDir, currentVersion str
 // DoUpdateWithService stops, replaces, restarts, and supervises a service
 // installation through the supplied service manager operations.
 func DoUpdateWithService(ctx context.Context, release *Release, dataDir, currentVersion string, stopService, startService func() error) error {
+	return DoUpdateWithServiceReporting(ctx, release, dataDir, currentVersion, stopService, startService, nil)
+}
+
+// DoUpdateWithServiceReporting is the Windows service updater with a callback
+// for recording rollback audit events after the restored service starts.
+func DoUpdateWithServiceReporting(ctx context.Context, release *Release, dataDir, currentVersion string, stopService, startService func() error, reportRollback func(UpdateRollback) error) error {
 	if runtime.GOOS != "windows" {
 		return errors.New("service-managed manual update workflow is only available on Windows")
 	}
 	if stopService == nil || startService == nil {
 		return errors.New("service update requires stop and start operations")
 	}
-	return doUpdate(ctx, release, dataDir, currentVersion, &manualUpdateService{stop: stopService, start: startService})
+	return doUpdate(ctx, release, dataDir, currentVersion, &manualUpdateService{stop: stopService, start: startService, reportRollback: reportRollback})
 }
 
 type manualUpdateService struct {
-	stop  func() error
-	start func() error
+	stop           func() error
+	start          func() error
+	reportRollback func(UpdateRollback) error
 }
 
 func doUpdate(ctx context.Context, release *Release, dataDir, currentVersion string, service *manualUpdateService) (retErr error) {
@@ -343,9 +350,9 @@ func doUpdate(ctx context.Context, release *Release, dataDir, currentVersion str
 	}
 	attemptedVersion := strings.TrimPrefix(release.TagName, "v")
 	if service != nil {
-		return installManualUpdateWithService(dataDir, currentPath, currentVersion, attemptedVersion, func() error {
+		return installManualUpdateWithServiceReporting(dataDir, currentPath, currentVersion, attemptedVersion, func() error {
 			return replaceBinaryWithService(currentPath, replacementPath, true)
-		}, service.stop, service.start)
+		}, service.stop, service.start, service.reportRollback)
 	}
 	if err := preparePendingUpdateAttempt(dataDir, currentPath, currentVersion, attemptedVersion); err != nil {
 		return fmt.Errorf("prepare update attempt: %w", err)
@@ -674,11 +681,15 @@ func SuperviseManualUpdate(dataDir, version string, stopService, startService fu
 	return superviseManualUpdateAt(dataDir, currentPath, version, 90*time.Second, 250*time.Millisecond, stopService, startService)
 }
 
-func installManualUpdateWithService(dataDir, currentPath, previousVersion, attemptedVersion string, replace, stopService, startService func() error) error {
-	return installManualUpdateWithServiceAt(dataDir, currentPath, previousVersion, attemptedVersion, 90*time.Second, 250*time.Millisecond, replace, stopService, startService)
+func installManualUpdateWithServiceReporting(dataDir, currentPath, previousVersion, attemptedVersion string, replace, stopService, startService func() error, reportRollback func(UpdateRollback) error) error {
+	return installManualUpdateWithServiceAtReporting(dataDir, currentPath, previousVersion, attemptedVersion, 90*time.Second, 250*time.Millisecond, replace, stopService, startService, reportRollback)
 }
 
 func installManualUpdateWithServiceAt(dataDir, currentPath, previousVersion, attemptedVersion string, timeout, interval time.Duration, replace, stopService, startService func() error) error {
+	return installManualUpdateWithServiceAtReporting(dataDir, currentPath, previousVersion, attemptedVersion, timeout, interval, replace, stopService, startService, nil)
+}
+
+func installManualUpdateWithServiceAtReporting(dataDir, currentPath, previousVersion, attemptedVersion string, timeout, interval time.Duration, replace, stopService, startService func() error, reportRollback func(UpdateRollback) error) error {
 	if replace == nil || stopService == nil || startService == nil {
 		return errors.New("manual service update requires replace, stop, and start operations")
 	}
@@ -690,14 +701,15 @@ func installManualUpdateWithServiceAt(dataDir, currentPath, previousVersion, att
 		return errors.Join(fmt.Errorf("stop service before update: %w", err), cleanupErr)
 	}
 	if err := replace(); err != nil {
-		_, rollbackErr := rollbackPendingUpdateAtWithService(dataDir, currentPath, pendingUpdate{
+		pending := pendingUpdate{
 			PreviousVersion: previousVersion, AttemptedVersion: attemptedVersion, InstallPath: currentPath,
-		}, true)
-		var startErr error
-		if rollbackErr == nil {
-			startErr = startService()
 		}
-		return errors.Join(fmt.Errorf("replace installed executable: %w", err), rollbackErr, startErr)
+		rollback, rollbackErr := rollbackPendingUpdateAtWithService(dataDir, currentPath, pending, true)
+		var handoffErr error
+		if rollbackErr == nil {
+			handoffErr = restartWindowsServiceAfterRollback(dataDir, pending, rollback, startService, reportRollback)
+		}
+		return errors.Join(fmt.Errorf("replace installed executable: %w", err), rollbackErr, handoffErr)
 	}
 	if err := startService(); err != nil {
 		stopErr := stopService()
@@ -708,17 +720,14 @@ func installManualUpdateWithServiceAt(dataDir, currentPath, previousVersion, att
 			rollbackErr := writeUpdateRollback(dataDir, failedUpdateRollback(pending, "service_stop_failed"))
 			return errors.Join(fmt.Errorf("start updated service: %w", err), fmt.Errorf("stop failed service before rollback: %w", stopErr), rollbackErr)
 		}
-		_, rollbackErr := rollbackPendingUpdateAtWithService(dataDir, currentPath, pending, true)
+		rollback, rollbackErr := rollbackPendingUpdateAtWithService(dataDir, currentPath, pending, true)
 		if rollbackErr != nil {
 			return errors.Join(fmt.Errorf("start updated service: %w", err), rollbackErr)
 		}
-		if startErr := startService(); startErr != nil {
-			rollbackErr = writeUpdateRollback(dataDir, failedUpdateRollback(pending, "service_restart_failed"))
-			return errors.Join(fmt.Errorf("start updated service: %w", err), fmt.Errorf("start restored service: %w", startErr), rollbackErr)
-		}
-		return errors.Join(fmt.Errorf("start updated service: %w", err), rollbackErr)
+		handoffErr := restartWindowsServiceAfterRollback(dataDir, pending, rollback, startService, reportRollback)
+		return errors.Join(fmt.Errorf("start updated service: %w", err), handoffErr)
 	}
-	return superviseManualUpdateAtWithService(dataDir, currentPath, attemptedVersion, timeout, interval, stopService, startService, true)
+	return superviseManualUpdateAtWithServiceReporting(dataDir, currentPath, attemptedVersion, timeout, interval, stopService, startService, true, reportRollback)
 }
 
 func superviseManualUpdateAt(dataDir, currentPath, version string, timeout, interval time.Duration, stopService, startService func() error) error {
@@ -726,6 +735,10 @@ func superviseManualUpdateAt(dataDir, currentPath, version string, timeout, inte
 }
 
 func superviseManualUpdateAtWithService(dataDir, currentPath, version string, timeout, interval time.Duration, stopService, startService func() error, windowsService bool) error {
+	return superviseManualUpdateAtWithServiceReporting(dataDir, currentPath, version, timeout, interval, stopService, startService, windowsService, nil)
+}
+
+func superviseManualUpdateAtWithServiceReporting(dataDir, currentPath, version string, timeout, interval time.Duration, stopService, startService func() error, windowsService bool, reportRollback func(UpdateRollback) error) error {
 	if stopService == nil || startService == nil {
 		return errors.New("manual update supervision requires service stop and start operations")
 	}
@@ -763,15 +776,37 @@ func superviseManualUpdateAtWithService(dataDir, currentPath, version string, ti
 		}
 		return startService()
 	}
-	_, err = rollbackPendingUpdateAtWithService(dataDir, currentPath, pending, windowsService)
+	rollback, err := rollbackPendingUpdateAtWithService(dataDir, currentPath, pending, windowsService)
 	if err != nil {
 		return err
 	}
-	if err := startService(); err != nil {
+	var handoffErr error
+	if windowsService {
+		handoffErr = restartWindowsServiceAfterRollback(dataDir, pending, rollback, startService, reportRollback)
+	} else if err := startService(); err != nil {
 		rollback := failedUpdateRollback(pending, "service_restart_failed")
 		return errors.Join(fmt.Errorf("start service after update rollback: %w", err), writeUpdateRollback(dataDir, rollback))
 	}
-	return fmt.Errorf("update candidate %s did not become ready; previous version %s was restored", version, pending.PreviousVersion)
+	return errors.Join(handoffErr, fmt.Errorf("update candidate %s did not become ready; previous version %s was restored", version, pending.PreviousVersion))
+}
+
+func restartWindowsServiceAfterRollback(dataDir string, pending pendingUpdate, rollback UpdateRollback, startService func() error, reportRollback func(UpdateRollback) error) error {
+	markerErr := writeWindowsServiceRollbackMarker(dataDir, rollback)
+	if err := startService(); err != nil {
+		removeErr := RemoveWindowsServiceRollbackMarker(dataDir, pending.AttemptedVersion)
+		failed := failedUpdateRollback(pending, "service_restart_failed")
+		stateErr := writeUpdateRollback(dataDir, failed)
+		var auditErr error
+		if reportRollback != nil {
+			auditErr = reportRollback(failed)
+		}
+		return errors.Join(markerErr, removeErr, fmt.Errorf("start restored service: %w", err), stateErr, auditErr)
+	}
+	var auditErr error
+	if reportRollback != nil {
+		auditErr = reportRollback(rollback)
+	}
+	return errors.Join(markerErr, auditErr)
 }
 
 func finalizeManualUpdate(dataDir, currentPath string, pending pendingUpdate) error {
@@ -961,6 +996,105 @@ func TakeUpdateRollback(dataDir string) (*UpdateRollback, error) {
 		return nil, err
 	}
 	return &rollback, nil
+}
+
+// TakeWindowsServiceRollbackMarker consumes one rollback notification left for
+// the Windows service account after the elevated updater restored the binary.
+func ReadWindowsServiceRollbackMarker(dataDir string) (*UpdateRollback, error) {
+	updateDir := filepath.Join(dataDir, "update")
+	entries, err := os.ReadDir(updateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var marker string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".rolled_back") {
+			if marker != "" {
+				return nil, errors.New("multiple Windows update rollback markers are present")
+			}
+			marker = filepath.Join(updateDir, entry.Name())
+		}
+	}
+	if marker == "" {
+		return nil, nil
+	}
+	file, err := openAttemptMarkerNoFollow(marker)
+	if err != nil {
+		return nil, err
+	}
+	contents, readErr := io.ReadAll(file)
+	closeErr := file.Close()
+	if err := errors.Join(readErr, closeErr); err != nil {
+		return nil, err
+	}
+	var rollback UpdateRollback
+	if err := json.Unmarshal(contents, &rollback); err != nil {
+		return nil, err
+	}
+	if rollback.PreviousVersion == "" || rollback.AttemptedVersion == "" || rollback.FailureStage == "" || rollback.Reason == "" || rollback.RollbackFailed {
+		return nil, errors.New("windows update rollback marker is incomplete")
+	}
+	if !validUpdateVersionToken(rollback.AttemptedVersion) {
+		return nil, errors.New("windows update rollback marker has an invalid version")
+	}
+	if filepath.Base(marker) != rollback.AttemptedVersion+".rolled_back" {
+		return nil, errors.New("windows update rollback marker version does not match its contents")
+	}
+	return &rollback, nil
+}
+
+// RemoveWindowsServiceRollbackMarker acknowledges a notification attempt.
+func RemoveWindowsServiceRollbackMarker(dataDir, attemptedVersion string) error {
+	if !validUpdateVersionToken(attemptedVersion) {
+		return errors.New("windows update rollback marker has an invalid version")
+	}
+	path := filepath.Join(dataDir, "update", attemptedVersion+".rolled_back")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return nil
+}
+
+func writeWindowsServiceRollbackMarker(dataDir string, rollback UpdateRollback) error {
+	if !validUpdateVersionToken(rollback.AttemptedVersion) {
+		return errors.New("windows update rollback marker has an invalid version")
+	}
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.MkdirAll(updateDir, 0o700); err != nil {
+		return err
+	}
+	contents, err := json.Marshal(rollback)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(updateDir, rollback.AttemptedVersion+".rolled_back")
+	if err := writePrivateFile(path, contents); err != nil {
+		return err
+	}
+	if err := setWindowsServiceUpdateMarkerOwner(path); err != nil {
+		return errors.Join(err, removeIfExists(path))
+	}
+	return nil
+}
+
+func validUpdateVersionToken(version string) bool {
+	if version == "" || len(version) > 128 {
+		return false
+	}
+	for _, char := range version {
+		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '.' || char == '-' || char == '+') {
+			return false
+		}
+	}
+	return version != "." && version != ".."
 }
 
 func preparePendingUpdate(currentPath, previousVersion, attemptedVersion string, autoInstall bool) error {

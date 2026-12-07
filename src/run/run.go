@@ -546,7 +546,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Handle --update flag
 	if *updateCmd != "" {
-		handleUpdateCommand(*updateCmd, cfg, dirs.Data)
+		handleUpdateCommand(*updateCmd, cfg, dirs.Data, dirs.Config, dirs.Logs)
 		return nil
 	}
 
@@ -1327,7 +1327,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if serverDB != nil {
 		serverDB.SetDatabaseStateHandler(queueDatabaseState)
 	}
-	if rollback, rollbackErr := updater.TakeUpdateRollback(dataDirPath); rollbackErr != nil {
+	if runtime.GOOS == "windows" && svc.IsRunningAsService() {
+		if rollback, rollbackErr := updater.ReadWindowsServiceRollbackMarker(dataDirPath); rollbackErr != nil {
+			log.Printf("Warning: could not consume Windows update rollback notification: %v", rollbackErr)
+		} else if rollback != nil {
+			notifyUpdateRollback(rollback, cfg, emailMgr)
+			if ackErr := updater.RemoveWindowsServiceRollbackMarker(dataDirPath, rollback.AttemptedVersion); ackErr != nil {
+				log.Printf("Warning: could not remove attempted Windows update rollback notification: %v", ackErr)
+			}
+		}
+	} else if rollback, rollbackErr := updater.TakeUpdateRollback(dataDirPath); rollbackErr != nil {
 		log.Printf("Warning: could not read update rollback result: %v", rollbackErr)
 	} else if rollback != nil {
 		reportUpdateRollback(rollback, cfg, emailMgr, logMgr)
@@ -5427,7 +5436,7 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 			}
 			cfg = loaded
 		}
-		handleUpdateCommand("yes", cfg, dataDir)
+		handleUpdateCommand("yes", cfg, dataDir, configDir, logsDir)
 	case "mode":
 		maintenanceMode(args, cfg)
 	case "setup":
@@ -8489,6 +8498,29 @@ func reportInstalledUpdate(update *updater.InstalledUpdate, cfg *config.AppConfi
 	}
 }
 
+func reportManualWindowsUpdate(cfg *config.AppConfig, configDir, logsDir string, installed *updater.InstalledUpdate, rollback *updater.UpdateRollback) {
+	if cfg == nil {
+		return
+	}
+	logMgr, err := applog.NewManager(logsDir, buildLogConfig(cfg))
+	if err != nil {
+		log.Printf("Warning: could not open logs for Windows update reporting: %v", err)
+		logMgr = nil
+	} else {
+		defer logMgr.Close()
+	}
+	var emailMgr *email.EmailManager
+	if installed != nil && cfg.Server.Notifications.Email.Events.UpdateInstalled || rollback != nil && cfg.Server.Notifications.Email.Events.UpdateFailed {
+		emailMgr, _ = configuredEmailManager(cfg, configDir)
+	}
+	if installed != nil {
+		reportInstalledUpdate(installed, cfg, emailMgr, logMgr)
+	}
+	if rollback != nil {
+		reportUpdateRollback(rollback, cfg, emailMgr, logMgr)
+	}
+}
+
 func reportUpdateRollback(rollback *updater.UpdateRollback, cfg *config.AppConfig, emailMgr *email.EmailManager, logMgr *applog.Manager) {
 	if rollback == nil {
 		return
@@ -8509,9 +8541,36 @@ func reportUpdateRollback(rollback *updater.UpdateRollback, cfg *config.AppConfi
 		}
 		logMgr.WriteAuditEvent("", resultEvent, "update", "error", result, "", fields)
 	}
-	if cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
+	notifyUpdateRollback(rollback, cfg, emailMgr)
+}
+
+func notifyUpdateRollback(rollback *updater.UpdateRollback, cfg *config.AppConfig, emailMgr *email.EmailManager) {
+	if rollback != nil && cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", updateRollbackEmailVars(rollback))
 	}
+}
+
+func reportWindowsUpdateRollbackAudit(logsDir string, cfg *config.AppConfig, rollback updater.UpdateRollback) error {
+	logMgr, err := applog.NewManager(logsDir, buildLogConfig(cfg))
+	if err != nil {
+		return err
+	}
+	defer logMgr.Close()
+	fields := map[string]any{
+		"previous_version":  rollback.PreviousVersion,
+		"attempted_version": rollback.AttemptedVersion,
+		"failure_stage":     rollback.FailureStage,
+		"reason":            rollback.Reason,
+	}
+	logMgr.WriteAuditEvent("", "update.rollback_started", "update", "warn", "success", "", fields)
+	resultEvent := "update.rollback_completed"
+	result := "success"
+	if rollback.RollbackFailed {
+		resultEvent = "update.rollback_failed"
+		result = "failure"
+	}
+	logMgr.WriteAuditEvent("", resultEvent, "update", "error", result, "", fields)
+	return nil
 }
 
 func updateRollbackEmailVars(rollback *updater.UpdateRollback) map[string]string {
@@ -8857,7 +8916,7 @@ func addUpdateStatusToReport(body []byte, cfg *config.AppConfig, dirs paths.Dire
 	return append(encoded, '\n'), nil
 }
 
-func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir string) {
+func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, logsDir string) {
 	args := flag.Args()
 	branch := cfg.Server.Update.Branch
 	if branch == "" {
@@ -8925,16 +8984,36 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir string) {
 		manager := svc.NewSystemServiceManager()
 		windowsServiceUpdate := runtime.GOOS == "windows" && svc.IsInstalled()
 		var updateErr error
+		rollbackAuditAttempted := false
 		if windowsServiceUpdate {
-			updateErr = updater.DoUpdateWithService(ctx, release, dataDir, Version, manager.Stop, manager.Start)
+			updateErr = updater.DoUpdateWithServiceReporting(ctx, release, dataDir, Version, manager.Stop, manager.Start, func(rollback updater.UpdateRollback) error {
+				rollbackAuditAttempted = true
+				return reportWindowsUpdateRollbackAudit(logsDir, cfg, rollback)
+			})
 		} else {
 			updateErr = updater.DoUpdate(ctx, release, dataDir, Version)
 		}
 		if updateErr != nil {
+			if windowsServiceUpdate {
+				rollback, rollbackErr := updater.TakeUpdateRollback(dataDir)
+				if rollbackErr != nil {
+					log.Printf("Warning: could not read Windows update rollback result: %v", rollbackErr)
+				} else if rollback != nil && rollback.RollbackFailed {
+					if rollbackAuditAttempted {
+						notifyManualWindowsUpdateRollback(cfg, configDir, rollback)
+					} else {
+						reportManualWindowsUpdate(cfg, configDir, logsDir, nil, rollback)
+					}
+				}
+			}
 			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", updateErr.Error()))
 			os.Exit(exGeneral)
 		}
 		if windowsServiceUpdate {
+			reportManualWindowsUpdate(cfg, configDir, logsDir, &updater.InstalledUpdate{
+				PreviousVersion: Version,
+				NewVersion:      latestVersion,
+			}, nil)
 			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_success", "version", latestVersion))
 			return
 		}
@@ -8982,6 +9061,14 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir string) {
 		)
 		os.Exit(exUsage)
 	}
+}
+
+func notifyManualWindowsUpdateRollback(cfg *config.AppConfig, configDir string, rollback *updater.UpdateRollback) {
+	if cfg == nil || rollback == nil || !cfg.Server.Notifications.Email.Events.UpdateFailed {
+		return
+	}
+	emailMgr, _ := configuredEmailManager(cfg, configDir)
+	notifyUpdateRollback(rollback, cfg, emailMgr)
 }
 
 // torNoServerError is the exact message AI.md PART 31.1 mandates when a

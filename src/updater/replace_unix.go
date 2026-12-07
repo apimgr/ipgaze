@@ -10,6 +10,10 @@ import (
 	"syscall"
 )
 
+func setWindowsServiceUpdateMarkerOwner(string) error {
+	return nil
+}
+
 // replaceBinary atomically replaces the running binary on Unix.
 // Unix allows renaming over a running executable; the in-memory image is
 // unaffected until the process exits.

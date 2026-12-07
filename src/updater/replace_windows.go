@@ -502,6 +502,21 @@ func writeAttemptMarker(dataDir, version string) error {
 	return nil
 }
 
+func setWindowsServiceUpdateMarkerOwner(path string) error {
+	owner, err := stagedUpdateOwnerSID()
+	if err != nil {
+		return fmt.Errorf("resolve Windows update marker owner: %w", err)
+	}
+	if owner == nil {
+		return errors.New("Windows service account is unavailable for update marker ownership")
+	}
+	output, err := exec.Command("icacls.exe", path, "/setowner", `NT SERVICE\ipgaze`).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("set Windows update marker owner: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
 func replacePrivateFile(sourcePath, destinationPath string) error {
 	source, err := windows.UTF16PtrFromString(sourcePath)
 	if err != nil {

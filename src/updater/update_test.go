@@ -366,6 +366,60 @@ func TestSuperviseManualUpdateRecordsServiceRestartFailure(t *testing.T) {
 	}
 }
 
+func TestWindowsServiceRollbackAuditFollowsSuccessfulRestart(t *testing.T) {
+	dataDir, binaryPath := prepareManualUpdateFixture(t)
+	started := false
+	var reported *UpdateRollback
+	err := superviseManualUpdateAtWithServiceReporting(dataDir, binaryPath, "1.2.4", 5*time.Millisecond, time.Millisecond,
+		func() error { return nil },
+		func() error { started = true; return nil },
+		true,
+		func(rollback UpdateRollback) error {
+			if !started {
+				t.Fatal("rollback completion was audited before restored service startup")
+			}
+			reported = &rollback
+			return nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "was restored") {
+		t.Fatalf("superviseManualUpdateAtWithServiceReporting() error = %v, want restored candidate notice", err)
+	}
+	if reported == nil || reported.RollbackFailed {
+		t.Fatalf("reported rollback = %#v, want successful rollback after service start", reported)
+	}
+	marker, err := ReadWindowsServiceRollbackMarker(dataDir)
+	if err != nil || marker == nil || *marker != *reported {
+		t.Fatalf("ReadWindowsServiceRollbackMarker() = %#v, %v; want %#v", marker, err, reported)
+	}
+}
+
+func TestWindowsServiceRollbackAuditRecordsRestartFailureOnly(t *testing.T) {
+	dataDir, binaryPath := prepareManualUpdateFixture(t)
+	var reported *UpdateRollback
+	err := superviseManualUpdateAtWithServiceReporting(dataDir, binaryPath, "1.2.4", 5*time.Millisecond, time.Millisecond,
+		func() error { return nil },
+		func() error { return errors.New("service start failed") },
+		true,
+		func(rollback UpdateRollback) error {
+			reported = &rollback
+			return nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "service start failed") {
+		t.Fatalf("superviseManualUpdateAtWithServiceReporting() error = %v, want service start failure", err)
+	}
+	if reported == nil || !reported.RollbackFailed || reported.Reason != "service_restart_failed" {
+		t.Fatalf("reported rollback = %#v, want restart failure", reported)
+	}
+	marker, err := ReadWindowsServiceRollbackMarker(dataDir)
+	if err != nil || marker != nil {
+		t.Fatalf("ReadWindowsServiceRollbackMarker() = %#v, %v; expected no success marker", marker, err)
+	}
+	rollback, err := TakeUpdateRollback(dataDir)
+	if err != nil || rollback == nil || !rollback.RollbackFailed || rollback.Reason != "service_restart_failed" {
+		t.Fatalf("TakeUpdateRollback() = %#v, %v; want restart failure record", rollback, err)
+	}
+}
+
 func prepareManualUpdateFixture(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -418,6 +472,57 @@ func TestTakeUpdateRollbackIsOneTime(t *testing.T) {
 	got, err = TakeUpdateRollback(dataDir)
 	if err != nil || got != nil {
 		t.Fatalf("second TakeUpdateRollback() = %#v, %v; want nil, nil", got, err)
+	}
+}
+
+func TestWindowsServiceRollbackMarkerIsOneTime(t *testing.T) {
+	dataDir := t.TempDir()
+	rollback := UpdateRollback{PreviousVersion: "1.2.3", AttemptedVersion: "1.2.4", FailureStage: "readiness", Reason: "candidate_not_ready"}
+	if err := writeWindowsServiceRollbackMarker(dataDir, rollback); err != nil {
+		t.Fatalf("writeWindowsServiceRollbackMarker() error = %v", err)
+	}
+	got, err := ReadWindowsServiceRollbackMarker(dataDir)
+	if err != nil || got == nil || *got != rollback {
+		t.Fatalf("ReadWindowsServiceRollbackMarker() = %#v, %v; want %#v", got, err, rollback)
+	}
+	markerPath := filepath.Join(dataDir, "update", "1.2.4.rolled_back")
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("rollback marker should remain until acknowledgment: %v", err)
+	}
+	if err := RemoveWindowsServiceRollbackMarker(dataDir, rollback.AttemptedVersion); err != nil {
+		t.Fatalf("RemoveWindowsServiceRollbackMarker() error = %v", err)
+	}
+	got, err = ReadWindowsServiceRollbackMarker(dataDir)
+	if err != nil || got != nil {
+		t.Fatalf("ReadWindowsServiceRollbackMarker() after acknowledgment = %#v, %v; want nil, nil", got, err)
+	}
+}
+
+func TestWindowsServiceRollbackMarkerRejectsVersionMismatch(t *testing.T) {
+	dataDir := t.TempDir()
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.Mkdir(updateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rollback := UpdateRollback{PreviousVersion: "1.2.3", AttemptedVersion: "1.2.4", FailureStage: "readiness", Reason: "candidate_not_ready"}
+	contents, err := json.Marshal(rollback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(updateDir, "1.2.5.rolled_back"), contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadWindowsServiceRollbackMarker(dataDir); err == nil {
+		t.Fatal("ReadWindowsServiceRollbackMarker() accepted a mismatched filename")
+	}
+}
+
+func TestWindowsServiceRollbackMarkerRejectsPathVersion(t *testing.T) {
+	err := writeWindowsServiceRollbackMarker(t.TempDir(), UpdateRollback{
+		PreviousVersion: "1.2.3", AttemptedVersion: "../outside", FailureStage: "readiness", Reason: "candidate_not_ready",
+	})
+	if err == nil {
+		t.Fatal("writeWindowsServiceRollbackMarker() accepted a path version")
 	}
 }
 
