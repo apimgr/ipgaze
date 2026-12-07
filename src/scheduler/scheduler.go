@@ -14,6 +14,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	scheduleutil "github.com/apimgr/ipgaze/src/common/schedule"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 )
 
@@ -176,91 +177,8 @@ func (s *Scheduler) database() *dbstore.Store {
 }
 
 // jobDefinition validates a schedule. Cron schedules use five standard fields.
-func jobDefinition(schedule string) (string, error) {
-	switch schedule {
-	case "@hourly":
-		return "0 * * * *", nil
-	case "@daily":
-		return "0 0 * * *", nil
-	case "@weekly":
-		return "0 0 * * 0", nil
-	case "@monthly":
-		return "0 0 1 * *", nil
-	}
-	if strings.HasPrefix(schedule, "@every ") {
-		dur, err := time.ParseDuration(strings.TrimPrefix(schedule, "@every "))
-		if err != nil || dur < 10*time.Second {
-			return "", fmt.Errorf("invalid @every duration %q", schedule)
-		}
-		return schedule, nil
-	}
-	fields := strings.Fields(schedule)
-	if len(fields) != 5 {
-		return "", fmt.Errorf("cron schedule must have five fields: %q", schedule)
-	}
-	fields[3] = normalizeCronNames(fields[3], false)
-	fields[4] = normalizeCronNames(fields[4], true)
-	for i, limits := range [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}} {
-		if _, err := parseCronField(fields[i], limits[0], limits[1]); err != nil {
-			return "", fmt.Errorf("invalid cron schedule %q: %w", schedule, err)
-		}
-	}
-	return schedule, nil
-}
-
-func normalizeCronNames(field string, weekday bool) string {
-	aliases := []string{"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"}
-	if weekday {
-		aliases = []string{"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"}
-	}
-	replacements := make([]string, 0, len(aliases)*2)
-	for i, name := range aliases {
-		value := strconv.Itoa(i + 1)
-		if weekday {
-			value = strconv.Itoa(i)
-		}
-		replacements = append(replacements, name, value)
-	}
-	return strings.NewReplacer(replacements...).Replace(strings.ToUpper(field))
-}
-
-func parseCronField(field string, min, max int) (map[int]bool, error) {
-	values := make(map[int]bool)
-	for _, part := range strings.Split(field, ",") {
-		step := 1
-		base := part
-		if pair := strings.SplitN(part, "/", 2); len(pair) == 2 {
-			base = pair[0]
-			n, err := strconv.Atoi(pair[1])
-			if err != nil || n < 1 {
-				return nil, fmt.Errorf("invalid step %q", part)
-			}
-			step = n
-		}
-		lo, hi := min, max
-		if base != "*" {
-			bounds := strings.SplitN(base, "-", 2)
-			a, err := strconv.Atoi(bounds[0])
-			if err != nil {
-				return nil, fmt.Errorf("invalid value %q", base)
-			}
-			lo = a
-			hi = a
-			if len(bounds) == 2 {
-				hi, err = strconv.Atoi(bounds[1])
-				if err != nil {
-					return nil, fmt.Errorf("invalid range %q", base)
-				}
-			}
-		}
-		if lo < min || hi > max || lo > hi {
-			return nil, fmt.Errorf("out of range %q", part)
-		}
-		for n := lo; n <= hi; n += step {
-			values[n] = true
-		}
-	}
-	return values, nil
+func jobDefinition(expression string) (string, error) {
+	return scheduleutil.Normalize(expression)
 }
 
 func nextScheduled(schedule string, after time.Time, loc *time.Location) (time.Time, error) {
@@ -275,11 +193,11 @@ func nextScheduled(schedule string, after time.Time, loc *time.Location) (time.T
 	fields := strings.Fields(validated)
 	domWildcard := fields[2] == "*"
 	dowWildcard := fields[4] == "*"
-	fields[3] = normalizeCronNames(fields[3], false)
-	fields[4] = normalizeCronNames(fields[4], true)
+	fields[3] = scheduleutil.NormalizeNames(fields[3], false)
+	fields[4] = scheduleutil.NormalizeNames(fields[4], true)
 	sets := make([]map[int]bool, 5)
 	for i, limits := range [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}} {
-		sets[i], _ = parseCronField(fields[i], limits[0], limits[1])
+		sets[i], _ = scheduleutil.ParseField(fields[i], limits[0], limits[1])
 	}
 	candidate := after.In(loc).Truncate(time.Minute).Add(time.Minute)
 	for i := 0; i < 366*5*24*60; i++ {

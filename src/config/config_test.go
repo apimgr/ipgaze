@@ -372,17 +372,29 @@ func TestDefaultConfig_ScheduleDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	s := cfg.Server.Schedule
 
-	if !s.Enabled {
-		t.Error("Schedule.Enabled: want true")
-	}
-	if s.GeoIPUpdate != "weekly" {
-		t.Errorf("GeoIPUpdate: got %q, want %q", s.GeoIPUpdate, "weekly")
-	}
 	if s.Timezone != "America/New_York" {
 		t.Errorf("Timezone: got %q, want %q", s.Timezone, "America/New_York")
 	}
 	if s.CatchUpWindow != "1h" {
 		t.Errorf("CatchUpWindow: got %q, want %q", s.CatchUpWindow, "1h")
+	}
+}
+
+func TestValidateScheduleOverridesRestoreBuiltInDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Schedule.Tasks.GeoIPUpdate.Schedule = "@every 5s"
+	cfg.Server.Schedule.Tasks.SSLRenewal.Schedule = "not a schedule"
+	cfg.Server.Schedule.Tasks.BlocklistUpdate.Schedule = "@hourly"
+	validateConfig(cfg)
+
+	if got := cfg.Server.Schedule.Tasks.GeoIPUpdate.Schedule; got != "" {
+		t.Errorf("invalid @every override = %q, want empty built-in fallback", got)
+	}
+	if got := cfg.Server.Schedule.Tasks.SSLRenewal.Schedule; got != "" {
+		t.Errorf("invalid cron override = %q, want empty built-in fallback", got)
+	}
+	if got := cfg.Server.Schedule.Tasks.BlocklistUpdate.Schedule; got != "@hourly" {
+		t.Errorf("valid schedule override = %q, want @hourly", got)
 	}
 }
 
@@ -3179,7 +3191,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	if strings.Contains(yaml, "    email:\n      enabled:") {
 		t.Error("generated config contains a global email enabled switch")
 	}
-	for _, obsolete := range []string{"permissions_policy:", "access_format:", "filename:", "server:\n  mcp:", "      enabled: true\n      retry_interval:", "    enabled: true\n    read:"} {
+	for _, obsolete := range []string{"permissions_policy:", "access_format:", "filename:", "server:\n  mcp:", "      enabled: true\n      retry_interval:", "    enabled: true\n    read:", "\n  scheduler:\n    enabled:", "\n  scheduler:\n    geoip_update:"} {
 		if strings.Contains(yaml, obsolete) {
 			t.Errorf("generated config contains removed setting %q", obsolete)
 		}

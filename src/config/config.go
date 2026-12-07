@@ -26,6 +26,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/schedule"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
 	"github.com/apimgr/ipgaze/src/paths"
@@ -1713,8 +1714,6 @@ func (d *DatabaseConfig) ValidateLibSQL() error {
 // ScheduleConfig contains scheduler settings per AI.md PART 18.
 // Individual task schedules can be overridden here; defaults are used when empty.
 type ScheduleConfig struct {
-	Enabled       bool                `yaml:"enabled"`
-	GeoIPUpdate   string              `yaml:"geoip_update"`
 	Timezone      string              `yaml:"timezone"`
 	CatchUpWindow string              `yaml:"catch_up_window"`
 	Tasks         ScheduleTasksConfig `yaml:"tasks"`
@@ -2474,8 +2473,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				SlowQueryThreshold: "1s",
 			},
 			Schedule: ScheduleConfig{
-				Enabled:       true,
-				GeoIPUpdate:   "weekly",
 				Timezone:      "America/New_York",
 				CatchUpWindow: "1h",
 			},
@@ -3685,8 +3682,49 @@ func validateConfig(cfg *AppConfig) {
 	validateConfigValues(cfg)
 }
 
+func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
+	for _, item := range []struct {
+		key  string
+		task *TaskScheduleConfig
+	}{
+		{key: "ssl_renewal", task: &tasks.SSLRenewal},
+		{key: "geoip_update", task: &tasks.GeoIPUpdate},
+		{key: "blocklist_update", task: &tasks.BlocklistUpdate},
+		{key: "security_cleanup", task: &tasks.SecurityCleanup},
+		{key: "keyserver_retry", task: &tasks.KeyserverRetry},
+		{key: "token_cleanup", task: &tasks.TokenCleanup},
+		{key: "ip_block_cleanup", task: &tasks.IPBlockCleanup},
+		{key: "threat_update", task: &tasks.ThreatUpdate},
+		{key: "cve_update", task: &tasks.CVEUpdate},
+		{key: "update_check", task: &tasks.UpdateCheck},
+		{key: "log_rotation", task: &tasks.LogRotation},
+		{key: "backup_daily", task: &tasks.BackupDaily},
+		{key: "backup_hourly", task: &tasks.BackupHourly},
+		{key: "disk_check", task: &tasks.DiskCheck},
+		{key: "database_check", task: &tasks.DatabaseCheck},
+		{key: "healthcheck_self", task: &tasks.HealthcheckSelf},
+		{key: "tor_health", task: &tasks.TorHealth},
+		{key: "i2p_health", task: &tasks.I2PHealth},
+		{key: "public_ip_refresh", task: &tasks.PublicIPRefresh},
+		{key: "health_dataset_refresh", task: &tasks.HealthDatasetRefresh},
+	} {
+		value := strings.TrimSpace(item.task.Schedule)
+		if value == "" {
+			item.task.Schedule = ""
+			continue
+		}
+		if _, err := schedule.Normalize(value); err != nil {
+			warnConfigReplaced("server.scheduler.tasks."+item.key+".schedule", item.task.Schedule, "")
+			item.task.Schedule = ""
+			continue
+		}
+		item.task.Schedule = value
+	}
+}
+
 func validateConfigValues(cfg *AppConfig) {
 	def := DefaultConfig()
+	validateScheduleOverrides(&cfg.Server.Schedule.Tasks)
 	baseURL, baseURLErr := NormalizeBaseURLPath(cfg.Server.BaseURL)
 	if baseURLErr != nil {
 		warnConfigReplaced("server.baseurl", cfg.Server.BaseURL, def.Server.BaseURL)
@@ -6340,8 +6378,6 @@ server:
       enabled: %t
 
   scheduler:
-    enabled: %t
-    geoip_update: "%s"
     timezone: "%s"
     catch_up_window: "%s"
     # Per-task schedule/enabled overrides; blank schedule uses the built-in default
@@ -6924,8 +6960,6 @@ data:
 		cfg.Server.Database.Cache.SyncInterval,
 		cfg.Server.Database.Cache.MaxAge,
 		cfg.Server.Healthz.Root.Enabled,
-		cfg.Server.Schedule.Enabled,
-		cfg.Server.Schedule.GeoIPUpdate,
 		cfg.Server.Schedule.Timezone,
 		cfg.Server.Schedule.CatchUpWindow,
 		formatScheduleTasks(cfg.Server.Schedule.Tasks),
