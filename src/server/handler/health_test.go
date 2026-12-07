@@ -585,10 +585,20 @@ func TestFrontendHealthTextIncludesMaintenanceGuidance(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	w := httptest.NewRecorder()
 	writeFrontendHealthText(req, w, health, http.StatusServiceUnavailable)
-	for _, want := range []string{"Maintenance", "Reason: database_connection", "Recovery: Automatic recovery is retrying.", "Attempts: 1", "Last attempt:"} {
+	body := w.Body.String()
+	for _, want := range []string{"Maintenance", "Reason: Verify database connectivity.", "Recovery: Automatic recovery is retrying."} {
 		if !strings.Contains(w.Body.String(), want) {
-			t.Errorf("frontend health text missing %q: %s", want, w.Body.String())
+			t.Errorf("frontend health text missing %q: %s", want, body)
 		}
+	}
+	checkedStart := strings.Index(body, "Last checked:")
+	maintenanceStart := strings.Index(body, "Maintenance\n")
+	featuresStart := strings.Index(body, "\nFeatures\n")
+	if checkedStart < 0 || maintenanceStart <= checkedStart || featuresStart <= maintenanceStart {
+		t.Fatalf("maintenance guidance must follow Checked and precede Features: %s", body)
+	}
+	if strings.Contains(body[featuresStart:], "Reason:") || strings.Contains(body, "database_connection") {
+		t.Fatalf("maintenance details leaked into Features or exposed the internal reason: %s", body)
 	}
 }
 

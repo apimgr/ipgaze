@@ -1036,30 +1036,26 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 		padding := healthTextLabelPadding(label, labelWidth)
 		_, _ = fmt.Fprintf(w, "%s%*s %s\n", label, padding, "", values[i])
 	}
-	_, _ = fmt.Fprintf(w, "\n%s\n", i18n.Translate(lang, "health.features"))
-	if health.Features.Database != nil {
-		_, _ = fmt.Fprintf(w, "  features.database.fallback: %t\n", health.Features.Database.Fallback)
-	}
 	if health.PendingRestart {
-		_, _ = fmt.Fprintf(w, "  %s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(health.RestartReason, ", "))
+		_, _ = fmt.Fprintf(w, "%s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(health.RestartReason, ", "))
 	}
 	if maintenance := health.Maintenance; maintenance != nil {
 		recoveryState := i18n.Translate(lang, "healthz.recovery_retrying")
 		if maintenance.SelfHealing.Exhausted {
 			recoveryState = i18n.Translate(lang, "healthz.recovery_exhausted")
 		}
-		_, _ = fmt.Fprintf(w, "  %s\n  %s: %s\n  %s: %s\n  %s: %s\n  %s: %d\n",
+		_, _ = fmt.Fprintf(w, "%s\n  %s: %s\n  %s: %s\n  %s: %s\n",
 			i18n.Translate(lang, "healthz.maintenance_label"),
-			i18n.Translate(lang, "healthz.reason_label"), maintenance.Reason,
+			i18n.Translate(lang, "healthz.reason_label"), maintenance.Message,
 			i18n.Translate(lang, "healthz.since_label"), frontendTimestampString(maintenance.Since),
-			i18n.Translate(lang, "healthz.recovery_label"), recoveryState,
-			i18n.Translate(lang, "healthz.attempts_label"), maintenance.SelfHealing.Attempts)
-		if maintenance.SelfHealing.LastAttempt != nil {
-			_, _ = fmt.Fprintf(w, "  %s: %s\n", i18n.Translate(lang, "healthz.last_attempt_label"), frontendTimestampString(*maintenance.SelfHealing.LastAttempt))
-		}
+			i18n.Translate(lang, "healthz.recovery_label"), recoveryState)
 		if maintenance.SelfHealing.NextAttempt != nil {
 			_, _ = fmt.Fprintf(w, "  %s: %s\n", i18n.Translate(lang, "healthz.next_attempt_label"), frontendTimestampString(*maintenance.SelfHealing.NextAttempt))
 		}
+	}
+	_, _ = fmt.Fprintf(w, "\n%s\n", i18n.Translate(lang, "health.features"))
+	if health.Features.Database != nil {
+		_, _ = fmt.Fprintf(w, "  features.database.fallback: %t\n", health.Features.Database.Fallback)
 	}
 	if health.Features.Tor.Enabled {
 		_, _ = fmt.Fprintf(w, "  %s: %s", i18n.Translate(lang, "healthz.check_tor"), healthFeatureStatus(lang, health.Features.Tor.Status))
