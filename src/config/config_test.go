@@ -549,6 +549,17 @@ func TestValidateDatabaseDurationsRestoreDefaults(t *testing.T) {
 	}
 }
 
+func TestValidateTorIntroPointsRestoreDefault(t *testing.T) {
+	for _, value := range []int{2, 11} {
+		cfg := DefaultConfig()
+		cfg.Server.Tor.NumIntroPoints = value
+		validateConfig(cfg)
+		if got := cfg.Server.Tor.NumIntroPoints; got != 3 {
+			t.Errorf("num_intro_points for invalid value %d = %d, want default 3", value, got)
+		}
+	}
+}
+
 func TestDefaultDatabasePoolConfigMatchesSpecification(t *testing.T) {
 	pool := DefaultDatabasePoolConfig()
 	if pool.MaxOpen != 25 || pool.MaxIdle != 5 {

@@ -3866,6 +3866,10 @@ func validateConfigValues(cfg *AppConfig) {
 		warnConfigReplaced("server.tor.startup_timeout", cfg.Server.Tor.StartupTimeout, def.Server.Tor.StartupTimeout)
 		cfg.Server.Tor.StartupTimeout = def.Server.Tor.StartupTimeout
 	}
+	if cfg.Server.Tor.NumIntroPoints < 3 || cfg.Server.Tor.NumIntroPoints > 10 {
+		warnConfigReplaced("server.tor.num_intro_points", cfg.Server.Tor.NumIntroPoints, def.Server.Tor.NumIntroPoints)
+		cfg.Server.Tor.NumIntroPoints = def.Server.Tor.NumIntroPoints
+	}
 	if cfg.Server.I2P.BootstrapTimeout < 30 || cfg.Server.I2P.BootstrapTimeout > 600 {
 		warnConfigReplaced("server.i2p.bootstrap_timeout", cfg.Server.I2P.BootstrapTimeout, def.Server.I2P.BootstrapTimeout)
 		cfg.Server.I2P.BootstrapTimeout = def.Server.I2P.BootstrapTimeout
