@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/apimgr/ipgaze/src/common/httputil"
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/server/handler"
@@ -242,7 +243,7 @@ func writeNegotiatedError(w http.ResponseWriter, r *http.Request, code int, erro
 		if !apiNotFoundWantsText(r) {
 			e = e.AsJSON()
 		}
-	} else if r.Header.Get("accept") == jsonMediaType {
+	} else if detectClientType(r) == "json" {
 		e = e.AsJSON()
 	}
 	appHandler(func(http.ResponseWriter, *http.Request) *appError { return e }).ServeHTTP(w, r)
@@ -267,7 +268,7 @@ func NotFoundHandler(w http.ResponseWriter, r *http.Request) *appError {
 		}
 		return err
 	}
-	if r.Header.Get("accept") == jsonMediaType {
+	if detectClientType(r) == "json" {
 		err = err.AsJSON()
 	}
 	return err
@@ -279,22 +280,18 @@ func NotFoundHandler(w http.ResponseWriter, r *http.Request) *appError {
 //  1. `.txt` extension on the path -> text (always wins)
 //  2. `Accept: application/json` -> JSON
 //  3. `Accept: text/plain` -> text
-//  4. Any other explicit Accept value -> JSON
-//  5. Non-interactive HTTP tool detected with no Accept -> text
+//  4. Unsupported Accept values are absent, so client detection decides
+//  5. Non-interactive HTTP tool detected -> text
 //  6. Default -> JSON
 func apiNotFoundWantsText(r *http.Request) bool {
 	if strings.HasSuffix(r.URL.Path, ".txt") {
 		return true
 	}
-	accept := r.Header.Get("Accept")
-	if strings.Contains(accept, "application/json") {
+	if httputil.AcceptsMediaType(r.Header, jsonMediaType) {
 		return false
 	}
-	if strings.Contains(accept, "text/plain") {
+	if httputil.AcceptsMediaType(r.Header, "text/plain") {
 		return true
-	}
-	if strings.TrimSpace(accept) != "" {
-		return false
 	}
 	return handler.IsNonInteractiveHTTPTool(r.Header.Get("User-Agent"))
 }

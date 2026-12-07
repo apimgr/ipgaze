@@ -1304,7 +1304,7 @@
     "i2p_note": "يوفر استخدام I2P خصوصية إضافية عن طريق توجيه اتصالك عبر شبكة I2P. تُقدَّم مواقع eepsite عبر http:// — حيث توفر نفق I2P تشفير النقل، لذا لا يُستخدم أي شهادة TLS.",
     "formats_heading": "تنسيقات واجهة برمجة التطبيقات",
     "formats_plain_label": "نص عادي",
-    "formats_plain_desc": "الافتراضي لوكلاء المستخدم curl/wget/CLI وUser-Agent الفارغ",
+    "formats_plain_desc": "الافتراضي لوكلاء المستخدم لأدوات HTTP المعروفة",
     "formats_json_label": "JSON",
     "formats_json_mid": "ترويسة، أو",
     "formats_json_suffix": "لاحقة",

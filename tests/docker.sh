@@ -207,7 +207,8 @@ __health_value() {
 
 __issue_owner_token() {
 	local status
-	status="$(curl -q -sS --max-time 20 -X POST -H 'Content-Type: application/json' \
+	status="$(curl -q -sS --max-time 20 -X POST -H 'Accept: application/json' \
+		-H 'Content-Type: application/json' \
 		-o "$DOCKER_TEST_RESPONSE" -w '%{http_code}' \
 		"$DOCKER_TEST_URL/api/v1/server/preferences/tokens/primary")" || return 1
 	if [ "$status" != 201 ]; then
@@ -224,6 +225,7 @@ __create_linked_token() {
 	local primary_token="$1" status
 	status="$(curl -q -sS --max-time 20 -X POST \
 		-H "Authorization: Bearer $primary_token" \
+		-H 'Accept: application/json' \
 		-H 'Content-Type: application/json' \
 	-d '{"name":"docker-test","expires":"never"}' \
 		-o "$DOCKER_TEST_RESPONSE" -w '%{http_code}' \
@@ -238,6 +240,7 @@ __auth_kind_is() {
 	if [ "$expected_kind" = owner ]; then
 		local status
 		status="$(curl -q -sS --max-time 20 -H "Authorization: Bearer $token" \
+			-H 'Accept: application/json' \
 			-o "$DOCKER_TEST_RESPONSE" -w '%{http_code}' "$DOCKER_TEST_URL/api/v1/server/preferences/tokens")" || return 1
 		if [ "$status" != 200 ] || ! jq -e '.ok == true and .data.primary.kind == "primary" and (.data.linked | type) == "array"' "$DOCKER_TEST_RESPONSE" >/dev/null; then
 			printf 'Owner token list returned HTTP %s: %s\n' "$status" \
@@ -248,6 +251,7 @@ __auth_kind_is() {
 		return
 	fi
 	curl -q -sS --max-time 20 -H "Authorization: Bearer $token" \
+		-H 'Accept: application/json' \
 		-o "$DOCKER_TEST_RESPONSE" "$DOCKER_TEST_URL/api/v1/server/auth/check" || return 1
 	jq -e --arg expected "$expected_kind" '.data.kind == $expected' "$DOCKER_TEST_RESPONSE" >/dev/null
 }
@@ -368,7 +372,7 @@ __check 'robots.txt' __body_has 'user-agent' "$DOCKER_TEST_URL/robots.txt"
 __check 'well-known security.txt' __body_has 'contact' "$DOCKER_TEST_URL/.well-known/security.txt"
 __check 'legacy security.txt is absent' __expect_status 404 "$DOCKER_TEST_URL/security.txt"
 __check 'autodiscover response' sh -c '
-	curl -q -sS --max-time 20 "$1/api/autodiscover" -o "$2" &&
+	curl -q -sS --max-time 20 -H "Accept: application/json" "$1/api/autodiscover" -o "$2" &&
 	jq -e ".ok == true and (.data.name | length > 0) and (.data.version | length > 0) and (.data.api.current_version | length > 0) and (.data.cli_min_version == null or (.data.cli_min_version | length == 0))" "$2" >/dev/null
 ' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 

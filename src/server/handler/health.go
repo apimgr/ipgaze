@@ -919,24 +919,23 @@ func healthUptimeDuration(compact string) time.Duration {
 
 // Per PART 13: /healthz supports HTML, JSON, and text based on Accept header
 func (h *HealthHandler) HealthzHandler(w http.ResponseWriter, r *http.Request) {
-	accept := r.Header.Get("Accept")
 	health := h.buildHealthResponse()
 	code := healthStatusCode(health.Status)
 
 	// JSON response for Accept: application/json
-	if strings.Contains(accept, jsonMediaType) {
+	if httputil.AcceptsMediaType(r.Header, jsonMediaType) {
 		writeHealthJSON(r.Context(), w, health, code)
 		return
 	}
 
 	// Explicit HTML preference wins over client detection, including our CLI.
-	if strings.Contains(accept, "text/html") {
+	if httputil.AcceptsMediaType(r.Header, "text/html") {
 		h.writeHealthHTML(w, r, health, code)
 		return
 	}
 
 	// Explicit text and .txt preferences also precede User-Agent detection.
-	if strings.Contains(accept, textMediaType) || strings.HasSuffix(r.URL.Path, ".txt") {
+	if httputil.AcceptsMediaType(r.Header, textMediaType) || strings.HasSuffix(r.URL.Path, ".txt") {
 		writeFrontendHealthText(r, w, health, code)
 		return
 	}
@@ -1275,24 +1274,18 @@ func apiHealthWantsText(r *http.Request) bool {
 	if strings.HasSuffix(r.URL.Path, ".txt") {
 		return true
 	}
-	accept := r.Header.Get("Accept")
-	if strings.Contains(accept, jsonMediaType) {
+	if httputil.AcceptsMediaType(r.Header, jsonMediaType) {
 		return false
 	}
-	if strings.Contains(accept, textMediaType) {
+	if httputil.AcceptsMediaType(r.Header, textMediaType) {
 		return true
-	}
-	// Non-interactive clients receive text only when they did not express
-	// any explicit Accept preference.
-	if strings.TrimSpace(accept) != "" {
-		return false
 	}
 	return IsNonInteractiveHTTPTool(r.Header.Get("User-Agent"))
 }
 
 // IsNonInteractiveHTTPTool reports whether the User-Agent is one of the
 // non-interactive HTTP tools (curl, wget, httpie, libcurl, python-requests,
-// go-http-client, axios, node-fetch, or an empty UA) that AI.md PART 14
+// go-http-client, axios, or node-fetch) that AI.md PART 14
 // says must receive pre-formatted text. It delegates to httputil.IsHttpTool
 // so this list never drifts out of sync with the canonical detector used by
 // the rest of the content-negotiation stack. Exported so other packages
@@ -1351,11 +1344,10 @@ func writeHealthJSON(ctx context.Context, w http.ResponseWriter, health model.He
 // A `.txt` path is also honoured so the root alias behaves like the API route
 // when a probe asks for it explicitly.
 func healthWantsText(r *http.Request) bool {
-	accept := r.Header.Get("Accept")
-	if strings.Contains(accept, "text/html") {
+	if httputil.AcceptsMediaType(r.Header, "text/html") {
 		return false
 	}
-	if strings.Contains(accept, textMediaType) {
+	if httputil.AcceptsMediaType(r.Header, textMediaType) {
 		return true
 	}
 	if strings.HasSuffix(r.URL.Path, ".txt") {

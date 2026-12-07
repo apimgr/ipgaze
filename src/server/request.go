@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	"github.com/apimgr/ipgaze/src/netutil"
@@ -59,31 +58,7 @@ func userAgentFromRequest(r *http.Request) *useragent.UserAgent {
 // Client classification is delegated to the canonical detectors in
 // src/common/httputil/detect.go — this package keeps no second User-Agent list.
 func detectClientType(r *http.Request) string {
-	ua := r.Header.Get("User-Agent")
-
-	accept := r.Header.Get("Accept")
-	if strings.Contains(accept, "application/json") {
-		return "json"
-	}
-	if strings.Contains(accept, "text/html") {
-		return "html"
-	}
-	if strings.Contains(accept, "text/plain") {
-		return "text"
-	}
-	if httputil.IsOurCliClient(ua) {
-		return "json"
-	}
-
-	if httputil.IsTextBrowser(ua) {
-		return "html"
-	}
-	if httputil.IsHttpTool(ua) {
-		return "text"
-	}
-
-	// Regular browsers and unknown agents get HTML.
-	return "html"
+	return httputil.FrontendResponseType(r.Header, r.Header.Get("User-Agent"))
 }
 
 // apiResponseFormat returns the response format for a backend (`/api/**`) route
@@ -91,24 +66,10 @@ func detectClientType(r *http.Request) string {
 //
 // API routes emit raw data as plain text — never HTML2TextConverter output —
 // because there is no HTML to convert. Priority matches AI.md's
-// getAPIResponseFormat reference: `.txt` suffix, then Accept: text/plain, then
-// explicit Accept preference, non-interactive detection only when Accept is absent,
-// then JSON.
+// getAPIResponseFormat reference: `.txt` suffix, explicit media types, recognized
+// non-interactive client detection, then JSON. Unsupported Accept values count as absent.
 func apiResponseFormat(r *http.Request) string {
-	if r.URL != nil && strings.HasSuffix(r.URL.Path, ".txt") {
-		return "text"
-	}
-	accept := r.Header.Get("Accept")
-	if strings.Contains(accept, "application/json") {
-		return "json"
-	}
-	if strings.Contains(accept, "text/plain") {
-		return "text"
-	}
-	if strings.TrimSpace(accept) != "" {
-		return "json"
-	}
-	if httputil.IsNonInteractiveClient(r.Header.Get("User-Agent")) {
+	if r.URL != nil && httputil.APIResponseIsText(r.Header, r.URL.Path, r.Header.Get("User-Agent")) {
 		return "text"
 	}
 	return "json"

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/apimgr/ipgaze/src/common/httputil"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
@@ -191,7 +192,7 @@ func isOnionLocationCandidate(r *http.Request) bool {
 	case "document", "iframe", "frame":
 		return true
 	case "":
-		return strings.Contains(r.Header.Get("Accept"), "text/html")
+		return httputil.AcceptsMediaType(r.Header, "text/html")
 	default:
 		return false
 	}

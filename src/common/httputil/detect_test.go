@@ -113,10 +113,9 @@ func TestIsHttpTool_KnownTools(t *testing.T) {
 	}
 }
 
-// Empty UA is treated as an HTTP tool per the inline spec comment.
-func TestIsHttpTool_EmptyUAIsHttpTool(t *testing.T) {
-	if !IsHttpTool("") {
-		t.Error("IsHttpTool(\"\"): got false, want true (empty UA treated as HTTP tool)")
+func TestIsHttpTool_EmptyUAIsNotHttpTool(t *testing.T) {
+	if IsHttpTool("") {
+		t.Error("IsHttpTool(\"\"): got true, want false (empty UA does not identify an HTTP tool)")
 	}
 }
 
@@ -146,12 +145,17 @@ func TestIsNonInteractiveClient_HttpToolIsNonInteractive(t *testing.T) {
 	cases := []string{
 		"curl/8.1.2",
 		"wget/1.21.3",
-		"",
 	}
 	for _, ua := range cases {
 		if !IsNonInteractiveClient(ua) {
 			t.Errorf("IsNonInteractiveClient(%q): got false, want true", ua)
 		}
+	}
+}
+
+func TestIsNonInteractiveClient_EmptyUAIsNotAnHTTPTool(t *testing.T) {
+	if IsNonInteractiveClient("") {
+		t.Error("IsNonInteractiveClient(\"\"): got true, want false (empty UA does not identify an HTTP tool)")
 	}
 }
 

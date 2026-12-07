@@ -423,13 +423,16 @@ Environment variables (`DOMAIN`, `MODE`, `DEBUG`, `PORT`, `LISTEN`, directory ov
 ### Health Check
 
 `GET https://ifcfg.us/server/healthz` returns the public server status. Browsers receive the
-health page, while recognized non-interactive HTTP tools such as curl and wget
-receive readable text when they omit `Accept`. `Accept: application/json`
+health page by default. Recognized non-interactive HTTP tools such as curl and wget
+receive readable text unless a supported `Accept` type selects another format;
+an empty `User-Agent` uses the default browser format. `Accept: application/json`
 returns bare JSON on either frontend route. The versioned
 API route is `GET https://ifcfg.us/api/v1/server/healthz`; it returns JSON by default and text
-for `.txt`, `Accept: text/plain`, or a non-interactive client without an
-explicit `Accept` header. The root `/healthz` alias is disabled by default and
-can be enabled in `server.yml`.
+for `.txt`, `Accept: text/plain`, or a recognized non-interactive client when no
+supported explicit `Accept` type selects JSON or text. Media types are matched
+exactly, case-insensitively; parameters such as `charset` are ignored, while
+`q=0`, `*/*`, and unsupported types count as absent. The root `/healthz` alias
+is disabled by default and can be enabled in `server.yml`.
 
 The public security contact file is served at `/.well-known/security.txt`; its
 absolute links use the resolved request host and trusted proxy protocol.

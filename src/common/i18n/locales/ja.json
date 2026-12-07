@@ -1232,7 +1232,7 @@
     "i2p_note": "I2Pを使用すると、接続をI2Pネットワーク経由でルーティングすることで、追加のプライバシーが提供されます。eepsiteはhttp://で提供されます — I2Pトンネルがトランスポート層の暗号化を提供するため、TLS証明書は使用されません。",
     "formats_heading": "APIフォーマット",
     "formats_plain_label": "プレーンテキスト",
-    "formats_plain_desc": "curl/wget/CLIのユーザーエージェントおよび空のUser-Agentのデフォルト",
+    "formats_plain_desc": "認識されたHTTPツールのユーザーエージェントのデフォルト",
     "formats_json_label": "JSON",
     "formats_json_mid": "ヘッダー、または",
     "formats_json_suffix": "サフィックス",

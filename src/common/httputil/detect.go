@@ -41,11 +41,8 @@ func IsTextBrowser(ua string) bool {
 
 // IsHttpTool returns true for command-line HTTP tools (curl, wget, httpie, etc.).
 // HTTP tools are NON-INTERACTIVE — they just dump output to the terminal.
-// An empty User-Agent is treated as an HTTP tool (no browser would omit UA).
+// An empty User-Agent does not identify an HTTP tool and follows the default client path.
 func IsHttpTool(ua string) bool {
-	if ua == "" {
-		return true
-	}
 	lower := strings.ToLower(ua)
 	for _, t := range []string{
 		// Command-line tools.

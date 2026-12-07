@@ -230,6 +230,27 @@ func TestNotFoundHandler(t *testing.T) {
 		}
 	})
 
+	t.Run("unsupported Accept uses curl detection", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/nonexistent", nil)
+		req.Header.Set("Accept", "application/jsonp")
+		req.Header.Set("User-Agent", "curl/8.4.0")
+		rec := httptest.NewRecorder()
+		appHandler(NotFoundHandler).ServeHTTP(rec, req)
+		if strings.Contains(rec.Body.String(), `"NOT_FOUND"`) {
+			t.Errorf("unsupported Accept should use curl text fallback, got: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("empty User-Agent defaults to JSON", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/nonexistent", nil)
+		req.Header.Set("User-Agent", "")
+		rec := httptest.NewRecorder()
+		appHandler(NotFoundHandler).ServeHTTP(rec, req)
+		if !strings.Contains(rec.Body.String(), `"NOT_FOUND"`) {
+			t.Errorf("empty User-Agent should use API JSON default, got: %s", rec.Body.String())
+		}
+	})
+
 	t.Run("api path with .txt suffix stays text", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/nonexistent.txt", nil)
 		req.Header.Set("Accept", jsonMediaType)

@@ -1232,7 +1232,7 @@
     "i2p_note": "使用 I2P 可通过将连接路由经过 I2P 网络提供额外的隐私保护。Eepsite 通过 http:// 提供服务——I2P 隧道提供传输层加密，因此不使用 TLS 证书。",
     "formats_heading": "API 格式",
     "formats_plain_label": "纯文本",
-    "formats_plain_desc": "curl/wget/CLI 用户代理及空 User-Agent 的默认格式",
+    "formats_plain_desc": "已识别 HTTP 工具用户代理的默认格式",
     "formats_json_label": "JSON",
     "formats_json_mid": "标头，或",
     "formats_json_suffix": "后缀",

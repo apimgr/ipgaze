@@ -876,7 +876,9 @@ func TestHealthzHandler_FrontendNegotiation(t *testing.T) {
 		{"txt path", "/healthz.txt", "", "Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0", "text/plain"},
 		{"our cli", "/healthz", "", "ipgaze-cli/1.0", "application/json"},
 		{"curl", "/healthz", "", "curl/8.5.0", "text/plain"},
-		{"empty UA", "/healthz", "", "", "text/plain"},
+		{"empty UA defaults to HTML", "/healthz", "", "", "text/html"},
+		{"unsupported Accept with curl uses text fallback", "/healthz", "application/jsonp", "curl/8.5.0", "text/plain"},
+		{"zero quality JSON with browser defaults to HTML", "/healthz", "application/json;q=0", "Mozilla/5.0", "text/html"},
 		{"accept json", "/healthz", "application/json", "", "application/json"},
 		{"explicit html beats CLI detection", "/healthz", "text/html", "ipgaze-cli/1.0", "text/html"},
 		{"explicit text beats CLI detection", "/healthz", "text/plain", "ipgaze-cli/1.0", "text/plain"},
@@ -1111,9 +1113,8 @@ func TestHealthStatusCodes_OK(t *testing.T) {
 
 // TestAPIV1HealthzHandler_JSONDefault verifies the /api/{api_version}/server/healthz
 // content-negotiation JSON default per AI.md PART 14 priority order: browsers,
-// our CLI, and Accept: application/json all receive JSON (priority 4). Only
-// .txt, Accept: text/plain, or a detected non-interactive HTTP tool (which
-// includes an empty User-Agent per AI.md's isHttpTool()) get plain text —
+// our CLI, and Accept: application/json all receive JSON. Only
+// .txt, Accept: text/plain, or a recognized non-interactive HTTP tool get plain text —
 // covered by TestAPIV1HealthzHandler_TextNegotiation.
 // The body is BARE, not enveloped: AI.md PART 13 exempts health from the PART 14
 // {"ok":...,"data":...} wrapper on every health route in every state.
@@ -1128,8 +1129,8 @@ func TestAPIV1HealthzHandler_JSONDefault(t *testing.T) {
 		{"text/html", "text/html", ""},
 		{"application/json", "application/json", ""},
 		{"explicit JSON beats curl detection", "application/json", "curl/8.5.0"},
-		{"explicit Accept wildcard uses JSON", "*/*", "curl/8.5.0"},
 		{"browser UA", "", "Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0"},
+		{"empty User-Agent", "", ""},
 		{"our client UA gets JSON", "", "ipgaze-cli/1.0"},
 	}
 
@@ -1216,8 +1217,7 @@ func TestUnversionedAPIHealthzNegotiation(t *testing.T) {
 // API healthz route per the AI.md PART 14 priority order: .txt extension, an
 // Accept: text/plain header, or a detected non-interactive HTTP tool — the full
 // isHttpTool() list (curl/wget/httpie/libcurl/python-requests/go-http-client/
-// axios/node-fetch) plus an empty User-Agent, which AI.md's isHttpTool() also
-// treats as a non-interactive tool.
+// axios/node-fetch). An empty User-Agent follows the default JSON behavior.
 func TestAPIV1HealthzHandler_TextNegotiation(t *testing.T) {
 	h := newTestHandler()
 
@@ -1230,6 +1230,7 @@ func TestAPIV1HealthzHandler_TextNegotiation(t *testing.T) {
 		{".txt extension", "/api/v1/server/healthz.txt", "", ""},
 		{".txt overrides JSON Accept", "/api/v1/server/healthz.txt", "application/json", "curl/8.5.0"},
 		{"accept text/plain", "/api/v1/server/healthz", "text/plain", ""},
+		{"wildcard Accept is unsupported and curl gets text", "/api/v1/server/healthz", "*/*", "curl/8.5.0"},
 		{"curl user-agent", "/api/v1/server/healthz", "", "curl/8.5.0"},
 		{"wget user-agent", "/api/v1/server/healthz", "", "Wget/1.21.4"},
 		{"httpie user-agent", "/api/v1/server/healthz", "", "HTTPie/3.2.2"},
@@ -1238,7 +1239,6 @@ func TestAPIV1HealthzHandler_TextNegotiation(t *testing.T) {
 		{"go-http-client user-agent", "/api/v1/server/healthz", "", "Go-http-client/1.1"},
 		{"axios user-agent", "/api/v1/server/healthz", "", "axios/1.6.0"},
 		{"node-fetch user-agent", "/api/v1/server/healthz", "", "node-fetch/3.3.0"},
-		{"empty user-agent", "/api/v1/server/healthz", "", ""},
 	}
 
 	for _, tt := range tests {

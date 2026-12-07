@@ -77,9 +77,7 @@ func (b *bufferedResponseWriter) WriteHeader(status int) { b.status = status }
 // and unknown clients are treated as browsers.
 func (h *PagesHandler) renderNegotiated(w http.ResponseWriter, r *http.Request, page string, data interface{}, apiData interface{}) {
 	ua := r.Header.Get("User-Agent")
-	accept := r.Header.Get("Accept")
-
-	if strings.Contains(accept, "application/json") {
+	if httputil.AcceptsMediaType(r.Header, jsonMediaType) {
 		payload := apiData
 		if payload == nil {
 			payload = data
@@ -88,8 +86,8 @@ func (h *PagesHandler) renderNegotiated(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	explicitHTML := strings.Contains(accept, "text/html")
-	wantsText := strings.Contains(accept, "text/plain") && !explicitHTML
+	explicitHTML := httputil.AcceptsMediaType(r.Header, "text/html")
+	wantsText := httputil.AcceptsMediaType(r.Header, textMediaType) && !explicitHTML
 	if !wantsText && !explicitHTML && httputil.IsOurCliClient(ua) {
 		payload := apiData
 		if payload == nil {
@@ -143,18 +141,14 @@ func (h *PagesHandler) renderNegotiated(w http.ResponseWriter, r *http.Request, 
 // writeHandlerFallback guarantees a response when a page template cannot be
 // rendered, without relying on the template system that just failed.
 func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, msg string, plain bool) {
-	accept := r.Header.Get("Accept")
 	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
-	apiWantsText := strings.HasSuffix(r.URL.Path, ".txt") ||
-		strings.Contains(accept, "text/plain") ||
-		(strings.TrimSpace(accept) == "" && httputil.IsNonInteractiveClient(r.Header.Get("User-Agent")))
-	apiTxt := isAPI && strings.HasSuffix(r.URL.Path, ".txt")
-	if (strings.Contains(accept, "application/json") && !apiTxt) || (isAPI && !apiWantsText) {
-		body, err := json.Marshal(struct {
+	apiWantsText := isAPI && httputil.APIResponseIsText(r.Header, r.URL.Path, r.Header.Get("User-Agent"))
+	if isAPI && !apiWantsText || !isAPI && httputil.AcceptsMediaType(r.Header, jsonMediaType) {
+		body, err := json.MarshalIndent(struct {
 			OK      bool   `json:"ok"`
 			Error   string `json:"error"`
 			Message string `json:"message"`
-		}{false, ErrorCodeForStatus(status), msg})
+		}{false, ErrorCodeForStatus(status), msg}, "", "  ")
 		if err == nil {
 			w.Header().Set("Content-Type", jsonMediaType)
 			w.WriteHeader(status)
@@ -162,11 +156,11 @@ func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, ms
 			return
 		}
 	}
-	if !isAPI && strings.Contains(accept, "text/html") {
+	if !isAPI && httputil.AcceptsMediaType(r.Header, "text/html") {
 		WriteErrorHTML(w, r, status, msg)
 		return
 	}
-	if apiWantsText || plain || strings.Contains(accept, "text/plain") || (strings.TrimSpace(accept) == "" && httputil.IsNonInteractiveClient(r.Header.Get("User-Agent"))) {
+	if apiWantsText || plain || !isAPI && httputil.FrontendResponseType(r.Header, r.Header.Get("User-Agent")) == "text" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(msg + "\n"))
@@ -277,13 +271,11 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 	if msg == "" {
 		msg = ErrorMessageForStatus(r, code)
 	}
-	ua := r.Header.Get("User-Agent")
-
 	// API clients and our own CLI get the canonical JSON error envelope
 	// (AI.md PART 9 "{"ok": false, "error": "CODE", "message": "..."}").
-	wantsJSON := strings.Contains(r.Header.Get("Accept"), jsonMediaType) ||
-		httputil.IsOurCliClient(ua) ||
-		strings.HasPrefix(r.URL.Path, "/api/")
+	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
+	wantsJSON := isAPI && !httputil.APIResponseIsText(r.Header, r.URL.Path, r.Header.Get("User-Agent")) ||
+		!isAPI && httputil.FrontendResponseType(r.Header, r.Header.Get("User-Agent")) == "json"
 	if wantsJSON {
 		body, err := json.MarshalIndent(struct {
 			OK      bool   `json:"ok"`
@@ -299,7 +291,7 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 	}
 
 	// Browsers (graphical and text alike) get the themed error page.
-	if !wantsJSON && !httputil.IsNonInteractiveClient(ua) && h.Render != nil {
+	if !wantsJSON && httputil.FrontendResponseType(r.Header, r.Header.Get("User-Agent")) == "html" && h.Render != nil {
 		data := h.NewPageData(r)
 		data.Code = code
 		data.Title = http.StatusText(code)

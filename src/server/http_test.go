@@ -494,7 +494,7 @@ func TestCLIHandlers(t *testing.T) {
 		{"/country-iso", "EB\n", 200, "", ""},
 		{"/coordinates", "63.416667,10.416667\n", 200, "", ""},
 		{"/city", "Bornyasherk\n", 200, "", ""},
-		{"/foo", "Not found", 404, "", ""},
+		{"/foo", "Not found", 404, "curl/8.5.0", ""},
 		{"/asn", "AS59795\n", 200, "", ""},
 		{"/asn-org", "Hosting4Real\n", 200, "", ""},
 	}
@@ -522,19 +522,20 @@ func TestDisabledHandlers(t *testing.T) {
 	s := httptest.NewServer(server.Handler())
 
 	var tests = []struct {
-		url    string
-		out    string
-		status int
+		url       string
+		out       string
+		status    int
+		userAgent string
 	}{
-		{s.URL + "/port/1337", "Not found", 404},
-		{s.URL + "/country", "Not found", 404},
-		{s.URL + "/country-iso", "Not found", 404},
-		{s.URL + "/city", "Not found", 404},
-		{s.URL + "/json", "{\n  \"ip\": \"127.0.0.1\",\n  \"ip_decimal\": 2130706433\n}\n", 200},
+		{s.URL + "/port/1337", "Not found", 404, "curl/8.5.0"},
+		{s.URL + "/country", "Not found", 404, "curl/8.5.0"},
+		{s.URL + "/country-iso", "Not found", 404, "curl/8.5.0"},
+		{s.URL + "/city", "Not found", 404, "curl/8.5.0"},
+		{s.URL + "/json", "{\n  \"ip\": \"127.0.0.1\",\n  \"ip_decimal\": 2130706433\n}\n", 200, ""},
 	}
 
 	for _, tt := range tests {
-		out, status, err := httpGet(tt.url, "", "")
+		out, status, err := httpGet(tt.url, "", tt.userAgent)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -608,9 +609,8 @@ func TestHealthzHandler(t *testing.T) {
 		t.Errorf("Expected mode 'development', got %q", health.Mode)
 	}
 
-	// Test /api/v1/server/healthz (JSON by default per PART 14 with a non-tool UA;
-	// AI.md's isHttpTool() treats an empty User-Agent as a non-interactive tool,
-	// so a real client UA is used here to hit the JSON default branch)
+	// Test /api/v1/server/healthz JSON default per PART 14. An empty User-Agent
+	// does not identify an HTTP tool, so it follows the JSON default branch.
 	out, status, err = httpGet(s.URL+"/api/v1/server/healthz", "", "ipgaze-cli/1.0")
 	if err != nil {
 		t.Fatal(err)
@@ -833,7 +833,7 @@ func TestDetectClientType(t *testing.T) {
 		{"Go-http-client/2.0", "text"},
 		{"ddclient/3.8.3", "text"},
 		{"Mikrotik/6.x Fetch", "text"},
-		{"", "text"},
+		{"", "html"},
 		{"ipgaze-cli/1.2.3", "json"},
 		{"Lynx/2.9.0dev.10 libwww-FM/2.14", "html"},
 		{"w3m/0.5.3+git20230121", "html"},
@@ -868,10 +868,14 @@ func TestAPIResponseFormatAcceptPriority(t *testing.T) {
 	tests := []struct{ path, accept, ua, want string }{
 		{"/api/v1/ip", "", "curl/8.5.0", "text"},
 		{"/api/v1/ip", "application/json", "curl/8.5.0", "json"},
-		{"/api/v1/ip", "*/*", "curl/8.5.0", "json"},
+		{"/api/v1/ip", "*/*", "curl/8.5.0", "text"},
+		{"/api/v1/ip", "application/jsonp", "curl/8.5.0", "text"},
+		{"/api/v1/ip", "application/json;q=0", "curl/8.5.0", "text"},
+		{"/api/v1/ip", "application/json; charset=utf-8", "curl/8.5.0", "json"},
 		{"/api/v1/ip", "text/plain", "Mozilla/5.0", "text"},
 		{"/api/v1/ip.txt", "application/json", "curl/8.5.0", "text"},
 		{"/api/v1/ip", "", "ipgaze-cli/1.0", "json"},
+		{"/api/v1/ip", "", "", "json"},
 	}
 	for _, tt := range tests {
 		r := httptest.NewRequest(http.MethodGet, tt.path, nil)

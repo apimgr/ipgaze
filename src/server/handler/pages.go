@@ -29,6 +29,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/apimgr/ipgaze/src/common/httputil"
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/urlutil"
 	"github.com/apimgr/ipgaze/src/config"
@@ -3006,7 +3007,7 @@ func (h *PagesHandler) ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		Secure:   isSecurePreferenceRequest(r, h.Trust),
 	})
 	// Browser form submissions use PRG; API clients receive an empty success response.
-	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+	if httputil.AcceptsMediaType(r.Header, "text/html") {
 		ref := safeRedirectTarget(r, r.Referer())
 		http.Redirect(w, r, ref, http.StatusSeeOther)
 		return
@@ -3032,7 +3033,7 @@ func (h *PagesHandler) CCPAHandler(w http.ResponseWriter, r *http.Request) {
 		optedOut = "true"
 	}
 	setCCPAOptOutCookie(w, r, h.Trust, optedOut == "true")
-	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+	if httputil.AcceptsMediaType(r.Header, "text/html") {
 		ref := safeRedirectTarget(r, r.Referer())
 		http.Redirect(w, r, ref, http.StatusSeeOther)
 		return
@@ -3793,8 +3794,10 @@ func containsPreference(values []string, target string) bool {
 func (h *PagesHandler) ServerPreferencesSyncHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	export := h.buildPreferencesExport(r)
-	accept := r.Header.Get("Accept")
-	if r.Method == http.MethodGet && strings.Contains(accept, "text/plain") && !strings.Contains(accept, "text/html") && !strings.Contains(accept, "application/json") {
+	if r.Method == http.MethodGet &&
+		!httputil.AcceptsMediaType(r.Header, "application/json") &&
+		!httputil.AcceptsMediaType(r.Header, "text/html") &&
+		httputil.AcceptsMediaType(r.Header, "text/plain") {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "URL: %s\nCode: %s\n", export.URL, export.Code)
 		return
@@ -3957,7 +3960,7 @@ func (h *PagesHandler) DismissAnnouncementHandler(w http.ResponseWriter, r *http
 	})
 	// PRG redirect for no-JS browser form submissions (Accept: text/html).
 	// JS fetch does not set text/html in Accept, so it receives 204 and handles the UI update.
-	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+	if httputil.AcceptsMediaType(r.Header, "text/html") {
 		ref := safeRedirectTarget(r, r.Referer())
 		http.Redirect(w, r, ref, http.StatusSeeOther)
 		return

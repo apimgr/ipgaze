@@ -38,6 +38,10 @@ func TestRenderNegotiatedAcceptAndClientPriority(t *testing.T) {
 		name, accept, ua, contentType string
 	}{
 		{"explicit JSON overrides curl", "application/json", "curl/8.5.0", "application/json"},
+		{"parameterized JSON overrides curl", "Application/JSON; charset=utf-8", "curl/8.5.0", "application/json"},
+		{"JSON beats HTML and text", "text/plain, text/html, application/json", "custom-agent/1.0", "application/json"},
+		{"JSON substring is unsupported", "application/jsonp", "custom-agent/1.0", "text/html; charset=utf-8"},
+		{"zero quality falls through to client detection", "application/json;q=0", "curl/8.5.0", "text/plain; charset=utf-8"},
 		{"explicit HTML overrides CLI", "text/html", "ipgaze-cli/1.0", "text/html; charset=utf-8"},
 		{"explicit text overrides CLI", "text/plain", "ipgaze-cli/1.0", "text/plain; charset=utf-8"},
 		{"curl defaults to text", "", "curl/8.5.0", "text/plain; charset=utf-8"},
@@ -60,5 +64,20 @@ func TestRenderNegotiatedAcceptAndClientPriority(t *testing.T) {
 				t.Errorf("HTML response body missing page: %s", w.Body.String())
 			}
 		})
+	}
+}
+
+func TestWriteHandlerFallbackFormatsJSON(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/missing", nil)
+	r.Header.Set("Accept", "application/json; charset=utf-8")
+	w := httptest.NewRecorder()
+
+	writeHandlerFallback(w, r, http.StatusInternalServerError, "failed", false)
+
+	if got := w.Header().Get("Content-Type"); got != jsonMediaType {
+		t.Fatalf("Content-Type = %q, want %q", got, jsonMediaType)
+	}
+	if got, want := w.Body.String(), "{\n  \"ok\": false,\n  \"error\": \"SERVER_ERROR\",\n  \"message\": \"failed\"\n}\n"; got != want {
+		t.Errorf("JSON fallback body = %q, want %q", got, want)
 	}
 }

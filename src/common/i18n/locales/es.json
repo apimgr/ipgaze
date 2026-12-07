@@ -1247,7 +1247,7 @@
     "i2p_note": "Usar I2P proporciona privacidad adicional al enrutar tu conexión a través de la red I2P. Los eepsites se sirven por http:// — el túnel de I2P proporciona el cifrado de transporte, por lo que no se usa ningún certificado TLS.",
     "formats_heading": "Formatos de la API",
     "formats_plain_label": "Texto plano",
-    "formats_plain_desc": "predeterminado para user-agents de curl/wget/CLI y User-Agent vacío",
+    "formats_plain_desc": "predeterminado para user-agents de herramientas HTTP reconocidas",
     "formats_json_label": "JSON",
     "formats_json_mid": "encabezado, o",
     "formats_json_suffix": "sufijo",

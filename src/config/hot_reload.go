@@ -161,6 +161,7 @@ func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig,
 	if err := validateOperatorSecurityConfig(cfg); err != nil {
 		return nil, configValidationError(path, err)
 	}
+	logInvalidOperatorToken(cfg)
 	validateConfig(cfg)
 	secretsUnreadable.Store(secretsParseFailed.Load())
 	return cfg, nil
