@@ -36,6 +36,24 @@ func TestHeadDoesNotConsumeOwnerTokenViewCookie(t *testing.T) {
 	}
 }
 
+func TestPrimaryBearerAuthInternalFailureUsesServerErrorCode(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/tokens", nil)
+	response := httptest.NewRecorder()
+
+	writePrimaryBearerAuthError(response, request, errors.New("database unavailable"))
+
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+	var envelope APIResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if envelope.Error != "SERVER_ERROR" {
+		t.Errorf("error code = %q, want SERVER_ERROR", envelope.Error)
+	}
+}
+
 func TestLinkedTokenRevealRendersOnlyItsLinkedCard(t *testing.T) {
 	database, err := db.OpenSQLite(":memory:")
 	if err != nil {

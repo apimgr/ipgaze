@@ -77,7 +77,7 @@ func sendAPIResponse(w http.ResponseWriter, status int, resp *APIResponse) {
 	b, err := json.MarshalIndent(resp, "", "  ")
 	if err != nil {
 		// Fallback: write a minimal error body; headers already sent so status is fixed.
-		w.Write([]byte("{\n  \"ok\": false,\n  \"error\": \"INTERNAL_ERROR\",\n  \"message\": \"failed to encode response\"\n}\n")) //nolint:errcheck
+		w.Write([]byte("{\n  \"ok\": false,\n  \"error\": \"SERVER_ERROR\",\n  \"message\": \"failed to encode response\"\n}\n")) //nolint:errcheck
 		return
 	}
 	w.Write(b)            //nolint:errcheck
