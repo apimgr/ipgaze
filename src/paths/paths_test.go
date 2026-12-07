@@ -336,6 +336,57 @@ func TestEnsureDirectories_CreatesAll(t *testing.T) {
 	}
 }
 
+func TestEnsureDirectoriesDefersBackupWriteProbe(t *testing.T) {
+	base := newTempProjectDir(t)
+	backupDir := filepath.Join(base, "backup")
+	probeDir := filepath.Join(backupDir, ".write-test")
+	if err := os.MkdirAll(probeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	dirs := Directories{
+		Config:   filepath.Join(base, "config"),
+		Data:     filepath.Join(base, "data"),
+		Logs:     filepath.Join(base, "logs"),
+		Cache:    filepath.Join(base, "cache"),
+		SSL:      filepath.Join(base, "ssl"),
+		Security: filepath.Join(base, "security"),
+		DB:       filepath.Join(base, "db"),
+		Backup:   backupDir,
+	}
+	if err := EnsureDirectories(dirs); err != nil {
+		t.Fatalf("EnsureDirectories() rejected an unwritable backup target: %v", err)
+	}
+	if info, err := os.Stat(probeDir); err != nil || !info.IsDir() {
+		t.Fatalf("backup probe sentinel was changed or removed: info=%v, err=%v", info, err)
+	}
+}
+
+func TestEnsureDirectoriesBackupCreationFailureIsNonFatal(t *testing.T) {
+	base := newTempProjectDir(t)
+	backupPath := filepath.Join(base, "backup-blocker")
+	if err := os.WriteFile(backupPath, []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dirs := Directories{
+		Config:   filepath.Join(base, "config"),
+		Data:     filepath.Join(base, "data"),
+		Logs:     filepath.Join(base, "logs"),
+		Cache:    filepath.Join(base, "cache"),
+		SSL:      filepath.Join(base, "ssl"),
+		Security: filepath.Join(base, "security"),
+		DB:       filepath.Join(base, "db"),
+		Backup:   backupPath,
+	}
+	if err := EnsureDirectories(dirs); err != nil {
+		t.Fatalf("EnsureDirectories() failed because backup path could not be created: %v", err)
+	}
+	if info, err := os.Stat(backupPath); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("backup blocker changed: info=%v, err=%v", info, err)
+	}
+}
+
 func TestEnsureDirectories_EmptyPIDSkipped(t *testing.T) {
 	base := newTempProjectDir(t)
 

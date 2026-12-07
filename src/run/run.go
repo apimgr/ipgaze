@@ -954,6 +954,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		log.Printf("Dropped privileges to user %s", projectName)
 	}
+	backupServiceUser := projectName
+	if current, err := user.Current(); err == nil && strings.TrimSpace(current.Username) != "" {
+		backupServiceUser = current.Username
+	}
+	if err := checkBackupDirectoryWritable(resolvedBackupDir, backupServiceUser); err != nil {
+		log.Printf("ERROR: %v", err)
+	}
 	if torAvailable && !schedulerServerAlreadyRunning {
 		torMgr.StartAsync()
 		log.Println("Tor hidden service starting (bootstrap runs in the background)")
@@ -1774,8 +1781,24 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				}
 
 				backupDir := resolvedBackupDir
-				if err := os.MkdirAll(backupDir, 0o755); err != nil {
-					return fmt.Errorf("backup_daily: create dir: %w", err)
+				reportBackupFailure := func(err error) {
+					if logMgr != nil {
+						logMgr.WriteAuditEvent("", "backup.failed", "backup", "error", "failure", "", map[string]any{
+							"error": err.Error(),
+						})
+					}
+					if notifyBackupFailed(cfg, emailMgr, projectName, err) {
+						markCriticalTaskEmail("backup_daily")
+					}
+				}
+				if err := os.MkdirAll(backupDir, backupDirectoryMode(paths.StartedElevated())); err != nil {
+					probeErr := backupDirectoryDiagnostic(backupDir, backupServiceUser, nil, err)
+					reportBackupFailure(probeErr)
+					return fmt.Errorf("backup_daily: %w", probeErr)
+				}
+				if err := checkBackupDirectoryWritable(backupDir, backupServiceUser); err != nil {
+					reportBackupFailure(err)
+					return fmt.Errorf("backup_daily: %w", err)
 				}
 				applyBackupRetention(backupDir, cfg.Server.Backup.Retention, logMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
 

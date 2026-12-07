@@ -732,13 +732,28 @@ func EnsureDirectories(dirs Directories) error {
 	if dirs.PID != "" {
 		dirsToCreate = append(dirsToCreate, filepath.Dir(dirs.PID))
 	}
+	backupIsRequiredElsewhere := false
+	for _, other := range []string{dirs.Config, dirs.Data, dirs.Logs, dirs.Cache, dirs.SSL, dirs.Security, dirs.DB} {
+		if other != "" && filepath.Clean(other) == filepath.Clean(dirs.Backup) {
+			backupIsRequiredElsewhere = true
+			break
+		}
+	}
 	for _, dir := range dirsToCreate {
 		if dir != "" {
 			perm := dirPermFor(isRoot)
 			if filepath.Clean(dir) == filepath.Clean(dirs.SSL) || filepath.Clean(dir) == filepath.Clean(dirs.Security) {
 				perm = 0o700
 			}
-			if err := ensureDirWithMode(dir, perm); err != nil {
+			verifyWritable := true
+			backupOnly := filepath.Clean(dir) == filepath.Clean(dirs.Backup) && !backupIsRequiredElsewhere
+			if backupOnly {
+				verifyWritable = false
+			}
+			if err := ensureDirWithMode(dir, perm, verifyWritable); err != nil {
+				if backupOnly {
+					continue
+				}
 				return err
 			}
 		}
@@ -761,10 +776,10 @@ func ensureSharedRoot(path string) error {
 // writable by creating, writing, and removing a probe file. Creation of a new
 // directory is logged at INFO level.
 func EnsureDir(path string, isRoot bool) error {
-	return ensureDirWithMode(path, dirPermFor(isRoot))
+	return ensureDirWithMode(path, dirPermFor(isRoot), true)
 }
 
-func ensureDirWithMode(path string, perm os.FileMode) error {
+func ensureDirWithMode(path string, perm os.FileMode, verifyWritable bool) error {
 	info, statErr := os.Stat(path)
 	missing := os.IsNotExist(statErr)
 	if statErr != nil && !missing {
@@ -794,12 +809,14 @@ func ensureDirWithMode(path string, perm os.FileMode) error {
 		log.Printf("INFO: repaired directory permissions %s (mode %#o -> %#o)", path, oldMode, perm)
 	}
 
-	testFile := filepath.Join(path, ".write-test")
-	if err := os.WriteFile(testFile, []byte{}, 0o600); err != nil {
-		return fmt.Errorf("directory %s is not writable: %w", path, err)
-	}
-	if err := os.Remove(testFile); err != nil {
-		return fmt.Errorf("directory %s write probe cleanup failed: %w", path, err)
+	if verifyWritable {
+		testFile := filepath.Join(path, ".write-test")
+		if err := os.WriteFile(testFile, []byte{}, 0o600); err != nil {
+			return fmt.Errorf("directory %s is not writable: %w", path, err)
+		}
+		if err := os.Remove(testFile); err != nil {
+			return fmt.Errorf("directory %s write probe cleanup failed: %w", path, err)
+		}
 	}
 
 	return nil
