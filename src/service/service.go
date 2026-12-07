@@ -624,9 +624,7 @@ func (s *Service) Restart() error {
 		s.Stop() //nolint:errcheck
 		return s.Start()
 	case ServiceWindows:
-		// Stop errors are non-fatal; best-effort before restart.
-		exec.Command("sc.exe", "stop", appName).Run() //nolint:errcheck
-		return exec.Command("sc.exe", "start", appName).Run()
+		return restartWindowsService()
 	case ServiceBSDRC:
 		return exec.Command("service", appName, "restart").Run()
 	default:

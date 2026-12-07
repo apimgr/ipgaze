@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/paths"
 	"golang.org/x/sys/windows"
@@ -22,6 +23,71 @@ const windowsServiceDisplayName = "IPGaze API"
 func IsRunningAsService() bool {
 	isService, err := svc.IsWindowsService()
 	return err == nil && isService
+}
+
+func restartWindowsService() error {
+	manager, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("connect to Windows Service Control Manager: %w", err)
+	}
+	defer manager.Disconnect()
+
+	service, err := manager.OpenService(appName)
+	if err != nil {
+		return fmt.Errorf("open Windows service %s: %w", appName, err)
+	}
+	defer service.Close()
+
+	return restartWindowsServiceWith(service.Query, func() error {
+		_, err := service.Control(svc.Stop)
+		return err
+	}, func() error {
+		return service.Start()
+	}, 60*time.Second, 250*time.Millisecond)
+}
+
+func restartWindowsServiceWith(query func() (svc.Status, error), stop, start func() error, timeout, interval time.Duration) error {
+	status, err := query()
+	if err != nil {
+		return fmt.Errorf("query Windows service state: %w", err)
+	}
+	if status.State != svc.Stopped {
+		if err := stop(); err != nil {
+			return fmt.Errorf("stop Windows service: %w", err)
+		}
+		if err := waitWindowsServiceState(query, svc.Stopped, timeout, interval); err != nil {
+			return fmt.Errorf("wait for Windows service to stop: %w", err)
+		}
+	}
+	if err := start(); err != nil {
+		return fmt.Errorf("start Windows service: %w", err)
+	}
+	if err := waitWindowsServiceState(query, svc.Running, timeout, interval); err != nil {
+		return fmt.Errorf("wait for Windows service to start: %w", err)
+	}
+	return nil
+}
+
+func waitWindowsServiceState(query func() (svc.Status, error), target svc.State, timeout, interval time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		status, err := query()
+		if err != nil {
+			return err
+		}
+		if status.State == target {
+			return nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("service did not reach state %d before timeout", target)
+		}
+		wait := interval
+		if wait > remaining {
+			wait = remaining
+		}
+		time.Sleep(wait)
+	}
 }
 
 func refreshWindowsDefinition() error {

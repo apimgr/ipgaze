@@ -3,6 +3,7 @@
 package service
 
 import (
+	"errors"
 	"os"
 
 	"github.com/apimgr/ipgaze/src/paths"
@@ -25,3 +26,7 @@ func IsRunningAsService() bool {
 func prepareServiceDirectories(paths.Directories, string) error { return nil }
 
 func refreshWindowsDefinition() error { return nil }
+
+func restartWindowsService() error {
+	return errors.New("windows service restart is unavailable on this platform")
+}

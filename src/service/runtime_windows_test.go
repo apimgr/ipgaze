@@ -3,10 +3,50 @@
 package service
 
 import (
+	"errors"
 	"testing"
+	"time"
 
+	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
+
+func TestRestartWindowsServiceWaitsForSCMTransitions(t *testing.T) {
+	states := []svc.State{svc.Running, svc.StopPending, svc.Stopped, svc.StartPending, svc.Running}
+	queries := 0
+	query := func() (svc.Status, error) {
+		state := states[queries]
+		queries++
+		return svc.Status{State: state}, nil
+	}
+	stopped := false
+	started := false
+	stop := func() error {
+		stopped = true
+		return nil
+	}
+	start := func() error {
+		started = true
+		return nil
+	}
+
+	if err := restartWindowsServiceWith(query, stop, start, time.Second, time.Millisecond); err != nil {
+		t.Fatalf("restartWindowsServiceWith() error = %v", err)
+	}
+	if !stopped || !started || queries != len(states) {
+		t.Fatalf("restart transitions = stopped:%t started:%t queries:%d; want both actions and %d queries", stopped, started, queries, len(states))
+	}
+}
+
+func TestRestartWindowsServicePropagatesStopFailure(t *testing.T) {
+	wantErr := errors.New("SCM stop failed")
+	query := func() (svc.Status, error) { return svc.Status{State: svc.Running}, nil }
+	stop := func() error { return wantErr }
+	start := func() error { t.Fatal("service started after stop failed"); return nil }
+	if err := restartWindowsServiceWith(query, stop, start, time.Second, time.Millisecond); !errors.Is(err, wantErr) {
+		t.Fatalf("restartWindowsServiceWith() error = %v, want %v", err, wantErr)
+	}
+}
 
 func TestWindowsServiceConfigNeedsUpdate(t *testing.T) {
 	current := mgr.Config{
