@@ -43,7 +43,7 @@ repository:        https://github.com/apimgr/ipgaze
 - TCP port reachability testing
 - Remote libSQL deployments serve reads and writes from a local SQLite mirror during outages, journal offline writes, and reconcile them against remote row baselines after reconnection; remote values win conflicts. Outage and recovery transitions are logged and audited, reflected in health status, and emailed to the operator when notifications are enabled
 - Automatic maintenance that keeps lookup data, threat data, certificates, tokens, logs, backups, and service health current
-- Integrity-checked self-updates retain the prior binary until the replacement passes local readiness; a failed startup restores the prior version and alerts the operator
+- Integrity-checked self-updates retain the prior binary until the replacement passes local readiness; Windows service updates use an elevated updater to coordinate the SCM restart, and a failed startup restores the prior version and alerts the operator
 - Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available
 - IPv4/IPv6 allowlists and permanent blocks, with temporary protections against request floods and optional security alerts
 - IP/domain threat intelligence that informs request protection

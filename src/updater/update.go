@@ -209,11 +209,32 @@ func CheckForScheduledUpdate(ctx context.Context, currentVersion, branch string,
 // DoUpdate downloads and verifies the release, then records readiness state
 // before atomically replacing the installed executable. The caller restarts it.
 func DoUpdate(ctx context.Context, release *Release, dataDir, currentVersion string) (retErr error) {
+	return doUpdate(ctx, release, dataDir, currentVersion, nil)
+}
+
+// DoUpdateWithService stops, replaces, restarts, and supervises a service
+// installation through the supplied service manager operations.
+func DoUpdateWithService(ctx context.Context, release *Release, dataDir, currentVersion string, stopService, startService func() error) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("service-managed manual update workflow is only available on Windows")
+	}
+	if stopService == nil || startService == nil {
+		return errors.New("service update requires stop and start operations")
+	}
+	return doUpdate(ctx, release, dataDir, currentVersion, &manualUpdateService{stop: stopService, start: startService})
+}
+
+type manualUpdateService struct {
+	stop  func() error
+	start func() error
+}
+
+func doUpdate(ctx context.Context, release *Release, dataDir, currentVersion string, service *manualUpdateService) (retErr error) {
 	currentPath, err := executablePath()
 	if err != nil {
 		return fmt.Errorf("cannot resolve executable path: %w", err)
 	}
-	if err := validateManualUpdateTarget(currentPath); err != nil {
+	if err := validateManualUpdateTargetWithService(currentPath, service != nil); err != nil {
 		return fmt.Errorf("validate manual update target: %w", err)
 	}
 
@@ -321,6 +342,11 @@ func DoUpdate(ctx context.Context, release *Release, dataDir, currentVersion str
 		return err
 	}
 	attemptedVersion := strings.TrimPrefix(release.TagName, "v")
+	if service != nil {
+		return installManualUpdateWithService(dataDir, currentPath, currentVersion, attemptedVersion, func() error {
+			return replaceBinaryWithService(currentPath, replacementPath, true)
+		}, service.stop, service.start)
+	}
 	if err := preparePendingUpdateAttempt(dataDir, currentPath, currentVersion, attemptedVersion); err != nil {
 		return fmt.Errorf("prepare update attempt: %w", err)
 	}
@@ -621,7 +647,58 @@ func SuperviseManualUpdate(dataDir, version string, stopService, startService fu
 	return superviseManualUpdateAt(dataDir, currentPath, version, 90*time.Second, 250*time.Millisecond, stopService, startService)
 }
 
+func installManualUpdateWithService(dataDir, currentPath, previousVersion, attemptedVersion string, replace, stopService, startService func() error) error {
+	return installManualUpdateWithServiceAt(dataDir, currentPath, previousVersion, attemptedVersion, 90*time.Second, 250*time.Millisecond, replace, stopService, startService)
+}
+
+func installManualUpdateWithServiceAt(dataDir, currentPath, previousVersion, attemptedVersion string, timeout, interval time.Duration, replace, stopService, startService func() error) error {
+	if replace == nil || stopService == nil || startService == nil {
+		return errors.New("manual service update requires replace, stop, and start operations")
+	}
+	if err := preparePendingUpdateAttempt(dataDir, currentPath, previousVersion, attemptedVersion); err != nil {
+		return fmt.Errorf("prepare manual service update: %w", err)
+	}
+	if err := stopService(); err != nil {
+		cleanupErr := clearPendingUpdateAttempt(dataDir, currentPath, attemptedVersion)
+		return errors.Join(fmt.Errorf("stop service before update: %w", err), cleanupErr)
+	}
+	if err := replace(); err != nil {
+		_, rollbackErr := rollbackPendingUpdateAtWithService(dataDir, currentPath, pendingUpdate{
+			PreviousVersion: previousVersion, AttemptedVersion: attemptedVersion, InstallPath: currentPath,
+		}, true)
+		var startErr error
+		if rollbackErr == nil {
+			startErr = startService()
+		}
+		return errors.Join(fmt.Errorf("replace installed executable: %w", err), rollbackErr, startErr)
+	}
+	if err := startService(); err != nil {
+		stopErr := stopService()
+		pending := pendingUpdate{
+			PreviousVersion: previousVersion, AttemptedVersion: attemptedVersion, InstallPath: currentPath,
+		}
+		if stopErr != nil {
+			rollbackErr := writeUpdateRollback(dataDir, failedUpdateRollback(pending, "service_stop_failed"))
+			return errors.Join(fmt.Errorf("start updated service: %w", err), fmt.Errorf("stop failed service before rollback: %w", stopErr), rollbackErr)
+		}
+		_, rollbackErr := rollbackPendingUpdateAtWithService(dataDir, currentPath, pending, true)
+		if rollbackErr != nil {
+			return errors.Join(fmt.Errorf("start updated service: %w", err), rollbackErr)
+		}
+		if startErr := startService(); startErr != nil {
+			rollbackErr = writeUpdateRollback(dataDir, failedUpdateRollback(pending, "service_restart_failed"))
+			return errors.Join(fmt.Errorf("start updated service: %w", err), fmt.Errorf("start restored service: %w", startErr), rollbackErr)
+		}
+		return errors.Join(fmt.Errorf("start updated service: %w", err), rollbackErr)
+	}
+	return superviseManualUpdateAtWithService(dataDir, currentPath, attemptedVersion, timeout, interval, stopService, startService, true)
+}
+
 func superviseManualUpdateAt(dataDir, currentPath, version string, timeout, interval time.Duration, stopService, startService func() error) error {
+	return superviseManualUpdateAtWithService(dataDir, currentPath, version, timeout, interval, stopService, startService, false)
+}
+
+func superviseManualUpdateAtWithService(dataDir, currentPath, version string, timeout, interval time.Duration, stopService, startService func() error, windowsService bool) error {
 	if stopService == nil || startService == nil {
 		return errors.New("manual update supervision requires service stop and start operations")
 	}
@@ -659,7 +736,7 @@ func superviseManualUpdateAt(dataDir, currentPath, version string, timeout, inte
 		}
 		return startService()
 	}
-	_, err = rollbackPendingUpdateAt(dataDir, currentPath, pending)
+	_, err = rollbackPendingUpdateAtWithService(dataDir, currentPath, pending, windowsService)
 	if err != nil {
 		return err
 	}
@@ -771,6 +848,10 @@ func recoverPendingUpdateAt(dataDir, currentPath, currentVersion string) (bool, 
 }
 
 func rollbackPendingUpdateAt(dataDir, currentPath string, pending pendingUpdate) (UpdateRollback, error) {
+	return rollbackPendingUpdateAtWithService(dataDir, currentPath, pending, false)
+}
+
+func rollbackPendingUpdateAtWithService(dataDir, currentPath string, pending pendingUpdate, windowsService bool) (UpdateRollback, error) {
 	rollback := UpdateRollback{
 		PreviousVersion:  pending.PreviousVersion,
 		AttemptedVersion: pending.AttemptedVersion,
@@ -789,7 +870,7 @@ func rollbackPendingUpdateAt(dataDir, currentPath string, pending pendingUpdate)
 	if err := copyFileAtomic(previousPath, restorePath, info.Mode().Perm()); err != nil {
 		return rollback, recordRollbackFailure(dataDir, pending, rollback, fmt.Errorf("prepare previous update binary: %w", err))
 	}
-	if err := replaceBinary(currentPath, restorePath); err != nil {
+	if err := replaceBinaryWithService(currentPath, restorePath, windowsService); err != nil {
 		return rollback, recordRollbackFailure(dataDir, pending, rollback, fmt.Errorf("restore previous update binary: %w", err))
 	}
 	if err := os.Chmod(currentPath, info.Mode().Perm()); err != nil {

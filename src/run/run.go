@@ -8916,13 +8916,24 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir string) {
 		}
 		latestVersion := strings.TrimPrefix(release.TagName, "v")
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_progress", "current", Version, "latest", latestVersion))
-		if err := updater.DoUpdate(ctx, release, dataDir, Version); err != nil {
-			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", err.Error()))
+		manager := svc.NewSystemServiceManager()
+		windowsServiceUpdate := runtime.GOOS == "windows" && svc.IsInstalled()
+		var updateErr error
+		if windowsServiceUpdate {
+			updateErr = updater.DoUpdateWithService(ctx, release, dataDir, Version, manager.Stop, manager.Start)
+		} else {
+			updateErr = updater.DoUpdate(ctx, release, dataDir, Version)
+		}
+		if updateErr != nil {
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.update_failed", "error", updateErr.Error()))
 			os.Exit(exGeneral)
+		}
+		if windowsServiceUpdate {
+			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_success", "version", latestVersion))
+			return
 		}
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_restarting"))
 		restart := updater.RestartServer
-		manager := svc.NewSystemServiceManager()
 		managedService := svc.IsRunningAsService() || svc.IsInstalled()
 		if managedService {
 			restart = manager.Restart

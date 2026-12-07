@@ -23,12 +23,16 @@ import (
 // 2. The new binary is moved into the original path.
 // 3. The .old file is scheduled for deletion on next reboot.
 func replaceBinary(currentPath, newBinaryPath string) error {
+	return replaceBinaryWithService(currentPath, newBinaryPath, false)
+}
+
+func replaceBinaryWithService(currentPath, newBinaryPath string, windowsService bool) error {
 	release, err := lockManualUpdateParents(currentPath)
 	if err != nil {
 		return fmt.Errorf("lock Windows update path: %w", err)
 	}
 	defer release()
-	if err := validateManualUpdateTarget(currentPath); err != nil {
+	if err := validateManualUpdateTargetWithService(currentPath, windowsService); err != nil {
 		return fmt.Errorf("revalidate Windows update target before replacement: %w", err)
 	}
 	oldPath := currentPath + ".old"
@@ -94,6 +98,10 @@ func lockManualUpdateParents(currentPath string) (func(), error) {
 }
 
 func validateManualUpdateTarget(currentPath string) error {
+	return validateManualUpdateTargetWithService(currentPath, false)
+}
+
+func validateManualUpdateTargetWithService(currentPath string, allowService bool) error {
 	absolute, err := filepath.Abs(currentPath)
 	if err != nil {
 		return fmt.Errorf("resolve installed executable path: %w", err)
@@ -158,7 +166,13 @@ func validateManualUpdateTarget(currentPath string) error {
 		if err := validateWindowsObjectACL(fileSecurity, serviceSID); err != nil {
 			return err
 		}
+		if allowService {
+			return nil
+		}
 		return errors.New("Windows service updates require the SCM readiness and rollback handoff")
+	}
+	if allowService {
+		return errors.New("SCM update was requested but the Windows service is not installed")
 	}
 
 	if !fileOwner.Equals(user.User.Sid) || !directoryOwner.Equals(user.User.Sid) {

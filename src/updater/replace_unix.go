@@ -30,8 +30,16 @@ func replaceBinary(currentPath, newBinaryPath string) error {
 	return nil
 }
 
+func replaceBinaryWithService(currentPath, newBinaryPath string, _ bool) error {
+	return replaceBinary(currentPath, newBinaryPath)
+}
+
 func validateManualUpdateTarget(currentPath string) error {
 	return validateManualUpdateTargetAs(currentPath, uint32(os.Geteuid()))
+}
+
+func validateManualUpdateTargetWithService(currentPath string, _ bool) error {
+	return validateManualUpdateTarget(currentPath)
 }
 
 func validateManualUpdateTargetAs(currentPath string, effectiveUID uint32) error {

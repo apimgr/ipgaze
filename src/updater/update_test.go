@@ -233,6 +233,52 @@ func TestSuperviseManualUpdateFinalizesReadyCandidate(t *testing.T) {
 	}
 }
 
+func TestInstallManualUpdateWithServiceStopsReplacesStartsAndFinalizes(t *testing.T) {
+	dataDir, binaryPath := prepareManualServiceUpdateFixture(t)
+	var actions []string
+	err := installManualUpdateWithServiceAt(dataDir, binaryPath, "1.2.3", "1.2.4", time.Second, time.Millisecond,
+		func() error {
+			actions = append(actions, "replace")
+			return os.WriteFile(binaryPath, []byte("candidate executable"), 0o755)
+		},
+		func() error { actions = append(actions, "stop"); return nil },
+		func() error {
+			actions = append(actions, "start")
+			return writePrivateMarker(filepath.Join(dataDir, "update", "1.2.4.ready"), "1.2.4")
+		})
+	if err != nil {
+		t.Fatalf("installManualUpdateWithServiceAt() error = %v", err)
+	}
+	if strings.Join(actions, ",") != "stop,replace,start" {
+		t.Fatalf("service actions = %v, want stop, replace, start", actions)
+	}
+	if _, err := os.Lstat(binaryPath + ".update-pending.json"); !os.IsNotExist(err) {
+		t.Fatalf("pending record remains after readiness: %v", err)
+	}
+	if _, err := os.Lstat(binaryPath + ".previous"); !os.IsNotExist(err) {
+		t.Fatalf("previous binary remains after readiness: %v", err)
+	}
+}
+
+func TestInstallManualUpdateWithServiceRestoresAfterReadinessTimeout(t *testing.T) {
+	dataDir, binaryPath := prepareManualServiceUpdateFixture(t)
+	stopCount, startCount := 0, 0
+	err := installManualUpdateWithServiceAt(dataDir, binaryPath, "1.2.3", "1.2.4", 5*time.Millisecond, time.Millisecond,
+		func() error { return os.WriteFile(binaryPath, []byte("candidate executable"), 0o755) },
+		func() error { stopCount++; return nil },
+		func() error { startCount++; return nil })
+	if err == nil || !strings.Contains(err.Error(), "previous version 1.2.3 was restored") {
+		t.Fatalf("installManualUpdateWithServiceAt() error = %v, want restored candidate timeout", err)
+	}
+	if stopCount != 2 || startCount != 2 {
+		t.Fatalf("service stop/start calls = %d/%d, want 2/2", stopCount, startCount)
+	}
+	binary, readErr := os.ReadFile(binaryPath)
+	if readErr != nil || string(binary) != "previous executable" {
+		t.Fatalf("restored binary = %q, %v", binary, readErr)
+	}
+}
+
 func TestSuperviseManualUpdateRollsBackWhenCandidateTimesOut(t *testing.T) {
 	dataDir, binaryPath := prepareManualUpdateFixture(t)
 	stopped, started := false, false
@@ -313,6 +359,20 @@ func prepareManualUpdateFixture(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(binaryPath, []byte("candidate executable"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dataDir, binaryPath
+}
+
+func prepareManualServiceUpdateFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(filepath.Join(dataDir, "update"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binaryPath := filepath.Join(dir, "ipgaze")
+	if err := os.WriteFile(binaryPath, []byte("previous executable"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dataDir, binaryPath
