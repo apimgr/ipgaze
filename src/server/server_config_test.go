@@ -30,7 +30,7 @@ func TestReloadRuntimeConfigRebuildsActiveHandler(t *testing.T) {
 	previousRouter := reflect.ValueOf(srv.router).Pointer()
 	cfg := config.DefaultConfig()
 	cfg.Server.BaseURL = "/nested"
-	cfg.Server.Token = "reload-token"
+	cfg.Server.Token = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
 	cfg.Server.Pages.Help.MCP = "Reloaded MCP project guidance."
 	srv.ReloadRuntimeConfig(cfg, cfg.Server.BaseURL)
 
@@ -40,7 +40,7 @@ func TestReloadRuntimeConfigRebuildsActiveHandler(t *testing.T) {
 	if srv.config != cfg || srv.BaseURL != "/nested" {
 		t.Errorf("runtime config/base URL = %p/%q, want %p/%q", srv.config, srv.BaseURL, cfg, "/nested")
 	}
-	if !srv.ValidateOperatorToken("reload-token") {
+	if !srv.ValidateOperatorToken(cfg.Server.Token) {
 		t.Fatal("runtime config reload did not refresh the operator token hash")
 	}
 	if srv.PagesHandler.Config != cfg {
@@ -53,6 +53,16 @@ func TestReloadRuntimeConfigRebuildsActiveHandler(t *testing.T) {
 	}
 	if stableHandler == nil {
 		t.Fatal("Handler returned a nil stable dispatcher")
+	}
+}
+
+func TestReloadRuntimeConfigRejectsMalformedOperatorToken(t *testing.T) {
+	srv := testServer()
+	cfg := config.DefaultConfig()
+	cfg.Server.Token = "adm_invalid"
+	srv.ReloadRuntimeConfig(cfg, cfg.Server.BaseURL)
+	if srv.ValidateOperatorToken(cfg.Server.Token) {
+		t.Fatal("malformed operator token was accepted after config reload")
 	}
 }
 

@@ -26,6 +26,8 @@ func resetGlobals() {
 	mu.Lock()
 	current = nil
 	configPath = ""
+	secretsUnreadable.Store(false)
+	secretsParseFailed.Store(false)
 	mu.Unlock()
 }
 
@@ -919,14 +921,13 @@ func TestNormalizeBlockedIPs(t *testing.T) {
 	}
 }
 
-func TestValidateOperatorSecurityConfigRequiresValidOperatorToken(t *testing.T) {
+func TestValidateOperatorSecurityConfigPreservesInvalidOperatorToken(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		token string
-		valid bool
 	}{
-		{name: "blank generates later", valid: true},
-		{name: "valid token", token: "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV", valid: true},
+		{name: "blank generates later"},
+		{name: "valid token", token: "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"},
 		{name: "wrong prefix", token: "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"},
 		{name: "wrong length", token: "adm_short"},
 		{name: "invalid character", token: "adm_0123456789ABCDEFGHIJKLMNOPQRSTU!"},
@@ -935,16 +936,89 @@ func TestValidateOperatorSecurityConfigRequiresValidOperatorToken(t *testing.T) 
 			cfg := DefaultConfig()
 			cfg.Server.Token = test.token
 			err := validateOperatorSecurityConfig(cfg)
-			if test.valid && err != nil {
-				t.Fatalf("valid token rejected: %v", err)
+			if err != nil {
+				t.Fatalf("token should not stop startup validation: %v", err)
 			}
-			if !test.valid && err == nil {
-				t.Fatal("invalid token accepted")
-			}
-			if !test.valid && strings.Contains(err.Error(), test.token) {
-				t.Fatalf("validation error exposes token: %v", err)
+			if cfg.Server.Token != test.token {
+				t.Fatalf("token was changed to %q", cfg.Server.Token)
 			}
 		})
+	}
+}
+
+func TestLoadConfigFromFileWithUnreadableSecretsFailsClosed(t *testing.T) {
+	resetGlobals()
+	path := writeTempYAML(t, "server:\n  port: '8080'\n")
+	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
+	malformed := "server:\n  token: 'adm_token-without-a-closing-quote\n"
+	if err := os.WriteFile(secretPath, []byte(malformed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile rejected unreadable secrets: %v", err)
+	}
+	if cfg.Server.Token != "" {
+		t.Fatalf("operator token = %q, want unavailable", cfg.Server.Token)
+	}
+	if !SecretsUnreadable() {
+		t.Fatal("unreadable secrets state was not recorded")
+	}
+	if reasons := HealthDegradedReasons(); len(reasons) != 1 || reasons[0] != "secrets_unreadable" {
+		t.Fatalf("health reasons = %#v, want secrets_unreadable", reasons)
+	}
+	stored, err := os.ReadFile(secretPath)
+	if err != nil || string(stored) != malformed {
+		t.Fatalf("secrets file changed: contents=%q err=%v", stored, err)
+	}
+}
+
+func TestLoadConfigFromFilePreservesMalformedOperatorToken(t *testing.T) {
+	resetGlobals()
+	path := writeTempYAML(t, "server:\n  port: '8080'\n")
+	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
+	token := "adm_not-a-valid-token"
+	if err := os.WriteFile(secretPath, []byte("server:\n  token: "+token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile rejected malformed operator token: %v", err)
+	}
+	if cfg.Server.Token != token {
+		t.Fatalf("operator token = %q, want preserved value", cfg.Server.Token)
+	}
+	if IsValidOperatorToken(cfg.Server.Token) {
+		t.Fatal("malformed operator token passed format validation")
+	}
+	if reasons := HealthDegradedReasons(); len(reasons) != 1 || reasons[0] != "server_token_invalid" {
+		t.Fatalf("health reasons = %#v, want server_token_invalid", reasons)
+	}
+}
+
+func TestReloadWithUnreadableSecretsRetainsLastGoodCredentials(t *testing.T) {
+	resetGlobals()
+	path := writeTempYAML(t, "server:\n  port: '8080'\n")
+	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
+	token := "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	if err := os.WriteFile(secretPath, []byte("server:\n  token: "+token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatalf("load initial configuration: %v", err)
+	}
+	if err := os.WriteFile(secretPath, []byte("server:\n  token: 'broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfigFromFileForReload(path); err == nil {
+		t.Fatal("reload accepted unreadable secrets")
+	}
+	if got := Get().Server.Token; got != token {
+		t.Fatalf("active token after failed reload = %q, want previous credential", got)
+	}
+	if SecretsUnreadable() {
+		t.Fatal("failed reload replaced the last-good secrets health state")
 	}
 }
 

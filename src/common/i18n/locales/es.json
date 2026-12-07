@@ -1348,6 +1348,8 @@
   "healthz": {
     "page_title": "Estado de salud",
     "degraded_performance": "Rendimiento degradado",
+    "reason_server_token_invalid": "El token del operador no es válido.",
+    "reason_secrets_unreadable": "No se puede leer el archivo de secretos.",
     "restart_required": "Reinicio requerido",
     "maintenance": "Mantenimiento en curso",
     "maintenance_label": "Mantenimiento",

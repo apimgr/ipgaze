@@ -2401,6 +2401,8 @@ var (
 	mu                             sync.RWMutex
 	configPath                     string
 	configurationMigrationDegraded atomic.Bool
+	secretsUnreadable              atomic.Bool
+	secretsParseFailed             atomic.Bool
 )
 
 // ConfigurationMigrationDegraded reports whether a recoverable encrypted
@@ -2494,10 +2496,10 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				BootstrapTimeout: 300,
 			},
 			Metrics: MetricsConfig{
-				Enabled:       false,
-				Root:          MetricsRootConfig{Enabled: true},
-				Auth:          MetricsAuthConfig{AllowUnauthenticated: false},
-				IncludeSystem: true,
+				Enabled:         false,
+				Root:            MetricsRootConfig{Enabled: true},
+				Auth:            MetricsAuthConfig{AllowUnauthenticated: false},
+				IncludeSystem:   true,
 				IncludeRuntime:  true,
 				DurationBuckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
 				SizeBuckets:     []float64{100, 1000, 10000, 100000, 1000000, 10000000},
@@ -2798,6 +2800,8 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	configurationMigrationDegraded.Store(false)
+	secretsUnreadable.Store(false)
+	secretsParseFailed.Store(false)
 
 	configPath = path
 	if err := prepareConfigDropInDirectory(filepath.Dir(path)); err != nil {
@@ -2833,6 +2837,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		if err != nil {
 			return nil, err
 		}
+		secretsUnreadable.Store(secretsParseFailed.Load())
 		changedDNS, err := normalizeDNSCredentials(cfg)
 		if err != nil {
 			configurationMigrationDegraded.Store(true)
@@ -2848,6 +2853,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		}
 		validateConfig(cfg)
 		current = cfg
+		logInvalidOperatorToken(cfg)
 		return cfg, nil
 	}
 
@@ -2875,6 +2881,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
+	secretsUnreadable.Store(secretsParseFailed.Load())
 	changedDNS, err := normalizeDNSCredentials(cfg)
 	if err != nil {
 		configurationMigrationDegraded.Store(true)
@@ -2892,7 +2899,14 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 	validateConfig(cfg)
 	warnIgnoredConnectionEnvironment(cfg)
 	current = cfg
+	logInvalidOperatorToken(cfg)
 	return cfg, nil
+}
+
+func logInvalidOperatorToken(cfg *AppConfig) {
+	if cfg != nil && cfg.Server.Token != "" && !validOperatorToken(cfg.Server.Token) {
+		slog.Error("config: invalid operator token; operator authentication fails closed", "key", "server.token")
+	}
 }
 
 // IsRecoverableConfigParseError reports errors caused by syntactically invalid
@@ -2917,7 +2931,8 @@ func migrateLegacySecrets(configFile string, content []byte) ([]byte, error) {
 	var secretsDoc yaml.Node
 	if data, err := os.ReadFile(secretsPath); err == nil {
 		if err := yaml.Unmarshal(data, &secretsDoc); err != nil {
-			return nil, fmt.Errorf("parse existing secrets file: %w", err)
+			markSecretsUnreadable(secretsPath, err)
+			return content, nil
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -2925,7 +2940,8 @@ func migrateLegacySecrets(configFile string, content []byte) ([]byte, error) {
 		secretsDoc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
 	if len(secretsDoc.Content) == 0 || secretsDoc.Content[0].Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("existing secrets file root must be a mapping")
+		markSecretsUnreadable(secretsPath, fmt.Errorf("line 1: secrets root must be a mapping"))
+		return content, nil
 	}
 	root := secretsDoc.Content[0]
 	secretToken := findConfigNode(root, "server.token")
@@ -5348,9 +5364,6 @@ func reloadConfigFromFile() error {
 // validateOperatorSecurityConfig rejects security-sensitive settings whose
 // invalid values must leave the currently active configuration untouched.
 func validateOperatorSecurityConfig(cfg *AppConfig) error {
-	if token := cfg.Server.Token; token != "" && !validOperatorToken(token) {
-		return fmt.Errorf("server.token must be adm_ followed by 32 base62 characters")
-	}
 	if len(cfg.Server.GeoIP.ContentRestrictions) > 0 {
 		return fmt.Errorf("server.geoip.content_restrictions requires public content entities declared in IDEA.md; this project has none")
 	}
@@ -5398,6 +5411,24 @@ func validOperatorToken(token string) bool {
 	}
 	return true
 }
+
+// IsValidOperatorToken reports whether a configured operator token has the required format.
+func IsValidOperatorToken(token string) bool { return validOperatorToken(token) }
+
+// HealthDegradedReasons returns public-safe credential health identifiers.
+func HealthDegradedReasons() []string {
+	if secretsUnreadable.Load() {
+		return []string{"secrets_unreadable"}
+	}
+	cfg := getCurrentConfig()
+	if cfg == nil || cfg.Server.Token == "" || validOperatorToken(cfg.Server.Token) {
+		return nil
+	}
+	return []string{"server_token_invalid"}
+}
+
+// SecretsUnreadable reports whether startup has no parseable secrets file.
+func SecretsUnreadable() bool { return secretsUnreadable.Load() }
 
 // ValidateContactCaptcha checks that the selected public-form provider has
 // the credentials it needs. The keys are ignored for the self-hosted mode.

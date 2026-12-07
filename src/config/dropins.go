@@ -30,6 +30,7 @@ var legacyConfigWarnings sync.Map
 var legacyKeyMigrationWarnings sync.Map
 var resolvedConfigPathWarnings sync.Map
 var unknownConfigKeyWarnings sync.Map
+var secretParseErrorLogged sync.Map
 var secretConfigAllowedKeys = map[string]bool{
 	"server.token": true, "server.security.encryption_key": true,
 	"server.security.encryption_key_version": true, "server.notifications.email.smtp.password": true,
@@ -822,6 +823,7 @@ func appendFingerprint(value *strings.Builder, part string) {
 }
 
 func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, error) {
+	secretsParseFailed.Store(false)
 	preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
 	if preserveDNSAliases {
 		configurationMigrationDegraded.Store(true)
@@ -894,11 +896,17 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 			}
 			secret, readErr := readConfigSource(secretPath)
 			if readErr != nil {
-				return nil, nil, nil, nil, readErr
+				var invalid invalidConfigSourceError
+				if !errors.As(readErr, &invalid) || !isUnparseableSecretsError(readErr) {
+					return nil, nil, nil, nil, readErr
+				}
+				markSecretsUnreadable(secretPath, readErr)
+			} else {
+				secretsUnreadable.Store(false)
+				filterNonSecretConfigKeys(secret.node.Content[0], "", secretPath)
+				mergeConfigNodes(primaryDoc.Content[0], secret.node.Content[0], "", secretPath, winners, locations, &overrides)
+				sources = append(sources, secret)
 			}
-			filterNonSecretConfigKeys(secret.node.Content[0], "", secretPath)
-			mergeConfigNodes(primaryDoc.Content[0], secret.node.Content[0], "", secretPath, winners, locations, &overrides)
-			sources = append(sources, secret)
 		}
 	} else if !os.IsNotExist(statErr) {
 		return nil, nil, nil, nil, fmt.Errorf("%s: stat secrets: %w", secretPath, statErr)
@@ -923,6 +931,40 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 		collectConfigLineKeys(mergedDoc.Content[0], "", lineKeys)
 	}
 	return data, winners, lineKeys, locations, nil
+}
+
+func isUnparseableSecretsError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, ": parse configuration:") || strings.Contains(message, "configuration root must be a mapping")
+}
+
+func configParseErrorLine(err error) int {
+	if err == nil {
+		return 1
+	}
+	message := err.Error()
+	for index := strings.Index(message, "line "); index >= 0; index = strings.Index(message, "line ") {
+		message = message[index+len("line "):]
+		var line int
+		if _, scanErr := fmt.Sscanf(message, "%d", &line); scanErr == nil && line > 0 {
+			return line
+		}
+		if len(message) == 0 {
+			break
+		}
+		message = message[1:]
+	}
+	return 1
+}
+
+func markSecretsUnreadable(path string, err error) {
+	secretsParseFailed.Store(true)
+	if _, logged := secretParseErrorLogged.LoadOrStore(filepath.Clean(path), struct{}{}); !logged {
+		slog.Error("configuration secrets file is unparseable; credentials are unavailable", "file", path, "line", configParseErrorLine(err))
+	}
 }
 
 func validateSecretKeys(node *yaml.Node, prefix, path string) error {

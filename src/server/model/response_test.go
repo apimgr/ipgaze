@@ -49,7 +49,7 @@ func TestChecksInfoMarshalJSONOmitsDisabledFeatureChecks(t *testing.T) {
 
 func TestHealthResponseMarshalJSONUsesCanonicalFieldOrder(t *testing.T) {
 	encoded, err := json.Marshal(HealthResponse{
-		Project: ProjectInfo{}, Version: "1.2.3", GoVersion: "go1.24",
+		Project: ProjectInfo{}, Status: "degraded", DegradedReasons: []string{"server_token_invalid"}, Version: "1.2.3", GoVersion: "go1.24",
 		Build: BuildInfo{}, Uptime: "1h", Mode: "production",
 		DBType: "sqlite", DBLocality: "local", Timestamp: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
 	})
@@ -57,7 +57,7 @@ func TestHealthResponseMarshalJSONUsesCanonicalFieldOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(encoded)
-	keys := []string{`"project"`, `"status"`, `"version"`, `"go_version"`, `"build"`, `"uptime"`, `"mode"`, `"db_type"`, `"db_locality"`, `"timestamp"`, `"features"`, `"checks"`, `"stats"`}
+	keys := []string{`"project"`, `"status"`, `"degraded_reasons"`, `"version"`, `"go_version"`, `"build"`, `"uptime"`, `"mode"`, `"db_type"`, `"db_locality"`, `"timestamp"`, `"features"`, `"checks"`, `"stats"`}
 	last := -1
 	for _, key := range keys {
 		at := strings.Index(body, key)

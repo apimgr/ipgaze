@@ -62,22 +62,23 @@ type VersionResponse struct {
 
 // HealthResponse - canonical field order for /server/healthz
 type HealthResponse struct {
-	Project        ProjectInfo      `json:"project"`
-	Status         string           `json:"status"`
-	PendingRestart bool             `json:"pending_restart,omitempty"`
-	RestartReason  []string         `json:"restart_reason,omitempty"`
-	Maintenance    *MaintenanceInfo `json:"maintenance,omitempty"`
-	Version        string           `json:"version"`
-	GoVersion      string           `json:"go_version"`
-	Build          BuildInfo        `json:"build"`
-	Uptime         string           `json:"uptime"`
-	Mode           string           `json:"mode"`
-	DBType         string           `json:"db_type"`
-	DBLocality     string           `json:"db_locality"`
-	Timestamp      time.Time        `json:"timestamp"`
-	Features       FeaturesInfo     `json:"features"`
-	Checks         ChecksInfo       `json:"checks"`
-	Stats          StatsInfo        `json:"stats"`
+	Project         ProjectInfo      `json:"project"`
+	Status          string           `json:"status"`
+	PendingRestart  bool             `json:"pending_restart,omitempty"`
+	RestartReason   []string         `json:"restart_reason,omitempty"`
+	DegradedReasons []string         `json:"degraded_reasons,omitempty"`
+	Maintenance     *MaintenanceInfo `json:"maintenance,omitempty"`
+	Version         string           `json:"version"`
+	GoVersion       string           `json:"go_version"`
+	Build           BuildInfo        `json:"build"`
+	Uptime          string           `json:"uptime"`
+	Mode            string           `json:"mode"`
+	DBType          string           `json:"db_type"`
+	DBLocality      string           `json:"db_locality"`
+	Timestamp       time.Time        `json:"timestamp"`
+	Features        FeaturesInfo     `json:"features"`
+	Checks          ChecksInfo       `json:"checks"`
+	Stats           StatsInfo        `json:"stats"`
 }
 
 // MaintenanceInfo describes degraded operation and the automatic retry state.

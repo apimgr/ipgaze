@@ -241,6 +241,10 @@ func healthResponseToMap(h model.HealthResponse) map[string]interface{} {
 	for _, reason := range h.RestartReason {
 		reasons = append(reasons, reason)
 	}
+	degradedReasons := make([]interface{}, 0, len(h.DegradedReasons))
+	for _, reason := range h.DegradedReasons {
+		degradedReasons = append(degradedReasons, reason)
+	}
 
 	var maintenance interface{}
 	if h.Maintenance != nil {
@@ -263,14 +267,15 @@ func healthResponseToMap(h model.HealthResponse) map[string]interface{} {
 			"tagline":     h.Project.Tagline,
 			"description": h.Project.Description,
 		},
-		"status":         h.Status,
-		"pendingRestart": h.PendingRestart,
-		"restartReason":  reasons,
-		"maintenance":    maintenance,
-		"version":        h.Version,
-		"goVersion":      h.GoVersion,
-		"dbType":         h.DBType,
-		"dbLocality":     h.DBLocality,
+		"status":          h.Status,
+		"pendingRestart":  h.PendingRestart,
+		"restartReason":   reasons,
+		"degradedReasons": degradedReasons,
+		"maintenance":     maintenance,
+		"version":         h.Version,
+		"goVersion":       h.GoVersion,
+		"dbType":          h.DBType,
+		"dbLocality":      h.DBLocality,
 		"build": map[string]interface{}{
 			"commit": h.Build.Commit,
 			"date":   h.Build.Date,

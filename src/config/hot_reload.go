@@ -155,10 +155,14 @@ func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig,
 	if err != nil {
 		return nil, err
 	}
+	if rejectInvalidDropIns && secretsParseFailed.Load() {
+		return nil, fmt.Errorf("configuration secrets file is unparseable; retaining last good configuration")
+	}
 	if err := validateOperatorSecurityConfig(cfg); err != nil {
 		return nil, configValidationError(path, err)
 	}
 	validateConfig(cfg)
+	secretsUnreadable.Store(secretsParseFailed.Load())
 	return cfg, nil
 }
 

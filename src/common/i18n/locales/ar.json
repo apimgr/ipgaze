@@ -1405,6 +1405,8 @@
   "healthz": {
     "page_title": "حالة الصحة",
     "degraded_performance": "أداء متدهور",
+    "reason_server_token_invalid": "رمز المشغّل غير صالح.",
+    "reason_secrets_unreadable": "يتعذر قراءة ملف الأسرار.",
     "restart_required": "إعادة التشغيل مطلوبة",
     "maintenance": "الصيانة جارية",
     "maintenance_label": "الصيانة",

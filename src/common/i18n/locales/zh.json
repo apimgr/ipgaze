@@ -1333,6 +1333,8 @@
   "healthz": {
     "page_title": "健康状态",
     "degraded_performance": "性能下降",
+    "reason_server_token_invalid": "管理员令牌无效。",
+    "reason_secrets_unreadable": "无法读取密钥文件。",
     "restart_required": "需要重启",
     "maintenance": "正在维护",
     "maintenance_label": "维护",

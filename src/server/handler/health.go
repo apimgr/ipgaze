@@ -88,6 +88,7 @@ type HealthzPageData struct {
 	AssetStamp            string
 	Health                model.HealthResponse
 	RestartReasons        []string
+	DegradedReasons       []string
 	MaintenanceDisplay    HealthzMaintenanceDisplay
 	DatasetChecks         []HealthCheckPageRow
 	StatusClass           string
@@ -145,6 +146,8 @@ type HealthHandler struct {
 	// PendingRestart returns (pending, restartSettings) from the ConfigManager.
 	// May be nil (treated as no pending restart).
 	PendingRestart func() (bool, []string)
+	// DegradedReasons reports credential problems that are not component checks.
+	DegradedReasons func() []string
 	// DB is the live database connection, pinged for checks.database.
 	// Nil is treated as a missing (required) subsystem -> "error" (AI.md PART 10).
 	DB         *dbstore.Store
@@ -683,6 +686,12 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 		Checks: checks,
 		Stats:  model.StatsInfo{},
 	}
+	if h.DegradedReasons != nil {
+		resp.DegradedReasons = h.DegradedReasons()
+		if len(resp.DegradedReasons) > 0 && resp.Status == statusHealthy {
+			resp.Status = statusDegraded
+		}
+	}
 	if h.DB != nil && h.DB.HasRemoteMirror() {
 		resp.Features.Database = &model.DatabaseInfo{Fallback: databaseFallback}
 	}
@@ -729,6 +738,9 @@ func (h *HealthHandler) buildHealthResponse() model.HealthResponse {
 	if h.isShuttingDown() {
 		resp.Status = statusShuttingDown
 	}
+	if resp.Status != statusDegraded {
+		resp.DegradedReasons = nil
+	}
 	if resp.Status != statusMaintenance {
 		resp.Maintenance = nil
 	}
@@ -765,6 +777,7 @@ func healthzPageData(pd PageData, health model.HealthResponse) HealthzPageData {
 	i2pClass, i2pIcon := healthFeatureStatusStyle(health.Features.I2P.Status)
 	return HealthzPageData{
 		PageData: pd, Health: health, RestartReasons: frontendRestartReasons(pd.Lang, health.RestartReason),
+		DegradedReasons:    frontendDegradedReasons(pd.Lang, health.DegradedReasons),
 		MaintenanceDisplay: healthzMaintenanceDisplay(pd.Lang, health.Maintenance),
 		AssetStamp:         health.Version + "-" + health.Build.Commit,
 		DatasetChecks:      datasetRows,
@@ -984,7 +997,7 @@ func writeHealthHTMLFallback(w http.ResponseWriter, r *http.Request, health mode
 	const source = `<!DOCTYPE html>
 <html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Health.Project.Name}} - {{t .Lang "healthz.page_title"}}</title><link rel="stylesheet" href="/static/css/common.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/theme.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/components.css?v={{.AssetStamp}}"><link rel="stylesheet" href="/static/css/public.css?v={{.AssetStamp}}"></head>
 <body><a href="#main-content" class="skip-link">{{t .Lang "accessibility.skip_to_content"}}</a><a href="#navigation" class="skip-link">{{t .Lang "nav.skip_to_navigation"}}</a><div class="banner-dock"></div><header class="site-header" role="banner"><a href="/" class="site-brand" aria-label="{{tf .Lang "nav.home_aria" "app" .ProjectName}}">{{.ProjectName}}</a><nav id="navigation" class="nav-links" aria-label="{{t .Lang "nav.main_navigation"}}"><a class="nav-link" href="/">{{t .Lang "nav.home"}}</a></nav><div class="site-header-actions"><a href="/server/preferences" class="site-header-link" aria-label="{{t .Lang "nav.preferences"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></a><form action="/server/preferences" method="post" class="theme-toggle-form"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"><input type="hidden" name="theme" value="{{nextTheme .Theme}}"><button type="submit" class="btn btn-icon theme-button" aria-label="{{t .Lang "theme.toggle"}}" data-loading-text="{{t .Lang "common.loading"}}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/></svg></button></form></div></header><main id="main-content" role="main" class="page-healthz"><div class="container container-md"><header class="page-header"><h1 class="page-title">{{.Health.Project.Name}} — {{t .Lang "healthz.page_title"}}</h1><p class="page-lead">{{.Health.Project.Tagline}}</p><p>{{.Health.Project.Description}}</p></header>
-<section class="section-card" aria-labelledby="healthz-status-heading"><h2 id="healthz-status-heading">{{t .Lang "health.status"}}</h2><div class="status-banner {{.StatusClass}}" data-health-status="{{.Health.Status}}"><span class="status-icon">{{.StatusIcon}}</span><span class="status-text">{{t .Lang .StatusMessageKey}}</span></div></section>
+<section class="section-card" aria-labelledby="healthz-status-heading"><h2 id="healthz-status-heading">{{t .Lang "health.status"}}</h2><div class="status-banner {{.StatusClass}}" data-health-status="{{.Health.Status}}"><span class="status-icon">{{.StatusIcon}}</span><span class="status-text">{{t .Lang .StatusMessageKey}}</span></div>{{range .DegradedReasons}}<p>{{.}}</p>{{end}}</section>
 {{if .Health.PendingRestart}}<div class="status-banner status-warning"><span class="status-icon">🔄</span><span class="status-text">{{t .Lang "healthz.restart_pending"}} {{range .RestartReasons}}{{.}} {{end}}</span></div>{{end}}
 {{if .Health.Maintenance}}<section class="section-card" aria-labelledby="healthz-maintenance-heading"><h2 id="healthz-maintenance-heading">{{t .Lang "healthz.maintenance_label"}}</h2><p>{{.Health.Maintenance.Message}}</p><dl class="info-list"><dt>{{t .Lang "healthz.reason_label"}}:</dt><dd>{{.MaintenanceDisplay.ReasonText}}</dd><dt>{{t .Lang "healthz.since_label"}}:</dt><dd><time datetime="{{.Health.Maintenance.Since}}">{{.MaintenanceDisplay.SinceText}}</time></dd><dt>{{t .Lang "healthz.recovery_label"}}:</dt><dd>{{if .Health.Maintenance.SelfHealing.Exhausted}}{{t .Lang "healthz.recovery_exhausted"}}{{else}}{{t .Lang "healthz.recovery_retrying"}}{{end}}</dd><dt>{{t .Lang "healthz.attempts_label"}}:</dt><dd>{{.MaintenanceDisplay.AttemptsText}}</dd>{{with .Health.Maintenance.SelfHealing.LastAttempt}}<dt>{{t $.Lang "healthz.last_attempt_label"}}:</dt><dd><time datetime="{{.}}">{{$.MaintenanceDisplay.LastAttemptText}}</time></dd>{{end}}{{with .Health.Maintenance.SelfHealing.NextAttempt}}<dt>{{t $.Lang "healthz.next_attempt_label"}}:</dt><dd><time datetime="{{.}}">{{$.MaintenanceDisplay.NextAttemptText}}</time></dd>{{end}}</dl></section>{{end}}
 <section class="section-card" aria-labelledby="healthz-version-heading"><h2 id="healthz-version-heading">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2><dl class="info-list"><dt>{{t .Lang "health.version"}}</dt><dd><code>{{.Health.Version}}</code></dd><dt>{{t .Lang "health.go_version"}}</dt><dd><code>{{.Health.GoVersion}}</code></dd><dt>{{t .Lang "healthz.commit_label"}}</dt><dd><code>{{.Health.Build.Commit}}</code></dd><dt>{{t .Lang "healthz.build_date_label"}}</dt><dd><time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></dd></dl></section>
@@ -1016,6 +1029,9 @@ func writeAPIHealthText(w http.ResponseWriter, health model.HealthResponse, code
 	w.Header().Set("Content-Type", textMediaType)
 	w.WriteHeader(code)
 	_, _ = fmt.Fprintf(w, "project.name: %s\nproject.tagline: %s\nproject.description: %s\nstatus: %s\n", health.Project.Name, health.Project.Tagline, health.Project.Description, health.Status)
+	if len(health.DegradedReasons) > 0 {
+		_, _ = fmt.Fprintf(w, "degraded_reasons: %s\n", strings.Join(health.DegradedReasons, ", "))
+	}
 	if health.PendingRestart {
 		_, _ = fmt.Fprintf(w, "pending_restart: true\nrestart_reason: %s\n", strings.Join(health.RestartReason, ","))
 	}
@@ -1103,6 +1119,11 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	for i, label := range labels {
 		padding := healthTextLabelPadding(label, labelWidth)
 		_, _ = fmt.Fprintf(w, "%s%*s %s\n", label, padding, "", values[i])
+		if i == 0 {
+			for _, reason := range health.DegradedReasons {
+				_, _ = fmt.Fprintf(w, "  %s\n", healthDegradedReason(lang, reason))
+			}
+		}
 	}
 	if health.PendingRestart {
 		_, _ = fmt.Fprintf(w, "%s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(frontendRestartReasons(lang, health.RestartReason), ", "))
@@ -1175,6 +1196,22 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	for i, label := range statLabels {
 		writeHealthTextRow(w, "  ", label, statValues[i], statLabelWidth)
 	}
+}
+
+func frontendDegradedReasons(lang string, reasons []string) []string {
+	labels := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		labels = append(labels, healthDegradedReason(lang, reason))
+	}
+	return labels
+}
+
+func healthDegradedReason(lang, reason string) string {
+	key := "healthz.reason_" + reason
+	if label := i18n.Translate(lang, key); label != key {
+		return label
+	}
+	return reason
 }
 
 func frontendRestartReasons(lang string, reasons []string) []string {

@@ -347,7 +347,11 @@ func (s *Server) ReloadRuntimeConfig(cfg *config.AppConfig, baseURL string) {
 	s.BaseURL = baseURL
 	s.getTrust().SetBaseURLPath(baseURL)
 	s.HealthzRootEnabled = cfg.Server.Healthz.Root.Enabled
-	s.SetOperatorToken(cfg.Server.Token)
+	if config.IsValidOperatorToken(cfg.Server.Token) {
+		s.SetOperatorToken(cfg.Server.Token)
+	} else {
+		s.SetOperatorToken("")
+	}
 	s.SetMetricsConfig(cfg.Server.Metrics)
 	s.SetGeoIPCountries(cfg.Server.GeoIP.ResolvedDenyCountries(), cfg.Server.GeoIP.ResolvedAllowCountries())
 	allowlistEntries := make([]AllowlistEntry, 0, len(cfg.Server.Security.Allowlist))

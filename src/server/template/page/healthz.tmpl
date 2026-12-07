@@ -14,6 +14,7 @@
   <span class="status-icon">{{.StatusIcon}}</span>
   <span class="status-text">{{t .Lang .StatusMessageKey}}</span>
   </div>
+  {{range .DegradedReasons}}<p>{{.}}</p>{{end}}
 
 {{if .Health.PendingRestart}}
 <div class="status-banner status-warning">

@@ -1071,6 +1071,10 @@ func generateComponents() Components {
 						Type:  "array",
 						Items: &Schema{Type: "string"},
 					},
+					"degraded_reasons": {
+						Type:  "array",
+						Items: &Schema{Type: "string"},
+					},
 					"version":    {Type: "string", Example: "1.0.0"},
 					"go_version": {Type: "string", Example: "go1.27.0"},
 					"build": {

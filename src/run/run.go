@@ -710,7 +710,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Auto-generate the AES-256-GCM at-rest encryption key on first run per AI.md
 	// PART 11/PART 15. 32 raw bytes, base64-encoded, persisted to secrets.yml. Used
 	// to encrypt sensitive at-rest data such as DNS-01 provider credentials.
-	if cfg.Server.Security.EncryptionKey == "" {
+	if cfg.Server.Security.EncryptionKey == "" && !config.SecretsUnreadable() {
 		newKey, keyErr := generateEncryptionKey()
 		if keyErr != nil {
 			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate encryption key: %w", keyErr)}
@@ -724,8 +724,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		log.Printf("Generated server encryption key")
 	}
-	if err := generateRuntimeSecrets(cfg, logMgr); err != nil {
-		return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate runtime secrets: %w", err)}
+	if !config.SecretsUnreadable() {
+		if err := generateRuntimeSecrets(cfg, logMgr); err != nil {
+			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate runtime secrets: %w", err)}
+		}
 	}
 
 	// Apply config-based daemonize when --daemon flag was not already provided.
@@ -738,7 +740,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 
 	firstStartToken := ""
-	if cfg.Server.Token == "" {
+	if cfg.Server.Token == "" && !config.SecretsUnreadable() {
 		newToken, tokenErr := generateOperatorToken()
 		if tokenErr != nil {
 			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate operator token: %w", tokenErr)}
@@ -2050,6 +2052,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Profiling endpoints enabled only in debug mode, not via a separate flag
 	srv = server.NewHTTPServer(r, httpCache)
 	srv.HealthHandler = serverhandler.NewHealthHandler(Version, CommitID, BuildDate, cfg.GetAppModeString(), time.Now())
+	srv.HealthHandler.DegradedReasons = config.HealthDegradedReasons
 	srv.HealthHandler.DBRequired = true
 	srv.HealthHandler.SchedulerRequired = true
 	srv.HealthHandler.DiskRequired = true
@@ -2097,7 +2100,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	})
 	// Cache SHA-256 of operator token in memory per AI.md PART 11.
 	// Hash is never written to DB; raw token is stored only in secrets.yml.
-	srv.SetOperatorToken(cfg.Server.Token)
+	if config.IsValidOperatorToken(cfg.Server.Token) {
+		srv.SetOperatorToken(cfg.Server.Token)
+	}
 	srv.DataDir = *dataDir
 	srv.ConfigDir = configDir
 	srv.Version = Version

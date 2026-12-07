@@ -404,6 +404,41 @@ func TestBuildHealthResponse_Basic(t *testing.T) {
 	}
 }
 
+func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
+	h := newTestHandler()
+	h.DegradedReasons = func() []string { return []string{"server_token_invalid"} }
+	response := h.buildHealthResponse()
+	if response.Status != statusDegraded {
+		t.Fatalf("status = %q, want degraded", response.Status)
+	}
+	if len(response.DegradedReasons) != 1 || response.DegradedReasons[0] != "server_token_invalid" {
+		t.Fatalf("degraded reasons = %#v", response.DegradedReasons)
+	}
+
+	apiText := httptest.NewRecorder()
+	writeAPIHealthText(apiText, response, http.StatusServiceUnavailable)
+	if !strings.Contains(apiText.Body.String(), "degraded_reasons: server_token_invalid") {
+		t.Fatalf("API text omitted degraded reason: %s", apiText.Body.String())
+	}
+
+	page := healthzPageData(PageData{Lang: "en"}, response)
+	if len(page.DegradedReasons) != 1 || !strings.Contains(page.DegradedReasons[0], "operator token") {
+		t.Fatalf("localized degraded reasons = %#v", page.DegradedReasons)
+	}
+
+	frontendText := httptest.NewRecorder()
+	writeFrontendHealthText(httptest.NewRequest(http.MethodGet, "/server/healthz", nil), frontendText, response, http.StatusOK)
+	if !strings.Contains(frontendText.Body.String(), "operator token") {
+		t.Fatalf("frontend text omitted localized degraded reason: %s", frontendText.Body.String())
+	}
+
+	html := httptest.NewRecorder()
+	writeHealthHTMLFallback(html, httptest.NewRequest(http.MethodGet, "/server/healthz", nil), response, http.StatusOK)
+	if !strings.Contains(html.Body.String(), "operator token") {
+		t.Fatalf("HTML omitted localized degraded reason: %s", html.Body.String())
+	}
+}
+
 func TestBuildHealthResponse_WithTor(t *testing.T) {
 	h := newTestHandler()
 	h.TorExpose = true

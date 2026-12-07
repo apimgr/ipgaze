@@ -1348,6 +1348,8 @@
   "healthz": {
     "page_title": "État de santé",
     "degraded_performance": "Performances dégradées",
+    "reason_server_token_invalid": "Le jeton opérateur est invalide.",
+    "reason_secrets_unreadable": "Le fichier de secrets est illisible.",
     "restart_required": "Redémarrage requis",
     "maintenance": "Maintenance en cours",
     "maintenance_label": "Maintenance",

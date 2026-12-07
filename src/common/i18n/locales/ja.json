@@ -1333,6 +1333,8 @@
   "healthz": {
     "page_title": "ヘルスステータス",
     "degraded_performance": "パフォーマンス低下",
+    "reason_server_token_invalid": "オペレータートークンが無効です。",
+    "reason_secrets_unreadable": "シークレットファイルを読み取れません。",
     "restart_required": "再起動が必要です",
     "maintenance": "メンテナンス中",
     "maintenance_label": "メンテナンス",

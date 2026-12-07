@@ -1348,6 +1348,8 @@
   "healthz": {
     "page_title": "Gesundheitsstatus",
     "degraded_performance": "Beeinträchtigte Leistung",
+    "reason_server_token_invalid": "Das Betreiber-Token ist ungültig.",
+    "reason_secrets_unreadable": "Die Geheimnisdatei ist nicht lesbar.",
     "restart_required": "Neustart erforderlich",
     "maintenance": "Wartungsarbeiten",
     "maintenance_label": "Wartung",

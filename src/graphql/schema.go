@@ -420,6 +420,10 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 				Type:        gql.NewList(gql.String),
 				Description: tr(lang, "graphql.types.HealthResponse.fields.restartReason"),
 			},
+			"degradedReasons": &gql.Field{
+				Type:        gql.NewList(gql.String),
+				Description: tr(lang, "graphql.types.HealthResponse.fields.degradedReasons"),
+			},
 			"maintenance": &gql.Field{Type: maintenanceInfoType, Description: "Active maintenance and self-healing status"},
 			"version": &gql.Field{
 				Type:        gql.String,

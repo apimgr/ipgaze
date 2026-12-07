@@ -296,18 +296,19 @@ func doQueryWithRequest(t *testing.T, r *http.Request, query string, vars map[st
 // GraphQL exposes every field REST does.
 func fakeHealth() model.HealthResponse {
 	return model.HealthResponse{
-		Project:        model.ProjectInfo{Name: "IPGaze", Tagline: "See your IP", Description: "IP lookup service"},
-		Status:         "healthy",
-		PendingRestart: true,
-		RestartReason:  []string{"config changed"},
-		Version:        "1.2.3",
-		GoVersion:      "go1.25.0",
-		Build:          model.BuildInfo{Commit: "abc1234", Date: "2026-01-15T10:30:00Z"},
-		DBType:         "sqlite",
-		DBLocality:     "local",
-		Uptime:         "72h13m5s",
-		Mode:           "production",
-		Timestamp:      time.Date(2026, 1, 15, 10, 30, 0, 0, time.UTC),
+		Project:         model.ProjectInfo{Name: "IPGaze", Tagline: "See your IP", Description: "IP lookup service"},
+		Status:          "healthy",
+		PendingRestart:  true,
+		RestartReason:   []string{"config changed"},
+		DegradedReasons: []string{"server_token_invalid"},
+		Version:         "1.2.3",
+		GoVersion:       "go1.25.0",
+		Build:           model.BuildInfo{Commit: "abc1234", Date: "2026-01-15T10:30:00Z"},
+		DBType:          "sqlite",
+		DBLocality:      "local",
+		Uptime:          "72h13m5s",
+		Mode:            "production",
+		Timestamp:       time.Date(2026, 1, 15, 10, 30, 0, 0, time.UTC),
 		Features: model.FeaturesInfo{
 			Tor:   model.TorInfo{Enabled: true, Running: true, Status: "running", Hostname: "abc.onion"},
 			I2P:   model.I2PInfo{Enabled: false, Running: false, Status: "disabled", Hostname: "", Provider: "none"},
@@ -322,7 +323,7 @@ func TestResolveHealth_MirrorsRESTHealthRecord(t *testing.T) {
 	setResolverDeps(t, Deps{Health: fakeHealth})
 	result := doQuery(t, `{ health {
 		project { name tagline description }
-		status pendingRestart restartReason version goVersion
+		status pendingRestart restartReason degradedReasons version goVersion
 		build { commit date }
 		dbType dbLocality
 		uptime mode timestamp
@@ -355,6 +356,9 @@ func TestResolveHealth_MirrorsRESTHealthRecord(t *testing.T) {
 	}
 	if health["pendingRestart"] != true {
 		t.Errorf("health.pendingRestart = %v, want true", health["pendingRestart"])
+	}
+	if got := health["degradedReasons"].([]interface{}); len(got) != 1 || got[0] != "server_token_invalid" {
+		t.Errorf("health.degradedReasons = %v, want server_token_invalid", health["degradedReasons"])
 	}
 	if health["timestamp"] != "2026-01-15T10:30:00Z" {
 		t.Errorf("health.timestamp = %v, want 2026-01-15T10:30:00Z", health["timestamp"])
