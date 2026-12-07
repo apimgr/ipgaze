@@ -21,8 +21,6 @@
   <span class="status-text">{{t .Lang "healthz.restart_pending"}} {{range .Health.RestartReason}}{{.}} {{end}}</span>
 </div>
 {{end}}
-  <p>{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></p>
-  <p class="auto-refresh" id="healthz-auto-refresh" hidden>{{t .Lang "healthz.refreshing_in_prefix"}} <span id="healthz-countdown">30</span>s</p>
 </section>
 
 {{if .Health.Maintenance}}
@@ -128,5 +126,10 @@
     <dt>{{t .Lang "health.active_connections"}}:</dt><dd>{{.ActiveConnectionsText}}</dd>
   </dl>
 </section>
+
+<div class="text-muted">
+  <p>{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></p>
+  <p class="auto-refresh" id="healthz-auto-refresh" hidden>{{t .Lang "healthz.refreshing_in_prefix"}} <span id="healthz-countdown">30</span>s</p>
+</div>
 
 {{end}}

@@ -1021,6 +1021,8 @@ func TestBrowserHealthRuntimeSectionOrder(t *testing.T) {
 	var ordered bool
 	var databaseInVersion bool
 	var runtimeFieldOrder string
+	var lastCheckedCount int
+	var lastUpdatedAfterStats bool
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/server/healthz"),
 		chromedp.WaitVisible("#healthz-runtime-heading", chromedp.ByQuery),
@@ -1032,14 +1034,20 @@ func TestBrowserHealthRuntimeSectionOrder(t *testing.T) {
 		})()`, &ordered),
 		chromedp.Evaluate(`document.querySelector('#healthz-version-heading').parentElement.textContent.toLowerCase().includes('sqlite') || document.querySelector('#healthz-version-heading').parentElement.textContent.toLowerCase().includes('libsql')`, &databaseInVersion),
 		chromedp.Evaluate(`Array.from(document.querySelectorAll('#healthz-runtime-heading + dl [data-health-field]'), field => field.dataset.healthField).join(',')`, &runtimeFieldOrder),
+		chromedp.Evaluate(`(document.body.innerText.match(/last checked/gi) || []).length`, &lastCheckedCount),
+		chromedp.Evaluate(`(() => {
+		  const stats = document.querySelector('#healthz-section-5')?.parentElement;
+		  const updated = document.getElementById('healthz-auto-refresh');
+		  return !!(stats && updated && (stats.compareDocumentPosition(updated) & Node.DOCUMENT_POSITION_FOLLOWING));
+		})()`, &lastUpdatedAfterStats),
 	); err != nil {
 		t.Fatalf("loading health page runtime sections: %v", err)
 	}
 	if !ordered {
 		t.Error("health runtime section does not follow the version section")
 	}
-	if databaseInVersion || runtimeFieldOrder != "uptime,mode,database,timestamp" {
-		t.Errorf("health fields are misplaced: version_database=%t runtime_order=%q", databaseInVersion, runtimeFieldOrder)
+	if databaseInVersion || runtimeFieldOrder != "uptime,mode,database,timestamp" || lastCheckedCount != 1 || !lastUpdatedAfterStats {
+		t.Errorf("health fields are misplaced: version_database=%t runtime_order=%q last_checked_count=%d last_updated_after_stats=%t", databaseInVersion, runtimeFieldOrder, lastCheckedCount, lastUpdatedAfterStats)
 	}
 }
 

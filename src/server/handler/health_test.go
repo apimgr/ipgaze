@@ -615,11 +615,17 @@ func TestHealthzHandler_HTML(t *testing.T) {
 	if !strings.Contains(body, `data-health-status="healthy"`) {
 		t.Errorf("response body missing machine health state")
 	}
+	if count := strings.Count(body, "Last checked"); count != 1 {
+		t.Errorf("fallback health page renders Last checked %d times, want once", count)
+	}
 	versionStart := strings.Index(body, `id="healthz-version-heading"`)
 	runtimeStart := strings.Index(body, `id="healthz-runtime-heading"`)
 	featuresStart := strings.Index(body, `id="healthz-features-heading"`)
+	statisticsStart := strings.Index(body, `id="healthz-statistics-heading"`)
 	databaseRow := strings.Index(body, `data-health-field="database"`)
-	if versionStart < 0 || runtimeStart <= versionStart || databaseRow < runtimeStart || featuresStart <= runtimeStart {
+	lastChecked := strings.Index(body, "Last checked")
+	refreshIndicator := strings.Index(body, `id="healthz-auto-refresh"`)
+	if versionStart < 0 || runtimeStart <= versionStart || databaseRow < runtimeStart || featuresStart <= runtimeStart || statisticsStart <= featuresStart || lastChecked <= statisticsStart || refreshIndicator <= lastChecked {
 		t.Fatalf("database runtime details are not ordered in a separate runtime section")
 	}
 	runtimeSection := body[runtimeStart:featuresStart]
