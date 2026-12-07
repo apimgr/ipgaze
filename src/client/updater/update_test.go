@@ -148,6 +148,26 @@ func TestIsOlderVersion_OlderReturnsTrue(t *testing.T) {
 	}
 }
 
+func TestIsOlderVersion_DeclaredFormats(t *testing.T) {
+	cases := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{name: "stable prerelease", a: "1.2.3-rc.1", b: "1.2.3"},
+		{name: "beta timestamp", a: "20251205143022-beta", b: "20251206143022-beta"},
+		{name: "devel commit mismatch", a: "a1b2c3d", b: "d4e5f6a"},
+		{name: "format mismatch", a: "20251205143022-beta", b: "1.2.3"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if !isOlderVersion(test.a, test.b) {
+				t.Errorf("isOlderVersion(%q, %q) = false, want true", test.a, test.b)
+			}
+		})
+	}
+}
+
 func TestIsOlderVersion_SameReturnsFalse(t *testing.T) {
 	if isOlderVersion("1.2.3", "1.2.3") {
 		t.Error("isOlderVersion(same) = true, want false")

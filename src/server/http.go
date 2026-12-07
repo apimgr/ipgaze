@@ -30,6 +30,7 @@ import (
 	"github.com/apimgr/ipgaze/src/blocklist"
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	versionutil "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/email"
@@ -2075,99 +2076,16 @@ func scanCLIBinaries(binDir string) map[string]cliVersionEntry {
 	return result
 }
 
-func cliVersionFormat(value string) (string, bool) {
-	if isCLISemVer(value) {
-		return "stable", true
-	}
-	if strings.HasSuffix(value, "-beta") && len(value) == len("20060102150405-beta") {
-		if _, err := time.Parse("20060102150405", strings.TrimSuffix(value, "-beta")); err == nil {
-			return "beta", true
-		}
-	}
-	if len(value) >= 7 && len(value) < 40 {
-		for _, char := range value {
-			if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
-				return "", false
-			}
-		}
-		return "devel", true
-	}
-	return "", false
-}
-
-func isCLISemVer(value string) bool {
-	if value == "" || strings.HasPrefix(value, "v") {
-		return false
-	}
-	coreAndBuild := strings.Split(value, "+")
-	if len(coreAndBuild) > 2 {
-		return false
-	}
-	if len(coreAndBuild) == 2 && !validCLIIdentifiers(coreAndBuild[1], false) {
-		return false
-	}
-	coreAndPrerelease := strings.Split(coreAndBuild[0], "-")
-	core := strings.Split(coreAndPrerelease[0], ".")
-	if len(core) != 3 {
-		return false
-	}
-	for _, component := range core {
-		if !validCLINumeric(component) {
-			return false
-		}
-	}
-	if len(coreAndPrerelease) > 1 && !validCLIIdentifiers(strings.Join(coreAndPrerelease[1:], "-"), true) {
-		return false
-	}
-	return true
-}
-
-func validCLIIdentifiers(value string, rejectNumericLeadingZero bool) bool {
-	if value == "" {
-		return false
-	}
-	for _, identifier := range strings.Split(value, ".") {
-		if identifier == "" {
-			return false
-		}
-		numeric := true
-		for _, char := range identifier {
-			if char < '0' || char > '9' {
-				numeric = false
-			}
-			if (char < '0' || char > '9') && (char < 'A' || char > 'Z') && (char < 'a' || char > 'z') && char != '-' {
-				return false
-			}
-		}
-		if rejectNumericLeadingZero && numeric && len(identifier) > 1 && identifier[0] == '0' {
-			return false
-		}
-	}
-	return true
-}
-
-func validCLINumeric(value string) bool {
-	if value == "" || len(value) > 1 && value[0] == '0' {
-		return false
-	}
-	for _, char := range value {
-		if char < '0' || char > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func validatedCLIMinVersion(minimum string, versions map[string]cliVersionEntry) string {
 	if minimum == "" {
 		return ""
 	}
-	minimumFormat, valid := cliVersionFormat(minimum)
+	minimumFormat, valid := versionutil.FormatOf(minimum)
 	reason := "malformed version"
 	artifactFormat := ""
 	if valid {
 		for _, artifact := range versions {
-			format, ok := cliVersionFormat(artifact.Version)
+			format, ok := versionutil.FormatOf(artifact.Version)
 			if !ok || artifactFormat != "" && format != artifactFormat {
 				valid = false
 				reason = "published CLI artifacts do not have one valid version format"

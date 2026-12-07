@@ -12,10 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/apimgr/ipgaze/src/client/api"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	versionutil "github.com/apimgr/ipgaze/src/common/version"
 	projectpaths "github.com/apimgr/ipgaze/src/paths"
 )
 
@@ -228,46 +228,7 @@ func checkWritable(path string) error {
 	return f.Close()
 }
 
-// isOlderVersion returns true when a is strictly older than b, comparing
-// dotted numeric semver components (so "1.9.0" < "1.10.0"). A leading "v"
-// and any pre-release/build suffix on a component are ignored for the
-// numeric comparison; equal numeric prefixes fall back to string order.
+// isOlderVersion applies the declared stable, beta, and devel version rules.
 func isOlderVersion(a, b string) bool {
-	pa := parseVersionParts(a)
-	pb := parseVersionParts(b)
-	n := len(pa)
-	if len(pb) > n {
-		n = len(pb)
-	}
-	for i := 0; i < n; i++ {
-		var x, y int
-		if i < len(pa) {
-			x = pa[i]
-		}
-		if i < len(pb) {
-			y = pb[i]
-		}
-		if x != y {
-			return x < y
-		}
-	}
-	return a != b && a < b
-}
-
-// parseVersionParts splits a version string into leading numeric components.
-func parseVersionParts(v string) []int {
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	fields := strings.Split(v, ".")
-	parts := make([]int, 0, len(fields))
-	for _, f := range fields {
-		num := 0
-		for _, r := range f {
-			if r < '0' || r > '9' {
-				break
-			}
-			num = num*10 + int(r-'0')
-		}
-		parts = append(parts, num)
-	}
-	return parts
+	return versionutil.IsOlder(a, b)
 }
