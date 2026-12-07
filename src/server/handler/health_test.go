@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -599,6 +600,25 @@ func TestFrontendHealthTextIncludesMaintenanceGuidance(t *testing.T) {
 	}
 	if strings.Contains(body[featuresStart:], "Reason:") || strings.Contains(body, "database_connection") {
 		t.Fatalf("maintenance details leaked into Features or exposed the internal reason: %s", body)
+	}
+}
+
+func TestFrontendRestartReasonsAreTranslatedAndGrouped(t *testing.T) {
+	reasons := []string{
+		"server.port",
+		"server.address",
+		"ssl.cert",
+		"server.ssl.min_version",
+		"database.pool.max_open_connections",
+		"server.database.driver",
+		"custom.setting",
+	}
+	want := []string{"Server settings", "SSL settings", "Database settings", "Other settings"}
+	if got := frontendRestartReasons("en", reasons); !reflect.DeepEqual(got, want) {
+		t.Fatalf("frontendRestartReasons() = %v, want %v", got, want)
+	}
+	if got := frontendRestartReasons("es", []string{"server.port"}); !reflect.DeepEqual(got, []string{"Ajustes del servidor"}) {
+		t.Fatalf("Spanish restart reason = %v, want localized server settings", got)
 	}
 }
 

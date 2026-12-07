@@ -18,7 +18,7 @@
 {{if .Health.PendingRestart}}
 <div class="status-banner status-warning">
   <span class="status-icon">🔄</span>
-  <span class="status-text">{{t .Lang "healthz.restart_pending"}} {{range .Health.RestartReason}}{{.}} {{end}}</span>
+  <span class="status-text">{{t .Lang "healthz.restart_pending"}} {{range .RestartReasons}}{{.}} {{end}}</span>
 </div>
 {{end}}
 </section>

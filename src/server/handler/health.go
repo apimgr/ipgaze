@@ -87,6 +87,7 @@ type HealthzPageData struct {
 	PageData
 	AssetStamp            string
 	Health                model.HealthResponse
+	RestartReasons        []string
 	DatasetChecks         []HealthCheckPageRow
 	StatusClass           string
 	StatusIcon            string
@@ -746,7 +747,7 @@ func healthzPageData(pd PageData, health model.HealthResponse) HealthzPageData {
 		datasetRows = append(datasetRows, HealthCheckPageRow{Label: healthCheckLabel(pd.Lang, check.Key), Status: i18n.Translate(pd.Lang, "health."+check.Status), Class: healthCheckClass(check.Status)})
 	}
 	return HealthzPageData{
-		PageData: pd, Health: health,
+		PageData: pd, Health: health, RestartReasons: frontendRestartReasons(pd.Lang, health.RestartReason),
 		AssetStamp:    health.Version + "-" + health.Build.Commit,
 		DatasetChecks: datasetRows,
 		StatusClass:   class, StatusIcon: icon, StatusMessageKey: messageKey,
@@ -1037,7 +1038,7 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 		_, _ = fmt.Fprintf(w, "%s%*s %s\n", label, padding, "", values[i])
 	}
 	if health.PendingRestart {
-		_, _ = fmt.Fprintf(w, "%s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(health.RestartReason, ", "))
+		_, _ = fmt.Fprintf(w, "%s %s\n", i18n.Translate(lang, "healthz.restart_pending"), strings.Join(frontendRestartReasons(lang, health.RestartReason), ", "))
 	}
 	if maintenance := health.Maintenance; maintenance != nil {
 		recoveryState := i18n.Translate(lang, "healthz.recovery_retrying")
@@ -1107,6 +1108,28 @@ func writeFrontendHealthText(r *http.Request, w http.ResponseWriter, health mode
 	for i, label := range statLabels {
 		writeHealthTextRow(w, "  ", label, statValues[i], statLabelWidth)
 	}
+}
+
+func frontendRestartReasons(lang string, reasons []string) []string {
+	translated := make([]string, 0, len(reasons))
+	seen := make(map[string]struct{}, len(reasons))
+	for _, reason := range reasons {
+		key := "healthz.restart_settings_other"
+		switch {
+		case strings.HasPrefix(reason, "database."), strings.HasPrefix(reason, "server.database."):
+			key = "healthz.restart_settings_database"
+		case strings.HasPrefix(reason, "ssl."), strings.HasPrefix(reason, "server.ssl."):
+			key = "healthz.restart_settings_ssl"
+		case strings.HasPrefix(reason, "server."):
+			key = "healthz.restart_settings_server"
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		translated = append(translated, i18n.Translate(lang, key))
+	}
+	return translated
 }
 
 func healthTextLabelWidth(labels []string, minimum int) int {
