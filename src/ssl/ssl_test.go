@@ -324,6 +324,45 @@ func TestGetTLSConfig_AppManagedLECert(t *testing.T) {
 	}
 }
 
+func TestGetTLSConfigSkipsInvalidHigherPriorityCertificate(t *testing.T) {
+	dir := tempDir(t)
+	domain := "ipgaze-cert-fallback.invalid"
+
+	managedDir := filepath.Join(dir, "letsencrypt", domain)
+	if err := os.MkdirAll(managedDir, 0700); err != nil {
+		t.Fatalf("mkdir managed certificate dir: %v", err)
+	}
+	wrongCert, wrongKey := generateSelfSignedCert(t, managedDir, "wrong-host.invalid")
+	if err := os.Rename(wrongCert, filepath.Join(managedDir, "fullchain.pem")); err != nil {
+		t.Fatalf("rename managed certificate: %v", err)
+	}
+	if err := os.Rename(wrongKey, filepath.Join(managedDir, "privkey.pem")); err != nil {
+		t.Fatalf("rename managed key: %v", err)
+	}
+
+	localDir := filepath.Join(dir, "local", domain)
+	if err := os.MkdirAll(localDir, 0700); err != nil {
+		t.Fatalf("mkdir local certificate dir: %v", err)
+	}
+	_, _ = generateSelfSignedCert(t, localDir, domain)
+
+	manager := NewSSLManager(SSLManagerConfig{Enabled: true, CertPath: dir})
+	tlsConfig, err := manager.GetTLSConfig([]string{domain})
+	if err != nil {
+		t.Fatalf("GetTLSConfig should skip the wrong-host higher-priority certificate: %v", err)
+	}
+	if len(tlsConfig.Certificates) != 1 {
+		t.Fatalf("loaded certificates = %d, want 1", len(tlsConfig.Certificates))
+	}
+	leaf, err := x509.ParseCertificate(tlsConfig.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatalf("parse selected certificate: %v", err)
+	}
+	if err := leaf.VerifyHostname(domain); err != nil {
+		t.Fatalf("selected certificate does not match %q: %v", domain, err)
+	}
+}
+
 func TestAutomaticTLSConfigUsesUpdatedDomainsWithoutRestart(t *testing.T) {
 	dir := tempDir(t)
 	oldDomain := "old.example.test"

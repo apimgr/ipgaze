@@ -154,35 +154,20 @@ func (m *SSLManager) GetTLSConfig(domains []string) (*tls.Config, error) {
 		return &tls.Config{Certificates: []tls.Certificate{tlsCert}, MinVersion: m.minTLSVersion()}, nil
 	}
 
-	// Walk the 4-step priority lookup before requesting a new cert.
-	if cert, key := m.findCertByPriority(domains); cert != "" && key != "" {
-		tlsCert, err := tls.LoadX509KeyPair(cert, key)
-		if err != nil {
-			return nil, fmt.Errorf("failed to load certificate: %w", err)
-		}
-		leaf, err := x509.ParseCertificate(tlsCert.Certificate[0])
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse certificate: %w", err)
-		}
-		fqdn := ""
-		if len(domains) > 0 {
-			fqdn = domains[0]
-		}
-		// AI.md PART 15 "Certificate Validation": CN/SAN must match the
-		// configured FQDN and the certificate must not be expired. A cert
-		// failing either check is not usable even though it was found on
-		// disk, so fall through to Let's Encrypt issuance below instead of
-		// serving it.
-		if verr := validateCertForFQDN(leaf, fqdn); verr != nil {
-			log.Printf("Ignoring certificate at %s: %v", cert, verr)
-		} else {
-			log.Printf("Using existing certificate: %s", cert)
-			return &tls.Config{
-				Certificates:   []tls.Certificate{tlsCert},
-				GetCertificate: m.getCertificateForCurrentDomains,
-				MinVersion:     m.minTLSVersion(),
-			}, nil
-		}
+	// Walk every candidate in priority order. A present but unusable certificate
+	// must not hide a valid certificate at a lower-priority location.
+	fqdn := ""
+	if len(domains) > 0 {
+		fqdn = domains[0]
+	}
+	tlsCert, certPath, certErr := m.loadValidCertificate(domains, fqdn)
+	if certErr == nil {
+		log.Printf("Using existing certificate: %s", certPath)
+		return &tls.Config{
+			Certificates:   []tls.Certificate{tlsCert},
+			GetCertificate: m.getCertificateForCurrentDomains,
+			MinVersion:     m.minTLSVersion(),
+		}, nil
 	}
 
 	// No existing cert found — request via Let's Encrypt if enabled.
@@ -190,7 +175,7 @@ func (m *SSLManager) GetTLSConfig(domains []string) (*tls.Config, error) {
 		return m.getLetsEncryptTLSConfig(domains)
 	}
 
-	return nil, fmt.Errorf("no certificates available and Let's Encrypt not enabled")
+	return nil, fmt.Errorf("no usable TLS certificate and Let's Encrypt not enabled: %w", certErr)
 }
 
 // getLetsEncryptTLSConfig runs the ACME issuance flow (via obtainLetsEncryptCert)
@@ -215,24 +200,20 @@ func (m *SSLManager) getLetsEncryptTLSConfig(domains []string) (*tls.Config, err
 func (m *SSLManager) getCertificateForCurrentDomains(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	certPath, keyPath := m.findCertByPriority(m.domains)
-	if certPath == "" || keyPath == "" {
-		return nil, fmt.Errorf("no certificate available for configured domains")
-	}
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("load certificate for configured domains: %w", err)
-	}
-	leaf, err := x509.ParseCertificate(cert.Certificate[0])
-	if err != nil {
-		return nil, fmt.Errorf("parse certificate for configured domains: %w", err)
-	}
 	hostname := ""
 	if hello != nil {
 		hostname = hello.ServerName
 	}
-	if err := validateCertForFQDN(leaf, hostname); err != nil {
-		return nil, fmt.Errorf("certificate is not valid for %q: %w", hostname, err)
+	if hostname == "" && len(m.domains) > 0 {
+		hostname = m.domains[0]
+	}
+	cert, _, err := m.loadValidCertificate(m.domains, hostname)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("parse selected certificate: %w", err)
 	}
 	cert.Leaf = leaf
 	return &cert, nil
@@ -941,6 +922,66 @@ func (m *SSLManager) findCertByPriority(domains []string) (certPath, keyPath str
 	}
 
 	return "", ""
+}
+
+type certificatePaths struct {
+	cert string
+	key  string
+}
+
+func (m *SSLManager) certificateCandidates(domains []string) []certificatePaths {
+	candidates := []certificatePaths{{
+		cert: "/etc/letsencrypt/live/domain/fullchain.pem",
+		key:  "/etc/letsencrypt/live/domain/privkey.pem",
+	}}
+	for _, domain := range domains {
+		candidates = append(candidates, certificatePaths{
+			cert: filepath.Join("/etc/letsencrypt/live", domain, "fullchain.pem"),
+			key:  filepath.Join("/etc/letsencrypt/live", domain, "privkey.pem"),
+		})
+	}
+	if m.config.CertPath != "" {
+		for _, domain := range domains {
+			candidates = append(candidates, certificatePaths{
+				cert: filepath.Join(m.config.CertPath, "letsencrypt", domain, "fullchain.pem"),
+				key:  filepath.Join(m.config.CertPath, "letsencrypt", domain, "privkey.pem"),
+			})
+		}
+		for _, domain := range domains {
+			candidates = append(candidates, certificatePaths{
+				cert: filepath.Join(m.config.CertPath, "local", domain, "cert.pem"),
+				key:  filepath.Join(m.config.CertPath, "local", domain, "key.pem"),
+			})
+		}
+	}
+	return candidates
+}
+
+func (m *SSLManager) loadValidCertificate(domains []string, fqdn string) (tls.Certificate, string, error) {
+	candidates := m.certificateCandidates(domains)
+	checked := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		checked = append(checked, candidate.cert, candidate.key)
+		if !fileExists(candidate.cert) || !fileExists(candidate.key) {
+			continue
+		}
+		cert, err := tls.LoadX509KeyPair(candidate.cert, candidate.key)
+		if err != nil {
+			log.Printf("Ignoring certificate at %s: %v", candidate.cert, err)
+			continue
+		}
+		leaf, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			log.Printf("Ignoring certificate at %s: %v", candidate.cert, err)
+			continue
+		}
+		if err := validateCertForFQDN(leaf, fqdn); err != nil {
+			log.Printf("Ignoring certificate at %s: %v", candidate.cert, err)
+			continue
+		}
+		return cert, candidate.cert, nil
+	}
+	return tls.Certificate{}, "", fmt.Errorf("no valid certificate for %q; checked %s", fqdn, strings.Join(checked, ", "))
 }
 
 // ChallengeServer handles ACME HTTP-01 challenges
