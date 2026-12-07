@@ -1274,6 +1274,30 @@ func TestIsDebug_FalseViaModeProduction(t *testing.T) {
 	}
 }
 
+func TestGetAppModeString(t *testing.T) {
+	tests := []struct {
+		name  string
+		mode  string
+		debug string
+		want  string
+	}{
+		{name: "empty mode defaults to production", mode: "", debug: "", want: "production"},
+		{name: "configured mode", mode: "development", debug: "false", want: "development"},
+		{name: "debug suffix", mode: "production", debug: "true", want: "production [debugging]"},
+		{name: "debug mode with endpoints off", mode: "debug", debug: "false", want: "debug"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("DEBUG", test.debug)
+			cfg := DefaultConfig()
+			cfg.Server.Mode = test.mode
+			if got := cfg.GetAppModeString(); got != test.want {
+				t.Errorf("GetAppModeString() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // ─────────────────────────────── Sanitized ───────────────────────────────────
 
 func TestSanitized_RedactsServerToken(t *testing.T) {

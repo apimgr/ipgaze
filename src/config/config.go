@@ -7497,6 +7497,22 @@ func (c *AppConfig) IsDebug() bool {
 	return IsTruthy(os.Getenv("DEBUG"))
 }
 
+// GetAppModeString returns the configured application mode with the active
+// debug state appended for status output per AI.md PART 6.
+func (c *AppConfig) GetAppModeString() string {
+	if c == nil {
+		return "production"
+	}
+	mode := strings.TrimSpace(c.Server.Mode)
+	if mode == "" {
+		mode = "production"
+	}
+	if c.IsDebug() {
+		mode += " [debugging]"
+	}
+	return mode
+}
+
 // Sanitized returns a copy of the config with all sensitive values redacted.
 // Used by the /debug/config endpoint to safely expose config state.
 // Returns a value (not a pointer) so callers cannot modify the original.

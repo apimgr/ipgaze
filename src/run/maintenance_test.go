@@ -107,6 +107,7 @@ func TestIsDatabaseEmpty_MissingTable(t *testing.T) {
 }
 
 func TestMaintenanceMode_NoArgs_DefaultsToProduction(t *testing.T) {
+	t.Setenv("DEBUG", "")
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = ""
 	out := captureStdout(func() { maintenanceMode(nil, cfg) })
@@ -116,11 +117,22 @@ func TestMaintenanceMode_NoArgs_DefaultsToProduction(t *testing.T) {
 }
 
 func TestMaintenanceMode_NoArgs_ReportsConfiguredMode(t *testing.T) {
+	t.Setenv("DEBUG", "")
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = "development"
 	out := captureStdout(func() { maintenanceMode(nil, cfg) })
 	if !strings.Contains(out, "Current mode: development") {
 		t.Errorf("output = %q, want it to contain 'Current mode: development'", out)
+	}
+}
+
+func TestMaintenanceMode_NoArgs_ReportsDebugState(t *testing.T) {
+	t.Setenv("DEBUG", "true")
+	cfg := config.DefaultConfig()
+	cfg.Server.Mode = "development"
+	out := captureStdout(func() { maintenanceMode(nil, cfg) })
+	if !strings.Contains(out, "Current mode: development [debugging]") {
+		t.Errorf("output = %q, want it to include the active debug state", out)
 	}
 }
 

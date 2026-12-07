@@ -2015,7 +2015,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	httpCache := server.NewCache(0)
 	// Profiling endpoints enabled only in debug mode, not via a separate flag
 	srv = server.NewHTTPServer(r, httpCache)
-	srv.HealthHandler = serverhandler.NewHealthHandler(Version, CommitID, BuildDate, cfg.Server.Mode, time.Now())
+	srv.HealthHandler = serverhandler.NewHealthHandler(Version, CommitID, BuildDate, cfg.GetAppModeString(), time.Now())
 	srv.HealthHandler.DBRequired = true
 	srv.HealthHandler.SchedulerRequired = true
 	srv.HealthHandler.DiskRequired = true
@@ -2074,7 +2074,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// `ipgaze tor ...` drives over loopback (AI.md PART 31.1).
 	srv.SetTorControl(torMgr)
 	srv.SetI2PStatus(i2pMgr)
-	srv.Mode = cfg.Server.Mode
+	srv.Mode = cfg.GetAppModeString()
 	baseURLFlagExplicit := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "baseurl" {
@@ -3193,7 +3193,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				AppName:         binaryName,
 				Version:         Version,
 				AppMode:         cfg.Server.Mode,
-				Debug:           *debugMode,
+				Debug:           cfg.IsDebug(),
 				ColorFlag:       *colorMode,
 				URLs:            bannerURLs,
 				TorURL:          torURL,
@@ -5619,10 +5619,7 @@ func isDatabaseEmpty(conn *db.Store) bool {
 // given; changing the mode requires `server.token` OR root (requireOperatorAuth).
 func maintenanceMode(args []string, cfg *config.AppConfig) {
 	if len(args) == 0 {
-		mode := cfg.Server.Mode
-		if mode == "" {
-			mode = "production"
-		}
+		mode := cfg.GetAppModeString()
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.mode_current", "mode", mode))
 		return
 	}
