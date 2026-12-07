@@ -2001,6 +2001,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		appCache, _ = cache.NewCache(config.CacheConfig{Type: "memory"})
 	}
+	reloadableCache := cache.NewReloadable(appCache)
+	appCache = reloadableCache
 	// Cache operation logging per AI.md PART 6 server.debug.log_cache —
 	// gated by the debug flag, never by mode alone.
 	if cfg.IsDebug() && cfg.Server.Debug.LogCache {
@@ -2788,6 +2790,27 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	appHandler := srv.StatsMiddleware(activeRequestLimiter)
 	configMgr.SetReloadHandler(func(newCfg *config.AppConfig, changed []string) error {
 		setRuntimeLogLevel(newCfg)
+		if slicesContainPrefix(changed, "server.cache.") {
+			newCache, err := cache.NewCache(newCfg.Server.Cache)
+			cacheUnavailable := err != nil
+			if err != nil {
+				if newCfg.Server.Cache.URL != "" {
+					log.Printf("warn: server.cache.url: cache backend initialization failed during reload; using memory fallback")
+				} else {
+					log.Printf("warn: server.cache: cache backend initialization failed during reload; using memory fallback")
+				}
+				newCache, err = cache.NewCache(config.CacheConfig{Type: "memory"})
+				if err != nil {
+					return fmt.Errorf("create cache fallback: %w", err)
+				}
+			}
+			if err := reloadableCache.Replace(newCache); err != nil {
+				log.Printf("Warning: closing previous cache backend after reload: %v", err)
+			}
+			srv.RefreshCacheRateLimitCounter()
+			srv.SetCacheStartupUnavailable(cacheUnavailable)
+			log.Println("server.cache: configuration reloaded")
+		}
 		smtpSettingsChanged := false
 		for _, path := range changed {
 			if strings.HasPrefix(path, "server.notifications.email.") {

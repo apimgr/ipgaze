@@ -761,6 +761,16 @@ func (s *Server) SetCacheBackend(c cacheBackendPinger) {
 
 // SetCacheStartupUnavailable records that the configured external cache could
 // not initialize and the in-process fallback is serving requests.
+// RefreshCacheRateLimitCounter reattaches the active cache counter after a
+// backend replacement, including recovery from an external-cache outage.
+func (s *Server) RefreshCacheRateLimitCounter() {
+	if s.rateLimiter == nil {
+		return
+	}
+	counter, _ := s.cacheBackend.(rateLimitWindowCounter)
+	s.rateLimiter.SetWindowCounter(counter)
+}
+
 func (s *Server) SetCacheStartupUnavailable(unavailable bool) {
 	s.cacheStartupUnavailable.Store(unavailable)
 }

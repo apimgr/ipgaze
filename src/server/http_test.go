@@ -1139,6 +1139,33 @@ func TestServerSetCacheBackend(t *testing.T) {
 	}
 }
 
+type refreshableCacheBackend struct {
+	fakeCacheBackendPinger
+	counter *testRateLimitWindowCounter
+}
+
+func (b *refreshableCacheBackend) SupportsRateLimitWindow() bool { return true }
+
+func (b *refreshableCacheBackend) RateLimitWindow(ctx context.Context, key string, now time.Time, window time.Duration, threshold int, add bool) (int64, time.Time, error) {
+	return b.counter.RateLimitWindow(ctx, key, now, window, threshold, add)
+}
+
+func TestRefreshCacheRateLimitCounterReattachesBackend(t *testing.T) {
+	s := testServer()
+	backend := &refreshableCacheBackend{counter: &testRateLimitWindowCounter{}}
+	limiter := NewRateLimiter(DefaultRateLimitConfig(), nil)
+	defer limiter.Stop()
+	s.cacheBackend = backend
+	s.rateLimiter = limiter
+	limiter.SetWindowCounter(nil)
+
+	s.RefreshCacheRateLimitCounter()
+	active, _ := limiter.currentWindowCounter()
+	if active != backend {
+		t.Fatal("RefreshCacheRateLimitCounter did not reattach the active cache backend")
+	}
+}
+
 type ownerTokenTestCache struct {
 	values map[string][]byte
 	sets   int

@@ -522,6 +522,40 @@ func TestDefaultConfig_LoggingDefaults(t *testing.T) {
 	}
 }
 
+func TestValidateDatabaseDurationsRestoreDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Database.Pool.MaxLifetime = "invalid"
+	cfg.Server.Database.Pool.MaxIdleTime = "0s"
+	cfg.Server.Database.SlowQueryThreshold = "-1s"
+	cfg.Server.Database.Cache.SyncInterval = "invalid"
+	cfg.Server.Database.Cache.MaxAge = "0s"
+	validateConfig(cfg)
+
+	defaults := DefaultConfig().Server.Database
+	if cfg.Server.Database.Pool.MaxLifetime != defaults.Pool.MaxLifetime {
+		t.Errorf("max_lifetime = %q, want %q", cfg.Server.Database.Pool.MaxLifetime, defaults.Pool.MaxLifetime)
+	}
+	if cfg.Server.Database.Pool.MaxIdleTime != defaults.Pool.MaxIdleTime {
+		t.Errorf("max_idle_time = %q, want %q", cfg.Server.Database.Pool.MaxIdleTime, defaults.Pool.MaxIdleTime)
+	}
+	if cfg.Server.Database.SlowQueryThreshold != defaults.SlowQueryThreshold {
+		t.Errorf("slow_query_threshold = %q, want %q", cfg.Server.Database.SlowQueryThreshold, defaults.SlowQueryThreshold)
+	}
+	if cfg.Server.Database.Cache.SyncInterval != defaults.Cache.SyncInterval {
+		t.Errorf("cache.sync_interval = %q, want %q", cfg.Server.Database.Cache.SyncInterval, defaults.Cache.SyncInterval)
+	}
+	if cfg.Server.Database.Cache.MaxAge != defaults.Cache.MaxAge {
+		t.Errorf("cache.max_age = %q, want %q", cfg.Server.Database.Cache.MaxAge, defaults.Cache.MaxAge)
+	}
+}
+
+func TestDefaultDatabasePoolConfigMatchesSpecification(t *testing.T) {
+	pool := DefaultDatabasePoolConfig()
+	if pool.MaxOpen != 25 || pool.MaxIdle != 5 {
+		t.Fatalf("database pool defaults = (%d, %d), want (25, 5)", pool.MaxOpen, pool.MaxIdle)
+	}
+}
+
 func TestDefaultConfig_I18nDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	i := cfg.Server.I18n

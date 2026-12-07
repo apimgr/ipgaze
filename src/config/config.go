@@ -390,8 +390,8 @@ func DefaultReportsConfig() ReportsConfig {
 // single-writer SQLite deployment this project ships with.
 func DefaultDatabasePoolConfig() DatabasePoolConfig {
 	return DatabasePoolConfig{
-		MaxOpen:     5,
-		MaxIdle:     2,
+		MaxOpen:     25,
+		MaxIdle:     5,
 		MaxLifetime: "5m",
 		MaxIdleTime: "1m",
 	}
@@ -4016,6 +4016,23 @@ func validateConfigValues(cfg *AppConfig) {
 		warnConfigReplaced("server.database.pool.max_idle",
 			cfg.Server.Database.Pool.MaxIdle, def.Server.Database.Pool.MaxIdle)
 		cfg.Server.Database.Pool.MaxIdle = def.Server.Database.Pool.MaxIdle
+	}
+	for _, item := range []struct {
+		key   string
+		value *string
+		def   string
+	}{
+		{key: "server.database.pool.max_lifetime", value: &cfg.Server.Database.Pool.MaxLifetime, def: def.Server.Database.Pool.MaxLifetime},
+		{key: "server.database.pool.max_idle_time", value: &cfg.Server.Database.Pool.MaxIdleTime, def: def.Server.Database.Pool.MaxIdleTime},
+		{key: "server.database.slow_query_threshold", value: &cfg.Server.Database.SlowQueryThreshold, def: def.Server.Database.SlowQueryThreshold},
+		{key: "server.database.cache.sync_interval", value: &cfg.Server.Database.Cache.SyncInterval, def: def.Server.Database.Cache.SyncInterval},
+		{key: "server.database.cache.max_age", value: &cfg.Server.Database.Cache.MaxAge, def: def.Server.Database.Cache.MaxAge},
+	} {
+		duration, err := time.ParseDuration(strings.TrimSpace(*item.value))
+		if err != nil || duration <= 0 {
+			warnConfigReplaced(item.key, *item.value, item.def)
+			*item.value = item.def
+		}
 	}
 
 	// Logging level must be a valid level.
