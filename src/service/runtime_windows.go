@@ -26,6 +26,34 @@ func IsRunningAsService() bool {
 }
 
 func restartWindowsService() error {
+	return withWindowsService(func(service *mgr.Service) error {
+		return restartWindowsServiceWith(service.Query, func() error {
+			_, err := service.Control(svc.Stop)
+			return err
+		}, func() error {
+			return service.Start()
+		}, 60*time.Second, 250*time.Millisecond)
+	})
+}
+
+func startWindowsService() error {
+	return withWindowsService(func(service *mgr.Service) error {
+		return startWindowsServiceWith(service.Query, func() error {
+			return service.Start()
+		}, 60*time.Second, 250*time.Millisecond)
+	})
+}
+
+func stopWindowsService() error {
+	return withWindowsService(func(service *mgr.Service) error {
+		return stopWindowsServiceWith(service.Query, func() error {
+			_, err := service.Control(svc.Stop)
+			return err
+		}, 60*time.Second, 250*time.Millisecond)
+	})
+}
+
+func withWindowsService(action func(*mgr.Service) error) error {
 	manager, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("connect to Windows Service Control Manager: %w", err)
@@ -37,30 +65,37 @@ func restartWindowsService() error {
 		return fmt.Errorf("open Windows service %s: %w", appName, err)
 	}
 	defer service.Close()
-
-	return restartWindowsServiceWith(service.Query, func() error {
-		_, err := service.Control(svc.Stop)
-		return err
-	}, func() error {
-		return service.Start()
-	}, 60*time.Second, 250*time.Millisecond)
+	return action(service)
 }
 
 func restartWindowsServiceWith(query func() (svc.Status, error), stop, start func() error, timeout, interval time.Duration) error {
+	if err := stopWindowsServiceWith(query, stop, timeout, interval); err != nil {
+		return err
+	}
+	return startWindowsServiceWith(query, start, timeout, interval)
+}
+
+func startWindowsServiceWith(query func() (svc.Status, error), start func() error, timeout, interval time.Duration) error {
 	status, err := query()
 	if err != nil {
 		return fmt.Errorf("query Windows service state: %w", err)
 	}
-	if status.State != svc.Stopped {
-		if err := stop(); err != nil {
-			return fmt.Errorf("stop Windows service: %w", err)
-		}
+	if status.State == svc.StopPending {
 		if err := waitWindowsServiceState(query, svc.Stopped, timeout, interval); err != nil {
-			return fmt.Errorf("wait for Windows service to stop: %w", err)
+			return fmt.Errorf("wait for Windows service to stop before starting: %w", err)
+		}
+		status, err = query()
+		if err != nil {
+			return fmt.Errorf("query Windows service state before starting: %w", err)
 		}
 	}
-	if err := start(); err != nil {
-		return fmt.Errorf("start Windows service: %w", err)
+	if status.State == svc.Running {
+		return nil
+	}
+	if status.State != svc.StartPending {
+		if err := start(); err != nil {
+			return fmt.Errorf("start Windows service: %w", err)
+		}
 	}
 	if err := waitWindowsServiceState(query, svc.Running, timeout, interval); err != nil {
 		return fmt.Errorf("wait for Windows service to start: %w", err)
@@ -68,19 +103,53 @@ func restartWindowsServiceWith(query func() (svc.Status, error), stop, start fun
 	return nil
 }
 
+func stopWindowsServiceWith(query func() (svc.Status, error), stop func() error, timeout, interval time.Duration) error {
+	status, err := query()
+	if err != nil {
+		return fmt.Errorf("query Windows service state: %w", err)
+	}
+	if status.State == svc.StartPending {
+		if err := waitWindowsServiceStateIn(query, timeout, interval, svc.Running, svc.Stopped); err != nil {
+			return fmt.Errorf("wait for Windows service to start before stopping: %w", err)
+		}
+		status, err = query()
+		if err != nil {
+			return fmt.Errorf("query Windows service state before stopping: %w", err)
+		}
+	}
+	if status.State == svc.Stopped {
+		return nil
+	}
+	if status.State != svc.StopPending {
+		if err := stop(); err != nil {
+			return fmt.Errorf("stop Windows service: %w", err)
+		}
+	}
+	if err := waitWindowsServiceState(query, svc.Stopped, timeout, interval); err != nil {
+		return fmt.Errorf("wait for Windows service to stop: %w", err)
+	}
+	return nil
+}
+
 func waitWindowsServiceState(query func() (svc.Status, error), target svc.State, timeout, interval time.Duration) error {
+	return waitWindowsServiceStateIn(query, timeout, interval, target)
+}
+
+func waitWindowsServiceStateIn(query func() (svc.Status, error), timeout, interval time.Duration, targets ...svc.State) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		status, err := query()
 		if err != nil {
 			return err
 		}
-		if status.State == target {
-			return nil
+		for _, target := range targets {
+			if status.State == target {
+				return nil
+			}
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return fmt.Errorf("service did not reach state %d before timeout", target)
+			return fmt.Errorf("service did not reach any of states %v before timeout", targets)
 		}
 		wait := interval
 		if wait > remaining {

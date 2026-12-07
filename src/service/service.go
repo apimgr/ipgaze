@@ -558,7 +558,7 @@ func (s *Service) Start() error {
 		}
 		return exec.Command("launchctl", "load", launchdPlistPath()).Run()
 	case ServiceWindows:
-		return exec.Command("sc.exe", "start", appName).Run()
+		return startWindowsService()
 	case ServiceBSDRC:
 		return exec.Command("service", appName, "start").Run()
 	default:
@@ -590,7 +590,7 @@ func (s *Service) Stop() error {
 		}
 		return exec.Command("launchctl", "unload", launchdPlistPath()).Run()
 	case ServiceWindows:
-		return exec.Command("sc.exe", "stop", appName).Run()
+		return stopWindowsService()
 	case ServiceBSDRC:
 		return exec.Command("service", appName, "stop").Run()
 	default:

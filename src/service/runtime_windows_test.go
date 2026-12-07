@@ -12,7 +12,7 @@ import (
 )
 
 func TestRestartWindowsServiceWaitsForSCMTransitions(t *testing.T) {
-	states := []svc.State{svc.Running, svc.StopPending, svc.Stopped, svc.StartPending, svc.Running}
+	states := []svc.State{svc.Running, svc.StopPending, svc.Stopped, svc.Stopped, svc.StartPending, svc.Running}
 	queries := 0
 	query := func() (svc.Status, error) {
 		state := states[queries]
@@ -35,6 +35,101 @@ func TestRestartWindowsServiceWaitsForSCMTransitions(t *testing.T) {
 	}
 	if !stopped || !started || queries != len(states) {
 		t.Fatalf("restart transitions = stopped:%t started:%t queries:%d; want both actions and %d queries", stopped, started, queries, len(states))
+	}
+}
+
+func TestStartWindowsServiceWaitsForRunningState(t *testing.T) {
+	states := []svc.State{svc.Stopped, svc.StartPending, svc.Running}
+	queries := 0
+	query := func() (svc.Status, error) {
+		state := states[queries]
+		queries++
+		return svc.Status{State: state}, nil
+	}
+	started := false
+	start := func() error {
+		started = true
+		return nil
+	}
+	if err := startWindowsServiceWith(query, start, time.Second, time.Millisecond); err != nil {
+		t.Fatalf("startWindowsServiceWith() error = %v", err)
+	}
+	if !started || queries != len(states) {
+		t.Fatalf("start transition = started:%t queries:%d; want start and %d queries", started, queries, len(states))
+	}
+}
+
+func TestStartWindowsServiceWaitsForStopPendingState(t *testing.T) {
+	states := []svc.State{svc.StopPending, svc.Stopped, svc.Stopped, svc.StartPending, svc.Running}
+	queries := 0
+	query := func() (svc.Status, error) {
+		state := states[queries]
+		queries++
+		return svc.Status{State: state}, nil
+	}
+	started := false
+	start := func() error {
+		started = true
+		return nil
+	}
+	if err := startWindowsServiceWith(query, start, time.Second, time.Millisecond); err != nil {
+		t.Fatalf("startWindowsServiceWith() error = %v", err)
+	}
+	if !started || queries != len(states) {
+		t.Fatalf("start transition = started:%t queries:%d; want start after stop completes and %d queries", started, queries, len(states))
+	}
+}
+
+func TestStopWindowsServiceSkipsAlreadyStoppedService(t *testing.T) {
+	queries := 0
+	query := func() (svc.Status, error) {
+		queries++
+		return svc.Status{State: svc.Stopped}, nil
+	}
+	stop := func() error { t.Fatal("stopped service received another stop command"); return nil }
+	if err := stopWindowsServiceWith(query, stop, time.Second, time.Millisecond); err != nil {
+		t.Fatalf("stopWindowsServiceWith() error = %v", err)
+	}
+	if queries != 1 {
+		t.Fatalf("SCM queried %d times, want 1", queries)
+	}
+}
+
+func TestStopWindowsServiceWaitsForStartPendingState(t *testing.T) {
+	states := []svc.State{svc.StartPending, svc.Running, svc.Running, svc.StopPending, svc.Stopped}
+	queries := 0
+	query := func() (svc.Status, error) {
+		state := states[queries]
+		queries++
+		return svc.Status{State: state}, nil
+	}
+	stopped := false
+	stop := func() error {
+		stopped = true
+		return nil
+	}
+	if err := stopWindowsServiceWith(query, stop, time.Second, time.Millisecond); err != nil {
+		t.Fatalf("stopWindowsServiceWith() error = %v", err)
+	}
+	if !stopped || queries != len(states) {
+		t.Fatalf("stop transition = stopped:%t queries:%d; want stop after start completes and %d queries", stopped, queries, len(states))
+	}
+}
+
+func TestStopWindowsServiceAcceptsStartupFailure(t *testing.T) {
+	states := []svc.State{svc.StartPending, svc.Stopped, svc.Stopped}
+	queries := 0
+	query := func() (svc.Status, error) {
+		state := states[queries]
+		queries++
+		return svc.Status{State: state}, nil
+	}
+	stop := func() error { t.Fatal("stopped service received a stop command"); return nil }
+	if err := stopWindowsServiceWith(query, stop, time.Second, time.Millisecond); err != nil {
+		t.Fatalf("stopWindowsServiceWith() error = %v", err)
+	}
+	if queries != len(states) {
+		t.Fatalf("SCM queried %d times, want %d", queries, len(states))
 	}
 }
 

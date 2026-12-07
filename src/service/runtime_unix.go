@@ -30,3 +30,11 @@ func refreshWindowsDefinition() error { return nil }
 func restartWindowsService() error {
 	return errors.New("windows service restart is unavailable on this platform")
 }
+
+func startWindowsService() error {
+	return errors.New("windows service start is unavailable on this platform")
+}
+
+func stopWindowsService() error {
+	return errors.New("windows service stop is unavailable on this platform")
+}
