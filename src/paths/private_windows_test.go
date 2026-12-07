@@ -3,9 +3,21 @@
 package paths
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 )
+
+func TestWindowsPrivatePathsIncludesUpdateStaging(t *testing.T) {
+	dataDir := filepath.Join(`C:\ProgramData`, "apimgr", "ipgaze", "data")
+	want := filepath.Join(dataDir, "update")
+	for _, path := range windowsPrivatePaths(filepath.Join(`C:\ProgramData`, "apimgr", "ipgaze", "config"), dataDir) {
+		if path == want {
+			return
+		}
+	}
+	t.Fatalf("Windows private paths do not protect update staging directory %q", want)
+}
 
 func TestWindowsPrivateACLArgsReplaceExistingEntries(t *testing.T) {
 	want := []string{

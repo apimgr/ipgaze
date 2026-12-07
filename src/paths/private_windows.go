@@ -15,13 +15,7 @@ func EnforcePrivate(configDir, dataDir string) error {
 	if !StartedElevated() {
 		return nil
 	}
-	privatePaths := []string{
-		filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"),
-		filepath.Join(configDir, "server.d"), filepath.Join(configDir, "ssl"),
-		filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
-		filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
-	}
-	privatePaths = append(privatePaths, PrivateSubdirectories(dataDir)...)
+	privatePaths := windowsPrivatePaths(configDir, dataDir)
 	for _, path := range privatePaths {
 		target, exists, err, first := resolveOwnedPathOnce(path)
 		if err != nil {
@@ -67,6 +61,17 @@ func EnforcePrivate(configDir, dataDir string) error {
 		}
 	}
 	return nil
+}
+
+func windowsPrivatePaths(configDir, dataDir string) []string {
+	privatePaths := []string{
+		filepath.Join(configDir, "server.yml"), filepath.Join(configDir, "secrets.yml"),
+		filepath.Join(configDir, "server.d"), filepath.Join(configDir, "ssl"),
+		filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
+		filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
+		filepath.Join(dataDir, "update"),
+	}
+	return append(privatePaths, PrivateSubdirectories(dataDir)...)
 }
 
 // SecurePrivateFile protects a newly created private file before it receives
