@@ -1778,14 +1778,6 @@ type MetricsAuthConfig struct {
 	Tokens MetricsTokensConfig `yaml:"tokens"`
 }
 
-// MetricsLokiConfig bounds how much recent log the loki service serves.
-type MetricsLokiConfig struct {
-	// MaxEntries is the maximum number of log lines returned. Default 1000.
-	MaxEntries int `yaml:"max_entries"`
-	// MaxAge is the oldest log line age returned, as a Go duration. Default 1h.
-	MaxAge string `yaml:"max_age"`
-}
-
 // MetricsConfig contains metrics settings per AI.md PART 20.
 type MetricsConfig struct {
 	Enabled bool `yaml:"enabled"`
@@ -1795,8 +1787,6 @@ type MetricsConfig struct {
 	Auth MetricsAuthConfig `yaml:"auth"`
 	// IncludeSystem includes CPU, memory, and disk gauges.
 	IncludeSystem bool `yaml:"include_system"`
-	// Loki bounds the recent-log window served by the loki service.
-	Loki MetricsLokiConfig `yaml:"loki"`
 	// IncludeRuntime includes Go runtime (goroutines, GC, memory) gauges.
 	IncludeRuntime bool `yaml:"include_runtime"`
 	// DurationBuckets are the histogram buckets for HTTP request duration in seconds.
@@ -2508,10 +2498,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				Root:          MetricsRootConfig{Enabled: true},
 				Auth:          MetricsAuthConfig{AllowUnauthenticated: false},
 				IncludeSystem: true,
-				Loki: MetricsLokiConfig{
-					MaxEntries: 1000,
-					MaxAge:     "1h",
-				},
 				IncludeRuntime:  true,
 				DurationBuckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
 				SizeBuckets:     []float64{100, 1000, 10000, 100000, 1000000, 10000000},
@@ -3903,6 +3889,10 @@ func validateConfigValues(cfg *AppConfig) {
 	if cfg.Server.Tokens.IdlePurgeDays < 0 {
 		warnConfigReplaced("server.tokens.idle_purge_days", cfg.Server.Tokens.IdlePurgeDays, def.Server.Tokens.IdlePurgeDays)
 		cfg.Server.Tokens.IdlePurgeDays = def.Server.Tokens.IdlePurgeDays
+	}
+	if cfg.Server.Security.Reports.RetentionDays < 1 {
+		warnConfigReplaced("server.security.reports.retention_days", cfg.Server.Security.Reports.RetentionDays, def.Server.Security.Reports.RetentionDays)
+		cfg.Server.Security.Reports.RetentionDays = def.Server.Security.Reports.RetentionDays
 	}
 	if err := ValidateTracking(&cfg.Server.Tracking); err != nil {
 		warnConfigReplaced("server.tracking", err.Error(), "disabled")
@@ -6411,11 +6401,6 @@ server:
     include_runtime: %t
     duration_buckets: %s
     size_buckets: %s
-    # Loki service - how much recent log to serve
-    loki:
-      max_entries: %d
-      max_age: "%s"
-
   tokens:
     max_linked: %d
     cookie_max_age: "%s"
@@ -6981,8 +6966,6 @@ data:
 		cfg.Server.Metrics.IncludeRuntime,
 		formatFloatSlice(cfg.Server.Metrics.DurationBuckets),
 		formatFloatSlice(cfg.Server.Metrics.SizeBuckets),
-		cfg.Server.Metrics.Loki.MaxEntries,
-		cfg.Server.Metrics.Loki.MaxAge,
 		cfg.Server.Tokens.MaxLinked,
 		cfg.Server.Tokens.CookieMaxAge,
 		cfg.Server.Tokens.IdlePurgeDays,

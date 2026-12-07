@@ -73,17 +73,6 @@ func TestSetMetricsConfig(t *testing.T) {
 			t.Errorf("metricsConfig tokens = %+v, want ptok/gtok/ltok", tokens)
 		}
 	})
-
-	t.Run("zero loki block gets spec defaults", func(t *testing.T) {
-		s2 := &Server{}
-		s2.SetMetricsConfig(config.MetricsConfig{Enabled: true})
-		if s2.metricsConfig.Loki.MaxEntries != 1000 {
-			t.Errorf("Loki.MaxEntries = %d, want 1000", s2.metricsConfig.Loki.MaxEntries)
-		}
-		if s2.metricsConfig.Loki.MaxAge != "1h" {
-			t.Errorf("Loki.MaxAge = %q, want 1h", s2.metricsConfig.Loki.MaxAge)
-		}
-	})
 }
 
 func TestMetricsEndpointsUseInternalRouteRegistryValues(t *testing.T) {

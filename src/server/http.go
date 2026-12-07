@@ -408,15 +408,7 @@ func (s *Server) RefreshPublicIP() error {
 }
 
 // SetMetricsConfig configures the metrics endpoint set per AI.md PART 20.
-// A zero Loki block is filled in with the spec defaults so a config written by
-// an older build still serves bounded Loki streams.
 func (s *Server) SetMetricsConfig(cfg config.MetricsConfig) {
-	if cfg.Loki.MaxEntries <= 0 {
-		cfg.Loki.MaxEntries = 1000
-	}
-	if cfg.Loki.MaxAge == "" {
-		cfg.Loki.MaxAge = "1h"
-	}
 	s.metricsEnabled = cfg.Enabled
 	s.metricsConfig = cfg
 }

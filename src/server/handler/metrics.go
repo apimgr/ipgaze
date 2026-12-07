@@ -118,7 +118,7 @@ func MetricsRouteDefinitions(cfg config.MetricsConfig, appName string, onRejecte
 
 // MetricsRouteDefinitionsWithLokiStatus mounts metrics routes with live local Loki sink state.
 func MetricsRouteDefinitionsWithLokiStatus(cfg config.MetricsConfig, appName string, status func() applog.LokiDeliveryStatus, onRejected ...func(*http.Request, string)) []swagger.Route {
-	logDisabledMetricsServices(cfg, metrics.DefaultLogBuffer(cfg.Loki.MaxEntries))
+	logDisabledMetricsServices(cfg, metrics.DefaultLogBuffer(1000))
 
 	prom := MetricsAuth(cfg, cfg.Auth.Tokens.Prometheus, promhttp.Handler(), onRejected...)
 	grafana := MetricsAuth(cfg, cfg.Auth.Tokens.Grafana, GrafanaDashboardHandler(appName), onRejected...)

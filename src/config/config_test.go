@@ -450,6 +450,24 @@ func TestValidateCSPModeRejectsUndocumentedAliases(t *testing.T) {
 	}
 }
 
+func TestValidateSecurityReportRetentionDays(t *testing.T) {
+	defaults := DefaultConfig().Server.Security.Reports.RetentionDays
+	for _, value := range []int{-1, 0} {
+		cfg := DefaultConfig()
+		cfg.Server.Security.Reports.RetentionDays = value
+		validateConfig(cfg)
+		if got := cfg.Server.Security.Reports.RetentionDays; got != defaults {
+			t.Errorf("report retention for invalid value %d = %d, want default %d", value, got, defaults)
+		}
+	}
+	cfg := DefaultConfig()
+	cfg.Server.Security.Reports.RetentionDays = 30
+	validateConfig(cfg)
+	if got := cfg.Server.Security.Reports.RetentionDays; got != 30 {
+		t.Errorf("valid report retention = %d, want 30", got)
+	}
+}
+
 func TestDefaultConfig_TorDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	tor := cfg.Server.Tor
@@ -512,12 +530,6 @@ func TestDefaultConfig_MetricsDefaults(t *testing.T) {
 	}
 	if m.Auth.Tokens.Prometheus != "" || m.Auth.Tokens.Grafana != "" || m.Auth.Tokens.Loki != "" {
 		t.Error("Metrics.Auth.Tokens: want all empty by default")
-	}
-	if m.Loki.MaxEntries != 1000 {
-		t.Errorf("Metrics.Loki.MaxEntries: got %d, want 1000", m.Loki.MaxEntries)
-	}
-	if m.Loki.MaxAge != "1h" {
-		t.Errorf("Metrics.Loki.MaxAge: got %q, want %q", m.Loki.MaxAge, "1h")
 	}
 	if !m.IncludeSystem {
 		t.Error("Metrics.IncludeSystem: want true")

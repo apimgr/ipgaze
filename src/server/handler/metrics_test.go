@@ -65,7 +65,6 @@ func metricsTestConfig(prom, grafana, loki string) config.MetricsConfig {
 				Loki:       loki,
 			},
 		},
-		Loki: config.MetricsLokiConfig{MaxEntries: 10, MaxAge: "1h"},
 	}
 }
 
