@@ -238,6 +238,49 @@ func TestOpenAPISchemaModelsPreserveIPAndTimeScalarTypes(t *testing.T) {
 	}
 }
 
+func TestOpenAPIDiscoveryRoutesDocumentFields(t *testing.T) {
+	routesByID := make(map[string]Route)
+	for _, route := range APIRouteDefinitions() {
+		routesByID[route.OperationID] = route
+	}
+	for _, operationID := range []string{"v1Info", "autodiscover"} {
+		t.Run(operationID, func(t *testing.T) {
+			operation := OperationForRoute(routesByID[operationID], "en")
+			if operation == nil {
+				t.Fatal("API discovery route has no OpenAPI operation")
+			}
+			schema := operation.Responses["200"].Content["application/json"].Schema
+			if schema == nil || schema.Properties["ok"].Type != "boolean" {
+				t.Fatalf("discovery envelope schema is missing its ok field: %+v", schema)
+			}
+			data := schema.Properties["data"]
+			if data.Type != "object" {
+				t.Fatalf("discovery data schema type = %q, want object", data.Type)
+			}
+			for _, name := range []string{"name", "version", "onion", "i2p", "cli_min_version"} {
+				if data.Properties[name].Type != "string" {
+					t.Errorf("discovery field %q schema = %+v, want string", name, data.Properties[name])
+				}
+			}
+			if data.Properties["api"].Properties["current_version"].Type != "string" {
+				t.Errorf("discovery api.current_version schema = %+v, want string", data.Properties["api"])
+			}
+			if urls := data.Properties["urls"]; urls.Type != "array" || urls.Items == nil || urls.Items.Type != "string" {
+				t.Errorf("discovery urls schema = %+v, want an array of strings", urls)
+			}
+			cliVersions := data.Properties["cli_versions"]
+			if cliVersions.Type != "object" || cliVersions.AdditionalProperties == nil {
+				t.Fatalf("cli_versions schema = %+v, want an object with typed values", cliVersions)
+			}
+			for _, name := range []string{"version", "sha256"} {
+				if cliVersions.AdditionalProperties.Properties[name].Type != "string" {
+					t.Errorf("cli_versions value field %q schema = %+v, want string", name, cliVersions.AdditionalProperties.Properties[name])
+				}
+			}
+		})
+	}
+}
+
 func TestGenerateSpec_ServersBaseURL(t *testing.T) {
 	cfg := SwaggerHandlerConfig{Version: "0.1.0"}
 	spec := GenerateSpec(cfg, "https://api.example.com", "en")

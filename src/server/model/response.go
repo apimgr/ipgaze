@@ -60,6 +60,35 @@ type VersionResponse struct {
 	Date    string `json:"date"`
 }
 
+// CLIBinaryVersion is a verified published CLI artifact version and digest.
+type CLIBinaryVersion struct {
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+}
+
+// APIDiscoveryAPI describes the API version supported by this server.
+type APIDiscoveryAPI struct {
+	CurrentVersion string `json:"current_version"`
+}
+
+// APIDiscoveryData is the public service and CLI discovery document.
+type APIDiscoveryData struct {
+	Name          string                      `json:"name"`
+	Version       string                      `json:"version"`
+	API           APIDiscoveryAPI             `json:"api"`
+	URLs          []string                    `json:"urls"`
+	Onion         string                      `json:"onion,omitempty"`
+	I2P           string                      `json:"i2p,omitempty"`
+	CLIVersions   map[string]CLIBinaryVersion `json:"cli_versions"`
+	CLIMinVersion string                      `json:"cli_min_version,omitempty"`
+}
+
+// APIDiscoveryEnvelope is the standard success envelope returned by API discovery.
+type APIDiscoveryEnvelope struct {
+	OK   bool             `json:"ok"`
+	Data APIDiscoveryData `json:"data"`
+}
+
 // HealthResponse - canonical field order for /server/healthz
 type HealthResponse struct {
 	Project         ProjectInfo      `json:"project"`

@@ -58,12 +58,8 @@ const (
 
 var cliMinVersionWarnings sync.Map
 
-// cliVersionEntry holds a platform-specific CLI binary version and its SHA-256 digest.
-// Used in the /api/autodiscover response (AI.md PART 32).
-type cliVersionEntry struct {
-	Version string `json:"version"`
-	SHA256  string `json:"sha256"`
-}
+// cliVersionEntry is the verified CLI artifact shape published by discovery.
+type cliVersionEntry = model.CLIBinaryVersion
 
 // Server holds the HTTP server's request-scoped dependencies: the trusted
 // reverse-DNS and port-probe hooks, GeoIP reader, response
@@ -2156,30 +2152,15 @@ func sha256File(path string) (string, error) {
 // autodiscoverHandler returns the public discovery document required by AI.md PART 13 and PART 32.
 func (s *Server) autodiscoverHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		type autodiscoverData struct {
-			Name          string                     `json:"name"`
-			Version       string                     `json:"version"`
-			API           map[string]string          `json:"api"`
-			URLs          []string                   `json:"urls"`
-			Onion         string                     `json:"onion,omitempty"`
-			I2P           string                     `json:"i2p,omitempty"`
-			CLIVersions   map[string]cliVersionEntry `json:"cli_versions"`
-			CLIMinVersion string                     `json:"cli_min_version,omitempty"`
-		}
-		type autodiscoverEnvelope struct {
-			OK   bool             `json:"ok"`
-			Data autodiscoverData `json:"data"`
-		}
-
 		// BuildURL resolves proto/fqdn/port via the full priority chain (AI.md PART 12 → Resolution Order):
 		// priority 0 = Tor onion match, then reverse-proxy headers, then DOMAIN env, etc.
 		baseURL := netutil.BuildURL(r, s.getTrust(), "")
 
 		cliVersions := scanCLIBinaries(s.cliBinaryDir())
-		resp := autodiscoverEnvelope{OK: true, Data: autodiscoverData{
+		resp := model.APIDiscoveryEnvelope{OK: true, Data: model.APIDiscoveryData{
 			Name:    "ipgaze",
 			Version: s.Version,
-			API:     map[string]string{"current_version": "v1"},
+			API:     model.APIDiscoveryAPI{CurrentVersion: "v1"},
 			URLs:    []string{baseURL},
 			// Scan the provisioned CLI release artifacts on each request so changes
 			// to the directory are reflected without restarting the server.

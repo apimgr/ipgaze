@@ -49,7 +49,7 @@ func TestIPLookupHandler(t *testing.T) {
 	})
 }
 
-func TestHeadMatchesPublicGetRoutesWithoutBodyOrCookieMutation(t *testing.T) {
+func TestHeadMatchesRegisteredGetRoutesWithoutBodyOrCookieMutation(t *testing.T) {
 	log.SetOutput(io.Discard)
 	srv := testServer()
 	ts := httptest.NewServer(srv.Handler())
@@ -153,6 +153,116 @@ func TestAPItV1InfoHandler(t *testing.T) {
 	if response.StatusCode != http.StatusMovedPermanently || response.Header.Get("Location") != "/api/v1" {
 		t.Errorf("trailing slash response = %d Location %q, want 301 to /api/v1", response.StatusCode, response.Header.Get("Location"))
 	}
+}
+
+func TestUnversionedAPIAliasesMatchCanonicalRoutes(t *testing.T) {
+	log.SetOutput(io.Discard)
+	srv := testServer()
+	srv.SwaggerJSONHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", jsonMediaType)
+		_, _ = w.Write([]byte(`{"openapi":"fixture"}` + "\n"))
+	}
+	srv.GraphQLHandler = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", jsonMediaType)
+		_, _ = w.Write([]byte(`{"data":{"__typename":"Query"}}` + "\n"))
+	}
+	metricsConfig := config.DefaultConfig().Server.Metrics
+	metricsConfig.Enabled = true
+	srv.SetMetricsConfig(metricsConfig)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	type routePair struct {
+		alias, canonical string
+		method           string
+		body             string
+		health           bool
+	}
+	pairs := []routePair{
+		{alias: "/api/swagger", canonical: "/api/v1/server/swagger", method: http.MethodGet},
+		{alias: "/api/graphql?query=%7B__typename%7D", canonical: "/api/v1/server/graphql?query=%7B__typename%7D", method: http.MethodGet},
+		{alias: "/api/graphql", canonical: "/api/v1/server/graphql", method: http.MethodPost, body: `{"query":"{ __typename }"}`},
+		{alias: "/api/healthz", canonical: "/api/v1/server/healthz", method: http.MethodGet, health: true},
+		{alias: "/api/mcp", canonical: "/api/v1/server/mcp", method: http.MethodPost, body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`},
+		{alias: "/mcp", canonical: "/api/v1/server/mcp", method: http.MethodPost, body: `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`},
+	}
+	for _, service := range []string{"", "/prometheus", "/grafana", "/loki"} {
+		pairs = append(pairs, routePair{
+			alias: "/api/metrics" + service, canonical: "/api/v1/server/metrics" + service,
+			method: http.MethodGet,
+		})
+	}
+
+	for _, pair := range pairs {
+		t.Run(pair.alias, func(t *testing.T) {
+			request := func(path string) (int, http.Header, []byte) {
+				req, err := http.NewRequest(pair.method, ts.URL+path, strings.NewReader(pair.body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Accept", jsonMediaType)
+				if pair.body != "" {
+					req.Header.Set("Content-Type", jsonMediaType)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = resp.Body.Close() }()
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				headers := resp.Header.Clone()
+				headers.Del("Date")
+				headers.Del("X-Request-ID")
+				return resp.StatusCode, headers, body
+			}
+			aliasStatus, aliasHeaders, aliasBody := request(pair.alias)
+			canonicalStatus, canonicalHeaders, canonicalBody := request(pair.canonical)
+			if aliasStatus != canonicalStatus {
+				t.Errorf("alias status = %d, canonical status = %d", aliasStatus, canonicalStatus)
+			}
+			if !equalHTTPHeaders(aliasHeaders, canonicalHeaders) {
+				t.Errorf("alias headers = %#v, canonical headers = %#v", aliasHeaders, canonicalHeaders)
+			}
+			if pair.health {
+				aliasBody = normalizeHealthAliasBody(t, aliasBody)
+				canonicalBody = normalizeHealthAliasBody(t, canonicalBody)
+			}
+			if !bytes.Equal(aliasBody, canonicalBody) {
+				t.Errorf("alias body = %q, canonical body = %q", aliasBody, canonicalBody)
+			}
+		})
+	}
+}
+
+func equalHTTPHeaders(left, right http.Header) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for name, values := range left {
+		if !equalStringSlices(values, right.Values(name)) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeHealthAliasBody(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	delete(payload, "timestamp")
+	delete(payload, "uptime")
+	normalized, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("normalize health response: %v", err)
+	}
+	return normalized
 }
 
 func TestAPIV1IPHandler(t *testing.T) {

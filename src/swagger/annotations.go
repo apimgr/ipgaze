@@ -598,7 +598,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/api/graphql", method: "post", id: "api_graphql_post", descKey: "swagger.paths.docs_graphql_post.description", tagSlug: "documentation", okSlug: "graphql", content: jsonRef("GraphQLResponse"), bodySlug: "graphql", bodySchema: &Schema{Ref: "#/components/schemas/GraphQLRequest"}, errs: []apiErr{{"400", "bad_request"}}, Handler: h.GraphQLPostAlias},
 		{path: "/api/mcp", method: "post", id: "api_mcp", tagSlug: "documentation", okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.MCPAlias},
 		{path: "/mcp", method: "post", id: "mcp_root_alias", tagSlug: "documentation", okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.MCPRootAlias},
-		{path: "/api/autodiscover", method: "get", id: "autodiscover", tagSlug: "system", okSlug: "json_object", content: jsonObject(), Handler: h.Autodiscover},
+		{path: "/api/autodiscover", method: "get", id: "autodiscover", tagSlug: "system", okSlug: "json_object", content: jsonObject(), Response: model.APIDiscoveryEnvelope{}, Handler: h.Autodiscover},
 
 		{path: "/server", method: "get", id: "server_index", tagSlug: "pages", okSlug: "redirect", content: htmlPage(), statusOK: "302", Handler: h.ServerIndex},
 		{path: "/server/about", method: "get", id: "server_about", tagSlug: "pages", okSlug: "html_page", content: htmlPage(), Handler: h.ServerAbout},
@@ -634,7 +634,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/server/preferences/sync/import", method: "get", id: "server_preferences_sync_import", tagSlug: "pages", params: prefsQuery, okSlug: "redirect", statusOK: "303", Handler: h.ServerPreferencesSyncImport},
 		{path: "/server/announcements/dismiss", method: "post", id: "announcements_dismiss", tagSlug: "pages", okSlug: "redirect", content: htmlPage(), statusOK: "303", bodySlug: "dismiss", bodySchema: &Schema{Type: "object"}, Handler: h.Dismiss},
 
-		{path: "/api/v1", method: "get", id: "v1_info", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: map[string]any{}, Handler: h.Info},
+		{path: "/api/v1", method: "get", id: "v1_info", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.APIDiscoveryEnvelope{}, Handler: h.Info},
 		{path: "/api/v1/homepage", method: "get", id: "v1_homepage", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.HomepageEnvelope{}, Handler: h.Homepage},
 		{path: "/api/v1/ip", method: "get", id: "v1_ip", tagSlug: "api_v1", okSlug: "text_value", content: textPlain("203.0.113.42"), Primary: "ip", GraphQLField: "myIP", Response: model.IPLookupResponse{}, Handler: h.IP},
 		{path: "/api/v1/ip/{ip}", runtimePath: "/api/v1/ip/*", method: "get", id: "v1_ip_lookup", tagSlug: "api_v1", params: ipPath, okSlug: "ip_info", content: jsonRef("IPResponse"), errs: []apiErr{{"400", "invalid_ip"}}, Response: model.IPLookupResponse{}, GraphQLField: "lookupIP", Handler: h.IPLookup},
@@ -872,7 +872,7 @@ func schemaForModel(model any) *Schema {
 			}
 		case reflect.Map:
 			property.Type = "object"
-			property.AdditionalProperties = &Schema{}
+			property.AdditionalProperties = schemaForType(fieldType.Elem())
 		case reflect.Struct:
 			if nested := schemaForModel(reflect.New(fieldType).Interface()); nested != nil {
 				property = *nested
@@ -921,7 +921,9 @@ func schemaForType(typeOf reflect.Type) *Schema {
 	case reflect.Float32, reflect.Float64:
 		return &Schema{Type: "number"}
 	case reflect.Map:
-		return &Schema{Type: "object", AdditionalProperties: &Schema{}}
+		return &Schema{Type: "object", AdditionalProperties: schemaForType(typeOf.Elem())}
+	case reflect.Struct:
+		return schemaForModel(reflect.New(typeOf).Interface())
 	default:
 		return &Schema{}
 	}
