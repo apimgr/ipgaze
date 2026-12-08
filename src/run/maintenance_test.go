@@ -2,6 +2,7 @@ package run
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/apimgr/ipgaze/src/cache"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/email"
@@ -23,6 +25,32 @@ import (
 	"github.com/apimgr/ipgaze/src/pgp"
 	"github.com/apimgr/ipgaze/src/security"
 )
+
+func TestDeleteOwnerTokenCacheEntries(t *testing.T) {
+	ownerCache, err := cache.NewCache(config.CacheConfig{Type: "memory"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := ownerCache.Close(); err != nil {
+			t.Errorf("close cache: %v", err)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	tokenHash := "abc123"
+	key := "owner-token:" + tokenHash
+	if err := ownerCache.Set(ctx, key, []byte(`{"token_id":"id"}`), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteOwnerTokenCacheEntries(ctx, ownerCache, []string{"", tokenHash}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerCache.Get(ctx, key); err != cache.ErrNotFound {
+		t.Fatalf("cache lookup after invalidation error = %v, want cache.ErrNotFound", err)
+	}
+}
 
 // openTestDB returns an in-memory sqlite database with the full application
 // schema applied, for exercising maintenance-command DB logic in isolation.

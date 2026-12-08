@@ -85,9 +85,9 @@ func WritePIDFile(pidPath string) error {
 	file, err := os.OpenFile(pidPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePermFor(isRoot))
 	if err != nil {
 		if os.IsExist(err) {
-			if running, existingPID, checkErr := CheckPIDFile(pidPath); checkErr == nil && running {
-				return fmt.Errorf("%w (pid %d)", ErrPIDFileAlreadyRunning, existingPID)
-			}
+			// The winning creator may still be writing the PID. Do not inspect
+			// or remove that partial file; a later startup can clean it if stale.
+			return fmt.Errorf("%w", ErrPIDFileAlreadyRunning)
 		}
 		return fmt.Errorf("create pid file: %w", err)
 	}

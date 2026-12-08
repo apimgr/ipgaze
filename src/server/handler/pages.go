@@ -109,6 +109,7 @@ type PagesHandler struct {
 	PGPPublicKeyPath       string
 	SecurityLogger         func(message, ip string)
 	TokenAuditLogger       func(event, source, ownerID, tokenPrefix string)
+	TokenLookupInvalidator func(tokenHash string)
 	ConsentAuditLogger     func(actorType, actorID, actorIP string, details map[string]any)
 	TokenOwnerRevokeLogger func(source, ownerID, tokenPrefix string, tokens, resources int64)
 	TokenRestoreFailed     func(r *http.Request)

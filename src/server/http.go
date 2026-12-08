@@ -209,6 +209,7 @@ type cacheBackendPinger interface {
 type ownerTokenLookupCache interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	Delete(ctx context.Context, key string) error
 }
 
 type ownerTokenLookup struct {
@@ -1580,6 +1581,16 @@ func (s *Server) buildHandler() http.Handler {
 				audit.Actor = applog.AuditActor{Type: "operator", ID: actorID}
 			}
 			s.logManager.WriteAudit(audit)
+		}
+	}
+	s.PagesHandler.TokenLookupInvalidator = func(tokenHash string) {
+		if s.ownerTokenCache == nil || tokenHash == "" {
+			return
+		}
+		cacheCtx, cancel := context.WithTimeout(context.Background(), ownerTokenLookupTimeout)
+		defer cancel()
+		if err := s.ownerTokenCache.Delete(cacheCtx, "owner-token:"+tokenHash); err != nil {
+			log.Printf("WARN: owner token lookup cache invalidation failed")
 		}
 	}
 	s.PagesHandler.ConsentAuditLogger = func(actorType, actorID, actorIP string, details map[string]any) {

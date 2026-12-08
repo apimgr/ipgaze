@@ -18,10 +18,14 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+var mcpRequestSequence atomic.Uint64
 
 // assetRefPattern extracts href/src targets from rendered HTML so the suite
 // can prove every asset the page references is actually served.
@@ -94,7 +98,8 @@ func ownerTokenResponseField(t *testing.T, body []byte, field string) string {
 
 func mcpLookupStatus(t *testing.T, token string) int {
 	t.Helper()
-	requestBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"v1IpLookup","arguments":{"ip":"8.8.8.8"}}}`
+	requestID := strconv.FormatUint(mcpRequestSequence.Add(1), 10)
+	requestBody := strings.Replace(`{"jsonrpc":"2.0","id":0,"method":"tools/call","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"v1IpLookup","arguments":{"ip":"8.8.8.8"}}}`, `"id":0`, `"id":`+requestID, 1)
 	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/server/mcp", strings.NewReader(requestBody))
 	if err != nil {
 		t.Fatalf("building MCP lookup request: %v", err)
@@ -151,6 +156,9 @@ func TestSSROwnerTokenIssueAndManagementAPI(t *testing.T) {
 	const base = "/api/v1/server/preferences/tokens"
 	if status := mcpLookupStatus(t, ""); status != http.StatusUnauthorized {
 		t.Errorf("MCP lookup without a token returned %d, want 401", status)
+	}
+	if status := mcpLookupStatus(t, "own_00000000000000000000000000000000"); status != http.StatusUnauthorized {
+		t.Errorf("MCP lookup with an unknown owner token returned %d, want 401", status)
 	}
 	status, body := ownerTokenAPICall(t, http.MethodPost, base+"/primary", "", nil)
 	if status != http.StatusCreated {

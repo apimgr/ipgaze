@@ -5940,21 +5940,28 @@ func maintenanceTokenList(conn *db.Store) {
 func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.AppConfig) {
 	ctx, cancel := context.WithTimeout(context.Background(), writeQueryTimeout)
 	defer cancel()
-	rows, err := conn.QueryContext(ctx, `SELECT `+conn.APITokenIDColumn()+`, owner_id, kind FROM api_tokens WHERE token_prefix LIKE ? AND revoked_at IS NULL`, prefix+"%")
+	rows, err := conn.QueryContext(ctx, `SELECT `+conn.APITokenIDColumn()+`, owner_id, kind, token_hash FROM api_tokens WHERE token_prefix LIKE ? AND revoked_at IS NULL`, prefix+"%")
 	if err != nil {
 		log.Printf("token revoke: lookup failed: %v", err)
 		os.Exit(exIoErr)
 	}
 	type tokenMatch struct {
-		id            string
-		ownerID, kind string
+		id, ownerID, kind, tokenHash string
 	}
 	var matches []tokenMatch
 	for rows.Next() {
 		var match tokenMatch
-		if err := rows.Scan(&match.id, &match.ownerID, &match.kind); err == nil {
-			matches = append(matches, match)
+		if err := rows.Scan(&match.id, &match.ownerID, &match.kind, &match.tokenHash); err != nil {
+			_ = rows.Close()
+			log.Printf("token revoke: lookup failed: %v", err)
+			os.Exit(exIoErr)
 		}
+		matches = append(matches, match)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		log.Printf("token revoke: lookup failed: %v", err)
+		os.Exit(exIoErr)
 	}
 	_ = rows.Close()
 	if len(matches) == 0 {
@@ -5967,7 +5974,29 @@ func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.
 	}
 	match := matches[0]
 	now := time.Now().Unix()
+	tokenHashes := []string{match.tokenHash}
 	if match.kind == "primary" {
+		tokenRows, queryErr := conn.QueryContext(ctx, `SELECT token_hash FROM api_tokens WHERE owner_id = ? AND revoked_at IS NULL`, match.ownerID)
+		if queryErr != nil {
+			log.Printf("token revoke: owner token lookup failed: %v", queryErr)
+			os.Exit(exIoErr)
+		}
+		tokenHashes = tokenHashes[:0]
+		for tokenRows.Next() {
+			var tokenHash string
+			if scanErr := tokenRows.Scan(&tokenHash); scanErr != nil {
+				_ = tokenRows.Close()
+				log.Printf("token revoke: owner token lookup failed: %v", scanErr)
+				os.Exit(exIoErr)
+			}
+			tokenHashes = append(tokenHashes, tokenHash)
+		}
+		if queryErr := tokenRows.Err(); queryErr != nil {
+			_ = tokenRows.Close()
+			log.Printf("token revoke: owner token lookup failed: %v", queryErr)
+			os.Exit(exIoErr)
+		}
+		_ = tokenRows.Close()
 		_, err = conn.ExecContext(ctx, `UPDATE api_tokens SET revoked_at = ?, revoked_reason = ? WHERE owner_id = ? AND revoked_at IS NULL`, now, "owner revoked via --maintenance token revoke", match.ownerID)
 	} else {
 		_, err = conn.ExecContext(ctx, `UPDATE api_tokens SET revoked_at = ?, revoked_reason = ? WHERE `+conn.APITokenIDColumn()+` = ? AND revoked_at IS NULL`, now, "revoked via --maintenance token revoke", match.id)
@@ -5976,6 +6005,7 @@ func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.
 		log.Printf("token revoke: update failed: %v", err)
 		os.Exit(exIoErr)
 	}
+	invalidateMaintenanceOwnerTokenCache(cfg, tokenHashes)
 	logMgr, logMgrErr := applog.NewManager(logsDir, buildLogConfig(cfg))
 	if logMgrErr == nil {
 		logMgr.WriteAuditEvent(match.ownerID, "token.revoked", "security", "warn", "success", "", map[string]any{
@@ -5985,6 +6015,38 @@ func maintenanceTokenRevoke(conn *db.Store, prefix, logsDir string, cfg *config.
 		logMgr.Close()
 	}
 	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.token_revoked", "prefix", prefix))
+}
+
+func deleteOwnerTokenCacheEntries(ctx context.Context, ownerCache cache.Cache, tokenHashes []string) error {
+	if ownerCache == nil {
+		return nil
+	}
+	for _, tokenHash := range tokenHashes {
+		if tokenHash == "" {
+			continue
+		}
+		if err := ownerCache.Delete(ctx, "owner-token:"+tokenHash); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func invalidateMaintenanceOwnerTokenCache(cfg *config.AppConfig, tokenHashes []string) {
+	if cfg == nil || len(tokenHashes) == 0 {
+		return
+	}
+	ownerCache, err := cache.NewCache(cfg.Server.Cache)
+	if err != nil {
+		log.Printf("WARN: owner token lookup cache invalidation unavailable")
+		return
+	}
+	defer func() { _ = ownerCache.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	if err := deleteOwnerTokenCacheEntries(ctx, ownerCache, tokenHashes); err != nil {
+		log.Printf("WARN: owner token lookup cache invalidation failed")
+	}
 }
 
 // maintenanceData implements owner-scoped data subject export and deletion.
@@ -6181,10 +6243,30 @@ func maintenanceDataDelete(conn *db.Store, ownerID, logsDir string, cfg *config.
 	}
 	defer logMgr.Close()
 	var tokenCount int64
+	var tokenHashes []string
 	writeCtx, writeCancel := context.WithTimeout(ctx, transactionTimeout)
 	defer writeCancel()
 	if err := conn.Write(writeCtx, func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(writeCtx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ?`, ownerID).Scan(&tokenCount); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(writeCtx, `SELECT token_hash FROM api_tokens WHERE owner_id = ? AND revoked_at IS NULL`, ownerID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var tokenHash string
+			if err := rows.Scan(&tokenHash); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			tokenHashes = append(tokenHashes, tokenHash)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(writeCtx, `DELETE FROM api_tokens WHERE owner_id = ?`, ownerID); err != nil {
@@ -6205,6 +6287,7 @@ func maintenanceDataDelete(conn *db.Store, ownerID, logsDir string, cfg *config.
 	}); err != nil {
 		return err
 	}
+	invalidateMaintenanceOwnerTokenCache(cfg, tokenHashes)
 	logMgr.WriteOwnerAuditEvent(ownerID, "compliance.data_deletion_completed", "compliance", "info", "success", map[string]any{"deleted": tokenCount + 1, "anonymized": 0, "tokens": tokenCount, "resources": 0})
 	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.data_deleted", "count", fmt.Sprint(tokenCount+1)))
 	return nil

@@ -1219,6 +1219,11 @@ func (c *ownerTokenTestCache) Set(_ context.Context, key string, value []byte, t
 	return nil
 }
 
+func (c *ownerTokenTestCache) Delete(_ context.Context, key string) error {
+	delete(c.values, key)
+	return nil
+}
+
 func TestFindOwnerTokenCachesHashedLookup(t *testing.T) {
 	db := newAbuseTestDB(t)
 	token := "own_0123456789ABCDEFGHIJKLMNOPQRSTUV"
