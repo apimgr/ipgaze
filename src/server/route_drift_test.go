@@ -147,7 +147,7 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 				continue
 			}
 			route, mounted := byKey[key]
-			if !mounted && optionalTemplateRoute(key) {
+			if !mounted && optionalTemplateRoute(key, srv, project) {
 				continue
 			}
 			if !mounted {
@@ -479,8 +479,11 @@ func addInventoryRow(routes map[string]bool, cells []string, pathColumn, methodC
 		return
 	}
 	path := paths[0][1]
-	methodCell := strings.Trim(strings.TrimSpace(cells[methodColumn]), "`")
-	if strings.EqualFold(methodCell, "ALL") {
+	methodCell := strings.TrimSpace(cells[methodColumn])
+	if strings.HasPrefix(methodCell, "`") && strings.HasSuffix(methodCell, "`") {
+		methodCell = strings.TrimSuffix(strings.TrimPrefix(methodCell, "`"), "`")
+	}
+	if methodCell == "ALL" {
 		routes[routeKey("ALL", normalizeInventoryPath(path))] = true
 		return
 	}
@@ -503,17 +506,28 @@ func normalizeInventoryPath(path string) string {
 }
 
 func parseMethodList(cell string) []string {
-	cell = strings.Trim(strings.TrimSpace(cell), "`")
-	parts := strings.FieldsFunc(cell, func(r rune) bool { return r == '/' || r == ',' || r == ' ' || r == '\t' })
+	cell = strings.TrimSpace(cell)
+	cell = strings.ReplaceAll(cell, ", ", ",")
+	if strings.ContainsAny(cell, " \t`") {
+		return nil
+	}
+	for i, char := range cell {
+		if char != '/' && char != ',' {
+			continue
+		}
+		if i == 0 || i == len(cell)-1 || cell[i-1] == '/' || cell[i-1] == ',' {
+			return nil
+		}
+	}
+	parts := strings.FieldsFunc(cell, func(r rune) bool { return r == '/' || r == ',' })
 	if len(parts) == 0 {
 		return nil
 	}
 	methods := make([]string, 0, len(parts))
 	for _, part := range parts {
-		method := strings.ToUpper(part)
-		switch method {
+		switch part {
 		case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
-			methods = append(methods, method)
+			methods = append(methods, part)
 		default:
 			return nil
 		}
@@ -521,12 +535,137 @@ func parseMethodList(cell string) []string {
 	return methods
 }
 
-func optionalTemplateRoute(key string) bool {
-	_, path, _ := strings.Cut(key, " ")
-	if strings.HasPrefix(path, "/debug/") || strings.Contains(path, "/metrics") || strings.HasPrefix(path, "/metrics/") {
-		return true
+func optionalTemplateRoute(key string, srv *Server, projectRoutes map[string]bool) bool {
+	if projectRoutes[key] {
+		return false
 	}
-	return strings.HasPrefix(path, "/.well-known/") && path != "/.well-known/security.txt" && path != "/.well-known/llms.txt" && path != "/.well-known/pgp-key.asc"
+	_, path, _ := strings.Cut(key, " ")
+	if strings.HasPrefix(path, "/debug/") {
+		if srv == nil || srv.config == nil || !srv.config.IsDebug() {
+			return true
+		}
+		if strings.HasPrefix(path, "/debug/pprof") {
+			return !srv.config.Server.Debug.Pprof
+		}
+		return !srv.config.Server.Debug.RuntimeEndpoints
+	}
+	if strings.HasPrefix(path, "/metrics") {
+		return srv == nil || !srv.metricsEnabled || !srv.metricsConfig.Root.Enabled
+	}
+	if strings.Contains(path, "/metrics") {
+		return srv == nil || !srv.metricsEnabled
+	}
+	if path == "/healthz" {
+		return srv == nil || !srv.HealthzRootEnabled
+	}
+	if path == "/.well-known/pgp-key.asc" {
+		if srv == nil || srv.SpecialHandler == nil || srv.SpecialHandler.PGPPublicKeyPath == "" {
+			return true
+		}
+		_, err := os.Stat(srv.SpecialHandler.PGPPublicKeyPath)
+		return err != nil
+	}
+	return false
+}
+
+func TestParseMethodListUsesOnlySlashAndCommaSeparators(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  []string
+	}{
+		{input: "GET/POST", want: []string{"GET", "POST"}},
+		{input: "GET,POST", want: []string{"GET", "POST"}},
+		{input: "GET, POST", want: []string{"GET", "POST"}},
+		{input: "get"},
+		{input: "`GET`"},
+		{input: "`GET`/POST"},
+		{input: "GET POST"},
+		{input: "GET\tPOST"},
+		{input: "GET / POST"},
+		{input: "GET//POST"},
+		{input: "GET,,POST"},
+		{input: "GET/"},
+	} {
+		got := parseMethodList(test.input)
+		if len(got) != len(test.want) {
+			t.Errorf("parseMethodList(%q) = %v, want %v", test.input, got, test.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != test.want[i] {
+				t.Errorf("parseMethodList(%q) = %v, want %v", test.input, got, test.want)
+				break
+			}
+		}
+	}
+}
+
+func TestOptionalTemplateRouteUsesEnabledFeatureConditions(t *testing.T) {
+	t.Setenv("DEBUG", "false")
+	srv := testServer()
+	cfg := config.DefaultConfig()
+	srv.SetConfig(cfg)
+	srv.HealthzRootEnabled = false
+	if !optionalTemplateRoute("GET /healthz", srv, nil) {
+		t.Fatal("disabled root health alias was treated as required")
+	}
+	srv.HealthzRootEnabled = true
+	if optionalTemplateRoute("GET /healthz", srv, nil) {
+		t.Fatal("enabled root health alias was treated as optional")
+	}
+
+	if !optionalTemplateRoute("GET /debug/vars", srv, nil) {
+		t.Fatal("disabled debug endpoint was treated as required")
+	}
+	t.Setenv("DEBUG", "true")
+	cfg.Server.Debug.RuntimeEndpoints = true
+	srv.SetConfig(cfg)
+	if optionalTemplateRoute("GET /debug/vars", srv, nil) {
+		t.Fatal("enabled debug endpoint was treated as optional")
+	}
+	cfg.Server.Debug.Pprof = false
+	srv.SetConfig(cfg)
+	if !optionalTemplateRoute("GET /debug/pprof", srv, nil) {
+		t.Fatal("disabled pprof endpoint was treated as required")
+	}
+
+	t.Setenv("DEBUG", "false")
+	cfg.Server.Metrics.Enabled = true
+	cfg.Server.Metrics.Root.Enabled = true
+	srv.SetConfig(cfg)
+	srv.SetMetricsConfig(cfg.Server.Metrics)
+	if optionalTemplateRoute("GET /api/v1/server/metrics", srv, nil) {
+		t.Fatal("enabled versioned metrics endpoint was treated as optional")
+	}
+	if optionalTemplateRoute("GET /metrics", srv, nil) {
+		t.Fatal("enabled root metrics endpoint was treated as optional")
+	}
+	cfg.Server.Metrics.Root.Enabled = false
+	srv.SetMetricsConfig(cfg.Server.Metrics)
+	if !optionalTemplateRoute("GET /metrics", srv, nil) {
+		t.Fatal("disabled root metrics alias was treated as required")
+	}
+	if optionalTemplateRoute("GET /api/v1/server/metrics", srv, nil) {
+		t.Fatal("enabled versioned metrics endpoint was treated as optional")
+	}
+
+	if optionalTemplateRoute("GET /.well-known/unimplemented", srv, nil) {
+		t.Fatal("unknown well-known path was treated as an optional route")
+	}
+	if !optionalTemplateRoute("GET /.well-known/pgp-key.asc", srv, nil) {
+		t.Fatal("PGP route without a key was treated as required")
+	}
+	keyFile, err := os.CreateTemp(t.TempDir(), "pgp-*.asc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keyFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv.SpecialHandler = &handler.SpecialHandler{PGPPublicKeyPath: keyFile.Name()}
+	if optionalTemplateRoute("GET /.well-known/pgp-key.asc", srv, nil) {
+		t.Fatal("PGP route with an active key was treated as optional")
+	}
 }
 
 func splitMarkdownRow(line string) []string {
