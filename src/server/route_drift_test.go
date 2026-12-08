@@ -52,6 +52,10 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	projectCompatibility, err := readDocumentedCompatibilityRoutes("../../IDEA.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for key := range projectPages {
 		if projectAPI[key] {
 			t.Errorf("IDEA.md route %s appears in both API and page inventories", key)
@@ -75,7 +79,7 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 		key := routeKey(route.Method, route.Path)
 		actual[key] = true
 		byKey[key] = route
-		if route.Kind == "page" || route.Internal || !route.Listed {
+		if route.Kind == "page" || route.Kind == "compatibility" || route.Internal || !route.Listed {
 			if item, ok := spec.Paths[route.Path]; ok && routeOperation(item, route.Method) != nil {
 				t.Errorf("non-API runtime route %s leaked into generated OpenAPI", key)
 			}
@@ -166,7 +170,7 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 			if !srv.router.Match(chi.NewRouteContext(), route.Method, path) {
 				t.Errorf("%s inventory route %s is missing from the mounted router", inventory.name, key)
 			}
-			if route.Kind == "page" || route.Internal || !route.Listed {
+			if route.Kind == "page" || route.Kind == "compatibility" || route.Internal || !route.Listed {
 				if item, ok := spec.Paths[route.Path]; ok && routeOperation(item, route.Method) != nil {
 					t.Errorf("%s non-API inventory route %s appears in OpenAPI", inventory.name, key)
 				}
@@ -177,6 +181,19 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 			if !ok || routeOperation(item, method) == nil {
 				t.Errorf("%s inventory route %s is missing from generated OpenAPI", inventory.name, key)
 			}
+		}
+	}
+	for key := range projectCompatibility {
+		route, ok := byKey[key]
+		if !ok {
+			t.Errorf("IDEA.md compatibility route %s is missing from runtime", key)
+		} else if route.Kind != "compatibility" {
+			t.Errorf("IDEA.md compatibility route %s has runtime class %q", key, route.Kind)
+		}
+	}
+	for key, route := range byKey {
+		if route.Kind == "compatibility" && !projectCompatibility[key] {
+			t.Errorf("runtime compatibility route %s is not marked compatibility in IDEA.md", key)
 		}
 	}
 	var undocumented []string
@@ -313,6 +330,59 @@ func readDocumentedFrontendPagePaths(filename string) (map[string]bool, error) {
 		}
 	}
 	return paths, scanner.Err()
+}
+
+func readDocumentedCompatibilityRoutes(filename string) (map[string]bool, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	routes := make(map[string]bool)
+	inAPIRoutes := false
+	methodColumn, pathColumn, classColumn := -1, -1, -1
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "### ") {
+			inAPIRoutes = line == "### API routes"
+			methodColumn, pathColumn, classColumn = -1, -1, -1
+			continue
+		}
+		if !inAPIRoutes || !strings.HasPrefix(line, "|") {
+			methodColumn, pathColumn, classColumn = -1, -1, -1
+			continue
+		}
+		cells := splitMarkdownRow(line)
+		if isMarkdownSeparator(cells) {
+			continue
+		}
+		if methodColumn < 0 || pathColumn < 0 || classColumn < 0 {
+			methodColumn, pathColumn, classColumn = -1, -1, -1
+			for i, cell := range cells {
+				switch strings.ToLower(strings.TrimSpace(cell)) {
+				case "method", "methods":
+					methodColumn = i
+				case "path", "endpoint", "route", "api route":
+					pathColumn = i
+				case "route class":
+					classColumn = i
+				}
+			}
+			continue
+		}
+		if len(cells) <= max(methodColumn, pathColumn, classColumn) || strings.TrimSpace(cells[classColumn]) != "compatibility" {
+			continue
+		}
+		method := strings.Trim(strings.TrimSpace(cells[methodColumn]), "`")
+		pathCell := strings.TrimSpace(cells[pathColumn])
+		paths := markdownCellPath.FindAllStringSubmatch(pathCell, -1)
+		if len(paths) == 1 && pathCell == "`"+paths[0][1]+"`" {
+			routes[routeKey(method, normalizeInventoryPath(paths[0][1]))] = true
+		}
+	}
+	return routes, scanner.Err()
 }
 
 func hasMarkdownHeading(filename, heading string) (bool, error) {

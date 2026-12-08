@@ -117,7 +117,12 @@ func (r *Registry) Add(route Route) {
 		panic("swagger route requires method, path, and operation ID")
 	}
 	kind := routeKind(path)
-	if route.Kind != "" && route.Kind != kind {
+	if route.Kind == "compatibility" {
+		if kind != "page" {
+			panic("compatibility route kind contradicts path: " + strings.ToUpper(method) + " " + path)
+		}
+		kind = "compatibility"
+	} else if route.Kind != "" && route.Kind != kind {
 		panic("swagger route kind contradicts path: " + strings.ToUpper(method) + " " + path)
 	}
 	if (route.Internal || route.internal) && kind != "internal" {

@@ -73,6 +73,11 @@ func TestRegistryAssignsRouteKindsAndRejectsContradictions(t *testing.T) {
 			}
 		})
 	}
+	var compatibilityRegistry Registry
+	compatibilityRegistry.Add(Route{Method: http.MethodGet, Path: "/compat/ipinfo.io", Kind: "compatibility", OperationID: "compatibilityRoute"})
+	if route := compatibilityRegistry.Routes()[0]; route.Kind != "compatibility" || route.Internal {
+		t.Fatalf("compatibility route kind/internal = %q/%t, want compatibility/false", route.Kind, route.Internal)
+	}
 
 	defer func() {
 		if recover() == nil {

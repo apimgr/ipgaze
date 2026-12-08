@@ -172,64 +172,64 @@ learned by the PART 8 URL resolver, `me.{fqdn}` serves ifconfig.me,
 profile's native paths. These profiles provide public caller-IP lookup only
 and do not change the canonical or echoip contracts.
 
-| Method | Path | Auth | Purpose and request/response summary |
-|--------|------|------|--------------------------------------|
-| `GET` | `/` | None | Render the localized homepage content and caller IP/GeoIP details as HTML; negotiate the canonical homepage JSON envelope or echoip-compatible caller IP plain text for matching clients. |
-| `GET` | `/json` | None | Return the caller's address and lookup fields as JSON. |
-| `GET` | `/ip` | None | Return the caller's IP address as plain text. |
-| `GET` | `/country` | None | Return the caller's country name when GeoIP data is available. |
-| `GET` | `/country-iso` | None | Return the caller's ISO country code when GeoIP data is available. |
-| `GET` | `/city` | None | Return the caller's city when GeoIP data is available. |
-| `GET` | `/coordinates` | None | Return the caller's latitude and longitude when GeoIP data is available. |
-| `GET` | `/asn` | None | Return the caller's autonomous system number when GeoIP data is available. |
-| `GET` | `/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. |
-| `GET` | `/{ip}` | None | Look up the supplied IPv4 or IPv6 address from the path and return its available address and GeoIP fields; invalid addresses are rejected. |
-| `GET` | `/port/{port}` | None | Check TCP reachability for the requested port and return the result. |
-| `GET` | `/api/v1` | None | Return the API discovery envelope with the current version and available service URLs. |
-| `GET` | `/api/v1/homepage` | None | Return the canonical localized homepage envelope: title, description and sections; this is the JSON data model rendered by `/`. |
-| `GET` | `/api/v1/json` | None | Return the caller's address and lookup fields as JSON. |
-| `GET` | `/api/v1/ip` | None | Return the caller's IP address. |
-| `GET` | `/api/v1/ip/{ip}` | None | Look up a supplied IPv4 or IPv6 address and return its available address and GeoIP fields; invalid addresses are rejected. |
-| `GET` | `/api/v1/country` | None | Return the caller's country name when GeoIP data is available. |
-| `GET` | `/api/v1/country-iso` | None | Return the caller's ISO country code when GeoIP data is available. |
-| `GET` | `/api/v1/city` | None | Return the caller's city when GeoIP data is available. |
-| `GET` | `/api/v1/coordinates` | None | Return the caller's latitude and longitude when GeoIP data is available. |
-| `GET` | `/api/v1/asn` | None | Return the caller's autonomous system number when GeoIP data is available. |
-| `GET` | `/api/v1/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. |
-| `GET` | `/api/v1/port/{port}` | None | Check TCP reachability for the requested port and return the result. |
-| `GET` | `/compat/ifconfig.me/ip` | None | Return the caller's IP as plain text. |
-| `GET` | `/compat/ifconfig.me/all.json` | None | Return ifconfig.me-style JSON for the caller's IP and available lookup fields. |
-| `GET` | `/compat/ipinfo.io` | None | Return ipinfo.io-style JSON for the caller's IP and available lookup fields. |
-| `GET` | `/compat/ipinfo.io/{ip}` | None | Return ipinfo.io-style JSON for the supplied IPv4 or IPv6 address. |
-| `GET` | `/compat/ipify` | None | Return the caller's IP as plain text; `?format=json` returns `{"ip":"..."}`. |
-| `GET` | `/compat/ifconfig.me/{path}` | None | Serve a supported ifconfig.me public lookup path. |
-| `GET` | `/ip.txt` | None | Plain-text compatibility alias for `/ip`. |
-| `GET` | `/country.txt` | None | Plain-text compatibility alias for `/country`. |
-| `GET` | `/country-iso.txt` | None | Plain-text compatibility alias for `/country-iso`. |
-| `GET` | `/city.txt` | None | Plain-text compatibility alias for `/city`. |
-| `GET` | `/coordinates.txt` | None | Plain-text compatibility alias for `/coordinates`. |
-| `GET` | `/asn.txt` | None | Plain-text compatibility alias for `/asn`. |
-| `GET` | `/asn-org.txt` | None | Plain-text compatibility alias for `/asn-org`. |
-| `GET` | `/branding/logo` | None | Serve the configured or embedded brand logo. |
-| `GET` | `/locales/{lang}.json` | None | Serve the embedded translation catalog for the requested language. |
-| `GET` | `/static/{path}` | None | Serve an allowlisted embedded static asset. |
-| `GET` | `/theme.css` | None | Serve the theme stylesheet for the current request preferences. |
-| `GET` | `/cli/binaries/{filename}` | Optional bearer token | Download a published CLI binary when binary download authorization is enabled. |
-| `GET` | `/api/healthz.txt` | None | Plain-text response from the unversioned health alias. |
-| `GET` | `/api/v1/server/healthz.txt` | None | Plain-text response from the versioned health endpoint. |
-| `GET` | `/api/v1/version` | None | Return the running server version for CLI compatibility checks. |
-| `GET` | `/manifest.json` | None | Serve the installable web app manifest. |
-| `GET` | `/sw.js` | None | Serve the service worker for offline static assets. |
-| `GET` | `/robots.txt` | None | Serve the crawler policy and sitemap location. |
-| `GET` | `/sitemap.xml` | None | Serve the dynamically generated public-page sitemap. |
-| `GET` | `/feed.xml` | None | Serve the Atom feed; IPGaze returns a valid empty feed because it has no public item collection. |
-| `GET` | `/rss.xml` | None | Serve the RSS feed; IPGaze returns a valid empty feed because it has no public item collection. |
-| `GET` | `/favicon.ico` | None | Serve the embedded or configured browser icon. |
-| `GET` | `/.well-known/security.txt` | None | Publish security reporting contacts, disclosure policy, and request-resolved canonical links. |
-| `GET` | `/.well-known/llms.txt` | None | Serve the generated AI agent discovery document. |
-| `GET` | `/llms.txt` | None | Alias for the generated AI agent discovery document. |
-| `GET` | `/server/docs/swagger/theme.css` | None | Serve the Swagger UI theme stylesheet. |
-| `GET` | `/server/docs/graphql/theme.css` | None | Serve the GraphiQL theme stylesheet. |
+| Method | Path | Auth | Purpose and request/response summary | Route class |
+|--------|------|--------|---------------------------------------------------|-------------|
+| `GET` | `/` | None | Render the localized homepage content and caller IP/GeoIP details as HTML; negotiate the canonical homepage JSON envelope or echoip-compatible caller IP plain text for matching clients. |  |
+| `GET` | `/json` | None | Return the caller's address and lookup fields as JSON. | compatibility |
+| `GET` | `/ip` | None | Return the caller's IP address as plain text. | compatibility |
+| `GET` | `/country` | None | Return the caller's country name when GeoIP data is available. | compatibility |
+| `GET` | `/country-iso` | None | Return the caller's ISO country code when GeoIP data is available. | compatibility |
+| `GET` | `/city` | None | Return the caller's city when GeoIP data is available. | compatibility |
+| `GET` | `/coordinates` | None | Return the caller's latitude and longitude when GeoIP data is available. | compatibility |
+| `GET` | `/asn` | None | Return the caller's autonomous system number when GeoIP data is available. | compatibility |
+| `GET` | `/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. | compatibility |
+| `GET` | `/{ip}` | None | Look up the supplied IPv4 or IPv6 address from the path and return its available address and GeoIP fields; invalid addresses are rejected. | compatibility |
+| `GET` | `/port/{port}` | None | Check TCP reachability for the requested port and return the result. |  |
+| `GET` | `/api/v1` | None | Return the API discovery envelope with the current version and available service URLs. |  |
+| `GET` | `/api/v1/homepage` | None | Return the canonical localized homepage envelope: title, description and sections; this is the JSON data model rendered by `/`. |  |
+| `GET` | `/api/v1/json` | None | Return the caller's address and lookup fields as JSON. |  |
+| `GET` | `/api/v1/ip` | None | Return the caller's IP address. |  |
+| `GET` | `/api/v1/ip/{ip}` | None | Look up a supplied IPv4 or IPv6 address and return its available address and GeoIP fields; invalid addresses are rejected. |  |
+| `GET` | `/api/v1/country` | None | Return the caller's country name when GeoIP data is available. |  |
+| `GET` | `/api/v1/country-iso` | None | Return the caller's ISO country code when GeoIP data is available. |  |
+| `GET` | `/api/v1/city` | None | Return the caller's city when GeoIP data is available. |  |
+| `GET` | `/api/v1/coordinates` | None | Return the caller's latitude and longitude when GeoIP data is available. |  |
+| `GET` | `/api/v1/asn` | None | Return the caller's autonomous system number when GeoIP data is available. |  |
+| `GET` | `/api/v1/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. |  |
+| `GET` | `/api/v1/port/{port}` | None | Check TCP reachability for the requested port and return the result. |  |
+| `GET` | `/compat/ifconfig.me/ip` | None | Return the caller's IP as plain text. | compatibility |
+| `GET` | `/compat/ifconfig.me/all.json` | None | Return ifconfig.me-style JSON for the caller's IP and available lookup fields. | compatibility |
+| `GET` | `/compat/ipinfo.io` | None | Return ipinfo.io-style JSON for the caller's IP and available lookup fields. | compatibility |
+| `GET` | `/compat/ipinfo.io/{ip}` | None | Return ipinfo.io-style JSON for the supplied IPv4 or IPv6 address. | compatibility |
+| `GET` | `/compat/ipify` | None | Return the caller's IP as plain text; `?format=json` returns `{"ip":"..."}`. | compatibility |
+| `GET` | `/compat/ifconfig.me/{path}` | None | Serve a supported ifconfig.me public lookup path. | compatibility |
+| `GET` | `/ip.txt` | None | Plain-text compatibility alias for `/ip`. | compatibility |
+| `GET` | `/country.txt` | None | Plain-text compatibility alias for `/country`. | compatibility |
+| `GET` | `/country-iso.txt` | None | Plain-text compatibility alias for `/country-iso`. | compatibility |
+| `GET` | `/city.txt` | None | Plain-text compatibility alias for `/city`. | compatibility |
+| `GET` | `/coordinates.txt` | None | Plain-text compatibility alias for `/coordinates`. | compatibility |
+| `GET` | `/asn.txt` | None | Plain-text compatibility alias for `/asn`. | compatibility |
+| `GET` | `/asn-org.txt` | None | Plain-text compatibility alias for `/asn-org`. | compatibility |
+| `GET` | `/branding/logo` | None | Serve the configured or embedded brand logo. |  |
+| `GET` | `/locales/{lang}.json` | None | Serve the embedded translation catalog for the requested language. |  |
+| `GET` | `/static/{path}` | None | Serve an allowlisted embedded static asset. |  |
+| `GET` | `/theme.css` | None | Serve the theme stylesheet for the current request preferences. |  |
+| `GET` | `/cli/binaries/{filename}` | Optional bearer token | Download a published CLI binary when binary download authorization is enabled. |  |
+| `GET` | `/api/healthz.txt` | None | Plain-text response from the unversioned health alias. |  |
+| `GET` | `/api/v1/server/healthz.txt` | None | Plain-text response from the versioned health endpoint. |  |
+| `GET` | `/api/v1/version` | None | Return the running server version for CLI compatibility checks. |  |
+| `GET` | `/manifest.json` | None | Serve the installable web app manifest. |  |
+| `GET` | `/sw.js` | None | Serve the service worker for offline static assets. |  |
+| `GET` | `/robots.txt` | None | Serve the crawler policy and sitemap location. |  |
+| `GET` | `/sitemap.xml` | None | Serve the dynamically generated public-page sitemap. |  |
+| `GET` | `/feed.xml` | None | Serve the Atom feed; IPGaze returns a valid empty feed because it has no public item collection. |  |
+| `GET` | `/rss.xml` | None | Serve the RSS feed; IPGaze returns a valid empty feed because it has no public item collection. |  |
+| `GET` | `/favicon.ico` | None | Serve the embedded or configured browser icon. |  |
+| `GET` | `/.well-known/security.txt` | None | Publish security reporting contacts, disclosure policy, and request-resolved canonical links. |  |
+| `GET` | `/.well-known/llms.txt` | None | Serve the generated AI agent discovery document. |  |
+| `GET` | `/llms.txt` | None | Alias for the generated AI agent discovery document. |  |
+| `GET` | `/server/docs/swagger/theme.css` | None | Serve the Swagger UI theme stylesheet. |  |
+| `GET` | `/server/docs/graphql/theme.css` | None | Serve the GraphiQL theme stylesheet. |  |
 The echoip compatibility endpoints preserve echoip request and response
 behavior. GeoIP-dependent fields are available when lookup data is available.
 The versioned lookup routes return the same product information through JSON,

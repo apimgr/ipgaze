@@ -372,7 +372,7 @@ func LLMRouteDefinitions() []RouteDefinition {
 		apiRoute := strings.HasPrefix(route.Path, "/api/") || route.Path == "/mcp"
 		echoipRoute := route.tagSlug == "ip_lookup" || route.tagSlug == "geoip" || route.tagSlug == "port_check"
 		discoveryPage := route.Path == "/server/healthz" || route.Path == "/server/about"
-		if apiRoute || echoipRoute || discoveryPage {
+		if apiRoute || route.Kind == "compatibility" || echoipRoute || discoveryPage {
 			definitions = append(definitions, route)
 		}
 	}
@@ -546,22 +546,22 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 
 	docs := []routeDoc{
 		{path: "/", method: "get", id: "root", tagSlug: "ip_lookup", okSlug: "json_object", content: negotiatedHomepage(), Response: model.HomepageEnvelope{}, Handler: h.Root},
-		{path: "/json", method: "get", id: "json", tagSlug: "ip_lookup", params: ipQuery, okSlug: "ip_info", content: jsonRef("IPResponse"), Handler: h.JSONRoot},
-		{path: "/ip", method: "get", id: "ip", tagSlug: "ip_lookup", okSlug: "text_value", content: textPlain("203.0.113.42"), Handler: h.IPRoot},
-		{path: "/ip.txt", method: "get", id: "ip_txt", descKey: txtVariantKey, tagSlug: "ip_lookup", okSlug: "text_value", content: textPlain("203.0.113.42"), Handler: h.IPTxtRoot},
-		{path: "/{ip}", method: "get", id: "ip_lookup", tagSlug: "ip_lookup", params: ipPath, okSlug: "ip_info", content: jsonRef("IPResponse"), errs: []apiErr{{"400", "invalid_ip"}, {"404", "not_found"}}, Handler: h.IPLookupRoot},
-		{path: "/country", method: "get", id: "country", tagSlug: "geoip", okSlug: "text_value", content: textPlain("United States"), Handler: h.CountryRoot},
-		{path: "/country.txt", method: "get", id: "country_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("United States"), Handler: h.CountryTxtRoot},
-		{path: "/country-iso", method: "get", id: "country_iso", tagSlug: "geoip", okSlug: "text_value", content: textPlain("US"), Handler: h.CountryISORoot},
-		{path: "/country-iso.txt", method: "get", id: "country_iso_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("US"), Handler: h.CountryISOTxtRoot},
-		{path: "/city", method: "get", id: "city", tagSlug: "geoip", okSlug: "text_value", content: textPlain("Mountain View"), Handler: h.CityRoot},
-		{path: "/city.txt", method: "get", id: "city_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("Mountain View"), Handler: h.CityTxtRoot},
-		{path: "/coordinates", method: "get", id: "coordinates", tagSlug: "geoip", okSlug: "text_value", content: textPlain("37.422300,-122.084000"), Handler: h.CoordinatesRoot},
-		{path: "/coordinates.txt", method: "get", id: "coordinates_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("37.422300,-122.084000"), Handler: h.CoordinatesTxtRoot},
-		{path: "/asn", method: "get", id: "asn", tagSlug: "geoip", okSlug: "text_value", content: textPlain("AS15169"), Handler: h.ASNRoot},
-		{path: "/asn.txt", method: "get", id: "asn_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("AS15169"), Handler: h.ASNTxtRoot},
-		{path: "/asn-org", method: "get", id: "asn_org", tagSlug: "geoip", okSlug: "text_value", content: textPlain("Google LLC"), Handler: h.ASNOrgRoot},
-		{path: "/asn-org.txt", method: "get", id: "asn_org_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("Google LLC"), Handler: h.ASNOrgTxtRoot},
+		{Kind: "compatibility", path: "/json", method: "get", id: "json", tagSlug: "ip_lookup", params: ipQuery, okSlug: "ip_info", content: jsonRef("IPResponse"), Handler: h.JSONRoot},
+		{Kind: "compatibility", path: "/ip", method: "get", id: "ip", tagSlug: "ip_lookup", okSlug: "text_value", content: textPlain("203.0.113.42"), Handler: h.IPRoot},
+		{Kind: "compatibility", path: "/ip.txt", method: "get", id: "ip_txt", descKey: txtVariantKey, tagSlug: "ip_lookup", okSlug: "text_value", content: textPlain("203.0.113.42"), Handler: h.IPTxtRoot},
+		{Kind: "compatibility", path: "/{ip}", method: "get", id: "ip_lookup", tagSlug: "ip_lookup", params: ipPath, okSlug: "ip_info", content: jsonRef("IPResponse"), errs: []apiErr{{"400", "invalid_ip"}, {"404", "not_found"}}, Handler: h.IPLookupRoot},
+		{Kind: "compatibility", path: "/country", method: "get", id: "country", tagSlug: "geoip", okSlug: "text_value", content: textPlain("United States"), Handler: h.CountryRoot},
+		{Kind: "compatibility", path: "/country.txt", method: "get", id: "country_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("United States"), Handler: h.CountryTxtRoot},
+		{Kind: "compatibility", path: "/country-iso", method: "get", id: "country_iso", tagSlug: "geoip", okSlug: "text_value", content: textPlain("US"), Handler: h.CountryISORoot},
+		{Kind: "compatibility", path: "/country-iso.txt", method: "get", id: "country_iso_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("US"), Handler: h.CountryISOTxtRoot},
+		{Kind: "compatibility", path: "/city", method: "get", id: "city", tagSlug: "geoip", okSlug: "text_value", content: textPlain("Mountain View"), Handler: h.CityRoot},
+		{Kind: "compatibility", path: "/city.txt", method: "get", id: "city_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("Mountain View"), Handler: h.CityTxtRoot},
+		{Kind: "compatibility", path: "/coordinates", method: "get", id: "coordinates", tagSlug: "geoip", okSlug: "text_value", content: textPlain("37.422300,-122.084000"), Handler: h.CoordinatesRoot},
+		{Kind: "compatibility", path: "/coordinates.txt", method: "get", id: "coordinates_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("37.422300,-122.084000"), Handler: h.CoordinatesTxtRoot},
+		{Kind: "compatibility", path: "/asn", method: "get", id: "asn", tagSlug: "geoip", okSlug: "text_value", content: textPlain("AS15169"), Handler: h.ASNRoot},
+		{Kind: "compatibility", path: "/asn.txt", method: "get", id: "asn_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("AS15169"), Handler: h.ASNTxtRoot},
+		{Kind: "compatibility", path: "/asn-org", method: "get", id: "asn_org", tagSlug: "geoip", okSlug: "text_value", content: textPlain("Google LLC"), Handler: h.ASNOrgRoot},
+		{Kind: "compatibility", path: "/asn-org.txt", method: "get", id: "asn_org_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("Google LLC"), Handler: h.ASNOrgTxtRoot},
 		{path: "/port/{port}", runtimePath: "/port/*", method: "get", id: "port_check", tagSlug: "port_check", params: []Parameter{param(lang, "port", "path", "port_path", true, intSchema())}, okSlug: "port_check", content: jsonRef("PortResponse"), errs: []apiErr{{"400", "invalid_port"}}, Handler: h.PortRoot},
 
 		{path: "/server/healthz", method: "get", id: "healthz", tagSlug: "system", okSlug: "health", content: negotiatedHealth(), errs: []apiErr{{"503", "unavailable"}}, Handler: h.ServerHealth},
