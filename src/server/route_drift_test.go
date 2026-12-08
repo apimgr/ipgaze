@@ -26,6 +26,10 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	templatePages, err := readDocumentedFrontendPagePaths("../../AI.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	project, err := readRouteInventory("../../IDEA.md", true)
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +95,23 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 		}
 		if !srv.router.Match(chi.NewRouteContext(), http.MethodGet, path) {
 			t.Errorf("registered PageRegistry entry %s is missing from the mounted router", path)
+		}
+	}
+	for path := range templatePages {
+		key := routeKey(http.MethodGet, path)
+		route, ok := byKey[key]
+		if !ok {
+			if path == "/healthz" {
+				continue
+			}
+			t.Errorf("template page catalog entry %s has no GET route", path)
+			continue
+		}
+		if route.Kind != "page" {
+			t.Errorf("template page catalog entry %s is not classified as a page", path)
+		}
+		if !srv.router.Match(chi.NewRouteContext(), http.MethodGet, path) {
+			t.Errorf("template page catalog entry %s is missing from the mounted router", path)
 		}
 	}
 
@@ -163,6 +184,9 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 		if template[key] || project[key] {
 			continue
 		}
+		if route := byKey[key]; route.Kind == "page" && route.Method == http.MethodGet && templatePages[route.Path] {
+			continue
+		}
 		undocumented = append(undocumented, key)
 	}
 	sort.Strings(undocumented)
@@ -229,53 +253,66 @@ func TestInternalRoutesStayOutOfPublicDiscoveryAndProtocols(t *testing.T) {
 }
 
 func readRouteInventory(filename string, idea bool) (routes map[string]bool, retErr error) {
-	routes, err := readRouteInventorySection(filename, idea, "")
-	if err != nil || idea {
-		return routes, err
-	}
-	if err := addDocumentedFrontendPageRoutes(filename, routes); err != nil {
-		return nil, err
-	}
-	return routes, nil
+	return readRouteInventorySection(filename, idea, "")
 }
 
-// AI.md's standard frontend route table is intentionally methodless. Its page
-// descriptions establish GET routes; the contact page is also a submission
-// endpoint, as specified by its report-form behavior. Include those documented
-// methods in the methoded runtime drift inventory without changing AI.md.
-func addDocumentedFrontendPageRoutes(filename string, routes map[string]bool) error {
+func TestMethodlessFrontendPageListDoesNotDeclareRoutes(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "AI-*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("### /server/ Frontend Routes\n\n| Path | Description |\n|------|-------------|\n| `/server/contact` | Report form |\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := readRouteInventory(file.Name(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 0 {
+		t.Fatalf("methodless frontend page table declared routes: %#v", routes)
+	}
+	pages, err := readDocumentedFrontendPagePaths(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pages["/server/contact"] {
+		t.Fatalf("frontend page catalog omitted /server/contact: %#v", pages)
+	}
+}
+
+func readDocumentedFrontendPagePaths(filename string) (map[string]bool, error) {
 	file, err := os.Open(filename)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
-	inPageRoutes := false
+	paths := make(map[string]bool)
+	inPageList := false
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if strings.HasPrefix(line, "##") {
-			inPageRoutes = line == "### /server/ Frontend Routes"
+			inPageList = line == "### /server/ Frontend Routes"
 			continue
 		}
-		if !inPageRoutes || !strings.HasPrefix(line, "|") || isMarkdownSeparator(splitMarkdownRow(line)) {
+		if !inPageList || !strings.HasPrefix(line, "|") {
 			continue
 		}
 		cells := splitMarkdownRow(line)
-		if len(cells) < 2 {
+		if len(cells) < 2 || isMarkdownSeparator(cells) {
 			continue
 		}
-		paths := markdownCellPath.FindAllStringSubmatch(cells[0], -1)
-		if len(paths) != 1 || strings.TrimSpace(cells[0]) != "`"+paths[0][1]+"`" {
-			continue
-		}
-		path := normalizeInventoryPath(paths[0][1])
-		routes[routeKey(http.MethodGet, path)] = true
-		if path == "/server/contact" {
-			routes[routeKey(http.MethodPost, path)] = true
+		pathCell := strings.TrimSpace(cells[0])
+		pathsInCell := markdownCellPath.FindAllStringSubmatch(pathCell, -1)
+		if len(pathsInCell) == 1 && pathCell == "`"+pathsInCell[0][1]+"`" {
+			paths[normalizeInventoryPath(pathsInCell[0][1])] = true
 		}
 	}
-	return scanner.Err()
+	return paths, scanner.Err()
 }
 
 func hasMarkdownHeading(filename, heading string) (bool, error) {

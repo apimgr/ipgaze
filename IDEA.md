@@ -250,4 +250,9 @@ are never masked by country-based content restrictions.
 
 ### Page routes
 
-No project-defined pages.
+IPGaze defines no additional page views. Its public contact/report form uses the
+shared template page and the project-defined report submission action:
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/server/contact` | POST | Validate and submit public contact, abuse, DMCA, privacy, or security reports through the shared report workflow; pairs with `POST /api/{api_version}/server/contact` |
