@@ -228,6 +228,30 @@ func TestDatabaseMarkerPathUsesStableDatabaseIDs(t *testing.T) {
 	}
 }
 
+func TestOldestDatabaseMarkerTimeUsesMarkers(t *testing.T) {
+	m := NewGeoIPManager(t.TempDir())
+	writeFreshTestDatabases(t, m)
+	want := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	for index, file := range allFiles(m) {
+		updatedAt := want.Add(time.Duration(index) * time.Minute)
+		if err := os.WriteFile(databaseMarkerPath(file), []byte(updatedAt.Format(time.RFC3339)+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, time.Now(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := m.oldestDatabaseMarkerTime(); !got.Equal(want) {
+		t.Fatalf("oldestDatabaseMarkerTime() = %v, want %v", got, want)
+	}
+	if err := os.Remove(databaseMarkerPath(m.cityV6File)); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.oldestDatabaseMarkerTime(); !got.IsZero() {
+		t.Fatalf("oldestDatabaseMarkerTime() with missing marker = %v, want zero", got)
+	}
+}
+
 func TestShouldUpdate_NeverUpdated(t *testing.T) {
 	m := NewGeoIPManager(t.TempDir())
 	// lastUpdate is zero value — should report that update is needed
@@ -249,11 +273,29 @@ func TestShouldUpdate_UpdateIntervalExceeded(t *testing.T) {
 	writeFreshTestDatabases(t, m)
 	marker := databaseMarkerPath(m.asnFile)
 	old := time.Now().Add(-(updateInterval + time.Second))
-	if err := os.Chtimes(marker, old, old); err != nil {
+	if err := os.WriteFile(marker, []byte(old.UTC().Format(time.RFC3339Nano)+"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if !m.ShouldUpdate() {
-		t.Error("expected ShouldUpdate() == true when interval exceeded")
+		t.Error("expected ShouldUpdate() == true when marker timestamp exceeds interval")
+	}
+}
+
+func TestShouldUpdate_InvalidFreshnessMarker(t *testing.T) {
+	for name, value := range map[string]string{
+		"malformed": "not-a-timestamp\n",
+		"future":    time.Now().Add(2*time.Minute).UTC().Format(time.RFC3339Nano) + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := NewGeoIPManager(t.TempDir())
+			writeFreshTestDatabases(t, m)
+			if err := os.WriteFile(databaseMarkerPath(m.asnFile), []byte(value), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if !m.ShouldUpdate() {
+				t.Error("expected invalid freshness marker to trigger update")
+			}
+		})
 	}
 }
 
@@ -386,12 +428,9 @@ func TestHealthChecksReportsLoadedStaleAndMissingDatabases(t *testing.T) {
 	if got := m.HealthChecks(); got["geoip_asn"] != "ok" || got["geoip_city_ipv6"] != "ok" {
 		t.Fatalf("loaded health checks = %#v", got)
 	}
-	old := time.Now().Add(-22 * 24 * time.Hour)
+	old := time.Now().Add(-22 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	marker := databaseMarkerPath(m.asnFile)
-	if err := os.WriteFile(marker, []byte("stale\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(marker, old, old); err != nil {
+	if err := os.WriteFile(marker, []byte(old+"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(m.cityV6File); err != nil {
@@ -431,7 +470,7 @@ func TestLoadDatabases_InvalidFile_OthersStillLoad(t *testing.T) {
 		if err := os.WriteFile(f, minimalMMDB, 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(databaseMarkerPath(f), []byte("fresh\n"), 0644); err != nil {
+		if err := os.WriteFile(databaseMarkerPath(f), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -477,11 +516,7 @@ func TestLoadDatabases_ValidMinimalMMDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Write valid minimal MMDB to all four files
-	for _, f := range allFiles(m) {
-		if err := os.WriteFile(f, minimalMMDB, 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeFreshTestDatabases(t, m)
 	if err := m.loadDatabases(); err != nil {
 		t.Fatalf("unexpected error loading valid MMDB files: %v", err)
 	}
@@ -505,11 +540,7 @@ func TestInitialize_CreatesDirectory(t *testing.T) {
 	if err := os.MkdirAll(geoDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range allFiles(m) {
-		if err := os.WriteFile(f, minimalMMDB, 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeFreshTestDatabases(t, m)
 	if err := m.Initialize(); err != nil {
 		t.Fatalf("Initialize failed: %v", err)
 	}

@@ -373,6 +373,12 @@ func TestRuntimeRouteRegistryMatchesMountedRoutesAndOpenAPI(t *testing.T) {
 		if !srv.router.Match(chi.NewRouteContext(), route.Method, path) {
 			t.Errorf("runtime registry route %s %s does not match the mounted router path %q", route.Method, route.Path, path)
 		}
+		if route.Kind != "api" {
+			if item, ok := spec.Paths[route.Path]; ok && routeOperation(item, route.Method) != nil {
+				t.Errorf("non-API runtime route %s %s appears in OpenAPI", route.Method, route.Path)
+			}
+			continue
+		}
 		if route.Internal || !route.Listed {
 			continue
 		}

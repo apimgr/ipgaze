@@ -81,7 +81,7 @@
     <legend>{{t .Lang "debug.components.checkbox_radio_examples"}}</legend>
     <label class="check"><input class="check-box" type="checkbox"><span class="check-label">{{t .Lang "debug.components.unchecked"}}</span></label>
     <label class="check"><input class="check-box" type="checkbox" checked><span class="check-label">{{t .Lang "debug.components.checked"}}</span></label>
-    <label class="check"><input class="check-box" type="checkbox" disabled><span class="check-label">Disabled</span></label>
+    <label class="check"><input class="check-box" type="checkbox" disabled><span class="check-label">{{t .Lang "debug.components.disabled"}}</span></label>
     <label class="check"><input class="check-box" type="checkbox" checked disabled><span class="check-label">{{t .Lang "debug.components.checked_disabled"}}</span></label>
     <label class="check"><input class="check-box" type="checkbox" data-indeterminate><span class="check-label">{{t .Lang "debug.components.indeterminate"}}</span></label>
     <label class="check"><input class="check-box" type="radio" name="gallery-radio"><span class="check-label">{{t .Lang "debug.components.radio_option"}}</span></label>
@@ -92,9 +92,9 @@
 <section class="section-card" aria-labelledby="gallery-tiles">
   <h2 id="gallery-tiles">{{t .Lang "debug.components.tiles_heading"}}</h2>
   <div class="cluster">
-    <label class="tile tile-sm"><input type="radio" name="gallery-tile" aria-checked="false"><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">Small</span></label>
+    <label class="tile tile-sm"><input type="radio" name="gallery-tile" aria-checked="false"><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">{{t .Lang "debug.components.small"}}</span></label>
     <label class="tile tile-lg"><input type="radio" name="gallery-tile" checked aria-checked="true"><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">{{t .Lang "debug.components.selected"}}</span></label>
-    <label class="tile tile-xl"><input type="radio" name="gallery-tile" disabled><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">Disabled</span></label>
+    <label class="tile tile-xl"><input type="radio" name="gallery-tile" disabled><span class="tile-icon" aria-hidden="true">◈</span><span class="tile-label">{{t .Lang "debug.components.disabled"}}</span></label>
   </div>
 </section>
 
@@ -121,7 +121,7 @@
   <div class="modal" id="gallery-popover" popover>
     <h3>{{t .Lang "debug.components.popover"}}</h3>
     <p>{{t .Lang "debug.components.popover_description"}}</p>
-    <button class="btn btn-secondary" type="button" popovertarget="gallery-popover" popovertargetaction="hide">Close</button>
+    <button class="btn btn-secondary" type="button" popovertarget="gallery-popover" popovertargetaction="hide">{{t .Lang "common.close"}}</button>
   </div>
 </section>
 
@@ -139,7 +139,7 @@
 <section class="section-card" aria-labelledby="gallery-table">
   <h2 id="gallery-table">{{t .Lang "debug.components.table_heading"}}</h2>
   <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.empty_state"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td colspan="2">{{t .Lang "debug.components.no_rows"}}</td></tr></tbody></table></div>
-  <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.one_row"}}</caption><thead><tr><th scope="col" aria-sort="ascending">Name</th><th scope="col">Status</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr></tbody></table></div>
+  <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.one_row"}}</caption><thead><tr><th scope="col" aria-sort="ascending">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr></tbody></table></div>
   <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.many_rows"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr><tr><td>{{t .Lang "debug.components.two"}}</td><td>{{t .Lang "debug.components.pending"}}</td></tr><tr><td>{{t .Lang "debug.components.three"}}</td><td>{{t .Lang "debug.components.inactive"}}</td></tr></tbody></table></div>
 </section>
 
@@ -162,7 +162,7 @@
       </thead>
       <tbody>
         <tr><th scope="row">{{t .Lang "ip.address"}}</th><td>203.0.113.42</td></tr>
-        <tr><th scope="row">{{t .Lang "location.country"}}</th><td>Example</td></tr>
+        <tr><th scope="row">{{t .Lang "location.country"}}</th><td>{{t .Lang "debug.components.example_value"}}</td></tr>
         <tr><th scope="row">{{t .Lang "index.field_country_iso"}}</th><td>ZZ</td></tr>
       </tbody>
     </table>
@@ -199,6 +199,6 @@
 <dialog class="modal" id="gallery-dialog" aria-labelledby="gallery-dialog-title" open>
   <div class="dialog-header"><h2 id="gallery-dialog-title">{{t .Lang "debug.components.open_dialog"}}</h2></div>
   <div class="dialog-body"><p>{{t .Lang "debug.components.dialog_description"}}</p></div>
-  <div class="dialog-actions"><form method="dialog"><button class="btn btn-secondary" type="submit">Close</button></form></div>
+  <div class="dialog-actions"><form method="dialog"><button class="btn btn-secondary" type="submit">{{t .Lang "common.close"}}</button></form></div>
 </dialog>
 {{end}}

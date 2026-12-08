@@ -49,6 +49,7 @@ type Task struct {
 	ID          string
 	Name        string
 	Schedule    string
+	Timezone    string
 	Fn          func() error
 	ManualFn    func() error
 	Enabled     bool
@@ -229,13 +230,20 @@ func (s *Scheduler) scheduleTask(task *Task) error {
 	if existing := s.nextRuns[task.ID]; !existing.IsZero() {
 		return nil
 	}
-	next, err := nextScheduled(task.Schedule, time.Now(), s.timezone)
+	next, err := nextScheduled(task.Schedule, time.Now(), taskLocation(task, s.timezone))
 	if err != nil {
 		return err
 	}
 	s.nextRuns[task.ID] = next
 	s.persistNextRun(task.ID, next)
 	return nil
+}
+
+func taskLocation(task *Task, fallback *time.Location) *time.Location {
+	if task != nil && task.Timezone == "UTC" {
+		return time.UTC
+	}
+	return fallback
 }
 
 // AddTask adds a new scheduled task.
@@ -272,6 +280,123 @@ func (s *Scheduler) AddTask(task *Task) error {
 	}
 
 	return nil
+}
+
+// ConfigureTask applies file-backed task settings without replacing its work
+// functions. The caller resolves omitted values to the task's built-in defaults.
+func (s *Scheduler) ConfigureTask(taskID, schedule string, enabled bool, timeout time.Duration, retryOnFail bool, retryDelay time.Duration) (bool, error) {
+	if taskID == "" {
+		return false, fmt.Errorf("task ID is required")
+	}
+	s.mu.RLock()
+	_, found := s.tasks[taskID]
+	s.mu.RUnlock()
+	if !found {
+		return false, nil
+	}
+	if schedule == "" {
+		return true, fmt.Errorf("task schedule is required")
+	}
+	if timeout <= 0 || retryDelay <= 0 {
+		return true, fmt.Errorf("task timeout and retry delay must be positive")
+	}
+	if _, err := jobDefinition(schedule); err != nil {
+		return true, fmt.Errorf("invalid schedule for task %s: %w", taskID, err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	task, ok := s.tasks[taskID]
+	if !ok {
+		return false, nil
+	}
+	changedSchedule := task.Schedule != schedule
+	wasEnabled := task.Enabled
+	if !changedSchedule && wasEnabled == enabled && task.Timeout == timeout && task.RetryOnFail == retryOnFail && task.RetryDelay == retryDelay && enabled && !s.nextRuns[taskID].IsZero() {
+		return true, nil
+	}
+	var next time.Time
+	needsNextRun := enabled && (!wasEnabled || changedSchedule || s.nextRuns[taskID].IsZero())
+	if needsNextRun {
+		var err error
+		next, err = nextScheduled(schedule, time.Now(), taskLocation(task, s.timezone))
+		if err != nil {
+			return true, fmt.Errorf("schedule next run for task %s: %w", taskID, err)
+		}
+	}
+
+	task.Schedule = schedule
+	task.Enabled = enabled
+	task.Timeout = timeout
+	task.RetryOnFail = retryOnFail
+	task.RetryDelay = retryDelay
+	if !enabled {
+		delete(s.nextRuns, taskID)
+		s.clearNextRun(taskID)
+	} else if needsNextRun {
+		s.nextRuns[taskID] = next
+		s.persistNextRun(taskID, next)
+	}
+	if err := s.saveTaskState(task); err != nil {
+		log.Printf("Scheduler: failed to persist configuration for task %s: %v", taskID, err)
+	}
+	return true, nil
+}
+
+// UpdateRunConfig reloads timezone and catch-up settings and recalculates the
+// next run for every enabled task before publishing the new scheduler state.
+func (s *Scheduler) UpdateRunConfig(cfg SchedulerRunConfig) error {
+	if cfg.Timezone == "" {
+		cfg.Timezone = DefaultConfig().Timezone
+	}
+	location, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		fallback := DefaultConfig().Timezone
+		location, err = time.LoadLocation(fallback)
+		if err != nil {
+			location = time.UTC
+			log.Printf("WARN config: invalid server.scheduler.timezone %q; default %q unavailable, using UTC", cfg.Timezone, fallback)
+		} else {
+			log.Printf("WARN config: invalid server.scheduler.timezone %q; using default %q", cfg.Timezone, fallback)
+		}
+	}
+	catchUp := cfg.CatchUpWindow
+	if catchUp <= 0 {
+		catchUp = DefaultConfig().CatchUpWindow
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nextRuns := make(map[string]time.Time, len(s.tasks))
+	for id, task := range s.tasks {
+		if !task.Enabled {
+			continue
+		}
+		next, nextErr := nextScheduled(task.Schedule, time.Now(), taskLocation(task, location))
+		if nextErr != nil {
+			return fmt.Errorf("schedule next run for task %s: %w", id, nextErr)
+		}
+		nextRuns[id] = next
+	}
+	s.timezone = location
+	s.CatchUpWindow = catchUp
+	s.nextRuns = nextRuns
+	for id, next := range nextRuns {
+		s.persistNextRun(id, next)
+	}
+	return nil
+}
+
+func (s *Scheduler) clearNextRun(taskID string) {
+	db := s.database()
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, `UPDATE scheduler_tasks SET next_run = NULL WHERE id = ?`, taskID); err != nil {
+		log.Printf("Scheduler: failed to clear next run for task %s: %v", taskID, err)
+	}
 }
 
 // saveTaskState saves or updates task state in database
@@ -319,7 +444,7 @@ func (s *Scheduler) Start() error {
 	for _, task := range s.tasks {
 		if task.Enabled {
 			if next := s.nextRuns[task.ID]; !next.IsZero() && next.Before(time.Now().Add(-s.CatchUpWindow)) {
-				if upcoming, err := nextScheduled(task.Schedule, time.Now(), s.timezone); err == nil {
+				if upcoming, err := nextScheduled(task.Schedule, time.Now(), taskLocation(task, s.timezone)); err == nil {
 					s.nextRuns[task.ID] = upcoming
 				}
 			}
@@ -366,7 +491,7 @@ func (s *Scheduler) schedulerLoop(stop <-chan struct{}, done chan<- struct{}) {
 				next := s.nextRuns[id]
 				if task.Enabled && !next.IsZero() && !next.After(now) {
 					s.lastRuns[id] = next
-					following, err := nextScheduled(task.Schedule, next, s.timezone)
+					following, err := nextScheduled(task.Schedule, next, taskLocation(task, s.timezone))
 					if err != nil {
 						log.Printf("Scheduler: invalid schedule for %s: %v", id, err)
 						delete(s.nextRuns, id)
@@ -433,7 +558,7 @@ func (s *Scheduler) refreshTaskControls() {
 			task.Enabled = item.enabled
 			if !item.enabled {
 				delete(s.nextRuns, item.id)
-			} else if next, err := nextScheduled(task.Schedule, time.Now(), s.timezone); err == nil {
+			} else if next, err := nextScheduled(task.Schedule, time.Now(), taskLocation(task, s.timezone)); err == nil {
 				s.nextRuns[item.id] = next
 				s.persistNextRun(item.id, next)
 			}
@@ -666,6 +791,18 @@ func (s *Scheduler) persistNextRun(taskID string, nextRun time.Time) {
 
 // runTask executes a task and records the result in scheduler_history per AI.md PART 10.
 func (s *Scheduler) runTask(task *Task) {
+	activeTask := *task
+	s.mu.RLock()
+	if configured, ok := s.tasks[task.ID]; ok {
+		activeTask.Schedule = configured.Schedule
+		activeTask.Enabled = configured.Enabled
+		activeTask.Skippable = configured.Skippable
+		activeTask.Timeout = configured.Timeout
+		activeTask.RetryOnFail = configured.RetryOnFail
+		activeTask.RetryDelay = configured.RetryDelay
+	}
+	s.mu.RUnlock()
+	task = &activeTask
 	if !s.acquireTaskLock(task) {
 		return
 	}
@@ -958,16 +1095,17 @@ func (s *Scheduler) DisableTask(taskID string) error {
 func (s *Scheduler) RunNow(taskID string) error {
 	s.mu.RLock()
 	task, ok := s.tasks[taskID]
-	s.mu.RUnlock()
-
 	if !ok {
+		s.mu.RUnlock()
 		return fmt.Errorf("task not found: %s", taskID)
 	}
 	if !task.Enabled {
+		s.mu.RUnlock()
 		return fmt.Errorf("task is disabled: %s", taskID)
 	}
 
 	manualTask := *task
+	s.mu.RUnlock()
 	if manualTask.ManualFn != nil {
 		manualTask.Fn = manualTask.ManualFn
 	}

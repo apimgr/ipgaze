@@ -532,13 +532,19 @@ func TestErrorAndHealthFallbackPagesConform(t *testing.T) {
 	t.Run("guaranteed error response", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/broken", nil)
 		rec := httptest.NewRecorder()
-		handler.WriteErrorHTML(rec, req, http.StatusInternalServerError, "Translated server error")
+		handler.WriteErrorHTML(rec, req, http.StatusInternalServerError, "Translated server error", "1.0-abc1234")
 		body := rec.Body.String()
 		if !strings.Contains(body, "<!doctype html>") || !strings.Contains(body, "<title>500 Internal Server Error</title>") || !strings.Contains(body, "<h1>500 Internal Server Error</h1>") || !strings.Contains(body, `<a href="/">Home</a>`) {
 			t.Fatalf("500 fallback omitted its minimal error document: %s", body)
 		}
 		if strings.Contains(body, "Translated server error") || strings.Contains(body, "site-header") || strings.Contains(body, "site-footer") || strings.Contains(body, "/static/") || strings.Contains(body, "theme-") || strings.Count(body, "<main>") != 1 || strings.Count(body, "<h1>") != 1 {
 			t.Fatalf("500 fallback must not depend on translated content or shared chrome: %s", body)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("Cache-Control = %q, want no-store", got)
+		}
+		if got := rec.Header().Get("ETag"); got != `"1.0-abc1234"` {
+			t.Errorf("ETag = %q, want build-stamp ETag", got)
 		}
 	})
 	t.Run("health page fallback", func(t *testing.T) {
@@ -840,6 +846,18 @@ func TestAccessibility(t *testing.T) {
 		navigation := findElementByID(doc, "navigation")
 		if navigation == nil || len(directElementChildren(navigation)) != 0 {
 			t.Error("homepage with Home as its only navigation link must render no nav links")
+		}
+		searchInput := findElementByID(doc, "homepage-ip-query")
+		if searchInput == nil || !hasClass(searchInput, "input") || !hasClass(searchInput, "input-lg") {
+			t.Error("homepage search input must use the large input component")
+		}
+		searchButton := findElementByClass(doc, "search-form--lead")
+		if searchButton == nil {
+			t.Fatal("homepage search form is missing")
+		}
+		searchButton = findElementByClass(searchButton, "btn-primary")
+		if searchButton == nil || !hasClass(searchButton, "btn-lg") {
+			t.Error("homepage search button must use the large primary button component")
 		}
 	})
 

@@ -218,6 +218,95 @@ func TestAddTask_EnabledAfterStart_Scheduled(t *testing.T) {
 	}
 }
 
+func TestConfigureTaskUpdatesSettingsAndSchedule(t *testing.T) {
+	s := newTestScheduler(t)
+	task := runningTask("reloadable", "Reloadable Task", "@every 1h", func() error { return nil })
+	task.Timeout = time.Hour
+	task.RetryDelay = 5 * time.Minute
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	found, err := s.ConfigureTask("reloadable", "@every 2h", false, 3*time.Hour, true, 10*time.Minute)
+	if err != nil || !found {
+		t.Fatalf("ConfigureTask() = (%t, %v), want (true, nil)", found, err)
+	}
+	state := s.Status()["reloadable"]
+	if state.Schedule != "@every 2h" || state.Enabled || state.NextRun != nil {
+		t.Fatalf("configured task state = %+v, want updated disabled task without next run", state)
+	}
+
+	s.mu.RLock()
+	configured := *s.tasks["reloadable"]
+	s.mu.RUnlock()
+	if configured.Timeout != 3*time.Hour || !configured.RetryOnFail || configured.RetryDelay != 10*time.Minute {
+		t.Fatalf("task retry settings = timeout %s retry=%t delay=%s", configured.Timeout, configured.RetryOnFail, configured.RetryDelay)
+	}
+
+	found, err = s.ConfigureTask("reloadable", "@every 3h", true, 4*time.Hour, false, 15*time.Minute)
+	if err != nil || !found {
+		t.Fatalf("re-enable ConfigureTask() = (%t, %v), want (true, nil)", found, err)
+	}
+	state = s.Status()["reloadable"]
+	if state.Schedule != "@every 3h" || !state.Enabled || state.NextRun == nil {
+		t.Fatalf("re-enabled task state = %+v, want updated enabled task with next run", state)
+	}
+}
+
+func TestConfigureTaskRejectsInvalidScheduleWithoutChangingTask(t *testing.T) {
+	s := newTestScheduler(t)
+	if err := s.AddTask(runningTask("reloadable", "Reloadable Task", "@every 1h", func() error { return nil })); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	found, err := s.ConfigureTask("reloadable", "not a schedule", false, time.Hour, false, 5*time.Minute)
+	if err == nil || !found {
+		t.Fatalf("ConfigureTask() = (%t, %v), want found task and validation error", found, err)
+	}
+	state := s.Status()["reloadable"]
+	if state.Schedule != "@every 1h" || !state.Enabled {
+		t.Fatalf("invalid configuration changed task state: %+v", state)
+	}
+}
+
+func TestUpdateRunConfigChangesTimezoneAndCatchUpWindow(t *testing.T) {
+	s := newTestScheduler(t)
+	if err := s.AddTask(runningTask("timezone", "Timezone Task", "0 8 * * *", func() error { return nil })); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.UpdateRunConfig(SchedulerRunConfig{Timezone: "America/Los_Angeles", CatchUpWindow: 2 * time.Hour}); err != nil {
+		t.Fatalf("UpdateRunConfig: %v", err)
+	}
+	if got := s.timezone.String(); got != "America/Los_Angeles" {
+		t.Fatalf("timezone = %q, want America/Los_Angeles", got)
+	}
+	if s.CatchUpWindow != 2*time.Hour {
+		t.Fatalf("CatchUpWindow = %s, want 2h", s.CatchUpWindow)
+	}
+	if got := s.Status()["timezone"].NextRun; got == nil {
+		t.Fatal("timezone task has no recalculated next run")
+	}
+}
+
+func TestTaskTimezoneOverridesSchedulerTimezone(t *testing.T) {
+	s, err := NewScheduler(nil, SchedulerRunConfig{Timezone: "Asia/Tokyo"})
+	if err != nil {
+		t.Fatalf("NewScheduler: %v", err)
+	}
+	if err := s.AddTask(&Task{ID: "utc", Name: "UTC Task", Schedule: "0 0 * * *", Timezone: "UTC", Enabled: true, Fn: func() error { return nil }}); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	if err := s.UpdateRunConfig(SchedulerRunConfig{Timezone: "America/Los_Angeles", CatchUpWindow: time.Hour}); err != nil {
+		t.Fatalf("UpdateRunConfig: %v", err)
+	}
+	nextRun := s.Status()["utc"].NextRun
+	if nextRun == nil || nextRun.Location() != time.UTC {
+		t.Fatalf("UTC task next run = %v, want UTC location", nextRun)
+	}
+}
+
 // --- jobDefinition ---------------------------------------------------------
 
 func TestJobDefinition_BuiltinAliases(t *testing.T) {

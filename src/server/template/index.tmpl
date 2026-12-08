@@ -12,8 +12,8 @@
         <form class="search-form search-form--lead" role="search" aria-label="{{t .Lang "index.widget_check_ip_label"}}" method="get" action="{{path "/"}}">
           <div class="search-form-row">
             <label class="visually-hidden" for="homepage-ip-query">{{t .Lang "index.widget_check_ip_label"}}</label>
-            <input class="input search-form-input" id="homepage-ip-query" name="ip" type="search" value="{{.IP}}" placeholder="{{t .Lang "index.widget_ip_placeholder"}}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
-            <button class="btn btn-primary" type="submit" data-loading-text="{{t .Lang "common.search"}}">{{t .Lang "common.search"}}</button>
+            <input class="input input-lg search-form-input" id="homepage-ip-query" name="ip" type="search" value="{{.IP}}" placeholder="{{t .Lang "index.widget_ip_placeholder"}}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+            <button class="btn btn-primary btn-lg" type="submit" data-loading-text="{{t .Lang "common.search"}}">{{t .Lang "common.search"}}</button>
           </div>
         </form>
         {{if .Homepage.Actions}}
@@ -27,7 +27,7 @@
       {{if .Homepage.Stats}}
       <dl class="stats-grid grid text-center">
         {{range .Homepage.Stats}}
-        <div><dt>{{.Label}}</dt><dd>{{.Value}}</dd></div>
+        <div class="stat"><dt class="stat-label">{{.Label}}</dt><dd class="stat-value">{{.Value}}</dd></div>
         {{end}}
       </dl>
       {{end}}

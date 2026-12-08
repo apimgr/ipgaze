@@ -810,11 +810,16 @@ func ensureDirWithMode(path string, perm os.FileMode, verifyWritable bool) error
 	}
 
 	if verifyWritable {
-		testFile := filepath.Join(path, ".write-test")
-		if err := os.WriteFile(testFile, []byte{}, 0o600); err != nil {
+		probe, err := os.CreateTemp(path, ".write-test-*")
+		if err != nil {
 			return fmt.Errorf("directory %s is not writable: %w", path, err)
 		}
-		if err := os.Remove(testFile); err != nil {
+		probePath := probe.Name()
+		if err := probe.Close(); err != nil {
+			_ = os.Remove(probePath)
+			return fmt.Errorf("directory %s write probe close failed: %w", path, err)
+		}
+		if err := os.Remove(probePath); err != nil {
 			return fmt.Errorf("directory %s write probe cleanup failed: %w", path, err)
 		}
 	}

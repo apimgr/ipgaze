@@ -72,12 +72,50 @@ func TestWriteHandlerFallbackFormatsJSON(t *testing.T) {
 	r.Header.Set("Accept", "application/json; charset=utf-8")
 	w := httptest.NewRecorder()
 
-	writeHandlerFallback(w, r, http.StatusInternalServerError, "failed", false)
+	writeHandlerFallback(w, r, http.StatusInternalServerError, "failed", false, "1.0-abc1234")
 
 	if got := w.Header().Get("Content-Type"); got != jsonMediaType {
 		t.Fatalf("Content-Type = %q, want %q", got, jsonMediaType)
 	}
 	if got, want := w.Body.String(), "{\n  \"ok\": false,\n  \"error\": \"SERVER_ERROR\",\n  \"message\": \"failed\"\n}\n"; got != want {
 		t.Errorf("JSON fallback body = %q, want %q", got, want)
+	}
+}
+
+func TestWriteHandlerFallbackHTMLIncludesBuildStampETag(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/about", nil)
+	r.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+
+	writeHandlerFallback(w, r, http.StatusInternalServerError, "failed", false, "1.0-abc1234")
+
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	if got := w.Header().Get("ETag"); got != `"1.0-abc1234"` {
+		t.Errorf("ETag = %q, want build-stamp ETag", got)
+	}
+}
+
+func TestThemedErrorPageIncludesBuildStampETag(t *testing.T) {
+	h := &PagesHandler{
+		Version:  "1.0",
+		CommitID: "abc1234",
+		Render: func(w http.ResponseWriter, _ *http.Request, _ string, _ interface{}) error {
+			_, err := w.Write([]byte("<html><body>Error</body></html>"))
+			return err
+		},
+	}
+	r := httptest.NewRequest(http.MethodGet, "/broken", nil)
+	r.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+
+	h.renderErrorPage(w, r, http.StatusInternalServerError, "failed")
+
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	if got := w.Header().Get("ETag"); got != `"1.0-abc1234"` {
+		t.Errorf("ETag = %q, want build-stamp ETag", got)
 	}
 }

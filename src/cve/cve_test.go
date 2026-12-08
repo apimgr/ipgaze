@@ -409,6 +409,34 @@ func TestUpdate_RejectsIncompletePagination(t *testing.T) {
 	}
 }
 
+func TestUpdate_RejectsPagePastTotalResultsAndPreservesDatabase(t *testing.T) {
+	const original = `[{"id":"CVE-2025-0001"}]`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "nvd.json"), []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	if err := os.WriteFile(filepath.Join(dir, ".last_updated"), []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, nvdPage(0, 1, "CVE-2026-0001", "CVE-2026-0002")) //nolint:errcheck
+	}))
+	defer srv.Close()
+
+	m := newTestManager(dir, srv.URL)
+	if err := m.Update(); err == nil {
+		t.Fatal("Update() accepted more CVEs than totalResults")
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "nvd.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != original {
+		t.Errorf("failed update replaced the last-known-good database: got %s, want %s", got, original)
+	}
+}
+
 // Update must write a .last_updated timestamp file on success.
 func TestUpdate_WritesTimestampFile(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

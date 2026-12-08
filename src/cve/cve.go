@@ -331,6 +331,9 @@ func (m *CVEManager) fetchWindow(start, end time.Time, incremental bool, records
 		} else if resp.TotalResults != expectedTotal {
 			return fmt.Errorf("cve: NVD totalResults changed during pagination")
 		}
+		if startIndex > expectedTotal || len(resp.Vulnerabilities) > expectedTotal-startIndex {
+			return fmt.Errorf("cve: NVD page exceeds totalResults at index %d", startIndex)
+		}
 		if len(resp.Vulnerabilities) == 0 && startIndex < expectedTotal {
 			return fmt.Errorf("cve: incomplete NVD pagination at index %d", startIndex)
 		}

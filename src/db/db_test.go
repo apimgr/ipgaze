@@ -245,6 +245,45 @@ func TestNewDB_SQLite(t *testing.T) {
 	}
 }
 
+func TestNewDBRejectsSQLiteIntegrityFailure(t *testing.T) {
+	dbDir := t.TempDir()
+	path := filepath.Join(dbDir, "server.db")
+	store, err := openSQLiteStore(path, config.DefaultDatabasePoolConfig())
+	if err != nil {
+		t.Fatalf("open SQLite setup database: %v", err)
+	}
+	ctx := context.Background()
+	conn, err := store.writeDB.Conn(ctx)
+	if err != nil {
+		_ = store.Close()
+		t.Fatalf("get SQLite setup connection: %v", err)
+	}
+	for _, statement := range []string{
+		`CREATE TABLE startup_integrity_probe (value INTEGER CONSTRAINT positive CHECK(value > 0))`,
+		`PRAGMA ignore_check_constraints=ON`,
+		`INSERT INTO startup_integrity_probe(value) VALUES(-1)`,
+		`PRAGMA ignore_check_constraints=OFF`,
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			_ = conn.Close()
+			_ = store.Close()
+			t.Fatalf("prepare invalid SQLite database with %q: %v", statement, err)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		_ = store.Close()
+		t.Fatalf("close SQLite setup connection: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close SQLite setup database: %v", err)
+	}
+
+	_, err = NewDB(&config.DatabaseConfig{Driver: "sqlite"}, dbDir)
+	if err == nil || !strings.Contains(err.Error(), "integrity") {
+		t.Fatalf("NewDB() error = %v, want database integrity failure", err)
+	}
+}
+
 func TestRemoteStoreUsageAndStatsUseSharedHandleOnce(t *testing.T) {
 	handle, err := openSQLiteDB(":memory:")
 	if err != nil {

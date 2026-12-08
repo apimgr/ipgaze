@@ -124,9 +124,9 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := store.PingContext(ctx); err != nil {
-		if store.replica != nil && store.replica.hasFreshSnapshot() {
-			store.replica.setOffline(true, err)
-			store.replica.start()
+		if usingMirror, mirrorErr := startFreshMirrorFallback(store, err); mirrorErr != nil {
+			return nil, errors.Join(fmt.Errorf("db: verify offline database mirror integrity: %w", mirrorErr), store.Close())
+		} else if usingMirror {
 			return store, nil
 		}
 		if driver == "libsql" {
@@ -140,6 +140,14 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 	if err := EnsureSchemaContext(schemaCtx, store); err != nil {
 		return nil, errors.Join(fmt.Errorf("db: apply schema: %w", err), store.Close())
 	}
+	if err := verifyDatabaseIntegrity(schemaCtx, store.readDB); err != nil {
+		if usingMirror, mirrorErr := startFreshMirrorFallback(store, err); mirrorErr != nil {
+			err = errors.Join(err, fmt.Errorf("verify offline database mirror integrity: %w", mirrorErr))
+		} else if usingMirror {
+			return store, nil
+		}
+		return nil, errors.Join(fmt.Errorf("db: verify database integrity: %w", err), store.Close())
+	}
 	if store.replica != nil {
 		if syncErr := store.replica.sync(schemaCtx); syncErr != nil {
 			slog.Warn("database cache initial sync failed; remote database remains authoritative", "error", syncErr)
@@ -148,6 +156,35 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 	}
 
 	return store, nil
+}
+
+func startFreshMirrorFallback(store *Store, cause error) (bool, error) {
+	if store == nil || store.replica == nil || !store.replica.hasFreshSnapshot() {
+		return false, nil
+	}
+	integrityCtx, cancel := context.WithTimeout(context.Background(), migrationTimeout)
+	err := verifyDatabaseIntegrity(integrityCtx, store.replica.cache.readDB)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	store.replica.setOffline(true, cause)
+	store.replica.start()
+	return true, nil
+}
+
+func verifyDatabaseIntegrity(ctx context.Context, handle *sql.DB) error {
+	if handle == nil {
+		return errors.New("database read handle is unavailable")
+	}
+	var result string
+	if err := handle.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&result); err != nil {
+		return fmt.Errorf("integrity_check query failed: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("integrity_check returned %q", result)
+	}
+	return nil
 }
 
 func sqliteDataSourceName(raw, dbDir string) (string, error) {

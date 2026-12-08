@@ -530,7 +530,8 @@ func (s *Server) dispatchMCPTool(ctx context.Context, origin *http.Request, req 
 		body = bytes.NewReader(raw)
 	}
 	apiPath := path
-	request := origin.Clone(ctx)
+	apiContext := context.WithValue(ctx, chi.RouteCtxKey, chi.NewRouteContext())
+	request := origin.Clone(apiContext)
 	request.Method = method
 	request.URL.Path = apiPath
 	request.URL.RawPath = ""

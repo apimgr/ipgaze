@@ -295,20 +295,63 @@ func resolvePIDFilePath(flagValue, osDefault string) string {
 // degrade gracefully like config/log/token generation already do elsewhere
 // in startup, not crash the whole process. --status/service stop lose PID
 // tracking, but the server keeps running.
-func writePIDFile(pidPath string) {
-	// Containers get no PID file — process management is the orchestrator's job
-	// (AI.md PART 8 "PID File Handling"). Skip creation entirely.
-	if paths.IsRunningInContainer() {
-		return
+func shouldUsePIDFile(cfg *config.AppConfig, goos string, inContainer bool) bool {
+	return cfg != nil && cfg.Server.PIDFile && goos != "windows" && !inContainer
+}
+
+func shouldUsePIDFileSetting(enabled bool, goos string, inContainer bool) bool {
+	return enabled && goos != "windows" && !inContainer
+}
+
+func isServerStartupCommand() bool {
+	return *updateCmd == "" && *serviceCmd == "" && *maintenanceCmd == "" && !*showStatus && len(flag.Args()) == 0
+}
+
+func checkStartupPIDFile(pidPath string, enabled bool, goos string, inContainer bool) error {
+	if !shouldUsePIDFileSetting(enabled, goos, inContainer) {
+		return nil
+	}
+	return checkPIDFile(pidPath)
+}
+
+func checkEarlyPIDFile(configPath, pidPath string, serverStartup bool, goos string, inContainer bool) error {
+	if !serverStartup || !shouldUsePIDFileSetting(true, goos, inContainer) {
+		return nil
+	}
+	enabled, err := config.PeekServerPIDFile(configPath)
+	if err != nil {
+		log.Printf("Warning: could not read early server.pidfile setting: %v", err)
+	}
+	return checkStartupPIDFile(pidPath, enabled, goos, inContainer)
+}
+
+func checkPIDFile(pidPath string) error {
+	running, pid, err := paths.CheckPIDFile(pidPath)
+	if err != nil {
+		return fmt.Errorf("check PID file: %w", err)
+	}
+	if running {
+		return fmt.Errorf("%w (pid %d)", paths.ErrPIDFileAlreadyRunning, pid)
+	}
+	return nil
+}
+
+func writePIDFile(pidPath string) error {
+	if pidPath == "" || paths.IsRunningInContainer() || runtime.GOOS == "windows" {
+		return nil
 	}
 	if err := paths.WritePIDFile(pidPath); err != nil {
+		if errors.Is(err, paths.ErrPIDFileAlreadyRunning) {
+			return err
+		}
 		log.Printf("Warning: Failed to write PID file %s: %v (continuing without PID tracking)", pidPath, err)
 	}
+	return nil
 }
 
 // removePIDFile removes the PID file if it belongs to the current process.
 func removePIDFile(pidPath string) {
-	if paths.IsRunningInContainer() {
+	if paths.IsRunningInContainer() || runtime.GOOS == "windows" || pidPath == "" {
 		return
 	}
 	_ = paths.RemovePIDFile(pidPath)
@@ -318,7 +361,7 @@ func removePIDFile(pidPath string) {
 // A stale file is one whose PID no longer refers to a running ipgaze process.
 func checkStalePID(pidPath string) {
 	// Containers skip PID file checking entirely (AI.md PART 8).
-	if paths.IsRunningInContainer() {
+	if paths.IsRunningInContainer() || runtime.GOOS == "windows" || pidPath == "" {
 		return
 	}
 	// CheckPIDFile already removes the stale file as a side effect.
@@ -415,7 +458,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	dataDirPath := dirs.Data
 	resolvedDataDir := dataDirPath
 	dataDir := &resolvedDataDir
-	serverStartup := *updateCmd == "" && *serviceCmd == "" && *maintenanceCmd == "" && !*showStatus && len(flag.Args()) == 0
+	serverStartup := isServerStartupCommand()
 	updateAttempt := false
 	stopUpdateWatchdog := func() {}
 	if serverStartup {
@@ -450,6 +493,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	cfg := runtimeCfg.App
 	if cfg == nil {
 		return fmt.Errorf("missing application configuration")
+	}
+	if serverStartup {
+		if err := checkStartupPIDFile(dirs.PID, cfg.Server.PIDFile, runtime.GOOS, paths.IsRunningInContainer()); err != nil {
+			return &ExitCodeError{Code: exGeneral, Err: err}
+		}
 	}
 	i2pFlagSet := false
 	flag.Visit(func(f *flag.Flag) {
@@ -524,6 +572,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_failed", "error", err.Error()))}
 		}
 		body, err = addUpdateStatusToReport(body, cfg, dirs, Version)
+		if err != nil {
+			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_failed", "error", err.Error()))}
+		}
+		body, err = addPlatformServiceStatus(body)
 		if err != nil {
 			return &ExitCodeError{Code: exGeneral, Err: errors.New(i18n.TranslateFormat(lang, "cli.status_failed", "error", err.Error()))}
 		}
@@ -880,9 +932,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Phase 7: PID file — atomically check + write per AI.md PART 7.
 	// Resolve PID file path: --pid flag > PID_FILE env > OS default (dirs.PID).
 	pidFile := ""
-	if !paths.IsRunningInContainer() && !schedulerRunInCLI {
+	if shouldUsePIDFile(cfg, runtime.GOOS, paths.IsRunningInContainer()) && !schedulerRunInCLI {
 		pidFile = dirs.PID
-		writePIDFile(pidFile)
+		if err := writePIDFile(pidFile); err != nil {
+			if httpListener != nil {
+				_ = httpListener.Close()
+			}
+			if httpsListener != nil {
+				_ = httpsListener.Close()
+			}
+			return &ExitCodeError{Code: exGeneral, Err: err}
+		}
 	}
 
 	// Prepare Tor while privileged, but start no child process until after the
@@ -1734,6 +1794,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			ID:          "log_rotation",
 			Name:        "Log Rotation",
 			Schedule:    scheduleFor("0 0 * * *", cfg.Server.Schedule.Tasks.LogRotation),
+			Timezone:    "UTC",
 			Enabled:     true,
 			Timeout:     taskTimeout(cfg.Server.Schedule.Tasks.LogRotation),
 			RetryOnFail: retryEnabled(false, cfg.Server.Schedule.Tasks.LogRotation),
@@ -2730,7 +2791,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			if srv.PagesHandler == nil || srv.PagesHandler.Render == nil {
 				err := errors.New("server page renderer is unavailable")
 				log.Printf("Swagger page render failed: %v", err)
-				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"))
+				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
 				return nil
 			}
 			data := srv.PagesHandler.NewPageData(r)
@@ -2738,7 +2799,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			data.SwaggerSpecURL = netutil.BuildURL(r, trust, "") + "/api/v1/server/swagger"
 			if err := srv.PagesHandler.Render(w, r, page, data); err != nil {
 				log.Printf("Swagger page render failed: %v", err)
-				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"))
+				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
 			}
 			return nil
 		},
@@ -2763,7 +2824,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			if srv.PagesHandler == nil || srv.PagesHandler.Render == nil {
 				err := errors.New("server page renderer is unavailable")
 				log.Printf("GraphQL page render failed: %v", err)
-				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"))
+				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
 				return nil
 			}
 			data := srv.PagesHandler.NewPageData(r)
@@ -2771,7 +2832,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			data.GraphQLEndpoint = netutil.BuildURL(r, trust, "") + "/api/v1/server/graphql"
 			if err := srv.PagesHandler.Render(w, r, page, data); err != nil {
 				log.Printf("GraphQL page render failed: %v", err)
-				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"))
+				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
 			}
 			return nil
 		},
@@ -2817,6 +2878,21 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	appHandler := srv.StatsMiddleware(activeRequestLimiter)
 	configMgr.SetReloadHandler(func(newCfg *config.AppConfig, changed []string) error {
 		setRuntimeLogLevel(newCfg)
+		if sched != nil && slicesContainPrefix(changed, "server.scheduler.tasks.") {
+			if err := configureSchedulerTasks(sched, newCfg.Server.Schedule.Tasks); err != nil {
+				return err
+			}
+		}
+		for _, path := range changed {
+			if path == "server.scheduler.timezone" || path == "server.scheduler.catch_up_window" {
+				if sched != nil {
+					if err := sched.UpdateRunConfig(schedulerConfigFromConfig(newCfg.Server.Schedule)); err != nil {
+						return fmt.Errorf("reload scheduler settings: %w", err)
+					}
+				}
+				break
+			}
+		}
 		if slicesContainPrefix(changed, "server.cache.") {
 			newCache, err := cache.NewCache(newCfg.Server.Cache)
 			cacheUnavailable := err != nil
@@ -3205,6 +3281,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				})
 			}
 			if sched != nil {
+				if err := configureSchedulerTasks(sched, cfg.Server.Schedule.Tasks); err != nil {
+					log.Printf("Warning: apply configured scheduler tasks: %v", err)
+				}
+				if err := sched.UpdateRunConfig(schedulerConfigFromConfig(cfg.Server.Schedule)); err != nil {
+					log.Printf("Warning: apply scheduler settings: %v", err)
+				}
 				if err := sched.Start(); err != nil {
 					log.Printf("Warning: start scheduler: %v", err)
 				} else {
@@ -6343,6 +6425,61 @@ func scheduleFor(defaultSched string, taskCfg config.TaskScheduleConfig) string 
 		return taskCfg.Schedule
 	}
 	return defaultSched
+}
+
+type schedulerTaskDefinition struct {
+	id                string
+	defaultSchedule   string
+	defaultEnabled    bool
+	defaultRetry      bool
+	defaultRetryDelay time.Duration
+	settings          func(config.ScheduleTasksConfig) config.TaskScheduleConfig
+}
+
+func schedulerTaskDefinitions() []schedulerTaskDefinition {
+	return []schedulerTaskDefinition{
+		{id: "ssl_renewal", defaultSchedule: "0 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.SSLRenewal }},
+		{id: "geoip_update", defaultSchedule: "0 3 * * 0", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.GeoIPUpdate }},
+		{id: "blocklist_update", defaultSchedule: "0 4 * * *", defaultEnabled: true, defaultRetry: true, defaultRetryDelay: time.Hour, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.BlocklistUpdate }},
+		{id: "security_cleanup", defaultSchedule: "30 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.SecurityCleanup }},
+		{id: "keyserver_retry", defaultSchedule: "@every 15m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.KeyserverRetry }},
+		{id: "token_cleanup", defaultSchedule: "@every 15m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.TokenCleanup }},
+		{id: "ip_block_cleanup", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.IPBlockCleanup }},
+		{id: "threat_update", defaultSchedule: "30 4 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.ThreatUpdate }},
+		{id: "cve_update", defaultSchedule: "0 5 * * *", defaultEnabled: true, defaultRetry: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.CVEUpdate }},
+		{id: "update_check", defaultSchedule: "0 6 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.UpdateCheck }},
+		{id: "log_rotation", defaultSchedule: "0 0 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.LogRotation }},
+		{id: "backup_daily", defaultSchedule: "0 2 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.BackupDaily }},
+		{id: "backup_hourly", defaultSchedule: "@hourly", defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.BackupHourly }},
+		{id: "disk_check", defaultSchedule: "@every 5m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.DiskCheck }},
+		{id: "database_check", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.DatabaseCheck }},
+		{id: "healthcheck_self", defaultSchedule: "@every 5m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.HealthcheckSelf }},
+		{id: "tor_health", defaultSchedule: "@every 10m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.TorHealth }},
+		{id: "i2p_health", defaultSchedule: "@every 10m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.I2PHealth }},
+		{id: "public_ip_refresh", defaultSchedule: "@every 12h", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.PublicIPRefresh }},
+		{id: "health_dataset_refresh", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.HealthDatasetRefresh }},
+	}
+}
+
+func configureSchedulerTasks(sched *scheduler.Scheduler, tasks config.ScheduleTasksConfig) error {
+	if sched == nil {
+		return nil
+	}
+	for _, definition := range schedulerTaskDefinitions() {
+		settings := definition.settings(tasks)
+		_, err := sched.ConfigureTask(
+			definition.id,
+			scheduleFor(definition.defaultSchedule, settings),
+			enabledFor(definition.defaultEnabled, settings),
+			taskTimeout(settings),
+			retryEnabled(definition.defaultRetry, settings),
+			retryDelay(definition.defaultRetryDelay, settings),
+		)
+		if err != nil {
+			return fmt.Errorf("configure scheduler task %s: %w", definition.id, err)
+		}
+	}
+	return nil
 }
 
 // enabledFor returns the configured enabled override if set, otherwise the default.

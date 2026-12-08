@@ -135,7 +135,7 @@
   min-height: var(--tap-target);
 }
 
-.search-form-row .btn { font-size: var(--font-size-base); }
+.search-form-row .btn:not(.btn-lg) { font-size: var(--font-size-base); }
 
 @media (min-width: 768px) {
   .search-form-row .search-form-input,
@@ -241,9 +241,9 @@
 
 .toast[data-toast-preview] {
   box-sizing: border-box;
-  inline-size: 100%;
-  min-inline-size: 0;
-  max-inline-size: 100%;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   flex-wrap: wrap;
   animation: none;
 }
@@ -302,8 +302,8 @@
    showModal()/close() are called from app.js (openModal/closeModal); close
    and cancel buttons use <form method="dialog"> so they work with zero JS. */
 .modal {
-  max-inline-size: min(var(--container-sm), calc(100% - var(--space-8)));
-  max-block-size: 100%;
+  max-width: min(var(--container-sm), calc(100% - var(--space-8)));
+  max-height: 100%;
   overflow: auto;
   padding: var(--space-8);
   border: var(--border-width) solid var(--color-border-strong);
@@ -572,7 +572,21 @@ dialog.modal::backdrop,
   overflow-wrap: anywhere;
 }
 
-.stats-grid dd {
+.stat {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.stat-label {
+  color: var(--color-muted);
+  font-size: var(--font-size-sm);
+}
+
+.stats-grid .stat-value {
+  min-width: 0;
+  margin: var(--space-0);
+  overflow-wrap: anywhere;
   font-size: var(--font-size-lg);
   font-weight: var(--font-weight-semibold);
 }
@@ -590,7 +604,7 @@ dialog.modal::backdrop,
   }
 
   .info-list dt { margin-block-start: var(--space-0); }
-  .stats-grid dd { font-size: var(--font-size-xl); }
+  .stats-grid .stat-value { font-size: var(--font-size-xl); }
 }
 
 /* ============================================================================
@@ -692,8 +706,8 @@ dialog.modal::backdrop,
 }
 
 .check-box {
-  inline-size: var(--tap-target);
-  block-size: var(--tap-target);
+  width: var(--tap-target);
+  height: var(--tap-target);
   accent-color: var(--color-primary);
 }
 
@@ -1153,6 +1167,16 @@ dialog.modal::backdrop,
   margin-block: var(--space-6) var(--space-4);
 }
 
+.page-header--hero {
+  gap: var(--space-4);
+  margin-block: var(--space-10) var(--space-8);
+}
+
+.page-header--hero .page-title {
+  font-size: var(--font-size-4xl);
+  line-height: var(--line-height-tight);
+}
+
 .page-title { min-width: 0; margin: var(--space-0); overflow-wrap: anywhere; }
 
 .page-lead {
@@ -1223,15 +1247,15 @@ dialog.modal::backdrop,
 }
 
 .site-brand img {
-  inline-size: 50px;
-  block-size: 48px;
+  width: 50px;
+  height: 48px;
   object-fit: contain;
   object-position: left center;
 }
 
 @media (min-width: 768px) {
   .site-brand img {
-    inline-size: 200px;
+    width: 200px;
   }
 }
 
@@ -1308,21 +1332,21 @@ html.theme-auto .theme-button .icon:nth-of-type(3) {
 
 .icon {
   display: inline-block;
-  inline-size: var(--icon-md);
-  block-size: var(--icon-md);
+  width: var(--icon-md);
+  height: var(--icon-md);
   flex: none;
   color: currentColor;
 }
 
-.icon-sm { inline-size: var(--icon-sm); block-size: var(--icon-sm); }
-.icon-lg { inline-size: var(--icon-lg); block-size: var(--icon-lg); }
-.icon-xl { inline-size: var(--icon-xl); block-size: var(--icon-xl); }
-.icon-hero { inline-size: var(--icon-hero); block-size: var(--icon-hero); }
-.illustration { inline-size: min(100%, var(--measure)); block-size: auto; }
+.icon-sm { width: var(--icon-sm); height: var(--icon-sm); }
+.icon-lg { width: var(--icon-lg); height: var(--icon-lg); }
+.icon-xl { width: var(--icon-xl); height: var(--icon-xl); }
+.icon-hero { width: var(--icon-hero); height: var(--icon-hero); }
+.illustration { width: min(100%, var(--measure)); height: auto; }
 
 .map-preview {
   position: relative;
-  inline-size: min(100%, var(--ipgaze-map-preview-size));
+  width: min(100%, var(--ipgaze-map-preview-size));
   aspect-ratio: 1;
   overflow: hidden;
   border: var(--border-width) solid var(--color-border);
@@ -1331,8 +1355,8 @@ html.theme-auto .theme-button .icon:nth-of-type(3) {
 
 .map-tile {
   display: block;
-  inline-size: 100%;
-  block-size: 100%;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
   background-color: var(--color-bg-secondary);
   visibility: hidden;
@@ -1346,8 +1370,8 @@ html.theme-auto .theme-button .icon:nth-of-type(3) {
   position: absolute;
   inset-block: 0;
   inset-inline: 0;
-  inline-size: 100%;
-  block-size: 100%;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   fill: var(--color-primary);
   stroke: var(--color-on-primary);

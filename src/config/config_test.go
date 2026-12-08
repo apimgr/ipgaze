@@ -321,6 +321,9 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	if cfg.Server.Mode != "production" {
 		t.Errorf("Mode: got %q, want %q", cfg.Server.Mode, "production")
 	}
+	if !cfg.Server.PIDFile {
+		t.Error("PIDFile: got false, want true")
+	}
 	if cfg.Server.UpdateBranch != "stable" {
 		t.Errorf("UpdateBranch: got %q, want %q", cfg.Server.UpdateBranch, "stable")
 	}
@@ -1784,6 +1787,61 @@ func TestPeekServerPort(t *testing.T) {
 	}
 	if port != "8088,8443" {
 		t.Fatalf("PeekServerPort = %q, want %q", port, "8088,8443")
+	}
+}
+
+func TestPeekServerPIDFileMergesDropInsAndFallsThroughInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  pidfile: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pidfile: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-invalid.yml"), []byte("server:\n  pidfile: not-a-boolean\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "30-empty.yml"), []byte("server:\n  pidfile: null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	enabled, err := PeekServerPIDFile(path)
+	if err != nil {
+		t.Fatalf("PeekServerPIDFile: %v", err)
+	}
+	if enabled {
+		t.Fatal("PeekServerPIDFile = true, want false from the valid drop-in")
+	}
+}
+
+func TestPeekServerPIDFileDefaultAndMalformedDocument(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server: [invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := PeekServerPIDFile(path)
+	if err != nil {
+		t.Fatalf("PeekServerPIDFile: %v", err)
+	}
+	if !enabled {
+		t.Fatal("PeekServerPIDFile = false, want built-in default true")
+	}
+}
+
+func TestPeekServerPIDFileIgnoresDuplicateScalar(t *testing.T) {
+	path := writeTempYAML(t, "server:\n  pidfile: false\n  pidfile: true\n")
+	enabled, err := PeekServerPIDFile(path)
+	if err != nil {
+		t.Fatalf("PeekServerPIDFile: %v", err)
+	}
+	if !enabled {
+		t.Fatal("PeekServerPIDFile = false, want invalid duplicate to fall through to default true")
 	}
 }
 
@@ -3290,6 +3348,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	requiredKeys := []string{
 		"lang: \"auto\"",
 		"server:",
+		"pidfile: true",
 		"# URL path prefix for all routes; trusted reverse-proxy prefix headers take priority.\n  baseurl:",
 		"web:",
 		"port:",
@@ -3661,6 +3720,7 @@ func TestCategorizeChanges_RestartRequired(t *testing.T) {
 		"ssl.key",
 		"ssl.min_version",
 		"server.daemonize",
+		"server.pidfile",
 		"database.path",
 	}
 	for _, trigger := range restartTriggers {
@@ -3712,8 +3772,6 @@ func TestCategorizeChanges_HotReloadable(t *testing.T) {
 		"server.ssl.letsencrypt.enabled",
 		"server.ssl.letsencrypt.email",
 		"server.ssl.hsts_max_age",
-		"server.tor.enabled",
-		"server.tor.socks_port",
 	}
 	for _, key := range hotKeys {
 		hotReload, needsRestart := categorizeChanges([]string{key})
@@ -3750,13 +3808,15 @@ func TestCategorizeReloadChanges(t *testing.T) {
 		"server.logs.audit.filename",
 		"server.baseurl",
 		"server.limits.read_timeout",
+		"server.tor.enabled",
+		"server.tor.socks_port",
 		"server.port",
 	})
 	if len(hot) != 1 || hot[0] != "server.logs.level" {
 		t.Errorf("hot changes = %v", hot)
 	}
-	if len(graceful) != 3 {
-		t.Errorf("graceful changes = %v, want 3 settings", graceful)
+	if len(graceful) != 5 {
+		t.Errorf("graceful changes = %v, want 5 settings", graceful)
 	}
 	if len(restart) != 1 || restart[0] != "server.port" {
 		t.Errorf("restart changes = %v", restart)
@@ -4156,6 +4216,27 @@ func TestValidateConfigWarningIncludesSourceLocation(t *testing.T) {
 	for _, want := range []string{`key=server.compression.level`, `file=` + path, `line=3`} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("validation warning %q missing %q", output.String(), want)
+		}
+	}
+}
+
+func TestValidateConfigAllowsEmergencyHSTSDisableWithWarning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	cfg, err := parseMergedConfig(path, []byte("web:\n  hsts:\n    max_age_seconds: 0\n"))
+	if err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	var output strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	validateConfig(cfg)
+	if got := cfg.Web.HSTS.MaxAgeSeconds; got != 0 {
+		t.Fatalf("HSTS max age = %d, want emergency disable value 0", got)
+	}
+	for _, want := range []string{"HSTS disabled by emergency configuration", `key=web.hsts.max_age_seconds`, `file=` + path, `line=3`} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("warning %q missing %q", output.String(), want)
 		}
 	}
 }

@@ -114,6 +114,7 @@ func TestNoJSThemeToggleIsANativeFormPost(t *testing.T) {
 		chromedp.Click(".theme-toggle-form button[type=submit]", chromedp.ByQuery),
 		chromedp.WaitVisible("#ip-address", chromedp.ByQuery),
 		chromedp.AttributeValue("html", "class", &after, nil, chromedp.ByQuery),
+		chromedp.WaitVisible(".site-banner-warning[role=status]", chromedp.ByQuery),
 		chromedp.Location(&location),
 	); err != nil {
 		t.Fatalf("submitting the theme form without JavaScript: %v", err)
@@ -124,13 +125,11 @@ func TestNoJSThemeToggleIsANativeFormPost(t *testing.T) {
 	if beforeTheme == "" || afterTheme == "" {
 		t.Fatalf("theme class missing: before=%q after=%q", before, after)
 	}
-	if beforeTheme == afterTheme {
-		t.Errorf("theme did not change without JavaScript: still %s", afterTheme)
+	if beforeTheme != afterTheme {
+		t.Errorf("theme changed without Preferences consent: before=%s after=%s", beforeTheme, afterTheme)
 	}
-	// The POST redirects back to the page it came from, so the visitor
-	// stays on the landing page instead of a bare confirmation.
-	if location != baseURL+"/" {
-		t.Errorf("theme form POST left the visitor on %q, want %s/", location, baseURL)
+	if !strings.HasPrefix(location, baseURL+"/?consent_required=1") {
+		t.Errorf("theme form POST redirected to %q, want the consent-required notice on the landing page", location)
 	}
 }
 
@@ -142,8 +141,8 @@ func TestNoJSPreferencesImportFormAppliesThemeAndLanguage(t *testing.T) {
 	var htmlClass, langAttr, heading string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/"),
-		chromedp.WaitVisible(".btn-accept", chromedp.ByQuery),
-		chromedp.Click(".btn-accept", chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-action="consent-accept"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-action="consent-accept"]`, chromedp.ByQuery),
 		chromedp.WaitVisible("#ip-address", chromedp.ByQuery),
 		chromedp.Navigate(baseURL+"/server/preferences/sync"),
 		chromedp.WaitVisible("#preferences-import-code", chromedp.ByQuery),

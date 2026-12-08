@@ -26,7 +26,7 @@
   }
 
   .page-debug-components fieldset.form-group {
-    min-inline-size: 0;
+    min-width: 0;
   }
 
   .page-debug-components .tile-sm {
@@ -45,7 +45,7 @@
 
   .page-preferences-tokens { --grid-min: 64rem; }
 
-  .page-preferences-tokens [data-token-page-layout] > * { min-inline-size: 0; }
+  .page-preferences-tokens [data-token-page-layout] > * { min-width: 0; }
 
   /* md */
   @media (min-width: 768px) {

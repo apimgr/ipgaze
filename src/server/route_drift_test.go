@@ -12,13 +12,13 @@ import (
 
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/graphql"
+	"github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/go-chi/chi/v5"
 )
 
 var (
-	markdownCellPath  = regexp.MustCompile("`(/[^`]*)`")
-	markdownOperation = regexp.MustCompile("(?i)\\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\\s+(?:\\{base\\})?(/[^`\\s|]+)")
+	markdownCellPath = regexp.MustCompile("`(/[^`]*)`")
 )
 
 func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
@@ -30,8 +30,32 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	projectPages, err := readRouteInventorySection("../../IDEA.md", true, "### Page routes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageSectionExists, err := hasMarkdownHeading("../../IDEA.md", "### Page routes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pageSectionExists {
+		t.Fatal("IDEA.md has no `### Page routes` section")
+	}
 	if len(project) == 0 {
 		t.Fatal("IDEA.md has no parseable `### API routes` inventory")
+	}
+	projectAPI, err := readRouteInventorySection("../../IDEA.md", true, "### API routes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key := range projectPages {
+		if projectAPI[key] {
+			t.Errorf("IDEA.md route %s appears in both API and page inventories", key)
+		}
+		_, path, _ := strings.Cut(key, " ")
+		if strings.HasPrefix(path, "/api/") || path == "/mcp" {
+			t.Errorf("IDEA.md page inventory contains API route %s", key)
+		}
 	}
 
 	srv := testServer()
@@ -47,15 +71,26 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 		key := routeKey(route.Method, route.Path)
 		actual[key] = true
 		byKey[key] = route
-		if route.Internal || !route.Listed {
+		if route.Kind == "page" || route.Internal || !route.Listed {
 			if item, ok := spec.Paths[route.Path]; ok && routeOperation(item, route.Method) != nil {
-				t.Errorf("internal or unlisted runtime route %s leaked into generated OpenAPI", key)
+				t.Errorf("non-API runtime route %s leaked into generated OpenAPI", key)
 			}
 			continue
 		}
 		item, ok := spec.Paths[route.Path]
 		if !ok || routeOperation(item, route.Method) == nil {
 			t.Errorf("runtime route %s is missing from generated OpenAPI", key)
+		}
+	}
+	for _, path := range handler.RegisteredHubPagePaths() {
+		key := routeKey(http.MethodGet, path)
+		route, ok := byKey[key]
+		if !ok || route.Kind != "page" {
+			t.Errorf("registered PageRegistry entry %s has no GET page route", path)
+			continue
+		}
+		if !srv.router.Match(chi.NewRouteContext(), http.MethodGet, path) {
+			t.Errorf("registered PageRegistry entry %s is missing from the mounted router", path)
 		}
 	}
 
@@ -110,9 +145,9 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 			if !srv.router.Match(chi.NewRouteContext(), route.Method, path) {
 				t.Errorf("%s inventory route %s is missing from the mounted router", inventory.name, key)
 			}
-			if route.Internal || !route.Listed {
+			if route.Kind == "page" || route.Internal || !route.Listed {
 				if item, ok := spec.Paths[route.Path]; ok && routeOperation(item, route.Method) != nil {
-					t.Errorf("%s inventory route %s is internal/unlisted but appears in OpenAPI", inventory.name, key)
+					t.Errorf("%s non-API inventory route %s appears in OpenAPI", inventory.name, key)
 				}
 				continue
 			}
@@ -133,6 +168,22 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 	sort.Strings(undocumented)
 	for _, key := range undocumented {
 		t.Errorf("runtime route %s is missing from the AI.md/IDEA.md route inventory", key)
+	}
+	for key := range projectPages {
+		route, mounted := byKey[key]
+		if !mounted {
+			t.Errorf("IDEA.md page inventory route %s is missing from the runtime router", key)
+			continue
+		}
+		if route.Internal {
+			t.Errorf("IDEA.md page inventory route %s is marked internal", key)
+		}
+		if route.Kind != "page" {
+			t.Errorf("IDEA.md page inventory route %s is not classified as a page", key)
+		}
+		if item, ok := spec.Paths[route.Path]; ok && routeOperation(item, route.Method) != nil {
+			t.Errorf("IDEA.md page inventory route %s leaked into generated OpenAPI", key)
+		}
 	}
 }
 
@@ -178,6 +229,71 @@ func TestInternalRoutesStayOutOfPublicDiscoveryAndProtocols(t *testing.T) {
 }
 
 func readRouteInventory(filename string, idea bool) (routes map[string]bool, retErr error) {
+	routes, err := readRouteInventorySection(filename, idea, "")
+	if err != nil || idea {
+		return routes, err
+	}
+	if err := addDocumentedFrontendPageRoutes(filename, routes); err != nil {
+		return nil, err
+	}
+	return routes, nil
+}
+
+// AI.md's standard frontend route table is intentionally methodless. Its page
+// descriptions establish GET routes; the contact page is also a submission
+// endpoint, as specified by its report-form behavior. Include those documented
+// methods in the methoded runtime drift inventory without changing AI.md.
+func addDocumentedFrontendPageRoutes(filename string, routes map[string]bool) error {
+	file, err := os.Open(filename)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	inPageRoutes := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "##") {
+			inPageRoutes = line == "### /server/ Frontend Routes"
+			continue
+		}
+		if !inPageRoutes || !strings.HasPrefix(line, "|") || isMarkdownSeparator(splitMarkdownRow(line)) {
+			continue
+		}
+		cells := splitMarkdownRow(line)
+		if len(cells) < 2 {
+			continue
+		}
+		paths := markdownCellPath.FindAllStringSubmatch(cells[0], -1)
+		if len(paths) != 1 || strings.TrimSpace(cells[0]) != "`"+paths[0][1]+"`" {
+			continue
+		}
+		path := normalizeInventoryPath(paths[0][1])
+		routes[routeKey(http.MethodGet, path)] = true
+		if path == "/server/contact" {
+			routes[routeKey(http.MethodPost, path)] = true
+		}
+	}
+	return scanner.Err()
+}
+
+func hasMarkdownHeading(filename, heading string) (bool, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		if strings.TrimSpace(scanner.Text()) == heading {
+			return true, nil
+		}
+	}
+	return false, scanner.Err()
+}
+
+func readRouteInventorySection(filename string, idea bool, section string) (routes map[string]bool, retErr error) {
 	file, err := os.Open(filename)
 	if err != nil {
 		return nil, err
@@ -191,9 +307,7 @@ func readRouteInventory(filename string, idea bool) (routes map[string]bool, ret
 	routes = map[string]bool{}
 	var header []string
 	pathColumn, methodColumn := -1, -1
-	fenced, inIdeaRoutes := false, !idea
-	inlineRouteTable := false
-	heading := ""
+	fenced, inIdeaRoutes := false, !idea || section == ""
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	for scanner.Scan() {
@@ -206,31 +320,15 @@ func readRouteInventory(filename string, idea bool) (routes map[string]bool, ret
 			continue
 		}
 		if idea && strings.HasPrefix(line, "### ") {
-			inIdeaRoutes = line == "### API routes" || line == "### Page routes"
+			inIdeaRoutes = (section == "" && (line == "### API routes" || line == "### Page routes")) || line == section
 			continue
-		}
-		if !idea && strings.HasPrefix(line, "#") {
-			heading = strings.ToLower(line)
 		}
 		if !inIdeaRoutes {
 			continue
 		}
-		if !idea {
-			for _, operation := range []string{
-				"POST /server/announcements/dismiss", "POST /server/ccpa", "POST /server/consent", "POST /server/contact",
-			} {
-				if strings.Contains(line, operation) {
-					addInlineOperations(routes, operation)
-				}
-			}
-			if strings.Contains(line, "queries server `/api/{api_version}/version`") {
-				addInlineOperations(routes, "GET /api/{api_version}/version")
-			}
-		}
 		if !strings.HasPrefix(line, "|") {
 			header = nil
 			pathColumn, methodColumn = -1, -1
-			inlineRouteTable = false
 			continue
 		}
 		cells := splitMarkdownRow(line)
@@ -240,49 +338,20 @@ func readRouteInventory(filename string, idea bool) (routes map[string]bool, ret
 		if isMarkdownSeparator(cells) {
 			continue
 		}
-		if inlineRouteTable && !idea && !strings.Contains(heading, "example") && !strings.Contains(heading, "illustrat") {
-			for _, cell := range cells {
-				addInlineOperations(routes, cell)
-			}
-			continue
-		}
 		if header == nil {
 			header = cells
-			for _, cell := range cells {
-				name := strings.ToLower(strings.TrimSpace(cell))
-				if name == "web route" || name == "api mirror" {
-					inlineRouteTable = true
-				}
-			}
 			for i, cell := range cells {
 				name := strings.ToLower(strings.TrimSpace(cell))
-				if name == "path" || name == "endpoint" || name == "route" {
+				if name == "path" || name == "endpoint" || name == "route" || name == "api route" {
 					pathColumn = i
 				}
 				if name == "method" || name == "methods" {
 					methodColumn = i
 				}
 			}
-			if !idea && methodColumn < 0 && routeMethodsForTemplateSection(heading) != nil {
-				if pathColumn < 0 {
-					pathColumn = 0
-				}
-				methodColumn = -2
-				continue
-			}
 			if pathColumn < 0 || methodColumn < 0 {
 				header = nil
-				if inlineRouteTable {
-					continue
-				}
-				if !idea && !strings.Contains(heading, "example") && !strings.Contains(heading, "illustrat") {
-					addInventoryRow(routes, cells, 0, 1)
-				}
 			}
-			continue
-		}
-		if methodColumn == -2 {
-			addTemplateSectionRow(routes, cells, pathColumn, heading)
 			continue
 		}
 		if pathColumn >= len(cells) || methodColumn >= len(cells) {
@@ -293,81 +362,30 @@ func readRouteInventory(filename string, idea bool) (routes map[string]bool, ret
 	return routes, scanner.Err()
 }
 
-func routeMethodsForTemplateSection(heading string) []string {
-	heading = strings.ToLower(heading)
-	switch {
-	case strings.Contains(heading, "well-known support matrix"),
-		strings.Contains(heading, "static files"),
-		strings.Contains(heading, "feeds (/feed.xml"),
-		strings.Contains(heading, "/server/ frontend routes"):
-		return []string{"GET"}
-	default:
-		return nil
-	}
-}
-
-func addTemplateSectionRow(routes map[string]bool, cells []string, pathColumn int, heading string) {
-	if pathColumn >= len(cells) {
-		return
-	}
-	paths := markdownCellPath.FindAllStringSubmatch(cells[pathColumn], -1)
-	if len(paths) == 0 {
-		path := strings.Trim(strings.TrimSpace(cells[pathColumn]), "`")
-		if strings.HasPrefix(path, "/") {
-			paths = append(paths, []string{path, path})
-		}
-	}
-	for _, match := range paths {
-		path := match[1]
-		if strings.Contains(path, "*") || strings.Contains(path, "{token}") {
-			continue
-		}
-		for _, expanded := range expandOptionalRoute(path) {
-			routes[routeKey("GET", normalizeInventoryPath(expanded))] = true
-		}
-		if strings.Contains(strings.ToLower(heading), "well-known support matrix") && path == "/.well-known/llms.txt" {
-			routes[routeKey("GET", "/llms.txt")] = true
-		}
-	}
-}
-
 func addInventoryRow(routes map[string]bool, cells []string, pathColumn, methodColumn int) {
 	if pathColumn >= len(cells) || methodColumn >= len(cells) {
 		return
 	}
 	paths := markdownCellPath.FindAllStringSubmatch(cells[pathColumn], -1)
+	pathCell := strings.TrimSpace(cells[pathColumn])
+	if len(paths) != 1 || pathCell != "`"+paths[0][1]+"`" {
+		return
+	}
+	path := paths[0][1]
 	methodCell := strings.Trim(strings.TrimSpace(cells[methodColumn]), "`")
 	if strings.EqualFold(methodCell, "ALL") {
-		if len(paths) == 0 {
-			routes[routeKey("ALL", "")] = true
-			return
-		}
-		for _, match := range paths {
-			routes[routeKey("ALL", normalizeInventoryPath(match[1]))] = true
-		}
+		routes[routeKey("ALL", normalizeInventoryPath(path))] = true
 		return
 	}
 	methods := parseMethodList(methodCell)
-	for _, match := range paths {
-		for _, method := range methods {
-			for _, path := range expandOptionalRoute(match[1]) {
-				path = normalizeInventoryPath(path)
-				if strings.Contains(path, "{resource}") || strings.Contains(path, "{admin_path}") || strings.Contains(path, "{base}") {
-					continue
-				}
-				routes[routeKey(method, path)] = true
+	for _, method := range methods {
+		for _, expandedPath := range expandOptionalRoute(path) {
+			expandedPath = normalizeInventoryPath(expandedPath)
+			if strings.Contains(expandedPath, "{resource}") || strings.Contains(expandedPath, "{admin_path}") || strings.Contains(expandedPath, "{base}") {
+				continue
 			}
+			routes[routeKey(method, expandedPath)] = true
 		}
-	}
-}
-
-func addInlineOperations(routes map[string]bool, cell string) {
-	for _, match := range markdownOperation.FindAllStringSubmatch(cell, -1) {
-		path := normalizeInventoryPath(match[2])
-		if strings.Contains(path, "{resource}") || strings.Contains(path, "{admin_path}") || strings.Contains(path, "{base}") {
-			continue
-		}
-		routes[routeKey(match[1], path)] = true
 	}
 }
 

@@ -47,6 +47,11 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 		`class="badge badge-warning"`,
 		`class="table-wrapper"`,
 		`class="hub-link"`,
+		`>Deshabilitado</span>`,
+		`>Pequeño</span>`,
+		`>Cerrar</button>`,
+		`<th scope="col" aria-sort="ascending">Nombre</th><th scope="col">Estado</th>`,
+		`>Valor de ejemplo</td>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("component gallery does not contain %q", want)
@@ -58,6 +63,12 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 		"Default input",
 		"This value is invalid.",
 		"Informational site banner.",
+		"Disabled",
+		"Small",
+		"Close",
+		"Name",
+		"Status",
+		"Example",
 	} {
 		if strings.Contains(body, untranslated) {
 			t.Errorf("component gallery contains untranslated copy %q", untranslated)

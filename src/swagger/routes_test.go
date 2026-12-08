@@ -36,7 +36,7 @@ func registeredRoutes(t *testing.T) map[string]bool {
 	t.Helper()
 	routes := map[string]bool{}
 	for _, route := range routeRegistry("en") {
-		if !route.Internal {
+		if route.Kind == "api" {
 			routes[strings.ToLower(route.Method)+" "+route.Path] = true
 		}
 	}
@@ -44,6 +44,64 @@ func registeredRoutes(t *testing.T) map[string]bool {
 		t.Fatal("no routes found in shared OpenAPI route registry")
 	}
 	return routes
+}
+
+func TestRegistryAssignsRouteKindsAndRejectsContradictions(t *testing.T) {
+	cases := []struct {
+		method, path, kind string
+		internal           bool
+	}{
+		{method: "GET", path: "/api/v1/server/about", kind: "api"},
+		{method: "POST", path: "/mcp", kind: "api"},
+		{method: "GET", path: "/server/about", kind: "page"},
+		{method: "GET", path: "/compat/ipinfo.io", kind: "page"},
+		{method: "GET", path: "/api/v1/server/metrics-extra", kind: "api"},
+		{method: "GET", path: "/metrics/prometheus", kind: "internal", internal: true},
+		{method: "GET", path: "/api/metrics/grafana", kind: "internal", internal: true},
+		{method: "GET", path: "/server/metrics/loki", kind: "internal", internal: true},
+		{method: "GET", path: "/api/v1/server/metrics", kind: "internal", internal: true},
+		{method: "GET", path: "/debug/routes", kind: "internal", internal: true},
+		{method: "GET", path: "/server/tor/status", kind: "internal", internal: true},
+	}
+	for _, test := range cases {
+		t.Run(test.path, func(t *testing.T) {
+			var registry Registry
+			registry.Add(Route{Method: test.method, Path: test.path, OperationID: "routeTest"})
+			route := registry.Routes()[0]
+			if route.Kind != test.kind || route.Internal != test.internal {
+				t.Fatalf("registered kind/internal = %q/%t, want %q/%t", route.Kind, route.Internal, test.kind, test.internal)
+			}
+		})
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("registry accepted a route kind that contradicts its path")
+		}
+	}()
+	var registry Registry
+	registry.Add(Route{Method: http.MethodGet, Path: "/server/about", Kind: "api", OperationID: "invalidKind"})
+}
+
+func TestRegistryRejectsInternalFlagOnNonInternalPath(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("registry accepted internal visibility on a page path")
+		}
+	}()
+	var registry Registry
+	registry.Add(Route{Method: http.MethodGet, Path: "/compat/ipinfo.io", Internal: true, OperationID: "invalidInternal"})
+}
+
+func TestAPIRouteDefinitionsContainOnlyAPIKindRoutes(t *testing.T) {
+	for _, route := range APIRouteDefinitions() {
+		if route.Kind != "api" || route.Internal {
+			t.Errorf("API definitions contain non-API route %s %s (%s, internal=%t)", route.Method, route.Path, route.Kind, route.Internal)
+		}
+		if !strings.HasPrefix(route.Path, "/api/") && route.Path != "/mcp" {
+			t.Errorf("API definition %s %s is outside the API path classes", route.Method, route.Path)
+		}
+	}
 }
 
 // isInternal reports whether path is an INTERNAL route excluded from OpenAPI.

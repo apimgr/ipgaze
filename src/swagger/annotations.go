@@ -342,7 +342,7 @@ type RouteDefinition = Route
 func APIRouteDefinitions(handlers ...APIHandlers) []RouteDefinition {
 	var definitions []RouteDefinition
 	for _, doc := range routeRegistry("en", handlers...) {
-		if doc.internal || (!strings.HasPrefix(doc.path, "/api/") && doc.id != "mcp_root_alias") {
+		if doc.Kind != "api" || doc.Internal {
 			continue
 		}
 		definitions = append(definitions, doc)
@@ -974,6 +974,7 @@ func generatePathsForRegistry(lang string, registeredRoutes func() []Route) map[
 			continue
 		}
 		route.Handler = active.Handler
+		route.Kind = active.Kind
 		route.Internal = active.Internal
 		route.Listed = active.Listed
 		route.Primary = active.Primary
@@ -988,7 +989,7 @@ func generatePathsFromRoutes(lang string, routes []Route) map[string]PathItem {
 	paths := make(map[string]PathItem)
 
 	for _, d := range routes {
-		if d.Internal || d.internal || !d.Listed {
+		if d.Kind != "api" || d.Internal || d.internal || !d.Listed {
 			continue
 		}
 		op := buildOperation(lang, d)

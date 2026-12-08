@@ -185,7 +185,7 @@ func (fn appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// AI.md PART 16 allows the minimal hardcoded page only when the shared
 		// themed renderer is unavailable or fails. The fallback does not depend
 		// on templates, theme state, or translations.
-		handler.WriteErrorHTML(w, r, e.Code, msg)
+		handler.WriteErrorHTML(w, r, e.Code, msg, errorPageAssetStamp)
 		return
 	}
 	// When Content-Type for error is JSON, marshal the response as JSON.

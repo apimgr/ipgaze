@@ -1,9 +1,11 @@
 package paths
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 )
 
@@ -41,6 +43,40 @@ func TestWritePIDFile_CreatesFile(t *testing.T) {
 	}
 	if pid != os.Getpid() {
 		t.Errorf("pid file contains %d, want %d", pid, os.Getpid())
+	}
+}
+
+func TestWritePIDFile_ConcurrentWritersAreExclusive(t *testing.T) {
+	base := mkTempBase(t)
+	pidPath := filepath.Join(base, "concurrent.pid")
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var writers sync.WaitGroup
+	for range 2 {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			<-start
+			results <- WritePIDFile(pidPath)
+		}()
+	}
+	close(start)
+	writers.Wait()
+	close(results)
+
+	successes, alreadyRunning := 0, 0
+	for err := range results {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrPIDFileAlreadyRunning):
+			alreadyRunning++
+		default:
+			t.Errorf("WritePIDFile() error = %v", err)
+		}
+	}
+	if successes != 1 || alreadyRunning != 1 {
+		t.Fatalf("concurrent WritePIDFile results: successes=%d already-running=%d, want 1 each", successes, alreadyRunning)
 	}
 }
 

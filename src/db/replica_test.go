@@ -439,6 +439,36 @@ func TestDatabaseReplicaKeepsFreshCacheWhenRemoteSyncFails(t *testing.T) {
 	}
 }
 
+func TestStartupIntegrityFailureFallsBackToFreshMirror(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary.replica = replica
+	t.Cleanup(replica.close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := replica.sync(ctx); err != nil {
+		t.Fatalf("sync initial snapshot: %v", err)
+	}
+
+	usingMirror, err := startFreshMirrorFallback(primary, errors.New("remote integrity check failed"))
+	if err != nil {
+		t.Fatalf("startFreshMirrorFallback: %v", err)
+	}
+	if !usingMirror || !primary.OfflineReadOnly() {
+		t.Fatalf("mirror fallback = (%t, offline=%t), want true and offline read-only", usingMirror, primary.OfflineReadOnly())
+	}
+}
+
 func TestDatabaseReplicaSyncReturnsWatermarkReadErrors(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
 	if err != nil {

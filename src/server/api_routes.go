@@ -247,7 +247,7 @@ func (s *Server) compatibilityRouteDefinitions() []swagger.Route {
 		profile, profilePath := definition.profile, definition.profilePath
 		route := swagger.Route{
 			Method: http.MethodGet, Path: definition.path, OperationID: definition.operation,
-			Auth: "none", Internal: true,
+			Kind: "page", Auth: "none",
 			Handler: func(w http.ResponseWriter, r *http.Request) {
 				path := profilePath
 				if strings.Contains(profilePath, "{") {

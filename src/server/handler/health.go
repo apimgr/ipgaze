@@ -971,7 +971,7 @@ func (h *HealthHandler) writeHealthHTML(w http.ResponseWriter, r *http.Request, 
 		buf := newBufferedResponse()
 		if err := h.Render(buf, r, "healthz.tmpl", data); err != nil {
 			log.Printf("health page render failed: status=%d method=%s path=%s err=%v", http.StatusInternalServerError, r.Method, r.URL.Path, err)
-			writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), false)
+			writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), false, health.Version+"-"+health.Build.Commit)
 			return
 		}
 		buf.flushTo(w, code)
@@ -1008,12 +1008,12 @@ func writeHealthHTMLFallback(w http.ResponseWriter, r *http.Request, health mode
 <div class="text-muted"><p>{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></p><p class="auto-refresh" id="healthz-auto-refresh" hidden>{{t .Lang "healthz.refreshing_in_prefix"}} <span id="healthz-countdown">30</span>s</p></div></div></main><footer class="site-footer" role="contentinfo"><p><a class="nav-link" href="/server/about">{{t .Lang "nav.about"}}</a> · <a class="nav-link" href="/server/privacy">{{t .Lang "nav.privacy"}}</a> · <a class="nav-link" href="/server/terms">{{t .Lang "nav.terms"}}</a> · <a class="nav-link" href="/server/help">{{t .Lang "nav.help"}}</a> · <a class="nav-link" href="/server/docs/swagger">{{t .Lang "nav.api_docs"}}</a> · <a class="nav-link" href="/server/preferences">{{t .Lang "nav.preferences"}}</a> · <a class="nav-link" href="/server/preferences#language">{{.LanguageName}}</a></p><p>{{.Health.Project.Name}} · {{.Health.Version}}</p></footer><div id="toast-container" class="toast-container" role="region" aria-live="polite" data-toast-position="top-right" data-toast-duration="3" data-toast-warning-duration="5"></div><script src="/static/js/app.js?v={{.AssetStamp}}"></script></body></html>`
 	tmpl, err := htmltemplate.New("healthz").Funcs(htmltemplate.FuncMap{"t": i18n.Translate, "tf": i18n.TranslateFormat, "nextTheme": NextTheme}).Parse(source)
 	if err != nil {
-		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.Translate(lang, "errors.server_error"), false)
+		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.Translate(lang, "errors.server_error"), false, health.Version+"-"+health.Build.Commit)
 		return
 	}
 	var body bytes.Buffer
 	if err := tmpl.Execute(&body, page); err != nil {
-		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.Translate(lang, "errors.server_error"), false)
+		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.Translate(lang, "errors.server_error"), false, health.Version+"-"+health.Build.Commit)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

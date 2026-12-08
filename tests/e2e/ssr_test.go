@@ -95,7 +95,7 @@ func ownerTokenResponseField(t *testing.T, body []byte, field string) string {
 func mcpLookupStatus(t *testing.T, token string) int {
 	t.Helper()
 	requestBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"v1IpLookup","arguments":{"ip":"8.8.8.8"}}}`
-	req, err := http.NewRequest(http.MethodPost, baseURL+"/mcp", strings.NewReader(requestBody))
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/server/mcp", strings.NewReader(requestBody))
 	if err != nil {
 		t.Fatalf("building MCP lookup request: %v", err)
 	}
@@ -107,12 +107,35 @@ func mcpLookupStatus(t *testing.T, token string) int {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("calling the MCP lookup tool: %v", err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusOK && token != "" {
+		var response struct {
+			Error  json.RawMessage `json:"error"`
+			Result json.RawMessage `json:"result"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+			t.Errorf("authenticated MCP response is not JSON-RPC: %v", err)
+		} else if len(response.Error) > 0 {
+			t.Error("authenticated MCP request returned a JSON-RPC error")
+		} else if len(response.Result) == 0 {
+			t.Error("authenticated MCP response has neither result nor error")
+		} else {
+			var result struct {
+				IsError bool `json:"isError"`
+			}
+			if err := json.Unmarshal(response.Result, &result); err != nil {
+				t.Errorf("authenticated MCP result is malformed: %v", err)
+			} else if result.IsError {
+				t.Error("authenticated MCP tool call returned an error result")
+			}
+		}
+		return res.StatusCode
+	}
 	if res.StatusCode == http.StatusBadRequest {
 		body, readErr := io.ReadAll(res.Body)
 		if readErr != nil {
@@ -180,6 +203,9 @@ func TestSSROwnerTokenIssueAndManagementAPI(t *testing.T) {
 	if rotatedLinked == linked {
 		t.Fatal("rotating the linked token returned the old credential")
 	}
+	if status, _ := ownerTokenAPICall(t, http.MethodGet, "/api/v1/server/auth/check", linked, nil); status != http.StatusUnauthorized {
+		t.Errorf("old linked token auth check returned %d after rotation, want 401", status)
+	}
 	if status := mcpLookupStatus(t, linked); status != http.StatusUnauthorized {
 		t.Errorf("old linked token remained accepted after rotation (status %d)", status)
 	}
@@ -212,6 +238,9 @@ func TestSSROwnerTokenIssueAndManagementAPI(t *testing.T) {
 	status, body = ownerTokenAPICall(t, http.MethodDelete, base+"/"+linkedID, rotatedPrimary, nil)
 	if status != http.StatusOK {
 		t.Errorf("revoking the linked token returned %d: %s", status, body)
+	}
+	if status, _ := ownerTokenAPICall(t, http.MethodGet, "/api/v1/server/auth/check", rotatedLinked, nil); status != http.StatusUnauthorized {
+		t.Errorf("revoked linked token auth check returned %d, want 401", status)
 	}
 	if status := mcpLookupStatus(t, rotatedLinked); status != http.StatusUnauthorized {
 		t.Errorf("revoked linked token remained accepted by MCP (status %d)", status)
@@ -280,9 +309,13 @@ func TestSSRLandingPageRendersRealIPAndContent(t *testing.T) {
 	mustContain(t, "index.html", body, `<html lang="en"`, "landing page <html> lang attribute")
 	mustContain(t, "index.html", body, `<meta charset="utf-8"`, "landing page charset meta")
 	mustContain(t, "index.html", body, `name="viewport"`, "landing page viewport meta")
-	mustContain(t, "index.html", body, `<title>ipgaze</title>`, "landing page title")
+	if !regexp.MustCompile(`<title>[^<]+</title>`).MatchString(body) {
+		t.Error("landing page has no document title")
+	}
 	mustContain(t, "index.html", body, "ipgaze — your public IP</h1>", "landing page h1")
-	mustContain(t, "index.html", body, "What do we know about this IP address?", "landing page detail column heading")
+	if strings.Contains(body, "What do we know about this IP address?") {
+		t.Error("landing page adds a heading to the untitled lookup-result component")
+	}
 	mustContain(t, "index.html", body, ">IP Address</th>", "landing page IP table row")
 
 	// The rendered IP must be a real, parseable address present in the very
@@ -363,8 +396,8 @@ func TestSSRHomepageContentMatchesHomepageAPI(t *testing.T) {
 	if !response.OK {
 		t.Fatal("homepage API returned no success envelope")
 	}
-	if !strings.Contains(page, ">"+html.EscapeString(response.Data.Title)+"</h1>") ||
-		!strings.Contains(page, "<p>"+html.EscapeString(response.Data.Description)+"</p>") {
+	if !strings.Contains(page, `class="page-title">`+html.EscapeString(response.Data.Title)+"</h1>") ||
+		!strings.Contains(page, `class="page-lead">`+html.EscapeString(response.Data.Description)+"</p>") {
 		t.Error("server-rendered homepage title or description differs from the API model")
 	}
 	for _, section := range response.Data.Sections {
@@ -846,7 +879,8 @@ func TestSSRFormsCarryCSRFTokenAndEnforceIt(t *testing.T) {
 }
 
 func TestSSRPreferencesImportSetsCookiesAndRedirects(t *testing.T) {
-	res := browserRequest(t, http.MethodGet, "/server/preferences/sync/import?theme=light&lang=es", nil)
+	consent := url.PathEscape(`{"essential":true,"preferences":true,"analytics":false,"timestamp":1796688000}`)
+	res := browserRequest(t, http.MethodGet, "/server/preferences/sync/import?theme=light&lang=es", http.Header{"Cookie": []string{"cookie_consent=" + consent}})
 	res.Body.Close()
 	if res.StatusCode != http.StatusSeeOther {
 		t.Fatalf("preferences import returned %d, want 303", res.StatusCode)
@@ -866,7 +900,7 @@ func TestSSRPreferencesImportSetsCookiesAndRedirects(t *testing.T) {
 	}
 
 	// An unknown value must be dropped, never applied and never a hard error.
-	rejected := browserRequest(t, http.MethodGet, "/server/preferences/sync/import?theme=neon&lang=xx", nil)
+	rejected := browserRequest(t, http.MethodGet, "/server/preferences/sync/import?theme=neon&lang=xx", http.Header{"Cookie": []string{"cookie_consent=" + consent}})
 	rejected.Body.Close()
 	if rejected.StatusCode != http.StatusSeeOther {
 		t.Fatalf("import of unknown values returned %d, want 303", rejected.StatusCode)

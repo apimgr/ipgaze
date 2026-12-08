@@ -310,17 +310,6 @@ func TestGenerateSpec_RequiredPaths(t *testing.T) {
 	spec := GenerateSpec(cfg, "http://localhost", "en")
 
 	requiredPaths := []string{
-		"/",
-		"/server/healthz",
-		"/json",
-		"/ip",
-		"/{ip}",
-		"/country",
-		"/country-iso",
-		"/city",
-		"/coordinates",
-		"/asn",
-		"/asn-org",
 		"/api/v1",
 		"/api/v1/ip",
 		"/api/v1/ip/{ip}",
@@ -328,12 +317,16 @@ func TestGenerateSpec_RequiredPaths(t *testing.T) {
 		"/api/v1/city",
 		"/api/v1/asn",
 		"/api/v1/server/healthz",
-		"/port/{port}",
 	}
 
 	for _, path := range requiredPaths {
 		if _, ok := spec.Paths[path]; !ok {
 			t.Errorf("missing path %q in spec", path)
+		}
+	}
+	for _, path := range []string{"/", "/server/healthz", "/json", "/ip", "/{ip}", "/country", "/port/{port}"} {
+		if _, ok := spec.Paths[path]; ok {
+			t.Errorf("page route %q must not be in the OpenAPI spec", path)
 		}
 	}
 }

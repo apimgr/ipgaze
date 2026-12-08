@@ -233,12 +233,12 @@
 @layer base {
   svg {
     flex-shrink: 0;
-    max-inline-size: 100%;
+    max-width: 100%;
   }
 
   svg:not([width]):not([height]) {
-    inline-size: var(--icon-md);
-    block-size: var(--icon-md);
+    width: var(--icon-md);
+    height: var(--icon-md);
   }
 
   html {

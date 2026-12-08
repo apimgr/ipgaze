@@ -21,12 +21,13 @@ import (
 // a full process restart. Other changed keys are classified as hot or graceful
 // reloads by categorizeReloadChanges. Listener and database
 // settings require restart; ACME settings are read on the next issuance or renewal.
-// The unrooted aliases retain the spec's documented key forms. Tor is hot-reloaded
-// by restarting only its child process in the run callback.
+// The unrooted aliases retain the spec's documented key forms. Tor changes use
+// the graceful reload callback, which restarts only the child process.
 var restartRequiredPrefixes = []string{
 	"server.port",
 	"server.address",
 	"server.daemonize",
+	"server.pidfile",
 	"ssl.enabled",
 	"ssl.cert",
 	"ssl.key",
@@ -506,7 +507,9 @@ func categorizeReloadChanges(changes []string) (hotReload, gracefulReload, needs
 }
 
 func requiresGracefulReload(setting string) bool {
-	if setting == "server.baseurl" || strings.HasPrefix(setting, "server.logs.") && setting != "server.logs.level" {
+	if setting == "server.baseurl" ||
+		strings.HasPrefix(setting, "server.logs.") && setting != "server.logs.level" ||
+		strings.HasPrefix(setting, "server.tor.") {
 		return true
 	}
 	switch setting {

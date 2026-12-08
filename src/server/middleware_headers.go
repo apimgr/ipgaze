@@ -53,15 +53,13 @@ func applyContactCaptchaCSP(target *SecurityHeaderConfig, provider string) {
 	}
 }
 
-// applyHSTSConfig overlays web.hsts. MaxAgeSeconds of 0 keeps the default,
-// since a zero max-age would silently disable HSTS on an unset key.
+// applyHSTSConfig overlays web.hsts. A zero max-age is an explicit emergency
+// disable, validated and warned about when configuration is loaded.
 func applyHSTSConfig(target *SecurityHeaderConfig, hsts config.HSTSConfig) {
 	target.HSTS.Enabled = hsts.Enabled
+	target.HSTS.MaxAgeSeconds = hsts.MaxAgeSeconds
 	target.HSTS.IncludeSubdomains = hsts.IncludeSubdomains
 	target.HSTS.Preload = hsts.Preload
-	if hsts.MaxAgeSeconds > 0 {
-		target.HSTS.MaxAgeSeconds = hsts.MaxAgeSeconds
-	}
 }
 
 // applyCSPConfig overlays web.csp: the mode plus the per-directive

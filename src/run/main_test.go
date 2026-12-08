@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -269,6 +271,118 @@ func TestResolvePIDFilePathPrecedence(t *testing.T) {
 	}
 }
 
+func TestShouldUsePIDFile(t *testing.T) {
+	disabled := config.DefaultConfig()
+	disabled.Server.PIDFile = false
+	tests := []struct {
+		name        string
+		cfg         *config.AppConfig
+		goos        string
+		inContainer bool
+		want        bool
+	}{
+		{name: "enabled on Unix host", cfg: config.DefaultConfig(), goos: "linux", want: true},
+		{name: "disabled by config", cfg: disabled, goos: "linux"},
+		{name: "ignored on Windows", cfg: config.DefaultConfig(), goos: "windows"},
+		{name: "ignored in container", cfg: config.DefaultConfig(), goos: "linux", inContainer: true},
+		{name: "missing config", goos: "linux"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := shouldUsePIDFile(tt.cfg, tt.goos, tt.inContainer); got != tt.want {
+				t.Errorf("shouldUsePIDFile() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckStartupPIDFileHonorsPlatformAndSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.pid")
+	if err := os.WriteFile(path, []byte("invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name        string
+		enabled     bool
+		goos        string
+		inContainer bool
+	}{
+		{name: "disabled", goos: "linux"},
+		{name: "windows", enabled: true, goos: "windows"},
+		{name: "container", enabled: true, goos: "linux", inContainer: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := checkStartupPIDFile(path, tt.enabled, tt.goos, tt.inContainer); err != nil {
+				t.Fatalf("checkStartupPIDFile() error = %v", err)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("PID file should be untouched when handling is skipped: %v", err)
+			}
+		})
+	}
+}
+
+func TestCheckStartupPIDFileRejectsCurrentProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows startup is supervised by SCM and does not use PID files")
+	}
+	path := filepath.Join(t.TempDir(), "running.pid")
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := checkStartupPIDFile(path, true, runtime.GOOS, false)
+	if !errors.Is(err, paths.ErrPIDFileAlreadyRunning) {
+		t.Fatalf("checkStartupPIDFile() error = %v, want ErrPIDFileAlreadyRunning", err)
+	}
+}
+
+func TestCheckEarlyPIDFileUsesMergedDropIns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows startup is supervised by SCM and does not use PID files")
+	}
+	root := t.TempDir()
+	configPath := filepath.Join(root, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  pidfile: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(root, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pidfile: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pidPath := filepath.Join(root, "ipgaze.pid")
+	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkEarlyPIDFile(configPath, pidPath, true, runtime.GOOS, false); err != nil {
+		t.Fatalf("checkEarlyPIDFile() error = %v, want drop-in to disable the PID check", err)
+	}
+	if _, err := os.Stat(pidPath); err != nil {
+		t.Fatalf("drop-in-disabled PID file should remain untouched: %v", err)
+	}
+}
+
+func TestCheckEarlyPIDFileRejectsRunningInstanceBeforeFullLoad(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows startup is supervised by SCM and does not use PID files")
+	}
+	root := t.TempDir()
+	configPath := filepath.Join(root, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  pidfile: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pidPath := filepath.Join(root, "ipgaze.pid")
+	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := checkEarlyPIDFile(configPath, pidPath, true, runtime.GOOS, false)
+	if !errors.Is(err, paths.ErrPIDFileAlreadyRunning) {
+		t.Fatalf("checkEarlyPIDFile() error = %v, want ErrPIDFileAlreadyRunning", err)
+	}
+}
+
 func TestResolveTorDirectoryPathsUsesResolvedNestedTargets(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
@@ -329,8 +443,8 @@ func TestParsePortSpec(t *testing.T) {
 func TestResolveListenerAddresses(t *testing.T) {
 	tests := []struct {
 		name, address, portSpec, wantHTTP, wantHTTPS string
-		configuredSSL                            bool
-		wantSSLEnabled                           bool
+		configuredSSL                                bool
+		wantSSLEnabled                               bool
 	}{
 		{name: "single HTTP", address: "127.0.0.1", portSpec: "8080", wantHTTP: "127.0.0.1:8080"},
 		{name: "single port 443 is HTTPS only", address: "127.0.0.1", portSpec: "443", wantHTTPS: "127.0.0.1:443", wantSSLEnabled: true},
@@ -688,9 +802,11 @@ func TestRandomPort_InRange(t *testing.T) {
 func TestWritePIDFile_CreatesFileWithPID(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.pid")
-	writePIDFile(path)
-	if paths.IsRunningInContainer() {
-		// AI.md PART 8 "PID File Handling": containers get no PID file.
+	if err := writePIDFile(path); err != nil {
+		t.Fatalf("writePIDFile: %v", err)
+	}
+	if !shouldUsePIDFile(config.DefaultConfig(), runtime.GOOS, paths.IsRunningInContainer()) {
+		// AI.md PART 8 "PID File Handling": containers and Windows use no PID file.
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("expected no PID file in container, got err=%v", err)
 		}
@@ -714,9 +830,11 @@ func TestWritePIDFile_CreatesFileWithPID(t *testing.T) {
 func TestWritePIDFile_CreatesParentDir(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nested", "deep", "test.pid")
-	writePIDFile(path)
-	if paths.IsRunningInContainer() {
-		// AI.md PART 8 "PID File Handling": containers get no PID file.
+	if err := writePIDFile(path); err != nil {
+		t.Fatalf("writePIDFile: %v", err)
+	}
+	if !shouldUsePIDFile(config.DefaultConfig(), runtime.GOOS, paths.IsRunningInContainer()) {
+		// AI.md PART 8 "PID File Handling": containers and Windows use no PID file.
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("expected no PID file in container, got err=%v", err)
 		}
@@ -735,8 +853,8 @@ func TestRemovePIDFile_RemovesExistingFile(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	removePIDFile(path)
-	if paths.IsRunningInContainer() {
-		// AI.md PART 8 "PID File Handling": containers skip PID file
+	if !shouldUsePIDFile(config.DefaultConfig(), runtime.GOOS, paths.IsRunningInContainer()) {
+		// AI.md PART 8 "PID File Handling": containers and Windows skip PID file
 		// checking/removal entirely, so the file we planted stays put.
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("expected planted PID file to remain untouched in container: %v", err)
@@ -767,8 +885,8 @@ func TestCheckStalePID_InvalidPIDContent_RemovesFile(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	checkStalePID(path)
-	if paths.IsRunningInContainer() {
-		// AI.md PART 8 "PID File Handling": containers skip PID file
+	if !shouldUsePIDFile(config.DefaultConfig(), runtime.GOOS, paths.IsRunningInContainer()) {
+		// AI.md PART 8 "PID File Handling": containers and Windows skip PID file
 		// checking entirely, so the planted file stays put.
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("expected planted PID file to remain untouched in container: %v", err)
@@ -788,8 +906,8 @@ func TestCheckStalePID_DeadPID_RemovesFile(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	checkStalePID(path)
-	if paths.IsRunningInContainer() {
-		// AI.md PART 8 "PID File Handling": containers skip PID file
+	if !shouldUsePIDFile(config.DefaultConfig(), runtime.GOOS, paths.IsRunningInContainer()) {
+		// AI.md PART 8 "PID File Handling": containers and Windows skip PID file
 		// checking entirely, so the planted file stays put.
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("expected planted PID file to remain untouched in container: %v", err)
@@ -1320,6 +1438,50 @@ func TestSchedulerConfigFromConfig(t *testing.T) {
 	got = schedulerConfigFromConfig(cfg)
 	if got.CatchUpWindow != scheduler.DefaultConfig().CatchUpWindow {
 		t.Fatalf("invalid catch-up window = %s, want default %s", got.CatchUpWindow, scheduler.DefaultConfig().CatchUpWindow)
+	}
+}
+
+func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
+	sched, err := scheduler.NewScheduler(nil, scheduler.DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewScheduler: %v", err)
+	}
+	sslTask := &scheduler.Task{ID: "ssl_renewal", Name: "SSL Renewal", Schedule: "0 3 * * *", Enabled: true, Fn: func() error { return nil }}
+	hourlyTask := &scheduler.Task{ID: "backup_hourly", Name: "Hourly Backup", Schedule: "@hourly", Skippable: true, Fn: func() error { return nil }}
+	if err := sched.AddTask(sslTask); err != nil {
+		t.Fatalf("AddTask ssl_renewal: %v", err)
+	}
+	if err := sched.AddTask(hourlyTask); err != nil {
+		t.Fatalf("AddTask backup_hourly: %v", err)
+	}
+	sslEnabled := false
+	sslRetry := true
+	hourlyEnabled := true
+	cfg := config.DefaultConfig()
+	cfg.Server.Schedule.Tasks.SSLRenewal = config.TaskScheduleConfig{
+		Schedule: "@every 45m", Enabled: &sslEnabled, RetryOnFail: &sslRetry, RetryDelay: "7m", Timeout: "2h",
+	}
+	cfg.Server.Schedule.Tasks.BackupHourly = config.TaskScheduleConfig{Schedule: "@every 2h", Enabled: &hourlyEnabled}
+	if err := configureSchedulerTasks(sched, cfg.Server.Schedule.Tasks); err != nil {
+		t.Fatalf("configureSchedulerTasks with overrides: %v", err)
+	}
+	states := sched.Status()
+	if state := states["ssl_renewal"]; state.Schedule != "@every 45m" || state.Enabled {
+		t.Fatalf("SSL renewal state = %+v, want custom disabled schedule", state)
+	}
+	if state := states["backup_hourly"]; state.Schedule != "@every 2h" || !state.Enabled {
+		t.Fatalf("hourly backup state = %+v, want custom enabled schedule", state)
+	}
+
+	if err := configureSchedulerTasks(sched, config.ScheduleTasksConfig{}); err != nil {
+		t.Fatalf("configureSchedulerTasks with defaults: %v", err)
+	}
+	states = sched.Status()
+	if state := states["ssl_renewal"]; state.Schedule != "0 3 * * *" || !state.Enabled {
+		t.Fatalf("SSL renewal after reset = %+v, want built-in defaults", state)
+	}
+	if state := states["backup_hourly"]; state.Schedule != "@hourly" || state.Enabled {
+		t.Fatalf("hourly backup after reset = %+v, want built-in disabled default", state)
 	}
 }
 

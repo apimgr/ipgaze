@@ -212,6 +212,19 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 		}
 	})
 
+	t.Run("HSTS emergency disable", func(t *testing.T) {
+		appConfig := config.DefaultConfig()
+		appConfig.Web.HSTS.MaxAgeSeconds = 0
+		middleware := SecurityHeadersMiddleware(SecurityHeaderConfigFromApp(appConfig), true, false)
+		wrapped := middleware(handler)
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		rec := httptest.NewRecorder()
+		wrapped.ServeHTTP(rec, req)
+		if hsts := rec.Header().Get("Strict-Transport-Security"); hsts != "" {
+			t.Errorf("HSTS header = %q, want no header when max-age is zero", hsts)
+		}
+	})
+
 	t.Run("debug mode emits Server-Timing", func(t *testing.T) {
 		middleware := SecurityHeadersMiddleware(DefaultSecurityHeaderConfig(), false, true)
 		wrapped := middleware(handler)

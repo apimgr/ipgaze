@@ -191,28 +191,30 @@ func (m *GeoIPManager) Initialize() error {
 		m.refreshLiveReader()
 	}
 
-	// Per AI.md PART 19's weekly-refresh requirement: base the staleness
-	// clock on the databases' actual download time (file mtime), not on
-	// process start time. Resetting to time.Now() here would make
-	// ShouldUpdate() report "fresh" after every restart even when the
-	// files are weeks old, silently skipping the weekly geoip_update job.
-	m.lastUpdate = m.oldestDatabaseMtime()
+	// Keep the aggregate status aligned with the oldest per-database marker.
+	// A database's marker, not its file mtime or process start time, records
+	// the last successful replacement (AI.md PART 19).
+	m.lastUpdate = m.oldestDatabaseMarkerTime()
 	log.Println("GeoIP databases loaded successfully")
 	return nil
 }
 
-// oldestDatabaseMtime returns the oldest mtime among the existing database
-// files, or the zero time if none exist (forcing an immediate update).
-func (m *GeoIPManager) oldestDatabaseMtime() time.Time {
+// oldestDatabaseMarkerTime returns the oldest valid timestamp across all
+// database markers, or zero if any marker is missing or invalid.
+func (m *GeoIPManager) oldestDatabaseMarkerTime() time.Time {
 	files := []string{m.asnFile, m.countryFile, m.cityV4File, m.cityV6File}
 	var oldest time.Time
 	for _, file := range files {
-		info, err := os.Stat(file)
+		data, err := os.ReadFile(databaseMarkerPath(file))
 		if err != nil {
-			continue
+			return time.Time{}
 		}
-		if oldest.IsZero() || info.ModTime().Before(oldest) {
-			oldest = info.ModTime()
+		updatedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
+		if err != nil || updatedAt.After(time.Now().Add(time.Minute)) {
+			return time.Time{}
+		}
+		if oldest.IsZero() || updatedAt.Before(oldest) {
+			oldest = updatedAt
 		}
 	}
 	return oldest
@@ -488,13 +490,24 @@ func databaseMarkerPath(databasePath string) string {
 	return filepath.Join(filepath.Dir(databasePath), id+".last_updated")
 }
 
+func databaseMarkerIsFresh(markerPath string, maxAge time.Duration) bool {
+	data, err := os.ReadFile(markerPath)
+	if err != nil {
+		return false
+	}
+	updatedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
+	if err != nil {
+		return false
+	}
+	age := time.Since(updatedAt)
+	return age >= -time.Minute && age <= maxAge
+}
+
 // ShouldUpdate checks each database's freshness marker independently.
 func (m *GeoIPManager) ShouldUpdate() bool {
 	for _, file := range []string{m.asnFile, m.countryFile, m.cityV4File, m.cityV6File} {
-		marker := databaseMarkerPath(file)
 		databaseInfo, databaseErr := os.Stat(file)
-		markerInfo, markerErr := os.Stat(marker)
-		if databaseErr != nil || databaseInfo.Size() == 0 || markerErr != nil || time.Since(markerInfo.ModTime()) > m.updateInterval {
+		if databaseErr != nil || databaseInfo.Size() == 0 || !databaseMarkerIsFresh(databaseMarkerPath(file), m.updateInterval) {
 			return true
 		}
 	}
@@ -519,7 +532,7 @@ func (m *GeoIPManager) ForceUpdate() error {
 		return err
 	}
 
-	m.lastUpdate = time.Now()
+	m.lastUpdate = m.oldestDatabaseMarkerTime()
 	log.Println("GeoIP databases force updated successfully")
 	return nil
 }
@@ -570,10 +583,9 @@ func (m *GeoIPManager) HealthChecks() map[string]string {
 			continue
 		}
 		databaseInfo, databaseErr := os.Stat(file)
-		markerInfo, markerErr := os.Stat(databaseMarkerPath(file))
-		if !loaded[key] || databaseErr != nil || databaseInfo.Size() == 0 || markerErr != nil || markerInfo.Size() == 0 {
+		if !loaded[key] || databaseErr != nil || databaseInfo.Size() == 0 {
 			results[key] = "degraded"
-		} else if time.Since(markerInfo.ModTime()) > 21*24*time.Hour {
+		} else if !databaseMarkerIsFresh(databaseMarkerPath(file), updateInterval) {
 			results[key] = "degraded"
 		} else {
 			results[key] = "ok"
@@ -598,7 +610,7 @@ func (m *GeoIPManager) Update() error {
 		return err
 	}
 
-	m.lastUpdate = time.Now()
+	m.lastUpdate = m.oldestDatabaseMarkerTime()
 	log.Println("GeoIP databases updated successfully")
 	return nil
 }

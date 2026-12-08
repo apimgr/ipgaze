@@ -419,6 +419,7 @@ type ServerConfig struct {
 	// Never stored in the DB — validated via SHA-256 hash comparison in memory.
 	Token        string           `yaml:"token"`
 	Port         string           `yaml:"port"`
+	PIDFile      bool             `yaml:"pidfile"`
 	CORS         ServerCORSConfig `yaml:"cors"`
 	CSRF         CSRFConfig       `yaml:"csrf"`
 	AdminPath    string           `yaml:"admin_path"`
@@ -2444,7 +2445,8 @@ Example prompts:
 
 GeoIP fields are returned when their local databases are available. Port checks report reachability only. IPGaze exposes no additional MCP resources or prompts.`},
 			},
-			Port: "",
+			Port:    "",
+			PIDFile: true,
 			CSRF: CSRFConfig{
 				Enabled: true,
 				Secure:  "auto", ExemptPaths: []string{"/api/v1/webhooks/*"},
@@ -4126,10 +4128,12 @@ func validateConfigValues(cfg *AppConfig) {
 		cfg.Web.CSP.Mode = def.Web.CSP.Mode
 	}
 
-	// HSTS max-age must be positive.
-	if cfg.Web.HSTS.MaxAgeSeconds < 1 {
+	// Zero is an explicit emergency switch; negative max-age values are invalid.
+	if cfg.Web.HSTS.MaxAgeSeconds < 0 {
 		warnConfigReplaced("web.hsts.max_age_seconds", cfg.Web.HSTS.MaxAgeSeconds, def.Web.HSTS.MaxAgeSeconds)
 		cfg.Web.HSTS.MaxAgeSeconds = def.Web.HSTS.MaxAgeSeconds
+	} else if cfg.Web.HSTS.MaxAgeSeconds == 0 {
+		warnConfigNotice("web.hsts.max_age_seconds", "HSTS disabled by emergency configuration")
 	}
 
 	// NEL max-age must be positive.
@@ -4631,6 +4635,15 @@ func warnConfigReplaced(key string, invalid, replacement any) {
 	}
 	slog.Warn("invalid config value replaced with default",
 		attrs...)
+}
+
+func warnConfigNotice(key, message string) {
+	location := configValidationLocations[key]
+	attrs := []any{"key", key}
+	if location.file != "" {
+		attrs = append(attrs, "file", location.file, "line", location.line)
+	}
+	slog.Warn(message, attrs...)
 }
 
 func warnConfigEntrySkipped(key, reason string) {
@@ -6365,6 +6378,8 @@ server:
   # on first run; treat as a secret, never share or log the raw value.
   token: "%s"
   port: "%s"
+  # PID checks are enabled by default; containers and Windows ignore this setting.
+  pidfile: %t
   cors:
     allowed_origins: %s
     allow_credentials: %t
@@ -6958,6 +6973,7 @@ data:
 		cfg.Lang,
 		cfg.Server.Token,
 		cfg.Server.Port,
+		cfg.Server.PIDFile,
 		formatStringSlice(effectiveCORSOrigins(cfg)),
 		GetCORSAllowCredentialsFor(cfg),
 		GetCORSMaxAgeFor(cfg),
@@ -7535,6 +7551,62 @@ func PeekServerPort(path string) (string, error) {
 		return "", nil
 	}
 	return "", nil
+}
+
+// PeekServerPIDFile reads only server.pidfile from the base config and ordered
+// drop-ins. Invalid documents or values do not override the lower layer.
+func PeekServerPIDFile(path string) (bool, error) {
+	enabled := true
+	files := []string{path}
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
+	if err != nil {
+		return enabled, err
+	}
+	files = append(files, dropins...)
+	for _, file := range files {
+		data, readErr := os.ReadFile(file)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return enabled, readErr
+		}
+		var document yaml.Node
+		if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
+			continue
+		}
+		root := document.Content[0]
+		if root.Kind != yaml.MappingNode {
+			continue
+		}
+		var server *yaml.Node
+		serverMatches := 0
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			if root.Content[i].Value == "server" {
+				serverMatches++
+				server = root.Content[i+1]
+			}
+		}
+		if serverMatches != 1 || server == nil || server.Kind != yaml.MappingNode {
+			continue
+		}
+		var value *yaml.Node
+		matches := 0
+		for i := 0; i+1 < len(server.Content); i += 2 {
+			if server.Content[i].Value == "pidfile" {
+				matches++
+				value = server.Content[i+1]
+			}
+		}
+		if matches != 1 || value == nil || value.Tag == "!!null" || strings.TrimSpace(value.Value) == "" {
+			continue
+		}
+		var candidate bool
+		if value.Decode(&candidate) == nil {
+			enabled = candidate
+		}
+	}
+	return enabled, nil
 }
 
 // PeekAuditLogPermissions reads only the audit group and filename scalars from

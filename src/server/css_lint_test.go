@@ -230,6 +230,9 @@ func lintCSS(name string, content []byte, classCatalog map[string]struct{}) erro
 }
 
 func lintCSSDeclaration(property string, values []css.Token, layer string) error {
+	if isLogicalCSSSizeProperty(property) {
+		return fmt.Errorf("logical sizing property %q is forbidden; use width or height", property)
+	}
 	if isPhysicalCSSProperty(property) {
 		return fmt.Errorf("physical property %q is forbidden; use logical properties", property)
 	}
@@ -243,6 +246,32 @@ func lintCSSDeclaration(property string, values []css.Token, layer string) error
 		return fmt.Errorf("%s uses a literal color outside the tokens layer", property)
 	}
 	return nil
+}
+
+func TestCSSSizingUsesPhysicalProperties(t *testing.T) {
+	for _, property := range []string{"inline-size", "block-size", "min-inline-size", "min-block-size", "max-inline-size", "max-block-size"} {
+		t.Run(property, func(t *testing.T) {
+			if err := lintCSSDeclaration(property, nil, "components"); err == nil {
+				t.Errorf("lintCSSDeclaration(%q) = nil, want logical sizing error", property)
+			}
+		})
+	}
+	for _, property := range []string{"width", "height", "min-width", "min-height", "max-width", "max-height"} {
+		t.Run(property, func(t *testing.T) {
+			if err := lintCSSDeclaration(property, nil, "components"); err != nil {
+				t.Errorf("lintCSSDeclaration(%q) = %v, want physical sizing allowed", property, err)
+			}
+		})
+	}
+}
+
+func isLogicalCSSSizeProperty(property string) bool {
+	switch property {
+	case "inline-size", "block-size", "min-inline-size", "min-block-size", "max-inline-size", "max-block-size":
+		return true
+	default:
+		return false
+	}
 }
 
 func isPhysicalCSSProperty(property string) bool {

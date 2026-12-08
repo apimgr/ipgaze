@@ -115,16 +115,22 @@ func ConfigureBuildInfo(version, commitID, buildDate, buildEpochValue, officialS
 
 // BuildConfig loads the operator configuration after main has parsed flags.
 func BuildConfig() (*Config, error) {
-	safeDir, _, err := configuredPrivateDirectories()
+	dirs, err := configuredDirectories()
 	if err != nil {
 		return nil, err
 	}
-	appConfig, err := config.LoadConfigFromFile(filepath.Join(safeDir, "server.yml"))
+	if err := paths.EnforcePrivate(dirs.Config, dirs.Data); err != nil {
+		return nil, fmt.Errorf("enforce private paths: %w", err)
+	}
+	if err := checkEarlyPIDFile(filepath.Join(dirs.Config, "server.yml"), dirs.PID, isServerStartupCommand(), runtime.GOOS, paths.IsRunningInContainer()); err != nil {
+		return nil, &ExitCodeError{Code: exGeneral, Err: err}
+	}
+	appConfig, err := config.LoadConfigFromFile(filepath.Join(dirs.Config, "server.yml"))
 	if err != nil {
 		if !config.IsRecoverableConfigParseError(err) {
 			return nil, fmt.Errorf("load configuration: %w", err)
 		}
-		log.Printf("Warning: ignoring unparseable config %s/server.yml and using defaults: %v", safeDir, err)
+		log.Printf("Warning: ignoring unparseable config %s/server.yml and using defaults: %v", dirs.Config, err)
 		appConfig = config.DefaultConfig()
 	}
 	warnMissingAdminEmail(appConfig)
@@ -318,6 +324,9 @@ func run(ctx context.Context, cfg *Config) error {
 	if runtime.httpServer != nil && httpListener == nil {
 		return fmt.Errorf("missing HTTP listener")
 	}
+	signals := make(chan os.Signal, 1)
+	notifyServerSignals(signals)
+	defer signal.Stop(signals)
 	serveErrors := make(chan error, 2)
 	if runtime.httpServer != nil {
 		go serveHTTP(runtime.httpServer, httpListener, serveErrors, false)
@@ -335,9 +344,6 @@ func run(ctx context.Context, cfg *Config) error {
 		close(cfg.Ready)
 	}
 
-	signals := make(chan os.Signal, 1)
-	notifyServerSignals(signals)
-	defer signal.Stop(signals)
 	shutdown := func(cause error) error {
 		if runtime.onShutdown != nil {
 			runtime.onShutdown(cause)

@@ -103,7 +103,7 @@ func (h *PagesHandler) renderNegotiated(w http.ResponseWriter, r *http.Request, 
 		buf := newBufferedResponseWriter()
 		if err := h.Render(buf, r, page, data); err != nil {
 			log.Printf("page render failed: status=%d method=%s path=%s err=%v", http.StatusInternalServerError, r.Method, r.URL.Path, err)
-			writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), true)
+			writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), true, h.assetStamp())
 			return
 		}
 		// Carry over cookies and any other headers the renderer set, but never
@@ -134,13 +134,17 @@ func (h *PagesHandler) renderNegotiated(w http.ResponseWriter, r *http.Request, 
 	}
 	if err := h.Render(w, r, page, data); err != nil {
 		log.Printf("page render failed: status=%d method=%s path=%s err=%v", http.StatusInternalServerError, r.Method, r.URL.Path, err)
-		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), false)
+		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), false, h.assetStamp())
 	}
+}
+
+func (h *PagesHandler) assetStamp() string {
+	return h.Version + "-" + h.CommitID
 }
 
 // writeHandlerFallback guarantees a response when a page template cannot be
 // rendered, without relying on the template system that just failed.
-func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, msg string, plain bool) {
+func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, msg string, plain bool, assetStamp string) {
 	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
 	apiWantsText := isAPI && httputil.APIResponseIsText(r.Header, r.URL.Path, r.Header.Get("User-Agent"))
 	if isAPI && !apiWantsText || !isAPI && httputil.AcceptsMediaType(r.Header, jsonMediaType) {
@@ -157,7 +161,7 @@ func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, ms
 		}
 	}
 	if !isAPI && httputil.AcceptsMediaType(r.Header, "text/html") {
-		WriteErrorHTML(w, r, status, msg)
+		WriteErrorHTML(w, r, status, msg, assetStamp)
 		return
 	}
 	if apiWantsText || plain || !isAPI && httputil.FrontendResponseType(r.Header, r.Header.Get("User-Agent")) == "text" {
@@ -166,13 +170,16 @@ func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, ms
 		_, _ = w.Write([]byte(msg + "\n"))
 		return
 	}
-	WriteErrorHTML(w, r, status, msg)
+	WriteErrorHTML(w, r, status, msg, assetStamp)
 }
 
 // WriteErrorHTML serves the minimal last-resort page after a themed error
 // template cannot be rendered. Normal browser errors use error_page.tmpl.
-func WriteErrorHTML(w http.ResponseWriter, _ *http.Request, status int, _ string) {
+func WriteErrorHTML(w http.ResponseWriter, _ *http.Request, status int, _ string, assetStamp string) {
 	w.Header().Set("Cache-Control", "no-store")
+	if assetStamp != "" {
+		w.Header().Set("ETag", `"`+assetStamp+`"`)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%d %s</title></head><body><main><h1>%d %s</h1><p><a href=\"/\">Home</a></p></main></body></html>", status, http.StatusText(status), status, http.StatusText(status))
@@ -300,6 +307,9 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 		if err := h.Render(buf, r, "error_page.tmpl", data); err == nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
+			if assetStamp := h.assetStamp(); assetStamp != "" {
+				w.Header().Set("ETag", `"`+assetStamp+`"`)
+			}
 			w.WriteHeader(code)
 			w.Write(buf.body.Bytes()) //nolint:errcheck
 			return
@@ -310,5 +320,5 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 
 	// Guaranteed fallback: HTTP tools receive text, while browser clients
 	// receive a minimal HTML document if the themed renderer failed.
-	writeHandlerFallback(w, r, code, msg, false)
+	writeHandlerFallback(w, r, code, msg, false, h.assetStamp())
 }

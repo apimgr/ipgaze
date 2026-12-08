@@ -294,6 +294,38 @@ func TestRequiredServerPageContracts(t *testing.T) {
 	}
 }
 
+func TestHomepageHeroAndStatsUseCatalogComponents(t *testing.T) {
+	homepage, err := templateFS.ReadFile("template/index.tmpl")
+	if err != nil {
+		t.Fatalf("read homepage template: %v", err)
+	}
+	for _, required := range []string{
+		`<header class="page-header page-header--hero text-center stack">`,
+		`<dl class="stats-grid grid text-center">`,
+		`<div class="stat"><dt class="stat-label">{{.Label}}</dt><dd class="stat-value">{{.Value}}</dd></div>`,
+	} {
+		if !strings.Contains(string(homepage), required) {
+			t.Errorf("homepage is missing catalog component markup %q", required)
+		}
+	}
+
+	components, err := staticFS.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatalf("read shared component stylesheet: %v", err)
+	}
+	for _, required := range []string{
+		`.page-header--hero {`,
+		`.page-header--hero .page-title {`,
+		`.stat {`,
+		`.stat-label {`,
+		`.stats-grid .stat-value {`,
+	} {
+		if !strings.Contains(string(components), required) {
+			t.Errorf("shared component stylesheet is missing rule %q", required)
+		}
+	}
+}
+
 func TestPublicChromeTemplateOrder(t *testing.T) {
 	header, err := templateFS.ReadFile("template/partial/public/header.tmpl")
 	if err != nil {

@@ -5,11 +5,13 @@ import (
 	"strings"
 )
 
-// Route is the shared API route contract. Runtime registration attaches the
-// handler to a copy; documentation and discovery consume the same metadata.
+// Route is the shared route contract. Runtime registration attaches the
+// handler to a copy; routing and every discovery surface consume its metadata.
 type Route struct {
 	Method string
-	Path   string
+	// Kind classifies the route for router inventory, OpenAPI and page registry.
+	Kind string
+	Path string
 	// PathParams is the schema for required path placeholders. Its property
 	// names must exactly match the placeholders in Path.
 	PathParams   any
@@ -114,6 +116,15 @@ func (r *Registry) Add(route Route) {
 	if id == "" || path == "" || method == "" {
 		panic("swagger route requires method, path, and operation ID")
 	}
+	kind := routeKind(path)
+	if route.Kind != "" && route.Kind != kind {
+		panic("swagger route kind contradicts path: " + strings.ToUpper(method) + " " + path)
+	}
+	if (route.Internal || route.internal) && kind != "internal" {
+		panic("internal visibility contradicts route path: " + strings.ToUpper(method) + " " + path)
+	}
+	route.Kind = kind
+	route.Internal = kind == "internal"
 	key := strings.ToUpper(method) + " " + path
 	operationID := camelCaseOperationID(id)
 	if _, exists := r.ids[operationID]; exists {
@@ -181,6 +192,26 @@ func (r *Registry) Add(route Route) {
 		route.Message = defaultRouteMessage(route.Method)
 	}
 	r.routes = append(r.routes, route)
+}
+
+func routeKind(path string) string {
+	if pathUnder(path, "/debug") || pathUnder(path, "/metrics") || pathUnder(path, "/server/tor") ||
+		pathUnder(path, "/server/metrics") || pathUnder(path, "/api/metrics") || versionedMetricsPath(path) {
+		return "internal"
+	}
+	if strings.HasPrefix(path, "/api/") || path == "/mcp" {
+		return "api"
+	}
+	return "page"
+}
+
+func versionedMetricsPath(path string) bool {
+	segments := strings.Split(path, "/")
+	return len(segments) >= 5 && segments[1] == "api" && segments[2] != "" && segments[3] == "server" && segments[4] == "metrics"
+}
+
+func pathUnder(path, prefix string) bool {
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
 func camelCaseOperationID(id string) string {

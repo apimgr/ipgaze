@@ -2,11 +2,14 @@
 package paths
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 )
+
+var ErrPIDFileAlreadyRunning = errors.New("already running")
 
 // CheckPIDFile checks if a PID file exists and if the process is still running.
 // Returns: (isRunning bool, pid int, err error)
@@ -70,7 +73,7 @@ func WritePIDFile(pidPath string) error {
 		return err
 	}
 	if running {
-		return fmt.Errorf("already running (pid %d)", existingPID)
+		return fmt.Errorf("%w (pid %d)", ErrPIDFileAlreadyRunning, existingPID)
 	}
 
 	isRoot := isElevated()
@@ -79,7 +82,25 @@ func WritePIDFile(pidPath string) error {
 	}
 
 	pid := os.Getpid()
-	return os.WriteFile(pidPath, []byte(strconv.Itoa(pid)+"\n"), filePermFor(isRoot))
+	file, err := os.OpenFile(pidPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePermFor(isRoot))
+	if err != nil {
+		if os.IsExist(err) {
+			if running, existingPID, checkErr := CheckPIDFile(pidPath); checkErr == nil && running {
+				return fmt.Errorf("%w (pid %d)", ErrPIDFileAlreadyRunning, existingPID)
+			}
+		}
+		return fmt.Errorf("create pid file: %w", err)
+	}
+	if _, err := fmt.Fprintf(file, "%d\n", pid); err != nil {
+		_ = file.Close()
+		_ = os.Remove(pidPath)
+		return fmt.Errorf("write pid file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(pidPath)
+		return fmt.Errorf("close pid file: %w", err)
+	}
+	return nil
 }
 
 // RemovePIDFile removes the PID file if it belongs to the current process.

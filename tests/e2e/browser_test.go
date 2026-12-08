@@ -1099,8 +1099,8 @@ func TestBrowserOwnerTokenIssueAndLinkedTokenFormsWork(t *testing.T) {
 	var primaryShown, linkedShown bool
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/"),
-		chromedp.WaitVisible(".btn-accept", chromedp.ByQuery),
-		chromedp.Click(".btn-accept", chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-action="consent-accept"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-action="consent-accept"]`, chromedp.ByQuery),
 		chromedp.Navigate(baseURL+"/server/preferences/tokens"),
 		chromedp.WaitVisible(`form[action="/server/preferences/token/create"] button[type="submit"]`, chromedp.ByQuery),
 		chromedp.Click(`form[action="/server/preferences/token/create"] button[type="submit"]`, chromedp.ByQuery),

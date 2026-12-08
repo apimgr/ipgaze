@@ -592,6 +592,9 @@ func unsupportedPermissionsPolicyFeature(feature string) bool {
 
 // hstsHeaderValue renders Strict-Transport-Security from config.
 func (h HSTSHeaderConfig) hstsHeaderValue() string {
+	if h.MaxAgeSeconds <= 0 {
+		return ""
+	}
 	value := "max-age=" + strconv.Itoa(h.MaxAgeSeconds)
 	if h.IncludeSubdomains {
 		value += "; includeSubDomains"
@@ -666,7 +669,7 @@ func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool)
 			// HSTS per AI.md PART 11: max-age=63072000 (2 years), includeSubDomains + preload.
 			// Preload is ON by default (zero-config secure = commit to TLS); operators opt out
 			// via web.hsts.preload: false if not yet ready for the public preload list.
-			if sslEnabled && cfg.HSTS.Enabled {
+			if sslEnabled && cfg.HSTS.Enabled && hsts != "" {
 				w.Header().Set("Strict-Transport-Security", hsts)
 			}
 

@@ -37,6 +37,10 @@ func main() {
 	}
 	cfg, err := run.BuildConfig()
 	if err != nil {
+		if code := run.ExitCode(err, 78); code != 78 {
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_runtime", "error", err.Error()))
+			os.Exit(code)
+		}
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_load_configuration", "error", err.Error()))
 		os.Exit(78)
 	}

@@ -387,10 +387,9 @@ func TestLLMsReadRateLimitUsesConfiguration(t *testing.T) {
 	}
 }
 
-func TestLLMsAPIEndpointsRespectActiveRuntimeRegistry(t *testing.T) {
-	spec := swagger.GenerateSpec(swagger.SwaggerHandlerConfig{}, "https://example.com/api/v1", "en")
+func TestLLMsAPIRoutesRespectActiveRuntimeRegistry(t *testing.T) {
 	active := map[string]struct{}{"v1Healthz": {}}
-	endpoints := llmsAPIEndpoints(spec.Paths, active)
+	endpoints := llmsAPIRoutes(swagger.LLMRouteDefinitions(), active)
 	joined := strings.Join(endpoints, "\n")
 	if !strings.Contains(joined, "GET /api/v1/server/healthz") {
 		t.Fatal("active health endpoint missing from llms.txt endpoint list")

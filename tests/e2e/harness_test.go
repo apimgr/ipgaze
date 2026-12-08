@@ -309,13 +309,14 @@ func seedE2ESecurityData(dataDir string) error {
 }
 
 // writeE2EServerConfig raises request ceilings for the many-route browser
-// suite and enables the optional root health endpoint in its isolated server.
+// suite, isolates expected auth failures from unrelated page checks, and
+// enables the optional root health endpoint in its isolated server.
 func writeE2EServerConfig(configDir string) error {
 	dropInDir := filepath.Join(configDir, "yaml.d")
 	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		return fmt.Errorf("create E2E config drop-in directory: %w", err)
 	}
-	content := []byte(fmt.Sprintf("server:\n  token: %s\n  debug:\n    runtime_endpoints: true\n  healthz:\n    root:\n      enabled: true\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    write:\n      requests: 10000\n      window: 60\n    health:\n      requests: 10000\n      window: 60\n    strict:\n      requests: 10000\n      window: 60\n    global_burst: 20000\n", e2eOperatorToken))
+	content := []byte(fmt.Sprintf("server:\n  token: %s\n  debug:\n    runtime_endpoints: true\n  healthz:\n    root:\n      enabled: true\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    write:\n      requests: 10000\n      window: 60\n    health:\n      requests: 10000\n      window: 60\n    strict:\n      requests: 10000\n      window: 60\n    auth_failures:\n      requests: 10000\n      window: 60\n      prefix_requests: 10000\n      global_requests: 10000\n    global_burst: 20000\n", e2eOperatorToken))
 	if err := os.WriteFile(filepath.Join(dropInDir, "e2e.yml"), content, 0o600); err != nil {
 		return fmt.Errorf("write E2E server config: %w", err)
 	}

@@ -6,6 +6,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,6 +38,46 @@ func TestServerRuntimeResolvesCurrentServersAfterReload(t *testing.T) {
 	}
 	if runtime.activeHTTPSServer() != currentHTTPS {
 		t.Fatal("activeHTTPSServer() did not resolve the replacement HTTPS server")
+	}
+}
+
+func TestRunRegistersSignalsBeforeReadiness(t *testing.T) {
+	if marker := os.Getenv("IPGAZE_SIGNAL_READY_MARKER"); marker != "" {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime := &serverRuntime{
+			httpServer: &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})},
+			onReady: func() {
+				process, findErr := os.FindProcess(os.Getpid())
+				if findErr != nil {
+					t.Error(findErr)
+					return
+				}
+				if signalErr := process.Signal(syscall.SIGTERM); signalErr != nil {
+					t.Error(signalErr)
+				}
+			},
+			cleanup: func(context.Context) error {
+				return os.WriteFile(marker, []byte("clean shutdown\n"), 0600)
+			},
+		}
+		if err := run(context.Background(), &Config{Listener: listener, runtime: runtime}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	marker := t.TempDir() + "/shutdown-marker"
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunRegistersSignalsBeforeReadiness$")
+	cmd.Env = append(os.Environ(), "IPGAZE_SIGNAL_READY_MARKER="+marker)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("signal readiness helper failed: %v\n%s", err, output)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("signal was not handled after readiness: %v", err)
 	}
 }
 

@@ -1187,22 +1187,20 @@ func TestEnsureSharedRoot_SetsTraversableMode(t *testing.T) {
 	}
 }
 
-func TestEnsureDir_WriteProbeFailure(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "probefail")
+func TestEnsureDir_WriteProbeDoesNotOverwriteExistingPath(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "probe-preserve")
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Occupying the probe path with a directory makes the probe's WriteFile
-	// fail even for a process that can bypass permission bits.
-	if err := os.Mkdir(filepath.Join(target, ".write-test"), 0o700); err != nil {
+	marker := filepath.Join(target, ".write-test")
+	if err := os.Mkdir(marker, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	err := EnsureDir(target, false)
-	if err == nil {
-		t.Fatal("EnsureDir should fail when the write probe cannot be created")
+	if err := EnsureDir(target, false); err != nil {
+		t.Fatalf("EnsureDir() error = %v", err)
 	}
-	if !strings.Contains(err.Error(), "not writable") {
-		t.Errorf("EnsureDir probe error = %v, want a 'not writable' error", err)
+	if info, err := os.Stat(marker); err != nil || !info.IsDir() {
+		t.Errorf("existing probe-like path changed: info=%v, err=%v", info, err)
 	}
 }
 
@@ -1211,8 +1209,12 @@ func TestEnsureDir_RemovesWriteProbe(t *testing.T) {
 	if err := EnsureDir(target, false); err != nil {
 		t.Fatalf("EnsureDir() error = %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(target, ".write-test")); !os.IsNotExist(err) {
-		t.Error("EnsureDir left the .write-test probe file behind")
+	probes, err := filepath.Glob(filepath.Join(target, ".write-test-*"))
+	if err != nil {
+		t.Fatalf("find write probes: %v", err)
+	}
+	if len(probes) != 0 {
+		t.Errorf("EnsureDir left write probes behind: %v", probes)
 	}
 }
 
