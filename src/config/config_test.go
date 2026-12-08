@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -2319,19 +2320,24 @@ func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 	}
 }
 
-func TestLoadConfigDropInsDefaultNullDuplicateAndInvalidTypes(t *testing.T) {
+func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		body string
+		want string
 	}{
-		{name: "null", body: "server:\n  branding: null\n"},
-		{name: "duplicate", body: "server:\n  port: 1\n  port: 2\n"},
-		{name: "type", body: "server:\n  rate_limit:\n    global_burst: []\n"},
+		{name: "null", body: "server:\n  branding: null\n", want: "Lower layer"},
+		{name: "duplicate", body: "server:\n  port: 1\n  port: 2\n", want: "18080"},
+		{name: "type", body: "server:\n  rate_limit:\n    global_burst: []\n", want: "321"},
+		{name: "invalid range", body: "server:\n  compression:\n    level: 99\n", want: "7"},
+		{name: "invalid boolean", body: "server:\n  metrics:\n    enabled: invalid\n", want: "true"},
+		{name: "empty boolean", body: "server:\n  metrics:\n    enabled: \"\"\n", want: "true"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "server.yml")
-			if err := os.WriteFile(path, []byte("server: {}\n"), 0o600); err != nil {
+			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  rate_limit:\n    global_burst: 321\n  compression:\n    level: 7\n  metrics:\n    enabled: true\n"
+			if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			dropinDir := filepath.Join(dir, "server.d")
@@ -2346,23 +2352,56 @@ func TestLoadConfigDropInsDefaultNullDuplicateAndInvalidTypes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("LoadConfigFromFile: %v", err)
 			}
-			defaults := DefaultConfig()
 			switch test.name {
 			case "null":
-				if cfg.Server.Branding.Title != defaults.Server.Branding.Title {
-					t.Errorf("branding title = %q, want default %q", cfg.Server.Branding.Title, defaults.Server.Branding.Title)
+				if cfg.Server.Branding.Title != test.want {
+					t.Errorf("branding title = %q, want lower-layer %q", cfg.Server.Branding.Title, test.want)
 				}
 			case "duplicate":
-				if cfg.Server.Port != defaults.Server.Port {
-					t.Errorf("port = %q, want default %q", cfg.Server.Port, defaults.Server.Port)
+				if cfg.Server.Port != test.want {
+					t.Errorf("port = %q, want lower-layer %q", cfg.Server.Port, test.want)
 				}
 			case "type":
-				if cfg.Server.RateLimit.GlobalBurst != defaults.Server.RateLimit.GlobalBurst {
-					t.Errorf("global burst = %d, want default %d", cfg.Server.RateLimit.GlobalBurst, defaults.Server.RateLimit.GlobalBurst)
+				if strconv.Itoa(cfg.Server.RateLimit.GlobalBurst) != test.want {
+					t.Errorf("global burst = %d, want lower-layer %s", cfg.Server.RateLimit.GlobalBurst, test.want)
+				}
+			case "invalid range":
+				if strconv.Itoa(cfg.Server.Compression.Level) != test.want {
+					t.Errorf("compression level = %d, want lower-layer %s", cfg.Server.Compression.Level, test.want)
+				}
+			case "invalid boolean", "empty boolean":
+				if strconv.FormatBool(cfg.Server.Metrics.Enabled) != test.want {
+					t.Errorf("metrics enabled = %t, want lower-layer %s", cfg.Server.Metrics.Enabled, test.want)
 				}
 			}
 		})
 	}
+
+	t.Run("more than 256 invalid layers", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "server.yml")
+		if err := os.WriteFile(path, []byte("server:\n  compression:\n    level: 7\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dropinDir := filepath.Join(dir, "server.d")
+		if err := os.Mkdir(dropinDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for index := 0; index < 257; index++ {
+			name := fmt.Sprintf("%03d-invalid.yml", index)
+			body := []byte("server:\n  compression:\n    level: 99\n")
+			if err := os.WriteFile(filepath.Join(dropinDir, name), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, err := LoadConfigFromFile(path)
+		if err != nil {
+			t.Fatalf("LoadConfigFromFile: %v", err)
+		}
+		if cfg.Server.Compression.Level != 7 {
+			t.Errorf("compression level = %d, want base value 7 after exhausting invalid layers", cfg.Server.Compression.Level)
+		}
+	})
 
 	t.Run("writable permissions are corrected", func(t *testing.T) {
 		dir := t.TempDir()

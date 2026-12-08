@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"sort"
@@ -49,6 +50,7 @@ type AppConfig struct {
 	Data            DataConfig                      `yaml:"data"`
 	Output          OutputConfig                    `yaml:"output,omitempty"`
 	sourceLocations map[string]configSourceLocation `yaml:"-"`
+	sourceValues    map[string][]configSourceValue  `yaml:"-"`
 }
 
 type configSourceLocation struct {
@@ -58,6 +60,7 @@ type configSourceLocation struct {
 
 var configValidationMu sync.Mutex
 var configValidationLocations map[string]configSourceLocation
+var configValidationInvalid map[string]struct{}
 
 // PagesConfig holds settings for public page forms per AI.md PART 12.
 type PagesConfig struct {
@@ -3683,7 +3686,42 @@ func validateConfig(cfg *AppConfig) {
 	defer configValidationMu.Unlock()
 	configValidationLocations = cfg.sourceLocations
 	defer func() { configValidationLocations = nil }()
-	validateConfigValues(cfg)
+	for {
+		configValidationInvalid = make(map[string]struct{})
+		validateConfigValues(cfg)
+		if len(configValidationInvalid) == 0 || len(cfg.sourceValues) == 0 {
+			break
+		}
+		keys := make([]string, 0, len(configValidationInvalid))
+		for key := range configValidationInvalid {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		changed := false
+		for _, key := range keys {
+			location := cfg.sourceLocations[key]
+			if location.file == "" {
+				continue
+			}
+			fallback, found := configSourceFallback(cfg.sourceValues[key], location)
+			var value *yaml.Node
+			if found {
+				value = fallback.node
+				cfg.sourceLocations[key] = fallback.location
+			} else {
+				delete(cfg.sourceLocations, key)
+			}
+			if err := setConfigStructValue(reflect.ValueOf(cfg).Elem(), key, value, reflect.ValueOf(DefaultConfig()).Elem()); err != nil {
+				slog.Error("config: could not apply lower-layer fallback", "key", key, "error", err)
+				continue
+			}
+			changed = true
+		}
+		if !changed {
+			break
+		}
+	}
+	configValidationInvalid = nil
 }
 
 func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
@@ -4623,18 +4661,128 @@ func validHistogramBuckets(buckets []float64) bool {
 	return true
 }
 
-// warnConfigReplaced logs the WARN that AI.md PART 12 "Config Validation Rule"
-// requires whenever an invalid setting is silently swapped for its default.
-// Startup always continues — the warning is the operator's only signal that
-// what they wrote in server.yml is not what the server is running.
+// warnConfigReplaced logs the warning required when an invalid setting falls
+// through to a lower configuration layer or the built-in default.
 func warnConfigReplaced(key string, invalid, replacement any) {
+	if configValidationInvalid != nil {
+		configValidationInvalid[key] = struct{}{}
+	}
 	location := configValidationLocations[key]
-	attrs := []any{"key", key, "invalid", invalid, "using", replacement}
+	attrs := []any{"key", key}
 	if location.file != "" {
 		attrs = append(attrs, "file", location.file, "line", location.line)
 	}
-	slog.Warn("invalid config value replaced with default",
+	slog.Warn("invalid config value ignored; falling through to the next layer",
 		attrs...)
+}
+
+func setConfigStructValue(target reflect.Value, path string, node *yaml.Node, defaults reflect.Value) error {
+	segments := strings.Split(path, ".")
+	var set func(reflect.Value, reflect.Value, []string) error
+	set = func(value, defaultValue reflect.Value, parts []string) error {
+		for value.Kind() == reflect.Pointer {
+			if value.IsNil() {
+				value.Set(reflect.New(value.Type().Elem()))
+			}
+			value = value.Elem()
+		}
+		for defaultValue.Kind() == reflect.Pointer {
+			if defaultValue.IsNil() {
+				break
+			}
+			defaultValue = defaultValue.Elem()
+		}
+		if len(parts) == 0 {
+			if node == nil {
+				if !defaultValue.IsValid() || !value.CanSet() || value.Type() != defaultValue.Type() {
+					return fmt.Errorf("no built-in default for %q", path)
+				}
+				value.Set(defaultValue)
+				return nil
+			}
+			decoded := reflect.New(value.Type())
+			if err := node.Decode(decoded.Interface()); err != nil {
+				return err
+			}
+			if !value.CanSet() {
+				return fmt.Errorf("configuration field %q is not settable", path)
+			}
+			value.Set(decoded.Elem())
+			return nil
+		}
+		switch value.Kind() {
+		case reflect.Struct:
+			for index := 0; index < value.NumField(); index++ {
+				field := value.Type().Field(index)
+				if field.PkgPath != "" {
+					continue
+				}
+				tag := strings.Split(field.Tag.Get("yaml"), ",")
+				name := tag[0]
+				inline := field.Anonymous
+				for _, option := range tag[1:] {
+					inline = inline || option == "inline"
+				}
+				fieldDefault := reflect.Value{}
+				if defaultValue.IsValid() && defaultValue.Kind() == reflect.Struct {
+					fieldDefault = defaultValue.Field(index)
+				}
+				if inline {
+					if err := set(value.Field(index), fieldDefault, parts); err == nil {
+						return nil
+					}
+					continue
+				}
+				if name == "" {
+					name = strings.ToLower(field.Name)
+				}
+				if name == parts[0] {
+					return set(value.Field(index), fieldDefault, parts[1:])
+				}
+			}
+			return fmt.Errorf("unknown configuration field %q", strings.Join(parts, "."))
+		case reflect.Map:
+			if value.Type().Key().Kind() != reflect.String {
+				return fmt.Errorf("unsupported configuration map key for %q", path)
+			}
+			mapKey := reflect.ValueOf(parts[0]).Convert(value.Type().Key())
+			entry := value.MapIndex(mapKey)
+			if !entry.IsValid() {
+				entry = reflect.Zero(value.Type().Elem())
+			}
+			defaultEntry := reflect.Value{}
+			if defaultValue.IsValid() && defaultValue.Kind() == reflect.Map {
+				defaultEntry = defaultValue.MapIndex(mapKey)
+			}
+			if node == nil && !defaultEntry.IsValid() {
+				value.SetMapIndex(mapKey, reflect.Value{})
+				return nil
+			}
+			copy := reflect.New(value.Type().Elem()).Elem()
+			copy.Set(entry)
+			if err := set(copy, defaultEntry, parts[1:]); err != nil {
+				return err
+			}
+			if value.IsNil() {
+				value.Set(reflect.MakeMap(value.Type()))
+			}
+			value.SetMapIndex(mapKey, copy)
+			return nil
+		case reflect.Slice:
+			index, err := strconv.Atoi(parts[0])
+			if err != nil || index < 0 || index >= value.Len() {
+				return fmt.Errorf("invalid slice index for %q", path)
+			}
+			var defaultEntry reflect.Value
+			if defaultValue.IsValid() && defaultValue.Kind() == reflect.Slice && index < defaultValue.Len() {
+				defaultEntry = defaultValue.Index(index)
+			}
+			return set(value.Index(index), defaultEntry, parts[1:])
+		default:
+			return fmt.Errorf("configuration path %q is not a struct, map, or slice", path)
+		}
+	}
+	return set(target, defaults, segments)
 }
 
 func warnConfigNotice(key, message string) {

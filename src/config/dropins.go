@@ -24,6 +24,11 @@ type configSource struct {
 	invalidValue bool
 }
 
+type configSourceValue struct {
+	node     *yaml.Node
+	location configSourceLocation
+}
+
 var insecureDropInDirs sync.Map
 var insecureDropInFiles sync.Map
 var legacyConfigWarnings sync.Map
@@ -375,7 +380,7 @@ func sanitizeConfigYAMLNode(node *yaml.Node, keyPath, path string) error {
 		}
 		if seen[key.Value] {
 			if !invalid[key.Value] {
-				slog.Warn("duplicate configuration key; using default", "file", path, "line", key.Line, "key", fullKey)
+				slog.Warn("duplicate configuration key ignored; lower layer or built-in default applies", "file", path, "line", key.Line, "key", fullKey)
 				for index := 0; index+1 < len(cleaned); index += 2 {
 					if cleaned[index].Value == key.Value {
 						cleaned = append(cleaned[:index], cleaned[index+2:]...)
@@ -388,7 +393,7 @@ func sanitizeConfigYAMLNode(node *yaml.Node, keyPath, path string) error {
 		}
 		seen[key.Value] = true
 		if value.Tag == "!!null" {
-			slog.Warn("null configuration value; using default", "file", path, "line", value.Line, "key", fullKey)
+			slog.Warn("null configuration value ignored; lower layer or built-in default applies", "file", path, "line", value.Line, "key", fullKey)
 			invalid[key.Value] = true
 			continue
 		}
@@ -401,7 +406,7 @@ func sanitizeConfigYAMLNode(node *yaml.Node, keyPath, path string) error {
 	return nil
 }
 
-func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaults reflect.Value, prefix, configPath string, winners map[string]string) {
+func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaults reflect.Value, prefix, configPath string, winners map[string]string, invalid map[string]bool) {
 	for valueType.Kind() == reflect.Pointer {
 		valueType = valueType.Elem()
 		if defaults.IsValid() && defaults.Kind() == reflect.Pointer && !defaults.IsNil() {
@@ -419,16 +424,13 @@ func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaul
 		if node.Kind == yaml.ScalarNode {
 			raw = node.Value
 		}
-		source := winners[prefix]
-		if source == "" {
-			source = configPath
-		}
-		setting := fmt.Sprintf("%s:%d:%s", source, node.Line, prefix)
 		parsed := defaultValue
-		if node.Kind == yaml.ScalarNode {
-			parsed = ParseBoolOrDefault(setting, raw, defaultValue)
+		if node.Kind != yaml.ScalarNode || strings.TrimSpace(raw) == "" {
+			invalid[prefix] = true
+		} else if value, err := ParseBool(raw, defaultValue); err != nil {
+			invalid[prefix] = true
 		} else {
-			ParseBoolOrDefault(setting, "<non-scalar>", defaultValue)
+			parsed = value
 		}
 		node.Kind = yaml.ScalarNode
 		node.Tag = "!!bool"
@@ -460,7 +462,7 @@ func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaul
 			if prefix != "" {
 				path = prefix + "." + path
 			}
-			normalizeConfigBooleanNodes(child, valueType.Field(fieldIndex).Type, fieldDefaults, path, configPath, winners)
+			normalizeConfigBooleanNodes(child, valueType.Field(fieldIndex).Type, fieldDefaults, path, configPath, winners, invalid)
 		}
 		return
 	}
@@ -475,7 +477,7 @@ func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaul
 			if prefix != "" {
 				path = prefix + "." + path
 			}
-			normalizeConfigBooleanNodes(child, valueType.Elem(), elementDefaults, path, configPath, winners)
+			normalizeConfigBooleanNodes(child, valueType.Elem(), elementDefaults, path, configPath, winners, invalid)
 		}
 		return
 	}
@@ -485,7 +487,7 @@ func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaul
 			if defaults.IsValid() && (defaults.Kind() == reflect.Slice || defaults.Kind() == reflect.Array) && index < defaults.Len() {
 				elementDefaults = defaults.Index(index)
 			}
-			normalizeConfigBooleanNodes(child, valueType.Elem(), elementDefaults, prefix, configPath, winners)
+			normalizeConfigBooleanNodes(child, valueType.Elem(), elementDefaults, prefix, configPath, winners, invalid)
 		}
 	}
 }
@@ -779,6 +781,126 @@ func mergeConfigNodes(dst, src *yaml.Node, prefix, source string, winners map[st
 	}
 }
 
+func collectConfigSourceValues(node *yaml.Node, prefix, source string, values map[string][]configSourceValue) {
+	if node == nil {
+		return
+	}
+	if prefix != "" {
+		values[prefix] = append(values[prefix], configSourceValue{
+			node: cloneYAMLNode(node), location: configSourceLocation{file: source, line: node.Line},
+		})
+	}
+	if node.Kind == yaml.MappingNode {
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key, value := node.Content[index], node.Content[index+1]
+			path := key.Value
+			if prefix != "" {
+				path = prefix + "." + key.Value
+			}
+			values[path] = append(values[path], configSourceValue{
+				node: cloneYAMLNode(value), location: configSourceLocation{file: source, line: key.Line},
+			})
+			collectConfigSourceValueChildren(value, path, source, values)
+		}
+		return
+	}
+	if node.Kind == yaml.SequenceNode {
+		for index, item := range node.Content {
+			path := fmt.Sprintf("%s.%d", prefix, index)
+			values[path] = append(values[path], configSourceValue{
+				node: cloneYAMLNode(item), location: configSourceLocation{file: source, line: item.Line},
+			})
+			collectConfigSourceValueChildren(item, path, source, values)
+		}
+	}
+}
+
+func collectConfigSourceValueChildren(node *yaml.Node, prefix, source string, values map[string][]configSourceValue) {
+	if node.Kind == yaml.MappingNode {
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			key, value := node.Content[index], node.Content[index+1]
+			path := prefix + "." + key.Value
+			values[path] = append(values[path], configSourceValue{
+				node: cloneYAMLNode(value), location: configSourceLocation{file: source, line: key.Line},
+			})
+			collectConfigSourceValueChildren(value, path, source, values)
+		}
+		return
+	}
+	if node.Kind == yaml.SequenceNode {
+		for index, item := range node.Content {
+			path := fmt.Sprintf("%s.%d", prefix, index)
+			values[path] = append(values[path], configSourceValue{
+				node: cloneYAMLNode(item), location: configSourceLocation{file: source, line: item.Line},
+			})
+			collectConfigSourceValueChildren(item, path, source, values)
+		}
+	}
+}
+
+func configSourceFallback(values []configSourceValue, current configSourceLocation) (configSourceValue, bool) {
+	if current.file == "" {
+		return configSourceValue{}, false
+	}
+	for index := len(values) - 1; index >= 0; index-- {
+		if values[index].location.file != current.file {
+			continue
+		}
+		if index == 0 {
+			return configSourceValue{}, false
+		}
+		return values[index-1], true
+	}
+	return configSourceValue{}, false
+}
+
+func setConfigYAMLNode(root *yaml.Node, path string, value *yaml.Node) bool {
+	segments := strings.Split(path, ".")
+	if len(segments) == 0 || root.Kind != yaml.MappingNode {
+		return false
+	}
+	parent := root
+	for _, segment := range segments[:len(segments)-1] {
+		index, exists := yamlMapIndex(parent)[segment]
+		if !exists {
+			if value == nil {
+				return false
+			}
+			parent.Content = append(parent.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: segment, Line: value.Line},
+				&yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Line: value.Line},
+			)
+			index = len(parent.Content) - 1
+		}
+		child := parent.Content[index+1]
+		if child.Kind != yaml.MappingNode {
+			if value == nil {
+				return false
+			}
+			child = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Line: value.Line}
+			parent.Content[index+1] = child
+		}
+		parent = child
+	}
+	last := segments[len(segments)-1]
+	index, exists := yamlMapIndex(parent)[last]
+	if value == nil {
+		if !exists {
+			return false
+		}
+		parent.Content = append(parent.Content[:index], parent.Content[index+2:]...)
+		return true
+	}
+	if exists {
+		parent.Content[index+1] = cloneYAMLNode(value)
+	} else {
+		parent.Content = append(parent.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: last, Line: value.Line}, cloneYAMLNode(value),
+		)
+	}
+	return true
+}
+
 func yamlMapIndex(node *yaml.Node) map[string]int {
 	index := make(map[string]int, len(node.Content)/2)
 	for i := 0; i+1 < len(node.Content); i += 2 {
@@ -822,7 +944,7 @@ func appendFingerprint(value *strings.Builder, part string) {
 	value.WriteByte(0)
 }
 
-func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, error) {
+func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, map[string][]configSourceValue, error) {
 	secretsParseFailed.Store(false)
 	preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
 	if preserveDNSAliases {
@@ -831,26 +953,26 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	data = migrateLegacyKeysMode(path, data, false, preserveDNSAliases)
 	var primaryDoc yaml.Node
 	if err := yaml.Unmarshal(data, &primaryDoc); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("%s: parse configuration: %w", path, err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("%s: parse configuration: %w", path, err)
 	}
 	if len(primaryDoc.Content) == 0 {
 		primaryDoc.Kind = yaml.DocumentNode
 		primaryDoc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
 	}
 	if err := sanitizeConfigYAMLNode(primaryDoc.Content[0], "", path); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	if err := validateConfigYAMLNode(primaryDoc.Content[0], "", path); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	if primaryDoc.Content[0].Kind != yaml.MappingNode {
-		return nil, nil, nil, nil, fmt.Errorf("%s:%d: configuration root must be a mapping", path, primaryDoc.Content[0].Line)
+		return nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: configuration root must be a mapping", path, primaryDoc.Content[0].Line)
 	}
 	warnUnknownConfigYAMLKeys(primaryDoc.Content[0], path)
-	sources := []configSource{{path: path, node: &primaryDoc}}
+	sources := []configSource{{path: path, node: cloneYAMLNode(&primaryDoc)}}
 	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	winners := map[string]string{}
 	locations := map[string]configSourceLocation{}
@@ -859,7 +981,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	for _, dropin := range dropins {
 		source, readErr := readConfigDropInMode(dropin, preserveDNSAliases)
 		if readErr != nil {
-			return nil, nil, nil, nil, readErr
+			return nil, nil, nil, nil, nil, readErr
 		}
 		if source.ignored {
 			continue
@@ -872,24 +994,24 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 		secretInfo := info
 		if info.Mode()&os.ModeSymlink != 0 {
 			if !isAppOwnedConfigFile(secretPath) {
-				return nil, nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
+				return nil, nil, nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
 			}
 			if targetInfo, targetErr := os.Stat(secretPath); targetErr == nil {
 				secretInfo = targetInfo
 			} else if os.IsNotExist(targetErr) {
 				secretInfo = nil
 			} else {
-				return nil, nil, nil, nil, fmt.Errorf("%s: inspect secrets file target: %w", secretPath, targetErr)
+				return nil, nil, nil, nil, nil, fmt.Errorf("%s: inspect secrets file target: %w", secretPath, targetErr)
 			}
 		}
 		if secretInfo != nil {
 			if !secretInfo.Mode().IsRegular() {
-				return nil, nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
+				return nil, nil, nil, nil, nil, fmt.Errorf("%s: secrets file must be a regular file", secretPath)
 			}
 			if secretInfo.Mode().Perm() != 0o600 {
 				if chmodErr := os.Chmod(secretPath, 0o600); chmodErr != nil {
 					if secretInfo.Mode().Perm()&0o022 != 0 {
-						return nil, nil, nil, nil, fmt.Errorf("%s: secure secrets file: %w", secretPath, chmodErr)
+						return nil, nil, nil, nil, nil, fmt.Errorf("%s: secure secrets file: %w", secretPath, chmodErr)
 					}
 					warnConfigReadOnlyOnce(secretPath, "secrets file permissions could not be repaired; using the existing safe mode")
 				}
@@ -898,7 +1020,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 			if readErr != nil {
 				var invalid invalidConfigSourceError
 				if !errors.As(readErr, &invalid) || !isUnparseableSecretsError(readErr) {
-					return nil, nil, nil, nil, readErr
+					return nil, nil, nil, nil, nil, readErr
 				}
 				markSecretsUnreadable(secretPath, readErr)
 			} else {
@@ -909,7 +1031,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 			}
 		}
 	} else if !os.IsNotExist(statErr) {
-		return nil, nil, nil, nil, fmt.Errorf("%s: stat secrets: %w", secretPath, statErr)
+		return nil, nil, nil, nil, nil, fmt.Errorf("%s: stat secrets: %w", secretPath, statErr)
 	}
 	for _, source := range sources[1:] {
 		log.Printf("config: loaded drop-in %s", source.path)
@@ -917,20 +1039,61 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	for _, override := range overrides {
 		slog.Debug("configuration drop-in overrides key", "key", override.key, "file", override.newSrc, "previous_file", override.oldSrc)
 	}
-	normalizeConfigBooleanNodes(primaryDoc.Content[0], reflect.TypeOf(AppConfig{}), reflect.ValueOf(DefaultConfig()).Elem(), "", path, winners)
+	values := make(map[string][]configSourceValue)
+	for _, source := range sources {
+		if len(source.node.Content) == 0 {
+			continue
+		}
+		collectConfigSourceValues(source.node.Content[0], "", source.path, values)
+	}
+	for {
+		invalidBooleans := make(map[string]bool)
+		normalizeConfigBooleanNodes(primaryDoc.Content[0], reflect.TypeOf(AppConfig{}), reflect.ValueOf(DefaultConfig()).Elem(), "", path, winners, invalidBooleans)
+		if len(invalidBooleans) == 0 {
+			break
+		}
+		changed := false
+		for key := range invalidBooleans {
+			current := locations[key]
+			if current.file == "" {
+				current.file = winners[key]
+			}
+			fallback, ok := configSourceFallback(values[key], current)
+			if ok {
+				if !setConfigYAMLNode(primaryDoc.Content[0], key, fallback.node) {
+					log.Printf("config: could not apply lower-layer fallback for invalid boolean %s", key)
+					continue
+				}
+				winners[key] = fallback.location.file
+				locations[key] = fallback.location
+			} else {
+				if !setConfigYAMLNode(primaryDoc.Content[0], key, nil) {
+					log.Printf("config: could not remove invalid boolean %s", key)
+					continue
+				}
+				delete(winners, key)
+				delete(locations, key)
+			}
+			changed = true
+			log.Printf("config: %s:%d: invalid boolean configuration value for %s; falling through to lower layer", current.file, current.line, key)
+		}
+		if !changed {
+			break
+		}
+	}
 	data, err = yaml.Marshal(&primaryDoc)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("%s: marshal merged configuration: %w", path, err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("%s: marshal merged configuration: %w", path, err)
 	}
 	var mergedDoc yaml.Node
 	if err := yaml.Unmarshal(data, &mergedDoc); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("%s: inspect merged configuration: %w", path, err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("%s: inspect merged configuration: %w", path, err)
 	}
 	lineKeys := make(map[int]string)
 	if len(mergedDoc.Content) > 0 {
 		collectConfigLineKeys(mergedDoc.Content[0], "", lineKeys)
 	}
-	return data, winners, lineKeys, locations, nil
+	return data, winners, lineKeys, locations, values, nil
 }
 
 func isUnparseableSecretsError(err error) bool {
@@ -1063,7 +1226,7 @@ func isSecretConfigNamespace(key string) bool {
 }
 
 func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
-	merged, winners, lineKeys, locations, err := mergeYAMLForConfigFile(path, data)
+	merged, winners, lineKeys, locations, sourceValues, err := mergeYAMLForConfigFile(path, data)
 	if err != nil {
 		return nil, err
 	}
@@ -1102,10 +1265,23 @@ func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
 			if sourceLine == 0 {
 				sourceLine = line
 			}
-			if !removeLegacyNode(rootDoc.Content[0], key) {
+			fallback, hasFallback := configSourceFallback(sourceValues[key], location)
+			var fallbackNode *yaml.Node
+			if hasFallback {
+				fallbackNode = fallback.node
+			}
+			if !setConfigYAMLNode(rootDoc.Content[0], key, fallbackNode) {
 				return nil, fmt.Errorf("%s:%d: key %s: %s", source, sourceLine, key, detail)
 			}
-			slog.Warn("invalid configuration value; using default", "file", source, "line", sourceLine, "key", key, "error", detail)
+			if hasFallback {
+				locations[key] = fallback.location
+				winners[key] = fallback.location.file
+				slog.Warn("invalid configuration value ignored; falling through to the next layer", "file", source, "line", sourceLine, "key", key, "fallback_file", fallback.location.file, "error", detail)
+			} else {
+				delete(locations, key)
+				delete(winners, key)
+				slog.Warn("invalid configuration value ignored; using the built-in default", "file", source, "line", sourceLine, "key", key, "error", detail)
+			}
 			removed[key] = true
 		}
 		if len(removed) == 0 {
@@ -1131,6 +1307,7 @@ func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
 		cfg.Server.Update.Branch = cfg.Server.UpdateBranch
 	}
 	cfg.sourceLocations = locations
+	cfg.sourceValues = sourceValues
 	var mergedDoc yaml.Node
 	if err := yaml.Unmarshal(merged, &mergedDoc); err == nil && len(mergedDoc.Content) > 0 {
 		resolveDatabaseDriverFromURL(cfg, mergedDoc.Content[0])
