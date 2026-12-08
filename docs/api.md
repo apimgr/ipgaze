@@ -32,7 +32,6 @@ automatic header order, pinning, and chain-walk behavior.
 | `GET https://ifcfg.us/asn` | Autonomous system number |
 | `GET https://ifcfg.us/asn-org` | Autonomous system organization |
 | `GET https://ifcfg.us/{ip}` | Lookup the supplied IPv4 or IPv6 address |
-| `GET https://ifcfg.us/port/{port}` | Check TCP reachability for a port |
 
 GeoIP is always active, while unavailable database data is omitted and lookup
 continues fail-open. IPGaze has no public content records, so GeoIP content

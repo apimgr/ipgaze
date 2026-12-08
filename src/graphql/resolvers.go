@@ -40,13 +40,13 @@ type Deps struct {
 	// ClientIP extracts the caller's IP from an incoming HTTP request.
 	// allowOverride mirrors REST semantics: true permits the "?ip=" query
 	// override (used by myIP, matching /json); false requires the detected
-	// connection IP (used by checkPort, matching /port/{port}).
+	// connection IP (used by checkPort, matching /api/v1/port/{port}).
 	ClientIP func(r *http.Request, allowOverride bool) (net.IP, error)
 	// LookupIP resolves GeoIP/ASN/hostname/threat info for ip; shared with
 	// REST /json and /{ip}.
 	LookupIP     func(ip net.IP) (model.IPLookupResponse, error)
 	FilterLookup func(r *http.Request, response model.IPLookupResponse) model.IPLookupResponse
-	// CheckPort attempts a live TCP connection check; shared with REST /port/{port}.
+	// CheckPort attempts a live TCP connection check; shared with REST /api/v1/port/{port}.
 	CheckPort func(ip net.IP, port uint64) (bool, error)
 	// Health returns the same model.HealthResponse the REST health endpoints
 	// render, so the GraphQL health query is functionally equivalent to REST
@@ -195,7 +195,7 @@ func resolveLookupIP(p gql.ResolveParams) (interface{}, error) {
 }
 
 // resolveCheckPort resolves the checkPort query — a live TCP reachability check
-// against the caller's own IP, matching REST /port/{port}.
+// against the caller's own IP, matching REST /api/v1/port/{port}.
 func resolveCheckPort(p gql.ResolveParams) (interface{}, error) {
 	if resolverDeps.CheckPort == nil || resolverDeps.ClientIP == nil {
 		return nil, errors.New("checkPort is unavailable: GraphQL server dependencies are not configured")

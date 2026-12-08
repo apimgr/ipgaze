@@ -370,7 +370,7 @@ func LLMRouteDefinitions() []RouteDefinition {
 			continue
 		}
 		apiRoute := strings.HasPrefix(route.Path, "/api/") || route.Path == "/mcp"
-		echoipRoute := route.tagSlug == "ip_lookup" || route.tagSlug == "geoip" || route.tagSlug == "port_check"
+		echoipRoute := route.tagSlug == "ip_lookup" || route.tagSlug == "geoip"
 		discoveryPage := route.Path == "/server/healthz" || route.Path == "/server/about"
 		if apiRoute || route.Kind == "compatibility" || echoipRoute || discoveryPage {
 			definitions = append(definitions, route)
@@ -562,7 +562,6 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{Kind: "compatibility", path: "/asn.txt", method: "get", id: "asn_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("AS15169"), Handler: h.ASNTxtRoot},
 		{Kind: "compatibility", path: "/asn-org", method: "get", id: "asn_org", tagSlug: "geoip", okSlug: "text_value", content: textPlain("Google LLC"), Handler: h.ASNOrgRoot},
 		{Kind: "compatibility", path: "/asn-org.txt", method: "get", id: "asn_org_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("Google LLC"), Handler: h.ASNOrgTxtRoot},
-		{path: "/port/{port}", runtimePath: "/port/*", method: "get", id: "port_check", tagSlug: "port_check", params: []Parameter{param(lang, "port", "path", "port_path", true, intSchema())}, okSlug: "port_check", content: jsonRef("PortResponse"), errs: []apiErr{{"400", "invalid_port"}}, Handler: h.PortRoot},
 
 		{path: "/server/healthz", method: "get", id: "healthz", tagSlug: "system", okSlug: "health", content: negotiatedHealth(), errs: []apiErr{{"503", "unavailable"}}, Handler: h.ServerHealth},
 		{path: "/healthz", method: "get", id: "healthz_root", tagSlug: "system", okSlug: "health", content: negotiatedHealth(), errs: []apiErr{{"503", "unavailable"}}, Handler: h.ServerHealthRoot},

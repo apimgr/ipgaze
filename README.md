@@ -308,9 +308,10 @@ The CLI checks server candidates with `/api/autodiscover` and accepts only an `o
 
 The token resolves through `--token`, `--token-file`, `IPGAZE_TOKEN`, and `cli.yml`.
 
-The CLI uses ipgaze's public lookup API without a token. A token is needed for
-MCP access or protected server operations: owner or linked tokens identify the
-caller, while the operator token authorizes operator-only operations.
+The CLI uses ipgaze's public lookup API without a token. Port reachability
+checks use `GET /api/v1/port/{port}`. A token is needed for MCP access or
+protected server operations: owner or linked tokens identify the caller, while
+the operator token authorizes operator-only operations.
 On `/server/preferences/tokens`, an operator can restore `server.token` into
 the HttpOnly owner cookie and manage scoped linked tokens for the system owner.
 The operator primary remains masked and cannot be revealed, rotated, or revoked

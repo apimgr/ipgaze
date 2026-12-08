@@ -333,7 +333,7 @@ func TestLLMsTxtHandler(t *testing.T) {
 	if !strings.Contains(body, "GET /api/v1/ip/{ip}") {
 		t.Errorf("body missing generated IP lookup API endpoint: %q", body)
 	}
-	for _, endpoint := range []string{"GET /", "GET /{ip}", "GET /country", "GET /port/{port}", "GET /api/graphql", "GET /server/healthz", "GET /server/about"} {
+	for _, endpoint := range []string{"GET /", "GET /{ip}", "GET /country", "GET /api/v1/port/{port}", "GET /api/graphql", "GET /server/healthz", "GET /server/about"} {
 		if !strings.Contains(body, endpoint) {
 			t.Errorf("body missing generated public endpoint %q: %q", endpoint, body)
 		}

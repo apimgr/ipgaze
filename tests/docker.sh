@@ -395,7 +395,7 @@ __check 'CLI user-agent gets plain text' sh -c '
 ' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 
 echo '=== Project lookup routes from IDEA.md ==='
-for route in / /json /ip /8.8.8.8 /port/80 /api/v1 /api/v1/homepage /api/v1/json /api/v1/ip \
+for route in / /json /ip /8.8.8.8 /api/v1 /api/v1/homepage /api/v1/json /api/v1/ip \
 	/api/v1/ip/8.8.8.8 /api/v1/port/80; do
 	__check "GET $route" __expect_status 200 "$DOCKER_TEST_URL$route"
 done

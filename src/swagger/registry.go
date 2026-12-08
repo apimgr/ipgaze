@@ -61,7 +61,7 @@ type APIHandlers struct {
 	Robots, Sitemap, AtomFeed, RSSFeed, Favicon                                                                       http.HandlerFunc
 	SecurityTxt, PGPKey, LLMsTxt, WellKnownLLMsTxt                                                                    http.HandlerFunc
 	Manifest, ServiceWorker, Locales                                                                                  http.HandlerFunc
-	Root, JSONRoot, IPRoot, IPTxtRoot, IPLookupRoot, PortRoot                                                         http.HandlerFunc
+	Root, JSONRoot, IPRoot, IPTxtRoot, IPLookupRoot                                                                   http.HandlerFunc
 	CountryRoot, CountryTxtRoot, CountryISORoot, CountryISOTxtRoot                                                    http.HandlerFunc
 	CityRoot, CityTxtRoot, CoordinatesRoot, CoordinatesTxtRoot                                                        http.HandlerFunc
 	ASNRoot, ASNTxtRoot, ASNOrgRoot, ASNOrgTxtRoot                                                                    http.HandlerFunc

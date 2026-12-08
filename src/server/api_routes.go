@@ -197,7 +197,6 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 	handlers.Coordinates = geoIPRoute(s.APIV1CoordinatesHandler)
 	handlers.ASNOrg = geoIPRoute(s.APIV1ASNOrgHandler)
 	if s.LookupPort != nil {
-		handlers.PortRoot = appHandlerToHTTP(s.PortHandler)
 		handlers.PortCheck = appHandlerToHTTP(s.PortHandler)
 	}
 	var registry swagger.Registry

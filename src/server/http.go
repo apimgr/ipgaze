@@ -838,12 +838,12 @@ func (s *Server) LookupIP(ip net.IP) (model.IPLookupResponse, error) {
 // RequestIP extracts the caller's IP from r the same way REST handlers do.
 // allowOverride permits the "?ip=" query parameter override (used by /json,
 // GraphQL myIP); pass false to require the detected connection IP (used by
-// /port/{port}, GraphQL checkPort).
+// /api/v1/port/{port}, GraphQL checkPort).
 func (s *Server) RequestIP(r *http.Request, allowOverride bool) (net.IP, error) {
 	return ipFromRequestWithResolver(r, allowOverride, s.getTrust())
 }
 
-// CheckPort attempts a live TCP connection to ip:port, matching /port/{port}.
+// CheckPort attempts a live TCP connection to ip:port, matching /api/v1/port/{port}.
 // Returns an error only when port lookups are not enabled on this server;
 // an unreachable port is reported as reachable=false with a nil error.
 func (s *Server) CheckPort(ip net.IP, port uint64) (bool, error) {
@@ -990,20 +990,13 @@ func (s *Server) JSONHandler(w http.ResponseWriter, r *http.Request) *appError {
 }
 
 // PortHandler probes a TCP port on the requester's address and writes the
-// reachability result as JSON.
+// result in the standard API success envelope.
 func (s *Server) PortHandler(w http.ResponseWriter, r *http.Request) *appError {
 	response, err := s.newPortResponse(r)
 	if err != nil {
 		return badRequest(err).WithMessage(i18n.T(r.Context(), "errors.bad_request")).AsJSON()
 	}
-	b, err := json.MarshalIndent(response, "", "  ")
-	if err != nil {
-		return internalServerError(err).AsJSON()
-	}
-	w.Header().Set("Content-Type", jsonMediaType)
-	// Write errors are unrecoverable once headers are sent; log is not actionable here.
-	w.Write(b)            //nolint:errcheck
-	w.Write([]byte("\n")) //nolint:errcheck
+	handler.SendAPIResponseOK(w, response, nil)
 	return nil
 }
 

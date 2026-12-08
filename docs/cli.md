@@ -92,8 +92,9 @@ Only `-h` (help) and `-v` (version) have short forms.
 | `--update [CMD]` | Check/perform updates (`--update --help` for details) | - |
 | `--shell --help` | Show shell integration help | - |
 
-Reverse DNS hostname lookup and port reachability testing (`/port/{port}`)
-are server features. Port reachability testing is always enabled.
+Reverse DNS hostname lookup and port reachability testing
+(`/api/v1/port/{port}`) are server features. Port reachability testing is
+always enabled.
 
 ### Examples
 

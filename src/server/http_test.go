@@ -579,12 +579,12 @@ func TestJSONHandlers(t *testing.T) {
 		out    string
 		status int
 	}{
-		{s.URL + "/port/foo", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
-		{s.URL + "/port/0", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
-		{s.URL + "/port/65537", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
-		{s.URL + "/port/31337", "{\n  \"ip\": \"127.0.0.1\",\n  \"port\": 31337,\n  \"reachable\": true\n}\n", 200},
-		{s.URL + "/port/80", "{\n  \"ip\": \"127.0.0.1\",\n  \"port\": 80,\n  \"reachable\": true\n}\n", 200},            // checking that our test server is reachable on port 80
-		{s.URL + "/port/80?ip=1.3.3.7", "{\n  \"ip\": \"127.0.0.1\",\n  \"port\": 80,\n  \"reachable\": true\n}\n", 200}, // ensuring that the "ip" parameter is not usable to check remote host ports
+		{s.URL + "/api/v1/port/foo", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
+		{s.URL + "/api/v1/port/0", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
+		{s.URL + "/api/v1/port/65537", "{\n  \"ok\": false,\n  \"error\": \"BAD_REQUEST\",\n  \"message\": \"Invalid request format\"\n}\n", 400},
+		{s.URL + "/api/v1/port/31337", "{\n  \"ok\": true,\n  \"data\": {\n    \"ip\": \"127.0.0.1\",\n    \"port\": 31337,\n    \"reachable\": true\n  }\n}\n", 200},
+		{s.URL + "/api/v1/port/80", "{\n  \"ok\": true,\n  \"data\": {\n    \"ip\": \"127.0.0.1\",\n    \"port\": 80,\n    \"reachable\": true\n  }\n}\n", 200},
+		{s.URL + "/api/v1/port/80?ip=1.3.3.7", "{\n  \"ok\": true,\n  \"data\": {\n    \"ip\": \"127.0.0.1\",\n    \"port\": 80,\n    \"reachable\": true\n  }\n}\n", 200},
 		{s.URL + "/foo", "{\n  \"ok\": false,\n  \"error\": \"NOT_FOUND\",\n  \"message\": \"Not found\"\n}\n", 404},
 	}
 

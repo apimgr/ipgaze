@@ -324,7 +324,7 @@ func TestGenerateSpec_RequiredPaths(t *testing.T) {
 			t.Errorf("missing path %q in spec", path)
 		}
 	}
-	for _, path := range []string{"/", "/server/healthz", "/json", "/ip", "/{ip}", "/country", "/port/{port}"} {
+	for _, path := range []string{"/", "/server/healthz", "/json", "/ip", "/{ip}", "/country"} {
 		if _, ok := spec.Paths[path]; ok {
 			t.Errorf("page route %q must not be in the OpenAPI spec", path)
 		}
