@@ -1332,6 +1332,8 @@
   },
   "healthz": {
     "page_title": "健康状态",
+    "version_build_heading": "版本和构建信息",
+    "geoip_always_active": "GeoIP 始终处于启用状态",
     "degraded_performance": "性能下降",
     "reason_server_token_invalid": "管理员令牌无效。",
     "reason_secrets_unreadable": "无法读取密钥文件。",

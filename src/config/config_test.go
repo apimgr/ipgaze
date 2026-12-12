@@ -2330,6 +2330,7 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 		{name: "duplicate", body: "server:\n  port: 1\n  port: 2\n", want: "18080"},
 		{name: "invalid port", body: "server:\n  port: 0\n", want: "18080"},
 		{name: "type", body: "server:\n  rate_limit:\n    global_burst: []\n", want: "321"},
+		{name: "empty compression types", body: "server:\n  compression:\n    types: []\n", want: "application/json"},
 		{name: "invalid range", body: "server:\n  compression:\n    level: 99\n", want: "7"},
 		{name: "invalid boolean", body: "server:\n  metrics:\n    enabled: invalid\n", want: "true"},
 		{name: "empty boolean", body: "server:\n  metrics:\n    enabled: \"\"\n", want: "true"},
@@ -2337,7 +2338,7 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "server.yml")
-			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  rate_limit:\n    global_burst: 321\n  compression:\n    level: 7\n  metrics:\n    enabled: true\n"
+			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  rate_limit:\n    global_burst: 321\n  compression:\n    level: 7\n    types: [text/plain, application/json]\n  metrics:\n    enabled: true\n"
 			if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -2369,6 +2370,10 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 			case "invalid range":
 				if strconv.Itoa(cfg.Server.Compression.Level) != test.want {
 					t.Errorf("compression level = %d, want lower-layer %s", cfg.Server.Compression.Level, test.want)
+				}
+			case "empty compression types":
+				if len(cfg.Server.Compression.Types) != 2 || cfg.Server.Compression.Types[1] != test.want {
+					t.Errorf("compression types = %v, want lower-layer list ending in %q", cfg.Server.Compression.Types, test.want)
 				}
 			case "invalid boolean", "empty boolean":
 				if strconv.FormatBool(cfg.Server.Metrics.Enabled) != test.want {

@@ -437,6 +437,14 @@ func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 	if !strings.Contains(html.Body.String(), "operator token") {
 		t.Fatalf("HTML omitted localized degraded reason: %s", html.Body.String())
 	}
+	if !strings.Contains(html.Body.String(), "<title>Health Status</title>") || !strings.Contains(html.Body.String(), `<h1 class="page-title">Health Status</h1>`) {
+		t.Fatalf("HTML health title should use one complete translation: %s", html.Body.String())
+	}
+	for _, phrase := range []string{"Version and build information", "GeoIP is always active"} {
+		if !strings.Contains(html.Body.String(), phrase) {
+			t.Errorf("HTML fallback omitted complete translated phrase %q", phrase)
+		}
+	}
 }
 
 func TestBuildHealthResponse_WithTor(t *testing.T) {
@@ -728,7 +736,7 @@ func TestHealthzHandler_HTMLMaintenanceUsesHumanValues(t *testing.T) {
 		"January 02, 2026 at 03:04:05 UTC",
 		`badge-debug">Debug</span>`,
 		"SQLite (Local)",
-		"GeoIP (Always active)",
+		"GeoIP is always active",
 		"Cache fallback: Disabled",
 	} {
 		if !strings.Contains(body, want) {

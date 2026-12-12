@@ -885,6 +885,14 @@ func TestAccessibility(t *testing.T) {
 					handler.MCPHelpResponse
 				}{PageData: testPageData(), MCPHelpResponse: handler.MCPHelpResponse{URL: "https://example.com/api/v1/server/mcp"}}
 			}
+			if page == "contact.tmpl" {
+				contactData := testPageData()
+				contactData.CSRFToken = "test-csrf-token"
+				contactData.ContactFormToken = "test-form-token"
+				contactData.ContactForm.Type = "abuse"
+				contactData.ContactChooser = false
+				data = contactData
+			}
 			if page == "preferences_tokens.tmpl" {
 				data = handler.OwnerTokensPageData{
 					PageData:     testPageData(),
@@ -925,6 +933,66 @@ func TestAccessibility(t *testing.T) {
 				assertLayoutStructure(t, page, rec.Body.String())
 			}
 			assertPageConformance(t, page, rec.Body.String())
+			if page == "healthz.tmpl" {
+				body := rec.Body.String()
+				for _, marker := range []string{
+					`<title>Health Status</title>`,
+					`<h1 class="page-title">Health Status</h1>`,
+					`<h2 id="healthz-version-heading">Version and build information</h2>`,
+					`GeoIP is always active`,
+				} {
+					if !strings.Contains(body, marker) {
+						t.Errorf("healthz.tmpl: missing complete translated heading %q", marker)
+					}
+				}
+				if strings.Contains(body, ` — Health Status`) || strings.Contains(body, ` - Health Status`) {
+					t.Error("healthz.tmpl: page title must not concatenate translated fragments")
+				}
+			}
+			if page == "contact.tmpl" {
+				body := rec.Body.String()
+				for _, marker := range []string{
+					`<span aria-hidden="true">*</span><span aria-hidden="true"> (required)</span><span class="visually-hidden">(required)</span>`,
+					`id="name" name="name" class="input" autocomplete="name" maxlength="100" value="" required aria-required="true"`,
+					`id="email" name="email" class="input" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" maxlength="254" value="" required aria-required="true"`,
+					`id="reason" name="reason" class="input" required aria-required="true"`,
+				} {
+					if !strings.Contains(body, marker) {
+						t.Errorf("contact.tmpl: missing accessible required-field marker %q", marker)
+					}
+				}
+				if strings.Contains(body, `contact.required`) || strings.Contains(body, `contact.optional`) {
+					t.Error("contact.tmpl: raw required/optional labels must not leak into rendered text")
+				}
+				securityData := testPageData()
+				securityData.CSRFToken = "test-csrf-token"
+				securityData.ContactFormToken = "test-form-token"
+				securityData.ContactForm.Type = "security"
+				securityData.SecurityID = "test-security-id"
+				securityData.ContactForm.CreditPreference = "real_name"
+				securityRec := httptest.NewRecorder()
+				if err := render(securityRec, httptest.NewRequest(http.MethodGet, "/server/contact?type=security", nil), page, securityData); err != nil {
+					t.Fatalf("render %s security form: %v", page, err)
+				}
+				securityBody := securityRec.Body.String()
+				for _, marker := range []string{
+					`Credit handle <span>(optional)</span>`,
+					`Request CVE assignment <span>(optional)</span>`,
+					`id="credit-handle" name="credit_handle" class="input" maxlength="100" value=""`,
+				} {
+					if !strings.Contains(securityBody, marker) {
+						t.Errorf("contact.tmpl: missing optional-field cue %q", marker)
+					}
+				}
+				securityData.ContactForm.CreditPreference = "handle"
+				securityRec = httptest.NewRecorder()
+				if err := render(securityRec, httptest.NewRequest(http.MethodGet, "/server/contact?type=security", nil), page, securityData); err != nil {
+					t.Fatalf("render %s conditional required field: %v", page, err)
+				}
+				if !strings.Contains(securityRec.Body.String(), `id="credit-handle" name="credit_handle" class="input" maxlength="100" value="" required aria-required="true"`) {
+					t.Error("contact.tmpl: credit handle is not marked required when credit-by-handle is selected")
+				}
+			}
 			if page == "preferences_tokens.tmpl" {
 				body := rec.Body.String()
 				for _, marker := range []string{

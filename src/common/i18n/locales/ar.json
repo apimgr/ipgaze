@@ -1404,6 +1404,8 @@
   },
   "healthz": {
     "page_title": "حالة الصحة",
+    "version_build_heading": "الإصدار ومعلومات البناء",
+    "geoip_always_active": "GeoIP نشط دائمًا",
     "degraded_performance": "أداء متدهور",
     "reason_server_token_invalid": "رمز المشغّل غير صالح.",
     "reason_secrets_unreadable": "يتعذر قراءة ملف الأسرار.",

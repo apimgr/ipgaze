@@ -418,6 +418,9 @@ func sanitizeConfigYAMLNodeWithOverrides(node *yaml.Node, keyPath, path string, 
 			invalid[key.Value] = true
 			continue
 		}
+		if fullKey == "server.compression.types" && value.Kind == yaml.SequenceNode && len(value.Content) == 0 {
+			continue
+		}
 		if err := sanitizeConfigYAMLNodeWithOverrides(value, fullKey, path, overrides); err != nil {
 			return err
 		}

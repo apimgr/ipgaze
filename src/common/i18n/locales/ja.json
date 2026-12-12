@@ -1332,6 +1332,8 @@
   },
   "healthz": {
     "page_title": "ヘルスステータス",
+    "version_build_heading": "バージョンとビルド情報",
+    "geoip_always_active": "GeoIP は常に有効です",
     "degraded_performance": "パフォーマンス低下",
     "reason_server_token_invalid": "オペレータートークンが無効です。",
     "reason_secrets_unreadable": "シークレットファイルを読み取れません。",

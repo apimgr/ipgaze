@@ -1347,6 +1347,8 @@
   },
   "healthz": {
     "page_title": "Health Status",
+    "version_build_heading": "Version and build information",
+    "geoip_always_active": "GeoIP is always active",
     "degraded_performance": "Degraded Performance",
     "reason_server_token_invalid": "The operator token is invalid.",
     "reason_secrets_unreadable": "The secrets file cannot be read.",

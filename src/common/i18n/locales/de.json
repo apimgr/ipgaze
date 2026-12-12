@@ -1347,6 +1347,8 @@
   },
   "healthz": {
     "page_title": "Gesundheitsstatus",
+    "version_build_heading": "Version und Build-Informationen",
+    "geoip_always_active": "GeoIP ist immer aktiv",
     "degraded_performance": "Beeinträchtigte Leistung",
     "reason_server_token_invalid": "Das Betreiber-Token ist ungültig.",
     "reason_secrets_unreadable": "Die Geheimnisdatei ist nicht lesbar.",

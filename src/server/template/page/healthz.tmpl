@@ -1,9 +1,9 @@
 {{template "base" .}}
-{{define "title"}}{{.Health.Project.Name}} - {{t .Lang "healthz.page_title"}}{{end}}
+{{define "title"}}{{t .Lang "healthz.page_title"}}{{end}}
 {{define "extra_head"}}{{end}}
 {{define "content"}}
 <header class="page-header">
-  <h1 class="page-title">{{.Health.Project.Name}} — {{t .Lang "healthz.page_title"}}</h1>
+  <h1 class="page-title">{{t .Lang "healthz.page_title"}}</h1>
   <p class="page-lead">{{.Health.Project.Tagline}}</p>
   <p>{{.Health.Project.Description}}</p>
 </header>
@@ -40,7 +40,7 @@
 {{end}}
 
 <section class="section-card" aria-labelledby="healthz-version-heading">
-  <h2 id="healthz-version-heading">{{t .Lang "health.version"}} &amp; {{t .Lang "health.build"}}</h2>
+  <h2 id="healthz-version-heading">{{t .Lang "healthz.version_build_heading"}}</h2>
   <dl class="info-list">
     <dt>{{t .Lang "health.version"}}:</dt><dd><code>{{.Health.Version}}</code></dd>
     <dt>{{t .Lang "health.go_version"}}:</dt><dd><code>{{.Health.GoVersion}}</code></dd>
@@ -90,7 +90,7 @@
       {{end}}
     </li>
     {{end}}
-    <li class="feature-enabled">🌍 {{t .Lang "admin.geoip"}} ({{t .Lang "healthz.always_active"}})</li>
+    <li class="feature-enabled"><span aria-hidden="true">🌍</span> {{t .Lang "healthz.geoip_always_active"}}</li>
     <li>{{t .Lang "healthz.cache_fallback"}}: {{if .Health.Features.Cache.Fallback}}{{t .Lang "common.enabled"}}{{else}}{{t .Lang "common.disabled"}}{{end}}</li>
     {{if .Health.Features.Database}}<li>{{t .Lang "healthz.database_fallback"}}: {{if .Health.Features.Database.Fallback}}{{t .Lang "common.enabled"}}{{else}}{{t .Lang "common.disabled"}}{{end}}</li>{{end}}
   </ul>
