@@ -371,6 +371,12 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read component styles: %v", err)
 	}
+	if !strings.Contains(string(componentStyles), ".site-header {\n  display: flex;\n  box-sizing: border-box;\n  max-width: 100%;\n  flex-wrap: nowrap;\n  align-items: center;") {
+		t.Error("site header must stay on one row at every viewport")
+	}
+	if !strings.Contains(string(componentStyles), ".site-header-actions {\n  display: flex;\n  flex-wrap: nowrap;\n  align-items: center;") {
+		t.Error("site header actions must stay on one row at every viewport")
+	}
 	if !strings.Contains(string(componentStyles), ".site-footer p {\n  margin-block: var(--space-1);\n}") {
 		t.Error("public footer rows must use the compact spacing required by AI.md")
 	}

@@ -1225,7 +1225,7 @@ dialog.modal::backdrop,
   display: flex;
   box-sizing: border-box;
   max-width: 100%;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-4);
   min-height: var(--tap-target);
@@ -1291,6 +1291,7 @@ dialog.modal::backdrop,
 /* Preferences and theme actions remain visible at every viewport. */
 .site-header-actions {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-2);
   flex: 0 0 auto;
