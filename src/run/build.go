@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -11,12 +12,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
+	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
 	"gopkg.in/yaml.v3"
@@ -125,7 +128,7 @@ func BuildConfig() (*Config, error) {
 	if err := checkEarlyPIDFile(filepath.Join(dirs.Config, "server.yml"), dirs.PID, isServerStartupCommand(), runtime.GOOS, paths.IsRunningInContainer()); err != nil {
 		return nil, &ExitCodeError{Code: exGeneral, Err: err}
 	}
-	appConfig, err := config.LoadConfigFromFile(filepath.Join(dirs.Config, "server.yml"))
+	appConfig, err := config.LoadConfigFromFileWithOverrides(filepath.Join(dirs.Config, "server.yml"), shadowedConfigPaths()...)
 	if err != nil {
 		if !config.IsRecoverableConfigParseError(err) {
 			return nil, fmt.Errorf("load configuration: %w", err)
@@ -142,6 +145,59 @@ func BuildConfig() (*Config, error) {
 		BuildEpoch:   BuildEpoch,
 		OfficialSite: OfficialSite,
 	}, nil
+}
+
+func shadowedConfigPaths() []string {
+	flagSet := make(map[string]bool)
+	flag.CommandLine.Visit(func(item *flag.Flag) { flagSet[item.Name] = true })
+	return shadowedConfigPathsForFlags(flagSet)
+}
+
+func shadowedConfigPathsForFlags(flagSet map[string]bool) []string {
+	paths := make(map[string]struct{})
+	if strings.TrimSpace(os.Getenv("PORT")) != "" || (port != nil && strings.TrimSpace(*port) != "") {
+		paths["server.port"] = struct{}{}
+	}
+	if strings.TrimSpace(os.Getenv("LISTEN")) != "" || (address != nil && strings.TrimSpace(*address) != "") {
+		paths["server.address"] = struct{}{}
+	}
+	mode := ""
+	if envMode := strings.TrimSpace(os.Getenv("MODE")); envMode != "" {
+		if _, _, err := appmode.ParseModeWithDebugAlias(envMode); err == nil {
+			mode = envMode
+		}
+	}
+	if flagSet["mode"] && modeFlag != nil && strings.TrimSpace(*modeFlag) != "" {
+		paths["server.mode"] = struct{}{}
+	} else if mode != "" {
+		paths["server.mode"] = struct{}{}
+	}
+	if flagSet["i2p"] {
+		paths["server.i2p.enabled"] = struct{}{}
+	}
+	if flagSet["baseurl"] && baseurlFlag != nil {
+		if _, err := config.NormalizeBaseURLPath(*baseurlFlag); err == nil {
+			paths["server.baseurl"] = struct{}{}
+		}
+	}
+	if flagSet["daemon"] {
+		paths["server.daemonize"] = struct{}{}
+	}
+	result := make([]string, 0, len(paths))
+	for key := range paths {
+		result = append(result, key)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func applyBaseURLOverride(cfg *config.AppConfig, explicit bool, value string) {
+	if cfg == nil || !explicit {
+		return
+	}
+	if normalized, err := config.NormalizeBaseURLPath(value); err == nil {
+		cfg.Server.BaseURL = normalized
+	}
 }
 
 func warnMissingAdminEmail(cfg *config.AppConfig) {

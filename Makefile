@@ -63,7 +63,8 @@ GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
 
 # Resource limits for build containers
-DOCKER_MEM  ?= 4g
+# 8g leaves room for govulncheck while GOMEMLIMIT bounds the Go heap at 4 GiB.
+DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 DOCKER_CPU_SHARES ?= 256
 DOCKER_TIMEOUT ?= 3600
@@ -81,6 +82,7 @@ GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthchec
 	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
 	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
 	-e GOCACHE=/usr/local/share/go/cache \
+	-e GOMEMLIMIT=4GiB \
 	-e GOFLAGS=-buildvcs=false
 GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 GO_TEST_TIMEOUT ?= 30m

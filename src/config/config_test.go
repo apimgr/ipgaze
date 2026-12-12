@@ -2328,6 +2328,7 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 	}{
 		{name: "null", body: "server:\n  branding: null\n", want: "Lower layer"},
 		{name: "duplicate", body: "server:\n  port: 1\n  port: 2\n", want: "18080"},
+		{name: "invalid port", body: "server:\n  port: 0\n", want: "18080"},
 		{name: "type", body: "server:\n  rate_limit:\n    global_burst: []\n", want: "321"},
 		{name: "invalid range", body: "server:\n  compression:\n    level: 99\n", want: "7"},
 		{name: "invalid boolean", body: "server:\n  metrics:\n    enabled: invalid\n", want: "true"},
@@ -2357,7 +2358,7 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 				if cfg.Server.Branding.Title != test.want {
 					t.Errorf("branding title = %q, want lower-layer %q", cfg.Server.Branding.Title, test.want)
 				}
-			case "duplicate":
+			case "duplicate", "invalid port":
 				if cfg.Server.Port != test.want {
 					t.Errorf("port = %q, want lower-layer %q", cfg.Server.Port, test.want)
 				}
@@ -2440,6 +2441,70 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 			}
 		}
 	})
+}
+
+func TestParseMergedConfigOmitsPortValuesShadowedByRuntimeInputs(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		data string
+	}{
+		{name: "environment semantic invalid", data: "server:\n  port: 0\n"},
+		{name: "environment wrong type", data: "server:\n  port: []\n"},
+		{name: "CLI semantic invalid", data: "server:\n  port: 0\n"},
+		{name: "CLI wrong type", data: "server:\n  port: []\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "server.yml")
+			cfg, err := parseMergedConfigWithOverrides(path, []byte(test.data), map[string]struct{}{"server.port": {}})
+			if err != nil {
+				t.Fatalf("parseMergedConfigWithOverrides: %v", err)
+			}
+			if cfg.Server.Port != DefaultConfig().Server.Port {
+				t.Errorf("shadowed server.port = %q, want unused built-in value %q", cfg.Server.Port, DefaultConfig().Server.Port)
+			}
+			if _, exists := cfg.sourceLocations["server.port"]; exists {
+				t.Error("shadowed server.port retained a file source")
+			}
+		})
+	}
+}
+
+func TestValidateConfigKeepsEmptyServerPortForFirstStart(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Port = ""
+	cfg.sourceLocations = map[string]configSourceLocation{
+		"server.port": {file: "server.yml", line: 2},
+	}
+	validateConfig(cfg)
+	if cfg.Server.Port != "" {
+		t.Fatalf("empty server.port = %q, want preserved for first-start port selection", cfg.Server.Port)
+	}
+}
+
+func TestParseMergedConfigFallsThroughMoreThan256InvalidLayers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  port: 8123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < 257; index++ {
+		name := filepath.Join(dropinDir, fmt.Sprintf("%03d.yml", index))
+		if err := os.WriteFile(name, []byte("server:\n  port: []\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg, err := parseMergedConfig(path, []byte("server:\n  port: 8123\n"))
+	if err != nil {
+		t.Fatalf("parseMergedConfig: %v", err)
+	}
+	if cfg.Server.Port != "8123" {
+		t.Fatalf("server.port = %q, want lower-layer value 8123", cfg.Server.Port)
+	}
 }
 
 func TestLoadConfigPagesDropInDefaultsIncompleteContactCaptcha(t *testing.T) {

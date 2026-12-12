@@ -51,6 +51,7 @@ type AppConfig struct {
 	Output          OutputConfig                    `yaml:"output,omitempty"`
 	sourceLocations map[string]configSourceLocation `yaml:"-"`
 	sourceValues    map[string][]configSourceValue  `yaml:"-"`
+	sourceOverrides map[string]struct{}             `yaml:"-"`
 }
 
 type configSourceLocation struct {
@@ -2802,6 +2803,20 @@ GeoIP fields are returned when their local databases are available. Port checks 
 // LoadConfigFromFile loads and returns configuration from the given YAML path.
 // Creates a default config file at path if it does not exist.
 func LoadConfigFromFile(path string) (*AppConfig, error) {
+	return loadInitialConfigFromFile(path, nil)
+}
+
+// LoadConfigFromFileWithOverrides omits file values shadowed by higher-priority
+// process inputs before parsing and validation.
+func LoadConfigFromFileWithOverrides(path string, overridePaths ...string) (*AppConfig, error) {
+	overrides := make(map[string]struct{}, len(overridePaths))
+	for _, key := range overridePaths {
+		overrides[key] = struct{}{}
+	}
+	return loadInitialConfigFromFile(path, overrides)
+}
+
+func loadInitialConfigFromFile(path string, overrides map[string]struct{}) (*AppConfig, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	configurationMigrationDegraded.Store(false)
@@ -2838,7 +2853,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		data = migrateLegacyKeysMode(path, data, true, preserveDNSAliases)
 		migrateLegacyDropInKeys(path, preserveDNSAliases)
 		data = migrateConfiguredSecrets(path, data)
-		cfg, err = parseMergedConfig(path, data)
+		cfg, err = parseMergedConfigWithOverrides(path, data, overrides)
 		if err != nil {
 			return nil, err
 		}
@@ -2882,7 +2897,7 @@ func LoadConfigFromFile(path string) (*AppConfig, error) {
 		slog.Warn("configuration directory is read-only; automatic migration skipped for this start", "directory", filepath.Dir(path))
 	}
 
-	cfg, err := parseMergedConfig(path, data)
+	cfg, err := parseMergedConfigWithOverrides(path, data, overrides)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
@@ -3766,6 +3781,10 @@ func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
 
 func validateConfigValues(cfg *AppConfig) {
 	def := DefaultConfig()
+	if port := strings.TrimSpace(cfg.Server.Port); port != "" && !validServerPortSpec(port) {
+		warnConfigReplaced("server.port", cfg.Server.Port, def.Server.Port)
+		cfg.Server.Port = def.Server.Port
+	}
 	validateScheduleOverrides(&cfg.Server.Schedule.Tasks)
 	baseURL, baseURLErr := NormalizeBaseURLPath(cfg.Server.BaseURL)
 	if baseURLErr != nil {
@@ -4207,6 +4226,20 @@ func validateConfigValues(cfg *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+func validServerPortSpec(value string) bool {
+	ports := strings.Split(strings.TrimSpace(value), ",")
+	if len(ports) == 0 || len(ports) > 2 {
+		return false
+	}
+	for _, raw := range ports {
+		port, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || port < 1 || port > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 func validateGeoIPConfig(value *GeoIPConfig, defaults GeoIPConfig) {

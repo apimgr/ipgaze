@@ -22,12 +22,12 @@
 <section class="section-card" aria-labelledby="restore-owner-token">
   <h2 id="restore-owner-token">{{t .Lang "preferences.tokens_restore_heading"}}</h2>
   <p>{{t .Lang "preferences.tokens_restore_intro"}}</p>
-  {{if .RestoreError}}<p class="alert alert-error" role="alert">{{t .Lang "preferences.tokens_restore_invalid"}}</p>{{end}}
+  {{if .RestoreError}}<p class="alert alert-error" id="owner-primary-token-error" role="alert" aria-live="assertive">{{t .Lang "preferences.tokens_restore_invalid"}}</p>{{end}}
   <form method="POST" action="{{path "/server/preferences/token/restore"}}">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <div class="form-group">
       <label class="form-group-label" for="owner-primary-token">{{t .Lang "preferences.tokens_primary_label"}}</label>
-      <input class="input" id="owner-primary-token" name="token" type="text" autocomplete="off" required>
+      <input class="input" id="owner-primary-token" name="token" type="password" autocomplete="off" required{{if .RestoreError}} aria-invalid="true" aria-describedby="owner-primary-token-error"{{end}}>
     </div>
     <button class="btn btn-primary" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.tokens_restore_submit"}}</button>
   </form>
@@ -201,14 +201,14 @@
   <section class="section-card" id="revoke-primary-token" data-token-section="revoke" aria-labelledby="revoke-primary-heading">
     <h2 id="revoke-primary-heading">{{t .Lang "preferences.tokens_revoke_primary"}}</h2>
     <p>{{tf .Lang "preferences.tokens_revoke_primary_warning" "tokens" (printf "%d" .RevokeTokens) "resources" (printf "%d" .RevokeResources)}}</p>
-    {{if .RevokeInvalid}}<p class="alert alert-error" role="alert">{{t .Lang "preferences.tokens_revoke_primary_invalid"}}</p>{{end}}
+    {{if .RevokeInvalid}}<p class="alert alert-error" id="revoke-primary-confirm-error" role="alert" aria-live="assertive">{{t .Lang "preferences.tokens_revoke_primary_invalid"}}</p>{{end}}
     <button class="btn btn-danger" type="button" popovertarget="revoke-primary-confirm">{{t .Lang "preferences.tokens_revoke_primary_action"}}</button>
     <div id="revoke-primary-confirm" class="modal" popover>
       <form method="POST" action="{{path "/server/preferences/token/revoke"}}">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <div class="form-group">
           <label class="form-group-label" for="revoke-primary-confirm-input">{{tf .Lang "preferences.tokens_revoke_primary_confirm" "last4" .RevokeLast4}}</label>
-          <input class="input" id="revoke-primary-confirm-input" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required>
+          <input class="input" id="revoke-primary-confirm-input" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required{{if $.RevokeInvalid}} aria-invalid="true" aria-describedby="revoke-primary-confirm-error"{{end}}>
         </div>
         <button class="btn btn-danger" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.tokens_revoke_primary_action"}}</button>
       </form>

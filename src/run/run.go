@@ -839,12 +839,23 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// AI.md PART 12: once selected, the port persists in server.yml. Only the
 	// first run picks one at random; every later start reuses the saved value.
 	if !portWasConfigured && !schedulerRunInCLI {
-		cfg.Server.Port = serverPort
 		if saveErr := config.SetConfigValue(configDir, "server.port", serverPort); saveErr != nil {
 			log.Printf("Warning: Failed to persist selected port %s: %v", serverPort, saveErr)
 		} else {
 			log.Printf("Selected port %s and saved it to %s", serverPort, configPath)
 		}
+	}
+	if !schedulerRunInCLI {
+		cfg.Server.Port = serverPort
+	}
+	baseURLFlagExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "baseurl" {
+			baseURLFlagExplicit = true
+		}
+	})
+	if baseurlFlag != nil {
+		applyBaseURLOverride(cfg, baseURLFlagExplicit, *baseurlFlag)
 	}
 	netutil.ConfigureURLResolver(cfg)
 	netutil.WarnInvalidHostEnvironment(cfg)
@@ -2165,12 +2176,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.SetTorControl(torMgr)
 	srv.SetI2PStatus(i2pMgr)
 	srv.Mode = cfg.GetAppModeString()
-	baseURLFlagExplicit := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "baseurl" {
-			baseURLFlagExplicit = true
-		}
-	})
 	resolvedBaseURL := cfg.Server.BaseURL
 	if baseURLFlagExplicit {
 		resolvedBaseURL = *baseurlFlag

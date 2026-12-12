@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/apimgr/ipgaze/src/config"
 )
 
 func TestConfiguredDirectoriesResolveAppLinksBeforeStartup(t *testing.T) {
@@ -94,4 +96,69 @@ func TestConfiguredDirectoriesResolveAppLinksBeforeStartup(t *testing.T) {
 			t.Errorf("%s app path was replaced instead of preserved", name)
 		}
 	}
+}
+
+func TestShadowedConfigPathsIncludesEnvironmentAndCLIValues(t *testing.T) {
+	oldPort := port
+	port = new(string)
+	t.Cleanup(func() { port = oldPort })
+
+	t.Setenv("PORT", "8080")
+	if !containsConfigPath(shadowedConfigPaths(), "server.port") {
+		t.Fatal("PORT did not shadow server.port")
+	}
+	t.Setenv("PORT", "")
+	*port = "8081"
+	if !containsConfigPath(shadowedConfigPaths(), "server.port") {
+		t.Fatal("--port did not shadow server.port")
+	}
+}
+
+func TestExplicitFalseDaemonFlagShadowsConfig(t *testing.T) {
+	paths := shadowedConfigPathsForFlags(map[string]bool{"daemon": true})
+	if !containsConfigPath(paths, "server.daemonize") {
+		t.Fatal("explicit --daemon=false did not shadow server.daemonize")
+	}
+}
+
+func TestInvalidBaseURLFlagKeepsConfigFallback(t *testing.T) {
+	oldBaseURL := baseurlFlag
+	baseurlFlag = new(string)
+	t.Cleanup(func() { baseurlFlag = oldBaseURL })
+
+	*baseurlFlag = "/../invalid"
+	if containsConfigPath(shadowedConfigPathsForFlags(map[string]bool{"baseurl": true}), "server.baseurl") {
+		t.Fatal("invalid --baseurl shadowed the configured server.baseurl fallback")
+	}
+	*baseurlFlag = "/nested"
+	if !containsConfigPath(shadowedConfigPathsForFlags(map[string]bool{"baseurl": true}), "server.baseurl") {
+		t.Fatal("valid --baseurl did not shadow server.baseurl")
+	}
+}
+
+func TestApplyBaseURLOverrideUsesValidatedRuntimeValue(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.BaseURL = "/configured"
+	applyBaseURLOverride(cfg, true, "/runtime")
+	if cfg.Server.BaseURL != "/runtime" {
+		t.Fatalf("effective server.baseurl = %q, want /runtime", cfg.Server.BaseURL)
+	}
+
+	applyBaseURLOverride(cfg, false, "/ignored")
+	if cfg.Server.BaseURL != "/runtime" {
+		t.Fatalf("implicit baseurl flag changed server.baseurl to %q", cfg.Server.BaseURL)
+	}
+	applyBaseURLOverride(cfg, true, "/../invalid")
+	if cfg.Server.BaseURL != "/runtime" {
+		t.Fatalf("invalid baseurl flag changed server.baseurl to %q", cfg.Server.BaseURL)
+	}
+}
+
+func containsConfigPath(paths []string, expected string) bool {
+	for _, path := range paths {
+		if path == expected {
+			return true
+		}
+	}
+	return false
 }

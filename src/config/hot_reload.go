@@ -135,6 +135,12 @@ func loadConfigFromFileForReload(path string) (*AppConfig, error) {
 }
 
 func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig, error) {
+	mu.RLock()
+	var overrides map[string]struct{}
+	if current != nil {
+		overrides = current.sourceOverrides
+	}
+	mu.RUnlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -144,7 +150,7 @@ func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig,
 		return nil, err
 	}
 	for _, dropin := range dropins {
-		source, readErr := readConfigDropIn(dropin)
+		source, readErr := readConfigDropInModeWithOverrides(dropin, false, overrides)
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -152,7 +158,7 @@ func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig,
 			return nil, fmt.Errorf("configuration drop-in %s is invalid; retaining last good configuration", dropin)
 		}
 	}
-	cfg, err := parseMergedConfig(path, data)
+	cfg, err := parseMergedConfigWithOverrides(path, data, overrides)
 	if err != nil {
 		return nil, err
 	}

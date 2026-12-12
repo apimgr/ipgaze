@@ -142,6 +142,10 @@ func readConfigSource(path string) (configSource, error) {
 }
 
 func readConfigSourceMode(path string, migrateLegacy, preserveDNSAliases bool) (configSource, error) {
+	return readConfigSourceModeWithOverrides(path, migrateLegacy, preserveDNSAliases, nil)
+}
+
+func readConfigSourceModeWithOverrides(path string, migrateLegacy, preserveDNSAliases bool, overrides map[string]struct{}) (configSource, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return configSource{}, fmt.Errorf("%s: stat configuration: %w", path, err)
@@ -166,8 +170,8 @@ func readConfigSourceMode(path string, migrateLegacy, preserveDNSAliases bool) (
 	if len(doc.Content) == 0 {
 		return configSource{path: path, node: &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}}, nil
 	}
-	invalidValue := configYAMLHasInvalidValue(doc.Content[0])
-	if err := sanitizeConfigYAMLNode(doc.Content[0], "", path); err != nil {
+	invalidValue := configYAMLHasInvalidValueWithOverrides(doc.Content[0], "", overrides)
+	if err := sanitizeConfigYAMLNodeWithOverrides(doc.Content[0], "", path, overrides); err != nil {
 		return configSource{}, invalidConfigSourceError{err: err}
 	}
 	if err := validateConfigYAMLNode(doc.Content[0], "", path); err != nil {
@@ -180,18 +184,25 @@ func readConfigSourceMode(path string, migrateLegacy, preserveDNSAliases bool) (
 	return configSource{path: path, node: &doc, invalidValue: invalidValue}, nil
 }
 
-func configYAMLHasInvalidValue(node *yaml.Node) bool {
+func configYAMLHasInvalidValueWithOverrides(node *yaml.Node, prefix string, overrides map[string]struct{}) bool {
 	if node.Kind == yaml.MappingNode {
 		seen := make(map[string]struct{}, len(node.Content)/2)
 		for index := 0; index+1 < len(node.Content); index += 2 {
 			key, value := node.Content[index], node.Content[index+1]
+			path := key.Value
+			if prefix != "" {
+				path = prefix + "." + key.Value
+			}
+			if _, shadowed := overrides[path]; shadowed {
+				continue
+			}
 			if key.Kind == yaml.ScalarNode {
 				if _, exists := seen[key.Value]; exists {
 					return true
 				}
 				seen[key.Value] = struct{}{}
 			}
-			if configYAMLHasInvalidValue(value) {
+			if configYAMLHasInvalidValueWithOverrides(value, path, overrides) {
 				return true
 			}
 		}
@@ -201,7 +212,7 @@ func configYAMLHasInvalidValue(node *yaml.Node) bool {
 		return true
 	}
 	for _, child := range node.Content {
-		if configYAMLHasInvalidValue(child) {
+		if configYAMLHasInvalidValueWithOverrides(child, prefix, overrides) {
 			return true
 		}
 	}
@@ -213,7 +224,11 @@ func readConfigDropIn(path string) (configSource, error) {
 }
 
 func readConfigDropInMode(path string, preserveDNSAliases bool) (configSource, error) {
-	source, err := readConfigSourceMode(path, true, preserveDNSAliases)
+	return readConfigDropInModeWithOverrides(path, preserveDNSAliases, nil)
+}
+
+func readConfigDropInModeWithOverrides(path string, preserveDNSAliases bool, overrides map[string]struct{}) (configSource, error) {
+	source, err := readConfigSourceModeWithOverrides(path, true, preserveDNSAliases, overrides)
 	if err == nil {
 		return source, nil
 	}
@@ -356,10 +371,10 @@ func configYAMLFieldTypes(valueType reflect.Type) map[string]reflect.Type {
 	return fields
 }
 
-func sanitizeConfigYAMLNode(node *yaml.Node, keyPath, path string) error {
+func sanitizeConfigYAMLNodeWithOverrides(node *yaml.Node, keyPath, path string, overrides map[string]struct{}) error {
 	if node.Kind != yaml.MappingNode {
 		for _, child := range node.Content {
-			if err := sanitizeConfigYAMLNode(child, keyPath, path); err != nil {
+			if err := sanitizeConfigYAMLNodeWithOverrides(child, keyPath, path, overrides); err != nil {
 				return err
 			}
 		}
@@ -378,9 +393,12 @@ func sanitizeConfigYAMLNode(node *yaml.Node, keyPath, path string) error {
 		if keyPath != "" {
 			fullKey = keyPath + "." + key.Value
 		}
+		_, shadowed := overrides[fullKey]
 		if seen[key.Value] {
 			if !invalid[key.Value] {
-				slog.Warn("duplicate configuration key ignored; lower layer or built-in default applies", "file", path, "line", key.Line, "key", fullKey)
+				if !shadowed {
+					slog.Warn("duplicate configuration key ignored; lower layer or built-in default applies", "file", path, "line", key.Line, "key", fullKey)
+				}
 				for index := 0; index+1 < len(cleaned); index += 2 {
 					if cleaned[index].Value == key.Value {
 						cleaned = append(cleaned[:index], cleaned[index+2:]...)
@@ -392,12 +410,15 @@ func sanitizeConfigYAMLNode(node *yaml.Node, keyPath, path string) error {
 			continue
 		}
 		seen[key.Value] = true
+		if shadowed {
+			continue
+		}
 		if value.Tag == "!!null" {
 			slog.Warn("null configuration value ignored; lower layer or built-in default applies", "file", path, "line", value.Line, "key", fullKey)
 			invalid[key.Value] = true
 			continue
 		}
-		if err := sanitizeConfigYAMLNode(value, fullKey, path); err != nil {
+		if err := sanitizeConfigYAMLNodeWithOverrides(value, fullKey, path, overrides); err != nil {
 			return err
 		}
 		cleaned = append(cleaned, key, value)
@@ -944,7 +965,7 @@ func appendFingerprint(value *strings.Builder, part string) {
 	value.WriteByte(0)
 }
 
-func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, map[string][]configSourceValue, error) {
+func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[string]struct{}) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, map[string][]configSourceValue, error) {
 	secretsParseFailed.Store(false)
 	preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
 	if preserveDNSAliases {
@@ -959,7 +980,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 		primaryDoc.Kind = yaml.DocumentNode
 		primaryDoc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
 	}
-	if err := sanitizeConfigYAMLNode(primaryDoc.Content[0], "", path); err != nil {
+	if err := sanitizeConfigYAMLNodeWithOverrides(primaryDoc.Content[0], "", path, shadowed); err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
 	if err := validateConfigYAMLNode(primaryDoc.Content[0], "", path); err != nil {
@@ -979,7 +1000,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	collectConfigWinners(primaryDoc.Content[0], "", path, winners, locations)
 	var overrides []configOverride
 	for _, dropin := range dropins {
-		source, readErr := readConfigDropInMode(dropin, preserveDNSAliases)
+		source, readErr := readConfigDropInModeWithOverrides(dropin, preserveDNSAliases, shadowed)
 		if readErr != nil {
 			return nil, nil, nil, nil, nil, readErr
 		}
@@ -1016,7 +1037,7 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 					warnConfigReadOnlyOnce(secretPath, "secrets file permissions could not be repaired; using the existing safe mode")
 				}
 			}
-			secret, readErr := readConfigSource(secretPath)
+			secret, readErr := readConfigSourceModeWithOverrides(secretPath, false, false, shadowed)
 			if readErr != nil {
 				var invalid invalidConfigSourceError
 				if !errors.As(readErr, &invalid) || !isUnparseableSecretsError(readErr) {
@@ -1038,6 +1059,11 @@ func mergeYAMLForConfigFile(path string, data []byte) ([]byte, map[string]string
 	}
 	for _, override := range overrides {
 		slog.Debug("configuration drop-in overrides key", "key", override.key, "file", override.newSrc, "previous_file", override.oldSrc)
+	}
+	for key := range shadowed {
+		setConfigYAMLNode(primaryDoc.Content[0], key, nil)
+		delete(winners, key)
+		delete(locations, key)
 	}
 	values := make(map[string][]configSourceValue)
 	for _, source := range sources {
@@ -1226,19 +1252,23 @@ func isSecretConfigNamespace(key string) bool {
 }
 
 func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
-	merged, winners, lineKeys, locations, sourceValues, err := mergeYAMLForConfigFile(path, data)
+	return parseMergedConfigWithOverrides(path, data, nil)
+}
+
+func parseMergedConfigWithOverrides(path string, data []byte, overrides map[string]struct{}) (*AppConfig, error) {
+	merged, winners, lineKeys, locations, sourceValues, err := mergeYAMLForConfigFileWithOverrides(path, data, overrides)
 	if err != nil {
 		return nil, err
 	}
 	var cfg *AppConfig
-	for attempts := 0; ; attempts++ {
+	for {
 		cfg = DefaultConfig()
 		err = yaml.Unmarshal(merged, cfg)
 		if err == nil {
 			break
 		}
 		var typeErr *yaml.TypeError
-		if !errors.As(err, &typeErr) || attempts >= 256 {
+		if !errors.As(err, &typeErr) {
 			return nil, fmt.Errorf("%s: parse merged configuration: %w", path, err)
 		}
 		var rootDoc yaml.Node
@@ -1308,6 +1338,7 @@ func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
 	}
 	cfg.sourceLocations = locations
 	cfg.sourceValues = sourceValues
+	cfg.sourceOverrides = overrides
 	var mergedDoc yaml.Node
 	if err := yaml.Unmarshal(merged, &mergedDoc); err == nil && len(mergedDoc.Content) > 0 {
 		resolveDatabaseDriverFromURL(cfg, mergedDoc.Content[0])

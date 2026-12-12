@@ -886,7 +886,10 @@ func TestAccessibility(t *testing.T) {
 				}{PageData: testPageData(), MCPHelpResponse: handler.MCPHelpResponse{URL: "https://example.com/api/v1/server/mcp"}}
 			}
 			if page == "preferences_tokens.tmpl" {
-				data = handler.OwnerTokensPageData{PageData: testPageData()}
+				data = handler.OwnerTokensPageData{
+					PageData:     testPageData(),
+					RestoreError: true,
+				}
 			}
 			if page == "privacy.tmpl" {
 				pageData := testPageData()
@@ -922,6 +925,37 @@ func TestAccessibility(t *testing.T) {
 				assertLayoutStructure(t, page, rec.Body.String())
 			}
 			assertPageConformance(t, page, rec.Body.String())
+			if page == "preferences_tokens.tmpl" {
+				body := rec.Body.String()
+				for _, marker := range []string{
+					`id="owner-primary-token" name="token" type="password" autocomplete="off" required aria-invalid="true" aria-describedby="owner-primary-token-error"`,
+					`id="owner-primary-token-error" role="alert" aria-live="assertive"`,
+				} {
+					if !strings.Contains(body, marker) {
+						t.Errorf("preferences_tokens.tmpl: missing accessible error state marker %q", marker)
+					}
+				}
+				revokeData := handler.OwnerTokensPageData{
+					PageData:              testPageData(),
+					HasOwner:              true,
+					PrimaryMasked:         "own-••••1234",
+					RevokeInvalid:         true,
+					RevokeCountsAvailable: true,
+				}
+				revokeRec := httptest.NewRecorder()
+				if err := render(revokeRec, httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil), page, revokeData); err != nil {
+					t.Fatalf("render %s revoke error state: %v", page, err)
+				}
+				revokeBody := revokeRec.Body.String()
+				for _, marker := range []string{
+					`id="revoke-primary-confirm-input" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required aria-invalid="true" aria-describedby="revoke-primary-confirm-error"`,
+					`id="revoke-primary-confirm-error" role="alert" aria-live="assertive"`,
+				} {
+					if !strings.Contains(revokeBody, marker) {
+						t.Errorf("preferences_tokens.tmpl: missing accessible revoke error state marker %q", marker)
+					}
+				}
+			}
 			switch page {
 			case "help_mcp.tmpl":
 				assertBreadcrumbConformance(t, page, rec.Body.String(), "/server/help")
