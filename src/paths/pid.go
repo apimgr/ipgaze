@@ -17,6 +17,13 @@ var ErrPIDFileAlreadyRunning = errors.New("already running")
 // Returns (true, pid, nil) when the process is running and is our binary.
 // Returns (false, 0, err) on read errors.
 func CheckPIDFile(pidPath string) (bool, int, error) {
+	fileInfo, err := os.Lstat(pidPath)
+	if os.IsNotExist(err) {
+		return false, 0, nil
+	}
+	if err != nil {
+		return false, 0, fmt.Errorf("checking pid file: %w", err)
+	}
 	data, err := os.ReadFile(pidPath)
 	if os.IsNotExist(err) {
 		return false, 0, nil
@@ -28,7 +35,7 @@ func CheckPIDFile(pidPath string) (bool, int, error) {
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
 	if err != nil {
 		// Corrupt PID file — remove it and continue
-		if err := removeStalePIDFile(pidPath); err != nil {
+		if err := removeStalePIDFile(pidPath, fileInfo); err != nil {
 			return false, 0, fmt.Errorf("remove corrupt pid file: %w", err)
 		}
 		return false, 0, nil
@@ -36,7 +43,7 @@ func CheckPIDFile(pidPath string) (bool, int, error) {
 
 	if !isProcessRunning(pid) {
 		// Stale PID file — remove it
-		if err := removeStalePIDFile(pidPath); err != nil {
+		if err := removeStalePIDFile(pidPath, fileInfo); err != nil {
 			return false, 0, fmt.Errorf("remove stale pid file: %w", err)
 		}
 		return false, 0, nil
@@ -45,7 +52,7 @@ func CheckPIDFile(pidPath string) (bool, int, error) {
 	// Process exists — verify it is actually our binary (not PID reuse)
 	if !isOurProcess(pid) {
 		// PID was reused by another process — remove stale file
-		if err := removeStalePIDFile(pidPath); err != nil {
+		if err := removeStalePIDFile(pidPath, fileInfo); err != nil {
 			return false, 0, fmt.Errorf("remove stale pid file: %w", err)
 		}
 		return false, 0, nil
@@ -54,8 +61,18 @@ func CheckPIDFile(pidPath string) (bool, int, error) {
 	return true, pid, nil
 }
 
-func removeStalePIDFile(pidPath string) error {
-	err := os.Remove(pidPath)
+func removeStalePIDFile(pidPath string, observed os.FileInfo) error {
+	current, err := os.Lstat(pidPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if observed != nil && !os.SameFile(observed, current) {
+		return nil
+	}
+	err = os.Remove(pidPath)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -68,37 +85,36 @@ func removeStalePIDFile(pidPath string) error {
 // mandated by AI.md PART 8 for the locked-at-startup elevation state:
 // 0755 dir / 0644 file in system mode, 0700 dir / 0600 file in user mode.
 func WritePIDFile(pidPath string) error {
-	running, existingPID, err := CheckPIDFile(pidPath)
-	if err != nil {
-		return err
-	}
-	if running {
-		return fmt.Errorf("%w (pid %d)", ErrPIDFileAlreadyRunning, existingPID)
-	}
-
 	isRoot := isElevated()
-	if err := EnsureDir(dirOf(pidPath), isRoot); err != nil {
+	pidDir := dirOf(pidPath)
+	if err := EnsureDir(pidDir, isRoot); err != nil {
 		return fmt.Errorf("create pid dir: %w", err)
 	}
 
-	pid := os.Getpid()
-	file, err := os.OpenFile(pidPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePermFor(isRoot))
+	file, err := os.CreateTemp(pidDir, ".pid-*")
 	if err != nil {
-		if os.IsExist(err) {
-			// The winning creator may still be writing the PID. Do not inspect
-			// or remove that partial file; a later startup can clean it if stale.
-			return fmt.Errorf("%w", ErrPIDFileAlreadyRunning)
-		}
-		return fmt.Errorf("create pid file: %w", err)
+		return fmt.Errorf("create temporary pid file: %w", err)
 	}
-	if _, err := fmt.Fprintf(file, "%d\n", pid); err != nil {
+	tempPath := file.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := file.Chmod(filePermFor(isRoot)); err != nil {
 		_ = file.Close()
-		_ = os.Remove(pidPath)
-		return fmt.Errorf("write pid file: %w", err)
+		return fmt.Errorf("set pid file permissions: %w", err)
+	}
+	if _, err := fmt.Fprintf(file, "%d\n", os.Getpid()); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write temporary pid file: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		_ = os.Remove(pidPath)
-		return fmt.Errorf("close pid file: %w", err)
+		return fmt.Errorf("close temporary pid file: %w", err)
+	}
+	if err := os.Link(tempPath, pidPath); err != nil {
+		if os.IsExist(err) {
+			// The PID is published only after its complete contents are written.
+			// Never inspect or remove a path created by a concurrent startup.
+			return ErrPIDFileAlreadyRunning
+		}
+		return fmt.Errorf("publish pid file: %w", err)
 	}
 	return nil
 }

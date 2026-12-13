@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -80,6 +81,23 @@ func TestWritePIDFile_ConcurrentWritersAreExclusive(t *testing.T) {
 	}
 }
 
+func TestWritePIDFile_DoesNotReplacePartialWinner(t *testing.T) {
+	pidPath := filepath.Join(mkTempBase(t), "partial.pid")
+	if err := os.WriteFile(pidPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WritePIDFile(pidPath); !errors.Is(err, ErrPIDFileAlreadyRunning) {
+		t.Fatalf("WritePIDFile() error = %v, want already-running", err)
+	}
+	data, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("read existing PID file: %v", err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("existing partial PID file was replaced with %q", data)
+	}
+}
+
 func TestCheckPIDFile_NoFile(t *testing.T) {
 	base := mkTempBase(t)
 	pidPath := filepath.Join(base, "nonexistent.pid")
@@ -93,6 +111,38 @@ func TestCheckPIDFile_NoFile(t *testing.T) {
 	}
 	if pid != 0 {
 		t.Errorf("CheckPIDFile(nonexistent) pid = %d, want 0", pid)
+	}
+}
+
+func TestRemoveStalePIDFilePreservesReplacement(t *testing.T) {
+	base := mkTempBase(t)
+	pidPath := filepath.Join(base, "replace.pid")
+	if err := os.WriteFile(pidPath, []byte("2147483647\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := os.Lstat(pidPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(base, "replacement.pid")
+	if err := os.WriteFile(replacement, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(pidPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, pidPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeStalePIDFile(pidPath, observed); err != nil {
+		t.Fatalf("removeStalePIDFile: %v", err)
+	}
+	data, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("replacement PID file was removed: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("replacement PID file = %q, want current PID %d", got, os.Getpid())
 	}
 }
 
