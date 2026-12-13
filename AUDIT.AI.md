@@ -46,6 +46,14 @@ with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-onl
 - PART 16: the consented analytics `<noscript>` pixel was inside `<main>`.
   It now follows the dialogs and precedes the final script, with the document
   structure check allowing only that final tracking fallback in the position.
+- PART 11: security acknowledgments now use an independent retention-safe
+  `security_thanks` archive. Disclosure writes are transactional, and the page
+  and API render the archived credit, date, and severity consistently.
+- PART 16: Swagger and GraphQL operation content now appears inside its tool
+  card, security subpages link to their hub, and MCP help documents the JSON-RPC
+  404 response.
+- PART 16: credential copy controls no longer place token values in HTML
+  attributes; JavaScript reads the visible value only after Copy is activated.
 
 ## Remaining work
 
@@ -60,8 +68,11 @@ with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-onl
 
 ## Verification
 
-- Full test suite: `go test -p 1 ./... -count=1` passed in the maintained Go
-  container.
+- Full project gate: `make test` passed in the maintained Go container,
+  including vet, staticcheck, govulncheck, shell checks, coverage tests, and
+  Docker smoke tests; coverage was 63.6% (minimum 60%).
+- Multi-platform build: `make build DOCKER_TIMEOUT=1800` passed for local,
+  Linux, macOS, Windows, and FreeBSD server and CLI targets.
 - Focused follow-up: `go test -p 1 ./src/config ./src/netutil ./src/server/...`
   passed after the final config-validator edit.
 - Final focused follow-up: `go test -p 1 ./src/run ./src/netutil ./src/server/...`
@@ -72,5 +83,6 @@ with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-onl
   after the shell, homepage lookup control, and tracking fallback corrections.
 - `golangci-lint run` passed with 0 issues.
 - `git diff --check` passed.
-- The browser suite was not run: the required gate rejected `tests/e2e.sh` as
-  an unsupported test command, so no browser test was executed or recorded.
+- Windows runtime behavior and the browser suite remain unverified; these
+  limitations and the remaining AI.md comparison work are tracked in
+  `TODO.AI.md`.
