@@ -2586,15 +2586,15 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// DefaultRateLimitConfig value when the configured requests/window is zero
 	// or rate limiting is disabled entirely.
 	rlCfg := server.DefaultRateLimitConfig()
-	rlCfg.Read = resolveRateBucket(cfg.Server.RateLimit.Read, rlCfg.Read)
-	rlCfg.Write = resolveRateBucket(cfg.Server.RateLimit.Write, rlCfg.Write)
-	rlCfg.Health = resolveRateBucket(cfg.Server.RateLimit.Health, rlCfg.Health)
-	rlCfg.Strict = resolveRateBucket(cfg.Server.RateLimit.Strict, rlCfg.Strict)
-	rlCfg.AuthFailures = resolveRateBucket(cfg.Server.RateLimit.AuthFailures, rlCfg.AuthFailures)
-	rlCfg.AuthFailurePrefixRequests = cfg.Server.RateLimit.AuthFailures.PrefixRequests
-	rlCfg.AuthFailureGlobalRequests = cfg.Server.RateLimit.AuthFailures.GlobalRequests
-	if cfg.Server.RateLimit.GlobalBurst > 0 {
-		rlCfg.Global = server.RateLimitBucket{Limit: cfg.Server.RateLimit.GlobalBurst, Window: time.Minute}
+	rlCfg.Read = resolveRateBucket(cfg.Limit.Read, rlCfg.Read)
+	rlCfg.Write = resolveRateBucket(cfg.Limit.Write, rlCfg.Write)
+	rlCfg.Health = resolveRateBucket(cfg.Limit.Health, rlCfg.Health)
+	rlCfg.Strict = resolveRateBucket(cfg.Limit.Strict, rlCfg.Strict)
+	rlCfg.AuthFailures = resolveRateBucket(cfg.Limit.AuthFailures, rlCfg.AuthFailures)
+	rlCfg.AuthFailurePrefixRequests = cfg.Limit.AuthFailures.PrefixRequests
+	rlCfg.AuthFailureGlobalRequests = cfg.Limit.AuthFailures.GlobalRequests
+	if cfg.Limit.GlobalBurst > 0 {
+		rlCfg.Global = server.RateLimitBucket{Limit: cfg.Limit.GlobalBurst, Window: time.Minute}
 	}
 	limiter := server.NewRateLimiter(rlCfg, trust)
 	// AI.md PART 11: 429 rejections are security events and belong in security.log.
@@ -2870,16 +2870,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	})
 
 	// Parse configurable HTTP timeouts from server.yml; fall back to spec defaults.
-	readTimeout := parseDurationOrDefault(cfg.Server.Limits.ReadTimeout, 30*time.Second)
-	writeTimeout := parseDurationOrDefault(cfg.Server.Limits.WriteTimeout, 30*time.Second)
-	idleTimeout := parseDurationOrDefault(cfg.Server.Limits.IdleTimeout, 120*time.Second)
+	readTimeout := parseDurationOrDefault(cfg.Limit.ReadTimeout, 30*time.Second)
+	writeTimeout := parseDurationOrDefault(cfg.Limit.WriteTimeout, 30*time.Second)
+	idleTimeout := parseDurationOrDefault(cfg.Limit.IdleTimeout, 120*time.Second)
 	errChan := make(chan error, 4)
 	var newHTTPServer func(time.Duration, time.Duration, time.Duration) *http.Server
 	var newHTTPSServer func(time.Duration, time.Duration, time.Duration) *http.Server
 
 	// Build one stable handler dispatcher. Config reloads atomically replace its
 	// active router after in-flight requests complete.
-	activeRequestLimiter := server.NewActiveRequestLimiter(srv.Handler(), cfg.Server.Limits.MaxActiveRequests.Value)
+	activeRequestLimiter := server.NewActiveRequestLimiter(srv.Handler(), cfg.Limit.MaxActiveRequests.Value)
 	appHandler := srv.StatsMiddleware(activeRequestLimiter)
 	configMgr.SetReloadHandler(func(newCfg *config.AppConfig, changed []string) error {
 		setRuntimeLogLevel(newCfg)
@@ -2959,7 +2959,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		var httpSettingsChanged bool
 		for _, path := range changed {
-			if strings.Contains(path, "timeout") || path == "server.limits.max_active_requests" {
+			if strings.Contains(path, "timeout") || path == "limit.max_active_requests" {
 				httpSettingsChanged = true
 				break
 			}
@@ -3012,17 +3012,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			srv.HealthHandler.RefreshHealthChecks()
 		}
-		if slicesContainPrefix(changed, "server.rate_limit.") {
+		if slicesContainPrefix(changed, "limit.") {
 			newRateConfig := server.DefaultRateLimitConfig()
-			newRateConfig.Read = resolveRateBucket(newCfg.Server.RateLimit.Read, newRateConfig.Read)
-			newRateConfig.Write = resolveRateBucket(newCfg.Server.RateLimit.Write, newRateConfig.Write)
-			newRateConfig.Health = resolveRateBucket(newCfg.Server.RateLimit.Health, newRateConfig.Health)
-			newRateConfig.Strict = resolveRateBucket(newCfg.Server.RateLimit.Strict, newRateConfig.Strict)
-			newRateConfig.AuthFailures = resolveRateBucket(newCfg.Server.RateLimit.AuthFailures, newRateConfig.AuthFailures)
-			newRateConfig.AuthFailurePrefixRequests = newCfg.Server.RateLimit.AuthFailures.PrefixRequests
-			newRateConfig.AuthFailureGlobalRequests = newCfg.Server.RateLimit.AuthFailures.GlobalRequests
-			if newCfg.Server.RateLimit.GlobalBurst > 0 {
-				newRateConfig.Global = server.RateLimitBucket{Limit: newCfg.Server.RateLimit.GlobalBurst, Window: time.Minute}
+			newRateConfig.Read = resolveRateBucket(newCfg.Limit.Read, newRateConfig.Read)
+			newRateConfig.Write = resolveRateBucket(newCfg.Limit.Write, newRateConfig.Write)
+			newRateConfig.Health = resolveRateBucket(newCfg.Limit.Health, newRateConfig.Health)
+			newRateConfig.Strict = resolveRateBucket(newCfg.Limit.Strict, newRateConfig.Strict)
+			newRateConfig.AuthFailures = resolveRateBucket(newCfg.Limit.AuthFailures, newRateConfig.AuthFailures)
+			newRateConfig.AuthFailurePrefixRequests = newCfg.Limit.AuthFailures.PrefixRequests
+			newRateConfig.AuthFailureGlobalRequests = newCfg.Limit.AuthFailures.GlobalRequests
+			if newCfg.Limit.GlobalBurst > 0 {
+				newRateConfig.Global = server.RateLimitBucket{Limit: newCfg.Limit.GlobalBurst, Window: time.Minute}
 			}
 			newLimiter := server.NewRateLimiter(newRateConfig, trust)
 			if logMgr != nil {
@@ -3093,7 +3093,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			baseURL, _ = config.NormalizeBaseURLPath(newCfg.Server.BaseURL)
 		}
 		srv.ReloadRuntimeConfig(newCfg, baseURL)
-		activeRequestLimiter.SetLimit(newCfg.Server.Limits.MaxActiveRequests.Value)
+		activeRequestLimiter.SetLimit(newCfg.Limit.MaxActiveRequests.Value)
 		if httpSettingsChanged {
 			if err := reloadHTTPTimeouts(newCfg); err != nil {
 				return err
@@ -3182,9 +3182,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	reloadHTTPTimeouts = func(newCfg *config.AppConfig) error {
 		challengeListenerMu.Lock()
 		defer challengeListenerMu.Unlock()
-		read := parseDurationOrDefault(newCfg.Server.Limits.ReadTimeout, 30*time.Second)
-		write := parseDurationOrDefault(newCfg.Server.Limits.WriteTimeout, 30*time.Second)
-		idle := parseDurationOrDefault(newCfg.Server.Limits.IdleTimeout, 120*time.Second)
+		read := parseDurationOrDefault(newCfg.Limit.ReadTimeout, 30*time.Second)
+		write := parseDurationOrDefault(newCfg.Limit.WriteTimeout, 30*time.Second)
+		idle := parseDurationOrDefault(newCfg.Limit.IdleTimeout, 120*time.Second)
 		type retiringServer struct {
 			name   string
 			server *http.Server

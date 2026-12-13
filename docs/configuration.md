@@ -88,7 +88,8 @@ it is automatically renamed to `server.yml` on startup.
 
 ### Example Configuration
 
-Most configuration keys are grouped under `server:` and `web:`. Page
+Configuration is grouped into the sections defined by the key reference,
+including `server:`, `web:`, `limit:`, `data:`, `cache:`, and `geoip:`. Page
 configuration uses `server.pages:`.
 
 ```yaml
@@ -105,8 +106,6 @@ server:
 
   logs:
     level: warn
-
-  rate_limit:
 
   seo:
     feed:
@@ -657,33 +656,32 @@ Valkey and Redis. `cache.dir` selects the cache directory when neither
 ## Rate Limiting
 
 Rate limiting is always enabled and bucketed by request class under
-`server.rate_limit`:
+`limit`:
 
 ```yaml
-server:
-  rate_limit:
-    # Read: GET/HEAD requests
-    read:
-      requests: 120
-      window: 60
-    # Write: POST/PUT/PATCH/DELETE requests
-    write:
-      requests: 10
-      window: 60
-    # Health checks: /server/healthz and its configured aliases
-    health:
-      requests: 120
-      window: 60
-    # Token reveal, rotation, restore, and issue operations
-    strict:
-      requests: 10
-      window: 900
-    # Invalid, revoked, or expired Bearer credentials; lockout is per IP
-    auth_failures:
-      requests: 5
-      window: 900
-    # Absolute per-minute ceiling across endpoint classes
-    global_burst: 240
+limit:
+  # Read: GET/HEAD requests
+  read:
+    requests: 120
+    window: 60
+  # Write: POST/PUT/PATCH/DELETE requests
+  write:
+    requests: 10
+    window: 60
+  # Health checks: /server/healthz and its configured aliases
+  health:
+    requests: 120
+    window: 60
+  # Token reveal, rotation, restore, and issue operations
+  strict:
+    requests: 10
+    window: 900
+  # Invalid, revoked, or expired Bearer credentials; lockout is per IP
+  auth_failures:
+    requests: 5
+    window: 900
+  # Absolute per-minute ceiling across endpoint classes
+  global_burst: 240
 ```
 
 Counters use sliding windows persisted in `server.db` by default. When
@@ -702,16 +700,15 @@ enforcing limits.
 ## Request Limits and Concurrency
 
 Request body and timeout limits, plus active request capacity, are configured
-under `server.limits` in `server.yml` or a `server.d/` drop-in:
+under `limit` in `server.yml` or a `server.d/` drop-in:
 
 ```yaml
-server:
-  limits:
-    max_body_size: 10MB
-    max_active_requests: 128
-    read_timeout: 30s
-    write_timeout: 30s
-    idle_timeout: 120s
+limit:
+  max_body_size: 10MB
+  max_active_requests: 128
+  read_timeout: 30s
+  write_timeout: 30s
+  idle_timeout: 120s
 ```
 
 `max_active_requests` is optional. When omitted, the limit is
@@ -1132,14 +1129,6 @@ server:
     geoip_update: weekly
     timezone: America/New_York
 
-  rate_limit:
-    read:
-      requests: 120
-      window: 60
-    write:
-      requests: 10
-      window: 60
-
   logs:
     level: warn
     defaults:
@@ -1164,6 +1153,14 @@ server:
     min_version: "TLS1.2"
     letsencrypt:
       enabled: false
+
+limit:
+  read:
+    requests: 120
+    window: 60
+  write:
+    requests: 10
+    window: 60
 
 geoip:
   deny_countries: []

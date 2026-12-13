@@ -39,7 +39,7 @@ func parseByteSize(v string) int64 {
 	return n * multiplier
 }
 
-// BodyLimitMiddleware enforces server.limits.max_body_size (AI.md PART 12
+// BodyLimitMiddleware enforces limit.max_body_size (AI.md PART 12
 // "Request Limits"). A Content-Length that already exceeds the ceiling is
 // rejected immediately; every request body is additionally wrapped in
 // http.MaxBytesReader so a chunked or lying-Content-Length body still stops

@@ -116,6 +116,8 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	} {
 		remove(key)
 	}
+	move("server.rate_limit", "limit")
+	move("server.limits", "limit")
 	move("server.geoip", "geoip")
 	if changed {
 		pruneEmptyConfigMaps(root)

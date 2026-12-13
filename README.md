@@ -355,14 +355,6 @@ server:
     presets: {}
     content_restrictions: {}
 
-  rate_limit:
-    read:
-      requests: 120
-      window: 60
-    write:
-      requests: 10
-      window: 60
-
   logs:
     level: warn
     defaults:
@@ -384,6 +376,14 @@ server:
 
   cors:
     allowed_origins: ["*"]
+
+limit:
+  read:
+    requests: 120
+    window: 60
+  write:
+    requests: 10
+    window: 60
 ```
 
 ### Listener Precedence
@@ -410,7 +410,7 @@ first run; credentials are stored in `secrets.yml`.
 | `server.mode` | `production` (default) or `development` |
 | `server.database` | `sqlite` (default) or `libsql`/Turso; remote mode mirrors locally, journals outage writes, alerts on degraded/recovered transitions, and reconciles on reconnect with remote values winning conflicts |
 | `geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
-| `server.rate_limit` | Per-class (read/write/health) request limits |
+| `limit` | Per-class request limits and HTTP request size/timeouts |
 | `cache` | `none`, `memory` (default), `valkey`, or `redis` |
 | `server.logs` | Global + per-log level, rotation, retention, system-mode audit group permissions, optional Loki/syslog delivery |
 | `server.ssl` | TLS on the selected port and Let's Encrypt (DNS-01/HTTP-01) |
@@ -532,7 +532,7 @@ curl -q -LSsf https://ifcfg.us/2001:4860:4860::8888
 
 Rate limiting is enabled by default and bucketed by request class — 120 reads
 and 10 writes per 60-second window per client IP. Tune it under
-`server.rate_limit` in `server.yml`.
+`limit` in `server.yml`.
 IPv4 and IPv6 addresses use separate exact-address buckets; IPv6 prefixes are
 never grouped automatically. Proxy addresses are used only when the immediate
 peer is trusted, and equivalent IPv4-mapped IPv6 forms share the IPv4 bucket.

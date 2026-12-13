@@ -1110,7 +1110,7 @@ func TestDefaultConfig_CacheDefaults(t *testing.T) {
 
 func TestDefaultConfig_RateLimitDefaults(t *testing.T) {
 	cfg := DefaultConfig()
-	rl := cfg.Server.RateLimit
+	rl := cfg.Limit
 
 	if rl.Read.Requests != 120 {
 		t.Errorf("RateLimit.Read.Requests: got %d, want 120", rl.Read.Requests)
@@ -1141,27 +1141,27 @@ func TestDefaultConfig_RateLimitDefaults(t *testing.T) {
 
 func TestValidateConfigReplacesInvalidRateLimitValues(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.RateLimit.Read.Window = 86401
-	cfg.Server.RateLimit.Write.Window = 0
-	cfg.Server.RateLimit.Health.Requests = 0
-	cfg.Server.RateLimit.Strict.Requests = -1
-	cfg.Server.RateLimit.AuthFailures.Window = -1
-	cfg.Server.RateLimit.AuthFailures.PrefixRequests = 1000001
-	cfg.Server.RateLimit.AuthFailures.GlobalRequests = 0
-	cfg.Server.RateLimit.Read.Requests = 1000001
-	cfg.Server.RateLimit.GlobalBurst = 1000001
+	cfg.Limit.Read.Window = 86401
+	cfg.Limit.Write.Window = 0
+	cfg.Limit.Health.Requests = 0
+	cfg.Limit.Strict.Requests = -1
+	cfg.Limit.AuthFailures.Window = -1
+	cfg.Limit.AuthFailures.PrefixRequests = 1000001
+	cfg.Limit.AuthFailures.GlobalRequests = 0
+	cfg.Limit.Read.Requests = 1000001
+	cfg.Limit.GlobalBurst = 1000001
 	validateConfig(cfg)
-	defaults := DefaultConfig().Server.RateLimit
-	if cfg.Server.RateLimit.Read.Window != defaults.Read.Window || cfg.Server.RateLimit.Write.Window != defaults.Write.Window ||
-		cfg.Server.RateLimit.Health.Requests != defaults.Health.Requests || cfg.Server.RateLimit.Strict.Requests != defaults.Strict.Requests ||
-		cfg.Server.RateLimit.AuthFailures.Window != defaults.AuthFailures.Window || cfg.Server.RateLimit.GlobalBurst != defaults.GlobalBurst {
-		t.Fatalf("invalid rate-limit values were not replaced with defaults: %+v", cfg.Server.RateLimit)
+	defaults := DefaultConfig().Limit
+	if cfg.Limit.Read.Window != defaults.Read.Window || cfg.Limit.Write.Window != defaults.Write.Window ||
+		cfg.Limit.Health.Requests != defaults.Health.Requests || cfg.Limit.Strict.Requests != defaults.Strict.Requests ||
+		cfg.Limit.AuthFailures.Window != defaults.AuthFailures.Window || cfg.Limit.GlobalBurst != defaults.GlobalBurst {
+		t.Fatalf("invalid rate-limit values were not replaced with defaults: %+v", cfg.Limit)
 	}
-	if cfg.Server.RateLimit.AuthFailures.PrefixRequests != defaults.AuthFailures.PrefixRequests || cfg.Server.RateLimit.AuthFailures.GlobalRequests != defaults.AuthFailures.GlobalRequests {
-		t.Fatalf("invalid shared auth budgets were not replaced: %+v", cfg.Server.RateLimit.AuthFailures)
+	if cfg.Limit.AuthFailures.PrefixRequests != defaults.AuthFailures.PrefixRequests || cfg.Limit.AuthFailures.GlobalRequests != defaults.AuthFailures.GlobalRequests {
+		t.Fatalf("invalid shared auth budgets were not replaced: %+v", cfg.Limit.AuthFailures)
 	}
-	if cfg.Server.RateLimit.Read.Requests != defaults.Read.Requests {
-		t.Fatalf("out-of-range request limit was not replaced: %+v", cfg.Server.RateLimit.Read)
+	if cfg.Limit.Read.Requests != defaults.Read.Requests {
+		t.Fatalf("out-of-range request limit was not replaced: %+v", cfg.Limit.Read)
 	}
 }
 
@@ -1215,7 +1215,7 @@ func TestValidateConfigReplacesInvalidBaseURLPath(t *testing.T) {
 func TestDefaultConfig_LimitsDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	validateConfig(cfg)
-	lim := cfg.Server.Limits
+	lim := cfg.Limit
 
 	if lim.MaxBodySize != "10MB" {
 		t.Errorf("Limits.MaxBodySize: got %q, want %q", lim.MaxBodySize, "10MB")
@@ -1239,31 +1239,31 @@ func TestDefaultConfig_LimitsDefaults(t *testing.T) {
 
 func TestValidateConfigReplacesInvalidActiveRequestLimit(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Limits.MaxActiveRequests = OptionalInt{Present: true, Value: -1, Raw: "-1"}
+	cfg.Limit.MaxActiveRequests = OptionalInt{Present: true, Value: -1, Raw: "-1"}
 
 	validateConfig(cfg)
 
-	if got := cfg.Server.Limits.MaxActiveRequests.Value; got < 32 || got > 4096 {
+	if got := cfg.Limit.MaxActiveRequests.Value; got < 32 || got > 4096 {
 		t.Fatalf("validated active request limit = %d, want CPU-scaled range 32..4096", got)
 	}
 }
 
 func TestValidateConfigReplacesInvalidRequestAndCacheLimits(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Limits.MaxBodySize = "0MB"
-	cfg.Server.Limits.ReadTimeout = "-1s"
-	cfg.Server.Limits.WriteTimeout = "invalid"
-	cfg.Server.Limits.IdleTimeout = "0s"
+	cfg.Limit.MaxBodySize = "0MB"
+	cfg.Limit.ReadTimeout = "-1s"
+	cfg.Limit.WriteTimeout = "invalid"
+	cfg.Limit.IdleTimeout = "0s"
 	cfg.Cache.Timeout = "invalid"
 	cfg.Cache.TTL = "-5m"
 
 	validateConfig(cfg)
 
-	if cfg.Server.Limits.MaxBodySize != "10MB" {
-		t.Errorf("max_body_size = %q, want 10MB", cfg.Server.Limits.MaxBodySize)
+	if cfg.Limit.MaxBodySize != "10MB" {
+		t.Errorf("max_body_size = %q, want 10MB", cfg.Limit.MaxBodySize)
 	}
-	if cfg.Server.Limits.ReadTimeout != "30s" || cfg.Server.Limits.WriteTimeout != "30s" || cfg.Server.Limits.IdleTimeout != "120s" {
-		t.Errorf("request timeouts = %q, %q, %q; want 30s, 30s, 120s", cfg.Server.Limits.ReadTimeout, cfg.Server.Limits.WriteTimeout, cfg.Server.Limits.IdleTimeout)
+	if cfg.Limit.ReadTimeout != "30s" || cfg.Limit.WriteTimeout != "30s" || cfg.Limit.IdleTimeout != "120s" {
+		t.Errorf("request timeouts = %q, %q, %q; want 30s, 30s, 120s", cfg.Limit.ReadTimeout, cfg.Limit.WriteTimeout, cfg.Limit.IdleTimeout)
 	}
 	if cfg.Cache.Timeout != "5s" || cfg.Cache.TTL != "1h" {
 		t.Errorf("cache durations = %q, %q; want 5s, 1h", cfg.Cache.Timeout, cfg.Cache.TTL)
@@ -1272,11 +1272,11 @@ func TestValidateConfigReplacesInvalidRequestAndCacheLimits(t *testing.T) {
 
 func TestValidateConfigRequiresUnitForMaxBodySize(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Limits.MaxBodySize = "1024"
+	cfg.Limit.MaxBodySize = "1024"
 
 	validateConfig(cfg)
 
-	if got := cfg.Server.Limits.MaxBodySize; got != "10MB" {
+	if got := cfg.Limit.MaxBodySize; got != "10MB" {
 		t.Fatalf("max_body_size = %q, want default 10MB for a unitless value", got)
 	}
 }
@@ -2517,7 +2517,7 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 		{name: "null", body: "server:\n  branding: null\n", want: "Lower layer"},
 		{name: "duplicate", body: "server:\n  port: 1\n  port: 2\n", want: "18080"},
 		{name: "invalid port", body: "server:\n  port: 0\n", want: "18080"},
-		{name: "type", body: "server:\n  rate_limit:\n    global_burst: []\n", want: "321"},
+		{name: "type", body: "limit:\n  global_burst: []\n", want: "321"},
 		{name: "empty compression types", body: "server:\n  compression:\n    types: []\n", want: "application/json"},
 		{name: "empty proxy trusted", body: "proxy:\n  trusted: []\n", want: "198.51.100.0/24"},
 		{name: "empty geoip allow countries", body: "geoip:\n  allow_countries: []\n", want: ""},
@@ -2530,7 +2530,7 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "server.yml")
-			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  rate_limit:\n    global_burst: 321\n  compression:\n    level: 7\n    types: [text/plain, application/json]\n  metrics:\n    enabled: true\ncache:\n  dir: /lower/cache\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [CN]\n  allow_countries: [US]\n"
+			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  compression:\n    level: 7\n    types: [text/plain, application/json]\n  metrics:\n    enabled: true\nlimit:\n  global_burst: 321\ncache:\n  dir: /lower/cache\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [CN]\n  allow_countries: [US]\n"
 			if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -2556,8 +2556,8 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 					t.Errorf("port = %q, want lower-layer %q", cfg.Server.Port, test.want)
 				}
 			case "type":
-				if strconv.Itoa(cfg.Server.RateLimit.GlobalBurst) != test.want {
-					t.Errorf("global burst = %d, want lower-layer %s", cfg.Server.RateLimit.GlobalBurst, test.want)
+				if strconv.Itoa(cfg.Limit.GlobalBurst) != test.want {
+					t.Errorf("global burst = %d, want lower-layer %s", cfg.Limit.GlobalBurst, test.want)
 				}
 			case "invalid range":
 				if strconv.Itoa(cfg.Server.Compression.Level) != test.want {
@@ -3683,6 +3683,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	requiredKeys := []string{
 		"lang: \"auto\"",
 		"server:",
+		"\nlimit:\n  read:\n    requests: 120",
 		"pidfile: true",
 		"# URL path prefix for all routes; trusted reverse-proxy prefix headers take priority.\n  baseurl:",
 		"web:",
@@ -3718,6 +3719,14 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		if !strings.Contains(yaml, key) {
 			t.Errorf("generateConfigYAML: missing key %q in output", key)
 		}
+	}
+	for _, key := range []string{"  max_body_size: \"10MB\"", "  read_timeout: \"30s\"", "  write_timeout: \"30s\"", "  idle_timeout: \"120s\""} {
+		if !strings.Contains(yaml, key) {
+			t.Errorf("generated root limit config missing %q", key)
+		}
+	}
+	if strings.Contains(yaml, "  rate_limit:\n") || strings.Contains(yaml, "  limits:\n") {
+		t.Error("generated config nests rate/request limits under server")
 	}
 	for _, key := range []string{"ip_blocked: false", "update_failed: true", "update_staged: true"} {
 		if !strings.Contains(yaml, key) {
@@ -3820,9 +3829,9 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	}
 	enabled := false
 	original.Server.Schedule.Tasks.SSLRenewal = TaskScheduleConfig{Schedule: "0 0 * * *", Enabled: &enabled}
-	original.Server.RateLimit.Read.Requests = 42
-	original.Server.Limits.MaxBodySize = "5MB"
-	original.Server.Limits.MaxActiveRequests = OptionalInt{Present: true, Value: 128}
+	original.Limit.Read.Requests = 42
+	original.Limit.MaxBodySize = "5MB"
+	original.Limit.MaxActiveRequests = OptionalInt{Present: true, Value: 128}
 	original.Server.Compression.Types = []string{"text/html", "application/json"}
 	original.Proxy.IPHeader = "cf-connecting-ip"
 	original.Proxy.Trusted = []string{"192.168.1.0/24"}
@@ -3908,14 +3917,14 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if loaded.Server.Schedule.Tasks.SSLRenewal.Schedule != "0 0 * * *" || loaded.Server.Schedule.Tasks.SSLRenewal.Enabled == nil || *loaded.Server.Schedule.Tasks.SSLRenewal.Enabled != false {
 		t.Errorf("Round-trip Schedule.Tasks.SSLRenewal: got %+v", loaded.Server.Schedule.Tasks.SSLRenewal)
 	}
-	if loaded.Server.RateLimit.Read.Requests != 42 {
-		t.Errorf("Round-trip RateLimit.Read.Requests: got %d, want 42", loaded.Server.RateLimit.Read.Requests)
+	if loaded.Limit.Read.Requests != 42 {
+		t.Errorf("Round-trip RateLimit.Read.Requests: got %d, want 42", loaded.Limit.Read.Requests)
 	}
-	if loaded.Server.Limits.MaxBodySize != "5MB" {
-		t.Errorf("Round-trip Limits.MaxBodySize: got %q, want %q", loaded.Server.Limits.MaxBodySize, "5MB")
+	if loaded.Limit.MaxBodySize != "5MB" {
+		t.Errorf("Round-trip Limits.MaxBodySize: got %q, want %q", loaded.Limit.MaxBodySize, "5MB")
 	}
-	if !loaded.Server.Limits.MaxActiveRequests.Present || loaded.Server.Limits.MaxActiveRequests.Value != 128 {
-		t.Errorf("Round-trip max_active_requests = %+v, want explicit 128", loaded.Server.Limits.MaxActiveRequests)
+	if !loaded.Limit.MaxActiveRequests.Present || loaded.Limit.MaxActiveRequests.Value != 128 {
+		t.Errorf("Round-trip max_active_requests = %+v, want explicit 128", loaded.Limit.MaxActiveRequests)
 	}
 	if len(loaded.Server.Compression.Types) != 2 || loaded.Server.Compression.Types[1] != "application/json" {
 		t.Errorf("Round-trip Compression.Types: got %+v", loaded.Server.Compression.Types)
@@ -4074,7 +4083,7 @@ func TestCategorizeChanges_RestartRequired(t *testing.T) {
 }
 
 func TestCategorizeChanges_MaxActiveRequestsHotReloads(t *testing.T) {
-	for _, setting := range []string{"server.limits.max_active_requests", "server.limits.max_body_size"} {
+	for _, setting := range []string{"limit.max_active_requests", "limit.max_body_size"} {
 		hotReload, gracefulReload, needsRestart := categorizeReloadChanges([]string{setting})
 		if len(gracefulReload) != 1 || len(hotReload) != 0 || len(needsRestart) != 0 {
 			t.Fatalf("%s change = hot %v, graceful %v, restart %v; want graceful reload only", setting, hotReload, gracefulReload, needsRestart)
@@ -4146,7 +4155,7 @@ func TestCategorizeReloadChanges(t *testing.T) {
 		"server.logs.level",
 		"server.logs.audit.filename",
 		"server.baseurl",
-		"server.limits.read_timeout",
+		"limit.read_timeout",
 		"server.tor.enabled",
 		"server.tor.socks_port",
 		"server.port",
@@ -4233,30 +4242,30 @@ func TestCompareConfigs_BrandingChanges(t *testing.T) {
 func TestCompareConfigs_RateLimitReadRequests(t *testing.T) {
 	a := DefaultConfig()
 	b := DefaultConfig()
-	b.Server.RateLimit.Read.Requests = 50
+	b.Limit.Read.Requests = 50
 	changes := compareConfigs(a, b)
-	if !contains(changes, "server.rate_limit.read.requests") {
-		t.Errorf("compareConfigs: expected server.rate_limit.read.requests in %v", changes)
+	if !contains(changes, "limit.read.requests") {
+		t.Errorf("compareConfigs: expected limit.read.requests in %v", changes)
 	}
 }
 
 func TestCompareConfigs_RateLimitReadWindow(t *testing.T) {
 	a := DefaultConfig()
 	b := DefaultConfig()
-	b.Server.RateLimit.Read.Window = 30
+	b.Limit.Read.Window = 30
 	changes := compareConfigs(a, b)
-	if !contains(changes, "server.rate_limit.read.window") {
-		t.Errorf("compareConfigs: expected server.rate_limit.read.window in %v", changes)
+	if !contains(changes, "limit.read.window") {
+		t.Errorf("compareConfigs: expected limit.read.window in %v", changes)
 	}
 }
 
 func TestCompareConfigs_GlobalBurst(t *testing.T) {
 	a := DefaultConfig()
 	b := DefaultConfig()
-	b.Server.RateLimit.GlobalBurst = 100
+	b.Limit.GlobalBurst = 100
 	changes := compareConfigs(a, b)
-	if !contains(changes, "server.rate_limit.global_burst") {
-		t.Errorf("compareConfigs: expected server.rate_limit.global_burst in %v", changes)
+	if !contains(changes, "limit.global_burst") {
+		t.Errorf("compareConfigs: expected limit.global_burst in %v", changes)
 	}
 }
 

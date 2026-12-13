@@ -50,6 +50,7 @@ type AppConfig struct {
 	Data                 DataConfig                      `yaml:"data"`
 	Log                  LogConfig                       `yaml:"log"`
 	Backup               BackupDirectoryConfig           `yaml:"backup"`
+	Limit                LimitConfig                     `yaml:"limit"`
 	Cache                CacheConfig                     `yaml:"cache"`
 	GeoIP                GeoIPConfig                     `yaml:"geoip"`
 	Proxy                TrustedProxiesConfig            `yaml:"proxy"`
@@ -473,8 +474,6 @@ type ServerConfig struct {
 	Maintenance   MaintenanceConfig         `yaml:"maintenance"`
 	Branding      BrandingConfig            `yaml:"branding"`
 	SEO           SEOConfig                 `yaml:"seo"`
-	RateLimit     RateLimitConfig           `yaml:"rate_limit"`
-	Limits        LimitsConfig              `yaml:"limits"`
 	Compression   CompressionConfig         `yaml:"compression"`
 	URLDetection  URLDetectionConfig        `yaml:"url_detection"`
 	Notifications ServerNotificationsConfig `yaml:"notifications"`
@@ -2044,7 +2043,7 @@ type OwnerTokensConfig struct {
 }
 
 // RateLimitConfig holds per-class rate limiting settings per AI.md PART 12.
-type RateLimitConfig struct {
+type LimitConfig struct {
 	// Read applies to GET and HEAD requests.
 	Read RateLimitBucketConfig `yaml:"read"`
 	// Write applies to POST, PUT, PATCH, DELETE requests.
@@ -2057,10 +2056,6 @@ type RateLimitConfig struct {
 	AuthFailures RateLimitBucketConfig `yaml:"auth_failures"`
 	// GlobalBurst is the absolute ceiling per IP across all classes (req/min).
 	GlobalBurst int `yaml:"global_burst"`
-}
-
-// LimitsConfig defines request size and timeout limits per AI.md PART 12.
-type LimitsConfig struct {
 	// MaxBodySize is the maximum request body size (e.g. "10MB").
 	MaxBodySize string `yaml:"max_body_size"`
 	// MaxActiveRequests is an optional cap for concurrently executing handlers.
@@ -2445,6 +2440,18 @@ func DefaultConfig() *AppConfig {
 		Backup: BackupDirectoryConfig{
 			Dir: paths.GetDefaultBackupDir(paths.GetDirectories().Data),
 		},
+		Limit: LimitConfig{
+			Read:         RateLimitBucketConfig{Requests: 120, Window: 60},
+			Write:        RateLimitBucketConfig{Requests: 10, Window: 60},
+			Health:       RateLimitBucketConfig{Requests: 120, Window: 60},
+			Strict:       RateLimitBucketConfig{Requests: 10, Window: 900},
+			AuthFailures: RateLimitBucketConfig{Requests: 5, Window: 900, PrefixRequests: 20, GlobalRequests: 1000},
+			GlobalBurst:  240,
+			MaxBodySize:  "10MB",
+			ReadTimeout:  "30s",
+			WriteTimeout: "30s",
+			IdleTimeout:  "120s",
+		},
 		Cache: CacheConfig{
 			Dir:           paths.GetDirectories().Cache,
 			Type:          "memory",
@@ -2681,20 +2688,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				Title: brandingDefaultTitle,
 			},
 			SEO: DefaultSEOConfig(),
-			RateLimit: RateLimitConfig{
-				Read:         RateLimitBucketConfig{Requests: 120, Window: 60},
-				Write:        RateLimitBucketConfig{Requests: 10, Window: 60},
-				Health:       RateLimitBucketConfig{Requests: 120, Window: 60},
-				Strict:       RateLimitBucketConfig{Requests: 10, Window: 900},
-				AuthFailures: RateLimitBucketConfig{Requests: 5, Window: 900, PrefixRequests: 20, GlobalRequests: 1000},
-				GlobalBurst:  240,
-			},
-			Limits: LimitsConfig{
-				MaxBodySize:  "10MB",
-				ReadTimeout:  "30s",
-				WriteTimeout: "30s",
-				IdleTimeout:  "120s",
-			},
 			Compression: CompressionConfig{
 				Enabled: true,
 				Level:   5,
@@ -3835,7 +3828,7 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 	} else {
 		cfg.Server.BaseURL = baseURL
 	}
-	validateRateLimitConfig(&cfg.Server.RateLimit, def.Server.RateLimit)
+	validateRateLimitConfig(&cfg.Limit, def.Limit)
 	validatePrivacyConfig(&cfg.Server.Privacy, def.Server.Privacy)
 	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
 	validateGeoIPConfig(&cfg.GeoIP, def.GeoIP)
@@ -3864,34 +3857,34 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 			*item.values = append([]float64(nil), item.def...)
 		}
 	}
-	activeRequests := &cfg.Server.Limits.MaxActiveRequests
+	activeRequests := &cfg.Limit.MaxActiveRequests
 	if !activeRequests.Present {
 		activeRequests.Value = defaultMaxActiveRequests()
 	} else if activeRequests.Invalid || activeRequests.Value < 1 || activeRequests.Value > 65536 {
 		invalid := activeRequests.Raw
 		activeRequests.Value = defaultMaxActiveRequests()
-		warnConfigReplaced("server.limits.max_active_requests", invalid, activeRequests.Value)
+		warnConfigReplaced("limit.max_active_requests", invalid, activeRequests.Value)
 	}
-	limits := &cfg.Server.Limits
+	limits := &cfg.Limit
 	if !hasByteSizeUnit(limits.MaxBodySize) {
-		warnConfigReplaced("server.limits.max_body_size", limits.MaxBodySize, def.Server.Limits.MaxBodySize)
-		limits.MaxBodySize = def.Server.Limits.MaxBodySize
+		warnConfigReplaced("limit.max_body_size", limits.MaxBodySize, def.Limit.MaxBodySize)
+		limits.MaxBodySize = def.Limit.MaxBodySize
 	} else if _, err := ParseByteSize(limits.MaxBodySize); err != nil {
-		warnConfigReplaced("server.limits.max_body_size", limits.MaxBodySize, def.Server.Limits.MaxBodySize)
-		limits.MaxBodySize = def.Server.Limits.MaxBodySize
+		warnConfigReplaced("limit.max_body_size", limits.MaxBodySize, def.Limit.MaxBodySize)
+		limits.MaxBodySize = def.Limit.MaxBodySize
 	}
 	for _, item := range []struct {
 		key   string
 		value *string
 		def   string
 	}{
-		{key: "read_timeout", value: &limits.ReadTimeout, def: def.Server.Limits.ReadTimeout},
-		{key: "write_timeout", value: &limits.WriteTimeout, def: def.Server.Limits.WriteTimeout},
-		{key: "idle_timeout", value: &limits.IdleTimeout, def: def.Server.Limits.IdleTimeout},
+		{key: "read_timeout", value: &limits.ReadTimeout, def: def.Limit.ReadTimeout},
+		{key: "write_timeout", value: &limits.WriteTimeout, def: def.Limit.WriteTimeout},
+		{key: "idle_timeout", value: &limits.IdleTimeout, def: def.Limit.IdleTimeout},
 	} {
 		duration, err := time.ParseDuration(strings.TrimSpace(*item.value))
 		if err != nil || duration <= 0 {
-			warnConfigReplaced("server.limits."+item.key, *item.value, item.def)
+			warnConfigReplaced("limit."+item.key, *item.value, item.def)
 			*item.value = item.def
 		}
 	}
@@ -4584,7 +4577,7 @@ func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
 	}
 }
 
-func validateRateLimitConfig(rateLimit *RateLimitConfig, defaults RateLimitConfig) {
+func validateRateLimitConfig(rateLimit *LimitConfig, defaults LimitConfig) {
 	buckets := []struct {
 		key   string
 		value *RateLimitBucketConfig
@@ -4598,24 +4591,24 @@ func validateRateLimitConfig(rateLimit *RateLimitConfig, defaults RateLimitConfi
 	}
 	for _, bucket := range buckets {
 		if bucket.value.Requests < 1 || bucket.value.Requests > 1000000 {
-			warnConfigReplaced("server.rate_limit."+bucket.key+".requests", bucket.value.Requests, bucket.def.Requests)
+			warnConfigReplaced("limit."+bucket.key+".requests", bucket.value.Requests, bucket.def.Requests)
 			bucket.value.Requests = bucket.def.Requests
 		}
 		if bucket.value.Window < 1 || bucket.value.Window > 86400 {
-			warnConfigReplaced("server.rate_limit."+bucket.key+".window", bucket.value.Window, bucket.def.Window)
+			warnConfigReplaced("limit."+bucket.key+".window", bucket.value.Window, bucket.def.Window)
 			bucket.value.Window = bucket.def.Window
 		}
 	}
 	if rateLimit.GlobalBurst < 1 || rateLimit.GlobalBurst > 1000000 {
-		warnConfigReplaced("server.rate_limit.global_burst", rateLimit.GlobalBurst, defaults.GlobalBurst)
+		warnConfigReplaced("limit.global_burst", rateLimit.GlobalBurst, defaults.GlobalBurst)
 		rateLimit.GlobalBurst = defaults.GlobalBurst
 	}
 	if rateLimit.AuthFailures.PrefixRequests < 1 || rateLimit.AuthFailures.PrefixRequests > 1000000 {
-		warnConfigReplaced("server.rate_limit.auth_failures.prefix_requests", rateLimit.AuthFailures.PrefixRequests, 20)
+		warnConfigReplaced("limit.auth_failures.prefix_requests", rateLimit.AuthFailures.PrefixRequests, 20)
 		rateLimit.AuthFailures.PrefixRequests = 20
 	}
 	if rateLimit.AuthFailures.GlobalRequests < 1 || rateLimit.AuthFailures.GlobalRequests > 1000000 {
-		warnConfigReplaced("server.rate_limit.auth_failures.global_requests", rateLimit.AuthFailures.GlobalRequests, 1000)
+		warnConfigReplaced("limit.auth_failures.global_requests", rateLimit.AuthFailures.GlobalRequests, 1000)
 		rateLimit.AuthFailures.GlobalRequests = 1000
 	}
 }
@@ -6685,35 +6678,6 @@ server:
     cookie_max_age: "%s"
     idle_purge_days: %d
 
-  # Per-class request rate limiting
-  rate_limit:
-    read:
-      requests: %d
-      window: %d
-    write:
-      requests: %d
-      window: %d
-    health:
-      requests: %d
-      window: %d
-    strict:
-      requests: %d
-      window: %d
-    auth_failures:
-      requests: %d
-      window: %d
-      prefix_requests: %d
-      global_requests: %d
-    global_burst: %d
-
-  # Request size and timeout limits
-  limits:
-    max_body_size: "%s"
-    %s
-    read_timeout: "%s"
-    write_timeout: "%s"
-    idle_timeout: "%s"
-
   # Response compression
   compression:
     enabled: %t
@@ -7258,24 +7222,6 @@ proxy:
 		cfg.Server.Tokens.MaxLinked,
 		cfg.Server.Tokens.CookieMaxAge,
 		cfg.Server.Tokens.IdlePurgeDays,
-		cfg.Server.RateLimit.Read.Requests,
-		cfg.Server.RateLimit.Read.Window,
-		cfg.Server.RateLimit.Write.Requests,
-		cfg.Server.RateLimit.Write.Window,
-		cfg.Server.RateLimit.Health.Requests,
-		cfg.Server.RateLimit.Health.Window,
-		cfg.Server.RateLimit.Strict.Requests,
-		cfg.Server.RateLimit.Strict.Window,
-		cfg.Server.RateLimit.AuthFailures.Requests,
-		cfg.Server.RateLimit.AuthFailures.Window,
-		cfg.Server.RateLimit.AuthFailures.PrefixRequests,
-		cfg.Server.RateLimit.AuthFailures.GlobalRequests,
-		cfg.Server.RateLimit.GlobalBurst,
-		cfg.Server.Limits.MaxBodySize,
-		formatOptionalMaxActiveRequests(cfg.Server.Limits.MaxActiveRequests),
-		cfg.Server.Limits.ReadTimeout,
-		cfg.Server.Limits.WriteTimeout,
-		cfg.Server.Limits.IdleTimeout,
 		cfg.Server.Compression.Enabled,
 		cfg.Server.Compression.Level,
 		formatStringSlice(cfg.Server.Compression.Types),
@@ -7610,7 +7556,54 @@ proxy:
 		formatStringSlice(cfg.Proxy.Trusted),
 		cfg.Proxy.IPHeader,
 	)
+	generated = strings.Replace(generated, "\nweb:\n", "\n"+formatLimitYAML(cfg.Limit)+"\nweb:\n", 1)
 	return strings.TrimRight(generated, "\n") + "\n"
+}
+
+func formatLimitYAML(cfg LimitConfig) string {
+	return fmt.Sprintf(`limit:
+  read:
+    requests: %d
+    window: %d
+  write:
+    requests: %d
+    window: %d
+  health:
+    requests: %d
+    window: %d
+  strict:
+    requests: %d
+    window: %d
+  auth_failures:
+    requests: %d
+    window: %d
+    prefix_requests: %d
+    global_requests: %d
+  global_burst: %d
+  max_body_size: %q
+  %s
+  read_timeout: %q
+  write_timeout: %q
+  idle_timeout: %q`,
+		cfg.Read.Requests,
+		cfg.Read.Window,
+		cfg.Write.Requests,
+		cfg.Write.Window,
+		cfg.Health.Requests,
+		cfg.Health.Window,
+		cfg.Strict.Requests,
+		cfg.Strict.Window,
+		cfg.AuthFailures.Requests,
+		cfg.AuthFailures.Window,
+		cfg.AuthFailures.PrefixRequests,
+		cfg.AuthFailures.GlobalRequests,
+		cfg.GlobalBurst,
+		cfg.MaxBodySize,
+		formatOptionalMaxActiveRequests(cfg.MaxActiveRequests),
+		cfg.ReadTimeout,
+		cfg.WriteTimeout,
+		cfg.IdleTimeout,
+	)
 }
 
 func formatOptionalMaxActiveRequests(value OptionalInt) string {

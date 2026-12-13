@@ -1345,7 +1345,7 @@ func (s *Server) buildHandler() http.Handler {
 	r.Use(PathSecurityMiddleware)
 	maxBody := int64(0)
 	if s.config != nil {
-		maxBody = parseByteSize(s.config.Server.Limits.MaxBodySize)
+		maxBody = parseByteSize(s.config.Limit.MaxBodySize)
 		if maxBody > 0 {
 			r.Use(BodyLimitMiddleware(maxBody))
 		}

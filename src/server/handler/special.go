@@ -698,11 +698,11 @@ func safeLLMMarkdown(content string) string {
 func llmsReadRateLimit(cfg *config.AppConfig) string {
 	requests, window := 120, 60
 	if cfg != nil {
-		if cfg.Server.RateLimit.Read.Requests > 0 {
-			requests = cfg.Server.RateLimit.Read.Requests
+		if cfg.Limit.Read.Requests > 0 {
+			requests = cfg.Limit.Read.Requests
 		}
-		if cfg.Server.RateLimit.Read.Window > 0 {
-			window = cfg.Server.RateLimit.Read.Window
+		if cfg.Limit.Read.Window > 0 {
+			window = cfg.Limit.Read.Window
 		}
 	}
 	if window%60 == 0 {

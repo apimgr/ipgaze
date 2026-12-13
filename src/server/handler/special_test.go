@@ -373,8 +373,8 @@ func TestLLMsReadRateLimitUsesConfiguration(t *testing.T) {
 		{name: "default fallback", want: "120 requests per 1 minute per IP"},
 		{name: "configured bucket", cfg: func() *config.AppConfig {
 			cfg := config.DefaultConfig()
-			cfg.Server.RateLimit.Read.Requests = 25
-			cfg.Server.RateLimit.Read.Window = 30
+			cfg.Limit.Read.Requests = 25
+			cfg.Limit.Read.Window = 30
 			return cfg
 		}(), want: "25 requests per 30 seconds per IP"},
 	}

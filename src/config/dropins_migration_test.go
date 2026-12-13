@@ -114,7 +114,7 @@ func TestInitOnlyEnvironmentSeedsFirstRunAndIsIgnoredLater(t *testing.T) {
 	if string(serverConfig) == "" || containsSecret(string(serverConfig), "seed-password") {
 		t.Fatal("SMTP password was not kept out of server.yml")
 	}
-	for _, defaultKey := range []string{"  port:", "  cors:", "  database:", "  rate_limit:", "web:"} {
+	for _, defaultKey := range []string{"  port:", "  cors:", "  database:", "web:"} {
 		if strings.Contains(string(serverConfig), defaultKey) {
 			t.Fatalf("first-run server.yml contains unseeded default %q: %s", defaultKey, serverConfig)
 		}

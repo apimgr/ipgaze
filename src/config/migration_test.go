@@ -13,7 +13,10 @@ func TestMigrateLegacyKeysMapsAndRemovesLegacySettings(t *testing.T) {
 	configurationMigrationDegraded.Store(false)
 	t.Cleanup(func() { configurationMigrationDegraded.Store(false) })
 	path := filepath.Join(t.TempDir(), "server.yml")
-	original := []byte(`server:
+	original := []byte(`limit:
+  read:
+    requests: 44
+server:
   logging:
     level: debug
     access_format: json
@@ -90,6 +93,12 @@ func TestMigrateLegacyKeysMapsAndRemovesLegacySettings(t *testing.T) {
     enabled: true
     requests: 99
     window: 1m
+    read:
+      requests: 33
+      window: 45
+  limits:
+    max_body_size: 5MB
+    read_timeout: 45s
   maintenance_mode: true
   mcp: {}
   secret_key: obsolete-secret
@@ -171,6 +180,10 @@ web:
 		{"server.branding.content.terms.body", "Terms override"},
 		{"server.contact.admin.email", "admin@example.com"},
 		{"server.port", "80,8443"},
+		{"limit.read.requests", "44"},
+		{"limit.read.window", "45"},
+		{"limit.max_body_size", "5MB"},
+		{"limit.read_timeout", "45s"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			node := findConfigNode(root, test.path)
@@ -190,7 +203,7 @@ web:
 		"server.admin.token", "server.admin.username", "server.admin.two_factor", "server.https_port",
 		"server.privacy.content",
 		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain",
-		"server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window", "server.maintenance_mode",
+		"server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window", "server.rate_limit.read", "server.limits", "server.maintenance_mode",
 		"server.mcp", "server.secret_key", "server.geoip.dir", "server.geoip.databases", "server.geoip.country_mode",
 		"server.database.sqlite", "server.metrics.endpoint", "server.notifications.email_enabled",
 		"server.database.cache.enabled", "server.database.cache.offline_mode",
