@@ -140,15 +140,14 @@ raw error text.
 
 **Enable in `server.yml` or a `server.d/` drop-in:**
 ```yaml
-server:
-  metrics:
-    enabled: true
+metrics:
+  enabled: true
 ```
 
 Each service token is generated and stored in `secrets.yml` when absent; read
 the matching value there and send it in `Authorization: Bearer <token>`.
 Do not put service tokens in `server.yml` or a drop-in.
-`server.metrics.auth.allow_unauthenticated` can disable token checks for a
+`metrics.allow_unauthenticated` can disable token checks for a
 firewalled internal network, but must not be enabled on a publicly reachable
 server. See the
 [metrics configuration](configuration.md) and AI.md PART 20 for the full
@@ -177,8 +176,8 @@ access-control requirements.
 
 Cache, scheduler, Tor, Go runtime, and host system metrics are also available
 when their related features are enabled. Host CPU, memory, and data-directory
-disk metrics require `server.metrics.include_system: true`; Go runtime metrics
-require `server.metrics.include_runtime: true`. The system metrics use the
+disk metrics require `metrics.include_system: true`; Go runtime metrics
+require `metrics.include_runtime: true`. The system metrics use the
 `ipgaze_system_*` prefix and runtime metrics use `ipgaze_go_*`.
 
 Scrape interval recommendation: `15s` or `30s`.
@@ -192,11 +191,10 @@ The server provides `/feed.xml` (Atom 1.0) and `/rss.xml` (RSS 2.0), including v
 The feed title and entry limit can be configured in `server.yml`:
 
 ```yaml
-server:
-  seo:
-    feed:
-      max_items: 50
-      title: ""
+seo:
+  feed:
+    max_items: 50
+    title: ""
 ```
 
 `max_items` is reserved for projects with a public item stream; IPGaze currently serves empty feeds. The endpoints are always available.
@@ -207,17 +205,17 @@ ipgaze automatically enables a Tor hidden service when the `tor` binary is avail
 
 No explicit configuration is required — the binary fully manages the Tor lifecycle.
 
-Set `server.tor.contact_email` to publish a contact address in Tor-specific
+Set `tor.contact_email` to publish a contact address in Tor-specific
 responses. An empty value omits the address; the server never substitutes its
 clearnet contact address.
 
-Tor starts when its binary is available. The project does not expose an
-enable/disable toggle; installing Tor changes this behavior.
+Tor starts when `tor.enabled` is true and its binary is available. The default
+is enabled, and operators can disable it with `tor.enabled: false`.
 The address is omitted from `/api/autodiscover` and clearnet `Onion-Location`
-headers by default. Set `server.tor.expose: true` to publish it; the header is
+headers by default. Set `tor.expose: true` to publish it; the header is
 limited to clearnet HTML document responses.
 
-Optional outbound Tor routing is controlled by `server.tor.use_network` and
+Optional outbound Tor routing is controlled by `tor.use_network` and
 defaults to `false`. When enabled, the managed Tor process opens a loopback-only
 SOCKS listener for app-selected outbound HTTP requests. Requests arriving over
 the hidden service cannot choose or influence outbound destinations. If Tor
@@ -235,10 +233,9 @@ in VMs, and in Incus/LXC system containers. Enable or disable it explicitly in
 `server.yml`:
 
 ```yaml
-server:
-  i2p:
-    enabled: true
-    expose: false # Set true to advertise the address in /api/autodiscover
+i2p:
+  enabled: true
+  expose: false # Set true to advertise the address in /api/autodiscover
 ```
 
 When enabled, IPGaze starts overlay setup in the background so it does not

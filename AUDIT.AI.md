@@ -49,8 +49,10 @@ with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-onl
 
 ## Remaining work
 
-- Complete the PART 12 config-key matrix; unresolved categories and the
-  contradictory Session-cookie summary/schema are tracked in `TODO.AI.md`.
+- Complete the remaining PART 12 configuration categories tracked in
+  `TODO.AI.md`. The canonical key matrix has been added to
+  `docs/configuration.md`; the Session-cookie entry was removed because
+  AI.md specifies that there is no session cookie or Session config section.
 - Complete the PARTS 6–15 implementation comparison; remaining areas are
   tracked in `TODO.AI.md`.
 - Finish the PART 17 operator-email matrix; remaining review is tracked in

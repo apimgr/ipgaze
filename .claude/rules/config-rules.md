@@ -9,8 +9,9 @@
 - Never expose credentials in logs, diagnostics, or sanitized configuration output.
 
 ## CRITICAL - ALWAYS DO
-- Resolve config using CLI flags, documented environment variables, files, then defaults.
-- Keep server settings in `server.yml`, drop-ins in `yaml.d/`, and secrets in `secrets.yml`.
+- Resolve each setting using its documented precedence; directory variables, init-only seeds, and listener variables have distinct scopes.
+- Keep process identity in `server.yml`, canonical settings in their root sections, ordered drop-ins in `server.d/`, and credentials in `secrets.yml`.
+- Preserve the documented distinction between every-start environment variables and first-run-only seed variables.
 - Validate settings; use the documented default and log once for invalid values.
 - Distinguish production, development, and debug; debug-only endpoints require the debug flag.
 - Reload only settings declared safe; surface restart-required changes.
@@ -21,4 +22,13 @@
 | Where is operator configuration stored? | Files only; the database stores application state. | PART 5 |
 | What is the default mode? | Production. | PART 6 |
 
-For complete details, see AI.md PART 5, 6, 12
+## TERMINOLOGY
+| Term | Meaning |
+|------|---------|
+| `Drop-in` | An ordered `server.d/*.yml` or `*.yaml` configuration override. |
+
+## QUICK REFERENCE
+- Use only documented canonical keys and precedence; preserve each setting in its supplying file and keep credentials in `secrets.yml`.
+
+---
+For complete details, see AI.md PART 5, PART 6, and PART 12

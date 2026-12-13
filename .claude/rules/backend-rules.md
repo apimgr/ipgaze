@@ -10,7 +10,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Use parameterized database queries, bounded timeouts, pooling, and automatic additive migrations.
-- Preserve data during migrations; degrade into maintenance and retry recoverable DB failures.
+- Preserve data during migrations; remote libSQL uses its local SQLite mirror and journaled recovery, and recoverable database failures enter maintenance with retries.
 - Apply security headers, CSRF protection, safe content handling, and configured rate limits.
 - Write structured, append-only audit events and keep raw logs free of ANSI styling.
 - Follow PART 31 defaults for Tor and I2P and report unavailable overlays without crashing.
@@ -21,4 +21,13 @@
 | Is a failed migration a startup exit? | No; serve health in maintenance and retry. | PART 10, 12 |
 | Are overlay daemons mandatory? | No; use them only when available/configured. | PART 31 |
 
-For complete details, see AI.md PART 9, 10, 11, 31
+## TERMINOLOGY
+| Term | Meaning |
+|------|---------|
+| `Degraded mode` | A recoverable dependency failure state with explicit health reporting. |
+
+## QUICK REFERENCE
+- Preserve last-good data, use bounded operations, and ensure failures do not leak credentials or user data.
+
+---
+For complete details, see AI.md PART 9, PART 10, PART 11, and PART 31

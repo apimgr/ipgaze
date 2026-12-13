@@ -8,7 +8,7 @@
 - Never write generated binaries, coverage, or runtime data into the repository.
 
 ## CRITICAL - ALWAYS DO
-- Keep Makefile targets for local development, tests, lint, build, and Docker workflows.
+- Keep exactly the six specified Makefile targets: `build`, `test`, `release`, `docker`, `clean`, and `help`; CI runs its checks directly.
 - Use absolute project paths and the shared project-scoped cache/temp directories.
 - Match every target to its documented command and output location.
 
@@ -17,4 +17,13 @@
 |---|---|---|
 | Is Makefile the CI interface? | No; CI spells out the required commands. | PART 25, 27 |
 
+## TERMINOLOGY
+| Term | Meaning |
+|------|---------|
+| `Project temp root` | The project-scoped temporary directory outside the checkout. |
+
+## QUICK REFERENCE
+- Keep the six specified targets and place generated outputs and test data outside the repository.
+
+---
 For complete details, see AI.md PART 25

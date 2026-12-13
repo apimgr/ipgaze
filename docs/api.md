@@ -94,7 +94,7 @@ Health endpoints are the exception and return the bare health document.
 | `GET https://ifcfg.us/server/security/policy` | Coordinated disclosure policy |
 | `GET https://ifcfg.us/api/v1/server/security/policy` | Disclosure policy in the standard JSON envelope |
 | `GET https://ifcfg.us/server/security/thanks` | Public researcher acknowledgments |
-| `GET https://ifcfg.us/api/v1/server/security/thanks` | Acknowledgments in the standard JSON envelope |
+| `GET https://ifcfg.us/api/v1/server/security/thanks` | Acknowledgments in the standard JSON envelope: `entries` contains `{credit, date, severity}` items, newest first; an empty list is returned when no public credits exist |
 | `GET https://ifcfg.us/api/v1/server/contact` | Public report-form definition, CAPTCHA challenge, security URL, and abuse contact |
 | `GET https://ifcfg.us/api/v1/server/auth/check` | Validate an operator or owner Bearer token; returns `data.kind = "operator"` or `"owner"`, or 401 |
 | `GET https://ifcfg.us/server/security/report/{tracking_id}` | Researcher status page; requires the one-shot token when an acknowledgment email was delivered |
@@ -198,7 +198,7 @@ inventory and request schemas.
   `Accept: application/json` overrides User-Agent detection.
 - `GET https://ifcfg.us/api/healthz` is a direct, versionless alias using the same API
   negotiation rules.
-- `GET https://ifcfg.us/healthz` is available only when `server.healthz.root.enabled` is true;
+- `GET https://ifcfg.us/healthz` is available only when `healthz.root.enabled` is true;
   it directly uses the canonical frontend handler and never redirects.
 
 Every health route reports the status code from the health state: healthy,
@@ -236,7 +236,7 @@ guidance in localized form; the versioned API text view uses dotted keys.
 | `GET https://ifcfg.us/api/swagger` | OpenAPI JSON, direct alias for the current API version |
 | `GET https://ifcfg.us/server/docs/graphql` | GraphiQL UI |
 | `GET` or `POST https://ifcfg.us/api/graphql` | GraphQL direct alias |
-| `GET https://ifcfg.us/api/autodiscover` | Unversioned `{ok,data}` discovery document containing `name`, `version`, `api.current_version`, public `urls`, and CLI `cli_versions` / `cli_min_version`; `onion` and `i2p` appear only when their overlay is running and `server.tor.expose` or `server.i2p.expose` is true |
+| `GET https://ifcfg.us/api/autodiscover` | Unversioned `{ok,data}` discovery document containing `name`, `version`, `api.current_version`, public `urls`, and CLI `cli_versions` / `cli_min_version`; `onion` and `i2p` appear only when their overlay is running and `tor.expose` or `i2p.expose` is true |
 | `GET https://ifcfg.us/llms.txt` | Machine-readable service and API summary |
 | `GET https://ifcfg.us/.well-known/llms.txt` | Well-known alias for the same summary |
 

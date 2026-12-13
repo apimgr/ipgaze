@@ -16,10 +16,15 @@ token records; operator settings do not live in the database.
 
 ### Default Location
 
-| User Type | Path |
-|-----------|------|
-| Root | `/etc/apimgr/ipgaze/server.yml` |
-| Regular user | `~/.config/apimgr/ipgaze/server.yml` (XDG `$XDG_CONFIG_HOME` honored) |
+| Platform and user | Path |
+|-------------------|------|
+| Linux root | `/etc/apimgr/ipgaze/server.yml` |
+| BSD root | `/usr/local/etc/apimgr/ipgaze/server.yml` |
+| Linux/BSD regular user | `~/.config/apimgr/ipgaze/server.yml` (XDG `$XDG_CONFIG_HOME` honored) |
+| macOS root | `/Library/Application Support/apimgr/ipgaze/server.yml` |
+| macOS regular user | `~/Library/Application Support/apimgr/ipgaze/server.yml` |
+| Windows service | `%ProgramData%\apimgr\ipgaze\config\server.yml` |
+| Windows regular user | `%AppData%\apimgr\ipgaze\server.yml` |
 | Docker container | `/config/ipgaze/server.yml` |
 
 The `--config` flag or the `CONFIG_DIR` environment variable can override the
@@ -53,7 +58,9 @@ from init-only environment variables; when the server selects its first random
 port, it adds that value to `server.yml`. A setting changed by the server is
 written to the file that currently supplies it; a setting supplied only by its
 built-in default is written to `server.yml`. Credentials are always written to
-`secrets.yml`. Files are updated atomically. `--config` prints the merged
+`secrets.yml`. If the supplying file cannot be written, the change is refused
+with an error naming that file; the server never writes it to another layer.
+Files are updated atomically. `--maintenance config show` prints the merged
 settings and their supplying layer, with secret values masked.
 
 The files `server.yml`, `secrets.yml`, and each drop-in use mode `0600`;
@@ -72,7 +79,7 @@ configuration directory keeps `yaml.d/` and reads it as `server.d/`.
 
 ### Operator Page Content
 
-Optional `server.branding.content.*` settings in `server.yml` or any
+Optional `branding.content.*` settings in `server.yml` or any
 `server.d/` drop-in customize About, privacy, terms, header, and footer
 content. Markdown, HTML, and text are supported where specified; HTML output
 is sanitized, each body is limited to 256 KiB, and edits are hot-reloaded.
@@ -90,7 +97,7 @@ it is automatically renamed to `server.yml` on startup.
 
 Configuration is grouped into the sections defined by the key reference,
 including `server:`, `web:`, `limit:`, `data:`, `cache:`, and `geoip:`. Page
-configuration uses `server.pages:`.
+configuration uses `page:`.
 
 ```yaml
 # IPGaze Server Configuration
@@ -100,20 +107,19 @@ server:
   address: "[::]"
   mode: production
 
-  logs:
-    level: warn
+log:
+  level: warn
 
-  seo:
-    feed:
-      max_items: 50
-      title: ""
+seo:
+  feed:
+    max_items: 50
+    title: ""
 
-  restore:
-    max_archive_size: 1G
-    max_expanded_size: 4G
-    max_files: 10000
-    max_file_size: 512M
-    max_ratio: 100
+restore:
+  max_archive_size: 20GB
+  max_expanded_size: 50GB
+  max_files: 1000000
+  max_path_length: 4096
 
 compliance:
   gdpr: false
@@ -197,11 +203,10 @@ web:
       - /api
     deny: []
 
-server:
-  seo:
-    sitemap:
-      max_urls: 50000
-      include_images: false
+seo:
+  sitemap:
+    max_urls: 50000
+    include_images: false
 ```
 
 `security.encryption_key` is generated and stored in `secrets.yml` on
@@ -228,6 +233,11 @@ For the listener port and address, the precedence (highest wins) is:
 2. Runtime environment variable (`PORT` or `LISTEN`), checked every startup
 3. Early config peek (`server.port` or `server.address`)
 4. Built-in default
+
+For example, `server.mode: production` in `server.yml`,
+`server.mode: development` in `server.d/20-mode.yml`, `MODE=debug`, and
+`--mode production` resolve to `production`. Removing the flag exposes
+`debug`; removing `MODE` then exposes `development` from the drop-in.
 
 Directory variables are also checked every startup. Their precedence is the
 matching CLI flag, then the environment variable, then the platform default.
@@ -292,14 +302,14 @@ saved to `secrets.yml`:
 
 | Variable | Seeds |
 |----------|-------|
-| `APPLICATION_NAME` | `server.branding.title` |
-| `APPLICATION_TAGLINE` | `server.branding.tagline` |
+| `APPLICATION_NAME` | `branding.title` |
+| `APPLICATION_TAGLINE` | `branding.tagline` |
 | `DATABASE_URL` | Database connection string; credential-bearing URLs are saved in `secrets.yml` |
 | `DB_TYPE`, `DB_HOST`, `DB_TOKEN` | Separate database driver, host/file URL, and libSQL token when `DATABASE_URL` is unset; the token is saved to `secrets.yml` |
 | `DATABASE_DRIVER` | Deprecated alias for `DB_TYPE` |
 | `CACHE_URL` | Cache connection string; credential-bearing URLs are saved in `secrets.yml` |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset; the password is saved to `secrets.yml` |
-| `I2P_ENABLED` | `server.i2p.enabled`; the `--i2p` flag applies on every start |
+| `I2P_ENABLED` | `i2p.enabled`; the `--i2p` flag applies on every start |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | SMTP host, port, username, and TLS mode |
 | `SMTP_PASSWORD` | SMTP password in `secrets.yml` |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | SMTP sender name and address |
@@ -413,9 +423,9 @@ usable while stale; GeoIP failures fail open. The required DB-IP attribution app
 
 ## Tor
 
-The Tor hidden service starts automatically when the `tor` binary is
-available; there is no hidden-service enable or disable flag. The optional
-`server.tor.use_network` setting defaults to `false`. When enabled, the
+The Tor hidden service starts when `tor.enabled` is true and the `tor` binary
+is available. It is enabled by default; set `tor.enabled: false` to disable it. The optional
+`tor.use_network` setting defaults to `false`. When enabled, the
 managed Tor process exposes its SOCKS listener only on loopback for
 server-originated HTTP connections selected to use Tor. Requests from inbound
 hidden-service visitors cannot choose outbound destinations. This includes
@@ -425,22 +435,21 @@ cannot provide the configured route, routed requests fail instead of falling
 back to a direct connection.
 
 ```yaml
-server:
-  tor:
-    binary: ""          # Empty means auto-detect
-    expose: false        # Publish the onion address in /api/autodiscover
-    use_network: false  # Route supported server-originated HTTP requests via Tor
-    startup_timeout: 60  # Control-port file wait, 10-300 seconds
-    contact_email: ""   # Optional address shown only in Tor responses
+tor:
+  binary: ""          # Empty means auto-detect
+  expose: false        # Publish the onion address in /api/autodiscover
+  use_network: false  # Route supported server-originated HTTP requests via Tor
+  startup_timeout: 60  # Control-port file wait, 10-300 seconds
+  contact_email: ""   # Optional address shown only in Tor responses
 
 update:
   cli_min_version: "" # Empty means no minimum CLI version is enforced
 ```
 
-The Tor contact address is `server.tor.contact_email`. If it is empty, Tor
+The Tor contact address is `tor.contact_email`. If it is empty, Tor
 responses omit email contact details and never fall back to the clearnet
-contact address. Legacy top-level `tor.contact_email` values are read as a
-compatibility fallback.
+contact address. Legacy `server.tor.contact_email` values migrate to canonical
+`tor.contact_email`.
 
 In the standard Docker layout, Tor stores the onion hostname at
 `/data/ipgaze/tor/site/hostname`.
@@ -523,7 +532,7 @@ security:
 
 I2P hosting starts by default in application containers such as Docker and
 Podman. It is disabled by default on bare metal, in VMs, and in Incus/LXC
-system containers. Set `server.i2p.enabled` to `true` to enable an eepsite on
+system containers. Set `i2p.enabled` to `true` to enable an eepsite on
 those hosts or `false` to disable it in an application container. Overlay startup
 runs in the background so it does not delay the HTTP listener. Health reports
 `starting`, `healthy`, or `unavailable`; an overlay failure does not stop or
@@ -537,23 +546,22 @@ the eepsite through a private SAM port; it does not load server tunnels from
 other configuration locations. External SAM bridges must support SAM 3.1 or
 newer.
 
-Set `server.i2p.expose: true` to publish the active `.b32.i2p` address in
+Set `i2p.expose: true` to publish the active `.b32.i2p` address in
 `/api/autodiscover`. Both overlay exposure settings default to `false`.
 
 ```yaml
-server:
-  i2p:
-    enabled: false
-    expose: false               # Publish the .b32.i2p address in autodiscover
-    binary: ""                   # Empty means auto-detect i2pd
-    sam_address: "127.0.0.1:7656" # External SAMv3 bridge fallback
-    virtual_port: 80
-    inbound_length: 3
-    outbound_length: 3
-    inbound_quantity: 5
-    outbound_quantity: 5
-    signature_type: 7
-    bootstrap_timeout: 300         # Seconds; 5 minutes
+i2p:
+  enabled: false
+  expose: false               # Publish the .b32.i2p address in autodiscover
+  binary: ""                   # Empty means auto-detect i2pd
+  sam_address: "127.0.0.1:7656" # External SAMv3 bridge fallback
+  virtual_port: 80
+  inbound_length: 3
+  outbound_length: 3
+  inbound_quantity: 5
+  outbound_quantity: 5
+  signature_type: 7
+  bootstrap_timeout: 300         # Seconds; 5 minutes
 ```
 
 The I2P data directory and keys are stored under
@@ -821,7 +829,7 @@ Clearnet tracking scripts and pixels are never loaded over Tor or I2P.
 
 ### Contact CAPTCHA and Disclosure Policy
 
-The contact and security report forms share `server.pages.contact.captcha`. The
+The contact and security report forms share `page.contact.captcha`. The
 built-in `simple` challenge is the default and works without JavaScript. To use
 an external provider, configure both keys; a missing key logs one warning and
 falls back to `simple` without preventing startup. Provider hosts are added
@@ -839,36 +847,35 @@ rejections temporarily ban the source IP. Tor and I2P submissions skip per-IP
 limits and strike bans.
 
 ```yaml
-server:
-  pages:
-    contact:
-      enabled: true
-      success_message: "Thank you for your message. We'll respond soon."
-      captcha: simple # simple, recaptcha, or hcaptcha
-      captcha_site_key: ""
-      captcha_secret_key: ""
-      antispam:
-        honeypot: true
-        min_fill_seconds: 3
-        max_age_seconds: 43200
-        per_ip: 5
-        per_email: 3
-        global: 60
-        window: 1h
-        max_links: 10
-        reject_markup: true
-        blocked_words: []
-        blocked_email_domains: []
-        blocked_link_domains: []
-        strikes: 3
-        ban_hours: 24
-        review_min_seconds: 2
-        review_max_seconds: 900
-        duplicate_window_hours: 24
-    help:
-      content:
-        default: ""
-      mcp: |
+page:
+  contact:
+    enabled: true
+    success_message: "Thank you for your message. We'll respond soon."
+    captcha: simple # simple, recaptcha, or hcaptcha
+    captcha_site_key: ""
+    captcha_secret_key: ""
+    antispam:
+      honeypot: true
+      min_fill_seconds: 3
+      max_age_seconds: 43200
+      per_ip: 5
+      per_email: 3
+      global: 60
+      window: 1h
+      max_links: 10
+      reject_markup: true
+      blocked_words: []
+      blocked_email_domains: []
+      blocked_link_domains: []
+      strikes: 3
+      ban_hours: 24
+      review_min_seconds: 2
+      review_max_seconds: 900
+      duplicate_window_hours: 24
+  help:
+    content:
+      default: ""
+    mcp: |
         IPGaze provides public IP and GeoIP lookup tools through its echoip-compatible API.
 
         Tools:
@@ -895,7 +902,7 @@ web:
 
 ```
 
-The DPO page uses `server.contact.dpo.email`, falling back to the general
+The DPO page uses `contact.dpo.email`, falling back to the general
 contact address only. The page links to the privacy policy and security page;
 it publishes an email address only when one is configured. If neither
 address is available, it explains that no DPO email is configured.
@@ -923,14 +930,13 @@ the service remains available in read-only maintenance mode. Configure retry
 pacing and an optional failed-attempt limit in `server.yml`:
 
 ```yaml
-server:
-  maintenance:
-    self_healing:
-      retry_interval: 30s
-      max_attempts: 0
-    notify:
-      on_enter: true
-      on_exit: true
+maintenance:
+  self_healing:
+    retry_interval: 30s
+    max_attempts: 0
+  notify:
+    on_enter: true
+    on_exit: true
 ```
 
 `max_attempts: 0` retries without a limit. A positive value stops retries at
@@ -951,99 +957,36 @@ credentials are stored in `secrets.yml`. See
 
 ## Logging
 
-Logging is configured under `server.logs`, with a global level plus
-per-file settings for `access`, `server`, `error`, `app`, `auth`,
-`audit`, `security`, and `debug` logs:
+Logging settings use the root `log` section. Each log kind has a format and
+file key; shared rotation and retention settings apply unless a per-kind
+setting overrides them. Audit logging is enabled by default. In system mode,
+`log.audit.group` controls the group-readable audit directory and file; that
+setting and `log.audit.file` take effect at the next start.
 
 ```yaml
-server:
-  logs:
-    # level: debug, info, warn, error
-    level: warn
-    defaults:
-      custom: ""
-      rotate: weekly,50MB
-      keep: none
-    access:
-      format: apache
-      rotate: monthly
-    audit:
-      # filename: audit.log
-      # group: "" # system mode only; sets group-readable audit log access
-      format: json
-      rotate: daily
-      compress: false
-      include_user_agent: true
-      events:
-        configuration: true
-        security: true
-        backup: true
-        server: true
+log:
+  level: warn
+  rotate: weekly,50MB
+  keep: none
+  access:
+    type: apache
+    file: access.log
+  error:
+    type: text
+    file: error.log
+  audit:
+    enabled: true
+    type: json
+    file: audit.log
+    rotate: daily
+    group: ""
 ```
 
-Each log kind inherits `custom`, `rotate`, and `keep` from `defaults`; a kind
-can override those values. Filenames default to the kind name, such as
-`access.log` and `audit.log`; set `server.logs.audit.filename` to choose a
-different plain filename. In system mode, a valid `server.logs.audit.group`
-sets the log directory to mode `2750` and the audit file to `0640` for that
-group. Without a valid group, the directory remains `0755` and the audit file
-is `0600`. User mode ignores a nonempty group and keeps the directory at
-`0700` and the audit file at `0600`.
-
-### Remote Log Delivery
-
-Remote delivery is disabled by default. Enabled Loki and syslog sinks forward
-logs asynchronously through bounded queues; queue overflow drops the newest
-event and records a metric. Access, server, error, audit, and security events
-are forwarded by default. Set `server.logs.remote.include_debug: true` to
-include debug events. Remote payloads redact configured secrets.
-
-Loki uses `server.logs.remote.loki.push_url`, which must end in
-`/loki/api/v1/push`. It supports optional tenant identity and bearer or Basic
-authentication. Set Loki credentials as operator-provided values; they are
-migrated into `secrets.yml` and are never generated. Labels are limited to the
-configured service and environment plus log level. `GET
-/server/metrics/loki` reports local delivery state only.
-
-Remote syslog uses `server.logs.remote.syslog.address` and supports UDP, plain
-TCP, and TLS. TCP uses RFC 6587 octet counting; TLS uses RFC 5425 with peer
-verification and TLS 1.2 or newer. TLS files are paths relative to
-`{config_dir}/ssl/`; the client key is secured as mode `0600` and referenced
-files are included in backups. In a cluster, provision these files on each
-node; cluster join does not copy them.
-
-```yaml
-server:
-  logs:
-    remote:
-      include_debug: false
-      loki:
-        enabled: false
-        push_url: ""
-        tenant_id: ""
-        auth:
-          type: none
-          bearer_token: ""
-          username: ""
-          password: ""
-        labels:
-          service: ipgaze
-          environment: ""
-        batch_size: 1000
-        flush_interval: 1s
-        queue_capacity: 10000
-      syslog:
-        enabled: false
-        address: ""
-        transport: udp
-        app_name: ipgaze
-        facility: user
-        tls:
-          verify_peer: true
-          ca_file: ""
-          client_cert_file: ""
-          client_key_file: ""
-```
+Remote Loki and syslog delivery are configured under `metrics.loki.*` and
+`log.syslog.*`. Their queues are bounded and delivery is asynchronous. Loki
+credentials are not generated except for the pull token protecting the local
+status endpoint; syslog TLS verifies peers by default. Configure referenced
+TLS files under `{config_dir}/ssl/` and keep private keys mode `0600`.
 
 ## Backups
 
@@ -1119,43 +1062,28 @@ Reads older than `max_age` use the remote while it is reachable.
 ## Representative Example
 
 ```yaml
-# server.yml - representative configuration example
-
 server:
   port: "64123"
   fqdn: "ip.example.com"
   address: "[::]"
   mode: production
 
-  schedule:
-    enabled: true
-    geoip_update: weekly
-    timezone: America/New_York
+log:
+  level: warn
 
-  logs:
-    level: warn
-    defaults:
-      custom: ""
-      rotate: weekly,50MB
-      keep: none
+scheduler:
+  timezone: America/New_York
+  catch_up_window: 1h
 
-  branding:
-    title: "IPGaze"
-    tagline: "IP intelligence, self-hosted"
-    description: ""
-    favicon: ""
-    logo: ""
+branding:
+  title: "IPGaze"
+  description: ""
 
-  seo:
-    title_separator: " - "
-
-  ssl:
-    enabled: false
-    cert: ""
-    key: ""
-    min_version: "TLS1.2"
-    letsencrypt:
-      enabled: false
+ssl:
+  enabled: false
+  cert: ""
+  key: ""
+  min_version: TLS1.2
 
 healthz:
   root:
@@ -1174,46 +1102,672 @@ geoip:
   allow_countries: []
   unknown_behavior: allow
   tor_behavior: allow
-  presets: {}
-  content_restrictions: {}
-
-web:
-  ui:
-    theme: dark
-  cors: "*"
 
 db:
   driver: sqlite
 ```
 
-### Other top-level settings
+### Complete Configuration Reference
 
-These top-level settings are part of the supported configuration surface in
-addition to the `server`, `web`, and `pages` settings described above.
+The following is the current canonical key matrix from AI.md PART 12. The
+specification defines the default and meaning for every key below. All keys
+reload when configuration changes except `server.port`, `server.address`, the
+TLS listener keys (`ssl.enabled`, `ssl.cert`, `ssl.key`, `ssl.min_version`),
+`db.*`, `server.daemonize`, `server.pid`, `log.audit.group`, and
+`log.audit.file`; those take effect at the next start. Legacy names are listed
+separately in [Migration](#migration), not as current settings.
 
-| Key | Type | Default | Behavior |
-|-----|------|---------|----------|
-| `output.color` | boolean, optional | automatic | Selects color output on a TTY. Non-terminal output is always plain; `TERM=dumb` disables configured color unless `--color=on` is explicit. A non-empty `NO_COLOR` always disables color. |
-| `output.emoji` | boolean, optional | automatic | Selects emoji output on a TTY. Non-terminal output, `TERM=dumb`, and a non-empty `NO_COLOR` always disable emoji; nothing overrides `NO_COLOR`. |
-| `data.cve.source` | URL string | NVD CVE API 2.0 endpoint | Selects the source for the CVE feed. An empty string uses the compiled-in NVD API endpoint. |
-| `data.cve.api_key` | secret string, optional | empty | Sends the NVD API key in the request header to increase the allowed update rate. The key is stored in `secrets.yml`. |
-| `data.cve.filter_by_cpe` | boolean | `false` | Enables CPE filtering. The default remains false because dependency-to-CPE mappings are not verified and could hide applicable CVEs. |
-| `data.trivy.enabled` | boolean | `false` | Enables the optional Trivy OCI vulnerability database update and its non-critical `trivy_db` health check. |
-| `data.trivy.source` | OCI image reference | `ghcr.io/aquasecurity/trivy-db:2` | Selects the Trivy database artifact. It is pulled only when enabled and when its stored `NextUpdate` time has passed. |
-| `tor.onion_address` | string, optional | empty | Published onion address for clearnet `Onion-Location`. Publication requires this value and `server.tor.expose: true`. |
-| `tor.contact_email` | string (legacy) | empty | Migrated to `server.tor.contact_email` when a legacy file is loaded. |
+#### `server.*`: Server identity
 
-The complete reference is the settings described throughout this page,
-including the nested `server`, `web`, `pages`, `data`, `output`, and legacy
-`tor` keys. Built-in defaults are compiled into the server, so a fresh
-`server.yml` is not a substitute for this operator reference.
+| Key | Default | Description |
+|-----|---------|-------------|
+| `server.port` | `{random}` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
+| `server.address` | `"[::]"` | Listen address; quote it, a bare `[::]` is a YAML list (default dual-stack) |
+| `server.mode` | `production` | `production`, `development` or `debug` (explicit opt-in) |
+| `server.fqdn` | `{hostname}` | Host name detected at first run, informational: `DOMAIN` fixes the public host |
+| `server.api_version` | `v1` | API version prefix of `/api/{api_version}/` routes |
+| `server.pid` | `true` | Create and check the PID file at start (false: none outside containers) |
+| `server.daemonize` | `false` | Detach from the terminal at start (a service manager is the normal way) |
+| `server.baseurl` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
+| `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
+
+#### `config.*`: Directories
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `config.dir` | `{config_dir}` | Configuration directory (`--config`, then `CONFIG_DIR`, then the platform default; the file locates itself through these, so a value written here is informational and never used to find the file) |
+
+#### `data.*`: Directories
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `data.dir` | `{data_dir}` | Data directory (`--data`, then `DATA_DIR`, then this key) |
+| `data.cve.source` | `"https://services.nvd.nist.gov/rest...` | NVD (NIST National Vulnerability Database) |
+| `data.cve.api_key` | `""` | Optional NVD API key (secret) |
+| `data.trivy.enabled` | `false` | Aqua Trivy vulnerability database (optional, for container scanning) |
+| `data.trivy.source` | `"ghcr.io/aquasecurity/trivy-db:2"` | Trivy database source (OCI layer, schema version 2) |
+
+#### `cache.*`: Cache
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `cache.dir` | `{cache_dir}` | Cache directory (`--cache`, then `CACHE_DIR`, then this key) |
+| `cache.type` | `memory` | `none`, `memory`, `valkey` or `redis` (use valkey or redis for cluster mode) |
+| `cache.url` | `""` | Connection URL; when set it wins over host, port, password and db |
+| `cache.host` | `localhost` | Individual connection settings (alternative to url) |
+| `cache.port` | `6379` | Cache port |
+| `cache.username` | `""` | ACL username (Redis 6+) |
+| `cache.password` | `""` | Cache password (secret) |
+| `cache.db` | `0` | Cache database number |
+| `cache.tls` | `false` | TLS settings (for secure connections) |
+| `cache.tls_skip_verify` | `true` | true = accept any certificate (self-signed) |
+| `cache.tls_ca` | `""` | Private CA and client certificate |
+| `cache.tls_cert` | `""` | Client certificate for TLS |
+| `cache.tls_key` | `""` | Client key for TLS |
+| `cache.pool_size` | `10` | Connection pool |
+| `cache.min_idle` | `2` | Minimum idle connections |
+| `cache.timeout` | `5s` | Operation timeout |
+| `cache.prefix` | `"{project_name}:"` | Key prefix to avoid collisions (use unique prefix per app) |
+| `cache.ttl` | `1h` | Default TTL |
+
+#### `db.*`: Database
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
+| `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `db.token` | `""` | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
+| `db.cache.path` | `{data_dir}/db/cache.db` | Local SQLite mirror file kept beside a remote primary database |
+| `db.cache.sync_interval` | `30s` | How often the mirror pulls changes from the remote |
+| `db.cache.max_age` | `1h` | Mirror age after which a read goes to the remote while it is reachable |
+| `db.pool.max_open` | `25` | Max open connections |
+| `db.pool.max_idle` | `5` | Max idle connections |
+| `db.pool.max_lifetime` | `5m` | Max connection lifetime |
+| `db.pool.max_idle_time` | `1m` | Max idle time before close |
+
+#### `log.*`: Logging
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `log.dir` | `{log_dir}` | Log directory (`--log`, then `LOG_DIR`, then this key) |
+| `log.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
+| `log.access.type` | `apache` | Access log layout: `apache`, `nginx`, `json` or `custom` |
+| `log.access.file` | `access.log` | Access log file name inside `log.dir` |
+| `log.error.file` | `error.log` | Error log file name inside `log.dir` |
+| `log.custom` | `""` | Format string used when a kind's `type` is `custom` |
+| `log.rotate` | `weekly,50MB` | Rotation policy for every log: `{daily\|weekly\|monthly}[,{size}]` |
+| `log.keep` | `none` | Rotated files kept; `none` keeps what the rotation policy leaves |
+| `log.access.rotate` | `monthly` | Rotation policy of the access log, overriding `log.rotate` |
+| `log.server.type` | `text` | Server log format |
+| `log.error.type` | `text` | Error log format |
+| `log.audit.enabled` | `true` | Write the audit log |
+| `log.audit.type` | `json` | Audit log format |
+| `log.audit.rotate` | `daily` | Rotation policy of the audit log |
+| `log.audit.compress` | `false` | Compress rotated logs (only useful if keep > 0) |
+| `log.security.type` | `fail2ban` | Security log format |
+| `log.debug.enabled` | `false` | Debug log has an enabled flag since it's for troubleshooting only |
+| `log.debug.type` | `text` | Debug log format |
+| `log.syslog.enabled` | `false` | requires a valid address when enabled |
+| `log.syslog.forward_debug` | `false` | true also forwards the debug stream to this sink only |
+| `log.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
+| `log.syslog.transport` | `udp` | `udp`, `tcp` or `tls` |
+| `log.syslog.app_name` | `"{project_name}"` | Syslog APP-NAME |
+| `log.syslog.facility` | `user` | Syslog facility |
+| `log.syslog.tls_verify_peer` | `true` | Verify the syslog server certificate (TLS only) |
+| `log.syslog.tls_ca_file` | `""` | CA bundle for the syslog server |
+| `log.syslog.tls_client_cert_file` | `""` | Client certificate for mutual TLS to syslog |
+| `log.syslog.tls_client_key_file` | `""` | Client key for mutual TLS to syslog |
+| `log.audit.file` | `audit.log` | Audit log file name inside `log.dir` |
+| `log.audit.keep` | `none` | none, N, Nd, Nw, Nm |
+| `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
+| `log.audit.include_user_agent` | `true` | Add the User-Agent to audit entries |
+| `log.include_debug` | `false` | Include debug lines in remote log delivery |
+
+#### `metrics.*`: Metrics and Loki
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `metrics.loki.url` | `""` | Loki push URL; empty = no Loki forwarding |
+| `metrics.loki.token.push` | `""` | Bearer token sent to Loki on every push (secret, set by the operator, never generated) |
+| `metrics.loki.token.pull` | `""` | Token that protects `/server/metrics/loki` (secret, generated into `secrets.yml` when unset) |
+| `metrics.loki.enabled` | `false` | Forward logs to Loki; requires a valid `metrics.loki.url` |
+| `metrics.loki.debug` | `false` | true also forwards the debug stream to this sink only |
+| `metrics.loki.tenant` | `""` | Loki tenant ID (`X-Scope-OrgID`) |
+| `metrics.loki.username` | `""` | secret for Basic authentication |
+| `metrics.loki.password` | `""` | secret for Basic authentication |
+| `metrics.loki.environment` | `""` | Value of the `environment` label |
+| `metrics.enabled` | `true` | Serve the metrics endpoint |
+| `metrics.root.enabled` | `true` | Also serve metrics at the root path |
+| `metrics.allow_unauthenticated` | `false` | Skip metrics token checks, for firewalled internal networks only |
+| `metrics.prometheus.token` | `""` | Per-service bearer tokens - generated into secrets.yml when unset |
+| `metrics.grafana.token` | `""` | Bearer token for Grafana scrapes (secret) |
+| `metrics.include_system` | `true` | Include system metrics (CPU, memory, disk) |
+| `metrics.include_runtime` | `true` | Include runtime metrics |
+| `metrics.duration_buckets` | `[0.001, 0.005, 0.01, 0.025, 0.05, 0...` | Histogram buckets for request duration (seconds) |
+| `metrics.size_buckets` | `[100, 1000, 10000, 100000, 1000000,...` | Histogram buckets for request size (bytes) |
+
+#### `ssl.*`: TLS
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `ssl.enabled` | `false` | Serve HTTPS directly (false: plain HTTP behind a reverse proxy) |
+| `ssl.letsencrypt.enabled` | `false` | Obtain and renew certificates from Let's Encrypt |
+| `ssl.cert` | `""` | Manual certificate path (PEM, full chain; user managed, no auto-renewal); when set and loadable the pair is used INSTEAD of auto-detection |
+| `ssl.key` | `""` | Manual private-key path (PEM); empty means the key is in the `ssl.cert` file; a key without `ssl.cert` is ignored with ONE warning; a pair that cannot be loaded is ONE warning and auto-detection applies ("Startup Never Fails") |
+| `ssl.min_version` | `"TLS1.2"` | TLS1.2, TLS1.3 |
+| `ssl.letsencrypt.email` | `""` | ACME account e-mail; empty uses `contact.admin.email` |
+| `ssl.letsencrypt.challenge` | `http-01` | http-01, tls-alpn-01, dns-01 |
+| `ssl.letsencrypt.staging` | `false` | Use staging server for testing |
+| `ssl.letsencrypt.domains` | `[]` | Certificate domains |
+| `ssl.letsencrypt.dns_provider` | `""` | DNS provider ID; used by the `dns-01` challenge only |
+| `ssl.letsencrypt.dns_credentials_{NAME}` | (provider) | One provider credential per `NAME` (for example `DNSUPDATE_TSIG_KEY`), kept in `secrets.yml` |
+| `ssl.letsencrypt.dns_credentials` | `{}` | Provider credentials as `KEY: value` pairs (secrets) |
+| `ssl.letsencrypt.dns_credentials_DNSUPDATE_NAMESERVER` | `"ns1.example.com:53"` | DNS provider credential `DNSUPDATE_NAMESERVER` (secret) |
+| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_KEY` | `"acme"` | DNS provider credential `DNSUPDATE_TSIG_KEY` (secret) |
+| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_ALGORITHM` | `"hmac-sha256."` | DNS provider credential `DNSUPDATE_TSIG_ALGORITHM` (secret) |
+| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_SECRET` | `"{base64_secret}"` | DNS provider credential `DNSUPDATE_TSIG_SECRET` (secret) |
+
+#### `limit.*`: Limits
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `limit.read.requests` | `120` | per minute per IP (per token when authenticated) |
+| `limit.read.window` | `60` | Window in seconds of the `read` class |
+| `limit.write.requests` | `10` | per minute per IP (per token when authenticated) |
+| `limit.write.window` | `60` | Window in seconds of the `write` class |
+| `limit.health.requests` | `120` | per minute per IP (per token when authenticated) (health/status endpoints) |
+| `limit.health.window` | `60` | Window in seconds of the `health` class |
+| `limit.strict.requests` | `10` | Token issue, reveal, rotate and revoke: requests per window |
+| `limit.strict.window` | `900` | Window in seconds of the `strict` class |
+| `limit.auth_failures.requests` | `5` | Failed authentications per IP before lockout |
+| `limit.auth_failures.window` | `900` | Window in seconds of the `auth_failures` class |
+| `limit.auth_failures.prefix_requests` | `20` | Failed comparisons against one token prefix, all IPs together |
+| `limit.auth_failures.global_requests` | `1000` | failed attempts server-wide |
+| `limit.global_burst` | `240` | per minute per IP (per token when authenticated) (absolute ceiling across all endpoint types) |
+| `limit.max_body_size` | `10MB` | Largest accepted request body |
+| `limit.max_active_requests` | `128` | Optional override |
+| `limit.read_timeout` | `30s` | HTTP read timeout |
+| `limit.write_timeout` | `30s` | HTTP write timeout |
+| `limit.idle_timeout` | `120s` | HTTP keep-alive idle timeout |
+
+#### `compression.*`: Compression
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `compression.enabled` | `true` | Compress responses (gzip, brotli) when the client accepts it |
+| `compression.level` | `5` | Compression level 1-9 |
+| `compression.types` | `- text/html - text/css - text/javas...` | MIME types to compress |
+
+#### `web.*`: Web
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `web.cors` | `"*"` | `*` (default: origin resolution continues), `fqdn`, `remote`, an origin list or a mix; empty = no CORS |
+| `web.hsts.enabled` | `true` | Send the `Strict-Transport-Security` header |
+| `web.hsts.max_age_seconds` | `63072000` | HSTS lifetime in seconds (2 years, preload-list eligible) |
+| `web.hsts.include_subdomains` | `true` | Add `includeSubDomains` to the HSTS header |
+| `web.hsts.preload` | `true` | Add `preload` to the HSTS header |
+| `web.reports.rate_limit_per_minute` | `60` | Public reports endpoints: refill rate per IP |
+| `web.reports.rate_limit_per_ip_burst` | `10` | Token-bucket capacity per IP |
+| `web.headers.coop` | `"unsafe-none"` | Modern / privacy / cross-origin headers — see subsections below |
+| `web.headers.coep` | `"unsafe-none"` | Cross-Origin-Embedder-Policy |
+| `web.headers.corp` | `"cross-origin"` | Cross-Origin-Resource-Policy |
+| `web.headers.origin_agent_cluster` | `true` | Send the `Origin-Agent-Cluster` header |
+| `web.headers.cross_domain_policies` | `"none"` | X-Permitted-Cross-Domain-Policies |
+| `web.headers.dns_prefetch_control` | `""` | "" = omit (browser default) |
+| `web.headers.honor_sec_gpc` | `true` | Treat a `Sec-GPC: 1` request as an opt-out of sale and sharing |
+| `web.headers.honor_dnt` | `false` | DNT is dead in modern browsers — off by default |
+| `web.headers.sec_fetch_validation` | `true` | Reject cross-site state-changing requests on frontend routes only (a CSRF defense layer) |
+| `web.headers.server_timing_in_debug_only` | `true` | never emit Server-Timing in production |
+| `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when consent is withdrawn |
+| `web.headers.clear_site_data_execution_contexts` | `false` | set true to also reload SPA tabs on logout |
+| `web.headers.nel_enabled` | `true` | Send Network Error Logging headers |
+| `web.headers.nel_max_age_seconds` | `2592000` | NEL `max_age` in seconds (30 days) |
+| `web.headers.nel_include_subdomains` | `true` | NEL covers subdomains |
+| `web.headers.nel_sample_rate` | `1.0` | 0.0..1.0 — sample failures to control volume |
+| `web.csp.enabled` | `true` | Send the `Content-Security-Policy` header |
+| `web.csp.mode` | `enforce` | enforce \| report-only |
+| `web.csp.reports_enabled` | `true` | Accept and store CSP violation reports |
+| `web.csp.reports_sample_rate` | `1.0` | Share of CSP violation reports that are stored, `0.0` to `1.0` |
+| `web.robots.allow` | `- / - /api` | `robots.txt` Allow lines |
+| `web.robots.deny` | `- /server/{admin_path}` | `robots.txt` Disallow lines |
+| `web.security.report_url` | `"https://github.com/{project_org}/{...` | Primary contact — GitHub private vulnerability reporting |
+| `web.security.keyservers` | `- keys.openpgp.org` | PGP keyservers the security key is published to |
+| `web.security.expires` | `"{1year}"` | Auto-calculated 1 year from generation |
+| `web.llms.include_endpoints` | `true` | Auto-generate endpoint list from routes |
+| `web.llms.include_schemas` | `false` | Include request/response schemas (verbose) |
+| `web.llms.custom_sections` | `[]` | Sections appended after the generated ones, in this order |
+| `web.ui.theme` | `dark` | Default theme for visitors without a theme cookie |
+| `web.ui.accent` | `""` | Brand color `#RRGGBB`; empty = built-in |
+| `web.announcements.enabled` | `true` | Show announcement banners |
+| `web.announcements.messages` | `[]` | List of announcement messages |
+| `web.csrf.enabled` | `true` | CSRF protection; disable only for an API-only deployment with no browser forms |
+| `web.csrf.secure` | `auto` | `Secure` flag of the CSRF cookie: `auto` follows the scheme |
+| `web.csrf.exempt_paths` | `[]` | Frontend paths exempt from CSRF (globs); `/api/**` never needs one |
+| `web.headers.clear_site_data_on_token_revocation` | `true` | Send `Clear-Site-Data` when a token is revoked |
+| `web.security.policy` | `""` | Disclosure policy page body (Markdown); empty uses the built-in safe-harbor text |
+
+#### `security.*`: Security
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `security.encryption_key` | `""` | Base64 key (32 bytes) for data at rest; empty = generated at first run (secret) |
+| `security.encryption_key_version` | `1` | Version of the at-rest key, raised by each rotation; kept in `secrets.yml` next to the key (not a secret itself) |
+| `security.blocklists.enabled` | `true` | Master enable/disable for all blocklist enforcement |
+| `security.blocklists.extra_sources` | `[]` | Blocklist sources the operator adds (the built-in firehol_level1 is always on) |
+| `security.allowlist` | `# IPv4 - cidr: 10.0.0.0/8 descripti...` | IPs and CIDR ranges that bypass blocklists and country blocking |
+| `security.reports.retention_days` | `365` | Days closed security reports are kept |
+| `security.blocked_ips` | `[]` | IPs and CIDR ranges blocked at start (list) |
+
+#### `import.*`: Archive import
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `import.max_archive_size` | `1G` | Largest archive accepted by a user-facing import (only when IDEA.md declares one) |
+| `import.max_expanded_size` | `4G` | Largest total expanded size of an import |
+| `import.max_files` | `10000` | Most files in an import archive |
+| `import.max_file_size` | `512M` | Largest single extracted file |
+| `import.max_ratio` | `100` | Largest expanded-to-compressed ratio (100 = 100:1) |
+
+#### `restore.*`: Restore
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `restore.max_archive_size` | `20GB` | Largest disaster-recovery archive file |
+| `restore.max_expanded_size` | `50GB` | Largest total size of the expanded base plus incremental |
+| `restore.max_files` | `1000000` | Most entries in the expansion |
+| `restore.max_path_length` | `4096` | Longest entry path in bytes |
+
+#### `proxy.*`: Proxy
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `proxy.trusted` | `[]` | Additional IPs/CIDRs to trust (the always-trusted ranges are never listed here) |
+| `proxy.ip_header` | `auto` | Header that carries the client IP |
+
+#### `url_detection.*`: URL detection
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `url_detection.learning` | `true` | Enable smart domain learning |
+| `url_detection.min_samples` | `3` | Trusted-proxy requests before a learned host counts |
+| `url_detection.sample_window` | `5m` | Time window for pattern analysis (duration) |
+| `url_detection.log_changes` | `true` | Log domain changes to application log |
+| `url_detection.live_reload` | `true` | Allow live reload without restart |
+
+#### `token.*`: Tokens
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `token.cookie_max_age` | `1y` | Owner cookie lifetime; sliding, refreshed on use |
+| `token.idle_purge_days` | `0` | Delete owners with no resources after this many idle days; 0 = never |
+| `token.max_linked` | `25` | Most active linked tokens per owner |
+
+#### `notify.*`: Notifications
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `notify.email.smtp_host` | `""` | SMTP host; empty autodetects a local server |
+| `notify.email.smtp_port` | `587` | SMTP port |
+| `notify.email.smtp_username` | `""` | SMTP user |
+| `notify.email.smtp_password` | `""` | SMTP password (secret) |
+| `notify.email.smtp_tls` | `auto` | `auto`, `starttls`, `tls` or `none` |
+| `notify.email.from_name` | `""` | Sender name; empty = the application title |
+| `notify.email.from_email` | `""` | Sender address; empty = `no-reply@{fqdn}` |
+| `notify.email.reply_to` | `""` | Reply-To address of outgoing e-mail; empty = none |
+| `notify.database_error.enabled` | `true` | Notify on repeated database errors |
+| `notify.database_error.failures` | `3` | Failures before notifying |
+| `notify.database_error.repeat` | `24h` | Minimum time between repeats |
+| `notify.disk_low.enabled` | `true` | Notify when free disk space is low |
+| `notify.disk_low.threshold_percent` | `85` | Used-space percent that triggers it |
+| `notify.disk_low.repeat` | `24h` | Minimum time between repeats |
+| `notify.webui.position` | `top-right` | Toast position |
+| `notify.webui.duration` | `3` | Success and info toast seconds (0 = manual) |
+| `notify.webui.warning_duration` | `5` | Warning toast seconds (0 = manual) |
+| `notify.email.events_startup` | `false` | E-mail on startup |
+| `notify.email.events_shutdown` | `false` | E-mail on shutdown |
+| `notify.email.events_backup_complete` | `false` | E-mail on backup complete |
+| `notify.email.events_backup_failed` | `true` | E-mail on backup failed |
+| `notify.email.events_ssl_expiring` | `true` | E-mail on ssl expiring |
+| `notify.email.events_ssl_renewed` | `false` | E-mail on ssl renewed |
+| `notify.email.events_ssl_renewal_failed` | `true` | E-mail on ssl renewal failed |
+| `notify.email.events_security_alert` | `true` | E-mail on security alert |
+| `notify.email.events_scheduler_error` | `true` | E-mail on scheduler error |
+| `notify.email.events_update_available` | `false` | E-mail on update available |
+| `notify.email.events_update_installed` | `true` | E-mail on update installed |
+| `notify.email.events_update_failed` | `true` | E-mail on update failed |
+| `notify.email.events_update_staged` | `true` | E-mail on update staged |
+| `notify.email.events_ip_blocked` | `false` | E-mail on an IP block (through the `security_alert` template) |
+
+#### `contact.*`: Contacts
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `contact.admin.email` | `"webmaster@{fqdn}"` | Server-internal recipient (RFC 2142 role mailbox, never public); empty is the same as unset. |
+| `contact.admin.webhooks_telegram` | `""` | Telegram webhook URL for admin contact messages |
+| `contact.admin.webhooks_discord` | `""` | Discord webhook URL for admin contact messages |
+| `contact.admin.webhooks_slack` | `""` | Slack webhook URL for admin contact messages |
+| `contact.admin.webhooks_generic` | `""` | Generic webhook URL for admin contact messages |
+| `contact.security.email` | `"security@{fqdn}"` | RFC 2142 standard role mailbox |
+| `contact.security.webhooks_telegram` | `""` | Telegram webhook URL for security contact messages |
+| `contact.security.webhooks_discord` | `""` | Discord webhook URL for security contact messages |
+| `contact.security.webhooks_slack` | `""` | Slack webhook URL for security contact messages |
+| `contact.security.webhooks_generic` | `""` | Generic webhook URL for security contact messages |
+| `contact.abuse.email` | `""` | RFC 2142 standard role mailbox is abuse@{fqdn} — opt in explicitly |
+| `contact.abuse.webhooks_telegram` | `""` | Telegram webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_discord` | `""` | Discord webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_slack` | `""` | Slack webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_generic` | `""` | Generic webhook URL for abuse contact messages |
+| `contact.dpo.name` | `""` | Data protection officer name |
+| `contact.dpo.email` | `""` | Data protection officer e-mail |
+| `contact.general.email` | `""` | General contact e-mail; empty = none |
+| `contact.general.webhooks_telegram` | `""` | Telegram webhook URL for general contact messages |
+| `contact.general.webhooks_discord` | `""` | Discord webhook URL for general contact messages |
+| `contact.general.webhooks_slack` | `""` | Slack webhook URL for general contact messages |
+| `contact.general.webhooks_generic` | `""` | Generic webhook URL for general contact messages |
+
+#### `scheduler.*`: Scheduler
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `scheduler.geoip_update.enabled` | `true` | Run the geoip update task |
+| `scheduler.geoip_update.schedule` | `"0 3 * * 0"` | Cron expression or `@every {duration}` |
+| `scheduler.geoip_update.retry_on_fail` | `true` | Retry the geoip update task after a failure |
+| `scheduler.geoip_update.retry_delay` | `1h` | Wait before the retry |
+| `scheduler.blocklist_update.enabled` | `true` | Run the blocklist update task |
+| `scheduler.blocklist_update.schedule` | `"0 4 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.blocklist_update.retry_on_fail` | `true` | Retry the blocklist update task after a failure |
+| `scheduler.blocklist_update.retry_delay` | `1h` | Wait before the retry |
+| `scheduler.cve_update.enabled` | `true` | Run the cve update task |
+| `scheduler.cve_update.schedule` | `"0 5 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.cve_update.retry_on_fail` | `true` | Retry the cve update task after a failure |
+| `scheduler.cve_update.retry_delay` | `5m` | Wait before the retry |
+| `scheduler.log_rotation.enabled` | `true` | Run the log rotation task |
+| `scheduler.log_rotation.schedule` | `"0 0 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.token_cleanup.enabled` | `true` | Run the token cleanup task |
+| `scheduler.token_cleanup.schedule` | `"@every 15m"` | Cron expression or `@every {duration}` |
+| `scheduler.backup_daily.enabled` | `true` | Run the backup daily task |
+| `scheduler.backup_daily.schedule` | `"0 2 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.ssl_renewal.enabled` | `true` | Run the ssl renewal task |
+| `scheduler.ssl_renewal.schedule` | `"0 3 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.healthcheck_self.enabled` | `true` | Run the healthcheck self task |
+| `scheduler.healthcheck_self.schedule` | `"@every 5m"` | Cron expression or `@every {duration}` |
+| `scheduler.tor_health.enabled` | `true` | Run the tor health task |
+| `scheduler.tor_health.schedule` | `"@every 10m"` | Cron expression or `@every {duration}` |
+| `scheduler.timezone` | `America/New_York` | Timezone of scheduled tasks |
+| `scheduler.catch_up_window` | `1h` | Catch-up window |
+| `scheduler.update_check.schedule` | `"0 6 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.update_check.enabled` | `true` | Run the update check task |
+| `scheduler.public_ip_refresh.schedule` | `"@every 12h"` | Cron expression or `@every {duration}` |
+| `scheduler.public_ip_refresh.enabled` | `true` | Run the public ip refresh task |
+| `scheduler.keyserver_retry.schedule` | `"@every 15m"` | Cron expression or `@every {duration}` |
+| `scheduler.keyserver_retry.enabled` | `true` | Run the keyserver retry task |
+| `scheduler.backup_hourly.schedule` | `"@hourly"` | Cron expression or `@every {duration}` |
+| `scheduler.backup_hourly.enabled` | `false` | Run the backup hourly task |
+| `scheduler.database_check.schedule` | `"@every 1m"` | Cron expression or `@every {duration}` |
+| `scheduler.disk_check.schedule` | `"@every 5m"` | Cron expression or `@every {duration}` |
+| `scheduler.security_cleanup.enabled` | `true` | Run the security cleanup task |
+| `scheduler.security_cleanup.schedule` | `"30 3 * * *"` | Cron expression or `@every {duration}` |
+| `scheduler.ip_block_cleanup.enabled` | `true` | Run the ip block cleanup task |
+| `scheduler.ip_block_cleanup.schedule` | `"@every 1m"` | Cron expression or `@every {duration}` |
+| `scheduler.health_probe.enabled` | `true` | Run the health probe task |
+| `scheduler.health_probe.schedule` | `"@every 30s"` | Cron expression or `@every {duration}` |
+| `scheduler.i2p_health.enabled` | `true` | Run the i2p health task |
+| `scheduler.i2p_health.schedule` | `"@every 10m"` | Cron expression or `@every {duration}` |
+| `scheduler.disk_check.enabled` | `true` | Run the disk check task |
+| `scheduler.database_check.enabled` | `true` | Run the database check task |
+
+#### `maintenance.*`: Maintenance
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `maintenance.self_healing.retry_interval` | `30s` | Time between recovery attempts |
+| `maintenance.self_healing.max_attempts` | `0` | Attempts before giving up; 0 = unlimited |
+| `maintenance.cleanup.disk_threshold` | `90` | Start cleanup above this used-disk percent |
+| `maintenance.cleanup.log_retention_days` | `7` | Days of logs kept by cleanup |
+| `maintenance.notify.on_enter` | `true` | Notify when maintenance mode starts |
+| `maintenance.notify.on_exit` | `true` | Notify when maintenance mode ends |
+
+#### `backup.*`: Backup
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `backup.dir` | `{backup_dir}` | Backup directory (`--backup`, then `BACKUP_DIR`, then this key) |
+| `backup.encryption.password` | `""` | Backup password (secret, kept in `secrets.yml`); when set, backups are encrypted with it |
+| `backup.encryption.enabled` | `true` | `true` exactly when a backup password is set (derived, read-only) |
+| `backup.retention.max_backups` | `1` | Most backups kept (1-365) |
+| `backup.retention.keep_weekly` | `0` | Weekly backups kept (0-52) |
+| `backup.retention.keep_monthly` | `0` | Monthly backups kept (0-12) |
+| `backup.retention.keep_yearly` | `0` | Yearly backups kept (0-10) |
+| `backup.retention.max_total_size` | `"10%"` | Hard cap on the total size of all backups |
+
+#### `cli.*`: CLI distribution
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `cli.binary_download.dir` | `{data_dir}/cli` | Directory holding the release files the server distributes (a directory: a change needs a restart) |
+| `cli.binary_download.require_auth` | `false` | `true`: the CLI binary download needs an `Authorization: Bearer` token; `false`: it is public |
+
+#### `update.*`: Updates
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `update.branch` | `stable` | Release channel |
+| `update.auto_install` | `false` | Install updates the update check finds (false: notify only) |
+| `update.defer_days` | `0` | Adopt a release only after it is this many days old (0-365) |
+| `update.cli_min_version` | `""` | Lowest CLI version the server accepts; empty = no minimum |
+
+#### `tor.*`: Tor
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `tor.enabled` | `true` | Truthy or falsy: start the hidden service when the `tor` binary exists; false never starts Tor |
+| `tor.contact_email` | `""` | E-mail shown on Tor responses; empty = none |
+| `tor.binary` | `""` | Path to Tor binary (auto-detected if empty) Leave empty for auto-detection (recommended) |
+| `tor.expose` | `false` | Publish the `.onion` address in `/api/autodiscover` |
+| `tor.use_network` | `false` | Send outbound requests through Tor |
+
+#### `i2p.*`: I2P
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `i2p.enabled` | `false` | Truthy or falsy; the default is true in an application container and false elsewhere |
+| `i2p.expose` | `false` | Publish the `.b32.i2p` address in `/api/autodiscover` |
+| `i2p.binary` | `""` | Path of `i2pd`; empty = detect |
+| `i2p.sam_address` | `""` | External SAM bridge `host:port`, used only when no `i2pd` binary exists |
+
+#### `geoip.*`: GeoIP
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `geoip.deny_countries` | `[]` | Block these ISO country codes |
+| `geoip.allow_countries` | `[]` | Allow only these ISO country codes (wins over deny) |
+| `geoip.unknown_behavior` | `allow` | Keep these unrestricted even when an allowlist is set unless overridden |
+| `geoip.tor_behavior` | `allow` | `allow` or `block` Tor exit nodes |
+| `geoip.content_restrictions` | `{}` | Map of ISO country code to restricted content IDs |
+| `geoip.presets` | `{}` | Named country lists reused in allow and deny |
+
+#### `privacy.*`: Privacy
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `privacy.data.sold` | `false` | Declare that user data is sold (true selects the sale notice) |
+| `privacy.data.stored_on_server` | `true` | Where is user data stored? All data on this server (not third-party cloud) |
+| `privacy.data.sharing` | `- condition: "analytics" when: "Tra...` | When data MAY be shared with third parties |
+| `privacy.retention.period` | `"Account data is retained while you...` | How long user data is kept (shown on privacy page) |
+| `privacy.retention.export_available` | `true` | Can users export their data? |
+| `privacy.retention.deletion_available` | `true` | Can users delete their account? |
+| `privacy.consent.show_until_acknowledged` | `true` | Show the banner until the visitor acts |
+| `privacy.consent.message` | `"In accordance with the EU GDPR law...` | Non-essential cookies and tracking are OPT-IN |
+| `privacy.consent.message_if_sold` | `"In accordance with the EU GDPR law...` | Banner message when `privacy.data.sold` is `true` (dynamic) |
+| `privacy.consent.policy_text` | `"Privacy Policy"` | Privacy policy link |
+| `privacy.consent.policy_url` | `"/server/privacy"` | Privacy policy URL |
+| `privacy.consent.policy_version` | `"1"` | Policy version recorded with every consent event |
+| `privacy.consent.buttons_decline` | `"Decline"` | Decline button text |
+| `privacy.consent.buttons_accept` | `"I Agree"` | Accept button text |
+| `privacy.consent.show_preferences` | `true` | Show "Manage Preferences" link for granular control |
+| `privacy.consent.preferences_text` | `"Manage Preferences"` | Preferences link text |
+| `privacy.cookies.preferences_enabled` | `true` | Offer the preferences cookie category |
+| `privacy.cookies.analytics_enabled` | `true` | Offer the analytics cookie category |
+| `privacy.third_party.services` | `[]` | Third-party services declared to visitors (list) |
+
+#### `compliance.*`: Compliance
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `compliance.gdpr` | `false` | All disabled by default - enable individually |
+| `compliance.ccpa` | `false` | Declare CCPA compliance |
+| `compliance.hipaa` | `false` | Declare HIPAA compliance |
+| `compliance.soc2` | `false` | Declare SOC2 compliance |
+| `compliance.pci_dss` | `false` | Declare PCI_DSS compliance |
+| `compliance.iso27001` | `false` | Declare ISO27001 compliance |
+| `compliance.fedramp` | `false` | Declare FEDRAMP compliance |
+| `compliance.lgpd` | `false` | Declare LGPD compliance |
+| `compliance.pipeda` | `false` | Declare PIPEDA compliance |
+| `compliance.appi` | `false` | Declare APPI compliance |
+| `compliance.pdpa` | `false` | Declare PDPA compliance |
+
+#### `tracking.*`: Tracking
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `tracking.type` | `""` | `google`, `matomo`, `piwik`, `owa`, `fathom`, `plausible`, `umami`, `simple`, `cloudflare` or `none` |
+| `tracking.id` | `""` | Tracking/Site ID (format depends on type) |
+| `tracking.url` | `""` | Self-hosted analytics URL (required for matomo, piwik, owa, umami) |
+
+#### `third_party.*`: Third-party services
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `third_party.maps.enabled` | `false` | The project's source sets the default |
+| `third_party.maps.provider` | `openstreetmap` | openstreetmap or custom |
+| `third_party.maps.tile_url` | `"https://tile.openstreetmap.org/{z}...` | Map tile URL template |
+| `third_party.maps.attribution` | `"© OpenStreetMap contributors"` | Map attribution text |
+| `third_party.maps.proxy` | `false` | `true`: the server fetches the tiles and no browser contacts the provider (required for Tor and I2P visitors) |
+| `third_party.maps.geocoder_url` | `"https://nominatim.openstreetmap.org"` | Geocoder URL |
+
+#### `branding.*`: Branding
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `branding.title` | `"{project_name}"` | Display name (e.g., "Jokes API") |
+| `branding.tagline` | `""` | Short slogan: one string, or a map of language tag to string |
+| `branding.description` | `""` | Longer description for SEO/about |
+| `branding.favicon` | `""` | https URL, data |
+| `branding.logo` | `""` | https URL, data |
+| `branding.content.about_format` | `md` | md (default), html or txt |
+| `branding.content.about_body_default` | `Run by the Example team.` | One string for every language, or a map from language code to string with an optional `default` key |
+| `branding.content.about_body_fr` | `Géré par l'équipe Example.` | About page text, French |
+| `branding.content.footer_format` | `html` | `html` or `markdown` |
+| `branding.content.footer_body` | `'<p>Powered by <strong>Example</str...` | Footer content |
+
+#### `seo.*`: SEO
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `seo.keywords` | `[]` | Meta keywords (list) |
+| `seo.author` | `""` | Author/organization name |
+| `seo.og_image` | `""` | OpenGraph image URL for social sharing |
+| `seo.twitter_handle` | `""` | Twitter @handle for cards |
+| `seo.title_separator` | `" - "` | Separator between the title and the tagline in <title> |
+| `seo.meta_tags` | `{}` | Extra <meta name="..." content="..."> tags |
+| `seo.canonical` | `""` | Absolute https URL that replaces the request origin in canonical and og:url links |
+| `seo.noindex` | `false` | true = every page is marked noindex,nofollow (a private instance) |
+| `seo.opengraph.enabled` | `true` | false = no og:* tags |
+| `seo.opengraph.type` | `website` | og:type |
+| `seo.opengraph.site_name` | `""` | og:site_name |
+| `seo.twitter.enabled` | `true` | false = no twitter:* tags |
+| `seo.twitter.card` | `summary_large_image` | summary or summary_large_image |
+| `seo.twitter.creator` | `""` | @handle of the content creator |
+| `seo.verification.google` | `""` | Google Search Console verification code |
+| `seo.verification.bing` | `""` | Bing Webmaster Tools |
+| `seo.verification.yandex` | `""` | Yandex Webmaster |
+| `seo.verification.baidu` | `""` | Baidu Webmaster |
+| `seo.verification.pinterest` | `""` | Pinterest verification |
+| `seo.verification.facebook` | `""` | Facebook domain verification |
+| `seo.verification.custom` | `[]` | Custom meta tags (see below) |
+| `seo.sitemap.max_urls` | `50000` | Sitemap protocol limit |
+| `seo.sitemap.include_images` | `false` | Add <image:image> entries for each page's images (see "Sitemap images") |
+| `seo.feed.max_items` | `50` | Entries per feed |
+| `seo.feed.title` | `""` | Channel/feed title |
+
+#### `page.*`: Pages
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `page.contact.enabled` | `true` | Enable the report form (security, abuse, DMCA, privacy) |
+| `page.contact.captcha` | `simple` | Captcha type: `simple`, `recaptcha` or `hcaptcha` |
+| `page.contact.captcha_site_key` | `""` | Provider keys, required only for recaptcha and hcaptcha (ignored for simple) |
+| `page.contact.captcha_secret_key` | `""` | Captcha secret (secret) |
+| `page.contact.success_message` | `"Thank you for your message. We'll ...` | Success message after form submission |
+| `page.help.content` | `""` | Help page content (markdown supported) Project-specific - must be defined per application |
+| `page.help.mcp` | `""` | MCP help section (#project), appended after the base MCP help sections |
+
+#### `i18n.*`: Languages
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `i18n.default_language` | `en` | Language used when the visitor has no preference |
+| `i18n.available_languages` | `[en, es, fr, de, it, ar]` | Languages offered in the language picker |
+
+#### `debug.*`: Debug
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `debug.pprof` | `true` | Serve pprof under `/debug/pprof/` in debug mode |
+| `debug.log_queries` | `true` | Log SQL queries in debug mode |
+| `debug.log_cache` | `true` | Log cache operations in debug mode |
+| `debug.log_bodies` | `false` | Log request and response bodies in debug mode |
+| `debug.max_body_log_size` | `10KB` | Largest body logged |
+| `debug.block_profile_rate` | `1` | Block profile rate (0 = off) |
+| `debug.mutex_profile_fraction` | `1` | Mutex profile fraction (0 = off) |
+| `debug.runtime_endpoints` | `true` | Serve runtime endpoints in debug mode |
+
+#### `healthz.*`: Health
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `healthz.root.enabled` | `false` | Also mount `/healthz` on the same handler as `/server/healthz` |
+
+#### Keys with defined empty-value behavior
+
+Empty values fall through like missing values unless a key's definition gives
+empty an explicit meaning. These are the current keys whose definitions do so:
+
+| Key | Default | Empty-value behavior |
+|-----|---------|----------------------|
+| `server.port` | `{random}` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
+| `server.baseurl` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
+| `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
+| `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
+| `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `log.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
+| `log.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
+| `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
+| `metrics.loki.url` | `""` | Loki push URL; empty = no Loki forwarding |
+| `ssl.key` | `""` | Manual private-key path (PEM); empty means the key is in the `ssl.cert` file; a key without `ssl.cert` is ignored with ONE warning; a pair that cannot be loaded is ONE warning and auto-detection applies ("Startup Never Fails") |
+| `ssl.letsencrypt.email` | `""` | ACME account e-mail; empty uses `contact.admin.email` |
+| `web.cors` | `"*"` | `*` (default: origin resolution continues), `fqdn`, `remote`, an origin list or a mix; empty = no CORS |
+| `web.ui.accent` | `""` | Brand color `#RRGGBB`; empty = built-in |
+| `web.security.policy` | `""` | Disclosure policy page body (Markdown); empty uses the built-in safe-harbor text |
+| `security.encryption_key` | `""` | Base64 key (32 bytes) for data at rest; empty = generated at first run (secret) |
+| `notify.email.smtp_host` | `""` | SMTP host; empty autodetects a local server |
+| `notify.email.from_name` | `""` | Sender name; empty = the application title |
+| `notify.email.from_email` | `""` | Sender address; empty = `no-reply@{fqdn}` |
+| `notify.email.reply_to` | `""` | Reply-To address of outgoing e-mail; empty = none |
+| `contact.admin.email` | `"webmaster@{fqdn}"` | Server-internal recipient (RFC 2142 role mailbox, never public); empty is the same as unset. |
+| `contact.general.email` | `""` | General contact e-mail; empty = none |
+| `update.cli_min_version` | `""` | Lowest CLI version the server accepts; empty = no minimum |
+| `tor.contact_email` | `""` | E-mail shown on Tor responses; empty = none |
+| `tor.binary` | `""` | Path to Tor binary (auto-detected if empty) Leave empty for auto-detection (recommended) |
+| `i2p.binary` | `""` | Path of `i2pd`; empty = detect |
 
 ### TLS and Let's Encrypt
 
-Set `server.ssl.enabled: true` to serve HTTPS on the configured single port.
+Set `ssl.enabled: true` to serve HTTPS on the configured single port.
 For dual ports, the first port serves HTTP and the second serves HTTPS; a
-single port of `443` serves HTTPS only even when SSL is disabled. `server.ssl.cert`
-and `server.ssl.key` are an optional manual certificate/key pair; configure
+single port of `443` serves HTTPS only even when SSL is disabled. `ssl.cert`
+and `ssl.key` are an optional manual certificate/key pair; configure
 both or leave both empty for automatic certificate discovery. With no explicit
 pair, ipgaze checks system certbot
 paths under `/etc/letsencrypt/live/`, then
@@ -1224,16 +1778,16 @@ and be unexpired. The `min_version` setting accepts `TLS1.2` (default) or
 
 Changes to the TLS listener settings (`enabled`, `cert`, `key`, and
 `min_version`) require a process restart. Changes under
-`server.ssl.letsencrypt.*` are picked up by the ACME client at its next
+`ssl.letsencrypt.*` are picked up by the ACME client at its next
 issuance or renewal and do not require a restart.
 
 To request and renew certificates automatically, set
-`server.ssl.letsencrypt.enabled: true` and configure the contact `email`.
+`ssl.letsencrypt.enabled: true` and configure the contact `email`.
 Challenges include `http-01` (default), `tls-alpn-01`, and `dns-01`; staging
 can be enabled while testing. DNS-01 accepts every provider supported by lego
-v5: set `server.ssl.letsencrypt.dns_provider` to its lowercase provider
+v5: set `ssl.letsencrypt.dns_provider` to its lowercase provider
 identifier and put that provider's lego environment variable names and values
-in the flat `server.ssl.letsencrypt.dns_credentials` map. The credential map
+in the flat `ssl.letsencrypt.dns_credentials` map. The credential map
 is encrypted at rest with `security.encryption_key` and validated on
 startup and before certificate requests. Values are never logged or returned
 by the API.

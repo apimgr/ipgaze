@@ -11,7 +11,7 @@
 ## CRITICAL - ALWAYS DO
 - Use the prescribed Docker/Incus test tiers, shared Go caches, project temp root, and cleanup rules.
 - Cover SSR, no-JS, and full-JS browser flows as defined; keep E2E separate from the commit gate.
-- Build documentation with the specified MkDocs/ReadTheDocs setup and verify links/content.
+- Build documentation with the specified MkDocs/ReadTheDocs setup and verify links, configuration keys, routes, and operator behavior against AI.md.
 - Keep locale key sets and interpolation variables identical and test fallback behavior.
 - Run direct tests and linters through the session test/lint gate.
 
@@ -21,4 +21,13 @@
 | Does compilation prove completion? | No; verify behavior and the complete flow. | PART 28 |
 | What language is the fallback? | English (`en`). | PART 30 |
 
-For complete details, see AI.md PART 28, 29, 30
+## TERMINOLOGY
+| Term | Meaning |
+|------|---------|
+| `Spec-driven test` | A test that asserts behavior defined by AI.md rather than current implementation. |
+
+## QUICK REFERENCE
+- Use the required isolated test tiers, run docs and translation checks, and report only checks actually completed.
+
+---
+For complete details, see AI.md PART 28, PART 29, and PART 30

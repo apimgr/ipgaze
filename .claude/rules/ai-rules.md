@@ -9,6 +9,8 @@
 - Never leave completed work in TODO.AI.md or findings only in chat.
 
 ## CRITICAL - ALWAYS DO
+- Fingerprint AI.md, IDEA.md, SPEC.md, and task files before each new PART or TODO item; reread only changed sections.
+- Treat SPEC.md as the only project-level override, AI.md as the implementation authority, and IDEA.md as product scope.
 - Read each relevant AI.md PART before implementation and follow its cross-references.
 - Keep IDEA.md focused on product scope and update it when product behavior changes.
 - Preserve existing user work; make complete implementations and verify their observable behavior.
@@ -20,4 +22,13 @@
 | Source of truth? | AI.md is the read-only implementation authority. | PART 0 |
 | Where do unfinished project tasks go? | TODO.AI.md, and nowhere else as a substitute. | PART 0 |
 
+## TERMINOLOGY
+| Term | Meaning |
+|------|---------|
+| `Specification` | AI.md is the implementation authority; IDEA.md defines project scope. |
+
+## QUICK REFERENCE
+- Before work: fingerprint the specs and task files, read the complete relevant PART, make a spec-first change, and verify observable behavior.
+
+---
 For complete details, see AI.md PART 0, 1

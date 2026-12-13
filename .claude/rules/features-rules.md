@@ -14,12 +14,22 @@
 - Use configured schedules, timeout, retry, and task state persistence.
 - Validate and atomically replace each independent dataset; preserve its last good copy.
 - Keep metrics internal and apply the defined labels, endpoints, and privacy limits.
-- Enforce backup encryption, integrity, restore constraints, and `server.backup.retention`.
+- Enforce backup encryption, integrity, restore constraints, and `backup.retention`.
+- Keep notification templates configurable and follow the registered task retry and timeout contract.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
 | Does a failed download stop the server? | No; report degraded and retry. | PART 19, 22 |
-| What controls backup retention? | `server.backup.retention` only. | PART 21 |
+| What controls backup retention? | `backup.retention` only. | PART 21 |
 
-For complete details, see AI.md PART 17, 18, 19, 20, 21, 22
+## TERMINOLOGY
+| Term | Meaning |
+|------|---------|
+| `Last-good data` | The most recent validated dataset retained after a failed update. |
+
+## QUICK REFERENCE
+- Keep each feature optional where specified, validate before replacement, and preserve retry and retention policy.
+
+---
+For complete details, see AI.md PART 17 through PART 22

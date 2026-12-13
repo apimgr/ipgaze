@@ -6,10 +6,10 @@
 - Never add inline styles, inline event handlers, gratuitous JavaScript, or JS-only core flows.
 - Never make a page invent its own header, footer, shell, or component styling.
 - Never use an unlabelled form control, inaccessible icon control, or color-only status.
-- Never link to a prohibited contact route or expose raw operator content without sanitizing it.
+- Never link to a prohibited contact route, expose raw operator content without sanitizing it, or place credentials in HTML attributes.
 
 ## CRITICAL - ALWAYS DO
-- Use server-rendered semantic HTML, the shared shell, theme tokens, and shared components.
+- Use server-rendered semantic HTML, the shared shell, theme tokens, shared components, and project facts sourced from IDEA.md.
 - Give every page one `<main>`, one `<h1>`, labelled cards, accessible focus, and responsive layouts.
 - Build no-JS POST/redirect flows first; JavaScript only enhances them.
 - Use the shared header/footer, correct navigation placement, skip links, and localized strings.
@@ -21,4 +21,13 @@
 | What renders the UI? | Go templates and semantic HTML. | PART 16 |
 | Where do page-specific visuals come from? | Shared theme classes and components. | PART 16 |
 
+## TERMINOLOGY
+| Term | Meaning |
+|------|---------|
+| `Shared component` | A reusable semantic server-rendered page element defined by PART 16. |
+
+## QUICK REFERENCE
+- Keep complete functionality without JavaScript, preserve accessibility, and use shared components and theme tokens.
+
+---
 For complete details, see AI.md PART 16

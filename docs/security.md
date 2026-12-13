@@ -47,7 +47,7 @@ The following endpoints are accessible without authentication:
 | `GET https://ifcfg.us/server/healthz` | Health check (content negotiation) |
 | `GET https://ifcfg.us/api/v1/server/healthz` | Versioned health check |
 | `GET https://ifcfg.us/api/healthz` | Direct JSON health alias |
-| `GET https://ifcfg.us/healthz` | Optional health alias when enabled in `server.yml` |
+| `GET https://ifcfg.us/healthz` | Optional health alias when `healthz.root.enabled` is true |
 | `GET https://ifcfg.us/server/security` | Security overview and reporting links |
 | `GET https://ifcfg.us/server/dpo` | Public DPO contact details, privacy link, and security page link |
 | `GET https://ifcfg.us/server/security/policy` | Coordinated disclosure policy |
@@ -83,7 +83,7 @@ The browser writer uses `encodeURIComponent` for the same format.
 
 Metrics endpoints are internal operational interfaces, not public endpoints.
 When enabled, every service route requires its service-specific bearer token
-unless `server.metrics.auth.allow_unauthenticated` is enabled for a firewalled
+unless `metrics.allow_unauthenticated` is enabled for a firewalled
 internal network. Do not expose these routes through a public reverse proxy.
 
 ---
@@ -190,8 +190,12 @@ The form does not accept general questions, support requests, bug reports, or
 feature requests. Repository vulnerabilities should use GitHub private
 reporting. Researcher acknowledgments are shown at
 [`/server/security/thanks`](https://ifcfg.us/server/security/thanks) when
-consented credits are available. The report form asks separately for a public
-handle when the researcher chooses handle credit. The private acknowledgment
+consented credits are available. Entries show the disclosed credit, year, and
+severity. Their disclosure date and severity are retained separately from the
+report, so public credits remain after the encrypted report is purged. The
+matching API returns `entries` with `credit`, ISO date, and `severity`, newest
+first. The report form asks separately for a public handle when the researcher
+chooses handle credit. The private acknowledgment
 email provides a one-shot status link; the public status page does not expose
 report contents.
 

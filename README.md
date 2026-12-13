@@ -36,8 +36,8 @@ https://ifcfg.us
 - **Prometheus Metrics** - Optional authenticated metrics endpoints for operators
 - **Atom and RSS Feeds** - Empty `/feed.xml` and `/rss.xml` endpoints, ready for syndication clients
 - **PWA Support** - Web app manifest and service worker for offline use
-- **Tor Hidden Service** - Auto-enabled when the `tor` binary is present; optional outbound Tor routing via `server.tor.use_network`
-- **I2P Eepsite** - Enabled by default in application containers; opt-in on hosts and Incus/LXC system containers via `server.i2p.enabled`
+- **Tor Hidden Service** - Auto-enabled when the `tor` binary is present; optional outbound Tor routing via `tor.use_network`
+- **I2P Eepsite** - Enabled by default in application containers; opt-in on hosts and Incus/LXC system containers via `i2p.enabled`
 - **Privacy & Security Pages** - Consent-gated analytics, DPO contact, coordinated disclosure, and typed abuse, DMCA, privacy, and security reports with two-step review, CAPTCHA, markup/link filtering, duplicate suppression, and temporary strike bans
 - **Abuse Protection** - IPv4/IPv6 allowlists and blocks with persisted, temporary request-flood blocking
 - **Built-in Scheduler** - GeoIP, blocklist, threat, CVE, optional Trivy database, and release checks; cert renewal; backups; log rotation. Release installation is notify-only by default and requires an elevated server start when enabled.
@@ -344,81 +344,52 @@ server:
   address: "[::]"
   mode: production
 
-  geoip:
-    deny_countries: []
-    allow_countries: []
-    unknown_behavior: allow
-    tor_behavior: allow
-    presets: {}
-    content_restrictions: {}
+geoip:
+  deny_countries: []
+  allow_countries: []
+  unknown_behavior: allow
+  tor_behavior: allow
 
-  logs:
-    level: warn
-    defaults:
-      custom: ""
-      rotate: weekly,50MB
-      keep: none
+log:
+  level: warn
 
-  cache:
-    type: memory
-    ttl: "1h"
+cache:
+  type: memory
+  ttl: 1h
 
-  ssl:
-    enabled: false
-    cert: ""
-    key: ""
-    min_version: "TLS1.2"
-    letsencrypt:
-      enabled: false
+ssl:
+  enabled: false
+  cert: ""
+  key: ""
+  min_version: TLS1.2
 
-  cors:
-    allowed_origins: ["*"]
-
-limit:
-  read:
-    requests: 120
-    window: 60
-  write:
-    requests: 10
-    window: 60
-
-db:
-  driver: sqlite
+web:
+  cors: "*"
 ```
 
-### Listener Precedence
+### Listener precedence
 
-The listener port and address are resolved on every startup (highest wins):
+The `--port` and `--address` flags take precedence over `PORT` and `LISTEN`,
+which take precedence over the matching `server.yml` keys and built-in defaults.
+Directory flags likewise take precedence over their environment variables and
+configuration keys. First-run database, cache, SMTP, application-name, and
+I2P environment variables seed configuration once; credentials are stored in
+`secrets.yml`.
 
-1. CLI flag (e.g. `--port`, `--address`)
-2. Runtime environment variable (`PORT` or `LISTEN`)
-3. Early config peek (`server.port` or `server.address`)
-4. Built-in default
-
-Directory variables (`CONFIG_DIR`, `DATA_DIR`, `LOG_DIR`, `DATABASE_DIR`,
-`CACHE_DIR`, and `BACKUP_DIR`) are also applied on every startup, with CLI
-flags taking precedence over environment variables and platform defaults.
-`APPLICATION_NAME`, `APPLICATION_TAGLINE`, database and cache connection
-variables, `I2P_ENABLED`, and `SMTP_*` values seed configuration only on the
-first run; credentials are stored in `secrets.yml`.
-
-### Key Settings
+### Key settings
 
 | Section | Purpose |
 |---------|---------|
-| `server.port` / `server.address` | Listen port/address (default: random `64xxx`, `[::]`) |
-| `server.mode` | `production` (default) or `development` |
-| `db.*` | Database driver, URL, libSQL token, local mirror path and sync age, and connection pool settings |
-| `update.*` | Release channel, automatic installation, release deferral, and accepted CLI minimum version |
-| `geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
-| `limit` | Per-class request limits and HTTP request size/timeouts |
-| `cache` | `none`, `memory` (default), `valkey`, or `redis` |
-| `server.logs` | Global + per-log level, rotation, retention, system-mode audit group permissions, optional Loki/syslog delivery |
-| `server.ssl` | TLS on the selected port and Let's Encrypt (DNS-01/HTTP-01) |
-| `proxy.trusted` / `proxy.ip_header` | Additional trusted proxy CIDRs and client-IP header selection (private ranges always trusted) |
-| `server.cors.allowed_origins` | CORS origin list; `DOMAIN` entries and trusted-proxy hosts are also included |
+| `server.*` | Process identity, listener, mode, and operator token |
+| `db.*` | Database driver, URL, remote mirror, and pool |
+| `geoip.*`, `data.*` | Lookup policy and datasets |
+| `limit.*`, `cache.*` | Request limits, timeouts, and cache |
+| `log.*`, `metrics.*` | Logging, Loki, and Prometheus metrics |
+| `ssl.*`, `web.*`, `proxy.*` | TLS, browser security, CORS, and proxy trust |
+| `tor.*`, `i2p.*` | Optional overlay services and publication |
 
-Environment variables (`DOMAIN`, `MODE`, `DEBUG`, `PORT`, `LISTEN`, directory overrides, first-run database/cache setup, and `SMTP_*`), the full GeoIP/cache/rate-limit/logging schema, reverse-proxy examples, and the complete key reference live in [docs/configuration.md](docs/configuration.md).
+See [docs/configuration.md](docs/configuration.md) for the full schema and
+precedence details.
 
 ## API
 
