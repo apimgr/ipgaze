@@ -331,8 +331,8 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	if cfg.Server.Update.CLIMinVersion != "" {
 		t.Errorf("Update.CLIMinVersion: got %q, want empty (no minimum enforced)", cfg.Server.Update.CLIMinVersion)
 	}
-	if cfg.Server.TrustedProxies.ClientIPHeader != "auto" {
-		t.Errorf("TrustedProxies.ClientIPHeader: got %q, want auto", cfg.Server.TrustedProxies.ClientIPHeader)
+	if cfg.Proxy.IPHeader != "auto" {
+		t.Errorf("TrustedProxies.IPHeader: got %q, want auto", cfg.Proxy.IPHeader)
 	}
 	if got := cfg.Server.Notifications.WebUI; got.Position != "top-right" || got.Duration != 3 || got.WarningDuration != 5 {
 		t.Errorf("WebUI notification defaults = %+v, want top-right/3/5", got)
@@ -1028,7 +1028,7 @@ func TestReloadWithUnreadableSecretsRetainsLastGoodCredentials(t *testing.T) {
 
 func TestValidateOperatorSecurityConfigRejectsLookupFieldRestrictions(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.GeoIP.ContentRestrictions = map[string][]string{"US": {"lookup.city"}}
+	cfg.GeoIP.ContentRestrictions = map[string][]string{"US": {"lookup.city"}}
 	if err := validateOperatorSecurityConfig(cfg); err == nil || !strings.Contains(err.Error(), "public content entities") {
 		t.Fatalf("lookup-field restrictions error = %v, want missing public content entities", err)
 	}
@@ -1545,13 +1545,13 @@ func TestSanitized_RedactsMetricsTokens(t *testing.T) {
 
 func TestGeoIPPresets_DefaultEmpty(t *testing.T) {
 	cfg := DefaultConfig()
-	if len(cfg.Server.GeoIP.Presets) != 0 {
-		t.Errorf("GeoIP.Presets: got %d entries, want 0", len(cfg.Server.GeoIP.Presets))
+	if len(cfg.GeoIP.Presets) != 0 {
+		t.Errorf("GeoIP.Presets: got %d entries, want 0", len(cfg.GeoIP.Presets))
 	}
-	if len(cfg.Server.GeoIP.ResolvedDenyCountries()) != 0 {
+	if len(cfg.GeoIP.ResolvedDenyCountries()) != 0 {
 		t.Error("ResolvedDenyCountries: want empty on a default config")
 	}
-	if len(cfg.Server.GeoIP.ResolvedAllowCountries()) != 0 {
+	if len(cfg.GeoIP.ResolvedAllowCountries()) != 0 {
 		t.Error("ResolvedAllowCountries: want empty on a default config")
 	}
 }
@@ -1587,7 +1587,7 @@ func TestGeoIPPresets_NeverAutoApplied(t *testing.T) {
 
 func TestValidateConfigRejectsPresetNamesAndInvalidGeoIPCodes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
-	data := []byte("server:\n  geoip:\n    deny_countries: [blocked]\n    allow_countries: [ZZ]\n    presets:\n      blocked: [CN, RU]\n")
+	data := []byte("geoip:\n    deny_countries: [blocked]\n    allow_countries: [ZZ]\n    presets:\n      blocked: [CN, RU]\n")
 	cfg, err := parseMergedConfig(path, data)
 	if err != nil {
 		t.Fatalf("parse config: %v", err)
@@ -1597,18 +1597,18 @@ func TestValidateConfigRejectsPresetNamesAndInvalidGeoIPCodes(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	validateConfig(cfg)
-	if len(cfg.Server.GeoIP.DenyCountries) != 0 {
-		t.Errorf("deny_countries = %v, want empty default", cfg.Server.GeoIP.DenyCountries)
+	if len(cfg.GeoIP.DenyCountries) != 0 {
+		t.Errorf("deny_countries = %v, want empty default", cfg.GeoIP.DenyCountries)
 	}
-	if len(cfg.Server.GeoIP.AllowCountries) != 0 {
-		t.Errorf("allow_countries = %v, want empty default", cfg.Server.GeoIP.AllowCountries)
+	if len(cfg.GeoIP.AllowCountries) != 0 {
+		t.Errorf("allow_countries = %v, want empty default", cfg.GeoIP.AllowCountries)
 	}
-	if !reflect.DeepEqual(cfg.Server.GeoIP.Presets["blocked"], []string{"CN", "RU"}) {
-		t.Errorf("valid operator preset was not retained: %v", cfg.Server.GeoIP.Presets)
+	if !reflect.DeepEqual(cfg.GeoIP.Presets["blocked"], []string{"CN", "RU"}) {
+		t.Errorf("valid operator preset was not retained: %v", cfg.GeoIP.Presets)
 	}
 	for _, want := range []string{
-		`key=server.geoip.deny_countries`, `key=server.geoip.allow_countries`,
-		`file=` + path, `line=3`, `line=4`,
+		`key=geoip.deny_countries`, `key=geoip.allow_countries`,
+		`file=` + path, `line=2`, `line=3`,
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("validation warning %q missing %q", output.String(), want)
@@ -1618,23 +1618,23 @@ func TestValidateConfigRejectsPresetNamesAndInvalidGeoIPCodes(t *testing.T) {
 
 func TestValidateConfigRejectsInvalidGeoIPPresetCodes(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.GeoIP.Presets = map[string][]string{"invalid": {"ZZ"}}
+	cfg.GeoIP.Presets = map[string][]string{"invalid": {"ZZ"}}
 	validateConfig(cfg)
-	if len(cfg.Server.GeoIP.Presets) != 0 {
-		t.Errorf("invalid GeoIP presets = %v, want empty defaults", cfg.Server.GeoIP.Presets)
+	if len(cfg.GeoIP.Presets) != 0 {
+		t.Errorf("invalid GeoIP presets = %v, want empty defaults", cfg.GeoIP.Presets)
 	}
 }
 
 func TestValidateConfigGeoIPBehaviorValues(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.GeoIP.UnknownBehavior = "invalid"
-	cfg.Server.GeoIP.TorBehavior = " DENY "
+	cfg.GeoIP.UnknownBehavior = "invalid"
+	cfg.GeoIP.TorBehavior = " DENY "
 	validateConfig(cfg)
-	if cfg.Server.GeoIP.UnknownBehavior != "allow" {
-		t.Errorf("unknown_behavior = %q, want invalid-value default allow", cfg.Server.GeoIP.UnknownBehavior)
+	if cfg.GeoIP.UnknownBehavior != "allow" {
+		t.Errorf("unknown_behavior = %q, want invalid-value default allow", cfg.GeoIP.UnknownBehavior)
 	}
-	if cfg.Server.GeoIP.TorBehavior != "deny" {
-		t.Errorf("tor_behavior = %q, want normalized deny", cfg.Server.GeoIP.TorBehavior)
+	if cfg.GeoIP.TorBehavior != "deny" {
+		t.Errorf("tor_behavior = %q, want normalized deny", cfg.GeoIP.TorBehavior)
 	}
 }
 
@@ -2293,7 +2293,7 @@ func TestLoadConfigRemovesLegacyDatabaseCacheSwitches(t *testing.T) {
 func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  branding:\n    title: Base\n  trusted_proxies:\n    additional: [192.0.2.0/24]\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  branding:\n    title: Base\nproxy:\n  trusted: [192.0.2.0/24]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropinDir := filepath.Join(dir, "server.d")
@@ -2302,7 +2302,7 @@ func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"20-late.yml":  "server:\n  branding:\n    title: Later\n",
-		"10-early.yml": "server:\n  branding:\n    tagline: Kept\n  trusted_proxies:\n    additional: [198.51.100.0/24]\n",
+		"10-early.yml": "server:\n  branding:\n    tagline: Kept\nproxy:\n  trusted: [198.51.100.0/24]\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dropinDir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -2315,7 +2315,7 @@ func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 	if cfg.Server.Branding.Title != "Later" || cfg.Server.Branding.Tagline != "Kept" {
 		t.Errorf("merged branding = title %q, tagline %q", cfg.Server.Branding.Title, cfg.Server.Branding.Tagline)
 	}
-	if got := strings.Join(cfg.Server.TrustedProxies.Additional, ","); got != "198.51.100.0/24" {
+	if got := strings.Join(cfg.Proxy.Trusted, ","); got != "198.51.100.0/24" {
 		t.Errorf("drop-in list = %q, want replacement list", got)
 	}
 }
@@ -2331,6 +2331,9 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 		{name: "invalid port", body: "server:\n  port: 0\n", want: "18080"},
 		{name: "type", body: "server:\n  rate_limit:\n    global_burst: []\n", want: "321"},
 		{name: "empty compression types", body: "server:\n  compression:\n    types: []\n", want: "application/json"},
+		{name: "empty proxy trusted", body: "proxy:\n  trusted: []\n", want: "198.51.100.0/24"},
+		{name: "empty geoip allow countries", body: "geoip:\n  allow_countries: []\n", want: ""},
+		{name: "empty geoip deny countries", body: "geoip:\n  deny_countries: []\n", want: ""},
 		{name: "invalid range", body: "server:\n  compression:\n    level: 99\n", want: "7"},
 		{name: "invalid boolean", body: "server:\n  metrics:\n    enabled: invalid\n", want: "true"},
 		{name: "empty boolean", body: "server:\n  metrics:\n    enabled: \"\"\n", want: "true"},
@@ -2338,7 +2341,7 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "server.yml")
-			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  rate_limit:\n    global_burst: 321\n  compression:\n    level: 7\n    types: [text/plain, application/json]\n  metrics:\n    enabled: true\n"
+			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  rate_limit:\n    global_burst: 321\n  compression:\n    level: 7\n    types: [text/plain, application/json]\n  metrics:\n    enabled: true\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [CN]\n  allow_countries: [US]\n"
 			if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -2374,6 +2377,18 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 			case "empty compression types":
 				if len(cfg.Server.Compression.Types) != 2 || cfg.Server.Compression.Types[1] != test.want {
 					t.Errorf("compression types = %v, want lower-layer list ending in %q", cfg.Server.Compression.Types, test.want)
+				}
+			case "empty proxy trusted":
+				if len(cfg.Proxy.Trusted) != 1 || cfg.Proxy.Trusted[0] != test.want {
+					t.Errorf("proxy trusted = %v, want lower-layer value %q", cfg.Proxy.Trusted, test.want)
+				}
+			case "empty geoip allow countries":
+				if len(cfg.GeoIP.AllowCountries) != 0 {
+					t.Errorf("geoip allow countries = %v, want an empty explicit allowlist", cfg.GeoIP.AllowCountries)
+				}
+			case "empty geoip deny countries":
+				if len(cfg.GeoIP.DenyCountries) != 0 {
+					t.Errorf("geoip deny countries = %v, want an empty explicit denylist", cfg.GeoIP.DenyCountries)
 				}
 			case "invalid boolean", "empty boolean":
 				if strconv.FormatBool(cfg.Server.Metrics.Enabled) != test.want {
@@ -2446,6 +2461,24 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 			}
 		}
 	})
+}
+
+func TestLoadConfigBaseEmptySequenceFallsThroughToDefault(t *testing.T) {
+	resetGlobals()
+	path := writeTempYAML(t, "server:\n  compression:\n    types: []\n")
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	defaults := DefaultConfig().Server.Compression.Types
+	if len(cfg.Server.Compression.Types) != len(defaults) {
+		t.Fatalf("compression types = %v, want defaults %v", cfg.Server.Compression.Types, defaults)
+	}
+	for index := range defaults {
+		if cfg.Server.Compression.Types[index] != defaults[index] {
+			t.Fatalf("compression types = %v, want defaults %v", cfg.Server.Compression.Types, defaults)
+		}
+	}
 }
 
 func TestParseMergedConfigOmitsPortValuesShadowedByRuntimeInputs(t *testing.T) {
@@ -3594,8 +3627,8 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original.Server.Limits.MaxBodySize = "5MB"
 	original.Server.Limits.MaxActiveRequests = OptionalInt{Present: true, Value: 128}
 	original.Server.Compression.Types = []string{"text/html", "application/json"}
-	original.Server.TrustedProxies.ClientIPHeader = "cf-connecting-ip"
-	original.Server.TrustedProxies.Additional = []string{"192.168.1.0/24"}
+	original.Proxy.IPHeader = "cf-connecting-ip"
+	original.Proxy.Trusted = []string{"192.168.1.0/24"}
 	original.Server.URLDetection.MinSamples = 7
 	original.Server.Debug.LogBodies = true
 	original.Server.Debug.MaxBodyLogSize = "20KB"
@@ -3690,11 +3723,11 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if len(loaded.Server.Compression.Types) != 2 || loaded.Server.Compression.Types[1] != "application/json" {
 		t.Errorf("Round-trip Compression.Types: got %+v", loaded.Server.Compression.Types)
 	}
-	if len(loaded.Server.TrustedProxies.Additional) != 1 || loaded.Server.TrustedProxies.Additional[0] != "192.168.1.0/24" {
-		t.Errorf("Round-trip TrustedProxies.Additional: got %+v", loaded.Server.TrustedProxies.Additional)
+	if len(loaded.Proxy.Trusted) != 1 || loaded.Proxy.Trusted[0] != "192.168.1.0/24" {
+		t.Errorf("Round-trip TrustedProxies.Trusted: got %+v", loaded.Proxy.Trusted)
 	}
-	if loaded.Server.TrustedProxies.ClientIPHeader != "cf-connecting-ip" {
-		t.Errorf("Round-trip TrustedProxies.ClientIPHeader: got %q, want cf-connecting-ip", loaded.Server.TrustedProxies.ClientIPHeader)
+	if loaded.Proxy.IPHeader != "cf-connecting-ip" {
+		t.Errorf("Round-trip TrustedProxies.IPHeader: got %q, want cf-connecting-ip", loaded.Proxy.IPHeader)
 	}
 	if loaded.Server.URLDetection.MinSamples != 7 {
 		t.Errorf("Round-trip URLDetection.MinSamples: got %d, want 7", loaded.Server.URLDetection.MinSamples)
@@ -4382,10 +4415,10 @@ func TestValidateConfig_InvalidCacheType_ResetToDefault(t *testing.T) {
 
 func TestValidateConfig_InvalidClientIPHeader_ResetToDefault(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.TrustedProxies.ClientIPHeader = "X-Forwarded-Host"
+	cfg.Proxy.IPHeader = "X-Forwarded-Host"
 	validateConfig(cfg)
-	if cfg.Server.TrustedProxies.ClientIPHeader != "auto" {
-		t.Errorf("TrustedProxies.ClientIPHeader = %q, want auto", cfg.Server.TrustedProxies.ClientIPHeader)
+	if cfg.Proxy.IPHeader != "auto" {
+		t.Errorf("TrustedProxies.IPHeader = %q, want auto", cfg.Proxy.IPHeader)
 	}
 }
 
@@ -4400,22 +4433,22 @@ func TestValidateConfig_ToastNotificationSettings(t *testing.T) {
 
 func TestValidateConfig_ClientIPHeader_Canonicalized(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.TrustedProxies.ClientIPHeader = " CF-CONNECTING-IP "
+	cfg.Proxy.IPHeader = " CF-CONNECTING-IP "
 	validateConfig(cfg)
-	if cfg.Server.TrustedProxies.ClientIPHeader != "cf-connecting-ip" {
-		t.Errorf("TrustedProxies.ClientIPHeader = %q, want cf-connecting-ip", cfg.Server.TrustedProxies.ClientIPHeader)
+	if cfg.Proxy.IPHeader != "cf-connecting-ip" {
+		t.Errorf("TrustedProxies.IPHeader = %q, want cf-connecting-ip", cfg.Proxy.IPHeader)
 	}
 }
 
 func TestValidateConfig_TrustedProxiesAdditionalFiltersInvalidEntries(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.TrustedProxies.Additional = []string{
+	cfg.Proxy.Trusted = []string{
 		" 203.0.113.10 ", "198.51.100.0/24", "lb.internal.example", "bad..host", "proxy/path", "",
 	}
 	validateConfig(cfg)
 	want := []string{"203.0.113.10", "198.51.100.0/24", "lb.internal.example"}
-	if !reflect.DeepEqual(cfg.Server.TrustedProxies.Additional, want) {
-		t.Fatalf("TrustedProxies.Additional = %#v, want %#v", cfg.Server.TrustedProxies.Additional, want)
+	if !reflect.DeepEqual(cfg.Proxy.Trusted, want) {
+		t.Fatalf("TrustedProxies.Trusted = %#v, want %#v", cfg.Proxy.Trusted, want)
 	}
 }
 
@@ -4729,7 +4762,7 @@ func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
 		if cfg.Server.Branding.Content["x-custom-locale"].Format != "markdown" {
 			t.Error("dynamic branding locale was not retained")
 		}
-		if !reflect.DeepEqual(cfg.Server.GeoIP.Presets["operator-list"], []string{"US", "CA"}) {
+		if !reflect.DeepEqual(cfg.GeoIP.Presets["operator-list"], []string{"US", "CA"}) {
 			t.Error("dynamic GeoIP preset was not retained")
 		}
 		if cfg.Server.Contact.Admin.Webhooks.Custom["custom_receiver"].URL != "https://example.test/hook" {
@@ -4751,7 +4784,7 @@ func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
 	if count := strings.Count(output.String(), "non-credential configuration key ignored in secrets.yml"); count != 2 {
 		t.Errorf("non-credential warning count = %d, want 2; output: %s", count, output.String())
 	}
-	for _, want := range []string{"key=server.unknown_probe_key", "key=server.geoip.unknown_geoip_probe", "key=server.port", "key=server.address", "file=" + path, "file=" + secretPath, "line=2"} {
+	for _, want := range []string{"key=server.unknown_probe_key", "key=geoip.unknown_geoip_probe", "key=server.port", "key=server.address", "file=" + path, "file=" + secretPath, "line=2"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("unknown-key warning missing %q: %s", want, output.String())
 		}

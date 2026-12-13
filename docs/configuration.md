@@ -106,14 +106,6 @@ server:
   logs:
     level: warn
 
-  geoip:
-    deny_countries: []
-    allow_countries: []
-    unknown_behavior: allow
-    tor_behavior: allow
-    presets: {}
-    content_restrictions: {}
-
   rate_limit:
 
   seo:
@@ -149,6 +141,14 @@ web:
   ui:
     theme: dark
   cors: "*"
+
+geoip:
+  deny_countries: []
+  allow_countries: []
+  unknown_behavior: allow
+  tor_behavior: allow
+  presets: {}
+  content_restrictions: {}
 ```
 
 Enabling `server.compliance.enabled` or any individual standard requires
@@ -362,17 +362,16 @@ tasks, or change eligible task settings; see the [CLI reference](cli.md).
 
 ## GeoIP Databases
 
-Configuration lives under `server.geoip`:
+Configuration lives under `geoip`:
 
 ```yaml
-server:
-  geoip:
-    deny_countries: []
-    allow_countries: []
-    unknown_behavior: allow
-    tor_behavior: allow
-    presets: {}
-    content_restrictions: {}
+geoip:
+  deny_countries: []
+  allow_countries: []
+  unknown_behavior: allow
+  tor_behavior: allow
+  presets: {}
+  content_restrictions: {}
 ```
 
 GeoIP is always active. `deny_countries` blocks listed ISO codes;
@@ -564,17 +563,16 @@ prefix for rate limits or bans. Rate-limit state is bounded and expires.
 Standard URL-forwarding headers (`X-Forwarded-Proto`, `X-Forwarded-Port`,
 `X-Forwarded-Prefix`) are also accepted from trusted peers. Additional trusted
 proxy CIDRs (beyond the private ranges, which are always trusted) can be added under
-`server.trusted_proxies`:
+`proxy.trusted`:
 
 ```yaml
-server:
-  trusted_proxies:
-    client_ip_header: auto
-    additional:
-      - "203.0.113.0/24"
+proxy:
+  ip_header: auto
+  trusted:
+    - "203.0.113.0/24"
 ```
 
-`client_ip_header: auto` selects the first present client address header in this
+`proxy.ip_header: auto` selects the first present client address header in this
 order: `X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`, `True-Client-IP`,
 `X-Real-IP`, then `X-Client-IP`. Set it to one of those header names to read only
 that header. The default chain headers combine repeated header fields, examine
@@ -1131,14 +1129,6 @@ server:
     geoip_update: weekly
     timezone: America/New_York
 
-  geoip:
-    deny_countries: []
-    allow_countries: []
-    unknown_behavior: allow
-    tor_behavior: allow
-    presets: {}
-    content_restrictions: {}
-
   rate_limit:
     read:
       requests: 120
@@ -1171,6 +1161,14 @@ server:
     min_version: "TLS1.2"
     letsencrypt:
       enabled: false
+
+geoip:
+  deny_countries: []
+  allow_countries: []
+  unknown_behavior: allow
+  tor_behavior: allow
+  presets: {}
+  content_restrictions: {}
 
 web:
   ui:

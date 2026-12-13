@@ -790,6 +790,9 @@ func mergeConfigNodes(dst, src *yaml.Node, prefix, source string, winners map[st
 		if prefix != "" {
 			path = prefix + "." + key
 		}
+		if isEmptyConfigSequence(valueNode) && !emptyConfigSequenceIsMeaningful(path) {
+			continue
+		}
 		if index, exists := dstMap[key]; exists {
 			dstValue := dst.Content[index+1]
 			if dstValue.Kind == yaml.MappingNode && valueNode.Kind == yaml.MappingNode {
@@ -802,6 +805,38 @@ func mergeConfigNodes(dst, src *yaml.Node, prefix, source string, winners map[st
 			dst.Content = append(dst.Content, cloneYAMLNode(keyNode), cloneYAMLNode(valueNode))
 		}
 		markConfigWinners(valueNode, path, source, keyNode.Line, winners, locations)
+	}
+}
+
+func isEmptyConfigSequence(node *yaml.Node) bool {
+	return node.Kind == yaml.SequenceNode && len(node.Content) == 0
+}
+
+func emptyConfigSequenceIsMeaningful(path string) bool {
+	switch path {
+	case "geoip.allow_countries", "geoip.deny_countries":
+		return true
+	default:
+		return false
+	}
+}
+
+func pruneEmptyConfigSequences(node *yaml.Node, prefix string) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	for index := len(node.Content) - 2; index >= 0; index -= 2 {
+		key := node.Content[index].Value
+		path := key
+		if prefix != "" {
+			path = prefix + "." + key
+		}
+		value := node.Content[index+1]
+		if isEmptyConfigSequence(value) && !emptyConfigSequenceIsMeaningful(path) {
+			node.Content = append(node.Content[:index], node.Content[index+2:]...)
+			continue
+		}
+		pruneEmptyConfigSequences(value, path)
 	}
 }
 
@@ -992,6 +1027,7 @@ func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[
 	if primaryDoc.Content[0].Kind != yaml.MappingNode {
 		return nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: configuration root must be a mapping", path, primaryDoc.Content[0].Line)
 	}
+	pruneEmptyConfigSequences(primaryDoc.Content[0], "")
 	warnUnknownConfigYAMLKeys(primaryDoc.Content[0], path)
 	sources := []configSource{{path: path, node: cloneYAMLNode(&primaryDoc)}}
 	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
@@ -1010,6 +1046,7 @@ func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[
 		if source.ignored {
 			continue
 		}
+		pruneEmptyConfigSequences(source.node.Content[0], "")
 		mergeConfigNodes(primaryDoc.Content[0], source.node.Content[0], "", source.path, winners, locations, &overrides)
 		sources = append(sources, source)
 	}
@@ -1050,6 +1087,7 @@ func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[
 			} else {
 				secretsUnreadable.Store(false)
 				filterNonSecretConfigKeys(secret.node.Content[0], "", secretPath)
+				pruneEmptyConfigSequences(secret.node.Content[0], "")
 				mergeConfigNodes(primaryDoc.Content[0], secret.node.Content[0], "", secretPath, winners, locations, &overrides)
 				sources = append(sources, secret)
 			}

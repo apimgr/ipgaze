@@ -235,7 +235,7 @@ The versioned lookup routes return the same product information through JSON,
 plain text, or HTML as appropriate. The standard GraphQL and CLI capabilities
 follow AI.md PARTS 14 and 32.
 
-IPGaze does not store public content records. `server.geoip.content_restrictions`
+IPGaze does not store public content records. `geoip.content_restrictions`
 therefore remains empty; lookup fields are response data, not content IDs, and
 are never masked by country-based content restrictions.
 

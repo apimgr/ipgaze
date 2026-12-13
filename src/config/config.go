@@ -48,6 +48,8 @@ type AppConfig struct {
 	Server          ServerConfig                    `yaml:"server"`
 	Web             WebConfig                       `yaml:"web"`
 	Data            DataConfig                      `yaml:"data"`
+	GeoIP           GeoIPConfig                     `yaml:"geoip"`
+	Proxy           TrustedProxiesConfig            `yaml:"proxy"`
 	Output          OutputConfig                    `yaml:"output,omitempty"`
 	sourceLocations map[string]configSourceLocation `yaml:"-"`
 	sourceValues    map[string][]configSourceValue  `yaml:"-"`
@@ -143,7 +145,7 @@ type OutputConfig struct {
 
 // DataConfig contains data source configuration per AI.md PART 20
 // "Default Data Sources (Non-GeoIP)". GeoIP and blocklist sources live
-// under server.geoip / server.security.blocklists respectively.
+// under geoip / server.security.blocklists respectively.
 type DataConfig struct {
 	CVE   CVEDataConfig   `yaml:"cve"`
 	Trivy TrivyDataConfig `yaml:"trivy"`
@@ -438,37 +440,35 @@ type ServerConfig struct {
 	// Daemonize forks the process and detaches from the terminal on startup.
 	// Default false — modern service managers (systemd, launchd, runit) prefer foreground.
 	// Ignored when started via --service start (service manager controls daemonization).
-	Daemonize      bool                      `yaml:"daemonize"`
-	Database       DatabaseConfig            `yaml:"database"`
-	Schedule       ScheduleConfig            `yaml:"scheduler"`
-	Metrics        MetricsConfig             `yaml:"metrics"`
-	Tokens         OwnerTokensConfig         `yaml:"tokens"`
-	Logging        LoggingConfig             `yaml:"logs"`
-	GeoIP          GeoIPConfig               `yaml:"geoip"`
-	Security       SecurityConfig            `yaml:"security"`
-	Tor            TorConfig                 `yaml:"tor"`
-	I2P            I2PConfig                 `yaml:"i2p"`
-	I18n           I18nConfig                `yaml:"i18n"`
-	Healthz        HealthzConfig             `yaml:"healthz"`
-	Contact        ContactConfig             `yaml:"contact"`
-	Tracking       TrackingConfig            `yaml:"tracking"`
-	Privacy        PrivacyConfig             `yaml:"privacy"`
-	Cache          CacheConfig               `yaml:"cache"`
-	SSL            SSLConfig                 `yaml:"ssl"`
-	Maintenance    MaintenanceConfig         `yaml:"maintenance"`
-	Branding       BrandingConfig            `yaml:"branding"`
-	SEO            SEOConfig                 `yaml:"seo"`
-	RateLimit      RateLimitConfig           `yaml:"rate_limit"`
-	Limits         LimitsConfig              `yaml:"limits"`
-	Compression    CompressionConfig         `yaml:"compression"`
-	TrustedProxies TrustedProxiesConfig      `yaml:"trusted_proxies"`
-	URLDetection   URLDetectionConfig        `yaml:"url_detection"`
-	Notifications  ServerNotificationsConfig `yaml:"notifications"`
-	Backup         BackupConfig              `yaml:"backup"`
-	Restore        RestoreConfig             `yaml:"restore"`
-	Compliance     ComplianceConfig          `yaml:"compliance"`
-	CLI            CLIConfig                 `yaml:"cli"`
-	Debug          DebugConfig               `yaml:"debug"`
+	Daemonize     bool                      `yaml:"daemonize"`
+	Database      DatabaseConfig            `yaml:"database"`
+	Schedule      ScheduleConfig            `yaml:"scheduler"`
+	Metrics       MetricsConfig             `yaml:"metrics"`
+	Tokens        OwnerTokensConfig         `yaml:"tokens"`
+	Logging       LoggingConfig             `yaml:"logs"`
+	Security      SecurityConfig            `yaml:"security"`
+	Tor           TorConfig                 `yaml:"tor"`
+	I2P           I2PConfig                 `yaml:"i2p"`
+	I18n          I18nConfig                `yaml:"i18n"`
+	Healthz       HealthzConfig             `yaml:"healthz"`
+	Contact       ContactConfig             `yaml:"contact"`
+	Tracking      TrackingConfig            `yaml:"tracking"`
+	Privacy       PrivacyConfig             `yaml:"privacy"`
+	Cache         CacheConfig               `yaml:"cache"`
+	SSL           SSLConfig                 `yaml:"ssl"`
+	Maintenance   MaintenanceConfig         `yaml:"maintenance"`
+	Branding      BrandingConfig            `yaml:"branding"`
+	SEO           SEOConfig                 `yaml:"seo"`
+	RateLimit     RateLimitConfig           `yaml:"rate_limit"`
+	Limits        LimitsConfig              `yaml:"limits"`
+	Compression   CompressionConfig         `yaml:"compression"`
+	URLDetection  URLDetectionConfig        `yaml:"url_detection"`
+	Notifications ServerNotificationsConfig `yaml:"notifications"`
+	Backup        BackupConfig              `yaml:"backup"`
+	Restore       RestoreConfig             `yaml:"restore"`
+	Compliance    ComplianceConfig          `yaml:"compliance"`
+	CLI           CLIConfig                 `yaml:"cli"`
+	Debug         DebugConfig               `yaml:"debug"`
 }
 
 // ServerCORSConfig defines the one global CORS policy for all server routes.
@@ -2103,8 +2103,8 @@ type CompressionConfig struct {
 // TrustedProxiesConfig lists additional trusted proxy CIDRs per AI.md PART 12.
 // Private ranges are always trusted; this adds public CDN/reverse-proxy IPs.
 type TrustedProxiesConfig struct {
-	Additional     []string `yaml:"additional"`
-	ClientIPHeader string   `yaml:"client_ip_header"`
+	Trusted  []string `yaml:"trusted"`
+	IPHeader string   `yaml:"ip_header"`
 }
 
 // URLDetectionConfig controls the smart domain learning and live-reload behaviour per AI.md PART 12.
@@ -2420,6 +2420,12 @@ func ConfigurationMigrationDegraded() bool {
 func DefaultConfig() *AppConfig {
 	return &AppConfig{
 		Lang: "auto",
+		GeoIP: GeoIPConfig{
+			DenyCountries: []string{}, AllowCountries: []string{},
+			UnknownBehavior: "allow", TorBehavior: "allow",
+			Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
+		},
+		Proxy: TrustedProxiesConfig{Trusted: []string{}, IPHeader: "auto"},
 		Server: ServerConfig{
 			Pages: PagesConfig{
 				Contact: ContactPageConfig{
@@ -2581,11 +2587,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 					},
 				},
 			},
-			GeoIP: GeoIPConfig{
-				DenyCountries: []string{}, AllowCountries: []string{},
-				UnknownBehavior: "allow", TorBehavior: "allow",
-				Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
-			},
 			I18n: I18nConfig{
 				DefaultLanguage:    "en",
 				AvailableLanguages: []string{"en", "es", "fr", "de", "it", "ar"},
@@ -2683,10 +2684,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 					"application/json",
 					"application/xml",
 				},
-			},
-			TrustedProxies: TrustedProxiesConfig{
-				Additional:     []string{},
-				ClientIPHeader: "auto",
 			},
 			URLDetection: URLDetectionConfig{
 				Learning:     true,
@@ -3796,7 +3793,7 @@ func validateConfigValues(cfg *AppConfig) {
 	validateRateLimitConfig(&cfg.Server.RateLimit, def.Server.RateLimit)
 	validatePrivacyConfig(&cfg.Server.Privacy, def.Server.Privacy)
 	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
-	validateGeoIPConfig(&cfg.Server.GeoIP, def.Server.GeoIP)
+	validateGeoIPConfig(&cfg.GeoIP, def.GeoIP)
 	validateContactWebhookURLs(cfg)
 	validateLetsEncryptDomains(&cfg.Server.SSL.LetsEncrypt, def.Server.SSL.LetsEncrypt)
 	validateLetsEncryptChallenge(&cfg.Server.SSL.LetsEncrypt, def.Server.SSL.LetsEncrypt)
@@ -3907,27 +3904,27 @@ func validateConfigValues(cfg *AppConfig) {
 		warnConfigReplaced("server.notifications.disk_low.repeat", diskLow.Repeat, def.Server.Notifications.DiskLow.Repeat)
 		diskLow.Repeat = def.Server.Notifications.DiskLow.Repeat
 	}
-	clientIPHeader := strings.ToLower(strings.TrimSpace(cfg.Server.TrustedProxies.ClientIPHeader))
+	clientIPHeader := strings.ToLower(strings.TrimSpace(cfg.Proxy.IPHeader))
 	if clientIPHeader == "" {
 		clientIPHeader = "auto"
 	}
 	switch clientIPHeader {
 	case "auto", "x-forwarded-for", "forwarded", "cf-connecting-ip", "true-client-ip", "x-real-ip", "x-client-ip":
-		cfg.Server.TrustedProxies.ClientIPHeader = clientIPHeader
+		cfg.Proxy.IPHeader = clientIPHeader
 	default:
-		warnConfigReplaced("server.trusted_proxies.client_ip_header", cfg.Server.TrustedProxies.ClientIPHeader, def.Server.TrustedProxies.ClientIPHeader)
-		cfg.Server.TrustedProxies.ClientIPHeader = def.Server.TrustedProxies.ClientIPHeader
+		warnConfigReplaced("proxy.ip_header", cfg.Proxy.IPHeader, def.Proxy.IPHeader)
+		cfg.Proxy.IPHeader = def.Proxy.IPHeader
 	}
-	additionalProxies := make([]string, 0, len(cfg.Server.TrustedProxies.Additional))
-	for _, entry := range cfg.Server.TrustedProxies.Additional {
+	additionalProxies := make([]string, 0, len(cfg.Proxy.Trusted))
+	for _, entry := range cfg.Proxy.Trusted {
 		entry = strings.TrimSpace(entry)
 		if !validTrustedProxyEntry(entry) {
-			warnConfigReplaced("server.trusted_proxies.additional", entry, def.Server.TrustedProxies.Additional)
+			warnConfigReplaced("proxy.trusted", entry, def.Proxy.Trusted)
 			continue
 		}
 		additionalProxies = append(additionalProxies, entry)
 	}
-	cfg.Server.TrustedProxies.Additional = additionalProxies
+	cfg.Proxy.Trusted = additionalProxies
 	if cfg.Server.SSL.MinVersion == "" {
 		cfg.Server.SSL.MinVersion = def.Server.SSL.MinVersion
 	}
@@ -4258,7 +4255,7 @@ func validateGeoIPConfig(value *GeoIPConfig, defaults GeoIPConfig) {
 		}
 		normalized := strings.ToLower(configured)
 		if normalized != "allow" && normalized != "deny" {
-			key := "server.geoip." + item.key
+			key := "geoip." + item.key
 			warnConfigReplaced(key, *item.value, item.def)
 			*item.value = item.def
 		} else {
@@ -4282,7 +4279,7 @@ func validateGeoIPConfig(value *GeoIPConfig, defaults GeoIPConfig) {
 			}
 		}
 		if !valid {
-			key := "server.geoip." + item.key
+			key := "geoip." + item.key
 			warnConfigReplaced(key, *item.values, item.def)
 			*item.values = append([]string(nil), item.def...)
 		}
@@ -4305,7 +4302,7 @@ func validateGeoIPConfig(value *GeoIPConfig, defaults GeoIPConfig) {
 		}
 	}
 	if !validPresets {
-		warnConfigReplaced("server.geoip.presets", value.Presets, defaults.Presets)
+		warnConfigReplaced("geoip.presets", value.Presets, defaults.Presets)
 		value.Presets = make(map[string][]string, len(defaults.Presets))
 		for name, codes := range defaults.Presets {
 			value.Presets[name] = append([]string(nil), codes...)
@@ -5558,8 +5555,8 @@ func reloadConfigFromFile() error {
 // validateOperatorSecurityConfig rejects security-sensitive settings whose
 // invalid values must leave the currently active configuration untouched.
 func validateOperatorSecurityConfig(cfg *AppConfig) error {
-	if len(cfg.Server.GeoIP.ContentRestrictions) > 0 {
-		return fmt.Errorf("server.geoip.content_restrictions requires public content entities declared in IDEA.md; this project has none")
+	if len(cfg.GeoIP.ContentRestrictions) > 0 {
+		return fmt.Errorf("geoip.content_restrictions requires public content entities declared in IDEA.md; this project has none")
 	}
 	blocked, err := NormalizeBlockedIPs(cfg.Server.Security.BlockedIPs)
 	if err != nil {
@@ -6668,11 +6665,6 @@ server:
     level: %d
     types: %s
 
-  # Additional trusted reverse-proxy IPs, CIDRs, and DNS names
-  trusted_proxies:
-    client_ip_header: "%s"
-    additional: %s
-
   # Smart FQDN/proto/baseurl learning from reverse proxy headers
   url_detection:
     learning: %t
@@ -6685,16 +6677,6 @@ server:
     level: "%s"
 %s
 
-  # GeoIP is always active; the scheduler maintains the local databases.
-  geoip:
-    deny_countries: %s
-    allow_countries: %s
-    unknown_behavior: %q
-    tor_behavior: %q
-    # Named operator-authored country lists, reusable in the two fields above.
-    # Ships empty; nothing here is ever applied unless it is named above.
-    presets: %s
-    content_restrictions: %s
   tor:
     binary: "%s"
     expose: %t
@@ -7150,6 +7132,22 @@ data:
     # OCI image reference; the layer media type is validated before use
     source: "%s"
 
+geoip:
+  # Request country policies; GeoIP data is always active.
+  deny_countries: %s
+  allow_countries: %s
+  unknown_behavior: %q
+  tor_behavior: %q
+  # Named operator-authored country lists, reusable in the fields above.
+  presets: %s
+  content_restrictions: %s
+
+proxy:
+  # Additional IPs/CIDRs to trust (the always-trusted ranges are never listed here)
+  trusted: %s
+  # Header carrying the client IP: auto or a pinned header name
+  ip_header: "%s"
+
 `,
 		cfg.Lang,
 		cfg.Server.Token,
@@ -7218,8 +7216,6 @@ data:
 		cfg.Server.Compression.Enabled,
 		cfg.Server.Compression.Level,
 		formatStringSlice(cfg.Server.Compression.Types),
-		cfg.Server.TrustedProxies.ClientIPHeader,
-		formatStringSlice(cfg.Server.TrustedProxies.Additional),
 		cfg.Server.URLDetection.Learning,
 		cfg.Server.URLDetection.MinSamples,
 		cfg.Server.URLDetection.SampleWindow,
@@ -7227,12 +7223,6 @@ data:
 		cfg.Server.URLDetection.LiveReload,
 		cfg.Server.Logging.Level,
 		formatLoggingFiles(cfg.Server.Logging),
-		formatStringSlice(cfg.Server.GeoIP.DenyCountries),
-		formatStringSlice(cfg.Server.GeoIP.AllowCountries),
-		cfg.Server.GeoIP.UnknownBehavior,
-		cfg.Server.GeoIP.TorBehavior,
-		formatCountryPresets(cfg.Server.GeoIP.Presets),
-		formatCountryPresets(cfg.Server.GeoIP.ContentRestrictions),
 		cfg.Server.Tor.Binary,
 		cfg.Server.Tor.Expose,
 		cfg.Server.Tor.UseNetwork,
@@ -7544,6 +7534,14 @@ data:
 		cfg.Data.CVE.FilterByCPE,
 		cfg.Data.Trivy.Enabled,
 		cfg.Data.Trivy.Source,
+		formatStringSlice(cfg.GeoIP.DenyCountries),
+		formatStringSlice(cfg.GeoIP.AllowCountries),
+		cfg.GeoIP.UnknownBehavior,
+		cfg.GeoIP.TorBehavior,
+		formatCountryPresets(cfg.GeoIP.Presets),
+		formatCountryPresets(cfg.GeoIP.ContentRestrictions),
+		formatStringSlice(cfg.Proxy.Trusted),
+		cfg.Proxy.IPHeader,
 	)
 	return strings.TrimRight(generated, "\n") + "\n"
 }

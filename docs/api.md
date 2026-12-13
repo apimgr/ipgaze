@@ -12,7 +12,7 @@ Bearer token; cookies are not accepted by MCP. The public lookup API does not
 require authentication.
 
 When deployed behind a trusted proxy, caller identity uses the configured
-`server.trusted_proxies.client_ip_header` selection and validates forwarded
+`proxy.ip_header` selection and validates forwarded
 chains against trusted proxy ranges. Addresses are normalized before lookup,
 logging, and per-client enforcement; IPv4-mapped IPv6 addresses share their
 IPv4 identity. See [Trusted Proxies](configuration.md#reverse-proxy) for the

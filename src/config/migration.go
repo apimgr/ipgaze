@@ -39,6 +39,8 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	}
 	move("server.web.cookie_consent.message", "server.privacy.consent.message")
 	move("server.web.cookie_consent.policy_url", "server.privacy.consent.policy.url")
+	move("server.trusted_proxies.additional", "proxy.trusted")
+	move("server.trusted_proxies.client_ip_header", "proxy.ip_header")
 	remove("server.web.cookie_consent.enabled")
 	move("server.web", "web")
 	move("server.security_headers.hsts", "web.hsts.enabled")
@@ -113,6 +115,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	} {
 		remove(key)
 	}
+	move("server.geoip", "geoip")
 	if changed {
 		pruneEmptyConfigMaps(root)
 		if !persist {

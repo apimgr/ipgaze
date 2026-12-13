@@ -350,7 +350,7 @@ func (s *Server) ReloadRuntimeConfig(cfg *config.AppConfig, baseURL string) {
 		s.SetOperatorToken("")
 	}
 	s.SetMetricsConfig(cfg.Server.Metrics)
-	s.SetGeoIPCountries(cfg.Server.GeoIP.ResolvedDenyCountries(), cfg.Server.GeoIP.ResolvedAllowCountries())
+	s.SetGeoIPCountries(cfg.GeoIP.ResolvedDenyCountries(), cfg.GeoIP.ResolvedAllowCountries())
 	allowlistEntries := make([]AllowlistEntry, 0, len(cfg.Server.Security.Allowlist))
 	for _, entry := range cfg.Server.Security.Allowlist {
 		allowlistEntries = append(allowlistEntries, AllowlistEntry{CIDR: entry.CIDR, Description: entry.Description})
@@ -1267,7 +1267,7 @@ func (s *Server) getTrust() *netutil.TrustResolver {
 		tr = netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
 		tr.SetBaseURLPath(s.BaseURL)
 	} else {
-		tr = netutil.NewTrustResolver(s.config.Server.TrustedProxies, "")
+		tr = netutil.NewTrustResolver(s.config.Proxy, "")
 		tr.SetBaseURLPath(s.BaseURL)
 		tr.SetURLConfig(s.config)
 		if s.TorStatus != nil && s.TorStatus.IsAvailable() && s.TorStatus.IsRunning() {
@@ -1371,7 +1371,7 @@ func (s *Server) buildHandler() http.Handler {
 	r.Use(s.MaintenanceMiddleware)
 	unknownBehavior, torBehavior := "allow", "allow"
 	if s.config != nil {
-		unknownBehavior, torBehavior = s.config.Server.GeoIP.UnknownBehavior, s.config.Server.GeoIP.TorBehavior
+		unknownBehavior, torBehavior = s.config.GeoIP.UnknownBehavior, s.config.GeoIP.TorBehavior
 	}
 	r.Use(GeoIPMiddleware(s.gr, s.geoipDenyCountries, s.geoipAllowCountries, unknownBehavior, torBehavior, s.getTrust()))
 	r.Use(LoggingMiddleware(s.getTrust(), s.logManager, s.config != nil && s.config.IsDebug()))

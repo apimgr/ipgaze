@@ -822,7 +822,7 @@ func TestIPFromRequestUsesConfiguredProxyResolver(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.RemoteAddr = "10.0.0.1:1234"
 			req.Header = tt.header
-			resolver := netutil.NewTrustResolver(config.TrustedProxiesConfig{ClientIPHeader: tt.clientHeader}, "")
+			resolver := netutil.NewTrustResolver(config.TrustedProxiesConfig{IPHeader: tt.clientHeader}, "")
 			got, err := ipFromRequestWithResolver(req, false, resolver)
 			if err != nil {
 				t.Fatalf("ipFromRequestWithResolver() error = %v", err)

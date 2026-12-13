@@ -2560,7 +2560,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if bareListenIP == "[::]" {
 		bareListenIP = "::"
 	}
-	trust := netutil.NewTrustResolver(cfg.Server.TrustedProxies, bareListenIP)
+	trust := netutil.NewTrustResolver(cfg.Proxy, bareListenIP)
 	// Wire the generated onion address at startup; it is runtime Tor state, never
 	// an operator-supplied configuration value.
 	if hostname := torMgr.GetHostname(); hostname != "" {
@@ -2636,7 +2636,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// GeoIP country blocking (deny / allow lists from config)
 	// Preset names (AI.md PART 19) must be expanded to country codes before the
 	// server compares them against a resolved ISO code.
-	srv.SetGeoIPCountries(cfg.Server.GeoIP.ResolvedDenyCountries(), cfg.Server.GeoIP.ResolvedAllowCountries())
+	srv.SetGeoIPCountries(cfg.GeoIP.ResolvedDenyCountries(), cfg.GeoIP.ResolvedAllowCountries())
 
 	// Wire scheduler and DB to server for /debug/scheduler and /debug/db endpoints.
 	if sched != nil {

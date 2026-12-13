@@ -14,7 +14,7 @@ import (
 // TrustResolver caches DNS resolutions for additional trusted proxy entries and
 // auto-trusts the /24 (IPv4) or /64 (IPv6) subnet containing the server's listen
 // address, covering the containerised sidecar reverse-proxy pattern per AI.md PART 12.
-// DNS names in cfg.Additional are resolved at construction and refreshed every 5 minutes.
+// DNS names in cfg.Trusted are resolved at construction and refreshed every 5 minutes.
 type TrustResolver struct {
 	clientIPHeader string
 	// listenCIDR is the /24 (IPv4) or /64 (IPv6) derived from the server's bind address.
@@ -40,11 +40,11 @@ type urlObservationContextKey struct{}
 
 // NewTrustResolver creates a resolver from TrustedProxiesConfig and the server's listen address.
 // listenAddr must be a bare IP (not host:port). Pass "" or "0.0.0.0" or "::" to skip /24 auto-trust.
-// DNS names in cfg.Additional are resolved immediately. Call Start(ctx) to keep them fresh.
+// DNS names in cfg.Trusted are resolved immediately. Call Start(ctx) to keep them fresh.
 func NewTrustResolver(cfg config.TrustedProxiesConfig, listenAddr string) *TrustResolver {
 	tr := &TrustResolver{
-		additional:     cfg.Additional,
-		clientIPHeader: cfg.ClientIPHeader,
+		additional:     cfg.Trusted,
+		clientIPHeader: cfg.IPHeader,
 		dnsCache:       make(map[string][]net.IP),
 		urlResolver:    NewURLResolver(config.Get()),
 	}

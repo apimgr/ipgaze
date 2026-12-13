@@ -267,7 +267,7 @@ func TestIsTrustedPeer_Loopback_AlwaysTrusted(t *testing.T) {
 }
 
 func TestIsTrustedPeer_UnmapsIPv4MappedPeer(t *testing.T) {
-	tr := NewTrustResolver(config.TrustedProxiesConfig{Additional: []string{"::ffff:192.0.2.0/120"}}, "")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{Trusted: []string{"::ffff:192.0.2.0/120"}}, "")
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "[::ffff:192.0.2.1]:1234"
 	if !tr.IsTrustedPeer(r) {
@@ -612,7 +612,7 @@ func TestGetClientIP_AutoPrefersXFFOverOtherHeaders(t *testing.T) {
 }
 
 func TestGetClientIPWithResolver_PinnedHeader(t *testing.T) {
-	tr := NewTrustResolver(config.TrustedProxiesConfig{ClientIPHeader: "cf-connecting-ip"}, "")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{IPHeader: "cf-connecting-ip"}, "")
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "10.0.0.1:1234"
 	r.Header.Set("X-Forwarded-For", "198.51.100.1")
@@ -623,7 +623,7 @@ func TestGetClientIPWithResolver_PinnedHeader(t *testing.T) {
 }
 
 func TestGetClientIPWithResolver_MultipleAndLongXFFChains(t *testing.T) {
-	tr := NewTrustResolver(config.TrustedProxiesConfig{Additional: []string{"198.51.100.0/24"}}, "")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{Trusted: []string{"198.51.100.0/24"}}, "")
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "198.51.100.9:1234"
 	r.Header.Add("X-Forwarded-For", "203.0.113.9, 198.51.100.1")
@@ -646,7 +646,7 @@ func TestGetClientIPWithResolver_MultipleAndLongXFFChains(t *testing.T) {
 }
 
 func TestGetClientIPWithResolver_MultipleForwardedFields(t *testing.T) {
-	tr := NewTrustResolver(config.TrustedProxiesConfig{Additional: []string{"198.51.100.0/24"}}, "")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{Trusted: []string{"198.51.100.0/24"}}, "")
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "198.51.100.9:1234"
 	r.Header.Add("Forwarded", `for=203.0.113.9, for="[198.51.100.1]:4711"`)

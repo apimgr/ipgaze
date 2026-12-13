@@ -235,6 +235,34 @@ web:
 	}
 }
 
+func TestMigrateLegacyTrustedProxyAndGeoIPSettings(t *testing.T) {
+	content := []byte("server:\n  trusted_proxies:\n    additional: [192.0.2.0/24]\n    client_ip_header: cf-connecting-ip\n  geoip:\n    allow_countries: [US]\n    deny_countries: [CN]\n    enabled: false\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [RU]\n")
+	var document yaml.Node
+	migrated := migrateLegacyKeysInMemory("server.yml", content)
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("parse migrated config: %v", err)
+	}
+	root := document.Content[0]
+	if got := findConfigNode(root, "proxy.trusted"); got == nil || got.Content[0].Value != "198.51.100.0/24" {
+		t.Errorf("proxy.trusted = %v, want canonical value to win", got)
+	}
+	if got := findConfigNode(root, "proxy.ip_header"); got == nil || got.Value != "cf-connecting-ip" {
+		t.Errorf("proxy.ip_header = %v, want migrated header", got)
+	}
+	if got := findConfigNode(root, "geoip.deny_countries"); got == nil || got.Content[0].Value != "RU" {
+		t.Errorf("geoip.deny_countries = %v, want canonical value to win", got)
+	}
+	if got := findConfigNode(root, "geoip.allow_countries"); got == nil || got.Content[0].Value != "US" {
+		t.Errorf("geoip.allow_countries = %v, want migrated value", got)
+	}
+	if findConfigNode(root, "server.trusted_proxies") != nil {
+		t.Error("legacy server.trusted_proxies section was retained")
+	}
+	if findConfigNode(root, "server.geoip") != nil {
+		t.Error("legacy server.geoip section was retained")
+	}
+}
+
 func TestMigrateLegacyKeysPreservesUnchangedSourceBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
 	original := []byte("# retain header\nserver:\n  logging:\n    level: debug\n  port: \"8080\"   # retain spacing and comment\n# retain footer\n")
