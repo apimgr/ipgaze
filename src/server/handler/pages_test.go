@@ -818,7 +818,7 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	host, port, messages := fakeTwoMessageSMTPServer(t)
 	cfg := config.DefaultConfig()
 	encryptionKey := make([]byte, 32)
-	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(encryptionKey)
+	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(encryptionKey)
 	cfg.Server.Contact.Security.Email = "security@example.com"
 	h := newTestPagesHandler()
 	h.DB = conn

@@ -564,7 +564,7 @@
     "report_email_subject": "已收到安全报告 {tracking_id}",
     "report_email_body": "我们已收到您的安全报告。跟踪编号：{tracking_id}\n状态：{status_url}",
     "report_notification_subject": "已加密的安全报告 {tracking_id}",
-    "report_notification_body": "已附上使用 AES-256-GCM 加密的安全报告。请使用 server.security.encryption_key 解密。"
+    "report_notification_body": "已附上使用 AES-256-GCM 加密的安全报告。请使用 security.encryption_key 解密。"
   },
   "cookie_consent": {
     "message": "根据欧盟 GDPR 法律，显示此消息。",

@@ -48,6 +48,7 @@ const brandingDefaultTitle = "ipgaze"
 type AppConfig struct {
 	Lang                 string                          `yaml:"lang,omitempty"`
 	Server               ServerConfig                    `yaml:"server"`
+	Security             SecurityConfig                  `yaml:"security"`
 	Database             DatabaseConfig                  `yaml:"db"`
 	Update               UpdateConfig                    `yaml:"update"`
 	Tokens               OwnerTokensConfig               `yaml:"token"`
@@ -162,7 +163,7 @@ type OutputConfig struct {
 
 // DataConfig contains data source configuration per AI.md PART 20
 // "Default Data Sources (Non-GeoIP)". GeoIP and blocklist sources live
-// under geoip / server.security.blocklists respectively.
+// under geoip / security.blocklists respectively.
 type DataConfig struct {
 	Dir   string          `yaml:"dir"`
 	CVE   CVEDataConfig   `yaml:"cve"`
@@ -202,6 +203,7 @@ type WebConfig struct {
 	CORS             string            `yaml:"cors"`
 	AllowCredentials bool              `yaml:"allow_credentials"`
 	Security         WebSecurityConfig `yaml:"security"`
+	CSRF             CSRFConfig        `yaml:"csrf"`
 	// HSTS controls the Strict-Transport-Security header (AI.md PART 11
 	// "Security Header Config").
 	HSTS HSTSConfig `yaml:"hsts"`
@@ -450,7 +452,6 @@ type ServerConfig struct {
 	Port      string           `yaml:"port"`
 	PIDFile   bool             `yaml:"pid"`
 	CORS      ServerCORSConfig `yaml:"cors"`
-	CSRF      CSRFConfig       `yaml:"csrf"`
 	AdminPath string           `yaml:"admin_path"`
 	FQDN      string           `yaml:"fqdn"`
 	BaseURL   string           `yaml:"baseurl"`
@@ -464,7 +465,6 @@ type ServerConfig struct {
 	Daemonize    bool               `yaml:"daemonize"`
 	Metrics      MetricsConfig      `yaml:"metrics"`
 	Logging      LoggingConfig      `yaml:"logs"`
-	Security     SecurityConfig     `yaml:"security"`
 	Tor          TorConfig          `yaml:"tor"`
 	I2P          I2PConfig          `yaml:"i2p"`
 	I18n         I18nConfig         `yaml:"i18n"`
@@ -1943,24 +1943,24 @@ func (g GeoIPConfig) ResolvedAllowCountries() []string {
 	return append([]string(nil), g.AllowCountries...)
 }
 
-// SecurityConfig contains server-level security settings (allowlist, etc.)
+// SecurityConfig contains root security settings and the secrets.yml encryption key.
 type SecurityConfig struct {
 	Allowlist      []AllowlistEntry      `yaml:"allowlist"`
 	BlockedIPs     []BlockedIPEntry      `yaml:"blocked_ips"`
-	AbuseDetection AbuseDetectionConfig  `yaml:"abuse_detection"`
+	AbuseDetection AbuseDetectionConfig  `yaml:"-"`
 	Blocklists     BlocklistsConfig      `yaml:"blocklists"`
 	Reports        SecurityReportsConfig `yaml:"reports"`
 	// EncryptionKey is the base64-encoded 32-byte AES-256-GCM key used to encrypt
-	// sensitive at-rest data (e.g. DNS-01 provider credentials), per AI.md PART 11.
+	// sensitive at-rest data, per AI.md PART 11.
 	// Auto-generated via crypto/rand on first run and persisted to secrets.yml.
 	EncryptionKey        string `yaml:"encryption_key"`
 	EncryptionKeyVersion string `yaml:"encryption_key_version"`
 	// PreviousEncryptionKey is the pre-rotation encryption key, kept for the
 	// 30-day grace period described in AI.md PART 11 "Secret Rotation" so any
 	// at-rest data not yet re-encrypted under the new key remains decryptable.
-	PreviousEncryptionKey string `yaml:"previous_encryption_key,omitempty"`
+	PreviousEncryptionKey string `yaml:"-"`
 	// PreviousEncryptionKeyUntil is the Unix timestamp the grace period above ends.
-	PreviousEncryptionKeyUntil int64 `yaml:"previous_encryption_key_until,omitempty"`
+	PreviousEncryptionKeyUntil int64 `yaml:"-"`
 }
 
 // SecurityReportsConfig controls retention for closed coordinated-disclosure reports.
@@ -2540,10 +2540,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			},
 			Port:    "",
 			PIDFile: true,
-			CSRF: CSRFConfig{
-				Enabled: true,
-				Secure:  "auto", ExemptPaths: []string{"/api/v1/webhooks/*"},
-			},
 			Restore: RestoreConfig{
 				MaxArchiveSize: "1G", MaxExpandedSize: "4G", MaxFiles: 10000,
 				MaxFileSize: "512M", MaxRatio: 100,
@@ -2662,10 +2658,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				DefaultLanguage:    "en",
 				AvailableLanguages: []string{"en", "es", "fr", "de", "it", "ar"},
 			},
-			Security: SecurityConfig{Blocklists: BlocklistsConfig{Enabled: true}, Reports: SecurityReportsConfig{RetentionDays: 365}, AbuseDetection: AbuseDetectionConfig{
-				RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"},
-				AutoBlockIP:  true, AutoAlert: true,
-			}},
 			Contact: ContactConfig{Security: ContactEntry{Email: "security@{fqdn}"}},
 			SSL: SSLConfig{
 				Enabled:     false,
@@ -2728,6 +2720,10 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				RuntimeEndpoints:     true,
 			},
 		},
+		Security: SecurityConfig{Blocklists: BlocklistsConfig{Enabled: true}, Reports: SecurityReportsConfig{RetentionDays: 365}, AbuseDetection: AbuseDetectionConfig{
+			RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"},
+			AutoBlockIP:  true, AutoAlert: true,
+		}},
 		Privacy: PrivacyConfig{
 			Content: builtinPrivacy,
 			Data: DataPolicy{
@@ -2756,6 +2752,7 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			CatchUpWindow: "1h",
 		},
 		Web: WebConfig{
+			CSRF: CSRFConfig{Enabled: true, Secure: "auto", ExemptPaths: []string{}},
 			UI: WebUIConfig{
 				Theme:   "dark",
 				Logo:    "",
@@ -2981,6 +2978,9 @@ func migrateLegacySecrets(configFile string, content []byte) ([]byte, error) {
 				EncryptionKey string `yaml:"encryption_key"`
 			} `yaml:"security"`
 		} `yaml:"server"`
+		Security struct {
+			EncryptionKey string `yaml:"encryption_key"`
+		} `yaml:"security"`
 	}
 	if err := yaml.Unmarshal(content, &legacy); err != nil {
 		return nil, err
@@ -3003,12 +3003,19 @@ func migrateLegacySecrets(configFile string, content []byte) ([]byte, error) {
 	}
 	root := secretsDoc.Content[0]
 	secretToken := findConfigNode(root, "server.token")
-	secretKey := findConfigNode(root, "server.security.encryption_key")
+	secretKey := findConfigNode(root, "security.encryption_key")
+	if secretKey == nil {
+		secretKey = findConfigNode(root, "server.security.encryption_key")
+	}
+	legacyEncryptionKey := legacy.Security.EncryptionKey
+	if legacyEncryptionKey == "" {
+		legacyEncryptionKey = legacy.Server.Security.EncryptionKey
+	}
 	missing := func(node *yaml.Node) bool {
 		return node == nil || node.Tag == "!!null" || node.Value == ""
 	}
 	migrateToken := legacy.Server.Token != "" && missing(secretToken)
-	migrateKey := legacy.Server.Security.EncryptionKey != "" && missing(secretKey)
+	migrateKey := legacyEncryptionKey != "" && missing(secretKey)
 	if !migrateToken && !migrateKey {
 		return content, nil
 	}
@@ -3018,8 +3025,8 @@ func migrateLegacySecrets(configFile string, content []byte) ([]byte, error) {
 	}
 	if migrateKey {
 		updates = append(updates,
-			yamlPathValue{key: "server.security.encryption_key", value: legacy.Server.Security.EncryptionKey},
-			yamlPathValue{key: "server.security.encryption_key_version", value: "1"},
+			yamlPathValue{key: "security.encryption_key", value: legacyEncryptionKey},
+			yamlPathValue{key: "security.encryption_key_version", value: "1"},
 		)
 	}
 	if err := writeYAMLPathUpdates(secretsPath, updates, nil); err != nil {
@@ -4048,9 +4055,16 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("token.idle_purge_days", cfg.Tokens.IdlePurgeDays, def.Tokens.IdlePurgeDays)
 		cfg.Tokens.IdlePurgeDays = def.Tokens.IdlePurgeDays
 	}
-	if cfg.Server.Security.Reports.RetentionDays < 1 {
-		warnConfigReplaced("server.security.reports.retention_days", cfg.Server.Security.Reports.RetentionDays, def.Server.Security.Reports.RetentionDays)
-		cfg.Server.Security.Reports.RetentionDays = def.Server.Security.Reports.RetentionDays
+	if cfg.Security.Reports.RetentionDays < 1 {
+		warnConfigReplaced("security.reports.retention_days", cfg.Security.Reports.RetentionDays, def.Security.Reports.RetentionDays)
+		cfg.Security.Reports.RetentionDays = def.Security.Reports.RetentionDays
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Web.CSRF.Secure)) {
+	case "auto", "true", "false":
+		cfg.Web.CSRF.Secure = strings.ToLower(strings.TrimSpace(cfg.Web.CSRF.Secure))
+	default:
+		warnConfigReplaced("web.csrf.secure", cfg.Web.CSRF.Secure, def.Web.CSRF.Secure)
+		cfg.Web.CSRF.Secure = def.Web.CSRF.Secure
 	}
 	if err := ValidateTracking(&cfg.Tracking); err != nil {
 		warnConfigReplaced("tracking", err.Error(), "disabled")
@@ -4068,10 +4082,10 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("server.i2p.bootstrap_timeout", cfg.Server.I2P.BootstrapTimeout, def.Server.I2P.BootstrapTimeout)
 		cfg.Server.I2P.BootstrapTimeout = def.Server.I2P.BootstrapTimeout
 	}
-	flood := &cfg.Server.Security.AbuseDetection.RequestFlood
-	defaultFlood := def.Server.Security.AbuseDetection.RequestFlood
+	flood := &cfg.Security.AbuseDetection.RequestFlood
+	defaultFlood := def.Security.AbuseDetection.RequestFlood
 	if flood.Multiplier < 1 {
-		warnConfigReplaced("server.security.abuse_detection.request_flood.multiplier", flood.Multiplier, defaultFlood.Multiplier)
+		warnConfigReplaced("security.abuse_detection.request_flood.multiplier", flood.Multiplier, defaultFlood.Multiplier)
 		flood.Multiplier = defaultFlood.Multiplier
 	}
 	for _, item := range []struct {
@@ -4084,7 +4098,7 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 	} {
 		duration, err := time.ParseDuration(strings.TrimSpace(*item.value))
 		if err != nil || duration <= 0 {
-			warnConfigReplaced("server.security.abuse_detection.request_flood."+item.key, *item.value, item.def)
+			warnConfigReplaced("security.abuse_detection.request_flood."+item.key, *item.value, item.def)
 			*item.value = item.def
 		}
 	}
@@ -4307,7 +4321,7 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 	}
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
-	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+	cfg.Security.Allowlist = validateAllowlist(cfg.Security.Allowlist)
 }
 
 func validateCustomMapDisclosure(cfg *AppConfig) {
@@ -5064,7 +5078,7 @@ func validateAllowlist(entries []AllowlistEntry) []AllowlistEntry {
 	kept := make([]AllowlistEntry, 0, len(entries))
 	for index, e := range entries {
 		cidr, err := normalizeSecurityCIDR(e.CIDR)
-		key := fmt.Sprintf("server.security.allowlist.%d.cidr", index)
+		key := fmt.Sprintf("security.allowlist.%d.cidr", index)
 		if err != nil {
 			warnConfigEntrySkipped(key, err.Error())
 			continue
@@ -5617,8 +5631,8 @@ func StageEncryptionKeyRotation(key, version string) error {
 		return err
 	}
 	updates := []yamlPathValue{
-		{key: "server.security.encryption_key", value: key},
-		{key: "server.security.encryption_key_version", value: version},
+		{key: "security.encryption_key", value: key},
+		{key: "security.encryption_key_version", value: version},
 	}
 	if current != nil && current.Backup.Encryption.Password != "" {
 		updates = append(updates, yamlPathValue{key: "backup.encryption.password", value: current.Backup.Encryption.Password})
@@ -5711,8 +5725,8 @@ func LoadStagedEncryptionKey() (string, string, bool, error) {
 	if err := yaml.Unmarshal(content, doc); err != nil || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
 		return "", "", false, fmt.Errorf("parse staged secrets file %s", path)
 	}
-	keyNode := findConfigNode(doc.Content[0], "server.security.encryption_key")
-	versionNode := findConfigNode(doc.Content[0], "server.security.encryption_key_version")
+	keyNode := findConfigNode(doc.Content[0], "security.encryption_key")
+	versionNode := findConfigNode(doc.Content[0], "security.encryption_key_version")
 	if keyNode == nil || versionNode == nil || keyNode.Kind != yaml.ScalarNode || versionNode.Kind != yaml.ScalarNode || keyNode.Value == "" || versionNode.Value == "" {
 		return "", "", false, fmt.Errorf("staged secrets file %s has no complete encryption key", path)
 	}
@@ -5761,13 +5775,13 @@ func validateOperatorSecurityConfig(cfg *AppConfig) error {
 	if len(cfg.GeoIP.ContentRestrictions) > 0 {
 		return fmt.Errorf("geoip.content_restrictions requires public content entities declared in IDEA.md; this project has none")
 	}
-	blocked, err := NormalizeBlockedIPs(cfg.Server.Security.BlockedIPs)
+	blocked, err := NormalizeBlockedIPs(cfg.Security.BlockedIPs)
 	if err != nil {
 		return err
 	}
-	cfg.Server.Security.BlockedIPs = blocked
+	cfg.Security.BlockedIPs = blocked
 	seen := map[string]bool{"firehol_level1": true}
-	for _, source := range cfg.Server.Security.Blocklists.ExtraSources {
+	for _, source := range cfg.Security.Blocklists.ExtraSources {
 		id := strings.TrimSpace(source.ID)
 		if id == "" || !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`).MatchString(id) || seen[id] {
 			return fmt.Errorf("security.blocklists.extra_sources has invalid or duplicate id %q", source.ID)
@@ -5851,7 +5865,7 @@ func NormalizeBlockedIPs(entries []BlockedIPEntry) ([]BlockedIPEntry, error) {
 	for index, entry := range entries {
 		value, err := normalizeSecurityCIDR(entry.CIDR)
 		if err != nil {
-			warnConfigEntrySkipped(fmt.Sprintf("server.security.blocked_ips.%d.cidr", index), err.Error())
+			warnConfigEntrySkipped(fmt.Sprintf("security.blocked_ips.%d.cidr", index), err.Error())
 			continue
 		}
 		entry.CIDR = value
@@ -6015,14 +6029,14 @@ func saveGeneratedSecrets(cfg *AppConfig, path string, saveToken, saveEncryption
 	if saveToken && cfg.Server.Token != "" {
 		updates = append(updates, yamlPathValue{key: "server.token", value: cfg.Server.Token})
 	}
-	if saveEncryptionKey && cfg.Server.Security.EncryptionKey != "" {
-		version := cfg.Server.Security.EncryptionKeyVersion
+	if saveEncryptionKey && cfg.Security.EncryptionKey != "" {
+		version := cfg.Security.EncryptionKeyVersion
 		if version == "" {
 			version = "1"
 		}
 		updates = append(updates,
-			yamlPathValue{key: "server.security.encryption_key", value: cfg.Server.Security.EncryptionKey},
-			yamlPathValue{key: "server.security.encryption_key_version", value: version},
+			yamlPathValue{key: "security.encryption_key", value: cfg.Security.EncryptionKey},
+			yamlPathValue{key: "security.encryption_key_version", value: version},
 		)
 	}
 	metricTokens := []yamlPathValue{
@@ -6151,7 +6165,7 @@ func isSecretConfigKey(path string) bool {
 	if path == "server.ssl.dns01.credentials_encrypted" || path == "server.ssl.letsencrypt.credentials_encrypted" {
 		return true
 	}
-	if path == "server.token" || path == "server.security.encryption_key" || path == "server.security.encryption_key_version" ||
+	if path == "server.token" || path == "security.encryption_key" || path == "security.encryption_key_version" ||
 		path == "notify.email.smtp_password" || path == "server.notifications.email.smtp.password" || path == "cache.password" ||
 		path == "db.token" || path == "server.database.password" || path == "server.database.token" || path == "database.token" || path == "server.pages.contact.captcha_secret_key" ||
 		path == "server.ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "backup.encryption.password" ||
@@ -6444,13 +6458,13 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 		if !validDNSProviderID(cfg.Server.SSL.LetsEncrypt.DNSProvider) {
 			return false, fmt.Errorf("legacy DNS credentials require a valid DNS provider")
 		}
-		keyText := strings.TrimSpace(cfg.Server.Security.EncryptionKey)
+		keyText := strings.TrimSpace(cfg.Security.EncryptionKey)
 		if keyText == "" {
-			return false, fmt.Errorf("legacy DNS credentials require server.security.encryption_key")
+			return false, fmt.Errorf("legacy DNS credentials require security.encryption_key")
 		}
 		key, err := base64.StdEncoding.DecodeString(keyText)
 		if err != nil {
-			return false, fmt.Errorf("decode server.security.encryption_key for legacy DNS credential migration: %w", err)
+			return false, fmt.Errorf("decode security.encryption_key for legacy DNS credential migration: %w", err)
 		}
 		if !strings.HasPrefix(credentials.CredentialsEncrypted, "enc:v1:") {
 			return false, fmt.Errorf("legacy DNS credentials must use enc:v1 encryption")
@@ -6489,24 +6503,24 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 	if len(credentials.Values) == 0 {
 		return changed, nil
 	}
-	keyText := strings.TrimSpace(cfg.Server.Security.EncryptionKey)
+	keyText := strings.TrimSpace(cfg.Security.EncryptionKey)
 	if keyText == "" {
 		for _, value := range credentials.Values {
 			if strings.HasPrefix(value, "enc:v1:") {
-				return false, fmt.Errorf("server.security.encryption_key is required to decrypt DNS credentials")
+				return false, fmt.Errorf("security.encryption_key is required to decrypt DNS credentials")
 			}
 		}
 		key := make([]byte, 32)
 		if _, err := cryptorand.Read(key); err != nil {
 			return false, fmt.Errorf("generate encryption key for DNS credentials: %w", err)
 		}
-		cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(key)
-		keyText = cfg.Server.Security.EncryptionKey
+		cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(key)
+		keyText = cfg.Security.EncryptionKey
 		changed = true
 	}
 	key, err := base64.StdEncoding.DecodeString(keyText)
 	if err != nil {
-		return false, fmt.Errorf("decode server.security.encryption_key for DNS credentials: %w", err)
+		return false, fmt.Errorf("decode security.encryption_key for DNS credentials: %w", err)
 	}
 	for name, value := range credentials.Values {
 		if !regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`).MatchString(name) {
@@ -6534,21 +6548,21 @@ func normalizeBackupEncryptionPassword(cfg *AppConfig) (bool, error) {
 	if *password == "" || strings.HasPrefix(*password, "enc:v1:") {
 		return false, nil
 	}
-	keyText := strings.TrimSpace(cfg.Server.Security.EncryptionKey)
+	keyText := strings.TrimSpace(cfg.Security.EncryptionKey)
 	if keyText == "" {
 		key := make([]byte, 32)
 		if _, err := cryptorand.Read(key); err != nil {
 			return false, fmt.Errorf("generate key for backup password encryption: %w", err)
 		}
-		cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(key)
-		if cfg.Server.Security.EncryptionKeyVersion == "" {
-			cfg.Server.Security.EncryptionKeyVersion = "1"
+		cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(key)
+		if cfg.Security.EncryptionKeyVersion == "" {
+			cfg.Security.EncryptionKeyVersion = "1"
 		}
-		keyText = cfg.Server.Security.EncryptionKey
+		keyText = cfg.Security.EncryptionKey
 	}
 	key, err := base64.StdEncoding.DecodeString(keyText)
 	if err != nil || len(key) != 32 {
-		return false, errors.New("server.security.encryption_key is invalid for backup password encryption")
+		return false, errors.New("security.encryption_key is invalid for backup password encryption")
 	}
 	ciphertext, err := cryptoutil.EncryptWithSecret(key, []byte(*password), "backup.encryption.password")
 	if err != nil {
@@ -6568,9 +6582,9 @@ func ResolveBackupEncryptionPassword(cfg *AppConfig) (string, error) {
 	if !strings.HasPrefix(value, "enc:v1:") {
 		return value, nil
 	}
-	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.Server.Security.EncryptionKey))
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.Security.EncryptionKey))
 	if err != nil || len(key) != 32 {
-		return "", fmt.Errorf("%w: server.security.encryption_key is invalid", ErrBackupPasswordUnreadable)
+		return "", fmt.Errorf("%w: security.encryption_key is invalid", ErrBackupPasswordUnreadable)
 	}
 	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "enc:v1:"))
 	if err != nil {
@@ -6641,7 +6655,7 @@ func ReencryptDNSCredentials(values map[string]string, oldKey, newKey []byte) (m
 func DNSCredentialsFingerprint(provider, keyText string, values map[string]string) (string, error) {
 	key, err := base64.StdEncoding.DecodeString(keyText)
 	if err != nil {
-		return "", fmt.Errorf("decode server.security.encryption_key: %w", err)
+		return "", fmt.Errorf("decode security.encryption_key: %w", err)
 	}
 	plaintextValues := make(map[string]string, len(values))
 	for name, value := range values {
@@ -6669,34 +6683,41 @@ func DNSCredentialsFingerprint(provider, keyText string, values map[string]strin
 	return base64.RawURLEncoding.EncodeToString(digest[:]), nil
 }
 
-// formatAllowlist renders security.allowlist entries as an indented YAML block.
-func formatAllowlist(entries []AllowlistEntry) string {
-	if len(entries) == 0 {
-		return "    allowlist: []\n"
-	}
-	var b strings.Builder
-	b.WriteString("    allowlist:\n")
-	for _, e := range entries {
-		fmt.Fprintf(&b, "      - cidr: %q\n        description: %q\n", e.CIDR, e.Description)
-	}
-	return b.String()
-}
-
-func formatBlocklists(cfg BlocklistsConfig) string {
+func formatRootSecurity(cfg SecurityConfig) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "    blocklists:\n      enabled: %t\n      extra_sources:", cfg.Enabled)
-	if len(cfg.ExtraSources) == 0 {
+	fmt.Fprintf(&out, "security:\n  blocklists:\n    enabled: %t\n    extra_sources:", cfg.Blocklists.Enabled)
+	if len(cfg.Blocklists.ExtraSources) == 0 {
 		out.WriteString(" []\n")
-		return out.String()
-	}
-	out.WriteByte('\n')
-	for _, source := range cfg.ExtraSources {
-		enabled := source.Enabled == nil || *source.Enabled
-		format := source.Format
-		if format == "" {
-			format = "auto"
+	} else {
+		out.WriteByte('\n')
+		for _, source := range cfg.Blocklists.ExtraSources {
+			enabled := source.Enabled == nil || *source.Enabled
+			format := source.Format
+			if format == "" {
+				format = "auto"
+			}
+			fmt.Fprintf(&out, "      - id: %q\n        type: %q\n        url: %q\n        format: %q\n        enabled: %t\n", source.ID, source.Type, source.URL, format, enabled)
 		}
-		fmt.Fprintf(&out, "        - id: %q\n          type: %q\n          url: %q\n          format: %q\n          enabled: %t\n", source.ID, source.Type, source.URL, format, enabled)
+	}
+	fmt.Fprintf(&out, "  reports:\n    retention_days: %d\n", cfg.Reports.RetentionDays)
+	if len(cfg.Allowlist) == 0 {
+		out.WriteString("  allowlist: []\n")
+	} else {
+		out.WriteString("  allowlist:\n")
+		for _, entry := range cfg.Allowlist {
+			fmt.Fprintf(&out, "    - cidr: %q\n      description: %q\n", entry.CIDR, entry.Description)
+		}
+	}
+	if len(cfg.BlockedIPs) == 0 {
+		out.WriteString("  blocked_ips: []\n")
+	} else {
+		out.WriteString("  blocked_ips:\n")
+		for _, entry := range cfg.BlockedIPs {
+			fmt.Fprintf(&out, "    - cidr: %q\n", entry.CIDR)
+			if entry.Reason != "" {
+				fmt.Fprintf(&out, "      reason: %q\n", entry.Reason)
+			}
+		}
 	}
 	return out.String()
 }
@@ -6713,21 +6734,6 @@ func formatDNSCredentials(values map[string]string) string {
 	var b strings.Builder
 	for _, name := range names {
 		fmt.Fprintf(&b, "        %s: %q\n", name, values[name])
-	}
-	return b.String()
-}
-
-func formatBlockedIPs(entries []BlockedIPEntry) string {
-	if len(entries) == 0 {
-		return "    blocked_ips: []\n"
-	}
-	var b strings.Builder
-	b.WriteString("    blocked_ips:\n")
-	for _, entry := range entries {
-		fmt.Fprintf(&b, "      - cidr: %q\n", entry.CIDR)
-		if entry.Reason != "" {
-			fmt.Fprintf(&b, "        reason: %q\n", entry.Reason)
-		}
 	}
 	return b.String()
 }
@@ -7035,24 +7041,6 @@ server:
       dns_credentials:
 %s
 
-  # EncryptionKey is the base64-encoded 32-byte AES-256-GCM key used to encrypt
-  # sensitive at-rest data (e.g. DNS-01 credentials and the backup password), per AI.md PART 11.
-  security:
-    encryption_key: "%s"
-    reports:
-      retention_days: %d
-    # Trusted IP/CIDR entries that bypass blocklist, rate limiting, and GeoIP
-%s
-%s
-    abuse_detection:
-      request_flood:
-        multiplier: %d
-        window: %q
-        block_duration: %q
-      auto_block_ip: %t
-      auto_alert: %t
-%s
-
   maintenance:
     self_healing:
       retry_interval: "%s"
@@ -7342,6 +7330,13 @@ web:
     # short-burst allowance
     rate_limit_per_ip_burst: %d
 
+  csrf:
+    enabled: %t
+    secure: %q
+    exempt_paths: %s
+
+%s
+
 data:
   dir: %q
   cve:
@@ -7513,16 +7508,6 @@ update:
 		formatStringSlice(cfg.Server.SSL.LetsEncrypt.Domains),
 		cfg.Server.SSL.LetsEncrypt.DNSProvider,
 		formatDNSCredentials(cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values),
-		cfg.Server.Security.EncryptionKey,
-		cfg.Server.Security.Reports.RetentionDays,
-		formatAllowlist(cfg.Server.Security.Allowlist),
-		formatBlocklists(cfg.Server.Security.Blocklists),
-		cfg.Server.Security.AbuseDetection.RequestFlood.Multiplier,
-		cfg.Server.Security.AbuseDetection.RequestFlood.Window,
-		cfg.Server.Security.AbuseDetection.RequestFlood.BlockDuration,
-		cfg.Server.Security.AbuseDetection.AutoBlockIP,
-		cfg.Server.Security.AbuseDetection.AutoAlert,
-		formatBlockedIPs(cfg.Server.Security.BlockedIPs),
 		cfg.Server.Maintenance.SelfHealing.RetryInterval,
 		cfg.Server.Maintenance.SelfHealing.MaxAttempts,
 		cfg.Server.Maintenance.Cleanup.DiskThreshold,
@@ -7712,6 +7697,10 @@ update:
 		cfg.Web.Headers.NEL.SampleRate,
 		cfg.Web.Reports.RateLimitPerMinute,
 		cfg.Web.Reports.RateLimitPerIPBurst,
+		cfg.Web.CSRF.Enabled,
+		cfg.Web.CSRF.Secure,
+		formatStringSlice(cfg.Web.CSRF.ExemptPaths),
+		formatRootSecurity(cfg.Security),
 		cfg.Data.Dir,
 		cfg.Data.CVE.Source,
 		cfg.Data.CVE.FilterByCPE,
@@ -8225,11 +8214,11 @@ func (c *AppConfig) Sanitized() AppConfig {
 	if sanitized.Cache.URL != "" {
 		sanitized.Cache.URL = RedactConnectionURL(sanitized.Cache.URL)
 	}
-	if sanitized.Server.Security.EncryptionKey != "" {
-		sanitized.Server.Security.EncryptionKey = "xxxxx"
+	if sanitized.Security.EncryptionKey != "" {
+		sanitized.Security.EncryptionKey = "xxxxx"
 	}
-	if sanitized.Server.Security.PreviousEncryptionKey != "" {
-		sanitized.Server.Security.PreviousEncryptionKey = "xxxxx"
+	if sanitized.Security.PreviousEncryptionKey != "" {
+		sanitized.Security.PreviousEncryptionKey = "xxxxx"
 	}
 	if sanitized.Backup.Encryption.Password != "" {
 		sanitized.Backup.Encryption.Password = "xxxxx"

@@ -221,7 +221,7 @@ origin, and it omits the main URL when host resolution fails.
 | `--maintenance mode` | Show or set maintenance mode |
 | `--maintenance setup` | Re-run first-run setup |
 | `--maintenance pgp generate\|rotate\|publish\|export\|import\|delete` | Manage the server PGP keypair |
-| `--maintenance secret rotate` | Rotate `server.security.encryption_key` (30-day grace period) |
+| `--maintenance secret rotate` | Rotate `security.encryption_key` (30-day grace period) |
 | `--maintenance security list [--status <status>]` | List non-identifying security report triage metadata |
 | `--maintenance security show <tracking-id>` | Show non-identifying metadata for one report |
 | `--maintenance security export <tracking-id> [--output FILE]` | Export the encrypted notification payload without decrypting report content |

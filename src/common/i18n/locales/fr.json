@@ -564,7 +564,7 @@
     "report_email_subject": "Rapport de sécurité reçu {tracking_id}",
     "report_email_body": "Nous avons reçu votre rapport de sécurité. Identifiant de suivi : {tracking_id}\nÉtat : {status_url}",
     "report_notification_subject": "Rapport de sécurité chiffré {tracking_id}",
-    "report_notification_body": "Le rapport de sécurité chiffré avec AES-256-GCM est joint. Déchiffrez-le avec server.security.encryption_key."
+    "report_notification_body": "Le rapport de sécurité chiffré avec AES-256-GCM est joint. Déchiffrez-le avec security.encryption_key."
   },
   "cookie_consent": {
     "message": "Conformément à la loi RGPD de l'UE, ce message est affiché.",

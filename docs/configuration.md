@@ -204,21 +204,20 @@ server:
       include_images: false
 ```
 
-`server.security.encryption_key` is generated and stored in `secrets.yml` on
+`security.encryption_key` is generated and stored in `secrets.yml` on
 first run. It protects sensitive data stored by the application, including
 security report contents and researcher credit names. Keep the secrets file
 private and preserve its backup with the database.
 
 Closed security reports are removed by the daily `security_cleanup` task
-after `server.security.reports.retention_days` days from `closed_at` (default
+after `security.reports.retention_days` days from `closed_at` (default
 365). Open reports are retained. Rotated PGP keys used for in-flight reports
 are pruned after their 30-day grace period.
 
 ```yaml
-server:
-  security:
-    reports:
-      retention_days: 365
+security:
+  reports:
+    retention_days: 365
 ```
 
 ## Configuration Precedence
@@ -485,7 +484,7 @@ config reload. Allowlist entries are managed through the configuration files;
 there is no allowlist API. If a block overlaps an allowlist entry, the
 allowlist takes precedence.
 
-IP and domain download lists are configured under `server.security.blocklists`.
+IP and domain download lists are configured under `security.blocklists`.
 The built-in FireHOL source is always present when blocklists are enabled;
 `extra_sources` adds operator-managed HTTPS sources. Each source declares its
 entry type and persisted line format. `auto` is the default; `plain` accepts
@@ -495,38 +494,29 @@ an IP from the first column of a hosts-style line. `cidr` and `hosts` require
 replaced. Update attempts for a source are limited to one per hour.
 
 ```yaml
-server:
-  security:
-    blocklists:
-      enabled: true
-      extra_sources:
-        - id: threat-feed
-          type: ip
-          url: https://example.net/blocklist.txt
-          format: cidr
-          enabled: true
+security:
+  blocklists:
+    enabled: true
+    extra_sources:
+      - id: threat-feed
+        type: ip
+        url: https://example.net/blocklist.txt
+        format: cidr
+        enabled: true
 ```
 
 ```yaml
-server:
-  security:
-    abuse_detection:
-      request_flood:
-        multiplier: 10
-        window: 60s
-        block_duration: 1h
-      auto_block_ip: true
-      auto_alert: true
-    blocked_ips:
-      - cidr: 198.51.100.0/24
-        reason: "Abusive network"
-      - cidr: "2001:db8::/32"
-        reason: "Abusive IPv6 range"
-    allowlist:
-      - cidr: 192.0.2.10
-        description: "Monitoring host"
-      - cidr: "2001:db8:1::/48"
-        description: "Trusted monitoring network"
+security:
+  blocked_ips:
+    - cidr: 198.51.100.0/24
+      reason: "Abusive network"
+    - cidr: "2001:db8::/32"
+      reason: "Abusive IPv6 range"
+  allowlist:
+    - cidr: 192.0.2.10
+      description: "Monitoring host"
+    - cidr: "2001:db8:1::/48"
+      description: "Trusted monitoring network"
 ```
 
 ## I2P
@@ -1244,7 +1234,7 @@ can be enabled while testing. DNS-01 accepts every provider supported by lego
 v5: set `server.ssl.letsencrypt.dns_provider` to its lowercase provider
 identifier and put that provider's lego environment variable names and values
 in the flat `server.ssl.letsencrypt.dns_credentials` map. The credential map
-is encrypted at rest with `server.security.encryption_key` and validated on
+is encrypted at rest with `security.encryption_key` and validated on
 startup and before certificate requests. Values are never logged or returned
 by the API.
 

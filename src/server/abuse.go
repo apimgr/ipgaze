@@ -37,7 +37,7 @@ func AbusePolicyFromConfig(cfg *config.AppConfig, limits RateLimitConfig) AbuseP
 	if cfg == nil {
 		return AbusePolicy{}
 	}
-	settings := cfg.Server.Security.AbuseDetection
+	settings := cfg.Security.AbuseDetection
 	window, err := time.ParseDuration(strings.TrimSpace(settings.RequestFlood.Window))
 	if err != nil || window <= 0 {
 		window = time.Minute
@@ -54,7 +54,7 @@ func AbusePolicyFromConfig(cfg *config.AppConfig, limits RateLimitConfig) AbuseP
 		Window:        window,
 		BlockDuration: blockDuration,
 		Limits:        limits,
-		Permanent:     cfg.Server.Security.BlockedIPs,
+		Permanent:     cfg.Security.BlockedIPs,
 	}
 }
 

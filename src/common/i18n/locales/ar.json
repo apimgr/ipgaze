@@ -564,7 +564,7 @@
     "report_email_subject": "تم استلام تقرير أمني {tracking_id}",
     "report_email_body": "لقد استلمنا تقريرك الأمني. معرّف التتبع: {tracking_id}\nالحالة: {status_url}",
     "report_notification_subject": "تقرير أمني مشفر {tracking_id}",
-    "report_notification_body": "تقرير الأمان المشفر باستخدام AES-256-GCM مرفق. فك تشفيره باستخدام server.security.encryption_key."
+    "report_notification_body": "تقرير الأمان المشفر باستخدام AES-256-GCM مرفق. فك تشفيره باستخدام security.encryption_key."
   },
   "cookie_consent": {
     "message": "وفقاً لقانون GDPR الأوروبي، يتم عرض هذه الرسالة.",

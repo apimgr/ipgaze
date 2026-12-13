@@ -196,10 +196,10 @@ func bearerTokenFromHeader(r *http.Request) (string, bool) {
 }
 
 func (h *PagesHandler) ownerTokenKey() ([]byte, error) {
-	if h.Config == nil || strings.TrimSpace(h.Config.Server.Security.EncryptionKey) == "" {
+	if h.Config == nil || strings.TrimSpace(h.Config.Security.EncryptionKey) == "" {
 		return nil, errors.New("owner token encryption is unavailable")
 	}
-	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(h.Config.Server.Security.EncryptionKey))
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(h.Config.Security.EncryptionKey))
 	if err != nil || len(key) != 32 {
 		return nil, errors.New("owner token encryption is unavailable")
 	}

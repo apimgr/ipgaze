@@ -564,7 +564,7 @@
     "report_email_subject": "Informe de seguridad recibido {tracking_id}",
     "report_email_body": "Hemos recibido su informe de seguridad. Identificador de seguimiento: {tracking_id}\nEstado: {status_url}",
     "report_notification_subject": "Informe de seguridad cifrado {tracking_id}",
-    "report_notification_body": "Se adjunta el informe de seguridad cifrado con AES-256-GCM. Descífrelo con server.security.encryption_key."
+    "report_notification_body": "Se adjunta el informe de seguridad cifrado con AES-256-GCM. Descífrelo con security.encryption_key."
   },
   "cookie_consent": {
     "message": "De acuerdo con la ley GDPR de la UE, se muestra este mensaje.",

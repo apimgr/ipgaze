@@ -38,7 +38,7 @@ import (
 )
 
 // dnsCredentialsInfo is the HKDF "info" string scoping DNS credential encryption,
-// keeping it distinct from other uses of server.security.encryption_key.
+// keeping it distinct from other uses of security.encryption_key.
 const dnsCredentialsInfo = "dns_credentials"
 
 // Config holds SSL/TLS configuration
@@ -51,7 +51,7 @@ type SSLManagerConfig struct {
 	// MinVersion selects TLS1.2 or TLS1.3; empty retains TLS1.2.
 	MinVersion  string
 	LetsEncrypt LetsEncryptConfig
-	// EncryptionKey is the base64-encoded 32-byte AES-256-GCM key (server.security.encryption_key)
+	// EncryptionKey is the base64-encoded 32-byte AES-256-GCM key (security.encryption_key)
 	// used to decrypt DNSCredentials at the point of use, per AI.md PART 11/PART 15.
 	EncryptionKey string
 	// OnDNSCertificateIssued is called after a DNS-01 certificate is successfully issued.
@@ -408,7 +408,7 @@ func (m *SSLManager) setChallengeProvider(client *lego.Client) (func(), error) {
 }
 
 // decryptDNSCredentials decrypts DNSCredentialsEncrypted at the point of use with
-// server.security.encryption_key (AES-256-GCM via HKDF-SHA256), returning the
+// security.encryption_key (AES-256-GCM via HKDF-SHA256), returning the
 // plaintext provider credential map. The decrypted map must never be cached or
 // persisted — callers use it immediately and let it fall out of scope.
 func (m *SSLManager) decryptDNSCredentials() (map[string]string, error) {
@@ -416,7 +416,7 @@ func (m *SSLManager) decryptDNSCredentials() (map[string]string, error) {
 		keyText := strings.TrimSpace(m.config.EncryptionKey)
 		key, err := base64.StdEncoding.DecodeString(keyText)
 		if err != nil {
-			return nil, fmt.Errorf("decode server.security.encryption_key: %w", err)
+			return nil, fmt.Errorf("decode security.encryption_key: %w", err)
 		}
 		credentials := make(map[string]string, len(m.config.LetsEncrypt.DNSCredentials))
 		for name, value := range m.config.LetsEncrypt.DNSCredentials {
@@ -441,11 +441,11 @@ func (m *SSLManager) decryptDNSCredentials() (map[string]string, error) {
 	}
 	keyB64 := strings.TrimSpace(m.config.EncryptionKey)
 	if keyB64 == "" {
-		return nil, fmt.Errorf("server.security.encryption_key is not configured; cannot decrypt dns_credentials")
+		return nil, fmt.Errorf("security.encryption_key is not configured; cannot decrypt dns_credentials")
 	}
 	key, err := base64.StdEncoding.DecodeString(keyB64)
 	if err != nil {
-		return nil, fmt.Errorf("decode server.security.encryption_key: %w", err)
+		return nil, fmt.Errorf("decode security.encryption_key: %w", err)
 	}
 	ciphertext, err := base64.StdEncoding.DecodeString(encrypted)
 	if err != nil {
@@ -462,7 +462,7 @@ func (m *SSLManager) decryptDNSCredentials() (map[string]string, error) {
 	return creds, nil
 }
 
-// ReencryptDNSCredentialsEncrypted decrypts encryptedB64 (server.security.encryption_key
+// ReencryptDNSCredentialsEncrypted decrypts encryptedB64 (security.encryption_key
 // -encrypted DNS-01 provider credentials) with oldKey and re-encrypts the same
 // plaintext under newKey, returning the new base64 ciphertext. Used by
 // `--maintenance secret rotate encryption_key` (AI.md PART 11 "Secret Rotation")

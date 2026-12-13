@@ -143,7 +143,7 @@ func TestUpdateFailureEmailVarsUseDocumentedStagesAndSanitizeReasons(t *testing.
 
 func TestConfiguredBlocklistSourcesHonorEnabledSettings(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Security.Blocklists.ExtraSources = []config.BlocklistSourceConfig{
+	cfg.Security.Blocklists.ExtraSources = []config.BlocklistSourceConfig{
 		{ID: "enabled_list", Type: "ip", URL: "https://example.com/enabled.txt"},
 		{ID: "disabled_list", Type: "domain", URL: "https://example.com/disabled.txt", Enabled: boolPointer(false)},
 	}
@@ -158,7 +158,7 @@ func TestConfiguredBlocklistSourcesHonorEnabledSettings(t *testing.T) {
 	if len(formats) != 2 || formats["firehol_level1"] != "plain" || formats["enabled_list"] != "auto" {
 		t.Fatalf("configured source formats = %+v, want built-in plain and enabled auto source", formats)
 	}
-	cfg.Server.Security.Blocklists.Enabled = false
+	cfg.Security.Blocklists.Enabled = false
 	if got := configuredBlocklistSources(cfg); len(got) != 0 {
 		t.Fatalf("disabled configured sources = %+v, want none", got)
 	}

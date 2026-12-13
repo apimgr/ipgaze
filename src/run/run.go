@@ -73,13 +73,13 @@ import (
 
 func configuredBlocklistSources(cfg *config.AppConfig) []blocklist.Source {
 	sources := append([]blocklist.Source(nil), blocklist.DefaultSources...)
-	if cfg == nil || !cfg.Server.Security.Blocklists.Enabled {
+	if cfg == nil || !cfg.Security.Blocklists.Enabled {
 		if cfg != nil {
 			return nil
 		}
 		return sources
 	}
-	for _, source := range cfg.Server.Security.Blocklists.ExtraSources {
+	for _, source := range cfg.Security.Blocklists.ExtraSources {
 		if source.Enabled != nil && !*source.Enabled {
 			continue
 		}
@@ -96,11 +96,11 @@ var auditPermissionsSystemMode atomic.Bool
 
 func configuredBlocklistTypes(cfg *config.AppConfig) map[string]string {
 	types := make(map[string]string)
-	if cfg == nil || !cfg.Server.Security.Blocklists.Enabled {
+	if cfg == nil || !cfg.Security.Blocklists.Enabled {
 		return types
 	}
 	types["firehol_level1"] = "ip"
-	for _, source := range cfg.Server.Security.Blocklists.ExtraSources {
+	for _, source := range cfg.Security.Blocklists.ExtraSources {
 		if source.Enabled == nil || *source.Enabled {
 			types[source.ID] = source.Type
 		}
@@ -110,11 +110,11 @@ func configuredBlocklistTypes(cfg *config.AppConfig) map[string]string {
 
 func configuredBlocklistFormats(cfg *config.AppConfig) map[string]string {
 	formats := make(map[string]string)
-	if cfg == nil || !cfg.Server.Security.Blocklists.Enabled {
+	if cfg == nil || !cfg.Security.Blocklists.Enabled {
 		return formats
 	}
 	formats["firehol_level1"] = "plain"
-	for _, source := range cfg.Server.Security.Blocklists.ExtraSources {
+	for _, source := range cfg.Security.Blocklists.ExtraSources {
 		if source.Enabled != nil && !*source.Enabled {
 			continue
 		}
@@ -128,12 +128,12 @@ func configuredBlocklistFormats(cfg *config.AppConfig) map[string]string {
 }
 
 func configuredBlocklistIDs(cfg *config.AppConfig) []string {
-	if cfg == nil || !cfg.Server.Security.Blocklists.Enabled {
+	if cfg == nil || !cfg.Security.Blocklists.Enabled {
 		return nil
 	}
-	ids := make([]string, 0, len(cfg.Server.Security.Blocklists.ExtraSources)+1)
+	ids := make([]string, 0, len(cfg.Security.Blocklists.ExtraSources)+1)
 	ids = append(ids, "firehol_level1")
-	for _, source := range cfg.Server.Security.Blocklists.ExtraSources {
+	for _, source := range cfg.Security.Blocklists.ExtraSources {
 		if source.Enabled == nil || *source.Enabled {
 			ids = append(ids, source.ID)
 		}
@@ -767,16 +767,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Auto-generate the AES-256-GCM at-rest encryption key on first run per AI.md
 	// PART 11/PART 15. 32 raw bytes, base64-encoded, persisted to secrets.yml. Used
 	// to encrypt sensitive at-rest data such as DNS-01 provider credentials.
-	if cfg.Server.Security.EncryptionKey == "" && !config.SecretsUnreadable() {
+	if cfg.Security.EncryptionKey == "" && !config.SecretsUnreadable() {
 		newKey, keyErr := generateEncryptionKey()
 		if keyErr != nil {
 			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("generate encryption key: %w", keyErr)}
 		}
-		cfg.Server.Security.EncryptionKey = newKey
+		cfg.Security.EncryptionKey = newKey
 		if saveErr := config.SaveGeneratedEncryptionKey(); saveErr != nil {
 			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("persist generated encryption key: %w", saveErr)}
 		}
-		if auditErr := writeGeneratedSecretAudit(logMgr, "server.security.encryption_key"); auditErr != nil {
+		if auditErr := writeGeneratedSecretAudit(logMgr, "security.encryption_key"); auditErr != nil {
 			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("audit generated encryption key: %w", auditErr)}
 		}
 		log.Printf("Generated server encryption key")
@@ -1096,7 +1096,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// application to db.NewDB so this logic has a single implementation.
 	// dirs.DB (not dataDir) is authoritative per PART 4/12: it honors the
 	// independently-relocatable DATABASE_DIR env var.
-	if dbConn, dbErr := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Server.Security.EncryptionKey); dbErr != nil {
+	if dbConn, dbErr := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Security.EncryptionKey); dbErr != nil {
 		markStartupDatabaseFailure(fmt.Errorf("open %s database: %w", dbDriver, dbErr))
 	} else {
 		serverDB = dbConn
@@ -1125,7 +1125,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := config.ImportLegacyDatabaseSecrets(serverDB, configPath); err != nil {
 			markStartupDatabaseFailure(fmt.Errorf("import legacy database secrets: %w", err))
 		} else {
-			creditKey, keyErr := base64.StdEncoding.DecodeString(cfg.Server.Security.EncryptionKey)
+			creditKey, keyErr := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
 			if keyErr != nil || len(creditKey) != 32 {
 				markStartupDatabaseFailure(errors.New("initialize researcher-credit encryption key: invalid configured key"))
 			} else if err := security.EncryptLegacySecurityCredits(serverDB, creditKey); err != nil {
@@ -1174,7 +1174,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		CertFile:      cfg.Server.SSL.Cert,
 		KeyFile:       cfg.Server.SSL.Key,
 		MinVersion:    cfg.Server.SSL.MinVersion,
-		EncryptionKey: cfg.Server.Security.EncryptionKey,
+		EncryptionKey: cfg.Security.EncryptionKey,
 		HTTPChallengeListener: func() (net.Listener, func(), error) {
 			return acquireChallengeListener(httpHub, func() *http.Server { return httpServer })
 		},
@@ -1587,7 +1587,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			currentCfg := config.Get()
 			blDir := resolvePrivateDir(filepath.Join(*dataDir, "security", "blocklists"))
 			var err error
-			if currentCfg.Server.Security.Blocklists.Enabled {
+			if currentCfg.Security.Blocklists.Enabled {
 				blMgr := blocklist.NewBlocklistManager(blDir, configuredBlocklistSources(currentCfg))
 				err = blMgr.Update(force)
 			}
@@ -1636,7 +1636,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if currentCfg == nil {
 					currentCfg = cfg
 				}
-				return cleanupSecurityData(context.Background(), activeServerDB.Load(), configDir, currentCfg.Server.Security.Reports.RetentionDays, time.Now())
+				return cleanupSecurityData(context.Background(), activeServerDB.Load(), configDir, currentCfg.Security.Reports.RetentionDays, time.Now())
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add security_cleanup task: %v", err)
@@ -2629,9 +2629,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.SetRateLimiter(limiter)
 
 	// Allowlist: trusted IPs that bypass blocklist/rate-limit/geoip (not auth)
-	if len(cfg.Server.Security.Allowlist) > 0 {
-		entries := make([]server.AllowlistEntry, 0, len(cfg.Server.Security.Allowlist))
-		for _, e := range cfg.Server.Security.Allowlist {
+	if len(cfg.Security.Allowlist) > 0 {
+		entries := make([]server.AllowlistEntry, 0, len(cfg.Security.Allowlist))
+		for _, e := range cfg.Security.Allowlist {
 			entries = append(entries, server.AllowlistEntry{
 				CIDR:        e.CIDR,
 				Description: e.Description,
@@ -2714,7 +2714,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		srv.SetLogManager(logMgr)
 	}
 	srv.SetDatabaseRecovery(func() (*db.Store, error) {
-		recovered, recoverErr := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Server.Security.EncryptionKey)
+		recovered, recoverErr := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Security.EncryptionKey)
 		if recoverErr != nil {
 			return nil, fmt.Errorf("reopen %s database: %w", dbDriver, recoverErr)
 		}
@@ -2728,7 +2728,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := config.ImportLegacyDatabaseSecrets(recovered, configPath); err != nil {
 			return nil, fmt.Errorf("import legacy database secrets: %w", err)
 		}
-		creditKey, err := base64.StdEncoding.DecodeString(cfg.Server.Security.EncryptionKey)
+		creditKey, err := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
 		if err != nil || len(creditKey) != 32 {
 			return nil, errors.New("initialize researcher-credit encryption key: invalid configured key")
 		}
@@ -2998,7 +2998,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 		}
 		for _, path := range changed {
-			if strings.HasPrefix(path, "server.ssl.letsencrypt.") || path == "server.security.encryption_key" {
+			if strings.HasPrefix(path, "server.ssl.letsencrypt.") || path == "security.encryption_key" {
 				previousDomains := getSSLDomains()
 				newDomains := resolveCertificateDomains(newCfg)
 				sslMgr.UpdateLetsEncryptConfig(ssl.LetsEncryptConfig{
@@ -3008,7 +3008,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					Challenge:      newCfg.Server.SSL.LetsEncrypt.Challenge,
 					DNSProvider:    newCfg.Server.SSL.LetsEncrypt.DNSProvider,
 					DNSCredentials: newCfg.Server.SSL.LetsEncrypt.DNSCredentials.Values,
-				}, newCfg.Server.Security.EncryptionKey)
+				}, newCfg.Security.EncryptionKey)
 				sslMgr.UpdateDomains(newDomains)
 				setSSLDomains(newDomains)
 				if newCfg.Server.SSL.Enabled && newCfg.Server.SSL.LetsEncrypt.Enabled && newCfg.Server.SSL.Cert == "" {
@@ -3030,7 +3030,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				break
 			}
 		}
-		if slicesContainPrefix(changed, "server.security.blocklists.") && blLookup != nil {
+		if slicesContainPrefix(changed, "security.blocklists.") && blLookup != nil {
 			blDir := resolvePrivateDir(filepath.Join(*dataDir, "security", "blocklists"))
 			if err := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(newCfg), configuredBlocklistFormats(newCfg)); err != nil {
 				return fmt.Errorf("reload blocklists: %w", err)
@@ -3565,7 +3565,7 @@ func syncDNSCredentialState(conn *db.Store, cfg *config.AppConfig) error {
 	fingerprint := ""
 	if len(values) > 0 || provider != "" {
 		var err error
-		fingerprint, err = config.DNSCredentialsFingerprint(provider, cfg.Server.Security.EncryptionKey, values)
+		fingerprint, err = config.DNSCredentialsFingerprint(provider, cfg.Security.EncryptionKey, values)
 		if err != nil {
 			return err
 		}
@@ -3591,7 +3591,7 @@ func validateStartupDNSCredentials(cfg *config.AppConfig) error {
 		return nil
 	}
 	manager := ssl.NewSSLManager(ssl.SSLManagerConfig{
-		EncryptionKey: cfg.Server.Security.EncryptionKey,
+		EncryptionKey: cfg.Security.EncryptionKey,
 		LetsEncrypt: ssl.LetsEncryptConfig{
 			DNSProvider:    cfg.Server.SSL.LetsEncrypt.DNSProvider,
 			DNSCredentials: cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values,
@@ -4233,8 +4233,8 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 	}
 	values := []string{
 		cfg.Server.Token,
-		cfg.Server.Security.EncryptionKey,
-		cfg.Server.Security.PreviousEncryptionKey,
+		cfg.Security.EncryptionKey,
+		cfg.Security.PreviousEncryptionKey,
 		cfg.Notify.Email.SMTP.Username,
 		cfg.Notify.Email.SMTP.Password,
 		cfg.Cache.URL,
@@ -4426,7 +4426,7 @@ func openMaintenanceDB(cfg *config.AppConfig, dirs paths.Directories) (*db.Store
 	// (mirrors the server's own DB open in main()). dirs.DB (not dirs.Data)
 	// is authoritative per PART 4/12: it honors the independently-relocatable
 	// DATABASE_DIR env var.
-	conn, err := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Server.Security.EncryptionKey)
+	conn, err := db.NewDBWithEncryptionKey(&dbCfg, dirs.DB, cfg.Security.EncryptionKey)
 	if err != nil {
 		return nil, fmt.Errorf("open %s database: %w", dbCfg.NormalizedDriver(), err)
 	}
@@ -5049,7 +5049,7 @@ func rotateEncryptionKey(conn *db.Store, configDir string, cfg *config.AppConfig
 			log.Printf("secret rotate encryption_key: a previous key is still within its grace lifecycle")
 			os.Exit(exSoftware)
 		}
-		currentVersion := cfg.Server.Security.EncryptionKeyVersion
+		currentVersion := cfg.Security.EncryptionKeyVersion
 		if currentVersion == "" {
 			currentVersion = "1"
 		}
@@ -5081,7 +5081,7 @@ func finishStagedEncryptionKeyRotation(conn *db.Store, cfg *config.AppConfig, ne
 	if logMgr == nil {
 		return errors.New("audit log manager is unavailable")
 	}
-	oldKeyB64 := cfg.Server.Security.EncryptionKey
+	oldKeyB64 := cfg.Security.EncryptionKey
 	oldKey, err := base64.StdEncoding.DecodeString(oldKeyB64)
 	if err != nil || len(oldKey) != 32 {
 		return errors.New("current encryption key is invalid")
@@ -5093,7 +5093,7 @@ func finishStagedEncryptionKeyRotation(conn *db.Store, cfg *config.AppConfig, ne
 	if subtle.ConstantTimeCompare(oldKey, newKey) == 1 {
 		return errors.New("staged encryption key matches the active key")
 	}
-	oldVersion := cfg.Server.Security.EncryptionKeyVersion
+	oldVersion := cfg.Security.EncryptionKeyVersion
 	oldDNS := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values
 	oldBackupPassword := cfg.Backup.Encryption.Password
 	reencryptedDNS, err := config.ReencryptDNSCredentials(oldDNS, oldKey, newKey)
@@ -5104,27 +5104,27 @@ func finishStagedEncryptionKeyRotation(conn *db.Store, cfg *config.AppConfig, ne
 	if err != nil {
 		return fmt.Errorf("re-encrypt backup password: %w", err)
 	}
-	cfg.Server.Security.EncryptionKey = newKeyB64
-	cfg.Server.Security.EncryptionKeyVersion = version
+	cfg.Security.EncryptionKey = newKeyB64
+	cfg.Security.EncryptionKeyVersion = version
 	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = reencryptedDNS
 	cfg.Backup.Encryption.Password = reencryptedBackupPassword
 	if err := config.StageEncryptionKeyRotation(newKeyB64, version); err != nil {
-		cfg.Server.Security.EncryptionKey = oldKeyB64
-		cfg.Server.Security.EncryptionKeyVersion = oldVersion
+		cfg.Security.EncryptionKey = oldKeyB64
+		cfg.Security.EncryptionKeyVersion = oldVersion
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
 		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("stage secrets file: %w", err)
 	}
 	if err := security.RotateEncryptionKeyData(conn, oldKey, newKey, time.Now()); err != nil {
-		cfg.Server.Security.EncryptionKey = oldKeyB64
-		cfg.Server.Security.EncryptionKeyVersion = oldVersion
+		cfg.Security.EncryptionKey = oldKeyB64
+		cfg.Security.EncryptionKeyVersion = oldVersion
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
 		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("re-encrypt database values: %w", err)
 	}
 	if err := config.ActivateStagedEncryptionKey(); err != nil {
-		cfg.Server.Security.EncryptionKey = oldKeyB64
-		cfg.Server.Security.EncryptionKeyVersion = oldVersion
+		cfg.Security.EncryptionKey = oldKeyB64
+		cfg.Security.EncryptionKeyVersion = oldVersion
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
 		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("activate staged secrets file: %w", err)
@@ -5283,7 +5283,7 @@ func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir
 	if conn == nil || cfg == nil {
 		return
 	}
-	key, err := base64.StdEncoding.DecodeString(cfg.Server.Security.EncryptionKey)
+	key, err := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
 	if err != nil || len(key) != 32 {
 		return
 	}
@@ -6785,7 +6785,7 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 			string(security.SecretInstallationSecret),
 			string(security.SecretCookieSigningKey),
 			string(security.SecretCSRFTokenSecret),
-			"server.security.encryption_key",
+			"security.encryption_key",
 		},
 	}
 	if sourceDriver := strings.ToLower(cfg.Database.NormalizedDriver()); sourceDriver != "sqlite" {
@@ -7359,7 +7359,7 @@ func validateRequiredSecretManifest(value interface{}) error {
 		string(security.SecretInstallationSecret),
 		string(security.SecretCookieSigningKey),
 		string(security.SecretCSRFTokenSecret),
-		"server.security.encryption_key",
+		"security.encryption_key",
 	} {
 		if !present[required] {
 			return fmt.Errorf("manifest does not declare required secret %q", required)
@@ -7432,9 +7432,9 @@ func validateRestoredBackupSecrets(configDir, dbDir string, cfg *config.AppConfi
 		}
 		cfg = loaded
 	}
-	encryptionKey, err := base64.StdEncoding.DecodeString(cfg.Server.Security.EncryptionKey)
+	encryptionKey, err := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
 	if err != nil || len(encryptionKey) != 32 {
-		return errors.New("restored server.security.encryption_key is missing or invalid")
+		return errors.New("restored security.encryption_key is missing or invalid")
 	}
 	secretFile := filepath.Join(filepath.Dir(configDir), "app_secrets.json")
 	secrets, err := readBackupAppSecrets(secretFile)
@@ -9124,7 +9124,7 @@ func generateTokenWithPrefix(prefix string) (string, error) {
 }
 
 // generateEncryptionKey generates a new 32-byte AES-256-GCM at-rest encryption
-// key per AI.md PART 11, base64-encoded for storage in server.security.encryption_key.
+// key per AI.md PART 11, base64-encoded for storage in security.encryption_key.
 func generateEncryptionKey() (string, error) {
 	const keyLen = 32
 	b := make([]byte, keyLen)

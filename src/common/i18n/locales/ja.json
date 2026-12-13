@@ -564,7 +564,7 @@
     "report_email_subject": "セキュリティ報告を受領しました {tracking_id}",
     "report_email_body": "セキュリティ報告を受領しました。追跡 ID: {tracking_id}\n状態: {status_url}",
     "report_notification_subject": "暗号化されたセキュリティ報告 {tracking_id}",
-    "report_notification_body": "AES-256-GCM で暗号化されたセキュリティ報告を添付しました。server.security.encryption_key で復号してください。"
+    "report_notification_body": "AES-256-GCM で暗号化されたセキュリティ報告を添付しました。security.encryption_key で復号してください。"
   },
   "cookie_consent": {
     "message": "EU GDPR 法に基づき、このメッセージが表示されています。",

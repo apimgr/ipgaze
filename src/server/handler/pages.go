@@ -2366,7 +2366,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		}
 		encryption = "pgp"
 	} else {
-		key, decodeErr := base64.StdEncoding.DecodeString(h.Config.Server.Security.EncryptionKey)
+		key, decodeErr := base64.StdEncoding.DecodeString(h.Config.Security.EncryptionKey)
 		if decodeErr != nil || len(key) != 32 {
 			return "", fmt.Errorf("security report encryption key is unavailable")
 		}
@@ -2386,7 +2386,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		if h.Config == nil {
 			return "", fmt.Errorf("researcher credit encryption key is unavailable")
 		}
-		creditKey, decodeErr := base64.StdEncoding.DecodeString(h.Config.Server.Security.EncryptionKey)
+		creditKey, decodeErr := base64.StdEncoding.DecodeString(h.Config.Security.EncryptionKey)
 		if decodeErr != nil || len(creditKey) != 32 {
 			return "", fmt.Errorf("researcher credit encryption key is unavailable")
 		}
@@ -2399,7 +2399,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	if err != nil {
 		return "", fmt.Errorf("encode security report contact: %w", err)
 	}
-	contactKey, err := base64.StdEncoding.DecodeString(h.Config.Server.Security.EncryptionKey)
+	contactKey, err := base64.StdEncoding.DecodeString(h.Config.Security.EncryptionKey)
 	if err != nil || len(contactKey) != 32 {
 		return "", fmt.Errorf("security report contact encryption key is unavailable")
 	}
@@ -2770,7 +2770,7 @@ func (h *PagesHandler) securityThanksResponse(r *http.Request) (SecurityThanksRe
 	var creditKey []byte
 	var keyDecodeErr error
 	if h.Config != nil {
-		creditKey, keyDecodeErr = base64.StdEncoding.DecodeString(h.Config.Server.Security.EncryptionKey)
+		creditKey, keyDecodeErr = base64.StdEncoding.DecodeString(h.Config.Security.EncryptionKey)
 	}
 	for rows.Next() {
 		var preference, name, credit string

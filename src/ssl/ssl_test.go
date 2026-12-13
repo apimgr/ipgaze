@@ -1347,7 +1347,7 @@ func TestDecryptDNSCredentials_NoEncryptionKey(t *testing.T) {
 		},
 	})
 	if _, err := m.decryptDNSCredentials(); err == nil {
-		t.Fatal("expected error when server.security.encryption_key is not configured")
+		t.Fatal("expected error when security.encryption_key is not configured")
 	}
 }
 

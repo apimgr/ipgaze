@@ -239,6 +239,34 @@ func TestParseMergedConfigUsesLegacyKeysFromReadOnlyDropIns(t *testing.T) {
 	}
 }
 
+func TestParseMergedConfigReadsLegacyEncryptionKeyFromSecrets(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	base := []byte("server:\n  port: \"8080\"\n")
+	if err := os.WriteFile(path, base, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(dir, "secrets.yml")
+	secretData := []byte("server:\n  security:\n    encryption_key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n")
+	if err := os.WriteFile(secretPath, secretData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := parseMergedConfig(path, base)
+	if err != nil {
+		t.Fatalf("parse merged config: %v", err)
+	}
+	if cfg.Security.EncryptionKey != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" {
+		t.Fatalf("effective security.encryption_key = %q", cfg.Security.EncryptionKey)
+	}
+	got, err := os.ReadFile(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(secretData) {
+		t.Fatalf("read-only secret file changed: got %q, want %q", got, secretData)
+	}
+}
+
 func TestParseMergedConfigPreservesConflictingReadOnlyDNSProviderAliases(t *testing.T) {
 	configurationMigrationDegraded.Store(false)
 	t.Cleanup(func() { configurationMigrationDegraded.Store(false) })

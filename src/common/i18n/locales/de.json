@@ -564,7 +564,7 @@
     "report_email_subject": "Sicherheitsbericht erhalten {tracking_id}",
     "report_email_body": "Wir haben Ihren Sicherheitsbericht erhalten. Kennung: {tracking_id}\nStatus: {status_url}",
     "report_notification_subject": "Verschlüsselter Sicherheitsbericht {tracking_id}",
-    "report_notification_body": "Der mit AES-256-GCM verschlüsselte Sicherheitsbericht ist angehängt. Entschlüsseln Sie ihn mit server.security.encryption_key."
+    "report_notification_body": "Der mit AES-256-GCM verschlüsselte Sicherheitsbericht ist angehängt. Entschlüsseln Sie ihn mit security.encryption_key."
   },
   "cookie_consent": {
     "message": "Gemäß der EU-DSGVO wird diese Meldung angezeigt.",

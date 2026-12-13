@@ -354,8 +354,8 @@ func (s *Server) ReloadRuntimeConfig(cfg *config.AppConfig, baseURL string) {
 	}
 	s.SetMetricsConfig(cfg.Server.Metrics)
 	s.SetGeoIPCountries(cfg.GeoIP.ResolvedDenyCountries(), cfg.GeoIP.ResolvedAllowCountries())
-	allowlistEntries := make([]AllowlistEntry, 0, len(cfg.Server.Security.Allowlist))
-	for _, entry := range cfg.Server.Security.Allowlist {
+	allowlistEntries := make([]AllowlistEntry, 0, len(cfg.Security.Allowlist))
+	for _, entry := range cfg.Security.Allowlist {
 		allowlistEntries = append(allowlistEntries, AllowlistEntry{CIDR: entry.CIDR, Description: entry.Description})
 	}
 	s.SetAllowlist(NewAllowlistLookup(allowlistEntries))
@@ -1405,7 +1405,7 @@ func (s *Server) buildHandler() http.Handler {
 	// CSRF protection per AI.md PART 16: double-submit cookie pattern, exempt API webhooks.
 	csrfCfg := DefaultCSRFConfig()
 	if s.config != nil {
-		csrfCfg = csrfConfigFrom(s.config.Server.CSRF)
+		csrfCfg = csrfConfigFrom(s.config.Web.CSRF)
 	}
 	apiPrefix := "/api/" + s.apiVersion()
 	for i, exemptPath := range csrfCfg.ExemptPaths {

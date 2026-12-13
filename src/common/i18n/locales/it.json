@@ -564,7 +564,7 @@
     "report_email_subject": "Segnalazione di sicurezza ricevuta {tracking_id}",
     "report_email_body": "Abbiamo ricevuto la tua segnalazione di sicurezza. ID di tracciamento: {tracking_id}\nStato: {status_url}",
     "report_notification_subject": "Segnalazione di sicurezza crittografata {tracking_id}",
-    "report_notification_body": "In allegato trovi la segnalazione di sicurezza cifrata con AES-256-GCM. Decifrala con server.security.encryption_key."
+    "report_notification_body": "In allegato trovi la segnalazione di sicurezza cifrata con AES-256-GCM. Decifrala con security.encryption_key."
   },
   "cookie_consent": {
     "message": "In conformità con la legge GDPR dell'UE, viene visualizzato questo messaggio.",

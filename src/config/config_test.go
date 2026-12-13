@@ -41,7 +41,7 @@ func TestNormalizeLegacyEncryptedDNSCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := DefaultConfig()
-	cfg.Server.Security.EncryptionKey = encodedKey
+	cfg.Security.EncryptionKey = encodedKey
 	cfg.Server.SSL.LetsEncrypt.DNSProvider = "cloudflare"
 	cfg.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted = "enc:v1:" + base64.StdEncoding.EncodeToString(ciphertext)
 	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = map[string]string{}
@@ -84,7 +84,7 @@ func TestNormalizeLegacyEncryptedDNSCredentialsRejectsInvalidObjectAndCollisions
 				t.Fatal(err)
 			}
 			cfg := DefaultConfig()
-			cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(key)
+			cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(key)
 			cfg.Server.SSL.LetsEncrypt.DNSProvider = "cloudflare"
 			cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = test.existing
 			cfg.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted = "enc:v1:" + base64.StdEncoding.EncodeToString(ciphertext)
@@ -301,7 +301,7 @@ func TestMigrateConfiguredSecretsDecryptsLegacyDNSFlatCredentials(t *testing.T) 
 		t.Fatal(err)
 	}
 	legacyCiphertext := "enc:v1:" + base64.StdEncoding.EncodeToString(ciphertext)
-	original := []byte(fmt.Sprintf("server:\n  security:\n    encryption_key: %q\n  ssl:\n    dns01:\n      provider: cloudflare\n      credentials_encrypted: %q\n", base64.StdEncoding.EncodeToString(key), legacyCiphertext))
+	original := []byte(fmt.Sprintf("security:\n  encryption_key: %q\nserver:\n  ssl:\n    dns01:\n      provider: cloudflare\n      credentials_encrypted: %q\n", base64.StdEncoding.EncodeToString(key), legacyCiphertext))
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -574,19 +574,19 @@ func TestValidateCSPModeRejectsUndocumentedAliases(t *testing.T) {
 }
 
 func TestValidateSecurityReportRetentionDays(t *testing.T) {
-	defaults := DefaultConfig().Server.Security.Reports.RetentionDays
+	defaults := DefaultConfig().Security.Reports.RetentionDays
 	for _, value := range []int{-1, 0} {
 		cfg := DefaultConfig()
-		cfg.Server.Security.Reports.RetentionDays = value
+		cfg.Security.Reports.RetentionDays = value
 		validateConfig(cfg)
-		if got := cfg.Server.Security.Reports.RetentionDays; got != defaults {
+		if got := cfg.Security.Reports.RetentionDays; got != defaults {
 			t.Errorf("report retention for invalid value %d = %d, want default %d", value, got, defaults)
 		}
 	}
 	cfg := DefaultConfig()
-	cfg.Server.Security.Reports.RetentionDays = 30
+	cfg.Security.Reports.RetentionDays = 30
 	validateConfig(cfg)
-	if got := cfg.Server.Security.Reports.RetentionDays; got != 30 {
+	if got := cfg.Security.Reports.RetentionDays; got != 30 {
 		t.Errorf("valid report retention = %d, want 30", got)
 	}
 }
@@ -629,11 +629,11 @@ func TestDefaultConfig_I2PAndSecurityReportRetention(t *testing.T) {
 	if cfg.Server.I2P.Enabled != paths.IsRunningInContainer() {
 		t.Fatalf("I2P.Enabled = %t, want container-derived value %t", cfg.Server.I2P.Enabled, paths.IsRunningInContainer())
 	}
-	if cfg.Server.Security.Reports.RetentionDays != 365 {
-		t.Fatalf("security report retention = %d days, want 365", cfg.Server.Security.Reports.RetentionDays)
+	if cfg.Security.Reports.RetentionDays != 365 {
+		t.Fatalf("security report retention = %d days, want 365", cfg.Security.Reports.RetentionDays)
 	}
 	yamlConfig := generateConfigYAML(cfg)
-	if !strings.Contains(yamlConfig, "reports:\n      retention_days: 365") {
+	if !strings.Contains(yamlConfig, "reports:\n    retention_days: 365") {
 		t.Fatal("generated config is missing security report retention")
 	}
 }
@@ -948,22 +948,22 @@ func TestDefaultConfig_WebSecurityAndAbuseDefaults(t *testing.T) {
 	if cfg.Server.Tor.StartupTimeout != 60 {
 		t.Errorf("Tor.StartupTimeout = %d, want 60", cfg.Server.Tor.StartupTimeout)
 	}
-	flood := cfg.Server.Security.AbuseDetection.RequestFlood
+	flood := cfg.Security.AbuseDetection.RequestFlood
 	if flood.Multiplier != 10 || flood.Window != "60s" || flood.BlockDuration != "1h" {
 		t.Errorf("request flood defaults = %+v", flood)
 	}
-	if !cfg.Server.Security.AbuseDetection.AutoBlockIP || !cfg.Server.Security.AbuseDetection.AutoAlert {
+	if !cfg.Security.AbuseDetection.AutoBlockIP || !cfg.Security.AbuseDetection.AutoAlert {
 		t.Error("abuse auto_block_ip and auto_alert should default to true")
 	}
 }
 
 func TestValidateConfigInvalidRequestFloodUsesDefaults(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Security.AbuseDetection.RequestFlood = RequestFloodConfig{
+	cfg.Security.AbuseDetection.RequestFlood = RequestFloodConfig{
 		Multiplier: -1, Window: "broken", BlockDuration: "0s",
 	}
 	validateConfig(cfg)
-	got := cfg.Server.Security.AbuseDetection.RequestFlood
+	got := cfg.Security.AbuseDetection.RequestFlood
 	if got.Multiplier != 10 || got.Window != "60s" || got.BlockDuration != "1h" {
 		t.Fatalf("invalid request flood config = %+v, want defaults", got)
 	}
@@ -1180,7 +1180,7 @@ func TestValidateOperatorSecurityConfigBlocklistFormats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Server.Security.Blocklists.ExtraSources = []BlocklistSourceConfig{{
+			cfg.Security.Blocklists.ExtraSources = []BlocklistSourceConfig{{
 				ID: "my-list", Type: tc.kind, URL: "https://example.test/list.txt", Format: tc.format,
 			}}
 			err := validateOperatorSecurityConfig(cfg)
@@ -1207,7 +1207,7 @@ func TestReloadConfigFromFileSkipsInvalidBlockedIP(t *testing.T) {
 	if err := reloadConfigFromFile(); err != nil {
 		t.Fatalf("reload rejected invalid permanent block: %v", err)
 	}
-	if getCurrentConfig() == active || len(getCurrentConfig().Server.Security.BlockedIPs) != 0 {
+	if getCurrentConfig() == active || len(getCurrentConfig().Security.BlockedIPs) != 0 {
 		t.Fatal("reload did not apply config with invalid permanent block skipped")
 	}
 }
@@ -1316,7 +1316,7 @@ func TestValidateBackupConfigUsesRootRetentionDefaults(t *testing.T) {
 func TestNormalizeAndReencryptBackupPassword(t *testing.T) {
 	cfg := DefaultConfig()
 	oldKey := bytes.Repeat([]byte{1}, 32)
-	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(oldKey)
+	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(oldKey)
 	cfg.Backup.Encryption.Password = "scheduled-backup-password"
 	changed, err := normalizeBackupEncryptionPassword(cfg)
 	if err != nil || !changed {
@@ -1334,7 +1334,7 @@ func TestNormalizeAndReencryptBackupPassword(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReencryptBackupEncryptionPassword: %v", err)
 	}
-	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(newKey)
+	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(newKey)
 	cfg.Backup.Encryption.Password = reencrypted
 	password, err = ResolveBackupEncryptionPassword(cfg)
 	if err != nil || password != "scheduled-backup-password" {
@@ -1931,14 +1931,14 @@ func TestSanitized_DoesNotMutateOriginal(t *testing.T) {
 
 func TestSanitized_RedactsEncryptionKey(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Security.EncryptionKey = "base64keymaterial"
+	cfg.Security.EncryptionKey = "base64keymaterial"
 	sanitized := cfg.Sanitized()
 
-	if sanitized.Server.Security.EncryptionKey != "xxxxx" {
-		t.Errorf("Sanitized.Server.Security.EncryptionKey: got %q, want %q", sanitized.Server.Security.EncryptionKey, "xxxxx")
+	if sanitized.Security.EncryptionKey != "xxxxx" {
+		t.Errorf("Sanitized.Security.EncryptionKey: got %q, want %q", sanitized.Security.EncryptionKey, "xxxxx")
 	}
-	if cfg.Server.Security.EncryptionKey != "base64keymaterial" {
-		t.Errorf("Sanitized mutated original: Server.Security.EncryptionKey is now %q", cfg.Server.Security.EncryptionKey)
+	if cfg.Security.EncryptionKey != "base64keymaterial" {
+		t.Errorf("Sanitized mutated original: Security.EncryptionKey is now %q", cfg.Security.EncryptionKey)
 	}
 }
 
@@ -1967,12 +1967,12 @@ func TestSanitized_RedactsDNSCredentialsEncrypted(t *testing.T) {
 
 func TestSanitized_EmptyEncryptionKeyAndDNSCredentialsLeftAlone(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Security.EncryptionKey = ""
+	cfg.Security.EncryptionKey = ""
 	cfg.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted = ""
 	sanitized := cfg.Sanitized()
 
-	if sanitized.Server.Security.EncryptionKey != "" {
-		t.Errorf("Sanitized.Server.Security.EncryptionKey with empty input: got %q, want %q", sanitized.Server.Security.EncryptionKey, "")
+	if sanitized.Security.EncryptionKey != "" {
+		t.Errorf("Sanitized.Security.EncryptionKey with empty input: got %q, want %q", sanitized.Security.EncryptionKey, "")
 	}
 	if sanitized.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted != "" {
 		t.Errorf("Sanitized.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted with empty input: got %q, want %q",
@@ -3452,8 +3452,6 @@ func TestRemoveGeneratedSecretValuesKeepsOnlyPrimaryFileSecrets(t *testing.T) {
   password: secret-file-cache-password
 server:
   token: generated-token
-  security:
-    encryption_key: generated-key
   database:
     token: secret-file-token
     password: secret-file-password
@@ -3462,6 +3460,8 @@ server:
       webhooks:
         telegram: https://secret-file.example/hook
         telegram_secret: secret-file-hook-key
+security:
+  encryption_key: generated-key
 `
 	primary := []byte(`cache:
   password: primary-cache-password
@@ -3874,8 +3874,8 @@ func TestSaveConfigToFile_RoundTripsEncryptionKeyAndDNSCredentials(t *testing.T)
 		t.Fatalf("LoadConfigFromFile (reload): %v", err)
 	}
 
-	if reloaded.Server.Security.EncryptionKey != "dGVzdC1rZXktbWF0ZXJpYWw=" {
-		t.Errorf("EncryptionKey round-trip: got %q", reloaded.Server.Security.EncryptionKey)
+	if reloaded.Security.EncryptionKey != "dGVzdC1rZXktbWF0ZXJpYWw=" {
+		t.Errorf("EncryptionKey round-trip: got %q", reloaded.Security.EncryptionKey)
 	}
 	stored := reloaded.Server.SSL.LetsEncrypt.DNSCredentials.Values["CF_DNS_API_TOKEN"]
 	if !strings.HasPrefix(stored, "enc:v1:") {
@@ -4004,6 +4004,8 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"",
 		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"\n  retention:\n    max_backups: 1\n    keep_weekly: 0\n    keep_monthly: 0\n    keep_yearly: 0\n    max_total_size: \"10%\"",
 		"\nhealthz:\n  root:\n    enabled: false",
+		"\n  csrf:\n    enabled: true\n    secure: \"auto\"\n    exempt_paths: []",
+		"\nsecurity:\n  blocklists:\n    enabled: true\n    extra_sources: []\n  reports:\n    retention_days: 365",
 		"cache:",
 		"\ncache:\n  dir: \"" + cfg.Cache.Dir + "\"\n  type: \"memory\"",
 		"\ndata:\n  dir: \"" + cfg.Data.Dir + "\"",
@@ -4038,6 +4040,9 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	}
 	if strings.Contains(yaml, "  healthz:\n") {
 		t.Error("generated config nests healthz settings under server")
+	}
+	if strings.Contains(yaml, "\nserver:\n  security:\n") || strings.Contains(yaml, "abuse_detection:") || strings.Contains(yaml, "encryption_key:") {
+		t.Error("generated config exposes legacy, fixed, or secret security settings")
 	}
 	if strings.Contains(yaml, "pidfile:") {
 		t.Error("generated config retains the legacy server.pidfile key")
@@ -4156,7 +4161,7 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original.Database.Cache = DatabaseCacheConfig{
 		Path: "cache.db", SyncInterval: "45s", MaxAge: "2h",
 	}
-	original.Server.Security.Allowlist = []AllowlistEntry{
+	original.Security.Allowlist = []AllowlistEntry{
 		{CIDR: "127.0.0.1/32", Description: "loopback"},
 		{CIDR: "10.0.0.0/8", Description: "internal net"},
 	}
@@ -4251,8 +4256,8 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if loaded.Database.Cache != original.Database.Cache {
 		t.Errorf("Round-trip database cache: got %+v, want %+v", loaded.Database.Cache, original.Database.Cache)
 	}
-	if len(loaded.Server.Security.Allowlist) != 2 || loaded.Server.Security.Allowlist[0].CIDR != "127.0.0.1/32" || loaded.Server.Security.Allowlist[1].Description != "internal net" {
-		t.Errorf("Round-trip Allowlist: got %+v", loaded.Server.Security.Allowlist)
+	if len(loaded.Security.Allowlist) != 2 || loaded.Security.Allowlist[0].CIDR != "127.0.0.1/32" || loaded.Security.Allowlist[1].Description != "internal net" {
+		t.Errorf("Round-trip Allowlist: got %+v", loaded.Security.Allowlist)
 	}
 	if loaded.Scheduler.SSLRenewal.Schedule != "0 0 * * *" {
 		t.Errorf("Round-trip Scheduler.SSLRenewal: got %+v", loaded.Scheduler.SSLRenewal)
@@ -5244,7 +5249,7 @@ func TestTrackingConfig_TypeName_Known(t *testing.T) {
 func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
 	secretPath := filepath.Join(filepath.Dir(path), "secrets.yml")
-	secretData := []byte("server:\n  port: \"9123\"\n  address: {}\n  security: {}\n")
+	secretData := []byte("server:\n  port: \"9123\"\n  address: {}\n")
 	if err := os.WriteFile(secretPath, secretData, 0o600); err != nil {
 		t.Fatal(err)
 	}

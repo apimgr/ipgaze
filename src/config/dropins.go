@@ -38,7 +38,8 @@ var resolvedConfigPathWarnings sync.Map
 var unknownConfigKeyWarnings sync.Map
 var secretParseErrorLogged sync.Map
 var secretConfigAllowedKeys = map[string]bool{
-	"server.token": true, "server.security.encryption_key": true,
+	"server.token": true, "security.encryption_key": true,
+	"security.encryption_key_version": true, "server.security.encryption_key": true,
 	"server.security.encryption_key_version": true, "server.notifications.email.smtp.password": true,
 	"notify.email.smtp_password": true,
 	"cache.password":             true, "db.token": true, "server.database.password": true, "server.database.token": true, "database.token": true,
@@ -173,6 +174,10 @@ func readConfigSourceModeWithOverrides(path string, migrateLegacy, preserveDNSAl
 	}
 	if len(doc.Content) == 0 {
 		return configSource{path: path, node: &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}}, nil
+	}
+	if filepath.Base(path) == "secrets.yml" && doc.Content[0].Kind == yaml.MappingNode {
+		moveLegacyNode(doc.Content[0], "server.security.encryption_key", "security.encryption_key")
+		moveLegacyNode(doc.Content[0], "server.security.encryption_key_version", "security.encryption_key_version")
 	}
 	invalidValue := configYAMLHasInvalidValueWithOverrides(doc.Content[0], "", overrides)
 	if err := sanitizeConfigYAMLNodeWithOverrides(doc.Content[0], "", path, overrides); err != nil {

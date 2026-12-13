@@ -62,6 +62,8 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	}
 	secretRoot := secretDoc.Content[0]
 	originalSecretRoot := cloneYAMLNode(secretRoot)
+	moveLegacyNode(secretRoot, "server.security.encryption_key", "security.encryption_key")
+	moveLegacyNode(secretRoot, "server.security.encryption_key_version", "security.encryption_key_version")
 	for _, legacyPath := range []string{"server.database.token", "database.token"} {
 		moveLegacyNode(secretRoot, legacyPath, "db.token")
 	}
@@ -124,11 +126,11 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	}
 	if changedBackupPassword {
 		setConfigNode(combined, "backup.encryption.password", configSecretStringNode(cfg.Backup.Encryption.Password))
-		setConfigNode(combined, "server.security.encryption_key", configSecretStringNode(cfg.Server.Security.EncryptionKey))
-		if cfg.Server.Security.EncryptionKeyVersion == "" {
-			cfg.Server.Security.EncryptionKeyVersion = "1"
+		setConfigNode(combined, "security.encryption_key", configSecretStringNode(cfg.Security.EncryptionKey))
+		if cfg.Security.EncryptionKeyVersion == "" {
+			cfg.Security.EncryptionKeyVersion = "1"
 		}
-		setConfigNode(combined, "server.security.encryption_key_version", configSecretStringNode(cfg.Server.Security.EncryptionKeyVersion))
+		setConfigNode(combined, "security.encryption_key_version", configSecretStringNode(cfg.Security.EncryptionKeyVersion))
 	}
 	newSecrets := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	if !extractConfigSecrets(combined, newSecrets, "") {
@@ -155,13 +157,13 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	mergeMissingConfigNodes(secretRoot, newSecrets)
 	if changedBackupPassword {
 		setConfigNode(secretRoot, "backup.encryption.password", configSecretStringNode(cfg.Backup.Encryption.Password))
-		setConfigNode(secretRoot, "server.security.encryption_key", configSecretStringNode(cfg.Server.Security.EncryptionKey))
-		setConfigNode(secretRoot, "server.security.encryption_key_version", configSecretStringNode(cfg.Server.Security.EncryptionKeyVersion))
+		setConfigNode(secretRoot, "security.encryption_key", configSecretStringNode(cfg.Security.EncryptionKey))
+		setConfigNode(secretRoot, "security.encryption_key_version", configSecretStringNode(cfg.Security.EncryptionKeyVersion))
 	}
-	if changedDNS && cfg.Server.Security.EncryptionKey != "" {
-		setConfigNode(secretRoot, "server.security.encryption_key", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: cfg.Server.Security.EncryptionKey})
-		if findConfigNode(secretRoot, "server.security.encryption_key_version") == nil {
-			setConfigNode(secretRoot, "server.security.encryption_key_version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "1"})
+	if changedDNS && cfg.Security.EncryptionKey != "" {
+		setConfigNode(secretRoot, "security.encryption_key", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: cfg.Security.EncryptionKey})
+		if findConfigNode(secretRoot, "security.encryption_key_version") == nil {
+			setConfigNode(secretRoot, "security.encryption_key_version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "1"})
 		}
 	}
 	if changedDNS || legacyDNS {

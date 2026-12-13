@@ -221,7 +221,7 @@ web:
 		{"web.headers.nel.enabled", "true"},
 		{"web.headers.nel.max_age_seconds", "60"},
 		{"web.headers.clear_site_data.on_consent_withdrawal", "true"},
-		{"server.csrf.enabled", "true"},
+		{"web.csrf.enabled", "false"},
 		{"server.branding.title", "Old title"},
 		{"server.branding.description", "Old description"},
 		{"server.branding.logo", "logo.svg"},
@@ -265,13 +265,13 @@ web:
 		t.Run(test.path, func(t *testing.T) {
 			node := findConfigNode(root, test.path)
 			if node == nil || node.Value != test.want {
-				t.Fatalf("%s = %v, want %q", test.path, node, test.want)
+				t.Fatalf("%s = %v, want %q; migrated config:\n%s", test.path, node, test.want, migrated)
 			}
 		})
 	}
 	for _, path := range []string{
 		"server.logging", "server.schedule.geoip_update", "server.web", "server.security_headers", "server.tokens", "server.notifications",
-		"server.security.hsts", "server.security.nel", "server.security.headers", "server.security.csrf", "web.csrf",
+		"server.security.hsts", "server.security.nel", "server.security.headers", "server.security.csrf", "server.csrf",
 		"server.title", "server.description", "server.branding.logo_url", "server.branding.favicon_url",
 		"server.branding.primary_color", "server.branding.footer_text", "server.branding.theme_color",
 		"server.branding.source_code_url", "web.favicon_url", "web.ui.favicon", "web.ui.logo",
@@ -362,6 +362,45 @@ func TestMigrateLegacyRootSettings(t *testing.T) {
 	}
 	if findConfigNode(root, "server.cache") != nil {
 		t.Error("legacy server.cache section was retained")
+	}
+}
+
+func TestMigrateLegacySecuritySettingsToRoot(t *testing.T) {
+	content := []byte(`server:
+  security:
+    blocklists:
+      enabled: false
+    allowlist:
+      - cidr: 192.0.2.0/24
+    reports:
+      retention_days: 90
+    blocked_ips:
+      - cidr: 198.51.100.0/24
+    encryption_key: old-secret
+    installation_secret: legacy-db-secret
+security:
+  reports:
+    retention_days: 120
+`)
+	migrated := migrateLegacyKeysInMemory("server.yml", content)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("parse migrated config: %v", err)
+	}
+	root := document.Content[0]
+	for _, path := range []string{"security.blocklists.enabled", "security.allowlist", "security.reports.retention_days", "security.blocked_ips", "security.encryption_key"} {
+		if findConfigNode(root, path) == nil {
+			t.Errorf("%s was not migrated", path)
+		}
+	}
+	if got := findConfigNode(root, "security.reports.retention_days"); got == nil || got.Value != "120" {
+		t.Errorf("security.reports.retention_days = %v, want canonical value 120", got)
+	}
+	if findConfigNode(root, "server.security.blocklists") != nil || findConfigNode(root, "server.security.encryption_key") != nil {
+		t.Error("legacy security settings remain after migration")
+	}
+	if findConfigNode(root, "server.security.installation_secret") == nil {
+		t.Error("legacy installation secret must remain for database import")
 	}
 }
 

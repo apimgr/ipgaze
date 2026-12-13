@@ -87,7 +87,7 @@ func TestLinkedTokenRevealRendersOnlyItsLinkedCard(t *testing.T) {
 	handler := newTestPagesHandler()
 	handler.DB = database
 	handler.Config = config.DefaultConfig()
-	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	handler.Config.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	primary, primaryToken, err := handler.createPrimaryToken(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestOwnerTokenViewCookieRevealsStoredTokenOnce(t *testing.T) {
 	handler := newTestPagesHandler()
 	handler.DB = database
 	handler.Config = config.DefaultConfig()
-	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	handler.Config.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
 	_, token, err := handler.createPrimaryToken(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +215,7 @@ func TestRestorePrimaryTokenDoesNotChangeTokenOrOwnerRecords(t *testing.T) {
 	handler := newTestPagesHandler()
 	handler.DB = database
 	handler.Config = config.DefaultConfig()
-	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
+	handler.Config.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
 	identity, token, err := handler.createPrimaryToken(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +360,7 @@ func TestSystemOwnerLinkedTokenValidatesForOwnerActions(t *testing.T) {
 	handler := newTestPagesHandler()
 	handler.DB = database
 	handler.Config = config.DefaultConfig()
-	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	handler.Config.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
 	handler.ValidateOperatorToken = func(token string) bool { return token == operatorToken }
 	key, err := handler.ownerTokenKey()
 	if err != nil {
@@ -416,7 +416,7 @@ func TestHeadBearerValidationDoesNotUpdateTokenUsage(t *testing.T) {
 	handler := newTestPagesHandler()
 	handler.DB = database
 	handler.Config = config.DefaultConfig()
-	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	handler.Config.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	identity, token, err := handler.createPrimaryToken(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -494,7 +494,7 @@ func TestPrimaryTokenBearerDistinguishesLinkedFromInvalidTokens(t *testing.T) {
 	handler := newTestPagesHandler()
 	handler.DB = database
 	handler.Config = config.DefaultConfig()
-	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	handler.Config.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
 	primary, primaryToken, err := handler.createPrimaryToken(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -597,7 +597,7 @@ func TestPrimaryTokenRevokeRequiresConfirmationAndDeletesOwner(t *testing.T) {
 	handler := newTestPagesHandler()
 	handler.DB = database
 	handler.Config = config.DefaultConfig()
-	handler.Config.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
+	handler.Config.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
 	type revokeAudit struct {
 		source, ownerID, prefix string
 		tokens, resources       int64

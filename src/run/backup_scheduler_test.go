@@ -24,7 +24,7 @@ func TestScheduledBackupCreatesVerifiedFullAndIncremental(t *testing.T) {
 	}
 	cfg := config.DefaultConfig()
 	cfg.Database.Driver = "sqlite"
-	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
 	writeConfig := func() {
 		t.Helper()
 		contents, err := yaml.Marshal(cfg)
