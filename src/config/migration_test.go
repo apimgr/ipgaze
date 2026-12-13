@@ -13,7 +13,13 @@ func TestMigrateLegacyKeysMapsAndRemovesLegacySettings(t *testing.T) {
 	configurationMigrationDegraded.Store(false)
 	t.Cleanup(func() { configurationMigrationDegraded.Store(false) })
 	path := filepath.Join(t.TempDir(), "server.yml")
-	original := []byte(`limit:
+	original := []byte(`backup:
+  dir: /canonical/backup
+  encryption:
+    password: canonical-password
+  retention:
+    max_backups: 9
+limit:
   read:
     requests: 44
 server:
@@ -99,6 +105,11 @@ server:
   limits:
     max_body_size: 5MB
     read_timeout: 45s
+  backup:
+    encryption_password: legacy-password
+    retention:
+      max_backups: 3
+      keep_weekly: 2
   maintenance_mode: true
   mcp: {}
   secret_key: obsolete-secret
@@ -184,6 +195,10 @@ web:
 		{"limit.read.window", "45"},
 		{"limit.max_body_size", "5MB"},
 		{"limit.read_timeout", "45s"},
+		{"backup.dir", "/canonical/backup"},
+		{"backup.encryption.password", "canonical-password"},
+		{"backup.retention.max_backups", "9"},
+		{"backup.retention.keep_weekly", "2"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			node := findConfigNode(root, test.path)

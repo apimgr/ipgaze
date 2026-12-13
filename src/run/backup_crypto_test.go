@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -149,8 +150,8 @@ func TestResolveBackupEncryptionPassword_Default(t *testing.T) {
 
 func TestResolveBackupEncryptionPassword_ConfiguredNonInteractive(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Backup.Encryption.Enabled = true
-	cfg.Server.Backup.Encryption.EncryptionPassword = "configured-pw"
+	cfg.Backup.Encryption.Enabled = true
+	cfg.Backup.Encryption.Password = "configured-pw"
 	pw, err := resolveBackupEncryptionPassword(cfg, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -160,11 +161,19 @@ func TestResolveBackupEncryptionPassword_ConfiguredNonInteractive(t *testing.T) 
 	}
 }
 
-func TestResolveBackupEncryptionPassword_EnabledButNoPasswordNonInteractive(t *testing.T) {
+func TestResolveBackupEncryptionPassword_UnreadableIsDistinct(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Backup.Encryption.Enabled = true
-	if _, err := resolveBackupEncryptionPassword(cfg, false); err == nil {
-		t.Fatal("expected error when encryption enabled but no password configured, non-interactive")
+	cfg.Backup.Encryption.Password = "enc:v1:invalid"
+	if _, err := resolveBackupEncryptionPassword(cfg, false); !errors.Is(err, config.ErrBackupPasswordUnreadable) {
+		t.Fatalf("error = %v, want ErrBackupPasswordUnreadable", err)
+	}
+}
+
+func TestResolveBackupEncryptionPassword_EnabledIsDerived(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Backup.Encryption.Enabled = true
+	if password, err := resolveBackupEncryptionPassword(cfg, false); err != nil || password != "" {
+		t.Fatalf("password = %q, err = %v; read-only enabled state must be derived from password", password, err)
 	}
 }
 
@@ -187,8 +196,8 @@ func TestResolveBackupEncryptionPassword_StandardRequiresEncryption(t *testing.T
 func TestResolveBackupEncryptionPassword_ComplianceWithPasswordConfigured(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Server.Compliance.Enabled = true
-	cfg.Server.Backup.Encryption.Enabled = true
-	cfg.Server.Backup.Encryption.EncryptionPassword = "compliance-pw"
+	cfg.Backup.Encryption.Enabled = true
+	cfg.Backup.Encryption.Password = "compliance-pw"
 	pw, err := resolveBackupEncryptionPassword(cfg, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -893,7 +902,7 @@ func TestCollectBackupFilesRedactsHostSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretsPath := filepath.Join(configDir, "secrets.yml")
-	original := []byte("server:\n  token: operator-token-value\n  backup:\n    encryption_password: 'enc:v1:backup-password-value'\n  database:\n    token: database-token-value\n")
+	original := []byte("server:\n  token: operator-token-value\n  database:\n    token: database-token-value\nbackup:\n  encryption:\n    password: 'enc:v1:backup-password-value'\n")
 	if err := os.WriteFile(secretsPath, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -912,9 +921,10 @@ func TestCollectBackupFilesRedactsHostSecrets(t *testing.T) {
 	if got := server["token"]; got != "" {
 		t.Errorf("archived server.token = %#v, want blank", got)
 	}
-	backup := server["backup"].(map[string]any)
-	if got := backup["encryption_password"]; got != "" {
-		t.Errorf("archived server.backup.encryption_password = %#v, want blank", got)
+	backup := copied["backup"].(map[string]any)
+	encryption := backup["encryption"].(map[string]any)
+	if got := encryption["password"]; got != "" {
+		t.Errorf("archived backup.encryption.password = %#v, want blank", got)
 	}
 	database := server["database"].(map[string]any)
 	if got := database["token"]; got != "database-token-value" {

@@ -42,7 +42,9 @@ var secretConfigAllowedKeys = map[string]bool{
 	"server.security.encryption_key_version": true, "server.notifications.email.smtp.password": true,
 	"cache.password": true, "server.database.password": true, "server.database.token": true,
 	"server.pages.contact.captcha_secret_key": true, "server.ssl.letsencrypt.dns_credentials": true,
-	"data.cve.api_key": true, "server.backup.encryption_password": true,
+	"data.cve.api_key": true, "backup.encryption.password": true,
+	"server.backup.encryption_password": true, "server.backup.encryption.password": true,
+	"server.backup.encryption.encryption_password": true,
 }
 
 func configDropInDirectory(configDir string) string {

@@ -1165,6 +1165,115 @@ func TestValidateConfigReplacesInvalidRateLimitValues(t *testing.T) {
 	}
 }
 
+func TestValidateBackupConfigUsesRootRetentionDefaults(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Backup.Retention.MaxBackups = 0
+	cfg.Backup.Retention.KeepWeekly = 53
+	cfg.Backup.Retention.KeepMonthly = -1
+	cfg.Backup.Retention.KeepYearly = 11
+	cfg.Backup.Retention.MaxTotalSize = "invalid"
+	cfg.Backup.Encryption.Password = "configured"
+	validateConfig(cfg)
+	want := DefaultConfig().Backup
+	if cfg.Backup.Retention != want.Retention {
+		t.Fatalf("retention = %+v, want defaults %+v", cfg.Backup.Retention, want.Retention)
+	}
+	if !cfg.Backup.Encryption.Enabled {
+		t.Fatal("encryption.enabled was not derived from the configured password")
+	}
+}
+
+func TestNormalizeAndReencryptBackupPassword(t *testing.T) {
+	cfg := DefaultConfig()
+	oldKey := bytes.Repeat([]byte{1}, 32)
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(oldKey)
+	cfg.Backup.Encryption.Password = "scheduled-backup-password"
+	changed, err := normalizeBackupEncryptionPassword(cfg)
+	if err != nil || !changed {
+		t.Fatalf("normalizeBackupEncryptionPassword() = %t, %v; want changed without error", changed, err)
+	}
+	if !strings.HasPrefix(cfg.Backup.Encryption.Password, "enc:v1:") || !cfg.Backup.Encryption.Enabled {
+		t.Fatal("password was not encrypted and enabled was not derived")
+	}
+	password, err := ResolveBackupEncryptionPassword(cfg)
+	if err != nil || password != "scheduled-backup-password" {
+		t.Fatalf("resolved password = %q, %v", password, err)
+	}
+	newKey := bytes.Repeat([]byte{2}, 32)
+	reencrypted, err := ReencryptBackupEncryptionPassword(cfg.Backup.Encryption.Password, oldKey, newKey)
+	if err != nil {
+		t.Fatalf("ReencryptBackupEncryptionPassword: %v", err)
+	}
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(newKey)
+	cfg.Backup.Encryption.Password = reencrypted
+	password, err = ResolveBackupEncryptionPassword(cfg)
+	if err != nil || password != "scheduled-backup-password" {
+		t.Fatalf("resolved rotated password = %q, %v", password, err)
+	}
+}
+
+func TestLoadConfigMigratesBackupSettingsAndEncryptsPassword(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	content := []byte("server:\n  security:\n    encryption_key: \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\n  backup:\n    encryption_password: unique-backup-password\n    retention:\n      max_backups: 4\n      keep_weekly: 2\n")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migrated := migrateLegacyKeysMode(path, content, true, false)
+	migrateConfiguredSecrets(path, migrated)
+	secretYAML, err := os.ReadFile(filepath.Join(dir, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read migrated secrets.yml before config load: %v", err)
+	}
+	secretDocument := yaml.Node{}
+	if err := yaml.Unmarshal(secretYAML, &secretDocument); err != nil {
+		t.Fatalf("parse migrated secrets.yml before config load: %v", err)
+	}
+	backup := yamlMappingValue(secretDocument.Content[0], "backup")
+	encryption := yamlMappingValue(backup, "encryption")
+	passwordNode := yamlMappingValue(encryption, "password")
+	if passwordNode == nil || !strings.HasPrefix(passwordNode.Value, "enc:v1:") || strings.Contains(string(secretYAML), "unique-backup-password") {
+		t.Fatalf("secret migration persisted plaintext backup password: %s", secretYAML)
+	}
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	if cfg.Backup.Retention.MaxBackups != 4 || cfg.Backup.Retention.KeepWeekly != 2 {
+		t.Fatalf("root retention = %+v, want max_backups=4 and keep_weekly=2", cfg.Backup.Retention)
+	}
+	if !cfg.Backup.Encryption.Enabled {
+		t.Fatal("backup encryption enabled state was not derived from the migrated password")
+	}
+	password, err := ResolveBackupEncryptionPassword(cfg)
+	if err != nil || password != "unique-backup-password" {
+		t.Fatalf("resolved backup password = %q, %v", password, err)
+	}
+	serverYAML, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(serverYAML), "unique-backup-password") || strings.Contains(string(serverYAML), "server:\n  backup:") {
+		t.Fatalf("legacy backup settings remain in server.yml: %s", serverYAML)
+	}
+	secretYAML, err = os.ReadFile(filepath.Join(dir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretDocument = yaml.Node{}
+	if err := yaml.Unmarshal(secretYAML, &secretDocument); err != nil {
+		t.Fatalf("parse secrets.yml: %v", err)
+	}
+	backup = yamlMappingValue(secretDocument.Content[0], "backup")
+	encryption = yamlMappingValue(backup, "encryption")
+	passwordNode = yamlMappingValue(encryption, "password")
+	if strings.Contains(string(secretYAML), "unique-backup-password") || passwordNode == nil || !strings.HasPrefix(passwordNode.Value, "enc:v1:") {
+		t.Fatalf("backup password was not stored encrypted at its canonical secret path: %s", secretYAML)
+	}
+}
+
 func TestValidateConfigReplacesInvalidCompressionLevel(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Server.Compression.Level = 10
@@ -1681,6 +1790,18 @@ func TestSanitized_RedactsEncryptionKey(t *testing.T) {
 	}
 	if cfg.Server.Security.EncryptionKey != "base64keymaterial" {
 		t.Errorf("Sanitized mutated original: Server.Security.EncryptionKey is now %q", cfg.Server.Security.EncryptionKey)
+	}
+}
+
+func TestSanitized_RedactsBackupEncryptionPassword(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Backup.Encryption.Password = "enc:v1:encrypted-backup-password"
+	sanitized := cfg.Sanitized()
+	if sanitized.Backup.Encryption.Password != "xxxxx" {
+		t.Fatalf("sanitized backup password = %q, want redacted", sanitized.Backup.Encryption.Password)
+	}
+	if cfg.Backup.Encryption.Password != "enc:v1:encrypted-backup-password" {
+		t.Fatal("sanitizing config mutated the original backup password")
 	}
 }
 
@@ -3696,6 +3817,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"tor:",
 		"\nlog:\n  dir: \"" + cfg.Log.Dir + "\"",
 		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"",
+		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"\n  retention:\n    max_backups: 1\n    keep_weekly: 0\n    keep_monthly: 0\n    keep_yearly: 0\n    max_total_size: \"10%\"",
 		"cache:",
 		"\ncache:\n  dir: \"" + cfg.Cache.Dir + "\"\n  type: \"memory\"",
 		"\ndata:\n  dir: \"" + cfg.Data.Dir + "\"",
@@ -3736,7 +3858,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	if strings.Contains(yaml, "    email:\n      enabled:") {
 		t.Error("generated config contains a global email enabled switch")
 	}
-	for _, obsolete := range []string{"permissions_policy:", "access_format:", "filename:", "server:\n  mcp:", "      enabled: true\n      retry_interval:", "    enabled: true\n    read:", "\n  scheduler:\n    enabled:", "\n  scheduler:\n    geoip_update:"} {
+	for _, obsolete := range []string{"permissions_policy:", "access_format:", "filename:", "server:\n  mcp:", "      enabled: true\n      retry_interval:", "    enabled: true\n    read:", "\n  backup:\n    encryption:", "\n  scheduler:\n    enabled:", "\n  scheduler:\n    geoip_update:"} {
 		if strings.Contains(yaml, obsolete) {
 			t.Errorf("generated config contains removed setting %q", obsolete)
 		}

@@ -250,8 +250,8 @@ disabled by default. See [backup configuration](docs/configuration.md#backups)
 for retention and restore details.
 
 Backup copies of `secrets.yml` blank `server.token` and
-`server.backup.encryption_password`. Restore preserves the target host's
-operator token.
+`backup.encryption.password`. Restore preserves the target host's operator
+token.
 
 ## Client
 

@@ -62,8 +62,8 @@ read-only file cannot be changed, a file that is not group- or world-writable
 is used with one warning; an unsecurable group- or world-writable drop-in is
 ignored, while an unusable `server.yml` or `secrets.yml` stops startup. Backups
 include `server.d/` and `secrets.yml` when they exist. The archived copy blanks
-`server.token` and `server.backup.encryption_password`; restore keeps the target
-host's operator token.
+`server.token` and `backup.encryption.password`; restore keeps the target host's
+operator token.
 
 Older releases used `{config_dir}/yaml.d/`. If `server.d/` is absent, startup
 renames `yaml.d/` to `server.d/` once without changing the files. If both
@@ -1050,23 +1050,24 @@ scheduled run has no previous full, so it creates only a full backup.
 The optional hourly task is disabled by default and creates one replaceable
 cumulative incremental based on the newest full. Scheduled backups are verified
 before retention cleanup. Manual `--maintenance backup` creates a timestamped
-full archive. Configure retention under `server.backup.retention`:
+full archive. Configure retention under `backup.retention`:
 
 ```yaml
-server:
-  backup:
-    retention:
-      max_backups: 1
-      keep_weekly: 0
-      keep_monthly: 0
-      keep_yearly: 0
-      max_total_size: "10%"
+backup:
+  retention:
+    max_backups: 1
+    keep_weekly: 0
+    keep_monthly: 0
+    keep_yearly: 0
+    max_total_size: "10%"
 ```
 
 Retention protects a full backup referenced by the current daily or hourly
 incremental. `max_total_size`, when set above zero, may override count-based
-retention. The archive encryption password and compliance requirements are
-described in the backup and restore configuration generated in `server.yml`.
+retention. Configure the optional encryption password as the secret
+`backup.encryption.password` in `secrets.yml`; the read-only
+`backup.encryption.enabled` value is derived from whether that password exists.
+Compliance mode blocks backups until the password is set.
 
 ## Database
 

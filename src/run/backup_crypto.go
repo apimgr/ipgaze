@@ -22,7 +22,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/term"
@@ -34,7 +33,7 @@ import (
 // - Key Derivation: Argon2id (password -> 256-bit key)
 // - File Extension: .tar.gz (unencrypted) or .tar.gz.enc (encrypted)
 // - Password Storage: never persisted by this code path beyond the
-//   optionally-configured server.yml value; interactive prompts are never
+//   optionally-configured secrets.yml value; interactive prompts are never
 //   echoed and are never accepted via a CLI flag.
 
 const (
@@ -227,35 +226,23 @@ func promptBackupPassword(prompt string) (string, error) {
 //   - Compliance enabled, no password configured   -> blocked
 //   - Compliance enabled, password configured       -> encrypted (required)
 //
-// interactive controls whether a CLI-style password prompt may be used
-// (scheduled/background backups must never prompt).
-func resolveBackupEncryptionPassword(cfg *config.AppConfig, interactive bool) (string, error) {
+// Backup creation always uses the configured password and never prompts.
+func resolveBackupEncryptionPassword(cfg *config.AppConfig, _ bool) (string, error) {
 	if cfg == nil {
 		return "", nil
 	}
 	compliance := cfg.Server.Compliance.IsEnabled()
-	configured := cfg.Server.Backup.Encryption.EncryptionPassword
-	encConfigured := cfg.Server.Backup.Encryption.Enabled || configured != ""
-
-	switch {
-	case encConfigured && interactive:
-		// The CLI always prompts interactively when encryption is configured;
-		// per AI.md PART 21 there is no password flag.
-		pw, err := promptBackupPassword(i18n.Translate(activeOutputLanguage, "cli.backup_encryption_password_prompt"))
-		if err != nil {
-			return "", err
-		}
-		return pw, nil
-	case encConfigured:
-		if configured == "" {
-			return "", errors.New("backup encryption is enabled but no password is configured for a non-interactive backup")
-		}
-		return configured, nil
-	case compliance:
-		return "", errors.New("compliance mode enabled: backups are blocked until an encryption password is configured (server.backup.encryption)")
-	default:
-		return "", nil
+	configured, err := config.ResolveBackupEncryptionPassword(cfg)
+	if err != nil {
+		return "", err
 	}
+	if configured != "" {
+		return configured, nil
+	}
+	if compliance {
+		return "", errors.New("compliance mode enabled: backups are blocked until backup.encryption.password is configured")
+	}
+	return "", nil
 }
 
 // backupArchiveLayout describes which directories a specific backup archive
@@ -644,20 +631,38 @@ func redactBackupSecrets(data []byte) ([]byte, error) {
 	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
 		return nil, errors.New("secrets.yml root must be a mapping")
 	}
-	server := yamlMappingValue(document.Content[0], "server")
-	if server == nil {
-		return data, nil
+	root := document.Content[0]
+	server := yamlMappingValue(root, "server")
+	if server != nil {
+		if server.Kind != yaml.MappingNode {
+			return nil, errors.New("secrets.yml server section must be a mapping")
+		}
+		blankYAMLValue(yamlMappingValue(server, "token"))
+		legacyBackup := yamlMappingValue(server, "backup")
+		if legacyBackup != nil {
+			if legacyBackup.Kind != yaml.MappingNode {
+				return nil, errors.New("secrets.yml server.backup section must be a mapping")
+			}
+			blankYAMLValue(yamlMappingValue(legacyBackup, "encryption_password"))
+			legacyEncryption := yamlMappingValue(legacyBackup, "encryption")
+			if legacyEncryption != nil && legacyEncryption.Kind == yaml.MappingNode {
+				blankYAMLValue(yamlMappingValue(legacyEncryption, "password"))
+				blankYAMLValue(yamlMappingValue(legacyEncryption, "encryption_password"))
+			}
+		}
 	}
-	if server.Kind != yaml.MappingNode {
-		return nil, errors.New("secrets.yml server section must be a mapping")
-	}
-	blankYAMLValue(yamlMappingValue(server, "token"))
-	backup := yamlMappingValue(server, "backup")
+	backup := yamlMappingValue(root, "backup")
 	if backup != nil {
 		if backup.Kind != yaml.MappingNode {
-			return nil, errors.New("secrets.yml server.backup section must be a mapping")
+			return nil, errors.New("secrets.yml backup section must be a mapping")
 		}
-		blankYAMLValue(yamlMappingValue(backup, "encryption_password"))
+		encryption := yamlMappingValue(backup, "encryption")
+		if encryption != nil {
+			if encryption.Kind != yaml.MappingNode {
+				return nil, errors.New("secrets.yml backup.encryption section must be a mapping")
+			}
+			blankYAMLValue(yamlMappingValue(encryption, "password"))
+		}
 	}
 	var output bytes.Buffer
 	encoder := yaml.NewEncoder(&output)

@@ -62,6 +62,13 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	}
 	secretRoot := secretDoc.Content[0]
 	originalSecretRoot := cloneYAMLNode(secretRoot)
+	for _, legacyPath := range []string{
+		"server.backup.encryption_password",
+		"server.backup.encryption.password",
+		"server.backup.encryption.encryption_password",
+	} {
+		moveLegacyNode(secretRoot, legacyPath, "backup.encryption.password")
+	}
 	combined := cloneYAMLNode(merged)
 	mergeConfigNodes(combined, secretRoot, "", secretPath, map[string]string{}, map[string]configSourceLocation{}, &[]configOverride{})
 	if legacyDNSProviderAliasesConflict(combined) {
@@ -101,6 +108,20 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		log.Printf("config: DNS credential migration failed; preserving source values: %v", normalizeErr)
 		return primary
 	}
+	changedBackupPassword, normalizeErr := normalizeBackupEncryptionPassword(cfg)
+	if normalizeErr != nil {
+		configurationMigrationDegraded.Store(true)
+		log.Printf("config: backup password migration failed; preserving source values")
+		return primary
+	}
+	if changedBackupPassword {
+		setConfigNode(combined, "backup.encryption.password", configSecretStringNode(cfg.Backup.Encryption.Password))
+		setConfigNode(combined, "server.security.encryption_key", configSecretStringNode(cfg.Server.Security.EncryptionKey))
+		if cfg.Server.Security.EncryptionKeyVersion == "" {
+			cfg.Server.Security.EncryptionKeyVersion = "1"
+		}
+		setConfigNode(combined, "server.security.encryption_key_version", configSecretStringNode(cfg.Server.Security.EncryptionKeyVersion))
+	}
 	newSecrets := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	if !extractConfigSecrets(combined, newSecrets, "") {
 		return primary
@@ -124,6 +145,11 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		}
 	}
 	mergeMissingConfigNodes(secretRoot, newSecrets)
+	if changedBackupPassword {
+		setConfigNode(secretRoot, "backup.encryption.password", configSecretStringNode(cfg.Backup.Encryption.Password))
+		setConfigNode(secretRoot, "server.security.encryption_key", configSecretStringNode(cfg.Server.Security.EncryptionKey))
+		setConfigNode(secretRoot, "server.security.encryption_key_version", configSecretStringNode(cfg.Server.Security.EncryptionKeyVersion))
+	}
 	if changedDNS && cfg.Server.Security.EncryptionKey != "" {
 		setConfigNode(secretRoot, "server.security.encryption_key", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: cfg.Server.Security.EncryptionKey})
 		if findConfigNode(secretRoot, "server.security.encryption_key_version") == nil {
@@ -230,6 +256,10 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		return newPrimary
 	}
 	return primary
+}
+
+func configSecretStringNode(value string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }
 
 func hasLegacyDNSMigrationValue(root *yaml.Node) bool {

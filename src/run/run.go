@@ -757,7 +757,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	runtimeLogOutput := configureRuntimeLogOutput(cfg, logMgr)
 	log.SetOutput(runtimeLogOutput)
 	log.Printf("File-based logging active in %s", resolvedLogDir)
-	applyBackupRetention(resolvedBackupDir, cfg.Server.Backup.Retention, logMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
+	startupBackupPassword, startupBackupPasswordErr := config.ResolveBackupEncryptionPassword(cfg)
+	if startupBackupPasswordErr != nil {
+		log.Printf("Warning: backup retention is skipped because the configured backup password cannot be decrypted")
+	} else {
+		applyBackupRetention(resolvedBackupDir, cfg.Backup.Retention, logMgr, startupBackupPassword)
+	}
 
 	// Auto-generate the AES-256-GCM at-rest encryption key on first run per AI.md
 	// PART 11/PART 15. 32 raw bytes, base64-encoded, persisted to secrets.yml. Used
@@ -1830,16 +1835,27 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.BackupDaily),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running backup_daily")
+				currentCfg := config.Get()
+				if currentCfg == nil {
+					currentCfg = cfg
+				}
 
 				// AI.md PART 21: scheduled backups skip (with an audit log
 				// warning) when compliance mode blocks the encryption
 				// password source rather than failing the scheduler run.
-				if _, pwErr := resolveBackupEncryptionPassword(cfg, false); pwErr != nil {
+				backupPassword, pwErr := resolveBackupEncryptionPassword(currentCfg, false)
+				if pwErr != nil {
 					log.Printf("scheduler: backup_daily skipped: %v", pwErr)
 					if logMgr != nil {
-						logMgr.WriteAuditEvent("", "backup.skipped_compliance", "backup", "warn", "failure", "", map[string]any{
-							"reason": pwErr.Error(),
-						})
+						if errors.Is(pwErr, config.ErrBackupPasswordUnreadable) {
+							logMgr.WriteAuditEvent("", "backup.password_unreadable", "backup", "error", "failure", "", map[string]any{
+								"reason": "configured backup password cannot be decrypted",
+							})
+						} else {
+							logMgr.WriteAuditEvent("", "backup.skipped_compliance", "backup", "warn", "failure", "", map[string]any{
+								"reason": pwErr.Error(),
+							})
+						}
 					}
 					return nil
 				}
@@ -1851,7 +1867,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 							"error": err.Error(),
 						})
 					}
-					if notifyBackupFailed(cfg, emailMgr, projectName, err) {
+					if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
 						markCriticalTaskEmail("backup_daily")
 					}
 				}
@@ -1864,18 +1880,18 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					reportBackupFailure(err)
 					return fmt.Errorf("backup_daily: %w", err)
 				}
-				applyBackupRetention(backupDir, cfg.Server.Backup.Retention, logMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
+				applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
 
 				// AI.md PART 21 Backup Creation Flow step 2: check free disk
 				// space before creating the backup; skip (with audit log) if
 				// usage exceeds threshold or there isn't room for the backup.
-				if skip, reason := backupDiskSpaceExceeded(backupDir, cfg.Server.Maintenance.Cleanup.DiskThreshold, logMgr); skip {
+				if skip, reason := backupDiskSpaceExceeded(backupDir, currentCfg.Server.Maintenance.Cleanup.DiskThreshold, logMgr); skip {
 					log.Printf("scheduler: backup_daily skipped: %s", reason)
 					return nil
 				}
 
 				t0 := time.Now().UTC()
-				snapshotFiles, snapshotErr := prepareScheduledBackupSnapshot(cfg, configDir, *dataDir, dirs.DB, false, false)
+				snapshotFiles, snapshotErr := prepareScheduledBackupSnapshot(currentCfg, configDir, *dataDir, dirs.DB, false, false)
 				if snapshotErr != nil {
 					return fmt.Errorf("backup_daily: capture snapshot: %w", snapshotErr)
 				}
@@ -1892,7 +1908,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				}
 				dailyFile := filepath.Join(backupDir, "ipgaze-daily.tar.gz")
 				dailyFinalFile := dailyFile
-				if cfg.Server.Backup.Encryption.EncryptionPassword != "" {
+				if backupPassword != "" {
 					dailyFinalFile += ".enc"
 				}
 				previousDaily, previousDailyErr := os.ReadFile(dailyFinalFile)
@@ -1900,10 +1916,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if previousDailyErr != nil && !os.IsNotExist(previousDailyErr) {
 					return fmt.Errorf("backup_daily: read existing incremental: %w", previousDailyErr)
 				}
-				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Server.Database.NormalizedDriver()}
-				if len(fulls) > 0 && backupBaseSupportsIncremental(fulls[0].path, cfg, dailyLayout) {
-					if err := maintenanceBackupAtWithSnapshot(cfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr); err != nil {
-						if notifyBackupFailed(cfg, emailMgr, projectName, err) {
+				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Server.Database.NormalizedDriver()}
+				if len(fulls) > 0 && backupBaseSupportsIncremental(fulls[0].path, currentCfg, dailyLayout) {
+					if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr); err != nil {
+						if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
 							markCriticalTaskEmail("backup_daily")
 						}
 						return fmt.Errorf("backup_daily incremental: %w", err)
@@ -1920,18 +1936,18 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 				// Daily fulls use a date-only filename; the incremental and full
 				// share one recorded snapshot instant.
-				if err := maintenanceBackupAtWithSnapshot(cfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, t0, "", snapshotFiles, logMgr); err != nil {
+				if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, t0, "", snapshotFiles, logMgr); err != nil {
 					if restoreErr := restoreBackupFile(dailyFinalFile, previousDaily, previousDailyExists); restoreErr != nil {
 						log.Printf("scheduler: restore previous daily incremental after full failure: %v", restoreErr)
 					}
-					if notifyBackupFailed(cfg, emailMgr, projectName, err) {
+					if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
 						markCriticalTaskEmail("backup_daily")
 					}
 					return fmt.Errorf("backup_daily: %w", err)
 				}
 				// Apply retention policy only after successful creation/verification.
-				applyBackupRetention(backupDir, cfg.Server.Backup.Retention, logMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
-				notifyBackupComplete(cfg, emailMgr, projectName, backupFile)
+				applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
+				notifyBackupComplete(currentCfg, emailMgr, projectName, backupFile)
 				return nil
 			},
 		}); err != nil {
@@ -1950,13 +1966,24 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Server.Schedule.Tasks.BackupHourly),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running backup_hourly")
+				currentCfg := config.Get()
+				if currentCfg == nil {
+					currentCfg = cfg
+				}
 
-				if _, pwErr := resolveBackupEncryptionPassword(cfg, false); pwErr != nil {
+				backupPassword, pwErr := resolveBackupEncryptionPassword(currentCfg, false)
+				if pwErr != nil {
 					log.Printf("scheduler: backup_hourly skipped: %v", pwErr)
 					if logMgr != nil {
-						logMgr.WriteAuditEvent("", "backup.skipped_compliance", "backup", "warn", "failure", "", map[string]any{
-							"reason": pwErr.Error(),
-						})
+						if errors.Is(pwErr, config.ErrBackupPasswordUnreadable) {
+							logMgr.WriteAuditEvent("", "backup.password_unreadable", "backup", "error", "failure", "", map[string]any{
+								"reason": "configured backup password cannot be decrypted",
+							})
+						} else {
+							logMgr.WriteAuditEvent("", "backup.skipped_compliance", "backup", "warn", "failure", "", map[string]any{
+								"reason": pwErr.Error(),
+							})
+						}
 					}
 					return nil
 				}
@@ -1965,7 +1992,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if err := os.MkdirAll(backupDir, 0o755); err != nil {
 					return fmt.Errorf("backup_hourly: create dir: %w", err)
 				}
-				if skip, reason := backupDiskSpaceExceeded(backupDir, cfg.Server.Maintenance.Cleanup.DiskThreshold, logMgr); skip {
+				if skip, reason := backupDiskSpaceExceeded(backupDir, currentCfg.Server.Maintenance.Cleanup.DiskThreshold, logMgr); skip {
 					log.Printf("scheduler: backup_hourly skipped: %s", reason)
 					return nil
 				}
@@ -1973,20 +2000,20 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if listErr != nil {
 					return fmt.Errorf("backup_hourly: list full backups: %w", listErr)
 				}
-				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Server.Database.NormalizedDriver()}
-				if len(fulls) == 0 || !backupBaseSupportsIncremental(fulls[0].path, cfg, hourlyLayout) {
+				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Server.Database.NormalizedDriver()}
+				if len(fulls) == 0 || !backupBaseSupportsIncremental(fulls[0].path, currentCfg, hourlyLayout) {
 					log.Println("scheduler: backup_hourly skipped: no compatible full backup exists yet")
 					return nil
 				}
 				backupFile := filepath.Join(backupDir, "ipgaze-hourly.tar.gz")
-				if err := maintenanceBackupAt(cfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, time.Now().UTC(), fulls[0].path, logMgr); err != nil {
-					if notifyBackupFailed(cfg, emailMgr, projectName, err) {
+				if err := maintenanceBackupAt(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, time.Now().UTC(), fulls[0].path, logMgr); err != nil {
+					if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
 						markCriticalTaskEmail("backup_hourly")
 					}
 					return fmt.Errorf("backup_hourly: %w", err)
 				}
-				applyBackupRetention(backupDir, cfg.Server.Backup.Retention, logMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
-				notifyBackupComplete(cfg, emailMgr, projectName, backupFile)
+				applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
+				notifyBackupComplete(currentCfg, emailMgr, projectName, backupFile)
 				return nil
 			},
 		}); err != nil {
@@ -2665,12 +2692,20 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.SetCacheStartupUnavailable(cacheStartupFailed)
 	srv.SetDiskUsageFunc(diskFreeAndUsedPercent)
 	srv.SetMaintenanceCleanup(func() (uint64, error) {
+		currentCfg := config.Get()
+		if currentCfg == nil {
+			currentCfg = cfg
+		}
+		backupPassword, err := config.ResolveBackupEncryptionPassword(currentCfg)
+		if err != nil {
+			return 0, err
+		}
 		return cleanupDiskPressure(
 			dirs.Logs,
 			dirs.Backup,
-			cfg.Server.Maintenance.Cleanup.LogRetentionDays,
-			cfg.Server.Backup.Retention,
-			cfg.Server.Backup.Encryption.EncryptionPassword,
+			currentCfg.Server.Maintenance.Cleanup.LogRetentionDays,
+			currentCfg.Backup.Retention,
+			backupPassword,
 			logMgr,
 			time.Now().UTC(),
 		)
@@ -2770,9 +2805,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// AI.md PART 21: server log warning on startup when backup encryption is
 	// not configured (dismissable after encryption is configured — since this
 	// project has no admin web UI, "dismissable" means the warning stops once
-	// server.yml sets backup.encryption.enabled: true).
-	if !cfg.Server.Backup.Encryption.Enabled {
-		log.Printf("Warning: backup encryption is not configured — backups will be stored unencrypted. Set server.backup.encryption.enabled: true in server.yml to secure backups.")
+	// a backup encryption password is configured in secrets.yml).
+	if !cfg.Backup.Encryption.Enabled {
+		log.Printf("Warning: backup encryption is not configured — backups will be stored unencrypted. Set backup.encryption.password in secrets.yml to secure backups.")
 		if logMgr != nil {
 			logMgr.WriteApp("warn", "backup encryption is not configured", "component", "backup")
 			logMgr.WriteAuditEvent("", "backup.encryption_not_configured", "backup", "warn", "success", "", map[string]any{
@@ -4211,7 +4246,7 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 		cfg.Server.Database.Token,
 		cfg.Server.Pages.Contact.CaptchaSecretKey,
 		cfg.Data.CVE.APIKey,
-		cfg.Server.Backup.Encryption.EncryptionPassword,
+		cfg.Backup.Encryption.Password,
 		cfg.Server.Metrics.Auth.Tokens.Prometheus,
 		cfg.Server.Metrics.Auth.Tokens.Grafana,
 		cfg.Server.Metrics.Auth.Tokens.Loki,
@@ -5062,29 +5097,38 @@ func finishStagedEncryptionKeyRotation(conn *db.Store, cfg *config.AppConfig, ne
 	}
 	oldVersion := cfg.Server.Security.EncryptionKeyVersion
 	oldDNS := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values
+	oldBackupPassword := cfg.Backup.Encryption.Password
 	reencryptedDNS, err := config.ReencryptDNSCredentials(oldDNS, oldKey, newKey)
 	if err != nil {
 		return fmt.Errorf("re-encrypt DNS credentials: %w", err)
 	}
+	reencryptedBackupPassword, err := config.ReencryptBackupEncryptionPassword(oldBackupPassword, oldKey, newKey)
+	if err != nil {
+		return fmt.Errorf("re-encrypt backup password: %w", err)
+	}
 	cfg.Server.Security.EncryptionKey = newKeyB64
 	cfg.Server.Security.EncryptionKeyVersion = version
 	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = reencryptedDNS
+	cfg.Backup.Encryption.Password = reencryptedBackupPassword
 	if err := config.StageEncryptionKeyRotation(newKeyB64, version); err != nil {
 		cfg.Server.Security.EncryptionKey = oldKeyB64
 		cfg.Server.Security.EncryptionKeyVersion = oldVersion
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("stage secrets file: %w", err)
 	}
 	if err := security.RotateEncryptionKeyData(conn, oldKey, newKey, time.Now()); err != nil {
 		cfg.Server.Security.EncryptionKey = oldKeyB64
 		cfg.Server.Security.EncryptionKeyVersion = oldVersion
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("re-encrypt database values: %w", err)
 	}
 	if err := config.ActivateStagedEncryptionKey(); err != nil {
 		cfg.Server.Security.EncryptionKey = oldKeyB64
 		cfg.Server.Security.EncryptionKeyVersion = oldVersion
 		cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = oldDNS
+		cfg.Backup.Encryption.Password = oldBackupPassword
 		return fmt.Errorf("activate staged secrets file: %w", err)
 	}
 	if err := conn.RotateMirrorEncryptionKey(newKey); err != nil {
@@ -5506,7 +5550,12 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 			log.Printf("Backup failed: %v", err)
 			os.Exit(exIoErr)
 		}
-		applyBackupRetention(dirs.Backup, cfg.Server.Backup.Retention, cliLogMgr, cfg.Server.Backup.Encryption.EncryptionPassword)
+		backupPassword, passwordErr := config.ResolveBackupEncryptionPassword(cfg)
+		if passwordErr != nil {
+			log.Printf("Backup retention skipped because the configured backup password cannot be decrypted")
+		} else {
+			applyBackupRetention(dirs.Backup, cfg.Backup.Retention, cliLogMgr, backupPassword)
+		}
 	case "restore":
 		running, runningErr := restoreServiceIsRunning(pidFile, cfg, portFlag)
 		if runningErr != nil {
@@ -7262,9 +7311,9 @@ func backupBaseSupportsIncremental(backupFile string, cfg *config.AppConfig, lay
 	if err != nil {
 		return false
 	}
-	password := ""
-	if cfg != nil {
-		password = cfg.Server.Backup.Encryption.EncryptionPassword
+	password, err := config.ResolveBackupEncryptionPassword(cfg)
+	if err != nil {
+		return false
 	}
 	archive, err := decryptBackupPayload(backupFile, raw, password)
 	if err != nil {

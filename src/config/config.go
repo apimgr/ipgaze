@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -49,7 +50,7 @@ type AppConfig struct {
 	Web                  WebConfig                       `yaml:"web"`
 	Data                 DataConfig                      `yaml:"data"`
 	Log                  LogConfig                       `yaml:"log"`
-	Backup               BackupDirectoryConfig           `yaml:"backup"`
+	Backup               BackupConfig                    `yaml:"backup"`
 	Limit                LimitConfig                     `yaml:"limit"`
 	Cache                CacheConfig                     `yaml:"cache"`
 	GeoIP                GeoIPConfig                     `yaml:"geoip"`
@@ -159,11 +160,6 @@ type DataConfig struct {
 
 // LogConfig contains the log directory selected before logger initialization.
 type LogConfig struct {
-	Dir string `yaml:"dir"`
-}
-
-// BackupDirectoryConfig contains the backup directory selected at startup.
-type BackupDirectoryConfig struct {
 	Dir string `yaml:"dir"`
 }
 
@@ -477,7 +473,6 @@ type ServerConfig struct {
 	Compression   CompressionConfig         `yaml:"compression"`
 	URLDetection  URLDetectionConfig        `yaml:"url_detection"`
 	Notifications ServerNotificationsConfig `yaml:"notifications"`
-	Backup        BackupConfig              `yaml:"backup"`
 	Restore       RestoreConfig             `yaml:"restore"`
 	Compliance    ComplianceConfig          `yaml:"compliance"`
 	CLI           CLIConfig                 `yaml:"cli"`
@@ -2296,14 +2291,10 @@ type CSRFConfig struct {
 
 // BackupEncryptionConfig controls backup encryption settings per AI.md PART 21.
 type BackupEncryptionConfig struct {
-	// Enabled reflects whether an encryption password has been configured.
-	// The password itself is never embedded in the binary at rest — see EncryptionPassword.
-	Enabled bool `yaml:"enabled"`
-	// EncryptionPassword is the AES-256-GCM key source (Argon2id-derived).
-	// May be set in server.yml; never logged or included in backups.
-	EncryptionPassword string `yaml:"encryption_password"`
-	// EncryptionHint is an optional human-readable reminder for the password.
-	EncryptionHint string `yaml:"encryption_hint"`
+	// Enabled is derived from Password and is never read from or written to YAML.
+	Enabled bool `yaml:"-"`
+	// Password is the AES-256-GCM key source (Argon2id-derived), stored in secrets.yml.
+	Password string `yaml:"password"`
 }
 
 // BackupRetentionConfig controls backup retention policy per AI.md PART 21.
@@ -2324,9 +2315,14 @@ type BackupRetentionConfig struct {
 
 // BackupConfig groups backup encryption and retention policy per AI.md PART 21.
 type BackupConfig struct {
+	Dir        string                 `yaml:"dir"`
 	Encryption BackupEncryptionConfig `yaml:"encryption"`
 	Retention  BackupRetentionConfig  `yaml:"retention"`
 }
+
+// ErrBackupPasswordUnreadable reports an encrypted backup password that cannot
+// be decrypted with the configured at-rest encryption key.
+var ErrBackupPasswordUnreadable = errors.New("backup encryption password cannot be decrypted")
 
 // RestoreConfig bounds archive parsing and extraction per AI.md PART 21.
 type RestoreConfig struct {
@@ -2437,8 +2433,9 @@ func DefaultConfig() *AppConfig {
 			Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
 		},
 		Log: LogConfig{Dir: paths.GetDirectories().Logs},
-		Backup: BackupDirectoryConfig{
+		Backup: BackupConfig{
 			Dir: paths.GetDefaultBackupDir(paths.GetDirectories().Data),
+			Retention: BackupRetentionConfig{MaxBackups: 1, MaxTotalSize: "10%"},
 		},
 		Limit: LimitConfig{
 			Read:         RateLimitBucketConfig{Requests: 120, Window: 60},
@@ -2737,18 +2734,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 					},
 				},
 			},
-			Backup: BackupConfig{
-				Encryption: BackupEncryptionConfig{
-					Enabled: false,
-				},
-				Retention: BackupRetentionConfig{
-					MaxBackups:   1,
-					KeepWeekly:   0,
-					KeepMonthly:  0,
-					KeepYearly:   0,
-					MaxTotalSize: "10%",
-				},
-			},
 			Compliance: ComplianceConfig{
 				Enabled: false,
 			},
@@ -2889,9 +2874,14 @@ func loadInitialConfigFromFile(path string, overrides map[string]struct{}, backu
 			configurationMigrationDegraded.Store(true)
 			slog.Error("config: DNS credential migration failed; configuration health degraded", "error", err)
 		}
-		if changedDNS && !configurationMigrationDegraded.Load() && migrationWritable {
+		changedBackupPassword, err := normalizeBackupEncryptionPassword(cfg)
+		if err != nil {
+			configurationMigrationDegraded.Store(true)
+			slog.Error("config: backup encryption password could not be secured", "error", err)
+		}
+		if (changedDNS || changedBackupPassword) && !configurationMigrationDegraded.Load() && migrationWritable {
 			if err := saveConfig(cfg, path); err != nil {
-				return nil, fmt.Errorf("failed to persist encrypted DNS credentials: %w", err)
+				return nil, fmt.Errorf("failed to persist encrypted configuration secrets: %w", err)
 			}
 		}
 		if err := validateOperatorSecurityConfig(cfg); err != nil {
@@ -2933,9 +2923,14 @@ func loadInitialConfigFromFile(path string, overrides map[string]struct{}, backu
 		configurationMigrationDegraded.Store(true)
 		slog.Error("config: DNS credential migration failed; configuration health degraded", "error", err)
 	}
-	if changedDNS && !configurationMigrationDegraded.Load() && migrationWritable {
+	changedBackupPassword, err := normalizeBackupEncryptionPassword(cfg)
+	if err != nil {
+		configurationMigrationDegraded.Store(true)
+		slog.Error("config: backup encryption password could not be secured", "error", err)
+	}
+	if (changedDNS || changedBackupPassword) && !configurationMigrationDegraded.Load() && migrationWritable {
 		if err := saveConfig(cfg, path); err != nil {
-			return nil, fmt.Errorf("failed to persist encrypted DNS credentials: %w", err)
+			return nil, fmt.Errorf("failed to persist encrypted configuration secrets: %w", err)
 		}
 	}
 	if err := validateOperatorSecurityConfig(cfg); err != nil {
@@ -3807,12 +3802,14 @@ func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
 }
 
 func validateConfigValues(cfg *AppConfig, def *AppConfig) {
+	cfg.Backup.Encryption.Enabled = cfg.Backup.Encryption.Password != ""
 	validateDirectoryConfig("data.dir", &cfg.Data.Dir, def.Data.Dir)
 	backupDefaultDataDir := cfg.Data.Dir
 	if cfg.backupDefaultDataDir != "" {
 		backupDefaultDataDir = cfg.backupDefaultDataDir
 	}
 	def.Backup.Dir = paths.GetDefaultBackupDir(backupDefaultDataDir)
+	validateBackupConfig(&cfg.Backup, def.Backup)
 	validateDirectoryConfig("log.dir", &cfg.Log.Dir, def.Log.Dir)
 	validateDirectoryConfig("backup.dir", &cfg.Backup.Dir, def.Backup.Dir)
 	validateDirectoryConfig("cache.dir", &cfg.Cache.Dir, def.Cache.Dir)
@@ -4261,6 +4258,53 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+func validateBackupConfig(value *BackupConfig, defaults BackupConfig) {
+	value.Encryption.Enabled = value.Encryption.Password != ""
+	for _, item := range []struct {
+		key   string
+		value *int
+		def   int
+		min   int
+		max   int
+	}{
+		{"max_backups", &value.Retention.MaxBackups, defaults.Retention.MaxBackups, 1, 365},
+		{"keep_weekly", &value.Retention.KeepWeekly, defaults.Retention.KeepWeekly, 0, 52},
+		{"keep_monthly", &value.Retention.KeepMonthly, defaults.Retention.KeepMonthly, 0, 12},
+		{"keep_yearly", &value.Retention.KeepYearly, defaults.Retention.KeepYearly, 0, 10},
+	} {
+		if *item.value < item.min || *item.value > item.max {
+			warnConfigReplaced("backup.retention."+item.key, *item.value, item.def)
+			*item.value = item.def
+		}
+	}
+	size := strings.TrimSpace(value.Retention.MaxTotalSize)
+	if isFalseyBackupRetentionValue(size) {
+		value.Retention.MaxTotalSize = "0"
+		return
+	}
+	if strings.HasSuffix(size, "%") {
+		percentage, err := strconv.ParseFloat(strings.TrimSuffix(size, "%"), 64)
+		if err == nil && !math.IsNaN(percentage) && !math.IsInf(percentage, 0) && percentage > 0 {
+			value.Retention.MaxTotalSize = size
+			return
+		}
+	} else if _, err := ParseByteSize(size); err == nil {
+		value.Retention.MaxTotalSize = size
+		return
+	}
+	warnConfigReplaced("backup.retention.max_total_size", value.Retention.MaxTotalSize, defaults.Retention.MaxTotalSize)
+	value.Retention.MaxTotalSize = defaults.Retention.MaxTotalSize
+}
+
+func isFalseyBackupRetentionValue(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "0", "false", "no", "none", "disable", "disabled", "off", "nope", "nah", "nay", "negative", "nein", "non", "niet", "iie", "lie", "noway", "never", "deny", "reject", "block", "revoke", "n", "f":
+		return true
+	default:
+		return false
+	}
 }
 
 func validateDirectoryConfig(key string, value *string, fallback string) {
@@ -5468,6 +5512,9 @@ func StageEncryptionKeyRotation(key, version string) error {
 		{key: "server.security.encryption_key", value: key},
 		{key: "server.security.encryption_key_version", value: version},
 	}
+	if current != nil && current.Backup.Encryption.Password != "" {
+		updates = append(updates, yamlPathValue{key: "backup.encryption.password", value: current.Backup.Encryption.Password})
+	}
 	if current != nil && len(current.Server.SSL.LetsEncrypt.DNSCredentials.Values) > 0 {
 		names := make([]string, 0, len(current.Server.SSL.LetsEncrypt.DNSCredentials.Values))
 		for name := range current.Server.SSL.LetsEncrypt.DNSCredentials.Values {
@@ -5717,6 +5764,9 @@ func saveConfig(cfg *AppConfig, path string) error {
 	if _, err := normalizeDNSCredentials(cfg); err != nil {
 		return err
 	}
+	if _, err := normalizeBackupEncryptionPassword(cfg); err != nil {
+		return err
+	}
 	if err := ensureConfigDirectory(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("prepare config directory: %w", err)
 	}
@@ -5736,6 +5786,7 @@ func persistConfigSecrets(cfg *AppConfig, path string) error {
 		{"cache credential", persistCachePasswordSecret},
 		{"connection credentials", persistConnectionURLSecrets},
 		{"DNS credentials", persistDNSCredentialSecrets},
+		{"backup encryption password", persistBackupEncryptionPasswordSecret},
 		{"Loki credentials", persistLokiCredentialSecrets},
 	} {
 		if err := item.fn(cfg, path); err != nil {
@@ -5747,6 +5798,9 @@ func persistConfigSecrets(cfg *AppConfig, path string) error {
 
 func saveInitialConfig(cfg *AppConfig, path string) error {
 	if _, err := normalizeDNSCredentials(cfg); err != nil {
+		return err
+	}
+	if _, err := normalizeBackupEncryptionPassword(cfg); err != nil {
 		return err
 	}
 	if err := ensureConfigDirectory(filepath.Dir(path)); err != nil {
@@ -5835,6 +5889,10 @@ func persistDatabaseTokenSecret(cfg *AppConfig, configFile string) error {
 
 func persistCachePasswordSecret(cfg *AppConfig, configFile string) error {
 	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "cache.password", cfg.Cache.Password)
+}
+
+func persistBackupEncryptionPasswordSecret(cfg *AppConfig, configFile string) error {
+	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "backup.encryption.password", cfg.Backup.Encryption.Password)
 }
 
 func persistConfigSecret(secretPath, key, value string) error {
@@ -5988,7 +6046,8 @@ func isSecretConfigKey(path string) bool {
 	if path == "server.token" || path == "server.security.encryption_key" || path == "server.security.encryption_key_version" ||
 		path == "server.notifications.email.smtp.password" || path == "cache.password" ||
 		path == "server.database.password" || path == "server.database.token" || path == "server.pages.contact.captcha_secret_key" ||
-		path == "server.ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "server.backup.encryption_password" ||
+		path == "server.ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "backup.encryption.password" ||
+		path == "server.backup.encryption_password" || path == "server.backup.encryption.password" || path == "server.backup.encryption.encryption_password" ||
 		path == "server.logs.remote.loki.auth.bearer_token" || path == "server.logs.remote.loki.auth.username" || path == "server.logs.remote.loki.auth.password" {
 		return true
 	}
@@ -6356,6 +6415,88 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 		changed = true
 	}
 	return changed, nil
+}
+
+func normalizeBackupEncryptionPassword(cfg *AppConfig) (bool, error) {
+	if cfg == nil {
+		return false, nil
+	}
+	password := &cfg.Backup.Encryption.Password
+	cfg.Backup.Encryption.Enabled = *password != ""
+	if *password == "" || strings.HasPrefix(*password, "enc:v1:") {
+		return false, nil
+	}
+	keyText := strings.TrimSpace(cfg.Server.Security.EncryptionKey)
+	if keyText == "" {
+		key := make([]byte, 32)
+		if _, err := cryptorand.Read(key); err != nil {
+			return false, fmt.Errorf("generate key for backup password encryption: %w", err)
+		}
+		cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(key)
+		if cfg.Server.Security.EncryptionKeyVersion == "" {
+			cfg.Server.Security.EncryptionKeyVersion = "1"
+		}
+		keyText = cfg.Server.Security.EncryptionKey
+	}
+	key, err := base64.StdEncoding.DecodeString(keyText)
+	if err != nil || len(key) != 32 {
+		return false, errors.New("server.security.encryption_key is invalid for backup password encryption")
+	}
+	ciphertext, err := cryptoutil.EncryptWithSecret(key, []byte(*password), "backup.encryption.password")
+	if err != nil {
+		return false, fmt.Errorf("encrypt backup password: %w", err)
+	}
+	*password = "enc:v1:" + base64.StdEncoding.EncodeToString(ciphertext)
+	return true, nil
+}
+
+// ResolveBackupEncryptionPassword returns the configured backup password in
+// memory, decrypting the secrets.yml representation when necessary.
+func ResolveBackupEncryptionPassword(cfg *AppConfig) (string, error) {
+	if cfg == nil || cfg.Backup.Encryption.Password == "" {
+		return "", nil
+	}
+	value := cfg.Backup.Encryption.Password
+	if !strings.HasPrefix(value, "enc:v1:") {
+		return value, nil
+	}
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.Server.Security.EncryptionKey))
+	if err != nil || len(key) != 32 {
+		return "", fmt.Errorf("%w: server.security.encryption_key is invalid", ErrBackupPasswordUnreadable)
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "enc:v1:"))
+	if err != nil {
+		return "", ErrBackupPasswordUnreadable
+	}
+	plaintext, err := cryptoutil.DecryptWithSecret(key, ciphertext, "backup.encryption.password")
+	if err != nil {
+		return "", ErrBackupPasswordUnreadable
+	}
+	return string(plaintext), nil
+}
+
+// ReencryptBackupEncryptionPassword changes the at-rest key for a configured
+// backup password without exposing its plaintext to callers.
+func ReencryptBackupEncryptionPassword(value string, oldKey, newKey []byte) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(value, "enc:v1:") {
+		return "", errors.New("backup encryption password is not encrypted")
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "enc:v1:"))
+	if err != nil {
+		return "", errors.New("decode encrypted backup password")
+	}
+	plaintext, err := cryptoutil.DecryptWithSecret(oldKey, ciphertext, "backup.encryption.password")
+	if err != nil {
+		return "", errors.New("decrypt backup password for key rotation")
+	}
+	ciphertext, err = cryptoutil.EncryptWithSecret(newKey, plaintext, "backup.encryption.password")
+	if err != nil {
+		return "", fmt.Errorf("re-encrypt backup password: %w", err)
+	}
+	return "enc:v1:" + base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
 func validDNSProviderID(provider string) bool {
@@ -6844,7 +6985,7 @@ server:
 %s
 
   # EncryptionKey is the base64-encoded 32-byte AES-256-GCM key used to encrypt
-  # sensitive at-rest data (e.g. DNS-01 provider credentials), per AI.md PART 11.
+  # sensitive at-rest data (e.g. DNS-01 credentials and the backup password), per AI.md PART 11.
   security:
     encryption_key: "%s"
     reports:
@@ -6955,16 +7096,6 @@ server:
         update_failed: %t
         update_staged: %t
 
-  backup:
-    encryption:
-      enabled: %t
-    retention:
-      max_backups: %d
-      keep_weekly: %d
-      keep_monthly: %d
-      keep_yearly: %d
-      max_total_size: "%s"
-
   compliance:
     enabled: %t
     gdpr: %t
@@ -7030,6 +7161,12 @@ log:
 
 backup:
   dir: %q
+  retention:
+    max_backups: %d
+    keep_weekly: %d
+    keep_monthly: %d
+    keep_yearly: %d
+    max_total_size: %q
 
 cache:
   dir: %q
@@ -7415,12 +7552,6 @@ proxy:
 		cfg.Server.Notifications.Email.Events.UpdateInstalled,
 		cfg.Server.Notifications.Email.Events.UpdateFailed,
 		cfg.Server.Notifications.Email.Events.UpdateStaged,
-		cfg.Server.Backup.Encryption.Enabled,
-		cfg.Server.Backup.Retention.MaxBackups,
-		cfg.Server.Backup.Retention.KeepWeekly,
-		cfg.Server.Backup.Retention.KeepMonthly,
-		cfg.Server.Backup.Retention.KeepYearly,
-		cfg.Server.Backup.Retention.MaxTotalSize,
 		cfg.Server.Compliance.Enabled,
 		cfg.Server.Compliance.GDPR,
 		cfg.Server.Compliance.CCPA,
@@ -7468,6 +7599,11 @@ proxy:
 		cfg.Server.Pages.Help.MCP,
 		cfg.Log.Dir,
 		cfg.Backup.Dir,
+		cfg.Backup.Retention.MaxBackups,
+		cfg.Backup.Retention.KeepWeekly,
+		cfg.Backup.Retention.KeepMonthly,
+		cfg.Backup.Retention.KeepYearly,
+		cfg.Backup.Retention.MaxTotalSize,
 		cfg.Cache.Dir,
 		cfg.Cache.Type,
 		cfg.Cache.URL,
@@ -8038,6 +8174,9 @@ func (c *AppConfig) Sanitized() AppConfig {
 	}
 	if sanitized.Server.Security.PreviousEncryptionKey != "" {
 		sanitized.Server.Security.PreviousEncryptionKey = "xxxxx"
+	}
+	if sanitized.Backup.Encryption.Password != "" {
+		sanitized.Backup.Encryption.Password = "xxxxx"
 	}
 	if sanitized.Server.Pages.Contact.CaptchaSecretKey != "" {
 		sanitized.Server.Pages.Contact.CaptchaSecretKey = "xxxxx"
