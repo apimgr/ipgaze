@@ -133,7 +133,7 @@ Health endpoints are the exception and return the bare health document.
 | `POST https://ifcfg.us/api/v1/server/reports/{name}` | Submit browser reports to `csp`, `nel`, or `default`; deprecation, intervention, crash, and other default-group report types use `default` |
 | `GET https://ifcfg.us/api/v1/cli/binaries/{filename}` | Download a published CLI binary; optional bearer auth follows `cli.binary_download.require_auth` |
 | `GET https://ifcfg.us/api/v1/server/swagger` | OpenAPI document |
-| `GET` or `POST https://ifcfg.us/api/v1/server/graphql` | GraphQL endpoint |
+| `GET` or `POST https://ifcfg.us/api/v1/server/graphql` | GraphQL endpoint; GET accepts queries only, while POST accepts queries and mutations |
 | `POST https://ifcfg.us/api/v1/server/mcp` | MCP Streamable HTTP endpoint |
 
 The `{id}` path value and `id` fields in token responses are opaque UUIDs. The database integer key stays private.

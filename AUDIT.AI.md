@@ -72,6 +72,17 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
 - PART 27: GitLab build outputs use explicit paths, GitLab cache paths follow
   the required workspace-local `.ci-tmp` layout, and generated CI output is
   cleaned after the job.
+- PART 14: GraphQL GET requests were rewritten as POST without rejecting
+  mutations. GET now rejects mutation operations with 405, and has regression
+  coverage.
+- PART 11: the `security_thanks` schema included an undocumented `handle`
+  column. The schema and insert now match the canonical table definition.
+- PART 30: optional locale time-format entries could panic when malformed.
+  Embedded-locale validation now reports non-string values as errors.
+- Pass 2: security maintenance ignored report lookup errors before status
+  updates and notifications. Both lookups now log failures and stop the action.
+- Pass 2: scheduler lock acquisition ignored `RowsAffected` and lock-release
+  errors. Both errors are now logged and prevent task startup.
 
 ## Remaining work
 
@@ -79,8 +90,6 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
   comparison; tracked in `TODO.AI.md`.
 - Finish the line-by-line PARTS 6–15 behavior comparison; tracked in
   `TODO.AI.md`.
-- Finish the PART 17 operator notification recipient, default, template, and
-  lifecycle/deduplication review; tracked in `TODO.AI.md`.
 
 ## Verification
 

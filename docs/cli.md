@@ -31,7 +31,7 @@ ipgaze [flags]
 | `--maintenance security list [--status <status>]` | List report IDs and non-identifying triage metadata |
 | `--maintenance security show <tracking-id>` | Show non-identifying metadata for one report |
 | `--maintenance security export <tracking-id> [--output FILE]` | Export only the stored encrypted notification payload; default file permissions are `0600`, and `--output -` writes the ciphertext to stdout |
-| `--maintenance security update <tracking-id> [--status <status>] [--disclosure-date YYYY-MM-DD] [--comment <text>]` | Update researcher-visible triage status, disclosure date, and comment |
+| `--maintenance security update <tracking-id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]` | Update report status, researcher-visible comment, expected disclosure date, severity, or CVE assignment |
 | `--maintenance token list\|revoke` | List or revoke issued API tokens by prefix (operator authorization required) |
 | `--maintenance data export --owner <prefix> [--output FILE]` | Write the owner's JSON data export (`0600` by default; `--output -` writes to stdout) |
 | `--maintenance data delete --owner <prefix> [--yes]` | Delete that owner's tokens and data in one transaction; confirmation requires the owner ID unless `--yes` is supplied |

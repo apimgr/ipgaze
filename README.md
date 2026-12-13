@@ -225,7 +225,7 @@ origin, and it omits the main URL when host resolution fails.
 | `--maintenance security list [--status <status>]` | List non-identifying security report triage metadata |
 | `--maintenance security show <tracking-id>` | Show non-identifying metadata for one report |
 | `--maintenance security export <tracking-id> [--output FILE]` | Export the encrypted notification payload without decrypting report content |
-| `--maintenance security update <tracking-id> [--status <status>] [--disclosure-date YYYY-MM-DD] [--comment <text>]` | Update a report's researcher-visible status and comment |
+| `--maintenance security update <tracking-id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]` | Update report status, researcher-visible comment, expected disclosure date, severity, or CVE assignment |
 | `--maintenance token list\|revoke` | List or revoke issued API tokens (operator authorization required) |
 | `--maintenance data export --owner <prefix> [--output FILE]` | Export one owner's data as JSON (`0600` by default) |
 | `--maintenance data delete --owner <prefix> [--yes]` | Delete one owner's data and tokens; type the owner ID to confirm unless `--yes` is supplied |

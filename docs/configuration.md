@@ -656,7 +656,7 @@ cache:
   password: ""
   db: 0
   tls: false
-  tls_skip_verify: false
+  tls_skip_verify: true
   pool_size: 10
   min_idle: 2
   timeout: "5s"
@@ -1657,11 +1657,33 @@ separately in [Migration](#migration), not as current settings.
 | `branding.description` | `""` | Longer description for SEO/about |
 | `branding.favicon` | `""` | https URL, data |
 | `branding.logo` | `""` | https URL, data |
-| `branding.content.about_format` | `md` | md (default), html or txt |
-| `branding.content.about_body_default` | `Run by the Example team.` | One string for every language, or a map from language code to string with an optional `default` key |
-| `branding.content.about_body_fr` | `Géré par l'équipe Example.` | About page text, French |
-| `branding.content.footer_format` | `html` | `html` or `markdown` |
-| `branding.content.footer_body` | `'<p>Powered by <strong>Example</str...` | Footer content |
+| `branding.content.header_format` | `html` | Header content is HTML only |
+| `branding.content.header_body` | `"<span>Example</span>"` | Optional HTML appended after the public header actions |
+| `branding.content.about_format` | `md` | `md` (default), `html` or `txt` |
+| `branding.content.about_body_default` | `Run by the Example team.` | About content for every language; use a language map with an optional `default` entry when needed |
+| `branding.content.about_body_fr` | `Géré par l'équipe Example.` | French About content; language-specific entries override the default |
+| `branding.content.privacy_format` | `md` | `md` (default), `html` or `txt` |
+| `branding.content.privacy_body_default` | unset | Content appended to the built-in privacy page |
+| `branding.content.terms_format` | `md` | `md` (default), `html` or `txt` |
+| `branding.content.terms_body_default` | unset | Content that replaces the built-in terms page |
+| `branding.content.footer_format` | `html` | Footer content is HTML only |
+| `branding.content.footer_body` | `'<p>Powered by <strong>Example</strong></p>'` | Optional HTML rendered before the built-in footer rows |
+
+```yaml
+branding:
+  content:
+    about_format: md
+    about_body_default: |
+      Run by the Example team.
+    about_body_fr: |
+      Géré par l'équipe Example.
+    footer_format: html
+    footer_body: '<p>Powered by <strong>Example</strong></p>'
+```
+
+Body language maps select the request language, then `default`, then built-in
+content. Every body is sanitized before rendering; a missing or invalid entry
+uses the built-in content. Header and footer accept HTML only.
 
 #### `seo.*`: SEO
 
