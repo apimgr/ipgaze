@@ -1174,7 +1174,7 @@ separately in [Migration](#migration), not as current settings.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
+| `db.driver` | `sqlite` | `sqlite` or `libsql`; empty keeps the SQLite default. This project defines no other database driver |
 | `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
 | `db.token` | `""` | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
 | `db.cache.path` | `{data_dir}/db/cache.db` | Local SQLite mirror file kept beside a remote primary database |
@@ -1739,7 +1739,7 @@ empty an explicit meaning. These are the current keys whose definitions do so:
 | `server.port` | `{random}` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
 | `server.baseurl` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
 | `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
-| `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
+| `db.driver` | `sqlite` | `sqlite` or `libsql`; empty keeps the SQLite default. This project defines no other database driver |
 | `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
 | `log.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
 | `log.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
