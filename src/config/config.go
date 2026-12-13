@@ -48,6 +48,7 @@ type AppConfig struct {
 	Server          ServerConfig                    `yaml:"server"`
 	Web             WebConfig                       `yaml:"web"`
 	Data            DataConfig                      `yaml:"data"`
+	Log             LogConfig                       `yaml:"log"`
 	Cache           CacheConfig                     `yaml:"cache"`
 	GeoIP           GeoIPConfig                     `yaml:"geoip"`
 	Proxy           TrustedProxiesConfig            `yaml:"proxy"`
@@ -148,8 +149,14 @@ type OutputConfig struct {
 // "Default Data Sources (Non-GeoIP)". GeoIP and blocklist sources live
 // under geoip / server.security.blocklists respectively.
 type DataConfig struct {
+	Dir   string          `yaml:"dir"`
 	CVE   CVEDataConfig   `yaml:"cve"`
 	Trivy TrivyDataConfig `yaml:"trivy"`
+}
+
+// LogConfig contains the log directory selected before logger initialization.
+type LogConfig struct {
+	Dir string `yaml:"dir"`
 }
 
 // CVEDataConfig configures the CVE (NVD) feed per AI.md PART 20.
@@ -2427,6 +2434,7 @@ func DefaultConfig() *AppConfig {
 			UnknownBehavior: "allow", TorBehavior: "allow",
 			Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
 		},
+		Log: LogConfig{Dir: paths.GetDirectories().Logs},
 		Cache: CacheConfig{
 			Dir:           paths.GetDirectories().Cache,
 			Type:          "memory",
@@ -2787,6 +2795,7 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			LLMs:    LLMsConfig{IncludeEndpoints: true},
 		},
 		Data: DataConfig{
+			Dir: paths.GetDirectories().Data,
 			CVE: CVEDataConfig{
 				Source:      "https://services.nvd.nist.gov/rest/json/cves/2.0",
 				FilterByCPE: false,
@@ -3781,13 +3790,9 @@ func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
 
 func validateConfigValues(cfg *AppConfig) {
 	def := DefaultConfig()
-	cacheDir, cacheDirErr := paths.SafeDirPath(cfg.Cache.Dir)
-	if cacheDirErr != nil {
-		warnConfigReplaced("cache.dir", cfg.Cache.Dir, def.Cache.Dir)
-		cfg.Cache.Dir = def.Cache.Dir
-	} else {
-		cfg.Cache.Dir = cacheDir
-	}
+	validateDirectoryConfig("data.dir", &cfg.Data.Dir, def.Data.Dir)
+	validateDirectoryConfig("log.dir", &cfg.Log.Dir, def.Log.Dir)
+	validateDirectoryConfig("cache.dir", &cfg.Cache.Dir, def.Cache.Dir)
 	if port := strings.TrimSpace(cfg.Server.Port); port != "" && !validServerPortSpec(port) {
 		warnConfigReplaced("server.port", cfg.Server.Port, def.Server.Port)
 		cfg.Server.Port = def.Server.Port
@@ -4233,6 +4238,16 @@ func validateConfigValues(cfg *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+func validateDirectoryConfig(key string, value *string, fallback string) {
+	cleaned, err := paths.SafeDirPath(*value)
+	if err != nil {
+		warnConfigReplaced(key, *value, fallback)
+		*value = fallback
+		return
+	}
+	*value = cleaned
 }
 
 func validServerPortSpec(value string) bool {
@@ -7016,6 +7031,9 @@ server:
       content: ""
       mcp: %q
 
+log:
+  dir: %q
+
 cache:
   dir: %q
   type: "%s"
@@ -7129,6 +7147,7 @@ web:
     rate_limit_per_ip_burst: %d
 
 data:
+  dir: %q
   cve:
     # NVD (NIST National Vulnerability Database) CVE API 2.0 endpoint
     source: "%s"
@@ -7468,6 +7487,7 @@ proxy:
 		cfg.Server.Pages.Contact.Antispam.ReviewMaxSeconds,
 		cfg.Server.Pages.Contact.Antispam.DuplicateWindowHours,
 		cfg.Server.Pages.Help.MCP,
+		cfg.Log.Dir,
 		cfg.Cache.Dir,
 		cfg.Cache.Type,
 		cfg.Cache.URL,
@@ -7542,6 +7562,7 @@ proxy:
 		cfg.Web.Headers.NEL.SampleRate,
 		cfg.Web.Reports.RateLimitPerMinute,
 		cfg.Web.Reports.RateLimitPerIPBurst,
+		cfg.Data.Dir,
 		cfg.Data.CVE.Source,
 		cfg.Data.CVE.FilterByCPE,
 		cfg.Data.Trivy.Enabled,
@@ -7744,10 +7765,25 @@ func PeekServerPort(path string) (string, error) {
 	return "", nil
 }
 
+// PeekDataDir reads only data.dir from the base config and ordered drop-ins.
+func PeekDataDir(path string) (string, bool, error) {
+	return peekDirectoryConfig(path, "data")
+}
+
+// PeekLogDir reads only log.dir from the base config and ordered drop-ins.
+func PeekLogDir(path string) (string, bool, error) {
+	return peekDirectoryConfig(path, "log")
+}
+
 // PeekCacheDir reads only cache.dir from the base config and ordered drop-ins.
-// Invalid documents or values do not override the lower layer.
 func PeekCacheDir(path string) (string, bool, error) {
-	var cacheDir string
+	return peekDirectoryConfig(path, "cache")
+}
+
+// Invalid documents, duplicate keys, and invalid directory values do not
+// override the lower configuration layer.
+func peekDirectoryConfig(path, section string) (string, bool, error) {
+	var directory string
 	found := false
 	files := []string{path}
 	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
@@ -7772,14 +7808,14 @@ func PeekCacheDir(path string) (string, bool, error) {
 			continue
 		}
 		var cache *yaml.Node
-		cacheMatches := 0
+		sectionMatches := 0
 		for i := 0; i+1 < len(root.Content); i += 2 {
-			if root.Content[i].Value == "cache" {
-				cacheMatches++
+			if root.Content[i].Value == section {
+				sectionMatches++
 				cache = root.Content[i+1]
 			}
 		}
-		if cacheMatches != 1 || cache == nil || cache.Kind != yaml.MappingNode {
+		if sectionMatches != 1 || cache == nil || cache.Kind != yaml.MappingNode {
 			continue
 		}
 		var value *yaml.Node
@@ -7797,10 +7833,10 @@ func PeekCacheDir(path string) (string, bool, error) {
 		if pathErr != nil {
 			continue
 		}
-		cacheDir = candidate
+		directory = candidate
 		found = true
 	}
-	return cacheDir, found, nil
+	return directory, found, nil
 }
 
 // PeekServerPIDFile reads only server.pidfile from the base config and ordered

@@ -142,6 +142,62 @@ func TestConfiguredDirectoriesUsesCacheDirConfigFallback(t *testing.T) {
 	}
 }
 
+func TestConfiguredDirectoriesUsesDataAndLogDirConfigFallback(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config")
+	dataPath := filepath.Join(root, "configured-data")
+	logPath := filepath.Join(root, "configured-log")
+	if err := os.MkdirAll(configPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configContent := "data:\n  dir: " + dataPath + "\nlog:\n  dir: " + logPath + "\n"
+	if err := os.WriteFile(filepath.Join(configPath, "server.yml"), []byte(configContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flagRefs := []**string{&configDirFlag, &dataDir, &logDirFlag, &cacheDirFlag, &backupDirFlag, &pidFileFlag}
+	oldPointers := make([]*string, len(flagRefs))
+	for index, ref := range flagRefs {
+		oldPointers[index] = *ref
+		*ref = new(string)
+	}
+	*configDirFlag = configPath
+	t.Cleanup(func() {
+		for index, ref := range flagRefs {
+			*ref = oldPointers[index]
+		}
+	})
+	for _, name := range []string{"CONFIG_DIR", "DATA_DIR", "LOG_DIR", "CACHE_DIR", "BACKUP_DIR", "DATABASE_DIR", "PID_FILE"} {
+		t.Setenv(name, "")
+	}
+
+	dirs, err := configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories: %v", err)
+	}
+	if dirs.Data != dataPath || dirs.Logs != logPath {
+		t.Fatalf("configured paths = data %q, log %q; want %q, %q", dirs.Data, dirs.Logs, dataPath, logPath)
+	}
+	*dataDir = filepath.Join(root, "flag-data")
+	*logDirFlag = filepath.Join(root, "flag-log")
+	dirs, err = configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories with flags: %v", err)
+	}
+	if dirs.Data != *dataDir || dirs.Logs != *logDirFlag {
+		t.Fatalf("flag paths = data %q, log %q", dirs.Data, dirs.Logs)
+	}
+	*dataDir, *logDirFlag = "", ""
+	t.Setenv("DATA_DIR", filepath.Join(root, "env-data"))
+	t.Setenv("LOG_DIR", filepath.Join(root, "env-log"))
+	dirs, err = configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories with environment: %v", err)
+	}
+	if dirs.Data != os.Getenv("DATA_DIR") || dirs.Logs != os.Getenv("LOG_DIR") {
+		t.Fatalf("environment paths = data %q, log %q", dirs.Data, dirs.Logs)
+	}
+}
+
 func TestShadowedConfigPathsIncludesEnvironmentAndCLIValues(t *testing.T) {
 	oldPort := port
 	port = new(string)
@@ -171,6 +227,26 @@ func TestCacheDirectoryOverridesShadowConfiguredValue(t *testing.T) {
 	t.Setenv("CACHE_DIR", "/env/cache")
 	if !containsConfigPath(shadowedConfigPaths(), "cache.dir") {
 		t.Fatal("CACHE_DIR did not shadow cache.dir")
+	}
+}
+
+func TestDataAndLogDirectoryOverridesShadowConfiguredValues(t *testing.T) {
+	oldData, oldLog := dataDir, logDirFlag
+	dataDir, logDirFlag = new(string), new(string)
+	t.Cleanup(func() { dataDir, logDirFlag = oldData, oldLog })
+	t.Setenv("DATA_DIR", "")
+	t.Setenv("LOG_DIR", "")
+	*dataDir, *logDirFlag = "/flag/data", "/flag/log"
+	shadowed := shadowedConfigPathsForFlags(map[string]bool{"data": true, "log": true})
+	if !containsConfigPath(shadowed, "data.dir") || !containsConfigPath(shadowed, "log.dir") {
+		t.Fatal("directory flags did not shadow data.dir and log.dir")
+	}
+	*dataDir, *logDirFlag = "", ""
+	t.Setenv("DATA_DIR", "/env/data")
+	t.Setenv("LOG_DIR", "/env/log")
+	shadowed = shadowedConfigPaths()
+	if !containsConfigPath(shadowed, "data.dir") || !containsConfigPath(shadowed, "log.dir") {
+		t.Fatal("directory environment variables did not shadow data.dir and log.dir")
 	}
 }
 

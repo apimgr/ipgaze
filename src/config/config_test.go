@@ -1093,6 +1093,9 @@ func TestDefaultConfig_CacheDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	c := cfg.Cache
 
+	if cfg.Data.Dir == "" || cfg.Log.Dir == "" {
+		t.Fatalf("directory defaults are empty: data=%q log=%q", cfg.Data.Dir, cfg.Log.Dir)
+	}
 	if c.Dir == "" {
 		t.Error("Cache.Dir is empty")
 	}
@@ -1850,6 +1853,63 @@ func TestPeekCacheDirMergesDropInsAndFallsThroughInvalidValues(t *testing.T) {
 	}
 }
 
+func TestPeekDataAndLogDirsMergeDropInsAndFallThroughInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	base := "data:\n  dir: /lower/data\nlog:\n  dir: /lower/log\n"
+	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	invalid := "data:\n  dir: ../escape\nlog:\n  dir: ../escape\n"
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-invalid.yml"), []byte(invalid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := PeekDataDir(path); err != nil || !found || got != "/lower/data" {
+		t.Fatalf("PeekDataDir after invalid override = (%q, %t, %v), want lower value", got, found, err)
+	}
+	if got, found, err := PeekLogDir(path); err != nil || !found || got != "/lower/log" {
+		t.Fatalf("PeekLogDir after invalid override = (%q, %t, %v), want lower value", got, found, err)
+	}
+	valid := "data:\n  dir: /upper/data\nlog:\n  dir: /upper/log\n"
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-valid.yml"), []byte(valid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := PeekDataDir(path); err != nil || !found || got != "/upper/data" {
+		t.Fatalf("PeekDataDir after valid override = (%q, %t, %v), want upper value", got, found, err)
+	}
+	if got, found, err := PeekLogDir(path); err != nil || !found || got != "/upper/log" {
+		t.Fatalf("PeekLogDir after valid override = (%q, %t, %v), want upper value", got, found, err)
+	}
+}
+
+func TestLoadConfigInvalidDataAndLogDirsFallBackToLowerLayer(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	base := "data:\n  dir: /lower/data\nlog:\n  dir: /lower/log\n"
+	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	invalid := "data:\n  dir: ../escape\nlog:\n  dir: ../escape\n"
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-invalid.yml"), []byte(invalid), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	if cfg.Data.Dir != "/lower/data" || cfg.Log.Dir != "/lower/log" {
+		t.Fatalf("merged dirs = data %q, log %q; want lower-layer values", cfg.Data.Dir, cfg.Log.Dir)
+	}
+}
+
 func TestValidateConfigCacheDirFallsBackFromInvalidValue(t *testing.T) {
 	cfg := DefaultConfig()
 	want := cfg.Cache.Dir
@@ -1857,6 +1917,17 @@ func TestValidateConfigCacheDirFallsBackFromInvalidValue(t *testing.T) {
 	validateConfig(cfg)
 	if cfg.Cache.Dir != want {
 		t.Fatalf("invalid cache.dir = %q, want default %q", cfg.Cache.Dir, want)
+	}
+}
+
+func TestValidateConfigDataAndLogDirsFallBackFromInvalidValues(t *testing.T) {
+	cfg := DefaultConfig()
+	wantData, wantLog := cfg.Data.Dir, cfg.Log.Dir
+	cfg.Data.Dir = "../escape"
+	cfg.Log.Dir = "../escape"
+	validateConfig(cfg)
+	if cfg.Data.Dir != wantData || cfg.Log.Dir != wantLog {
+		t.Fatalf("invalid directory values = (%q, %q), want defaults (%q, %q)", cfg.Data.Dir, cfg.Log.Dir, wantData, wantLog)
 	}
 }
 
@@ -3548,8 +3619,10 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"trivy:",
 		"    enabled: false\n    # OCI image reference; the layer media type is validated before use\n    source: \"ghcr.io/aquasecurity/trivy-db:2\"",
 		"tor:",
+		"\nlog:\n  dir: \"" + cfg.Log.Dir + "\"",
 		"cache:",
 		"\ncache:\n  dir: \"" + cfg.Cache.Dir + "\"\n  type: \"memory\"",
+		"\ndata:\n  dir: \"" + cfg.Data.Dir + "\"",
 		"branding:",
 		"title_separator: \" - \"",
 		"antispam:",

@@ -155,6 +155,14 @@ func shadowedConfigPaths() []string {
 
 func shadowedConfigPathsForFlags(flagSet map[string]bool) []string {
 	paths := make(map[string]struct{})
+	if strings.TrimSpace(os.Getenv("DATA_DIR")) != "" ||
+		(flagSet["data"] && dataDir != nil && strings.TrimSpace(*dataDir) != "") {
+		paths["data.dir"] = struct{}{}
+	}
+	if strings.TrimSpace(os.Getenv("LOG_DIR")) != "" ||
+		(flagSet["log"] && logDirFlag != nil && strings.TrimSpace(*logDirFlag) != "") {
+		paths["log.dir"] = struct{}{}
+	}
 	if strings.TrimSpace(os.Getenv("CACHE_DIR")) != "" ||
 		(flagSet["cache"] && cacheDirFlag != nil && strings.TrimSpace(*cacheDirFlag) != "") {
 		paths["cache.dir"] = struct{}{}
@@ -319,7 +327,18 @@ func configuredDirectories() (paths.Directories, error) {
 		return fallback
 	}
 	dirs.Config = selectPath(flagValue(configDirFlag), "CONFIG_DIR", dirs.Config)
-	dirs.Data = selectPath(flagValue(dataDir), "DATA_DIR", dirs.Data)
+	dataOverride := selectPath(flagValue(dataDir), "DATA_DIR", "")
+	if dataOverride != "" {
+		dirs.Data = dataOverride
+	} else {
+		configuredDataDir, found, peekErr := config.PeekDataDir(filepath.Join(dirs.Config, "server.yml"))
+		if peekErr != nil {
+			return paths.Directories{}, fmt.Errorf("read data.dir configuration: %w", peekErr)
+		}
+		if found {
+			dirs.Data = configuredDataDir
+		}
+	}
 	cacheOverride := selectPath(flagValue(cacheDirFlag), "CACHE_DIR", "")
 	if cacheOverride != "" {
 		dirs.Cache = cacheOverride
@@ -332,7 +351,18 @@ func configuredDirectories() (paths.Directories, error) {
 			dirs.Cache = cacheDir
 		}
 	}
-	dirs.Logs = selectPath(flagValue(logDirFlag), "LOG_DIR", dirs.Logs)
+	logOverride := selectPath(flagValue(logDirFlag), "LOG_DIR", "")
+	if logOverride != "" {
+		dirs.Logs = logOverride
+	} else {
+		configuredLogDir, found, peekErr := config.PeekLogDir(filepath.Join(dirs.Config, "server.yml"))
+		if peekErr != nil {
+			return paths.Directories{}, fmt.Errorf("read log.dir configuration: %w", peekErr)
+		}
+		if found {
+			dirs.Logs = configuredLogDir
+		}
+	}
 	dirs.Backup = paths.GetBackupDir(flagValue(backupDirFlag), dirs.Data)
 	dirs.PID = resolvePIDFilePath(flagValue(pidFileFlag), dirs.PID)
 	dirs.SSL = filepath.Join(dirs.Config, "ssl")

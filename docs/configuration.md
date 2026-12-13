@@ -252,10 +252,10 @@ exception.
 
 ### Directory Variables
 
-Directory variables apply on every start. For the cache directory, precedence
-is `--cache`, then `CACHE_DIR`, then `cache.dir`, then the platform default.
-`config.dir` is not configurable in the file because it locates `server.yml`
-itself.
+Directory variables apply on every start. For data, log, and cache directories,
+precedence is the matching flag, then environment variable, then the matching
+`data.dir`, `log.dir`, or `cache.dir` key, then the platform default. `config.dir`
+is not used to locate `server.yml`; `--config` and `CONFIG_DIR` do that.
 
 | Variable | Flag | Description |
 |----------|------|-------------|
