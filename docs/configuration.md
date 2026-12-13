@@ -252,8 +252,10 @@ exception.
 
 ### Directory Variables
 
-Directory variables apply on every start. Precedence is the corresponding
-command-line flag, then the environment variable, then the platform default.
+Directory variables apply on every start. For the cache directory, precedence
+is `--cache`, then `CACHE_DIR`, then `cache.dir`, then the platform default.
+`config.dir` is not configurable in the file because it locates `server.yml`
+itself.
 
 | Variable | Flag | Description |
 |----------|------|-------------|
@@ -630,6 +632,7 @@ Response/lookup caching is configured under `cache`:
 
 ```yaml
 cache:
+  dir: /var/cache/ipgaze
   # type: none, memory (default), valkey, or redis
   type: memory
   url: ""
@@ -648,7 +651,8 @@ cache:
 ```
 
 Set `type: none` to disable caching entirely. The supported remote backends are
-Valkey and Redis.
+Valkey and Redis. `cache.dir` selects the cache directory when neither
+`--cache` nor `CACHE_DIR` is set.
 
 ## Rate Limiting
 
