@@ -41,6 +41,20 @@ rules for the same set.
    direction and plural categories together. Update this table, the README
    language list, and the stated language count in the same change.
 
+## Date and time formats
+
+Every locale defines `format.date`, `format.time`, and `format.datetime` as Go
+reference-time layouts. Keep these values appropriate for the locale; they are
+format metadata, not translated messages. `format.am`, `format.pm`, and
+`format.digits` are optional. When `format.digits` is present, it contains the
+locale's ten digits in order from zero through nine.
+
+Server pages format timestamps in the configured `TZ` zone (default
+`America/New_York`); requests through the Tor hidden service use UTC. The CLI
+and TUI use `TZ` when set, otherwise the operating system's local zone.
+Date-only API values and machine-readable timestamps retain their documented
+ISO 8601 or RFC 3339 formats.
+
 AI-assisted and machine translations are welcome as best-effort contributions;
 they do not need to wait for native-speaker review before merging. Human
 reviewers are welcome to correct wording at any time. Keep a consistent,

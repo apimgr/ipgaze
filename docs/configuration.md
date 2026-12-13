@@ -1708,7 +1708,7 @@ separately in [Migration](#migration), not as current settings.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `i18n.default_language` | `en` | Language used when the visitor has no preference |
-| `i18n.available_languages` | `[en, es, fr, de, it, ar]` | Languages offered in the language picker |
+| `i18n.available_languages` | `[en, es, fr, de, it, zh, ar, ja]` | Languages offered in the language picker |
 
 #### `debug.*`: Debug
 

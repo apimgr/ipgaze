@@ -13,6 +13,8 @@
 - Cover SSR, no-JS, and full-JS browser flows as defined; keep E2E separate from the commit gate.
 - Build documentation with the specified MkDocs/ReadTheDocs setup and verify links, configuration keys, routes, and operator behavior against AI.md.
 - Keep locale key sets and interpolation variables identical and test fallback behavior.
+- Require `format.date`, `format.time`, and `format.datetime` in every locale; test localized digits, day periods, explicit zones, and UTC timestamps for Tor requests.
+- Keep JavaScript `i18nStr` data keys matched to server-rendered `data-i18n-*` attributes.
 - Run direct tests and linters through the session test/lint gate.
 
 ## KEY DECISIONS
