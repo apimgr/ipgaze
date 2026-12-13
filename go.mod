@@ -4,7 +4,6 @@ go 1.27.5
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
-	github.com/bradfitz/gomemcache v0.0.0-20260422231931-4d751bb6e37c
 	github.com/charmbracelet/bubbles v1.0.0
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0

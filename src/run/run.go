@@ -2087,13 +2087,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	r := geoMgr.Reader()
 	// Initialize the cache backend from the persisted configuration.
-	appCache, cacheErr := cache.NewCache(cfg.Server.Cache)
+	appCache, cacheErr := cache.NewCache(cfg.Cache)
 	cacheStartupFailed := cacheErr != nil
 	if cacheErr != nil {
-		if cfg.Server.Cache.URL != "" {
-			log.Printf("warn: server.cache.url: cache backend initialization failed; using memory fallback")
+		if cfg.Cache.URL != "" {
+			log.Printf("warn: cache.url: cache backend initialization failed; using memory fallback")
 		} else {
-			log.Printf("warn: server.cache: cache backend initialization failed; using memory fallback")
+			log.Printf("warn: cache: cache backend initialization failed; using memory fallback")
 		}
 		appCache, _ = cache.NewCache(config.CacheConfig{Type: "memory"})
 	}
@@ -2898,14 +2898,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				break
 			}
 		}
-		if slicesContainPrefix(changed, "server.cache.") {
-			newCache, err := cache.NewCache(newCfg.Server.Cache)
+		if slicesContainPrefix(changed, "cache.") {
+			newCache, err := cache.NewCache(newCfg.Cache)
 			cacheUnavailable := err != nil
 			if err != nil {
-				if newCfg.Server.Cache.URL != "" {
-					log.Printf("warn: server.cache.url: cache backend initialization failed during reload; using memory fallback")
+				if newCfg.Cache.URL != "" {
+					log.Printf("warn: cache.url: cache backend initialization failed during reload; using memory fallback")
 				} else {
-					log.Printf("warn: server.cache: cache backend initialization failed during reload; using memory fallback")
+					log.Printf("warn: cache: cache backend initialization failed during reload; using memory fallback")
 				}
 				newCache, err = cache.NewCache(config.CacheConfig{Type: "memory"})
 				if err != nil {
@@ -2917,7 +2917,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			srv.RefreshCacheRateLimitCounter()
 			srv.SetCacheStartupUnavailable(cacheUnavailable)
-			log.Println("server.cache: configuration reloaded")
+			log.Println("cache: configuration reloaded")
 		}
 		smtpSettingsChanged := false
 		for _, path := range changed {
@@ -4204,9 +4204,9 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 		cfg.Server.Security.PreviousEncryptionKey,
 		cfg.Server.Notifications.Email.SMTP.Username,
 		cfg.Server.Notifications.Email.SMTP.Password,
-		cfg.Server.Cache.URL,
-		cfg.Server.Cache.Username,
-		cfg.Server.Cache.Password,
+		cfg.Cache.URL,
+		cfg.Cache.Username,
+		cfg.Cache.Password,
 		cfg.Server.Database.URL,
 		cfg.Server.Database.Token,
 		cfg.Server.Pages.Contact.CaptchaSecretKey,
@@ -6041,7 +6041,7 @@ func invalidateMaintenanceOwnerTokenCache(cfg *config.AppConfig, tokenHashes []s
 	if cfg == nil || len(tokenHashes) == 0 {
 		return
 	}
-	ownerCache, err := cache.NewCache(cfg.Server.Cache)
+	ownerCache, err := cache.NewCache(cfg.Cache)
 	if err != nil {
 		log.Printf("WARN: owner token lookup cache invalidation unavailable")
 		return

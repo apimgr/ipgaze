@@ -39,7 +39,7 @@ var secretParseErrorLogged sync.Map
 var secretConfigAllowedKeys = map[string]bool{
 	"server.token": true, "server.security.encryption_key": true,
 	"server.security.encryption_key_version": true, "server.notifications.email.smtp.password": true,
-	"server.cache.password": true, "server.database.password": true, "server.database.token": true,
+	"cache.password": true, "server.database.password": true, "server.database.token": true,
 	"server.pages.contact.captcha_secret_key": true, "server.ssl.letsencrypt.dns_credentials": true,
 	"data.cve.api_key": true, "server.backup.encryption_password": true,
 }
@@ -1391,13 +1391,13 @@ func parseMergedConfigWithOverrides(path string, data []byte, overrides map[stri
 }
 
 func resolveCacheTypeFromURL(cfg *AppConfig, root *yaml.Node) error {
-	connection := strings.TrimSpace(cfg.Server.Cache.URL)
+	connection := strings.TrimSpace(cfg.Cache.URL)
 	if connection == "" {
 		return nil
 	}
 	parsed, err := url.Parse(connection)
 	if err != nil || parsed.Scheme == "" || parsed.Scheme != "unix" && parsed.Host == "" || parsed.Scheme == "unix" && parsed.Path == "" {
-		return fmt.Errorf("server.cache.url: invalid connection string; use the URL form")
+		return fmt.Errorf("cache.url: invalid connection string; use the URL form")
 	}
 	selected := ""
 	switch strings.ToLower(parsed.Scheme) {
@@ -1408,13 +1408,13 @@ func resolveCacheTypeFromURL(cfg *AppConfig, root *yaml.Node) error {
 	case "unix":
 		selected = "valkey"
 	default:
-		return fmt.Errorf("server.cache.url: unsupported connection URL; use the URL form")
+		return fmt.Errorf("cache.url: unsupported connection URL; use the URL form")
 	}
-	typeNode := findConfigNode(root, "server.cache.type")
-	if typeNode != nil && strings.ToLower(cfg.Server.Cache.Type) != selected {
-		slog.Warn("server.cache.url scheme overrides server.cache.type")
+	typeNode := findConfigNode(root, "cache.type")
+	if typeNode != nil && strings.ToLower(cfg.Cache.Type) != selected {
+		slog.Warn("cache.url scheme overrides cache.type")
 	}
-	cfg.Server.Cache.Type = selected
+	cfg.Cache.Type = selected
 	return nil
 }
 

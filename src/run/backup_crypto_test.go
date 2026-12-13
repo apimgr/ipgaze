@@ -559,11 +559,10 @@ func TestBuildBackupArchive_IncludesOnlyReferencedConnectionTLSFilesByDefault(t 
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(server), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cache := `server:
-  cache:
-    tls_ca: cache-ca.pem
-    tls_cert: cache-client.pem
-    tls_key: cache-client-key.pem
+	cache := `cache:
+  tls_ca: cache-ca.pem
+  tls_cert: cache-client.pem
+  tls_key: cache-client-key.pem
 `
 	if err := os.WriteFile(filepath.Join(configDir, "server.d", "cache.yml"), []byte(cache), 0o600); err != nil {
 		t.Fatal(err)

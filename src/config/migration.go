@@ -41,6 +41,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	move("server.web.cookie_consent.policy_url", "server.privacy.consent.policy.url")
 	move("server.trusted_proxies.additional", "proxy.trusted")
 	move("server.trusted_proxies.client_ip_header", "proxy.ip_header")
+	move("server.cache", "cache")
 	remove("server.web.cookie_consent.enabled")
 	move("server.web", "web")
 	move("server.security_headers.hsts", "web.hsts.enabled")

@@ -235,8 +235,8 @@ web:
 	}
 }
 
-func TestMigrateLegacyTrustedProxyAndGeoIPSettings(t *testing.T) {
-	content := []byte("server:\n  trusted_proxies:\n    additional: [192.0.2.0/24]\n    client_ip_header: cf-connecting-ip\n  geoip:\n    allow_countries: [US]\n    deny_countries: [CN]\n    enabled: false\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [RU]\n")
+func TestMigrateLegacyRootSettings(t *testing.T) {
+	content := []byte("server:\n  trusted_proxies:\n    additional: [192.0.2.0/24]\n    client_ip_header: cf-connecting-ip\n  geoip:\n    allow_countries: [US]\n    deny_countries: [CN]\n    enabled: false\n  cache:\n    type: valkey\n    host: legacy-cache\n    password: legacy-cache-password\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [RU]\ncache:\n  type: redis\n  host: canonical-cache\n")
 	var document yaml.Node
 	migrated := migrateLegacyKeysInMemory("server.yml", content)
 	if err := yaml.Unmarshal(migrated, &document); err != nil {
@@ -255,11 +255,23 @@ func TestMigrateLegacyTrustedProxyAndGeoIPSettings(t *testing.T) {
 	if got := findConfigNode(root, "geoip.allow_countries"); got == nil || got.Content[0].Value != "US" {
 		t.Errorf("geoip.allow_countries = %v, want migrated value", got)
 	}
+	if got := findConfigNode(root, "cache.type"); got == nil || got.Value != "redis" {
+		t.Errorf("cache.type = %v, want canonical value to win", got)
+	}
+	if got := findConfigNode(root, "cache.host"); got == nil || got.Value != "canonical-cache" {
+		t.Errorf("cache.host = %v, want canonical value to win", got)
+	}
+	if got := findConfigNode(root, "cache.password"); got == nil || got.Value != "legacy-cache-password" {
+		t.Errorf("cache.password = %v, want migrated value", got)
+	}
 	if findConfigNode(root, "server.trusted_proxies") != nil {
 		t.Error("legacy server.trusted_proxies section was retained")
 	}
 	if findConfigNode(root, "server.geoip") != nil {
 		t.Error("legacy server.geoip section was retained")
+	}
+	if findConfigNode(root, "server.cache") != nil {
+		t.Error("legacy server.cache section was retained")
 	}
 }
 

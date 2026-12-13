@@ -241,18 +241,18 @@ func TestNew_TypeValkey_ReturnsRedisClient(t *testing.T) {
 	}
 }
 
-func TestNew_TypeMemcache_ReturnsClient(t *testing.T) {
+func TestNew_UnsupportedTypeFallsBackToMemory(t *testing.T) {
 	c, err := NewCache(config.CacheConfig{Type: "memcache", Host: "localhost", Port: 11211})
 	if err != nil {
-		t.Fatalf("NewCache(memcache) error: %v", err)
+		t.Fatalf("NewCache(unsupported type) error: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := c.Close(); err != nil {
 			t.Errorf("close cache: %v", err)
 		}
 	})
-	if _, ok := c.(*memcacheCache); !ok {
-		t.Errorf("NewCache(memcache) type = %T; want *memcacheCache", c)
+	if _, ok := c.(*memoryCache); !ok {
+		t.Errorf("NewCache(unsupported type) = %T; want *memoryCache", c)
 	}
 }
 

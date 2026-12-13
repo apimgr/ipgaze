@@ -42,12 +42,13 @@ import (
 const brandingDefaultTitle = "ipgaze"
 
 // AppConfig is the root of server.yml — the sole source of truth for all
-// operator configuration, grouping the server, web, and data sections.
+// operator configuration, grouping the server, web, data, cache, GeoIP, and proxy sections.
 type AppConfig struct {
 	Lang            string                          `yaml:"lang,omitempty"`
 	Server          ServerConfig                    `yaml:"server"`
 	Web             WebConfig                       `yaml:"web"`
 	Data            DataConfig                      `yaml:"data"`
+	Cache           CacheConfig                     `yaml:"cache"`
 	GeoIP           GeoIPConfig                     `yaml:"geoip"`
 	Proxy           TrustedProxiesConfig            `yaml:"proxy"`
 	Output          OutputConfig                    `yaml:"output,omitempty"`
@@ -454,7 +455,6 @@ type ServerConfig struct {
 	Contact       ContactConfig             `yaml:"contact"`
 	Tracking      TrackingConfig            `yaml:"tracking"`
 	Privacy       PrivacyConfig             `yaml:"privacy"`
-	Cache         CacheConfig               `yaml:"cache"`
 	SSL           SSLConfig                 `yaml:"ssl"`
 	Maintenance   MaintenanceConfig         `yaml:"maintenance"`
 	Branding      BrandingConfig            `yaml:"branding"`
@@ -2425,6 +2425,17 @@ func DefaultConfig() *AppConfig {
 			UnknownBehavior: "allow", TorBehavior: "allow",
 			Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
 		},
+		Cache: CacheConfig{
+			Type:          "memory",
+			TLSSkipVerify: true,
+			Host:          "localhost",
+			Port:          6379,
+			PoolSize:      10,
+			MinIdle:       2,
+			Timeout:       "5s",
+			Prefix:        "ipgaze:",
+			TTL:           "1h",
+		},
 		Proxy: TrustedProxiesConfig{Trusted: []string{}, IPHeader: "auto"},
 		Server: ServerConfig{
 			Pages: PagesConfig{
@@ -2622,17 +2633,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 						DescriptionSuffixSold:    "Data may be shared with advertising partners.",
 					},
 				},
-			},
-			Cache: CacheConfig{
-				Type:          "memory",
-				TLSSkipVerify: true,
-				Host:          "localhost",
-				Port:          6379,
-				PoolSize:      10,
-				MinIdle:       2,
-				Timeout:       "5s",
-				Prefix:        "ipgaze:",
-				TTL:           "1h",
 			},
 			SSL: SSLConfig{
 				Enabled:     false,
@@ -3546,45 +3546,45 @@ func seedConnectionEnvironment(cfg *AppConfig) {
 		if cacheFieldsSet {
 			slog.Warn("CACHE_URL overrides separate cache environment variables", "variables", "CACHE_TYPE, CACHE_HOST, CACHE_PORT, CACHE_DB, CACHE_USER, CACHE_PASSWORD")
 		}
-		cfg.Server.Cache.URL = cacheURL
+		cfg.Cache.URL = cacheURL
 		scheme := strings.ToLower(strings.SplitN(cacheURL, ":", 2)[0])
 		switch scheme {
 		case "redis", "rediss":
-			cfg.Server.Cache.Type = "redis"
+			cfg.Cache.Type = "redis"
 		case "valkey", "valkeys", "unix":
-			cfg.Server.Cache.Type = "valkey"
+			cfg.Cache.Type = "valkey"
 		}
 	} else {
 		if cacheType == "" && cacheHost != "" {
 			cacheType = "valkey"
 		}
 		if cacheType != "" {
-			cfg.Server.Cache.Type = cacheType
+			cfg.Cache.Type = cacheType
 		}
 		if strings.HasPrefix(strings.ToLower(cacheHost), "unix://") {
-			cfg.Server.Cache.URL = cacheHost
+			cfg.Cache.URL = cacheHost
 		} else if cacheHost != "" {
-			cfg.Server.Cache.Host = cacheHost
+			cfg.Cache.Host = cacheHost
 		}
 		if value := strings.TrimSpace(os.Getenv("CACHE_PORT")); value != "" {
 			if port, err := strconv.Atoi(value); err == nil && port > 0 && port <= 65535 {
-				cfg.Server.Cache.Port = port
+				cfg.Cache.Port = port
 			} else {
 				slog.Warn("invalid init-only environment value; using default", "variable", "CACHE_PORT")
 			}
-		} else if cacheHost != "" && cfg.Server.Cache.Port == 0 {
-			cfg.Server.Cache.Port = 6379
+		} else if cacheHost != "" && cfg.Cache.Port == 0 {
+			cfg.Cache.Port = 6379
 		}
 		if value := strings.TrimSpace(os.Getenv("CACHE_DB")); value != "" {
 			if index, err := strconv.Atoi(value); err == nil && index >= 0 {
-				cfg.Server.Cache.DB = index
+				cfg.Cache.DB = index
 			} else {
 				slog.Warn("invalid init-only environment value; using default", "variable", "CACHE_DB")
 			}
 		}
-		cfg.Server.Cache.Username = os.Getenv("CACHE_USER")
+		cfg.Cache.Username = os.Getenv("CACHE_USER")
 		if password := os.Getenv("CACHE_PASSWORD"); password != "" {
-			cfg.Server.Cache.Password = password
+			cfg.Cache.Password = password
 		}
 	}
 }
@@ -3646,8 +3646,8 @@ func warnIgnoredConnectionEnvironment(cfg *AppConfig) {
 	if value := os.Getenv("DATABASE_URL"); value != "" && value != cfg.Server.Database.URL {
 		slog.Warn("DATABASE_URL differs from the saved connection and is ignored; update server.database.url to change it")
 	}
-	if value := os.Getenv("CACHE_URL"); value != "" && value != cfg.Server.Cache.URL {
-		slog.Warn("CACHE_URL differs from the saved connection and is ignored; update server.cache.url to change it")
+	if value := os.Getenv("CACHE_URL"); value != "" && value != cfg.Cache.URL {
+		slog.Warn("CACHE_URL differs from the saved connection and is ignored; update cache.url to change it")
 	}
 	if value := os.Getenv("DATABASE_DRIVER"); value != "" && normalizeDatabaseDriver(value) != cfg.Server.Database.NormalizedDriver() {
 		slog.Warn("DATABASE_DRIVER differs from the saved connection and is ignored; update server.database.driver to change it")
@@ -3667,23 +3667,23 @@ func warnIgnoredConnectionEnvironment(cfg *AppConfig) {
 	if value := os.Getenv("DB_TOKEN"); value != "" && value != cfg.Server.Database.Token {
 		slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "DB_TOKEN")
 	}
-	if value := strings.TrimSpace(os.Getenv("CACHE_TYPE")); value != "" && !strings.EqualFold(value, cfg.Server.Cache.Type) {
+	if value := strings.TrimSpace(os.Getenv("CACHE_TYPE")); value != "" && !strings.EqualFold(value, cfg.Cache.Type) {
 		slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "CACHE_TYPE")
 	}
 	if value := strings.TrimSpace(os.Getenv("CACHE_HOST")); value != "" {
-		saved := cfg.Server.Cache.Host
+		saved := cfg.Cache.Host
 		if strings.HasPrefix(strings.ToLower(value), "unix://") {
-			saved = cfg.Server.Cache.URL
+			saved = cfg.Cache.URL
 		}
 		if value != saved {
 			slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "CACHE_HOST")
 		}
 	}
 	for _, item := range []struct{ name, value, saved string }{
-		{"CACHE_PORT", os.Getenv("CACHE_PORT"), strconv.Itoa(cfg.Server.Cache.Port)},
-		{"CACHE_DB", os.Getenv("CACHE_DB"), strconv.Itoa(cfg.Server.Cache.DB)},
-		{"CACHE_USER", os.Getenv("CACHE_USER"), cfg.Server.Cache.Username},
-		{"CACHE_PASSWORD", os.Getenv("CACHE_PASSWORD"), cfg.Server.Cache.Password},
+		{"CACHE_PORT", os.Getenv("CACHE_PORT"), strconv.Itoa(cfg.Cache.Port)},
+		{"CACHE_DB", os.Getenv("CACHE_DB"), strconv.Itoa(cfg.Cache.DB)},
+		{"CACHE_USER", os.Getenv("CACHE_USER"), cfg.Cache.Username},
+		{"CACHE_PASSWORD", os.Getenv("CACHE_PASSWORD"), cfg.Cache.Password},
 	} {
 		if value := strings.TrimSpace(item.value); value != "" && value != item.saved {
 			slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", item.name)
@@ -4055,43 +4055,43 @@ func validateConfigValues(cfg *AppConfig) {
 	cfg.Server.SEO.Verification.ValidCustomTags()
 
 	// Cache type must be one of the supported backends.
-	switch cfg.Server.Cache.Type {
+	switch cfg.Cache.Type {
 	case "none", "memory", "valkey", "redis":
 	default:
-		warnConfigReplaced("server.cache.type", cfg.Server.Cache.Type, def.Server.Cache.Type)
-		cfg.Server.Cache.Type = def.Server.Cache.Type
+		warnConfigReplaced("cache.type", cfg.Cache.Type, def.Cache.Type)
+		cfg.Cache.Type = def.Cache.Type
 	}
 
 	// Cache pool size must be positive.
-	if cfg.Server.Cache.PoolSize < 1 {
-		warnConfigReplaced("server.cache.pool_size", cfg.Server.Cache.PoolSize, def.Server.Cache.PoolSize)
-		cfg.Server.Cache.PoolSize = def.Server.Cache.PoolSize
+	if cfg.Cache.PoolSize < 1 {
+		warnConfigReplaced("cache.pool_size", cfg.Cache.PoolSize, def.Cache.PoolSize)
+		cfg.Cache.PoolSize = def.Cache.PoolSize
 	}
-	if cfg.Server.Cache.MinIdle < 0 {
-		warnConfigReplaced("server.cache.min_idle", cfg.Server.Cache.MinIdle, def.Server.Cache.MinIdle)
-		cfg.Server.Cache.MinIdle = def.Server.Cache.MinIdle
+	if cfg.Cache.MinIdle < 0 {
+		warnConfigReplaced("cache.min_idle", cfg.Cache.MinIdle, def.Cache.MinIdle)
+		cfg.Cache.MinIdle = def.Cache.MinIdle
 	}
-	usesSeparateCacheConnection := cfg.Server.Cache.URL == "" &&
-		(cfg.Server.Cache.Type == "valkey" || cfg.Server.Cache.Type == "redis")
-	if usesSeparateCacheConnection && (cfg.Server.Cache.Port < 1 || cfg.Server.Cache.Port > 65535) {
-		warnConfigReplaced("server.cache.port", cfg.Server.Cache.Port, def.Server.Cache.Port)
-		cfg.Server.Cache.Port = def.Server.Cache.Port
+	usesSeparateCacheConnection := cfg.Cache.URL == "" &&
+		(cfg.Cache.Type == "valkey" || cfg.Cache.Type == "redis")
+	if usesSeparateCacheConnection && (cfg.Cache.Port < 1 || cfg.Cache.Port > 65535) {
+		warnConfigReplaced("cache.port", cfg.Cache.Port, def.Cache.Port)
+		cfg.Cache.Port = def.Cache.Port
 	}
-	if usesSeparateCacheConnection && cfg.Server.Cache.DB < 0 {
-		warnConfigReplaced("server.cache.db", cfg.Server.Cache.DB, def.Server.Cache.DB)
-		cfg.Server.Cache.DB = def.Server.Cache.DB
+	if usesSeparateCacheConnection && cfg.Cache.DB < 0 {
+		warnConfigReplaced("cache.db", cfg.Cache.DB, def.Cache.DB)
+		cfg.Cache.DB = def.Cache.DB
 	}
 	for _, item := range []struct {
 		key   string
 		value *string
 		def   string
 	}{
-		{key: "timeout", value: &cfg.Server.Cache.Timeout, def: def.Server.Cache.Timeout},
-		{key: "ttl", value: &cfg.Server.Cache.TTL, def: def.Server.Cache.TTL},
+		{key: "timeout", value: &cfg.Cache.Timeout, def: def.Cache.Timeout},
+		{key: "ttl", value: &cfg.Cache.TTL, def: def.Cache.TTL},
 	} {
 		duration, err := time.ParseDuration(strings.TrimSpace(*item.value))
 		if err != nil || duration <= 0 {
-			warnConfigReplaced("server.cache."+item.key, *item.value, item.def)
+			warnConfigReplaced("cache."+item.key, *item.value, item.def)
 			*item.value = item.def
 		}
 	}
@@ -5738,12 +5738,12 @@ func saveInitialConfig(cfg *AppConfig, path string) error {
 		{"DB_TYPE", "server.database.driver", cfg.Server.Database.Driver},
 		{"DATABASE_DRIVER", "server.database.driver", cfg.Server.Database.Driver},
 		{"DB_HOST", "server.database.url", cfg.Server.Database.URL},
-		{"CACHE_URL", "server.cache.url", cfg.Server.Cache.URL},
-		{"CACHE_TYPE", "server.cache.type", cfg.Server.Cache.Type},
-		{"CACHE_HOST", "server.cache.host", cfg.Server.Cache.Host},
-		{"CACHE_PORT", "server.cache.port", cfg.Server.Cache.Port},
-		{"CACHE_DB", "server.cache.db", cfg.Server.Cache.DB},
-		{"CACHE_USER", "server.cache.username", cfg.Server.Cache.Username},
+		{"CACHE_URL", "cache.url", cfg.Cache.URL},
+		{"CACHE_TYPE", "cache.type", cfg.Cache.Type},
+		{"CACHE_HOST", "cache.host", cfg.Cache.Host},
+		{"CACHE_PORT", "cache.port", cfg.Cache.Port},
+		{"CACHE_DB", "cache.db", cfg.Cache.DB},
+		{"CACHE_USER", "cache.username", cfg.Cache.Username},
 		{"SMTP_HOST", "server.notifications.email.smtp.host", cfg.Server.Notifications.Email.SMTP.Host},
 		{"SMTP_USERNAME", "server.notifications.email.smtp.username", cfg.Server.Notifications.Email.SMTP.Username},
 		{"SMTP_PORT", "server.notifications.email.smtp.port", cfg.Server.Notifications.Email.SMTP.Port},
@@ -5762,7 +5762,7 @@ func saveInitialConfig(cfg *AppConfig, path string) error {
 		}
 	}
 	if strings.TrimSpace(os.Getenv("CACHE_URL")) == "" && strings.TrimSpace(os.Getenv("CACHE_HOST")) != "" {
-		if err := setInitial("server.cache.type", cfg.Server.Cache.Type); err != nil {
+		if err := setInitial("cache.type", cfg.Cache.Type); err != nil {
 			return fmt.Errorf("encode init-only cache type: %w", err)
 		}
 	}
@@ -5786,7 +5786,7 @@ func persistDatabaseTokenSecret(cfg *AppConfig, configFile string) error {
 }
 
 func persistCachePasswordSecret(cfg *AppConfig, configFile string) error {
-	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "server.cache.password", cfg.Server.Cache.Password)
+	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "cache.password", cfg.Cache.Password)
 }
 
 func persistConfigSecret(secretPath, key, value string) error {
@@ -5938,7 +5938,7 @@ func isSecretConfigKey(path string) bool {
 		return true
 	}
 	if path == "server.token" || path == "server.security.encryption_key" || path == "server.security.encryption_key_version" ||
-		path == "server.notifications.email.smtp.password" || path == "server.cache.password" ||
+		path == "server.notifications.email.smtp.password" || path == "cache.password" ||
 		path == "server.database.password" || path == "server.database.token" || path == "server.pages.contact.captcha_secret_key" ||
 		path == "server.ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "server.backup.encryption_password" ||
 		path == "server.logs.remote.loki.auth.bearer_token" || path == "server.logs.remote.loki.auth.username" || path == "server.logs.remote.loki.auth.password" {
@@ -5957,7 +5957,7 @@ func isSecretConfigValue(path string, value *yaml.Node) bool {
 	if isSecretConfigKey(path) {
 		return true
 	}
-	if path != "server.database.url" && path != "server.cache.url" {
+	if path != "server.database.url" && path != "cache.url" {
 		return false
 	}
 	return connectionURLHasCredential(path, value.Value)
@@ -6087,7 +6087,7 @@ func persistConnectionURLSecrets(cfg *AppConfig, configFile string) error {
 	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
 	connections := []struct{ path, value string }{
 		{"server.database.url", cfg.Server.Database.URL},
-		{"server.cache.url", cfg.Server.Cache.URL},
+		{"cache.url", cfg.Cache.URL},
 	}
 	updates := make([]yamlPathValue, 0, len(connections))
 	removals := make([]string, 0, len(connections))
@@ -6170,7 +6170,7 @@ func restorePrimarySecretConfigNodes(target, source *yaml.Node, prefix string) {
 				}
 			}
 			if isSecretConfigValue(full, value) {
-				if full == "server.ssl.letsencrypt.dns_credentials" || full == "server.database.url" || full == "server.cache.url" {
+				if full == "server.ssl.letsencrypt.dns_credentials" || full == "server.database.url" || full == "cache.url" {
 					if destinationIndex >= 0 {
 						target.Content = append(target.Content[:destinationIndex-1], target.Content[destinationIndex+1:]...)
 					}
@@ -6809,25 +6809,6 @@ server:
       show_preferences: %t
       preferences_text: %q
 
-  cache:
-    type: "%s"
-    url: "%s"
-    host: "%s"
-    port: %d
-    username: "%s"
-    password: "%s"
-    db: %d
-    tls: %t
-    tls_skip_verify: %t
-    tls_ca: "%s"
-    tls_cert: "%s"
-    tls_key: "%s"
-    pool_size: %d
-    min_idle: %d
-    timeout: "%s"
-    prefix: "%s"
-    ttl: "%s"
-
   ssl:
     enabled: %t
     cert: %q
@@ -7024,6 +7005,25 @@ server:
       # Markdown, either one string or a language-code map with optional default
       content: ""
       mcp: %q
+
+cache:
+  type: "%s"
+  url: "%s"
+  host: "%s"
+  port: %d
+  username: "%s"
+  password: "%s"
+  db: %d
+  tls: %t
+  tls_skip_verify: %t
+  tls_ca: "%s"
+  tls_cert: "%s"
+  tls_key: "%s"
+  pool_size: %d
+  min_idle: %d
+  timeout: "%s"
+  prefix: "%s"
+  ttl: "%s"
 
 web:
   llms:
@@ -7330,23 +7330,6 @@ proxy:
 		cfg.Server.Privacy.Consent.Buttons.Accept,
 		cfg.Server.Privacy.Consent.ShowPreferences,
 		cfg.Server.Privacy.Consent.PreferencesText,
-		cfg.Server.Cache.Type,
-		cfg.Server.Cache.URL,
-		cfg.Server.Cache.Host,
-		cfg.Server.Cache.Port,
-		cfg.Server.Cache.Username,
-		cfg.Server.Cache.Password,
-		cfg.Server.Cache.DB,
-		cfg.Server.Cache.TLS,
-		cfg.Server.Cache.TLSSkipVerify,
-		cfg.Server.Cache.TLSCA,
-		cfg.Server.Cache.TLSCert,
-		cfg.Server.Cache.TLSKey,
-		cfg.Server.Cache.PoolSize,
-		cfg.Server.Cache.MinIdle,
-		cfg.Server.Cache.Timeout,
-		cfg.Server.Cache.Prefix,
-		cfg.Server.Cache.TTL,
 		cfg.Server.SSL.Enabled,
 		cfg.Server.SSL.Cert,
 		cfg.Server.SSL.Key,
@@ -7474,6 +7457,23 @@ proxy:
 		cfg.Server.Pages.Contact.Antispam.ReviewMaxSeconds,
 		cfg.Server.Pages.Contact.Antispam.DuplicateWindowHours,
 		cfg.Server.Pages.Help.MCP,
+		cfg.Cache.Type,
+		cfg.Cache.URL,
+		cfg.Cache.Host,
+		cfg.Cache.Port,
+		cfg.Cache.Username,
+		cfg.Cache.Password,
+		cfg.Cache.DB,
+		cfg.Cache.TLS,
+		cfg.Cache.TLSSkipVerify,
+		cfg.Cache.TLSCA,
+		cfg.Cache.TLSCert,
+		cfg.Cache.TLSKey,
+		cfg.Cache.PoolSize,
+		cfg.Cache.MinIdle,
+		cfg.Cache.Timeout,
+		cfg.Cache.Prefix,
+		cfg.Cache.TTL,
 		cfg.Web.LLMs.IncludeEndpoints,
 		cfg.Web.LLMs.IncludeSchemas,
 		formatLLMCustomSections(cfg.Web.LLMs.CustomSections),
@@ -7888,11 +7888,11 @@ func (c *AppConfig) Sanitized() AppConfig {
 	if sanitized.Server.Database.URL != "" {
 		sanitized.Server.Database.URL = RedactConnectionURL(sanitized.Server.Database.URL)
 	}
-	if sanitized.Server.Cache.Password != "" {
-		sanitized.Server.Cache.Password = "xxxxx"
+	if sanitized.Cache.Password != "" {
+		sanitized.Cache.Password = "xxxxx"
 	}
-	if sanitized.Server.Cache.URL != "" {
-		sanitized.Server.Cache.URL = RedactConnectionURL(sanitized.Server.Cache.URL)
+	if sanitized.Cache.URL != "" {
+		sanitized.Cache.URL = RedactConnectionURL(sanitized.Cache.URL)
 	}
 	if sanitized.Server.Security.EncryptionKey != "" {
 		sanitized.Server.Security.EncryptionKey = "xxxxx"

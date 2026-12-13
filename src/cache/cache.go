@@ -1,5 +1,4 @@
-// Package cache provides a unified caching interface over multiple backends
-// (in-process memory, Valkey/Redis, Memcache) as specified in AI.md PART 9.
+// Package cache provides a unified caching interface over in-process memory and Valkey/Redis backends.
 package cache
 
 import (
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
-	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -54,7 +52,7 @@ var ErrNotFound = fmt.Errorf("cache: key not found")
 func ApplyEnvOverrides(_ *config.CacheConfig) {}
 
 // NewCache constructs the appropriate Cache backend from cfg.
-// Supported types: "none", "memory", "valkey", "redis", "memcache".
+// Supported types: "none", "memory", "valkey", "redis".
 // An empty or unrecognised type falls back to the memory backend.
 func NewCache(cfg config.CacheConfig) (Cache, error) {
 	defaultTTL := parseDuration(cfg.TTL, time.Hour)
@@ -65,8 +63,6 @@ func NewCache(cfg config.CacheConfig) (Cache, error) {
 		return newNoopCache(), nil
 	case "valkey", "redis":
 		return newRedisCache(cfg, prefix, defaultTTL)
-	case "memcache":
-		return newMemcacheCache(cfg, prefix, defaultTTL)
 	default:
 		if cfg.URL != "" {
 			return nil, fmt.Errorf("cache connection URL has an unsupported scheme; use valkey://, valkeys://, redis://, or rediss://")
@@ -636,102 +632,3 @@ func redisInt64(value interface{}) (int64, error) {
 		return 0, fmt.Errorf("cache: invalid redis integer response")
 	}
 }
-
-// ---------- Memcache backend ----------
-
-type memcacheCache struct {
-	client     *memcache.Client
-	prefix     string
-	defaultTTL time.Duration
-}
-
-func newMemcacheCache(cfg config.CacheConfig, prefix string, defaultTTL time.Duration) (Cache, error) {
-	addr := cfg.URL
-	if addr == "" {
-		host := cfg.Host
-		if host == "" {
-			host = "localhost"
-		}
-		port := cfg.Port
-		if port == 0 {
-			port = 11211
-		}
-		addr = net.JoinHostPort(host, fmt.Sprintf("%d", port))
-	}
-
-	timeout := parseDuration(cfg.Timeout, 5*time.Second)
-	client := memcache.New(addr)
-	client.Timeout = timeout
-
-	return &memcacheCache{client: client, prefix: prefix, defaultTTL: defaultTTL}, nil
-}
-
-func (m *memcacheCache) key(k string) string { return m.prefix + k }
-
-func (m *memcacheCache) Get(_ context.Context, key string) ([]byte, error) {
-	item, err := m.client.Get(m.key(key))
-	if err == memcache.ErrCacheMiss {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("cache: memcache get %q: %w", key, err)
-	}
-	return item.Value, nil
-}
-
-// maxRelativeTTL is the memcached protocol threshold (30 days, in seconds)
-// below which the Expiration field is interpreted as a relative number of
-// seconds from now, and above which it is interpreted as an absolute Unix
-// timestamp. A TTL longer than this must be converted to an absolute
-// timestamp, or memcached reads it as a timestamp far in the past and the
-// item expires immediately.
-const maxRelativeTTL = 30 * 24 * time.Hour
-
-func (m *memcacheCache) Set(_ context.Context, key string, value []byte, ttl time.Duration) error {
-	if ttl <= 0 {
-		ttl = m.defaultTTL
-	}
-	var expSecs int32
-	if ttl > maxRelativeTTL {
-		expSecs = int32(time.Now().Add(ttl).Unix())
-	} else {
-		expSecs = int32(ttl.Seconds())
-		if expSecs <= 0 {
-			expSecs = 3600
-		}
-	}
-	if err := m.client.Set(&memcache.Item{Key: m.key(key), Value: value, Expiration: expSecs}); err != nil {
-		return fmt.Errorf("cache: memcache set %q: %w", key, err)
-	}
-	return nil
-}
-
-func (m *memcacheCache) Delete(_ context.Context, key string) error {
-	err := m.client.Delete(m.key(key))
-	if err == memcache.ErrCacheMiss {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("cache: memcache delete %q: %w", key, err)
-	}
-	return nil
-}
-
-func (m *memcacheCache) Flush(_ context.Context) error {
-	if err := m.client.FlushAll(); err != nil {
-		return fmt.Errorf("cache: memcache flushall: %w", err)
-	}
-	return nil
-}
-
-// Ping verifies connectivity by issuing a Get for a sentinel key. gomemcache
-// has no dedicated ping RPC; ErrCacheMiss still proves the server was reached.
-func (m *memcacheCache) Ping(_ context.Context) error {
-	_, err := m.client.Get(m.key("__ping__"))
-	if err != nil && err != memcache.ErrCacheMiss {
-		return fmt.Errorf("cache: memcache ping: %w", err)
-	}
-	return nil
-}
-
-func (m *memcacheCache) Close() error { return nil }

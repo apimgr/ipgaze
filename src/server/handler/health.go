@@ -380,7 +380,7 @@ func (h *HealthHandler) checkDatabase() string {
 	return "ok"
 }
 
-// checkCache pings the configured cache backend (Valkey/Redis/Memcache) per
+// checkCache pings the configured cache backend (Valkey/Redis) per
 // AI.md PART 9/13. When no cache backend is wired (CachePing is nil) the
 // subsystem is not applicable and reports "ok".
 func (h *HealthHandler) checkCache() string {

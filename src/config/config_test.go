@@ -739,11 +739,14 @@ func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 	}
 	generated := generateConfigYAML(cfg)
 	privacyStart := strings.Index(generated, "\n  privacy:\n")
-	cacheStart := strings.Index(generated, "\n  cache:\n    type:")
-	if privacyStart < 0 || cacheStart <= privacyStart {
+	privacyLength := -1
+	if privacyStart >= 0 {
+		privacyLength = strings.Index(generated[privacyStart:], "\n  ssl:\n")
+	}
+	if privacyStart < 0 || privacyLength < 0 {
 		t.Fatal("generated config has no privacy section")
 	}
-	privacyYAML := generated[privacyStart:cacheStart]
+	privacyYAML := generated[privacyStart : privacyStart+privacyLength]
 	for _, expected := range []string{"hash_report_ips: true", "version: \"1\"", "show_preferences: true", "preferences_text: \"Manage Preferences\""} {
 		if !strings.Contains(privacyYAML, expected) {
 			t.Errorf("generated privacy config is missing %q", expected)
@@ -1088,7 +1091,7 @@ func TestGeneratedConfigOmitsRemovedConsentDefault(t *testing.T) {
 
 func TestDefaultConfig_CacheDefaults(t *testing.T) {
 	cfg := DefaultConfig()
-	c := cfg.Server.Cache
+	c := cfg.Cache
 
 	if c.Type != "memory" {
 		t.Errorf("Cache.Type: got %q, want %q", c.Type, "memory")
@@ -1245,8 +1248,8 @@ func TestValidateConfigReplacesInvalidRequestAndCacheLimits(t *testing.T) {
 	cfg.Server.Limits.ReadTimeout = "-1s"
 	cfg.Server.Limits.WriteTimeout = "invalid"
 	cfg.Server.Limits.IdleTimeout = "0s"
-	cfg.Server.Cache.Timeout = "invalid"
-	cfg.Server.Cache.TTL = "-5m"
+	cfg.Cache.Timeout = "invalid"
+	cfg.Cache.TTL = "-5m"
 
 	validateConfig(cfg)
 
@@ -1256,8 +1259,8 @@ func TestValidateConfigReplacesInvalidRequestAndCacheLimits(t *testing.T) {
 	if cfg.Server.Limits.ReadTimeout != "30s" || cfg.Server.Limits.WriteTimeout != "30s" || cfg.Server.Limits.IdleTimeout != "120s" {
 		t.Errorf("request timeouts = %q, %q, %q; want 30s, 30s, 120s", cfg.Server.Limits.ReadTimeout, cfg.Server.Limits.WriteTimeout, cfg.Server.Limits.IdleTimeout)
 	}
-	if cfg.Server.Cache.Timeout != "5s" || cfg.Server.Cache.TTL != "1h" {
-		t.Errorf("cache durations = %q, %q; want 5s, 1h", cfg.Server.Cache.Timeout, cfg.Server.Cache.TTL)
+	if cfg.Cache.Timeout != "5s" || cfg.Cache.TTL != "1h" {
+		t.Errorf("cache durations = %q, %q; want 5s, 1h", cfg.Cache.Timeout, cfg.Cache.TTL)
 	}
 }
 
@@ -2122,8 +2125,8 @@ func TestLoadConfigFromFile_SeedsConnectionEnvironmentIntoSecretsOnFirstRun(t *t
 	if cfg.Server.Database.Driver != "libsql" || cfg.Server.Database.URL != databaseURL {
 		t.Errorf("first-run database connection was not seeded from its scheme: driver=%q URL=%q", cfg.Server.Database.Driver, cfg.Server.Database.URL)
 	}
-	if cfg.Server.Cache.Type != "valkey" || cfg.Server.Cache.URL != cacheURL {
-		t.Errorf("first-run cache connection was not seeded from its scheme: type=%q URL=%q", cfg.Server.Cache.Type, cfg.Server.Cache.URL)
+	if cfg.Cache.Type != "valkey" || cfg.Cache.URL != cacheURL {
+		t.Errorf("first-run cache connection was not seeded from its scheme: type=%q URL=%q", cfg.Cache.Type, cfg.Cache.URL)
 	}
 	serverConfig, err := os.ReadFile(path)
 	if err != nil {
@@ -2146,10 +2149,10 @@ func TestLoadConfigFromFile_SeedsConnectionEnvironmentIntoSecretsOnFirstRun(t *t
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile second start: %v", err)
 	}
-	if reloaded.Server.Database.URL != databaseURL || reloaded.Server.Cache.URL != cacheURL {
+	if reloaded.Server.Database.URL != databaseURL || reloaded.Cache.URL != cacheURL {
 		t.Error("connection environment variables overrode saved first-run values")
 	}
-	if got := reloaded.Sanitized(); strings.Contains(got.Server.Database.URL, strings.Repeat("x", 12)) || strings.Contains(got.Server.Cache.URL, strings.Repeat("y", 12)) {
+	if got := reloaded.Sanitized(); strings.Contains(got.Server.Database.URL, strings.Repeat("x", 12)) || strings.Contains(got.Cache.URL, strings.Repeat("y", 12)) {
 		t.Error("sanitized config exposed a connection credential")
 	}
 }
@@ -2182,7 +2185,7 @@ func TestLoadConfigFromFile_SeedsSeparateDatabaseAndCacheEnvironment(t *testing.
 	if cfg.Server.Database.Driver != "libsql" || cfg.Server.Database.URL != "libsql://database.example" || cfg.Server.Database.Token != "database-secret" {
 		t.Errorf("database settings = driver %q, URL %q, token_set=%t", cfg.Server.Database.Driver, cfg.Server.Database.URL, cfg.Server.Database.Token != "")
 	}
-	cache := cfg.Server.Cache
+	cache := cfg.Cache
 	if cache.Type != "redis" || cache.Host != "cache.example" || cache.Port != 6380 || cache.DB != 3 || cache.Username != "cache-user" || cache.Password != "cache-secret" {
 		t.Errorf("cache settings = type %q, host %q, port %d, db %d, username %q, password_set=%t", cache.Type, cache.Host, cache.Port, cache.DB, cache.Username, cache.Password != "")
 	}
@@ -2953,26 +2956,26 @@ func TestSaveConfigToFile_WritesFile(t *testing.T) {
 }
 
 func TestRemoveGeneratedSecretValuesKeepsOnlyPrimaryFileSecrets(t *testing.T) {
-	generated := `server:
+	generated := `cache:
+  password: secret-file-cache-password
+server:
   token: generated-token
   security:
     encryption_key: generated-key
   database:
     token: secret-file-token
     password: secret-file-password
-  cache:
-    password: secret-file-cache-password
   contact:
     general:
       webhooks:
         telegram: https://secret-file.example/hook
         telegram_secret: secret-file-hook-key
 `
-	primary := []byte(`server:
+	primary := []byte(`cache:
+  password: primary-cache-password
+server:
   database:
     token: primary-token
-  cache:
-    password: primary-cache-password
   contact:
     general:
       webhooks:
@@ -3504,6 +3507,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"    enabled: false\n    # OCI image reference; the layer media type is validated before use\n    source: \"ghcr.io/aquasecurity/trivy-db:2\"",
 		"tor:",
 		"cache:",
+		"\ncache:\n  type: \"memory\"",
 		"branding:",
 		"title_separator: \" - \"",
 		"antispam:",
@@ -3559,9 +3563,9 @@ func TestGenerateConfigYAML_PersistsConnectionTLSFiles(t *testing.T) {
 	cfg.Server.Database.SSLCA = "db-ca.pem"
 	cfg.Server.Database.SSLCert = "db-client.pem"
 	cfg.Server.Database.SSLKey = "db-client-key.pem"
-	cfg.Server.Cache.TLSCA = "cache-ca.pem"
-	cfg.Server.Cache.TLSCert = "cache-client.pem"
-	cfg.Server.Cache.TLSKey = "cache-client-key.pem"
+	cfg.Cache.TLSCA = "cache-ca.pem"
+	cfg.Cache.TLSCert = "cache-client.pem"
+	cfg.Cache.TLSKey = "cache-client-key.pem"
 	generated := generateConfigYAML(cfg)
 	for _, expected := range []string{
 		`ssl_ca: "db-ca.pem"`, `ssl_cert: "db-client.pem"`, `ssl_key: "db-client-key.pem"`,
@@ -4326,7 +4330,7 @@ func TestParseMergedConfigRejectsUnsupportedCacheURL(t *testing.T) {
 	if err == nil {
 		t.Fatal("parseMergedConfig accepted an unsupported cache URL")
 	}
-	if !strings.Contains(err.Error(), "server.cache.url") || !strings.Contains(err.Error(), "use the URL form") {
+	if !strings.Contains(err.Error(), "cache.url") || !strings.Contains(err.Error(), "use the URL form") {
 		t.Fatalf("cache URL error = %q, want key-only URL-form guidance", err)
 	}
 	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "jdbc:") {
@@ -4408,11 +4412,13 @@ func TestParseMergedConfigTypeWarningUsesOriginalSourceLocation(t *testing.T) {
 }
 
 func TestValidateConfig_InvalidCacheType_ResetToDefault(t *testing.T) {
-	cfg := DefaultConfig()
-	cfg.Server.Cache.Type = "bogus"
-	validateConfig(cfg)
-	if cfg.Server.Cache.Type != DefaultConfig().Server.Cache.Type {
-		t.Errorf("Cache.Type = %q, want default", cfg.Server.Cache.Type)
+	for _, cacheType := range []string{"bogus", "memcache"} {
+		cfg := DefaultConfig()
+		cfg.Cache.Type = cacheType
+		validateConfig(cfg)
+		if cfg.Cache.Type != DefaultConfig().Cache.Type {
+			t.Errorf("Cache.Type for %q = %q, want default", cacheType, cfg.Cache.Type)
+		}
 	}
 }
 
@@ -4474,38 +4480,38 @@ func TestValidateConfig_TitleSeparatorLength(t *testing.T) {
 func TestValidateConfig_ValidCacheTypes_Preserved(t *testing.T) {
 	for _, ct := range []string{"none", "memory", "valkey", "redis"} {
 		cfg := DefaultConfig()
-		cfg.Server.Cache.Type = ct
+		cfg.Cache.Type = ct
 		validateConfig(cfg)
-		if cfg.Server.Cache.Type != ct {
-			t.Errorf("Cache.Type = %q, want preserved %q", cfg.Server.Cache.Type, ct)
+		if cfg.Cache.Type != ct {
+			t.Errorf("Cache.Type = %q, want preserved %q", cfg.Cache.Type, ct)
 		}
 	}
 }
 
 func TestValidateConfig_NonPositivePoolSize_ResetToDefault(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Cache.PoolSize = 0
+	cfg.Cache.PoolSize = 0
 	validateConfig(cfg)
-	if cfg.Server.Cache.PoolSize != DefaultConfig().Server.Cache.PoolSize {
-		t.Errorf("Cache.PoolSize = %d, want default", cfg.Server.Cache.PoolSize)
+	if cfg.Cache.PoolSize != DefaultConfig().Cache.PoolSize {
+		t.Errorf("Cache.PoolSize = %d, want default", cfg.Cache.PoolSize)
 	}
 }
 
 func TestValidateConfig_PositivePoolSize_Preserved(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Cache.PoolSize = 42
+	cfg.Cache.PoolSize = 42
 	validateConfig(cfg)
-	if cfg.Server.Cache.PoolSize != 42 {
-		t.Errorf("Cache.PoolSize = %d, want 42", cfg.Server.Cache.PoolSize)
+	if cfg.Cache.PoolSize != 42 {
+		t.Errorf("Cache.PoolSize = %d, want 42", cfg.Cache.PoolSize)
 	}
 }
 
 func TestValidateConfig_NegativeCacheMinIdle_ResetToDefault(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Cache.MinIdle = -1
+	cfg.Cache.MinIdle = -1
 	validateConfig(cfg)
-	if cfg.Server.Cache.MinIdle != DefaultConfig().Server.Cache.MinIdle {
-		t.Errorf("Cache.MinIdle = %d, want default", cfg.Server.Cache.MinIdle)
+	if cfg.Cache.MinIdle != DefaultConfig().Cache.MinIdle {
+		t.Errorf("Cache.MinIdle = %d, want default", cfg.Cache.MinIdle)
 	}
 }
 
@@ -4517,19 +4523,19 @@ func TestValidateConfig_InvalidSeparateCacheConnectionValues_ResetToDefault(t *t
 		wantPort int
 		wantDB   int
 	}{
-		{name: "port below range", port: 0, db: 1, wantPort: DefaultConfig().Server.Cache.Port, wantDB: 1},
-		{name: "port above range", port: 65536, db: 1, wantPort: DefaultConfig().Server.Cache.Port, wantDB: 1},
-		{name: "negative database index", port: 6380, db: -1, wantPort: 6380, wantDB: DefaultConfig().Server.Cache.DB},
+		{name: "port below range", port: 0, db: 1, wantPort: DefaultConfig().Cache.Port, wantDB: 1},
+		{name: "port above range", port: 65536, db: 1, wantPort: DefaultConfig().Cache.Port, wantDB: 1},
+		{name: "negative database index", port: 6380, db: -1, wantPort: 6380, wantDB: DefaultConfig().Cache.DB},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Server.Cache.Type = "redis"
-			cfg.Server.Cache.Port = tt.port
-			cfg.Server.Cache.DB = tt.db
+			cfg.Cache.Type = "redis"
+			cfg.Cache.Port = tt.port
+			cfg.Cache.DB = tt.db
 			validateConfig(cfg)
-			if cfg.Server.Cache.Port != tt.wantPort || cfg.Server.Cache.DB != tt.wantDB {
-				t.Errorf("Cache connection settings = (%d, %d), want (%d, %d)", cfg.Server.Cache.Port, cfg.Server.Cache.DB, tt.wantPort, tt.wantDB)
+			if cfg.Cache.Port != tt.wantPort || cfg.Cache.DB != tt.wantDB {
+				t.Errorf("Cache connection settings = (%d, %d), want (%d, %d)", cfg.Cache.Port, cfg.Cache.DB, tt.wantPort, tt.wantDB)
 			}
 		})
 	}
