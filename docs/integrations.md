@@ -16,6 +16,8 @@ ipgaze implements the same routes and response formats used by echoip-compatible
 | `GET https://ifcfg.us/json` | Full JSON response |
 | `GET https://ifcfg.us/ip` | Plain text IP address |
 | `GET https://ifcfg.us/{ip}` | Lookup specific IP |
+| `GET https://ifcfg.us/{ip}/json` | Full JSON lookup for the supplied IP, regardless of `Accept` |
+| `GET https://ifcfg.us/{ip}/{field}` | Plain text value for a supported lookup field |
 | `GET https://ifcfg.us/country` | Country name |
 | `GET https://ifcfg.us/country-iso` | ISO 3166-1 alpha-2 code |
 | `GET https://ifcfg.us/city` | City name |

@@ -187,6 +187,8 @@ and do not change the canonical or echoip contracts.
 | `GET` | `/asn` | None | Return the caller's autonomous system number when GeoIP data is available. | compatibility |
 | `GET` | `/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. | compatibility |
 | `GET` | `/{ip}` | None | Look up the supplied IPv4 or IPv6 address from the path and return its available address and GeoIP fields; invalid addresses are rejected. | compatibility |
+| `GET` | `/{ip}/json` | None | Return the supplied IPv4 or IPv6 address lookup as echoip-compatible JSON, regardless of `Accept`. | compatibility |
+| `GET` | `/{ip}/{field}` | None | Return one supported field for the supplied IPv4 or IPv6 address as plain text; unavailable or unknown fields are rejected. | compatibility |
 | `GET` | `/api/{api_version}` | None | Return the API discovery envelope with the current version and available service URLs. |  |
 | `GET` | `/api/{api_version}/homepage` | None | Return the canonical localized homepage envelope: title, description and sections; this is the JSON data model rendered by `/`. |  |
 | `GET` | `/api/{api_version}/json` | None | Return the caller's address and lookup fields as JSON. |  |

@@ -461,6 +461,10 @@ curl -q -LSsf https://ifcfg.us/8.8.8.8
 
 # IPv6
 curl -q -LSsf https://ifcfg.us/2001:4860:4860::8888
+
+# echoip-compatible JSON and field lookups for a specific address
+curl -q -LSsf https://ifcfg.us/8.8.8.8/json
+curl -q -LSsf https://ifcfg.us/8.8.8.8/country
 ```
 
 #### Get Specific Fields

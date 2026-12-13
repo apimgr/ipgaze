@@ -85,7 +85,7 @@ Health endpoints are the exception and return the bare health document.
 | `GET https://ifcfg.us/api/v1/server/help` | Help sections |
 | `GET https://ifcfg.us/server/help/mcp` | MCP setup guide |
 | `GET https://ifcfg.us/api/v1/server/help/mcp` | MCP setup data in the standard JSON envelope |
-| `GET https://ifcfg.us/api/v1/server/privacy` | Current privacy and tracking configuration |
+| `GET https://ifcfg.us/api/v1/server/privacy` | Current privacy and tracking configuration, including the sanitized operator extension when configured |
 | `GET https://ifcfg.us/server/dpo` | Public Data Protection Officer contact page |
 | `GET https://ifcfg.us/api/v1/server/dpo` | DPO contact JSON (`name`, `email`, `privacy_url`) |
 | `GET https://ifcfg.us/server/tracking.js` | Consent-gated tracking script generated from live configuration; returns 404 without analytics consent or over Tor/I2P |
@@ -135,6 +135,16 @@ Health endpoints are the exception and return the bare health document.
 | `GET https://ifcfg.us/api/v1/server/swagger` | OpenAPI document |
 | `GET` or `POST https://ifcfg.us/api/v1/server/graphql` | GraphQL endpoint; GET accepts queries only, while POST accepts queries and mutations |
 | `POST https://ifcfg.us/api/v1/server/mcp` | MCP Streamable HTTP endpoint |
+
+## echoip-Compatible Address Paths
+
+The unversioned echoip-compatible routes also accept a literal address in the
+path. `GET /{ip}/json` returns the full lookup JSON directly, independent of
+the `Accept` header. `GET /{ip}/{field}` returns the selected value as plain
+text. Supported fields are `ip`, `ip_decimal`, `country`, `country_iso`,
+`region_name`, `region_code`, `city`, `zip_code`, `time_zone`, `asn`,
+`asn_org`, `hostname`, `latitude`, and `longitude`. Unknown or unavailable
+fields return an error.
 
 The `{id}` path value and `id` fields in token responses are opaque UUIDs. The database integer key stays private.
 

@@ -668,6 +668,12 @@ Set `type: none` to disable caching entirely. The supported remote backends are
 Valkey and Redis. `cache.dir` selects the cache directory when neither
 `--cache` nor `CACHE_DIR` is set.
 
+When `cache.url` is non-empty, it takes precedence over the individual
+connection fields and its scheme selects `valkey` (`valkey://`, `valkeys://`,
+or `unix://`) or `redis` (`redis://` or `rediss://`). An invalid or unsupported
+URL is ignored with one warning; the next lower configuration layer is used,
+then the built-in default. If no URL remains, the individual fields apply.
+
 ## Rate Limiting
 
 Rate limiting is always enabled and bucketed by request class under
@@ -1612,6 +1618,10 @@ separately in [Migration](#migration), not as current settings.
 | `privacy.cookies.preferences_enabled` | `true` | Offer the preferences cookie category |
 | `privacy.cookies.analytics_enabled` | `true` | Offer the analytics cookie category |
 | `privacy.third_party.services` | `[]` | Third-party services declared to visitors (list) |
+
+Cookie category descriptions are translated strings in the locale catalog,
+not configuration values. The analytics description uses the sold or not-sold
+suffix selected by `privacy.data.sold`.
 
 #### `compliance.*`: Compliance
 
