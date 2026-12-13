@@ -1544,7 +1544,7 @@ func TestCheckHealthUsesServerIdentity(t *testing.T) {
 func TestPersistedCLIUpdateStatusFreshAndStaleResult(t *testing.T) {
 	dirs := paths.Directories{DB: t.TempDir()}
 	cfg := config.DefaultConfig()
-	store, err := db.NewDB(&cfg.Server.Database, dirs.DB)
+	store, err := db.NewDB(&cfg.Database, dirs.DB)
 	if err != nil {
 		t.Fatalf("db.NewDB(): %v", err)
 	}

@@ -303,7 +303,7 @@ func TestCleanupDiskPressureUsesConfiguredThreshold(t *testing.T) {
 
 func TestProbeCriticalSubsystemsRecoversRequiredDatabase(t *testing.T) {
 	dir := t.TempDir()
-	cfg := config.DefaultConfig().Server.Database
+	cfg := config.DefaultConfig().Database
 	srv := &Server{HealthHandler: &serverhandler.HealthHandler{DBRequired: true}}
 	srv.SetDatabaseRecovery(func() (*db.Store, error) {
 		return db.NewDB(&cfg, dir)

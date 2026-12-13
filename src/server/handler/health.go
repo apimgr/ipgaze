@@ -1219,7 +1219,7 @@ func frontendRestartReasons(lang string, reasons []string) []string {
 	for _, reason := range reasons {
 		key := "healthz.restart_settings_other"
 		switch {
-		case strings.HasPrefix(reason, "database."), strings.HasPrefix(reason, "server.database."):
+		case strings.HasPrefix(reason, "db."), strings.HasPrefix(reason, "database."), strings.HasPrefix(reason, "server.database."):
 			key = "healthz.restart_settings_database"
 		case strings.HasPrefix(reason, "ssl."), strings.HasPrefix(reason, "server.ssl."):
 			key = "healthz.restart_settings_ssl"

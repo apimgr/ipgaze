@@ -48,6 +48,7 @@ const brandingDefaultTitle = "ipgaze"
 type AppConfig struct {
 	Lang                 string                          `yaml:"lang,omitempty"`
 	Server               ServerConfig                    `yaml:"server"`
+	Database             DatabaseConfig                  `yaml:"db"`
 	Tokens               OwnerTokensConfig               `yaml:"token"`
 	Notify               ServerNotificationsConfig       `yaml:"notify"`
 	Tracking             TrackingConfig                  `yaml:"tracking"`
@@ -462,7 +463,6 @@ type ServerConfig struct {
 	// Default false — modern service managers (systemd, launchd, runit) prefer foreground.
 	// Ignored when started via --service start (service manager controls daemonization).
 	Daemonize    bool               `yaml:"daemonize"`
-	Database     DatabaseConfig     `yaml:"database"`
 	Metrics      MetricsConfig      `yaml:"metrics"`
 	Logging      LoggingConfig      `yaml:"logs"`
 	Security     SecurityConfig     `yaml:"security"`
@@ -1590,9 +1590,9 @@ type DatabaseConfig struct {
 	// URL is the complete connection string; credentials are stored in secrets.yml.
 	// Formats: libsql://your-db.turso.io?authToken=xxx  OR  https://your-db.turso.io
 	URL     string `yaml:"url"`
-	SSLCA   string `yaml:"ssl_ca"`
-	SSLCert string `yaml:"ssl_cert"`
-	SSLKey  string `yaml:"ssl_key"`
+	SSLCA   string `yaml:"-"`
+	SSLCert string `yaml:"-"`
+	SSLKey  string `yaml:"-"`
 	// Token is the libsql auth token when URL does not embed authToken.
 	// It is stored in secrets.yml.
 	Token string `yaml:"token"`
@@ -1603,7 +1603,7 @@ type DatabaseConfig struct {
 	// SlowQueryThreshold is the minimum query duration, as a Go duration
 	// string, that triggers a slow-query warning log. Applies regardless of
 	// debug.log_queries. Empty or unparseable falls back to 1s.
-	SlowQueryThreshold string `yaml:"slow_query_threshold"`
+	SlowQueryThreshold string `yaml:"-"`
 }
 
 // DatabaseCacheConfig describes the always-on local SQLite mirror for a remote
@@ -1615,11 +1615,11 @@ type DatabaseCacheConfig struct {
 }
 
 func DefaultDatabaseCacheConfig() DatabaseCacheConfig {
-	return DatabaseCacheConfig{SyncInterval: "30s", MaxAge: "1h"}
+	return DatabaseCacheConfig{Path: "{data_dir}/db/cache.db", SyncInterval: "30s", MaxAge: "1h"}
 }
 
 func resolveDatabaseDriverFromURL(cfg *AppConfig, root *yaml.Node) {
-	connection := strings.TrimSpace(cfg.Server.Database.URL)
+	connection := strings.TrimSpace(cfg.Database.URL)
 	if connection == "" {
 		return
 	}
@@ -1639,11 +1639,11 @@ func resolveDatabaseDriverFromURL(cfg *AppConfig, root *yaml.Node) {
 	} else if strings.Contains(connection, "=") || strings.Contains(connection, ";") {
 		selected = "invalid-url"
 	}
-	driverNode := findConfigNode(root, "server.database.driver")
-	if driverNode != nil && cfg.Server.Database.NormalizedDriver() != selected {
-		slog.Warn("server.database.url scheme overrides server.database.driver")
+	driverNode := findConfigNode(root, "db.driver")
+	if driverNode != nil && cfg.Database.NormalizedDriver() != selected {
+		slog.Warn("db.url scheme overrides db.driver")
 	}
-	cfg.Server.Database.Driver = selected
+	cfg.Database.Driver = selected
 }
 
 // ResolvedSlowQueryThreshold parses SlowQueryThreshold, falling back to the
@@ -2470,9 +2470,10 @@ func ConfigurationMigrationDegraded() bool {
 // DefaultConfig returns the default configuration
 func DefaultConfig() *AppConfig {
 	return &AppConfig{
-		Lang:   "auto",
-		Tokens: OwnerTokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0},
-		Notify: defaultServerNotificationsConfig(),
+		Lang:     "auto",
+		Database: DatabaseConfig{Driver: "sqlite", Pool: DefaultDatabasePoolConfig(), Cache: DefaultDatabaseCacheConfig(), SlowQueryThreshold: "1s"},
+		Tokens:   OwnerTokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0},
+		Notify:   defaultServerNotificationsConfig(),
 		GeoIP: GeoIPConfig{
 			DenyCountries: []string{}, AllowCountries: []string{},
 			UnknownBehavior: "allow", TorBehavior: "allow",
@@ -2552,12 +2553,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			Mode:         "production",
 			UpdateBranch: "stable",
 			Update:       UpdateConfig{Branch: "stable"},
-			Database: DatabaseConfig{
-				Driver:             "sqlite",
-				Pool:               DefaultDatabasePoolConfig(),
-				Cache:              DefaultDatabaseCacheConfig(),
-				SlowQueryThreshold: "1s",
-			},
 			Tor: TorConfig{
 				UseNetwork:                false,
 				AllowUserPreference:       true,
@@ -3537,15 +3532,15 @@ func seedConnectionEnvironment(cfg *AppConfig) {
 		if dbFieldsSet {
 			slog.Warn("DATABASE_URL overrides separate database environment variables", "variables", "DB_TYPE, DB_HOST, DB_TOKEN")
 		}
-		cfg.Server.Database.URL = databaseURL
+		cfg.Database.URL = databaseURL
 		scheme := strings.ToLower(strings.SplitN(databaseURL, ":", 2)[0])
 		switch scheme {
 		case "libsql", "https", "http":
-			cfg.Server.Database.Driver = "libsql"
+			cfg.Database.Driver = "libsql"
 		case "sqlite", "file", "":
-			cfg.Server.Database.Driver = "sqlite"
+			cfg.Database.Driver = "sqlite"
 		}
-		if dbType != "" && normalizeDatabaseDriver(dbType) != cfg.Server.Database.NormalizedDriver() || legacyDBType != "" && normalizeDatabaseDriver(legacyDBType) != cfg.Server.Database.NormalizedDriver() {
+		if dbType != "" && normalizeDatabaseDriver(dbType) != cfg.Database.NormalizedDriver() || legacyDBType != "" && normalizeDatabaseDriver(legacyDBType) != cfg.Database.NormalizedDriver() {
 			slog.Warn("database connection string scheme overrides DB_TYPE or DATABASE_DRIVER")
 		}
 	} else {
@@ -3553,28 +3548,28 @@ func seedConnectionEnvironment(cfg *AppConfig) {
 			dbType = legacyDBType
 		}
 		if dbType != "" {
-			cfg.Server.Database.Driver = normalizeDatabaseDriver(dbType)
+			cfg.Database.Driver = normalizeDatabaseDriver(dbType)
 		}
 		if dbHost != "" {
 			switch {
 			case strings.HasPrefix(strings.ToLower(dbHost), "file:") || filepath.IsAbs(dbHost):
-				cfg.Server.Database.URL = dbHost
+				cfg.Database.URL = dbHost
 				if dbType == "" {
-					cfg.Server.Database.Driver = "sqlite"
+					cfg.Database.Driver = "sqlite"
 				}
-			case cfg.Server.Database.NormalizedDriver() == "libsql":
+			case cfg.Database.NormalizedDriver() == "libsql":
 				if strings.Contains(dbHost, "://") {
-					cfg.Server.Database.URL = dbHost
+					cfg.Database.URL = dbHost
 				} else {
-					cfg.Server.Database.URL = "libsql://" + dbHost
+					cfg.Database.URL = "libsql://" + dbHost
 				}
 			default:
-				cfg.Server.Database.Driver = "invalid-url"
+				cfg.Database.Driver = "invalid-url"
 				slog.Error("DB_TYPE is required when DB_HOST is a remote host; database URL was rejected", "variable", "DB_TYPE")
 			}
 		}
 		if dbToken != "" {
-			cfg.Server.Database.Token = dbToken
+			cfg.Database.Token = dbToken
 		}
 	}
 	for _, name := range []string{"DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"} {
@@ -3690,28 +3685,28 @@ func seedFirstRunEnvironment(cfg *AppConfig) {
 }
 
 func warnIgnoredConnectionEnvironment(cfg *AppConfig) {
-	if value := os.Getenv("DATABASE_URL"); value != "" && value != cfg.Server.Database.URL {
-		slog.Warn("DATABASE_URL differs from the saved connection and is ignored; update server.database.url to change it")
+	if value := os.Getenv("DATABASE_URL"); value != "" && value != cfg.Database.URL {
+		slog.Warn("DATABASE_URL differs from the saved connection and is ignored; update db.url to change it")
 	}
 	if value := os.Getenv("CACHE_URL"); value != "" && value != cfg.Cache.URL {
 		slog.Warn("CACHE_URL differs from the saved connection and is ignored; update cache.url to change it")
 	}
-	if value := os.Getenv("DATABASE_DRIVER"); value != "" && normalizeDatabaseDriver(value) != cfg.Server.Database.NormalizedDriver() {
-		slog.Warn("DATABASE_DRIVER differs from the saved connection and is ignored; update server.database.driver to change it")
+	if value := os.Getenv("DATABASE_DRIVER"); value != "" && normalizeDatabaseDriver(value) != cfg.Database.NormalizedDriver() {
+		slog.Warn("DATABASE_DRIVER differs from the saved connection and is ignored; update db.driver to change it")
 	}
-	if value := strings.TrimSpace(os.Getenv("DB_TYPE")); value != "" && normalizeDatabaseDriver(value) != cfg.Server.Database.NormalizedDriver() {
+	if value := strings.TrimSpace(os.Getenv("DB_TYPE")); value != "" && normalizeDatabaseDriver(value) != cfg.Database.NormalizedDriver() {
 		slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "DB_TYPE")
 	}
 	if value := strings.TrimSpace(os.Getenv("DB_HOST")); value != "" {
 		saved := value
-		if cfg.Server.Database.NormalizedDriver() == "libsql" && !strings.Contains(value, "://") {
+		if cfg.Database.NormalizedDriver() == "libsql" && !strings.Contains(value, "://") {
 			saved = "libsql://" + value
 		}
-		if saved != cfg.Server.Database.URL {
+		if saved != cfg.Database.URL {
 			slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "DB_HOST")
 		}
 	}
-	if value := os.Getenv("DB_TOKEN"); value != "" && value != cfg.Server.Database.Token {
+	if value := os.Getenv("DB_TOKEN"); value != "" && value != cfg.Database.Token {
 		slog.Warn("init-only connection environment variable differs from saved config and is ignored", "variable", "DB_TOKEN")
 	}
 	if value := strings.TrimSpace(os.Getenv("CACHE_TYPE")); value != "" && !strings.EqualFold(value, cfg.Cache.Type) {
@@ -4207,34 +4202,33 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 	}
 
 	// Database driver must be recognised.
-	switch cfg.Server.Database.Driver {
+	switch cfg.Database.Driver {
 	case "sqlite", "sqlite2", "sqlite3", "libsql", "turso", "invalid-url":
 	default:
-		warnConfigReplaced("server.database.driver", cfg.Server.Database.Driver, def.Server.Database.Driver)
-		cfg.Server.Database.Driver = def.Server.Database.Driver
+		warnConfigReplaced("db.driver", cfg.Database.Driver, def.Database.Driver)
+		cfg.Database.Driver = def.Database.Driver
 	}
 
 	// Database pool sizes must be positive and max_idle must not exceed max_open.
-	if cfg.Server.Database.Pool.MaxOpen < 1 {
-		warnConfigReplaced("server.database.pool.max_open",
-			cfg.Server.Database.Pool.MaxOpen, def.Server.Database.Pool.MaxOpen)
-		cfg.Server.Database.Pool.MaxOpen = def.Server.Database.Pool.MaxOpen
+	if cfg.Database.Pool.MaxOpen < 1 {
+		warnConfigReplaced("db.pool.max_open",
+			cfg.Database.Pool.MaxOpen, def.Database.Pool.MaxOpen)
+		cfg.Database.Pool.MaxOpen = def.Database.Pool.MaxOpen
 	}
-	if cfg.Server.Database.Pool.MaxIdle < 1 || cfg.Server.Database.Pool.MaxIdle > cfg.Server.Database.Pool.MaxOpen {
-		warnConfigReplaced("server.database.pool.max_idle",
-			cfg.Server.Database.Pool.MaxIdle, def.Server.Database.Pool.MaxIdle)
-		cfg.Server.Database.Pool.MaxIdle = def.Server.Database.Pool.MaxIdle
+	if cfg.Database.Pool.MaxIdle < 1 || cfg.Database.Pool.MaxIdle > cfg.Database.Pool.MaxOpen {
+		warnConfigReplaced("db.pool.max_idle",
+			cfg.Database.Pool.MaxIdle, def.Database.Pool.MaxIdle)
+		cfg.Database.Pool.MaxIdle = def.Database.Pool.MaxIdle
 	}
 	for _, item := range []struct {
 		key   string
 		value *string
 		def   string
 	}{
-		{key: "server.database.pool.max_lifetime", value: &cfg.Server.Database.Pool.MaxLifetime, def: def.Server.Database.Pool.MaxLifetime},
-		{key: "server.database.pool.max_idle_time", value: &cfg.Server.Database.Pool.MaxIdleTime, def: def.Server.Database.Pool.MaxIdleTime},
-		{key: "server.database.slow_query_threshold", value: &cfg.Server.Database.SlowQueryThreshold, def: def.Server.Database.SlowQueryThreshold},
-		{key: "server.database.cache.sync_interval", value: &cfg.Server.Database.Cache.SyncInterval, def: def.Server.Database.Cache.SyncInterval},
-		{key: "server.database.cache.max_age", value: &cfg.Server.Database.Cache.MaxAge, def: def.Server.Database.Cache.MaxAge},
+		{key: "db.pool.max_lifetime", value: &cfg.Database.Pool.MaxLifetime, def: def.Database.Pool.MaxLifetime},
+		{key: "db.pool.max_idle_time", value: &cfg.Database.Pool.MaxIdleTime, def: def.Database.Pool.MaxIdleTime},
+		{key: "db.cache.sync_interval", value: &cfg.Database.Cache.SyncInterval, def: def.Database.Cache.SyncInterval},
+		{key: "db.cache.max_age", value: &cfg.Database.Cache.MaxAge, def: def.Database.Cache.MaxAge},
 	} {
 		duration, err := time.ParseDuration(strings.TrimSpace(*item.value))
 		if err != nil || duration <= 0 {
@@ -5942,10 +5936,10 @@ func saveInitialConfig(cfg *AppConfig, path string) error {
 		{"APPLICATION_NAME", "server.branding.title", cfg.Server.Branding.Title},
 		{"APPLICATION_TAGLINE", "server.branding.tagline", cfg.Server.Branding.Tagline},
 		{"I2P_ENABLED", "server.i2p.enabled", cfg.Server.I2P.Enabled},
-		{"DATABASE_URL", "server.database.url", cfg.Server.Database.URL},
-		{"DB_TYPE", "server.database.driver", cfg.Server.Database.Driver},
-		{"DATABASE_DRIVER", "server.database.driver", cfg.Server.Database.Driver},
-		{"DB_HOST", "server.database.url", cfg.Server.Database.URL},
+		{"DATABASE_URL", "db.url", cfg.Database.URL},
+		{"DB_TYPE", "db.driver", cfg.Database.Driver},
+		{"DATABASE_DRIVER", "db.driver", cfg.Database.Driver},
+		{"DB_HOST", "db.url", cfg.Database.URL},
 		{"CACHE_URL", "cache.url", cfg.Cache.URL},
 		{"CACHE_TYPE", "cache.type", cfg.Cache.Type},
 		{"CACHE_HOST", "cache.host", cfg.Cache.Host},
@@ -5965,7 +5959,7 @@ func saveInitialConfig(cfg *AppConfig, path string) error {
 		}
 	}
 	if strings.TrimSpace(os.Getenv("DATABASE_URL")) == "" && strings.TrimSpace(os.Getenv("DB_HOST")) != "" {
-		if err := setInitial("server.database.driver", cfg.Server.Database.Driver); err != nil {
+		if err := setInitial("db.driver", cfg.Database.Driver); err != nil {
 			return fmt.Errorf("encode init-only database driver: %w", err)
 		}
 	}
@@ -5990,7 +5984,7 @@ func saveInitialConfig(cfg *AppConfig, path string) error {
 }
 
 func persistDatabaseTokenSecret(cfg *AppConfig, configFile string) error {
-	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "server.database.token", cfg.Server.Database.Token)
+	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "db.token", cfg.Database.Token)
 }
 
 func persistCachePasswordSecret(cfg *AppConfig, configFile string) error {
@@ -6151,7 +6145,7 @@ func isSecretConfigKey(path string) bool {
 	}
 	if path == "server.token" || path == "server.security.encryption_key" || path == "server.security.encryption_key_version" ||
 		path == "notify.email.smtp_password" || path == "server.notifications.email.smtp.password" || path == "cache.password" ||
-		path == "server.database.password" || path == "server.database.token" || path == "server.pages.contact.captcha_secret_key" ||
+		path == "db.token" || path == "server.database.password" || path == "server.database.token" || path == "database.token" || path == "server.pages.contact.captcha_secret_key" ||
 		path == "server.ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "backup.encryption.password" ||
 		path == "server.backup.encryption_password" || path == "server.backup.encryption.password" || path == "server.backup.encryption.encryption_password" ||
 		path == "server.logs.remote.loki.auth.bearer_token" || path == "server.logs.remote.loki.auth.username" || path == "server.logs.remote.loki.auth.password" {
@@ -6170,7 +6164,7 @@ func isSecretConfigValue(path string, value *yaml.Node) bool {
 	if isSecretConfigKey(path) {
 		return true
 	}
-	if path != "server.database.url" && path != "cache.url" {
+	if path != "db.url" && path != "server.database.url" && path != "database.url" && path != "cache.url" {
 		return false
 	}
 	return connectionURLHasCredential(path, value.Value)
@@ -6299,7 +6293,7 @@ func persistDNSCredentialSecrets(cfg *AppConfig, configFile string) error {
 func persistConnectionURLSecrets(cfg *AppConfig, configFile string) error {
 	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
 	connections := []struct{ path, value string }{
-		{"server.database.url", cfg.Server.Database.URL},
+		{"db.url", cfg.Database.URL},
 		{"cache.url", cfg.Cache.URL},
 	}
 	updates := make([]yamlPathValue, 0, len(connections))
@@ -6383,7 +6377,7 @@ func restorePrimarySecretConfigNodes(target, source *yaml.Node, prefix string) {
 				}
 			}
 			if isSecretConfigValue(full, value) {
-				if full == "server.ssl.letsencrypt.dns_credentials" || full == "server.database.url" || full == "cache.url" {
+				if full == "server.ssl.letsencrypt.dns_credentials" || full == "db.url" || full == "server.database.url" || full == "cache.url" {
 					if destinationIndex >= 0 {
 						target.Content = append(target.Content[:destinationIndex-1], target.Content[destinationIndex+1:]...)
 					}
@@ -6881,26 +6875,6 @@ server:
     defer_days: %d
     cli_min_version: "%s"
 
-  # Local SQLite or remote libsql/Turso database connection
-  database:
-    driver: "%s"
-    url: "%s"
-    token: "%s"
-    ssl_ca: "%s"
-    ssl_cert: "%s"
-    ssl_key: "%s"
-    # Connection pool (libsql/remote mainly; SQLite uses a single writer)
-    pool:
-      max_open: %d
-      max_idle: %d
-      max_lifetime: "%s"
-      max_idle_time: "%s"
-    # Always-on local SQLite mirror when using the remote libSQL driver
-    cache:
-      path: %q
-      sync_interval: %q
-      max_age: %q
-
   metrics:
     enabled: %t
     # Root aliases /metrics and /metrics/{service}
@@ -7248,6 +7222,20 @@ cache:
   prefix: "%s"
   ttl: "%s"
 
+db:
+  driver: "%s"
+  url: "%s"
+  token: "%s"
+  cache:
+    path: %q
+    sync_interval: %q
+    max_age: %q
+  pool:
+    max_open: %d
+    max_idle: %d
+    max_lifetime: "%s"
+    max_idle_time: "%s"
+
 scheduler:
   timezone: "%s"
   catch_up_window: "%s"
@@ -7399,19 +7387,6 @@ proxy:
 		cfg.Server.Update.AutoInstall,
 		cfg.Server.Update.DeferDays,
 		cfg.Server.Update.CLIMinVersion,
-		cfg.Server.Database.Driver,
-		cfg.Server.Database.URL,
-		cfg.Server.Database.Token,
-		cfg.Server.Database.SSLCA,
-		cfg.Server.Database.SSLCert,
-		cfg.Server.Database.SSLKey,
-		cfg.Server.Database.Pool.MaxOpen,
-		cfg.Server.Database.Pool.MaxIdle,
-		cfg.Server.Database.Pool.MaxLifetime,
-		cfg.Server.Database.Pool.MaxIdleTime,
-		cfg.Server.Database.Cache.Path,
-		cfg.Server.Database.Cache.SyncInterval,
-		cfg.Server.Database.Cache.MaxAge,
 		cfg.Server.Metrics.Enabled,
 		cfg.Server.Metrics.Root.Enabled,
 		cfg.Server.Metrics.Auth.AllowUnauthenticated,
@@ -7657,6 +7632,16 @@ proxy:
 		cfg.Cache.Timeout,
 		cfg.Cache.Prefix,
 		cfg.Cache.TTL,
+		cfg.Database.Driver,
+		cfg.Database.URL,
+		cfg.Database.Token,
+		cfg.Database.Cache.Path,
+		cfg.Database.Cache.SyncInterval,
+		cfg.Database.Cache.MaxAge,
+		cfg.Database.Pool.MaxOpen,
+		cfg.Database.Pool.MaxIdle,
+		cfg.Database.Pool.MaxLifetime,
+		cfg.Database.Pool.MaxIdleTime,
 		cfg.Scheduler.Timezone,
 		cfg.Scheduler.CatchUpWindow,
 		formatScheduleTasks(cfg.Scheduler.ScheduleTasksConfig),
@@ -8199,11 +8184,11 @@ func (c *AppConfig) Sanitized() AppConfig {
 	if sanitized.Server.Metrics.Auth.Tokens.Loki != "" {
 		sanitized.Server.Metrics.Auth.Tokens.Loki = "xxxxx"
 	}
-	if sanitized.Server.Database.Token != "" {
-		sanitized.Server.Database.Token = "xxxxx"
+	if sanitized.Database.Token != "" {
+		sanitized.Database.Token = "xxxxx"
 	}
-	if sanitized.Server.Database.URL != "" {
-		sanitized.Server.Database.URL = RedactConnectionURL(sanitized.Server.Database.URL)
+	if sanitized.Database.URL != "" {
+		sanitized.Database.URL = RedactConnectionURL(sanitized.Database.URL)
 	}
 	if sanitized.Cache.Password != "" {
 		sanitized.Cache.Password = "xxxxx"

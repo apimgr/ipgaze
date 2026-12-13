@@ -1521,9 +1521,9 @@ func (s *Server) buildHandler() http.Handler {
 		s.HealthHandler.ProjectName = s.config.Server.Branding.Title
 		s.HealthHandler.ProjectTagline = s.config.Server.Branding.Tagline
 		s.HealthHandler.ProjectDescription = s.config.Server.Branding.Description
-		s.HealthHandler.DBType = s.config.Server.Database.Driver
+		s.HealthHandler.DBType = s.config.Database.Driver
 		s.HealthHandler.DBLocality = "local"
-		switch s.config.Server.Database.Driver {
+		switch s.config.Database.Driver {
 		case "libsql", "turso":
 			s.HealthHandler.DBType = "libsql"
 			s.HealthHandler.DBLocality = "remote"

@@ -653,7 +653,7 @@ func TestFrontendRestartReasonsAreTranslatedAndGrouped(t *testing.T) {
 		"ssl.cert",
 		"server.ssl.min_version",
 		"database.pool.max_open_connections",
-		"server.database.driver",
+		"db.driver",
 		"custom.setting",
 	}
 	want := []string{"Server settings", "SSL settings", "Database settings", "Other settings"}

@@ -530,7 +530,7 @@ func TestRequireTypedConfirmation_EOFReturnsFalse(t *testing.T) {
 func TestOpenMaintenanceDB_CreatesSqliteFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := config.DefaultConfig()
-	cfg.Server.Database.Driver = "sqlite"
+	cfg.Database.Driver = "sqlite"
 	// openMaintenanceDB resolves the sqlite path from dirs.Data (NewDB
 	// appends "db/server.db"), so Data must point at the tempdir. Setting
 	// only DB left Data empty, causing NewDB to create db/server.db relative
@@ -552,7 +552,7 @@ func TestMaintenanceBackupTestDecryptsExtractedKey(t *testing.T) {
 	configDir := filepath.Join(tmpDir, "config")
 	dirs := paths.Directories{Data: tmpDir, DB: filepath.Join(tmpDir, "db")}
 	cfg := config.DefaultConfig()
-	cfg.Server.Database.Driver = "sqlite"
+	cfg.Database.Driver = "sqlite"
 	conn, err := openMaintenanceDB(cfg, dirs)
 	if err != nil {
 		t.Fatalf("openMaintenanceDB: %v", err)
@@ -926,7 +926,7 @@ func TestMaintenanceDatabaseEmptyReadOnly(t *testing.T) {
 	if !maintenanceDatabaseEmptyReadOnly(cfg, dirs) {
 		t.Fatal("missing SQLite database should be a first run")
 	}
-	store, err := db.NewDB(&cfg.Server.Database, dirs.DB)
+	store, err := db.NewDB(&cfg.Database, dirs.DB)
 	if err != nil {
 		t.Fatalf("db.NewDB(): %v", err)
 	}
@@ -936,7 +936,7 @@ func TestMaintenanceDatabaseEmptyReadOnly(t *testing.T) {
 	if !maintenanceDatabaseEmptyReadOnly(cfg, dirs) {
 		t.Fatal("empty initialized database should be a first run")
 	}
-	store, err = db.NewDB(&cfg.Server.Database, dirs.DB)
+	store, err = db.NewDB(&cfg.Database, dirs.DB)
 	if err != nil {
 		t.Fatalf("reopen database: %v", err)
 	}

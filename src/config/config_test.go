@@ -122,6 +122,41 @@ func TestMigrateConfiguredSecretsPreservesInvalidLegacyDNSValueAndBackup(t *test
 	}
 }
 
+func TestMigrateConfiguredDatabaseTokenToRootSecretKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	primary := []byte("server:\n  port: 8080\n")
+	secretsPath := filepath.Join(dir, "secrets.yml")
+	legacySecrets := []byte("database:\n  token: legacy-database-token\n")
+	if err := os.WriteFile(path, primary, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretsPath, legacySecrets, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	migrateConfiguredSecrets(path, primary)
+	got, err := os.ReadFile(secretsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secretsDoc yaml.Node
+	if err := yaml.Unmarshal(got, &secretsDoc); err != nil {
+		t.Fatal(err)
+	}
+	secretRoot := secretsDoc.Content[0]
+	if findConfigNode(secretRoot, "db.token") == nil || findConfigNode(secretRoot, "database.token") != nil {
+		t.Fatal("legacy database token was not migrated from database.token to db.token")
+	}
+	server, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(server), "legacy-database-token") {
+		t.Fatal("database token was written to server.yml")
+	}
+}
+
 func TestMigrateConfiguredSecretsPreservesConflictingDNSProviderAliases(t *testing.T) {
 	configurationMigrationDegraded.Store(false)
 	dir := t.TempDir()
@@ -341,7 +376,7 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	if emailEvents.IPBlocked || !emailEvents.UpdateFailed || !emailEvents.UpdateStaged {
 		t.Errorf("email event defaults = %+v, want ip_blocked off and update failure/staging on", emailEvents)
 	}
-	if got := cfg.Server.Database.Cache; got.Path != "" || got.SyncInterval != "30s" || got.MaxAge != "1h" {
+	if got := cfg.Database.Cache; got.Path != "{data_dir}/db/cache.db" || got.SyncInterval != "30s" || got.MaxAge != "1h" {
 		t.Errorf("database cache defaults = %+v, want auto-path/30s/1h", got)
 	}
 }
@@ -665,28 +700,24 @@ func TestDefaultConfig_LoggingDefaults(t *testing.T) {
 
 func TestValidateDatabaseDurationsRestoreDefaults(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Database.Pool.MaxLifetime = "invalid"
-	cfg.Server.Database.Pool.MaxIdleTime = "0s"
-	cfg.Server.Database.SlowQueryThreshold = "-1s"
-	cfg.Server.Database.Cache.SyncInterval = "invalid"
-	cfg.Server.Database.Cache.MaxAge = "0s"
+	cfg.Database.Pool.MaxLifetime = "invalid"
+	cfg.Database.Pool.MaxIdleTime = "0s"
+	cfg.Database.Cache.SyncInterval = "invalid"
+	cfg.Database.Cache.MaxAge = "0s"
 	validateConfig(cfg)
 
-	defaults := DefaultConfig().Server.Database
-	if cfg.Server.Database.Pool.MaxLifetime != defaults.Pool.MaxLifetime {
-		t.Errorf("max_lifetime = %q, want %q", cfg.Server.Database.Pool.MaxLifetime, defaults.Pool.MaxLifetime)
+	defaults := DefaultConfig().Database
+	if cfg.Database.Pool.MaxLifetime != defaults.Pool.MaxLifetime {
+		t.Errorf("max_lifetime = %q, want %q", cfg.Database.Pool.MaxLifetime, defaults.Pool.MaxLifetime)
 	}
-	if cfg.Server.Database.Pool.MaxIdleTime != defaults.Pool.MaxIdleTime {
-		t.Errorf("max_idle_time = %q, want %q", cfg.Server.Database.Pool.MaxIdleTime, defaults.Pool.MaxIdleTime)
+	if cfg.Database.Pool.MaxIdleTime != defaults.Pool.MaxIdleTime {
+		t.Errorf("max_idle_time = %q, want %q", cfg.Database.Pool.MaxIdleTime, defaults.Pool.MaxIdleTime)
 	}
-	if cfg.Server.Database.SlowQueryThreshold != defaults.SlowQueryThreshold {
-		t.Errorf("slow_query_threshold = %q, want %q", cfg.Server.Database.SlowQueryThreshold, defaults.SlowQueryThreshold)
+	if cfg.Database.Cache.SyncInterval != defaults.Cache.SyncInterval {
+		t.Errorf("cache.sync_interval = %q, want %q", cfg.Database.Cache.SyncInterval, defaults.Cache.SyncInterval)
 	}
-	if cfg.Server.Database.Cache.SyncInterval != defaults.Cache.SyncInterval {
-		t.Errorf("cache.sync_interval = %q, want %q", cfg.Server.Database.Cache.SyncInterval, defaults.Cache.SyncInterval)
-	}
-	if cfg.Server.Database.Cache.MaxAge != defaults.Cache.MaxAge {
-		t.Errorf("cache.max_age = %q, want %q", cfg.Server.Database.Cache.MaxAge, defaults.Cache.MaxAge)
+	if cfg.Database.Cache.MaxAge != defaults.Cache.MaxAge {
+		t.Errorf("cache.max_age = %q, want %q", cfg.Database.Cache.MaxAge, defaults.Cache.MaxAge)
 	}
 }
 
@@ -2491,11 +2522,11 @@ server:
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile: %v", err)
 	}
-	if cfg.Server.Database.Driver != "sqlite" {
-		t.Errorf("Database.Driver: got %q, want saved value %q", cfg.Server.Database.Driver, "sqlite")
+	if cfg.Database.Driver != "sqlite" {
+		t.Errorf("Database.Driver: got %q, want saved value %q", cfg.Database.Driver, "sqlite")
 	}
-	if cfg.Server.Database.URL != "" {
-		t.Errorf("Database.URL: got %q, want saved empty value", cfg.Server.Database.URL)
+	if cfg.Database.URL != "" {
+		t.Errorf("Database.URL: got %q, want saved empty value", cfg.Database.URL)
 	}
 
 	data, err := os.ReadFile(path)
@@ -2520,8 +2551,8 @@ func TestLoadConfigFromFile_SeedsConnectionEnvironmentIntoSecretsOnFirstRun(t *t
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile: %v", err)
 	}
-	if cfg.Server.Database.Driver != "libsql" || cfg.Server.Database.URL != databaseURL {
-		t.Errorf("first-run database connection was not seeded from its scheme: driver=%q URL=%q", cfg.Server.Database.Driver, cfg.Server.Database.URL)
+	if cfg.Database.Driver != "libsql" || cfg.Database.URL != databaseURL {
+		t.Errorf("first-run database connection was not seeded from its scheme: driver=%q URL=%q", cfg.Database.Driver, cfg.Database.URL)
 	}
 	if cfg.Cache.Type != "valkey" || cfg.Cache.URL != cacheURL {
 		t.Errorf("first-run cache connection was not seeded from its scheme: type=%q URL=%q", cfg.Cache.Type, cfg.Cache.URL)
@@ -2547,10 +2578,10 @@ func TestLoadConfigFromFile_SeedsConnectionEnvironmentIntoSecretsOnFirstRun(t *t
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile second start: %v", err)
 	}
-	if reloaded.Server.Database.URL != databaseURL || reloaded.Cache.URL != cacheURL {
+	if reloaded.Database.URL != databaseURL || reloaded.Cache.URL != cacheURL {
 		t.Error("connection environment variables overrode saved first-run values")
 	}
-	if got := reloaded.Sanitized(); strings.Contains(got.Server.Database.URL, strings.Repeat("x", 12)) || strings.Contains(got.Cache.URL, strings.Repeat("y", 12)) {
+	if got := reloaded.Sanitized(); strings.Contains(got.Database.URL, strings.Repeat("x", 12)) || strings.Contains(got.Cache.URL, strings.Repeat("y", 12)) {
 		t.Error("sanitized config exposed a connection credential")
 	}
 }
@@ -2580,8 +2611,8 @@ func TestLoadConfigFromFile_SeedsSeparateDatabaseAndCacheEnvironment(t *testing.
 	if err != nil {
 		t.Fatalf("load first-run configuration: %v", err)
 	}
-	if cfg.Server.Database.Driver != "libsql" || cfg.Server.Database.URL != "libsql://database.example" || cfg.Server.Database.Token != "database-secret" {
-		t.Errorf("database settings = driver %q, URL %q, token_set=%t", cfg.Server.Database.Driver, cfg.Server.Database.URL, cfg.Server.Database.Token != "")
+	if cfg.Database.Driver != "libsql" || cfg.Database.URL != "libsql://database.example" || cfg.Database.Token != "database-secret" {
+		t.Errorf("database settings = driver %q, URL %q, token_set=%t", cfg.Database.Driver, cfg.Database.URL, cfg.Database.Token != "")
 	}
 	cache := cfg.Cache
 	if cache.Type != "redis" || cache.Host != "cache.example" || cache.Port != 6380 || cache.DB != 3 || cache.Username != "cache-user" || cache.Password != "cache-secret" {
@@ -2678,7 +2709,7 @@ func TestLoadConfigRemovesLegacyDatabaseCacheSwitches(t *testing.T) {
 		data, readErr := os.ReadFile(path)
 		t.Fatalf("LoadConfigFromFile: %v (source after migration %q, read error %v)", err, data, readErr)
 	}
-	cache := cfg.Server.Database.Cache
+	cache := cfg.Database.Cache
 	if cache.SyncInterval != "30s" || cache.MaxAge != "1h" {
 		t.Fatalf("database cache settings = %+v, want always-on 30s/1h defaults", cache)
 	}
@@ -3980,20 +4011,19 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 
 func TestGenerateConfigYAML_PersistsConnectionTLSFiles(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Database.SSLCA = "db-ca.pem"
-	cfg.Server.Database.SSLCert = "db-client.pem"
-	cfg.Server.Database.SSLKey = "db-client-key.pem"
 	cfg.Cache.TLSCA = "cache-ca.pem"
 	cfg.Cache.TLSCert = "cache-client.pem"
 	cfg.Cache.TLSKey = "cache-client-key.pem"
 	generated := generateConfigYAML(cfg)
 	for _, expected := range []string{
-		`ssl_ca: "db-ca.pem"`, `ssl_cert: "db-client.pem"`, `ssl_key: "db-client-key.pem"`,
 		`tls_ca: "cache-ca.pem"`, `tls_cert: "cache-client.pem"`, `tls_key: "cache-client-key.pem"`,
 	} {
 		if !strings.Contains(generated, expected) {
 			t.Errorf("generated config missing connection TLS setting %q", expected)
 		}
+	}
+	if strings.Contains(generated, "ssl_ca:") || strings.Contains(generated, "ssl_cert:") || strings.Contains(generated, "ssl_key:") {
+		t.Fatal("generated config includes database TLS keys not defined by the PART 12 key table")
 	}
 }
 
@@ -4008,6 +4038,9 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	yamlContent := generateConfigYAML(original)
 	if !strings.Contains(yamlContent, "\nnotify:\n  webui:\n") || !strings.Contains(yamlContent, "    smtp_host: \"\"") || strings.Contains(yamlContent, "\nserver:\n  notifications:\n") || strings.Contains(yamlContent, "smtp_password:") {
 		t.Fatal("generated config does not use the flat root notify schema")
+	}
+	if !strings.Contains(yamlContent, "\ndb:\n  driver: \"sqlite\"") || strings.Contains(yamlContent, "\nserver:\n  database:\n") {
+		t.Fatal("generated config does not use the root db schema")
 	}
 
 	dir := t.TempDir()
@@ -4041,10 +4074,10 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original := DefaultConfig()
 	original.Server.Token = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
 	original.Server.SSL.LetsEncrypt.Domains = []string{"app.example.test", "www.example.test"}
-	original.Server.Database.Driver = "libsql"
-	original.Server.Database.URL = "libsql://example.turso.io"
-	original.Server.Database.Token = "db-token-abc123"
-	original.Server.Database.Cache = DatabaseCacheConfig{
+	original.Database.Driver = "libsql"
+	original.Database.URL = "libsql://example.turso.io"
+	original.Database.Token = "db-token-abc123"
+	original.Database.Cache = DatabaseCacheConfig{
 		Path: "cache.db", SyncInterval: "45s", MaxAge: "2h",
 	}
 	original.Server.Security.Allowlist = []AllowlistEntry{
@@ -4136,11 +4169,11 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if strings.Contains(yamlContent, "server:\n  scheduler:") || strings.Contains(yamlContent, "    tasks:\n") {
 		t.Error("generated config retained the legacy nested scheduler layout")
 	}
-	if loaded.Server.Database.Driver != "libsql" || loaded.Server.Database.URL != "libsql://example.turso.io" || loaded.Server.Database.Token != "db-token-abc123" {
-		t.Errorf("Round-trip Database: got %+v", loaded.Server.Database)
+	if loaded.Database.Driver != "libsql" || loaded.Database.URL != "libsql://example.turso.io" || loaded.Database.Token != "db-token-abc123" {
+		t.Errorf("Round-trip Database: got %+v", loaded.Database)
 	}
-	if loaded.Server.Database.Cache != original.Server.Database.Cache {
-		t.Errorf("Round-trip database cache: got %+v, want %+v", loaded.Server.Database.Cache, original.Server.Database.Cache)
+	if loaded.Database.Cache != original.Database.Cache {
+		t.Errorf("Round-trip database cache: got %+v, want %+v", loaded.Database.Cache, original.Database.Cache)
 	}
 	if len(loaded.Server.Security.Allowlist) != 2 || loaded.Server.Security.Allowlist[0].CIDR != "127.0.0.1/32" || loaded.Server.Security.Allowlist[1].Description != "internal net" {
 		t.Errorf("Round-trip Allowlist: got %+v", loaded.Server.Security.Allowlist)
@@ -4296,6 +4329,7 @@ func TestCategorizeChanges_RestartRequired(t *testing.T) {
 		"server.ssl.cert",
 		"server.ssl.key",
 		"server.ssl.min_version",
+		"db.path",
 		"server.database.path",
 		"ssl.enabled",
 		"ssl.cert",
@@ -4623,7 +4657,7 @@ func TestApplyConfigChanges_MixedChangesKeepRestartValuesPending(t *testing.T) {
 	m := &ConfigManager{}
 	newCfg := DefaultConfig()
 	newCfg.Server.Port = "9999"
-	newCfg.Server.Database.Driver = "libsql"
+	newCfg.Database.Driver = "libsql"
 	newCfg.Server.Branding.Title = "Updated title"
 	m.applyConfigChanges(newCfg)
 
@@ -4631,8 +4665,8 @@ func TestApplyConfigChanges_MixedChangesKeepRestartValuesPending(t *testing.T) {
 	if got.Server.Port != base.Server.Port {
 		t.Errorf("mixed reload changed port before restart: got %q, want %q", got.Server.Port, base.Server.Port)
 	}
-	if got.Server.Database.Driver != base.Server.Database.Driver {
-		t.Errorf("mixed reload changed database driver before restart: got %q, want %q", got.Server.Database.Driver, base.Server.Database.Driver)
+	if got.Database.Driver != base.Database.Driver {
+		t.Errorf("mixed reload changed database driver before restart: got %q, want %q", got.Database.Driver, base.Database.Driver)
 	}
 	if got.Server.Branding.Title != "Updated title" {
 		t.Errorf("mixed reload failed to apply branding title: got %q", got.Server.Branding.Title)
@@ -5006,20 +5040,20 @@ func TestValidateConfig_PositiveLogRetentionDays_Preserved(t *testing.T) {
 
 func TestValidateConfig_InvalidDatabaseDriver_ResetToDefault(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Database.Driver = "bogus"
+	cfg.Database.Driver = "bogus"
 	validateConfig(cfg)
-	if cfg.Server.Database.Driver != DefaultConfig().Server.Database.Driver {
-		t.Errorf("Database.Driver = %q, want default", cfg.Server.Database.Driver)
+	if cfg.Database.Driver != DefaultConfig().Database.Driver {
+		t.Errorf("Database.Driver = %q, want default", cfg.Database.Driver)
 	}
 }
 
 func TestValidateConfig_ValidDatabaseDrivers_Preserved(t *testing.T) {
 	for _, d := range []string{"sqlite", "sqlite2", "sqlite3", "libsql", "turso"} {
 		cfg := DefaultConfig()
-		cfg.Server.Database.Driver = d
+		cfg.Database.Driver = d
 		validateConfig(cfg)
-		if cfg.Server.Database.Driver != d {
-			t.Errorf("Database.Driver = %q, want preserved %q", cfg.Server.Database.Driver, d)
+		if cfg.Database.Driver != d {
+			t.Errorf("Database.Driver = %q, want preserved %q", cfg.Database.Driver, d)
 		}
 	}
 }

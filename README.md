@@ -344,9 +344,6 @@ server:
   address: "[::]"
   mode: production
 
-  database:
-    driver: sqlite
-
   geoip:
     deny_countries: []
     allow_countries: []
@@ -384,6 +381,9 @@ limit:
   write:
     requests: 10
     window: 60
+
+db:
+  driver: sqlite
 ```
 
 ### Listener Precedence
@@ -408,7 +408,7 @@ first run; credentials are stored in `secrets.yml`.
 |---------|---------|
 | `server.port` / `server.address` | Listen port/address (default: random `64xxx`, `[::]`) |
 | `server.mode` | `production` (default) or `development` |
-| `server.database` | `sqlite` (default) or `libsql`/Turso; remote mode mirrors locally, journals outage writes, alerts on degraded/recovered transitions, and reconciles on reconnect with remote values winning conflicts |
+| `db.*` | Database driver, URL, libSQL token, local mirror path and sync age, and connection pool settings |
 | `geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
 | `limit` | Per-class request limits and HTTP request size/timeouts |
 | `cache` | `none`, `memory` (default), `valkey`, or `redis` |

@@ -108,9 +108,6 @@ server:
       max_items: 50
       title: ""
 
-  database:
-    driver: sqlite
-
   restore:
     max_archive_size: 1G
     max_expanded_size: 4G
@@ -1086,40 +1083,40 @@ Compliance mode blocks backups until the password is set.
 ## Database
 
 ```yaml
-server:
-  database:
-    # driver: sqlite (default; also accepts sqlite2, sqlite3) or libsql (also accepts turso)
-    driver: sqlite
-    # url and token are only used when driver is libsql/turso
-    url: ""
-    token: ""
+db:
+  driver: sqlite
+  url: ""
+  token: ""
+  cache:
+    path: "{data_dir}/db/cache.db"
+    sync_interval: 30s
+    max_age: 1h
+  pool:
+    max_open: 25
+    max_idle: 5
+    max_lifetime: 5m
+    max_idle_time: 1m
 ```
 
-For remote libSQL, the optional SQLite replica is disabled by default. Enable it
-only when a persistent local cache is useful:
+For remote libSQL, the local SQLite mirror is maintained automatically:
 
 ```yaml
-server:
-  database:
-    driver: libsql
-    url: "${DATABASE_URL}"
-    cache:
-      enabled: true
-      path: "${DATA_DIR}/db/cache.db"
-      sync_interval: 30s
-      offline_mode: true
-      max_age: 1h
+db:
+  driver: libsql
+  url: "${DATABASE_URL}"
+  cache:
+    path: "{data_dir}/db/cache.db"
+    sync_interval: 30s
+    max_age: 1h
 ```
 
-The remote database remains authoritative. Successful remote writes refresh the
-local replica; a failed refresh bypasses the cache until synchronization
-succeeds. With `offline_mode: true`, fresh cached reads continue while writes
-are rejected during a remote outage. The cache is a separate SQLite file with
-mode `0600` in a directory with mode `0700`; it omits application secrets,
-audit records, and per-request rate-limit counters. Tables with `updated_at`
-use a watermark and reconcile deletions; other cached tables are reread in
-full on each synchronization. Reads older than `max_age` use the remote while
-it is reachable.
+The remote database is authoritative during normal operation and for conflicts.
+During an outage, writes acknowledged by the mirror are replayed on recovery.
+The cache is a separate SQLite file with mode `0600` in a directory with mode
+`0700`; it omits application secrets, audit records, and per-request
+rate-limit counters. Tables with `updated_at` use a watermark and reconcile
+deletions; other cached tables are reread in full on each synchronization.
+Reads older than `max_age` use the remote while it is reachable.
 
 ## Representative Example
 
@@ -1131,9 +1128,6 @@ server:
   fqdn: "ip.example.com"
   address: "[::]"
   mode: production
-
-  database:
-    driver: sqlite
 
   schedule:
     enabled: true
@@ -1189,6 +1183,9 @@ web:
   ui:
     theme: dark
   cors: "*"
+
+db:
+  driver: sqlite
 ```
 
 ### Other top-level settings

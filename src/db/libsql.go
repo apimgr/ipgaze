@@ -72,13 +72,13 @@ func OpenLibSQL(connURL, token string) (*sql.DB, error) {
 		}
 	}
 	if strings.EqualFold(parsed.Scheme, "libsql") && tlsOptionSpecified && !tlsEnabled {
-		return nil, fmt.Errorf("server.database.url libsql scheme always uses TLS")
+		return nil, fmt.Errorf("db.url libsql scheme always uses TLS")
 	}
 	if strings.EqualFold(parsed.Scheme, "https") && tlsOptionSpecified && !tlsEnabled {
-		return nil, fmt.Errorf("server.database.url https scheme always uses TLS")
+		return nil, fmt.Errorf("db.url https scheme always uses TLS")
 	}
 	if strings.EqualFold(parsed.Scheme, "http") && tlsOptionSpecified && tlsEnabled {
-		return nil, fmt.Errorf("server.database.url http scheme cannot enable TLS")
+		return nil, fmt.Errorf("db.url http scheme cannot enable TLS")
 	}
 	parsed.RawQuery = query.Encode()
 	options := []libsql.Option{libsql.WithTls(tlsEnabled)}

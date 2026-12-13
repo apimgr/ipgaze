@@ -62,6 +62,14 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	}
 	secretRoot := secretDoc.Content[0]
 	originalSecretRoot := cloneYAMLNode(secretRoot)
+	for _, legacyPath := range []string{"server.database.token", "database.token"} {
+		moveLegacyNode(secretRoot, legacyPath, "db.token")
+	}
+	for _, legacyPath := range []string{"server.database.url", "database.url"} {
+		if value := findConfigNode(secretRoot, legacyPath); value != nil && value.Kind == yaml.ScalarNode && connectionURLHasCredential(legacyPath, value.Value) {
+			moveLegacyNode(secretRoot, legacyPath, "db.url")
+		}
+	}
 	for _, legacyPath := range []string{
 		"server.backup.encryption_password",
 		"server.backup.encryption.password",

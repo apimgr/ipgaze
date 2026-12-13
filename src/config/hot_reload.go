@@ -36,6 +36,7 @@ var restartRequiredPrefixes = []string{
 	"server.ssl.cert",
 	"server.ssl.key",
 	"server.ssl.min_version",
+	"db.",
 	"database.",
 	"server.database.",
 }

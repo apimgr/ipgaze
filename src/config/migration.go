@@ -30,6 +30,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	move := func(oldPath, newPath string) { changed = moveLegacyNode(root, oldPath, newPath) || changed }
 	remove := func(keyPath string) { changed = removeLegacyNode(root, keyPath) || changed }
 	changed = migrateLegacyDatabase(root) || changed
+	move("server.database", "db")
 	move("server.logging", "server.logs")
 	move("server.logs.access_format", "server.logs.access.format")
 	move("server.scheduler", "scheduler")
@@ -126,6 +127,8 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	move("server.backup.encryption.encryption_password", "backup.encryption.password")
 	move("server.backup.encryption_password", "backup.encryption.password")
 	move("backup.encryption.encryption_password", "backup.encryption.password")
+	remove("db.cache.enabled")
+	remove("db.cache.offline_mode")
 	move("server.backup", "backup")
 	move("server.geoip", "geoip")
 	move("server.healthz", "healthz")
@@ -423,9 +426,9 @@ func migrateLegacyDatabase(root *yaml.Node) bool {
 		}
 		migrated.Content = append(migrated.Content, migratedKey, cloneYAMLNode(value))
 	}
-	destination := findConfigNode(root, "server.database")
+	destination := findConfigNode(root, "db")
 	if destination == nil {
-		setConfigNode(root, "server.database", migrated)
+		setConfigNode(root, "db", migrated)
 	} else if destination.Kind == yaml.MappingNode {
 		mergeMissingConfigNodes(destination, migrated)
 	}

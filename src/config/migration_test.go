@@ -441,7 +441,7 @@ server:
 
 func TestMigrateLegacyTopLevelDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
-	content := []byte("database:\n  type: libsql\n  primary:\n    url: libsql://db.example\n    token: legacy-token\n    pool:\n      max_open: 8\nserver:\n  database:\n    driver: sqlite\n    pool:\n      max_idle: 2\n")
+	content := []byte("db:\n  driver: sqlite3\n  pool:\n    max_idle: 9\ndatabase:\n  type: libsql\n  primary:\n    url: libsql://db.example\n    token: legacy-token\n    pool:\n      max_open: 8\nserver:\n  database:\n    driver: sqlite\n    pool:\n      max_idle: 2\n")
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -452,18 +452,18 @@ func TestMigrateLegacyTopLevelDatabase(t *testing.T) {
 	}
 	root := document.Content[0]
 	for key, want := range map[string]string{
-		"server.database.driver":        "sqlite",
-		"server.database.url":           "libsql://db.example",
-		"server.database.token":         "legacy-token",
-		"server.database.pool.max_open": "8",
-		"server.database.pool.max_idle": "2",
+		"db.driver":        "sqlite3",
+		"db.url":           "libsql://db.example",
+		"db.token":         "legacy-token",
+		"db.pool.max_open": "8",
+		"db.pool.max_idle": "9",
 	} {
 		if got := findConfigNode(root, key); got == nil || got.Value != want {
 			t.Errorf("%s = %v, want %q", key, got, want)
 		}
 	}
-	if findConfigNode(root, "database") != nil {
-		t.Fatal("legacy root database section was retained")
+	if findConfigNode(root, "database") != nil || findConfigNode(root, "server.database") != nil {
+		t.Fatal("legacy database section was retained")
 	}
 }
 

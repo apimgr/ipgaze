@@ -85,7 +85,7 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 			return nil, fmt.Errorf("db: invalid libsql config: %w", verr)
 		}
 		if cfg.SSLCA != "" || cfg.SSLCert != "" || cfg.SSLKey != "" {
-			return nil, fmt.Errorf("server.database.ssl_ca/ssl_cert/ssl_key are unsupported by the active libsql driver")
+			return nil, fmt.Errorf("db.ssl_ca/ssl_cert/ssl_key are unsupported by the active libsql driver")
 		}
 		dsn = cfg.URL
 		if err := validateLibSQLURL(dsn); err != nil {
@@ -98,7 +98,7 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 		}
 	default:
 		if cfg.URL != "" {
-			return nil, fmt.Errorf("server.database.url has an unsupported scheme; use the URL form")
+			return nil, fmt.Errorf("db.url has an unsupported scheme; use the URL form")
 		}
 		return nil, fmt.Errorf("db: unsupported driver %q", driver)
 	}
@@ -192,26 +192,26 @@ func sqliteDataSourceName(raw, dbDir string) (string, error) {
 		return filepath.Join(dbDir, "server.db"), nil
 	}
 	if strings.Contains(raw, ";") || (strings.Contains(raw, "=") && !strings.HasPrefix(strings.ToLower(raw), "file:")) {
-		return "", fmt.Errorf("server.database.url is invalid; use the URL form")
+		return "", fmt.Errorf("db.url is invalid; use the URL form")
 	}
 	path := raw
 	if strings.HasPrefix(strings.ToLower(raw), "file:") {
 		parsed, err := url.Parse(raw)
 		if err != nil || parsed.Scheme != "file" || (parsed.Host != "" && parsed.Host != "localhost") {
-			return "", fmt.Errorf("server.database.url is invalid; use the URL form")
+			return "", fmt.Errorf("db.url is invalid; use the URL form")
 		}
 		path = parsed.Path
 		if path == "" {
 			path = parsed.Opaque
 		}
 		if path == "" {
-			return "", fmt.Errorf("server.database.url is invalid; use the URL form")
+			return "", fmt.Errorf("db.url is invalid; use the URL form")
 		}
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(dbDir, path)
 		}
 	} else if strings.Contains(raw, "://") {
-		return "", fmt.Errorf("server.database.url is invalid; use the URL form")
+		return "", fmt.Errorf("db.url is invalid; use the URL form")
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(dbDir, path)
 	}
@@ -244,7 +244,7 @@ func ResolveSQLiteCacheFile(cfg *config.DatabaseCacheConfig, dbDir string) (stri
 		return "", nil
 	}
 	path := strings.TrimSpace(cfg.Path)
-	if path == "" {
+	if path == "" || path == "{data_dir}/db/cache.db" {
 		path = filepath.Join(dbDir, "cache.db")
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(dbDir, path)
@@ -272,7 +272,7 @@ func sqliteFilePath(dsn string) string {
 func validateLibSQLURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Hostname() == "" {
-		return fmt.Errorf("server.database.url is invalid; use the URL form")
+		return fmt.Errorf("db.url is invalid; use the URL form")
 	}
 	switch strings.ToLower(parsed.Scheme) {
 	case "libsql", "https":
@@ -281,9 +281,9 @@ func validateLibSQLURL(raw string) error {
 		if privateLibSQLHost(parsed.Hostname()) {
 			return nil
 		}
-		return fmt.Errorf("server.database.url must use TLS; use https:// or libsql://")
+		return fmt.Errorf("db.url must use TLS; use https:// or libsql://")
 	default:
-		return fmt.Errorf("server.database.url has an unsupported scheme; use the URL form")
+		return fmt.Errorf("db.url has an unsupported scheme; use the URL form")
 	}
 }
 

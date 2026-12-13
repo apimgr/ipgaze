@@ -552,7 +552,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Slow-query warning logging per AI.md PART 10 FINAL CHECKPOINT — runs
 	// unconditionally (not gated by debug mode). Must be set before any DB
 	// opens.
-	db.SetSlowQueryThreshold(cfg.Server.Database.ResolvedSlowQueryThreshold())
+	db.SetSlowQueryThreshold(cfg.Database.ResolvedSlowQueryThreshold())
 
 	// Immediate-exit commands run before any privileged startup work per AI.md
 	// PART 8: they never serve traffic, so creating directories, provisioning
@@ -639,13 +639,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return nil
 	}
 
-	databaseFile, err := db.ResolveSQLiteDatabaseFile(&cfg.Server.Database, dirs.DB)
+	databaseFile, err := db.ResolveSQLiteDatabaseFile(&cfg.Database, dirs.DB)
 	if err != nil {
 		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("resolve SQLite database file: %w", err)}
 	}
 	cacheDatabaseFile := ""
-	if cfg.Server.Database.NormalizedDriver() == "libsql" {
-		cacheDatabaseFile, err = db.ResolveSQLiteCacheFile(&cfg.Server.Database.Cache, dirs.DB)
+	if cfg.Database.NormalizedDriver() == "libsql" {
+		cacheDatabaseFile, err = db.ResolveSQLiteCacheFile(&cfg.Database.Cache, dirs.DB)
 		if err != nil {
 			return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("resolve SQLite cache file: %w", err)}
 		}
@@ -1082,11 +1082,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		activeServerDB.Store(nil)
 	}
-	dbDriver := cfg.Server.Database.NormalizedDriver()
-	dbCfg := cfg.Server.Database
+	dbDriver := cfg.Database.NormalizedDriver()
+	dbCfg := cfg.Database
 	if dbDriver == "libsql" {
 		// Validate libsql config before attempting connection.
-		if valErr := cfg.Server.Database.ValidateLibSQL(); valErr != nil {
+		if valErr := cfg.Database.ValidateLibSQL(); valErr != nil {
 			log.Printf("Warning: libsql config invalid, falling back to sqlite: %v", valErr)
 			dbDriver = "sqlite"
 			dbCfg.Driver = "sqlite"
@@ -1260,7 +1260,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			currentCfg = cfg
 		}
 		message := event.Error
-		for _, secret := range []string{currentCfg.Server.Database.URL, currentCfg.Server.Database.Token} {
+		for _, secret := range []string{currentCfg.Database.URL, currentCfg.Database.Token} {
 			if secret != "" {
 				message = strings.ReplaceAll(message, secret, "********")
 			}
@@ -1916,7 +1916,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if previousDailyErr != nil && !os.IsNotExist(previousDailyErr) {
 					return fmt.Errorf("backup_daily: read existing incremental: %w", previousDailyErr)
 				}
-				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Server.Database.NormalizedDriver()}
+				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
 				if len(fulls) > 0 && backupBaseSupportsIncremental(fulls[0].path, currentCfg, dailyLayout) {
 					if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr); err != nil {
 						if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
@@ -2000,7 +2000,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if listErr != nil {
 					return fmt.Errorf("backup_hourly: list full backups: %w", listErr)
 				}
-				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Server.Database.NormalizedDriver()}
+				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
 				if len(fulls) == 0 || !backupBaseSupportsIncremental(fulls[0].path, currentCfg, hourlyLayout) {
 					log.Println("scheduler: backup_hourly skipped: no compatible full backup exists yet")
 					return nil
@@ -2395,7 +2395,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					return nil
 				}
 				message := err.Error()
-				for _, secret := range []string{currentCfg.Server.Database.URL, currentCfg.Server.Database.Token} {
+				for _, secret := range []string{currentCfg.Database.URL, currentCfg.Database.Token} {
 					if secret != "" {
 						message = strings.ReplaceAll(message, secret, "********")
 					}
@@ -4242,8 +4242,8 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 		cfg.Cache.URL,
 		cfg.Cache.Username,
 		cfg.Cache.Password,
-		cfg.Server.Database.URL,
-		cfg.Server.Database.Token,
+		cfg.Database.URL,
+		cfg.Database.Token,
 		cfg.Server.Pages.Contact.CaptchaSecretKey,
 		cfg.Data.CVE.APIKey,
 		cfg.Backup.Encryption.Password,
@@ -4416,7 +4416,7 @@ func maintenanceOperatorIP() string {
 // that run and exit before the server's own DB connection is created.
 // Mirrors the driver-selection/schema logic in main().
 func openMaintenanceDB(cfg *config.AppConfig, dirs paths.Directories) (*db.Store, error) {
-	dbCfg := cfg.Server.Database
+	dbCfg := cfg.Database
 	if dbCfg.NormalizedDriver() == "libsql" {
 		if valErr := dbCfg.ValidateLibSQL(); valErr != nil {
 			dbCfg.Driver = "sqlite"
@@ -5845,12 +5845,12 @@ func maintenanceDatabaseEmptyReadOnly(cfg *config.AppConfig, dirs paths.Director
 	if cfg == nil {
 		return false
 	}
-	if cfg.Server.Database.NormalizedDriver() == "sqlite" && cfg.Server.Database.URL == "" {
+	if cfg.Database.NormalizedDriver() == "sqlite" && cfg.Database.URL == "" {
 		if _, err := os.Stat(filepath.Join(dirs.DB, "server.db")); os.IsNotExist(err) {
 			return true
 		}
 	}
-	handle, err := db.ReadOnlyHandle(&cfg.Server.Database, dirs.DB)
+	handle, err := db.ReadOnlyHandle(&cfg.Database, dirs.DB)
 	if err != nil {
 		return false
 	}
@@ -6767,7 +6767,7 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 		dataDir:      dataDir,
 		dbDir:        dbDir,
 		cacheDBPath:  configuredCacheDBPath(cfg, dbDir),
-		sourceDriver: cfg.Server.Database.NormalizedDriver(),
+		sourceDriver: cfg.Database.NormalizedDriver(),
 		includeSSL:   includeSSL,
 		includeData:  includeData,
 	}
@@ -6782,7 +6782,7 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 		"created_by":    "scheduler",
 		"app_version":   Version,
 		"encrypted":     encrypted,
-		"source_driver": strings.ToLower(cfg.Server.Database.NormalizedDriver()),
+		"source_driver": strings.ToLower(cfg.Database.NormalizedDriver()),
 		"required_secrets": []string{
 			string(security.SecretInstallationSecret),
 			string(security.SecretCookieSigningKey),
@@ -6790,7 +6790,7 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 			"server.security.encryption_key",
 		},
 	}
-	if sourceDriver := strings.ToLower(cfg.Server.Database.NormalizedDriver()); sourceDriver != "sqlite" {
+	if sourceDriver := strings.ToLower(cfg.Database.NormalizedDriver()); sourceDriver != "sqlite" {
 		log.Printf("INFO backup: database driver %s is backed up by its provider; local mirror excluded", sourceDriver)
 	}
 	if interactive {
@@ -6974,8 +6974,8 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 	if err := conn.Close(); err != nil {
 		return nil, fmt.Errorf("close database after secret initialization: %w", err)
 	}
-	layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Server.Database.NormalizedDriver(), includeSSL: includeSSL, includeData: includeData}
-	if cfg.Server.Database.NormalizedDriver() == "sqlite" {
+	layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: includeSSL, includeData: includeData}
+	if cfg.Database.NormalizedDriver() == "sqlite" {
 		dbSnapshotDir := filepath.Join(tmpDir, "db")
 		if err := os.MkdirAll(dbSnapshotDir, 0o700); err != nil {
 			return nil, fmt.Errorf("create database snapshot directory: %w", err)
@@ -7028,11 +7028,11 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 }
 
 func configuredCacheDBPath(cfg *config.AppConfig, dbDir string) string {
-	if cfg == nil || cfg.Server.Database.NormalizedDriver() != "libsql" {
+	if cfg == nil || cfg.Database.NormalizedDriver() != "libsql" {
 		return ""
 	}
-	path := strings.TrimSpace(cfg.Server.Database.Cache.Path)
-	if path == "" {
+	path := strings.TrimSpace(cfg.Database.Cache.Path)
+	if path == "" || path == "{data_dir}/db/cache.db" {
 		return filepath.Join(dbDir, "cache.db")
 	}
 	if filepath.IsAbs(path) {
@@ -7667,7 +7667,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: incremental base file manifest invalid: %v", fileErr)
 			os.Exit(exIoErr)
 		}
-		baseLayout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Server.Database.NormalizedDriver(), includeSSL: true, includeData: true}
+		baseLayout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 		if verifyErr := verifyBackupWithLimits(basePath, backupPassword, baseLayout, restoreLimits); verifyErr != nil {
 			log.Printf("Restore: incremental base verification failed: %v", verifyErr)
 			os.Exit(exIoErr)
@@ -7680,7 +7680,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 	}
 	if backupType == "incremental" || manifest["type"] == "full" {
-		layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Server.Database.NormalizedDriver(), includeSSL: true, includeData: true}
+		layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 		if verifyErr := verifyBackupWithLimits(backupFile, backupPassword, layout, restoreLimits); verifyErr != nil {
 			log.Printf("Restore: backup verification failed: %v", verifyErr)
 			os.Exit(exIoErr)
@@ -7766,7 +7766,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		cleanupTempDir()
 		os.Exit(exIoErr)
 	}
-	remoteTarget := restoredConfig.Server.Database.NormalizedDriver() != "sqlite"
+	remoteTarget := restoredConfig.Database.NormalizedDriver() != "sqlite"
 	keepRemoteKeyMaterial := false
 	if remoteTarget {
 		liveRemoteDB, openErr := openMaintenanceDB(restoredConfig, dirs)
@@ -8213,7 +8213,7 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 			return err
 		}
 	}
-	liveLayout := backupArchiveLayout{configDir: configDir, dataDir: dirs.Data, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Server.Database.NormalizedDriver(), includeSSL: true, includeData: true}
+	liveLayout := backupArchiveLayout{configDir: configDir, dataDir: dirs.Data, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 	failures := make([]error, 0, 4)
 	if verifyErr := verifyBackup(archivePath, password, liveLayout); verifyErr != nil {
 		printBackupTestResult("Archive integrity, manifest, checksum, and extraction", "fail", verifyErr)
@@ -8277,7 +8277,7 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 	restoredDirs := dirs
 	restoredDirs.DB = filepath.Join(tmpDir, "db")
 	restoredCfg := *cfg
-	restoredCfg.Server.Database.Driver = "sqlite"
+	restoredCfg.Database.Driver = "sqlite"
 	restoredDB, err := openMaintenanceDB(&restoredCfg, restoredDirs)
 	if err != nil {
 		reportBackupTestSkipped("restored database could not be opened", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
@@ -9171,7 +9171,7 @@ func persistedCLIUpdateStatus(cfg *config.AppConfig, dirs paths.Directories, ver
 	if cfg == nil {
 		return result
 	}
-	handle, err := db.ReadOnlyHandle(&cfg.Server.Database, dirs.DB)
+	handle, err := db.ReadOnlyHandle(&cfg.Database, dirs.DB)
 	if err != nil {
 		return result
 	}

@@ -381,7 +381,7 @@ func collectConnectionTLSPaths(node *yaml.Node, prefix string, paths *[]string) 
 				full = prefix + "." + key
 			}
 			switch full {
-			case "server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "cache.tls_ca", "cache.tls_cert", "cache.tls_key",
+			case "cache.tls_ca", "cache.tls_cert", "cache.tls_key",
 				"server.logs.remote.syslog.tls.ca_file", "server.logs.remote.syslog.tls.client_cert_file", "server.logs.remote.syslog.tls.client_key_file":
 				if value.Kind == yaml.ScalarNode && strings.TrimSpace(value.Value) != "" {
 					*paths = append(*paths, strings.TrimSpace(value.Value))

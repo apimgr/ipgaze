@@ -559,11 +559,10 @@ func TestBuildBackupArchive_IncludesOnlyReferencedConnectionTLSFilesByDefault(t 
 	if err := os.MkdirAll(dbDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	server := `server:
-  database:
-    ssl_ca: db-ca.pem
-    ssl_cert: db-client.pem
-    ssl_key: db-client-key.pem
+	server := `db:
+  ssl_ca: db-ca.pem
+  ssl_cert: db-client.pem
+  ssl_key: db-client-key.pem
 `
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(server), 0o600); err != nil {
 		t.Fatal(err)
@@ -588,8 +587,8 @@ func TestBuildBackupArchive_IncludesOnlyReferencedConnectionTLSFilesByDefault(t 
 	if err := os.WriteFile(filepath.Join(configDir, "server.d", "logs.yml"), []byte(logs), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	referenced := []string{"db-ca.pem", "db-client.pem", "db-client-key.pem", "cache-ca.pem", "cache-client.pem", "cache-client-key.pem", "syslog-ca.pem", "syslog-client.pem", "syslog-client-key.pem"}
-	for _, name := range append(append([]string{}, referenced...), "unreferenced.pem") {
+	referenced := []string{"cache-ca.pem", "cache-client.pem", "cache-client-key.pem", "syslog-ca.pem", "syslog-client.pem", "syslog-client-key.pem"}
+	for _, name := range append(append([]string{}, referenced...), "db-ca.pem", "db-client.pem", "db-client-key.pem", "unreferenced.pem") {
 		if err := os.WriteFile(filepath.Join(sslDir, name), []byte(name), 0o600); err != nil {
 			t.Fatal(err)
 		}
