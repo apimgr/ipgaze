@@ -237,7 +237,7 @@ func (s *Server) themeCSSHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		css := ""
 		if s.config != nil {
-			webui := s.config.Server.Notifications.WebUI
+			webui := s.config.Notify.WebUI
 			css += fmt.Sprintf(":root { --toast-duration: %ds; --toast-duration-warning: %ds; }\n", webui.Duration, webui.WarningDuration)
 		}
 		digest := sha256.Sum256([]byte(css))

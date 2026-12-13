@@ -929,7 +929,7 @@
     "email_sending": "{recipient} にテンプレート test を使用して送信しています: {subject}",
     "email_sent": "テストメールを送信しました。",
     "email_invalid_recipient": "受信者アドレスが無効です",
-    "email_recipient_required": "server.notifications.email.reply_to を設定するか、--to ADDRESS を指定してください",
+    "email_recipient_required": "notify.email.reply_to を設定するか、--to ADDRESS を指定してください",
     "email_smtp_failed": "SMTP 接続に失敗しました: {error}",
     "email_render_failed": "テストメールをレンダリングできません: {error}",
     "email_audit_failed": "監査ログを開けません: {error}",

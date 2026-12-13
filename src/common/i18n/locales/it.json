@@ -959,7 +959,7 @@
     "email_sending": "Invio a {recipient} con il modello test: {subject}",
     "email_sent": "Email di test inviata.",
     "email_invalid_recipient": "Indirizzo del destinatario non valido",
-    "email_recipient_required": "Imposta server.notifications.email.reply_to o passa --to ADDRESS",
+    "email_recipient_required": "Imposta notify.email.reply_to o passa --to ADDRESS",
     "email_smtp_failed": "Connessione SMTP non riuscita: {error}",
     "email_render_failed": "Impossibile generare l’email di test: {error}",
     "email_audit_failed": "Impossibile aprire il registro di audit: {error}",

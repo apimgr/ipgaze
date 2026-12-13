@@ -334,10 +334,10 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	if cfg.Proxy.IPHeader != "auto" {
 		t.Errorf("TrustedProxies.IPHeader: got %q, want auto", cfg.Proxy.IPHeader)
 	}
-	if got := cfg.Server.Notifications.WebUI; got.Position != "top-right" || got.Duration != 3 || got.WarningDuration != 5 {
+	if got := cfg.Notify.WebUI; got.Position != "top-right" || got.Duration != 3 || got.WarningDuration != 5 {
 		t.Errorf("WebUI notification defaults = %+v, want top-right/3/5", got)
 	}
-	emailEvents := cfg.Server.Notifications.Email.Events
+	emailEvents := cfg.Notify.Email.Events
 	if emailEvents.IPBlocked || !emailEvents.UpdateFailed || !emailEvents.UpdateStaged {
 		t.Errorf("email event defaults = %+v, want ip_blocked off and update failure/staging on", emailEvents)
 	}
@@ -730,10 +730,10 @@ func TestDefaultConfig_I18nDefaults(t *testing.T) {
 
 func TestValidateConfig_SMTPPortAndTLS(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Notifications.Email.SMTP.Port = 65536
-	cfg.Server.Notifications.Email.SMTP.TLS = "plaintext"
+	cfg.Notify.Email.SMTP.Port = 65536
+	cfg.Notify.Email.SMTP.TLS = "plaintext"
 	validateConfig(cfg)
-	if got := cfg.Server.Notifications.Email.SMTP; got.Port != 587 || got.TLS != "auto" {
+	if got := cfg.Notify.Email.SMTP; got.Port != 587 || got.TLS != "auto" {
 		t.Fatalf("invalid SMTP settings normalized to %+v, want port 587 and auto TLS", got)
 	}
 }
@@ -1531,11 +1531,30 @@ func TestDefaultConfig_WebUIDefaults(t *testing.T) {
 
 func TestDefaultConfig_OperatorNotificationTriggers(t *testing.T) {
 	cfg := DefaultConfig()
-	if got := cfg.Server.Notifications.DatabaseError; !got.Enabled || got.Failures != 3 || got.Repeat != "24h" {
+	if got := cfg.Notify.DatabaseError; !got.Enabled || got.Failures != 3 || got.Repeat != "24h" {
 		t.Fatalf("database_error defaults = %+v", got)
 	}
-	if got := cfg.Server.Notifications.DiskLow; !got.Enabled || got.ThresholdPercent != 85 || got.Repeat != "24h" {
+	if got := cfg.Notify.DiskLow; !got.Enabled || got.ThresholdPercent != 85 || got.Repeat != "24h" {
 		t.Fatalf("disk_low defaults = %+v", got)
+	}
+}
+
+func TestLoadRootNotifySettingsPreservesOmittedDefaults(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	path := writeTempYAML(t, "notify:\n  webui:\n    duration: 8\n  email:\n    smtp_host: mail.example.test\n    events_startup: true\n    events_update_failed: false\n")
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Notify.WebUI; got.Position != "top-right" || got.Duration != 8 || got.WarningDuration != 5 {
+		t.Fatalf("root notify.webui = %+v, want configured duration with omitted defaults", got)
+	}
+	if got := cfg.Notify.Email.SMTP; got.Host != "mail.example.test" || got.Port != 587 || got.TLS != "auto" {
+		t.Fatalf("root notify.email SMTP = %+v, want host and omitted defaults", got)
+	}
+	if !cfg.Notify.Email.Events.Startup || cfg.Notify.Email.Events.UpdateFailed || !cfg.Notify.Email.Events.BackupFailed {
+		t.Fatalf("root notify.email events = %+v, want explicit startup/update_failed and default backup_failed", cfg.Notify.Email.Events)
 	}
 }
 
@@ -3987,6 +4006,9 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	original.Server.Logging.Audit.Filename = "security-events.log"
 
 	yamlContent := generateConfigYAML(original)
+	if !strings.Contains(yamlContent, "\nnotify:\n  webui:\n") || !strings.Contains(yamlContent, "    smtp_host: \"\"") || strings.Contains(yamlContent, "\nserver:\n  notifications:\n") || strings.Contains(yamlContent, "smtp_password:") {
+		t.Fatal("generated config does not use the flat root notify schema")
+	}
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
@@ -4043,10 +4065,10 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original.Server.Debug.MaxBodyLogSize = "20KB"
 	original.Compliance.GDPR = true
 	original.Compliance.FedRAMP = true
-	original.Server.Notifications.WebUI = WebUINotificationsConfig{Position: "bottom-left", Duration: 0, WarningDuration: 9}
+	original.Notify.WebUI = WebUINotificationsConfig{Position: "bottom-left", Duration: 0, WarningDuration: 9}
 	original.Server.Metrics.DurationBuckets = []float64{0.02, 0.2, 2}
 	original.Server.Metrics.SizeBuckets = []float64{256, 2048, 16384}
-	original.Server.Notifications.Email = EmailNotificationsConfig{
+	original.Notify.Email = EmailNotificationsConfig{
 		SMTP:    SMTPSubConfig{Host: "mail.example.test", Port: 2525, Username: "mailer", Password: "must-not-be-written", TLS: "starttls"},
 		From:    SMTPFromConfig{Name: "Example Service", Email: "no-reply@example.test"},
 		ReplyTo: "ops@example.test",
@@ -4090,16 +4112,16 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if loaded.Server.Logging.Remote.Loki.Enabled != original.Server.Logging.Remote.Loki.Enabled || loaded.Server.Logging.Remote.Syslog.TLS.ClientKeyFile != "client-key.pem" {
 		t.Error("remote logging settings did not round-trip")
 	}
-	if loaded.Server.Notifications.WebUI != original.Server.Notifications.WebUI {
-		t.Errorf("Round-trip toast settings: got %+v, want %+v", loaded.Server.Notifications.WebUI, original.Server.Notifications.WebUI)
+	if loaded.Notify.WebUI != original.Notify.WebUI {
+		t.Errorf("Round-trip toast settings: got %+v, want %+v", loaded.Notify.WebUI, original.Notify.WebUI)
 	}
-	if loaded.Server.Notifications.Email.SMTP.Host != original.Server.Notifications.Email.SMTP.Host ||
-		loaded.Server.Notifications.Email.SMTP.Port != original.Server.Notifications.Email.SMTP.Port ||
-		loaded.Server.Notifications.Email.SMTP.Username != original.Server.Notifications.Email.SMTP.Username ||
-		loaded.Server.Notifications.Email.SMTP.TLS != original.Server.Notifications.Email.SMTP.TLS ||
-		loaded.Server.Notifications.Email.From != original.Server.Notifications.Email.From ||
-		loaded.Server.Notifications.Email.ReplyTo != original.Server.Notifications.Email.ReplyTo {
-		t.Errorf("Round-trip email settings: got %+v, want %+v", loaded.Server.Notifications.Email, original.Server.Notifications.Email)
+	if loaded.Notify.Email.SMTP.Host != original.Notify.Email.SMTP.Host ||
+		loaded.Notify.Email.SMTP.Port != original.Notify.Email.SMTP.Port ||
+		loaded.Notify.Email.SMTP.Username != original.Notify.Email.SMTP.Username ||
+		loaded.Notify.Email.SMTP.TLS != original.Notify.Email.SMTP.TLS ||
+		loaded.Notify.Email.From != original.Notify.Email.From ||
+		loaded.Notify.Email.ReplyTo != original.Notify.Email.ReplyTo {
+		t.Errorf("Round-trip email settings: got %+v, want %+v", loaded.Notify.Email, original.Notify.Email)
 	}
 	if !reflect.DeepEqual(loaded.Server.Metrics.DurationBuckets, original.Server.Metrics.DurationBuckets) ||
 		!reflect.DeepEqual(loaded.Server.Metrics.SizeBuckets, original.Server.Metrics.SizeBuckets) {
@@ -4836,9 +4858,9 @@ func TestValidateConfig_InvalidClientIPHeader_ResetToDefault(t *testing.T) {
 
 func TestValidateConfig_ToastNotificationSettings(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Notifications.WebUI = WebUINotificationsConfig{Position: "invalid", Duration: -1, WarningDuration: -2}
+	cfg.Notify.WebUI = WebUINotificationsConfig{Position: "invalid", Duration: -1, WarningDuration: -2}
 	validateConfig(cfg)
-	if got := cfg.Server.Notifications.WebUI; got.Position != "top-right" || got.Duration != 3 || got.WarningDuration != 5 {
+	if got := cfg.Notify.WebUI; got.Position != "top-right" || got.Duration != 3 || got.WarningDuration != 5 {
 		t.Fatalf("invalid toast settings normalized to %+v, want top-right/3/5", got)
 	}
 }

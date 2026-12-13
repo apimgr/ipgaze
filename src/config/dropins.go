@@ -40,7 +40,8 @@ var secretParseErrorLogged sync.Map
 var secretConfigAllowedKeys = map[string]bool{
 	"server.token": true, "server.security.encryption_key": true,
 	"server.security.encryption_key_version": true, "server.notifications.email.smtp.password": true,
-	"cache.password": true, "server.database.password": true, "server.database.token": true,
+	"notify.email.smtp_password": true,
+	"cache.password":             true, "server.database.password": true, "server.database.token": true,
 	"server.pages.contact.captcha_secret_key": true, "server.ssl.letsencrypt.dns_credentials": true,
 	"data.cve.api_key": true, "backup.encryption.password": true,
 	"server.backup.encryption_password": true, "server.backup.encryption.password": true,

@@ -49,6 +49,7 @@ type AppConfig struct {
 	Lang                 string                          `yaml:"lang,omitempty"`
 	Server               ServerConfig                    `yaml:"server"`
 	Tokens               OwnerTokensConfig               `yaml:"token"`
+	Notify               ServerNotificationsConfig       `yaml:"notify"`
 	Tracking             TrackingConfig                  `yaml:"tracking"`
 	Privacy              PrivacyConfig                   `yaml:"privacy"`
 	Compliance           ComplianceConfig                `yaml:"compliance"`
@@ -460,25 +461,24 @@ type ServerConfig struct {
 	// Daemonize forks the process and detaches from the terminal on startup.
 	// Default false — modern service managers (systemd, launchd, runit) prefer foreground.
 	// Ignored when started via --service start (service manager controls daemonization).
-	Daemonize     bool                      `yaml:"daemonize"`
-	Database      DatabaseConfig            `yaml:"database"`
-	Metrics       MetricsConfig             `yaml:"metrics"`
-	Logging       LoggingConfig             `yaml:"logs"`
-	Security      SecurityConfig            `yaml:"security"`
-	Tor           TorConfig                 `yaml:"tor"`
-	I2P           I2PConfig                 `yaml:"i2p"`
-	I18n          I18nConfig                `yaml:"i18n"`
-	Contact       ContactConfig             `yaml:"contact"`
-	SSL           SSLConfig                 `yaml:"ssl"`
-	Maintenance   MaintenanceConfig         `yaml:"maintenance"`
-	Branding      BrandingConfig            `yaml:"branding"`
-	SEO           SEOConfig                 `yaml:"seo"`
-	Compression   CompressionConfig         `yaml:"compression"`
-	URLDetection  URLDetectionConfig        `yaml:"url_detection"`
-	Notifications ServerNotificationsConfig `yaml:"notifications"`
-	Restore       RestoreConfig             `yaml:"restore"`
-	CLI           CLIConfig                 `yaml:"cli"`
-	Debug         DebugConfig               `yaml:"debug"`
+	Daemonize    bool               `yaml:"daemonize"`
+	Database     DatabaseConfig     `yaml:"database"`
+	Metrics      MetricsConfig      `yaml:"metrics"`
+	Logging      LoggingConfig      `yaml:"logs"`
+	Security     SecurityConfig     `yaml:"security"`
+	Tor          TorConfig          `yaml:"tor"`
+	I2P          I2PConfig          `yaml:"i2p"`
+	I18n         I18nConfig         `yaml:"i18n"`
+	Contact      ContactConfig      `yaml:"contact"`
+	SSL          SSLConfig          `yaml:"ssl"`
+	Maintenance  MaintenanceConfig  `yaml:"maintenance"`
+	Branding     BrandingConfig     `yaml:"branding"`
+	SEO          SEOConfig          `yaml:"seo"`
+	Compression  CompressionConfig  `yaml:"compression"`
+	URLDetection URLDetectionConfig `yaml:"url_detection"`
+	Restore      RestoreConfig      `yaml:"restore"`
+	CLI          CLIConfig          `yaml:"cli"`
+	Debug        DebugConfig        `yaml:"debug"`
 }
 
 // ServerCORSConfig defines the one global CORS policy for all server routes.
@@ -2186,7 +2186,7 @@ func (a *AnnouncementsConfig) Active(dismissed []string) []AnnouncementMessage {
 	return active
 }
 
-// ServerNotificationsConfig contains server-level notification settings per AI.md PART 16/17.
+// ServerNotificationsConfig contains root notification settings per AI.md PART 12, 16 and 17.
 type ServerNotificationsConfig struct {
 	WebUI         WebUINotificationsConfig        `yaml:"webui"`
 	DatabaseError DatabaseErrorNotificationConfig `yaml:"database_error"`
@@ -2221,6 +2221,63 @@ type EmailNotificationsConfig struct {
 	ReplyTo string `yaml:"reply_to"`
 	// Events controls which system events trigger email notifications per AI.md PART 17.
 	Events EmailEventsConfig `yaml:"events"`
+}
+
+// UnmarshalYAML maps the flat notify.email keys from AI.md to the grouped
+// fields used by the email runtime.
+func (e *EmailNotificationsConfig) UnmarshalYAML(node *yaml.Node) error {
+	type flatEmailConfig struct {
+		SMTPHost               string `yaml:"smtp_host"`
+		SMTPPort               int    `yaml:"smtp_port"`
+		SMTPUsername           string `yaml:"smtp_username"`
+		SMTPPassword           string `yaml:"smtp_password"`
+		SMTPTLS                string `yaml:"smtp_tls"`
+		FromName               string `yaml:"from_name"`
+		FromEmail              string `yaml:"from_email"`
+		ReplyTo                string `yaml:"reply_to"`
+		EventsStartup          bool   `yaml:"events_startup"`
+		EventsShutdown         bool   `yaml:"events_shutdown"`
+		EventsBackupComplete   bool   `yaml:"events_backup_complete"`
+		EventsBackupFailed     bool   `yaml:"events_backup_failed"`
+		EventsSSLExpiring      bool   `yaml:"events_ssl_expiring"`
+		EventsSSLRenewed       bool   `yaml:"events_ssl_renewed"`
+		EventsSSLRenewalFailed bool   `yaml:"events_ssl_renewal_failed"`
+		EventsSecurityAlert    bool   `yaml:"events_security_alert"`
+		EventsIPBlocked        bool   `yaml:"events_ip_blocked"`
+		EventsSchedulerError   bool   `yaml:"events_scheduler_error"`
+		EventsUpdateAvailable  bool   `yaml:"events_update_available"`
+		EventsUpdateInstalled  bool   `yaml:"events_update_installed"`
+		EventsUpdateFailed     bool   `yaml:"events_update_failed"`
+		EventsUpdateStaged     bool   `yaml:"events_update_staged"`
+	}
+	values := flatEmailConfig{
+		SMTPHost: e.SMTP.Host, SMTPPort: e.SMTP.Port, SMTPUsername: e.SMTP.Username,
+		SMTPPassword: e.SMTP.Password, SMTPTLS: e.SMTP.TLS,
+		FromName: e.From.Name, FromEmail: e.From.Email, ReplyTo: e.ReplyTo,
+		EventsStartup: e.Events.Startup, EventsShutdown: e.Events.Shutdown,
+		EventsBackupComplete: e.Events.BackupComplete, EventsBackupFailed: e.Events.BackupFailed,
+		EventsSSLExpiring: e.Events.SSLExpiring, EventsSSLRenewed: e.Events.SSLRenewed,
+		EventsSSLRenewalFailed: e.Events.SSLRenewalFailed, EventsSecurityAlert: e.Events.SecurityAlert,
+		EventsIPBlocked: e.Events.IPBlocked, EventsSchedulerError: e.Events.SchedulerError,
+		EventsUpdateAvailable: e.Events.UpdateAvailable, EventsUpdateInstalled: e.Events.UpdateInstalled,
+		EventsUpdateFailed: e.Events.UpdateFailed, EventsUpdateStaged: e.Events.UpdateStaged,
+	}
+	if err := node.Decode(&values); err != nil {
+		return err
+	}
+	e.SMTP = SMTPSubConfig{Host: values.SMTPHost, Port: values.SMTPPort, Username: values.SMTPUsername, Password: values.SMTPPassword, TLS: values.SMTPTLS}
+	e.From = SMTPFromConfig{Name: values.FromName, Email: values.FromEmail}
+	e.ReplyTo = values.ReplyTo
+	e.Events = EmailEventsConfig{
+		Startup: values.EventsStartup, Shutdown: values.EventsShutdown,
+		BackupComplete: values.EventsBackupComplete, BackupFailed: values.EventsBackupFailed,
+		SSLExpiring: values.EventsSSLExpiring, SSLRenewed: values.EventsSSLRenewed,
+		SSLRenewalFailed: values.EventsSSLRenewalFailed, SecurityAlert: values.EventsSecurityAlert,
+		IPBlocked: values.EventsIPBlocked, SchedulerError: values.EventsSchedulerError,
+		UpdateAvailable: values.EventsUpdateAvailable, UpdateInstalled: values.EventsUpdateInstalled,
+		UpdateFailed: values.EventsUpdateFailed, UpdateStaged: values.EventsUpdateStaged,
+	}
+	return nil
 }
 
 // EmailEventsConfig controls per-event email notification toggles per AI.md PART 17.
@@ -2415,6 +2472,7 @@ func DefaultConfig() *AppConfig {
 	return &AppConfig{
 		Lang:   "auto",
 		Tokens: OwnerTokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0},
+		Notify: defaultServerNotificationsConfig(),
 		GeoIP: GeoIPConfig{
 			DenyCountries: []string{}, AllowCountries: []string{},
 			UnknownBehavior: "allow", TorBehavior: "allow",
@@ -2659,37 +2717,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				LogChanges:   true,
 				LiveReload:   true,
 			},
-			Notifications: ServerNotificationsConfig{
-				WebUI: WebUINotificationsConfig{
-					Position:        "top-right",
-					Duration:        3,
-					WarningDuration: 5,
-				},
-				DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, Repeat: "24h"},
-				DiskLow:       DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, Repeat: "24h"},
-				Email: EmailNotificationsConfig{
-					SMTP: SMTPSubConfig{
-						Port: 587,
-						TLS:  "auto",
-					},
-					Events: EmailEventsConfig{
-						Startup:          false,
-						Shutdown:         false,
-						BackupComplete:   false,
-						BackupFailed:     true,
-						SSLExpiring:      true,
-						SSLRenewed:       false,
-						SSLRenewalFailed: true,
-						SecurityAlert:    true,
-						IPBlocked:        false,
-						SchedulerError:   true,
-						UpdateAvailable:  false,
-						UpdateInstalled:  true,
-						UpdateFailed:     true,
-						UpdateStaged:     true,
-					},
-				},
-			},
 			CLI: CLIConfig{
 				BinaryDownload: CLIBinaryDownloadConfig{
 					Dir:         "{data_dir}/cli",
@@ -2771,6 +2798,22 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			Trivy: TrivyDataConfig{
 				Enabled: false,
 				Source:  "ghcr.io/aquasecurity/trivy-db:2",
+			},
+		},
+	}
+}
+
+func defaultServerNotificationsConfig() ServerNotificationsConfig {
+	return ServerNotificationsConfig{
+		WebUI:         WebUINotificationsConfig{Position: "top-right", Duration: 3, WarningDuration: 5},
+		DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, Repeat: "24h"},
+		DiskLow:       DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, Repeat: "24h"},
+		Email: EmailNotificationsConfig{
+			SMTP: SMTPSubConfig{Port: 587, TLS: "auto"},
+			Events: EmailEventsConfig{
+				BackupFailed: true, SSLExpiring: true, SSLRenewalFailed: true,
+				SecurityAlert: true, SchedulerError: true, UpdateInstalled: true,
+				UpdateFailed: true, UpdateStaged: true,
 			},
 		},
 	}
@@ -3618,7 +3661,7 @@ func seedFirstRunEnvironment(cfg *AppConfig) {
 			slog.Warn("invalid init-only environment value; using default", "variable", "I2P_ENABLED")
 		}
 	}
-	smtp := &cfg.Server.Notifications.Email
+	smtp := &cfg.Notify.Email
 	if value := strings.TrimSpace(os.Getenv("SMTP_HOST")); value != "" {
 		smtp.SMTP.Host = value
 	}
@@ -3908,54 +3951,54 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("server.compression.level", compression.Level, def.Server.Compression.Level)
 		compression.Level = def.Server.Compression.Level
 	}
-	smtp := &cfg.Server.Notifications.Email.SMTP
+	smtp := &cfg.Notify.Email.SMTP
 	if smtp.Port < 1 || smtp.Port > 65535 {
-		warnConfigReplaced("server.notifications.email.smtp.port", smtp.Port, def.Server.Notifications.Email.SMTP.Port)
-		smtp.Port = def.Server.Notifications.Email.SMTP.Port
+		warnConfigReplaced("notify.email.smtp_port", smtp.Port, def.Notify.Email.SMTP.Port)
+		smtp.Port = def.Notify.Email.SMTP.Port
 	}
 	smtp.TLS = strings.ToLower(strings.TrimSpace(smtp.TLS))
 	if smtp.TLS == "" {
-		smtp.TLS = def.Server.Notifications.Email.SMTP.TLS
+		smtp.TLS = def.Notify.Email.SMTP.TLS
 	}
 	if smtp.TLS != "auto" && smtp.TLS != "starttls" && smtp.TLS != "tls" && smtp.TLS != "none" {
-		warnConfigReplaced("server.notifications.email.smtp.tls", smtp.TLS, def.Server.Notifications.Email.SMTP.TLS)
-		smtp.TLS = def.Server.Notifications.Email.SMTP.TLS
+		warnConfigReplaced("notify.email.smtp_tls", smtp.TLS, def.Notify.Email.SMTP.TLS)
+		smtp.TLS = def.Notify.Email.SMTP.TLS
 	}
-	webuiNotifications := &cfg.Server.Notifications.WebUI
+	webuiNotifications := &cfg.Notify.WebUI
 	if webuiNotifications.Position == "" {
-		webuiNotifications.Position = def.Server.Notifications.WebUI.Position
+		webuiNotifications.Position = def.Notify.WebUI.Position
 	}
 	switch webuiNotifications.Position {
 	case "top-right", "top-left", "bottom-right", "bottom-left":
 	default:
-		warnConfigReplaced("server.notifications.webui.position", webuiNotifications.Position, def.Server.Notifications.WebUI.Position)
-		webuiNotifications.Position = def.Server.Notifications.WebUI.Position
+		warnConfigReplaced("notify.webui.position", webuiNotifications.Position, def.Notify.WebUI.Position)
+		webuiNotifications.Position = def.Notify.WebUI.Position
 	}
 	if webuiNotifications.Duration < 0 {
-		warnConfigReplaced("server.notifications.webui.duration", webuiNotifications.Duration, def.Server.Notifications.WebUI.Duration)
-		webuiNotifications.Duration = def.Server.Notifications.WebUI.Duration
+		warnConfigReplaced("notify.webui.duration", webuiNotifications.Duration, def.Notify.WebUI.Duration)
+		webuiNotifications.Duration = def.Notify.WebUI.Duration
 	}
 	if webuiNotifications.WarningDuration < 0 {
-		warnConfigReplaced("server.notifications.webui.warning_duration", webuiNotifications.WarningDuration, def.Server.Notifications.WebUI.WarningDuration)
-		webuiNotifications.WarningDuration = def.Server.Notifications.WebUI.WarningDuration
+		warnConfigReplaced("notify.webui.warning_duration", webuiNotifications.WarningDuration, def.Notify.WebUI.WarningDuration)
+		webuiNotifications.WarningDuration = def.Notify.WebUI.WarningDuration
 	}
-	databaseError := &cfg.Server.Notifications.DatabaseError
+	databaseError := &cfg.Notify.DatabaseError
 	if databaseError.Failures < 1 {
-		warnConfigReplaced("server.notifications.database_error.failures", databaseError.Failures, def.Server.Notifications.DatabaseError.Failures)
-		databaseError.Failures = def.Server.Notifications.DatabaseError.Failures
+		warnConfigReplaced("notify.database_error.failures", databaseError.Failures, def.Notify.DatabaseError.Failures)
+		databaseError.Failures = def.Notify.DatabaseError.Failures
 	}
 	if repeat, err := time.ParseDuration(strings.TrimSpace(databaseError.Repeat)); err != nil || repeat <= 0 {
-		warnConfigReplaced("server.notifications.database_error.repeat", databaseError.Repeat, def.Server.Notifications.DatabaseError.Repeat)
-		databaseError.Repeat = def.Server.Notifications.DatabaseError.Repeat
+		warnConfigReplaced("notify.database_error.repeat", databaseError.Repeat, def.Notify.DatabaseError.Repeat)
+		databaseError.Repeat = def.Notify.DatabaseError.Repeat
 	}
-	diskLow := &cfg.Server.Notifications.DiskLow
+	diskLow := &cfg.Notify.DiskLow
 	if diskLow.ThresholdPercent < 1 || diskLow.ThresholdPercent > 100 {
-		warnConfigReplaced("server.notifications.disk_low.threshold_percent", diskLow.ThresholdPercent, def.Server.Notifications.DiskLow.ThresholdPercent)
-		diskLow.ThresholdPercent = def.Server.Notifications.DiskLow.ThresholdPercent
+		warnConfigReplaced("notify.disk_low.threshold_percent", diskLow.ThresholdPercent, def.Notify.DiskLow.ThresholdPercent)
+		diskLow.ThresholdPercent = def.Notify.DiskLow.ThresholdPercent
 	}
 	if repeat, err := time.ParseDuration(strings.TrimSpace(diskLow.Repeat)); err != nil || repeat <= 0 {
-		warnConfigReplaced("server.notifications.disk_low.repeat", diskLow.Repeat, def.Server.Notifications.DiskLow.Repeat)
-		diskLow.Repeat = def.Server.Notifications.DiskLow.Repeat
+		warnConfigReplaced("notify.disk_low.repeat", diskLow.Repeat, def.Notify.DiskLow.Repeat)
+		diskLow.Repeat = def.Notify.DiskLow.Repeat
 	}
 	clientIPHeader := strings.ToLower(strings.TrimSpace(cfg.Proxy.IPHeader))
 	if clientIPHeader == "" {
@@ -5909,12 +5952,12 @@ func saveInitialConfig(cfg *AppConfig, path string) error {
 		{"CACHE_PORT", "cache.port", cfg.Cache.Port},
 		{"CACHE_DB", "cache.db", cfg.Cache.DB},
 		{"CACHE_USER", "cache.username", cfg.Cache.Username},
-		{"SMTP_HOST", "server.notifications.email.smtp.host", cfg.Server.Notifications.Email.SMTP.Host},
-		{"SMTP_USERNAME", "server.notifications.email.smtp.username", cfg.Server.Notifications.Email.SMTP.Username},
-		{"SMTP_PORT", "server.notifications.email.smtp.port", cfg.Server.Notifications.Email.SMTP.Port},
-		{"SMTP_TLS", "server.notifications.email.smtp.tls", cfg.Server.Notifications.Email.SMTP.TLS},
-		{"SMTP_FROM_NAME", "server.notifications.email.from.name", cfg.Server.Notifications.Email.From.Name},
-		{"SMTP_FROM_EMAIL", "server.notifications.email.from.email", cfg.Server.Notifications.Email.From.Email},
+		{"SMTP_HOST", "notify.email.smtp_host", cfg.Notify.Email.SMTP.Host},
+		{"SMTP_USERNAME", "notify.email.smtp_username", cfg.Notify.Email.SMTP.Username},
+		{"SMTP_PORT", "notify.email.smtp_port", cfg.Notify.Email.SMTP.Port},
+		{"SMTP_TLS", "notify.email.smtp_tls", cfg.Notify.Email.SMTP.TLS},
+		{"SMTP_FROM_NAME", "notify.email.from_name", cfg.Notify.Email.From.Name},
+		{"SMTP_FROM_EMAIL", "notify.email.from_email", cfg.Notify.Email.From.Email},
 	}
 	for _, seed := range seeds {
 		if err := setWhenPresent(seed.variable, seed.path, seed.value); err != nil {
@@ -6107,7 +6150,7 @@ func isSecretConfigKey(path string) bool {
 		return true
 	}
 	if path == "server.token" || path == "server.security.encryption_key" || path == "server.security.encryption_key_version" ||
-		path == "server.notifications.email.smtp.password" || path == "cache.password" ||
+		path == "notify.email.smtp_password" || path == "server.notifications.email.smtp.password" || path == "cache.password" ||
 		path == "server.database.password" || path == "server.database.token" || path == "server.pages.contact.captcha_secret_key" ||
 		path == "server.ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "backup.encryption.password" ||
 		path == "server.backup.encryption_password" || path == "server.backup.encryption.password" || path == "server.backup.encryption.encryption_password" ||
@@ -6291,12 +6334,12 @@ func persistLokiCredentialSecrets(cfg *AppConfig, configFile string) error {
 }
 
 func persistSMTPPasswordSecret(cfg *AppConfig, configFile string) error {
-	password := cfg.Server.Notifications.Email.SMTP.Password
+	password := cfg.Notify.Email.SMTP.Password
 	if password == "" {
 		return nil
 	}
 	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-	return persistConfigSecret(secretPath, "server.notifications.email.smtp.password", password)
+	return persistConfigSecret(secretPath, "notify.email.smtp_password", password)
 }
 
 func stripSecretConfigNodes(node *yaml.Node, prefix string) {
@@ -7086,46 +7129,6 @@ server:
       max_items: %d
       title: "%s"
 
-  notifications:
-    webui:
-      position: "%s"
-      duration: %d
-      warning_duration: %d
-    database_error:
-      enabled: %t
-      failures: %d
-      repeat: %q
-    disk_low:
-      enabled: %t
-      threshold_percent: %d
-      repeat: %q
-    email:
-      smtp:
-        host: %q
-        port: %d
-        username: %q
-        password: ""
-        tls: %q
-      from:
-        name: %q
-        email: %q
-      reply_to: %q
-      events:
-        startup: %t
-        shutdown: %t
-        backup_complete: %t
-        backup_failed: %t
-        ssl_expiring: %t
-        ssl_renewed: %t
-        ssl_renewal_failed: %t
-        security_alert: %t
-        ip_blocked: %t
-        scheduler_error: %t
-        update_available: %t
-        update_installed: %t
-        update_failed: %t
-        update_staged: %t
-
   cli:
     binary_download:
       dir: "%s"
@@ -7171,6 +7174,42 @@ server:
       # Markdown, either one string or a language-code map with optional default
       content: ""
       mcp: %q
+
+notify:
+  webui:
+    position: "%s"
+    duration: %d
+    warning_duration: %d
+  database_error:
+    enabled: %t
+    failures: %d
+    repeat: %q
+  disk_low:
+    enabled: %t
+    threshold_percent: %d
+    repeat: %q
+  email:
+    smtp_host: %q
+    smtp_port: %d
+    smtp_username: %q
+    smtp_tls: %q
+    from_name: %q
+    from_email: %q
+    reply_to: %q
+    events_startup: %t
+    events_shutdown: %t
+    events_backup_complete: %t
+    events_backup_failed: %t
+    events_ssl_expiring: %t
+    events_ssl_renewed: %t
+    events_ssl_renewal_failed: %t
+    events_security_alert: %t
+    events_ip_blocked: %t
+    events_scheduler_error: %t
+    events_update_available: %t
+    events_update_installed: %t
+    events_update_failed: %t
+    events_update_staged: %t
 
 token:
   max_linked: %d
@@ -7527,36 +7566,6 @@ proxy:
 		cfg.Server.SEO.Sitemap.IncludeImages,
 		cfg.Server.SEO.Feed.MaxItems,
 		cfg.Server.SEO.Feed.Title,
-		cfg.Server.Notifications.WebUI.Position,
-		cfg.Server.Notifications.WebUI.Duration,
-		cfg.Server.Notifications.WebUI.WarningDuration,
-		cfg.Server.Notifications.DatabaseError.Enabled,
-		cfg.Server.Notifications.DatabaseError.Failures,
-		cfg.Server.Notifications.DatabaseError.Repeat,
-		cfg.Server.Notifications.DiskLow.Enabled,
-		cfg.Server.Notifications.DiskLow.ThresholdPercent,
-		cfg.Server.Notifications.DiskLow.Repeat,
-		cfg.Server.Notifications.Email.SMTP.Host,
-		cfg.Server.Notifications.Email.SMTP.Port,
-		cfg.Server.Notifications.Email.SMTP.Username,
-		cfg.Server.Notifications.Email.SMTP.TLS,
-		cfg.Server.Notifications.Email.From.Name,
-		cfg.Server.Notifications.Email.From.Email,
-		cfg.Server.Notifications.Email.ReplyTo,
-		cfg.Server.Notifications.Email.Events.Startup,
-		cfg.Server.Notifications.Email.Events.Shutdown,
-		cfg.Server.Notifications.Email.Events.BackupComplete,
-		cfg.Server.Notifications.Email.Events.BackupFailed,
-		cfg.Server.Notifications.Email.Events.SSLExpiring,
-		cfg.Server.Notifications.Email.Events.SSLRenewed,
-		cfg.Server.Notifications.Email.Events.SSLRenewalFailed,
-		cfg.Server.Notifications.Email.Events.SecurityAlert,
-		cfg.Server.Notifications.Email.Events.IPBlocked,
-		cfg.Server.Notifications.Email.Events.SchedulerError,
-		cfg.Server.Notifications.Email.Events.UpdateAvailable,
-		cfg.Server.Notifications.Email.Events.UpdateInstalled,
-		cfg.Server.Notifications.Email.Events.UpdateFailed,
-		cfg.Server.Notifications.Email.Events.UpdateStaged,
 		cfg.Server.CLI.BinaryDownload.Dir,
 		cfg.Server.CLI.BinaryDownload.RequireAuth,
 		cfg.Server.Debug.Pprof,
@@ -7590,6 +7599,36 @@ proxy:
 		cfg.Server.Pages.Contact.Antispam.ReviewMaxSeconds,
 		cfg.Server.Pages.Contact.Antispam.DuplicateWindowHours,
 		cfg.Server.Pages.Help.MCP,
+		cfg.Notify.WebUI.Position,
+		cfg.Notify.WebUI.Duration,
+		cfg.Notify.WebUI.WarningDuration,
+		cfg.Notify.DatabaseError.Enabled,
+		cfg.Notify.DatabaseError.Failures,
+		cfg.Notify.DatabaseError.Repeat,
+		cfg.Notify.DiskLow.Enabled,
+		cfg.Notify.DiskLow.ThresholdPercent,
+		cfg.Notify.DiskLow.Repeat,
+		cfg.Notify.Email.SMTP.Host,
+		cfg.Notify.Email.SMTP.Port,
+		cfg.Notify.Email.SMTP.Username,
+		cfg.Notify.Email.SMTP.TLS,
+		cfg.Notify.Email.From.Name,
+		cfg.Notify.Email.From.Email,
+		cfg.Notify.Email.ReplyTo,
+		cfg.Notify.Email.Events.Startup,
+		cfg.Notify.Email.Events.Shutdown,
+		cfg.Notify.Email.Events.BackupComplete,
+		cfg.Notify.Email.Events.BackupFailed,
+		cfg.Notify.Email.Events.SSLExpiring,
+		cfg.Notify.Email.Events.SSLRenewed,
+		cfg.Notify.Email.Events.SSLRenewalFailed,
+		cfg.Notify.Email.Events.SecurityAlert,
+		cfg.Notify.Email.Events.IPBlocked,
+		cfg.Notify.Email.Events.SchedulerError,
+		cfg.Notify.Email.Events.UpdateAvailable,
+		cfg.Notify.Email.Events.UpdateInstalled,
+		cfg.Notify.Email.Events.UpdateFailed,
+		cfg.Notify.Email.Events.UpdateStaged,
 		cfg.Tokens.MaxLinked,
 		cfg.Tokens.CookieMaxAge,
 		cfg.Tokens.IdlePurgeDays,

@@ -24,6 +24,12 @@ limit:
     requests: 44
 token:
   cookie_max_age: 2h
+notify:
+  webui:
+    duration: 4
+  email:
+    smtp_host: canonical-mail.example.test
+    events_update_failed: false
 healthz:
   root:
     enabled: false
@@ -32,6 +38,32 @@ server:
     max_linked: 11
     cookie_max_age: 4h
     idle_purge_days: 30
+  notifications:
+    webui:
+      position: bottom-left
+      duration: 9
+    database_error:
+      enabled: false
+      failures: 8
+      repeat: 12h
+    disk_low:
+      enabled: false
+      threshold_percent: 70
+      repeat: 6h
+    email:
+      smtp:
+        host: legacy-mail.example.test
+        port: 2525
+        username: legacy-user
+        password: legacy-password
+        tls: starttls
+      from:
+        name: Legacy sender
+        email: legacy@example.test
+      reply_to: reply@example.test
+      events:
+        startup: true
+        update_failed: true
   healthz:
     root:
       enabled: true
@@ -215,6 +247,20 @@ web:
 		{"token.max_linked", "11"},
 		{"token.cookie_max_age", "2h"},
 		{"token.idle_purge_days", "30"},
+		{"notify.webui.position", "bottom-left"},
+		{"notify.webui.duration", "4"},
+		{"notify.database_error.failures", "8"},
+		{"notify.disk_low.threshold_percent", "70"},
+		{"notify.email.smtp_host", "canonical-mail.example.test"},
+		{"notify.email.smtp_port", "2525"},
+		{"notify.email.smtp_username", "legacy-user"},
+		{"notify.email.smtp_password", "legacy-password"},
+		{"notify.email.smtp_tls", "starttls"},
+		{"notify.email.from_name", "Legacy sender"},
+		{"notify.email.from_email", "legacy@example.test"},
+		{"notify.email.reply_to", "reply@example.test"},
+		{"notify.email.events_startup", "true"},
+		{"notify.email.events_update_failed", "false"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			node := findConfigNode(root, test.path)
@@ -224,7 +270,7 @@ web:
 		})
 	}
 	for _, path := range []string{
-		"server.logging", "server.schedule.geoip_update", "server.web", "server.security_headers", "server.tokens",
+		"server.logging", "server.schedule.geoip_update", "server.web", "server.security_headers", "server.tokens", "server.notifications",
 		"server.security.hsts", "server.security.nel", "server.security.headers", "server.security.csrf", "web.csrf",
 		"server.title", "server.description", "server.branding.logo_url", "server.branding.favicon_url",
 		"server.branding.primary_color", "server.branding.footer_text", "server.branding.theme_color",

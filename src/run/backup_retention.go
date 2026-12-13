@@ -470,7 +470,7 @@ func backupDiskSpaceExceededWithUsage(backupDir string, thresholdPercent int, lo
 // backup_complete event is enabled. backupFile must exist on disk so its size
 // can be read; failures to stat it are logged but never block the caller.
 func notifyBackupComplete(cfg *config.AppConfig, emailMgr *email.EmailManager, projectName, backupFile string) {
-	if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Server.Notifications.Email.Events.BackupComplete {
+	if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.BackupComplete {
 		return
 	}
 	size := ""
@@ -491,7 +491,7 @@ func notifyBackupComplete(cfg *config.AppConfig, emailMgr *email.EmailManager, p
 // dispatched so the caller can suppress the scheduler_error email for the
 // same execution, per AI.md PART 17's operator notification table.
 func notifyBackupFailed(cfg *config.AppConfig, emailMgr *email.EmailManager, projectName string, backupErr error) bool {
-	if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Server.Notifications.Email.Events.BackupFailed {
+	if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.BackupFailed {
 		return false
 	}
 	return sendOperatorEmail(cfg, emailMgr, "backup_failed", map[string]string{

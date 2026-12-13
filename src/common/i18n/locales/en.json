@@ -944,7 +944,7 @@
     "email_sending": "Sending to {recipient} using template test: {subject}",
     "email_sent": "Test email sent.",
     "email_invalid_recipient": "Invalid recipient address",
-    "email_recipient_required": "Set server.notifications.email.reply_to or pass --to ADDRESS",
+    "email_recipient_required": "Set notify.email.reply_to or pass --to ADDRESS",
     "email_smtp_failed": "SMTP connection failed: {error}",
     "email_render_failed": "Cannot render test email: {error}",
     "email_audit_failed": "Cannot open audit log: {error}",

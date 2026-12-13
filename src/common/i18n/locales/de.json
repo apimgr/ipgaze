@@ -944,7 +944,7 @@
     "email_sending": "Sende an {recipient} mit Vorlage test: {subject}",
     "email_sent": "Test-E-Mail gesendet.",
     "email_invalid_recipient": "Ungültige Empfängeradresse",
-    "email_recipient_required": "Setze server.notifications.email.reply_to oder übergib --to ADDRESS",
+    "email_recipient_required": "Setze notify.email.reply_to oder übergib --to ADDRESS",
     "email_smtp_failed": "SMTP-Verbindung fehlgeschlagen: {error}",
     "email_render_failed": "Test-E-Mail kann nicht gerendert werden: {error}",
     "email_audit_failed": "Audit-Protokoll kann nicht geöffnet werden: {error}",

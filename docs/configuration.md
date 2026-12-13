@@ -174,15 +174,14 @@ configured scope; it does not certify that the deployment meets that standard.
 
 Visitor-facing success and information toasts default to three seconds;
 warnings default to five seconds, and errors always require manual dismissal.
-Configure placement and durations under `server.notifications.webui`:
+Configure placement and durations under `notify.webui`:
 
 ```yaml
-server:
-  notifications:
-    webui:
-      position: top-right # top-right, top-left, bottom-right, bottom-left
-      duration: 3 # success and information; 0 disables auto-dismiss
-      warning_duration: 5 # warnings; 0 disables auto-dismiss
+notify:
+  webui:
+    position: top-right # top-right, top-left, bottom-right, bottom-left
+    duration: 3 # success and information; 0 disables auto-dismiss
+    warning_duration: 5 # warnings; 0 disables auto-dismiss
 ```
 
 ## Search Crawling and Sitemap

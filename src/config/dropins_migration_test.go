@@ -100,11 +100,11 @@ func TestInitOnlyEnvironmentSeedsFirstRunAndIsIgnoredLater(t *testing.T) {
 		t.Fatalf("load first-run configuration: %v", err)
 	}
 	if first.Server.Branding.Title != "Initial title" || !first.Server.I2P.Enabled ||
-		first.Server.Notifications.Email.SMTP.Host != "mail.initial.example" ||
-		first.Server.Notifications.Email.From.Email != "sender@initial.example" {
+		first.Notify.Email.SMTP.Host != "mail.initial.example" ||
+		first.Notify.Email.From.Email != "sender@initial.example" {
 		t.Fatalf("first-run environment was not seeded: title=%q i2p=%t smtp=%q sender=%q",
 			first.Server.Branding.Title, first.Server.I2P.Enabled,
-			first.Server.Notifications.Email.SMTP.Host, first.Server.Notifications.Email.From.Email)
+			first.Notify.Email.SMTP.Host, first.Notify.Email.From.Email)
 	}
 
 	serverConfig, err := os.ReadFile(path)
@@ -141,7 +141,7 @@ func TestInitOnlyEnvironmentSeedsFirstRunAndIsIgnoredLater(t *testing.T) {
 		t.Fatalf("load existing configuration: %v", err)
 	}
 	if second.Server.Branding.Title != "Initial title" || !second.Server.I2P.Enabled ||
-		second.Server.Notifications.Email.SMTP.Host != "mail.initial.example" {
+		second.Notify.Email.SMTP.Host != "mail.initial.example" {
 		t.Fatal("init-only environment variables changed an existing installation")
 	}
 }

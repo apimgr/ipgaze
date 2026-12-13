@@ -1052,7 +1052,7 @@ func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
 	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.BaseURL = "/ipgaze/"
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.Notifications.Email.From.Email = "no-reply@app.example.com"
+	cfg.Notify.Email.From.Email = "no-reply@app.example.com"
 	if got := operatorRecipients(cfg); len(got) != 0 {
 		t.Fatalf("recipients without configured admin = %v, want none", got)
 	}
@@ -1102,7 +1102,7 @@ func TestCriticalTaskNotificationSuppressesSchedulerEmailOnlyAfterDelivery(t *te
 
 func TestSSLRenewedNotificationRequiresRenewalAndConfiguration(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Notifications.Email.Events.SSLRenewed = true
+	cfg.Notify.Email.Events.SSLRenewed = true
 	vars := map[string]string{"certificate_domain": "example.test", "valid_until": "2030-01-01"}
 	calls := 0
 	send := func(template string, got map[string]string) bool {
@@ -1124,7 +1124,7 @@ func TestSSLRenewedNotificationRequiresRenewalAndConfiguration(t *testing.T) {
 	if sendSSLRenewedNotification(cfg, false, true, vars, send) {
 		t.Fatal("notification sent without a successful renewal")
 	}
-	cfg.Server.Notifications.Email.Events.SSLRenewed = false
+	cfg.Notify.Email.Events.SSLRenewed = false
 	if sendSSLRenewedNotification(cfg, true, true, vars, send) {
 		t.Fatal("notification sent while disabled")
 	}

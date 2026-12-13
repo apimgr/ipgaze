@@ -10,8 +10,8 @@ import (
 
 func TestThemeCSSHandlerUsesConfiguredToastDurations(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Notifications.WebUI.Duration = 7
-	cfg.Server.Notifications.WebUI.WarningDuration = 11
+	cfg.Notify.WebUI.Duration = 7
+	cfg.Notify.WebUI.WarningDuration = 11
 	s := &Server{config: cfg, Version: "1.0.0", CommitID: "abc123"}
 	recorder := httptest.NewRecorder()
 	s.themeCSSHandler()(recorder, httptest.NewRequest("GET", "/theme.css?v=1.0.0-abc123", nil))

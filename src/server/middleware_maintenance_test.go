@@ -147,11 +147,11 @@ func TestProbeCriticalSubsystemsTreatsMissingRequiredDatabaseAsFailure(t *testin
 
 func TestMaintenanceSecurityAlertsHonorEventSettingAndDefaultLanguage(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Notifications.Email.Events.SecurityAlert = false
+	cfg.Notify.Email.Events.SecurityAlert = false
 	if maintenanceSecurityAlertsEnabled(cfg) {
 		t.Fatal("maintenance security alert is enabled when events.security_alert is false")
 	}
-	cfg.Server.Notifications.Email.Events.SecurityAlert = true
+	cfg.Notify.Email.Events.SecurityAlert = true
 	cfg.Server.I18n.DefaultLanguage = "fr"
 	if !maintenanceSecurityAlertsEnabled(cfg) {
 		t.Fatal("maintenance security alert is disabled when events.security_alert is true")

@@ -1248,7 +1248,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 
 	// Initialize email manager per AI.md PART 17.
-	// Build SMTPConfig from server.notifications.email; apply env var overrides; auto-detect if no host.
+	// Build SMTPConfig from notify.email; apply env var overrides; auto-detect if no host.
 	var databaseStateMu sync.Mutex
 	var databaseDegradedSince time.Time
 	databaseLastError := "remote database is unreachable"
@@ -1282,7 +1282,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				logMgr.WriteServer("ERROR", text)
 				logMgr.WriteAuditEvent("", "database.degraded", "database", "error", "failure", "", map[string]any{"error": message})
 			}
-			if currentCfg.Server.Notifications.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
+			if currentCfg.Notify.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
 				sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "since": databaseDegradedSince.Format(time.RFC3339), "error": message})
 			}
 			return
@@ -1294,7 +1294,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			logMgr.WriteServer("INFO", "Database connection recovered, mirror synced")
 			logMgr.WriteAuditEvent("", "database.recovered", "database", "info", "success", "", map[string]any{"outage_seconds": time.Since(since).Seconds(), "replayed_writes": event.ReplayedWrites, "conflicts": event.Conflicts})
 		}
-		if currentCfg.Server.Notifications.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
+		if currentCfg.Notify.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
 			sendOperatorEmail(currentCfg, emailMgr, "database_recovered", databaseRecoveredEmailVars(since, time.Now(), event.ReplayedWrites, event.Conflicts))
 		}
 	}
@@ -1340,7 +1340,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		since := databaseDegradedSince
 		message := databaseLastError
 		databaseStateMu.Unlock()
-		if currentCfg.Server.Notifications.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
+		if currentCfg.Notify.DatabaseError.Enabled && emailMgr != nil && emailMgr.IsEnabled() {
 			sendOperatorEmail(currentCfg, emailMgr, "database_error", map[string]string{"app_name": projectName, "app_url": currentCfg.Server.BaseURL, "since": since.Format(time.RFC3339), "error": message})
 		}
 	}
@@ -1356,7 +1356,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					if currentCfg == nil {
 						currentCfg = cfg
 					}
-					repeat, err := time.ParseDuration(currentCfg.Server.Notifications.DatabaseError.Repeat)
+					repeat, err := time.ParseDuration(currentCfg.Notify.DatabaseError.Repeat)
 					if err != nil || repeat <= 0 {
 						repeat = 24 * time.Hour
 					}
@@ -1383,7 +1383,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					if currentCfg == nil {
 						currentCfg = cfg
 					}
-					repeat, err := time.ParseDuration(currentCfg.Server.Notifications.DatabaseError.Repeat)
+					repeat, err := time.ParseDuration(currentCfg.Notify.DatabaseError.Repeat)
 					if err != nil || repeat <= 0 {
 						repeat = 24 * time.Hour
 					}
@@ -1421,7 +1421,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	} else if installedUpdate != nil {
 		reportInstalledUpdate(installedUpdate, cfg, emailMgr, logMgr)
 	}
-	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
+	if startupUpdateErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateFailed {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", updateFailureEmailVars(startupUpdateVersion, startupUpdateErr))
 	}
 	var updateRestartRequested atomic.Bool
@@ -1451,7 +1451,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			// AI.md PART 17: scheduler_error is suppressed when backup_failed
 			// or ssl_renewal_failed already emailed for this same execution.
 			alreadyNotified := consumeCriticalTaskEmail(task.ID)
-			if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Server.Notifications.Email.Events.SchedulerError {
+			if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.SchedulerError {
 				return
 			}
 			if alreadyNotified {
@@ -1528,7 +1528,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				} else {
 					renewErr = sslMgr.RenewIfExpiring(domains, 30)
 				}
-				if renewErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.SSLRenewalFailed {
+				if renewErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.SSLRenewalFailed {
 					certificateDomain := domains[0]
 					expiresIn, expiryDate := "unknown", "unknown"
 					if preOK {
@@ -1568,7 +1568,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 							"expiry_date":        notAfter.Format("2006-01-02"),
 							"valid_until":        notAfter.Format("2006-01-02"),
 						}
-						if (daysLeft == 7 || daysLeft == 3 || daysLeft == 1) && cfg.Server.Notifications.Email.Events.SSLExpiring {
+						if (daysLeft == 7 || daysLeft == 3 || daysLeft == 1) && cfg.Notify.Email.Events.SSLExpiring {
 							sendOperatorEmail(cfg, emailMgr, "ssl_expiring", vars)
 						}
 						sendSSLRenewedNotification(cfg, renewed, emailMgr != nil && emailMgr.IsEnabled(), vars, func(template string, data map[string]string) bool {
@@ -1734,8 +1734,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				}
 				// Per AI.md PART 22 (29592/29597): auto_install:false fires the
 				// update_available event; the email is off by default and gated
-				// by server.notifications.email.events.update_available.
-				if !alreadyNotified && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateAvailable {
+				// by notify.email.events_update_available.
+				if !alreadyNotified && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateAvailable {
 					sendOperatorEmail(cfg, emailMgr, "update_available", map[string]string{
 						"app_name":        projectName,
 						"app_url":         cfg.Server.BaseURL,
@@ -1771,7 +1771,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						if logMgr != nil {
 							logMgr.WriteAuditEvent("", "update.failed", "update", "error", "failure", "", map[string]any{"version": latestVersion, "error": stageErr.Error()})
 						}
-						if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
+						if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateFailed {
 							sendOperatorEmail(cfg, emailMgr, "update_failed", updateFailureEmailVars(latestVersion, stageErr))
 						}
 						return fmt.Errorf("update staging failed: %w", stageErr)
@@ -1779,7 +1779,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					if logMgr != nil {
 						logMgr.WriteAuditEvent("", "update.staged", "update", "info", "success", "", map[string]any{"version": stagedVersion})
 					}
-					if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateStaged {
+					if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateStaged {
 						sendOperatorEmail(cfg, emailMgr, "update_staged", map[string]string{
 							"app_name": projectName, "app_url": cfg.Server.BaseURL,
 							"current_version": Version, "new_version": stagedVersion, "channel": branch,
@@ -2175,7 +2175,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.SetEmailManager(emailMgr)
 	srv.SetAbuseAlertHandler(func(clientIP string) {
 		currentCfg := config.Get()
-		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil || !currentCfg.Server.Notifications.Email.Events.IPBlocked {
+		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil || !currentCfg.Notify.Email.Events.IPBlocked {
 			return
 		}
 		sendOperatorEmail(currentCfg, emailMgr, "security_alert", map[string]string{
@@ -2360,7 +2360,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if currentCfg == nil {
 					currentCfg = cfg
 				}
-				noticeConfig := currentCfg.Server.Notifications.DatabaseError
+				noticeConfig := currentCfg.Notify.DatabaseError
 				probeCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				probeErr := dbConn.ProbeContext(probeCtx)
 				cancel()
@@ -2424,7 +2424,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if currentCfg == nil {
 					currentCfg = cfg
 				}
-				noticeConfig := currentCfg.Server.Notifications.DiskLow
+				noticeConfig := currentCfg.Notify.DiskLow
 				if !noticeConfig.Enabled {
 					return nil
 				}
@@ -2956,7 +2956,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		smtpSettingsChanged := false
 		for _, path := range changed {
-			if strings.HasPrefix(path, "server.notifications.email.") {
+			if strings.HasPrefix(path, "notify.email.") {
 				smtpSettingsChanged = true
 			}
 		}
@@ -2971,7 +2971,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			newSMTPConfig.Enabled = false
 			if newSMTPConfig.From == "" {
-				if strings.TrimSpace(newCfg.Server.Notifications.Email.From.Email) == "" && applicationFQDN(newCfg) == "" {
+				if strings.TrimSpace(newCfg.Notify.Email.From.Email) == "" && applicationFQDN(newCfg) == "" {
 					log.Println("Warning: email.configured=false: FQDN unresolved; no email will be sent")
 				} else {
 					log.Println("Warning: email.configured=false: sender address is empty; no email will be sent")
@@ -3313,7 +3313,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			hostname, _ := os.Hostname()
 			fqdn := applicationFQDN(cfg)
 			log.Printf("INFO: startup event version=%s mode=%s", Version, cfg.Server.Mode)
-			if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.Startup {
+			if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Startup {
 				sendOperatorEmail(cfg, emailMgr, "startup", map[string]string{
 					"app_name": projectName, "app_url": applicationURL(cfg), "fqdn": fqdn,
 					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
@@ -3433,7 +3433,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			if gracefulShutdownRequested.Load() {
 				log.Printf("INFO: shutdown event reason=%s version=%s", reason, Version)
 			}
-			if gracefulShutdownRequested.Load() && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.Shutdown {
+			if gracefulShutdownRequested.Load() && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Shutdown {
 				sendOperatorEmailWithTimeout(cfg, emailMgr, "shutdown", map[string]string{
 					"app_name": projectName, "app_url": applicationURL(cfg), "fqdn": fqdn,
 					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
@@ -4237,8 +4237,8 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 		cfg.Server.Token,
 		cfg.Server.Security.EncryptionKey,
 		cfg.Server.Security.PreviousEncryptionKey,
-		cfg.Server.Notifications.Email.SMTP.Username,
-		cfg.Server.Notifications.Email.SMTP.Password,
+		cfg.Notify.Email.SMTP.Username,
+		cfg.Notify.Email.SMTP.Password,
 		cfg.Cache.URL,
 		cfg.Cache.Username,
 		cfg.Cache.Password,
@@ -5677,7 +5677,7 @@ func emailTestSampleVariables(cfg *config.AppConfig) map[string]string {
 		}
 		fqdn = applicationFQDN(cfg)
 		appURL = applicationURL(cfg)
-		replyTo = cfg.Server.Notifications.Email.ReplyTo
+		replyTo = cfg.Notify.Email.ReplyTo
 	}
 	variables := map[string]string{
 		"action": "Review the application status.", "app_name": appName, "app_url": appURL,
@@ -5711,7 +5711,7 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 		fmt.Println(i18n.Translate(lang, "cli.email_test_usage"))
 		return
 	}
-	options, err := parseEmailTestArgs(args, cfg.Server.Notifications.Email.ReplyTo, lang)
+	options, err := parseEmailTestArgs(args, cfg.Notify.Email.ReplyTo, lang)
 	if err != nil {
 		printMaintenanceUsageError(err.Error())
 		os.Exit(exUsage)
@@ -5741,7 +5741,7 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 		return
 	}
 
-	emailConfig := cfg.Server.Notifications.Email
+	emailConfig := cfg.Notify.Email
 	smtpConfig := smtpConfigFromAppConfig(cfg)
 	if smtpConfig.From == "" {
 		fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.email_smtp_required"))
@@ -8678,11 +8678,11 @@ func smtpFromDefaults(cfg *config.AppConfig) (string, string) {
 	if cfg == nil {
 		return "", ""
 	}
-	fromEmail := strings.TrimSpace(cfg.Server.Notifications.Email.From.Email)
+	fromEmail := strings.TrimSpace(cfg.Notify.Email.From.Email)
 	if fromEmail == "" {
 		fromEmail = smtpDefaultFromAddress("", applicationFQDN(cfg))
 	}
-	fromName := strings.TrimSpace(cfg.Server.Notifications.Email.From.Name)
+	fromName := strings.TrimSpace(cfg.Notify.Email.From.Name)
 	if fromName == "" {
 		fromName = strings.TrimSpace(cfg.Server.Branding.Title)
 	}
@@ -8698,11 +8698,11 @@ func smtpConfigFromAppConfig(cfg *config.AppConfig) email.SMTPConfig {
 	}
 	fromEmail, fromName := smtpFromDefaults(cfg)
 	smtpCfg := email.SMTPConfig{
-		Host:     cfg.Server.Notifications.Email.SMTP.Host,
-		Port:     cfg.Server.Notifications.Email.SMTP.Port,
-		Username: cfg.Server.Notifications.Email.SMTP.Username,
-		Password: cfg.Server.Notifications.Email.SMTP.Password,
-		TLS:      cfg.Server.Notifications.Email.SMTP.TLS,
+		Host:     cfg.Notify.Email.SMTP.Host,
+		Port:     cfg.Notify.Email.SMTP.Port,
+		Username: cfg.Notify.Email.SMTP.Username,
+		Password: cfg.Notify.Email.SMTP.Password,
+		TLS:      cfg.Notify.Email.SMTP.TLS,
 		From:     fromEmail,
 		FromName: fromName,
 	}
@@ -8715,7 +8715,7 @@ func configuredEmailManager(cfg *config.AppConfig, configDir string) (*email.Ema
 	}
 	smtpCfg := smtpConfigFromAppConfig(cfg)
 	if smtpCfg.From == "" {
-		if strings.TrimSpace(cfg.Server.Notifications.Email.From.Email) == "" && applicationFQDN(cfg) == "" {
+		if strings.TrimSpace(cfg.Notify.Email.From.Email) == "" && applicationFQDN(cfg) == "" {
 			log.Println("Warning: email.configured=false: FQDN unresolved; no email will be sent")
 		} else {
 			log.Println("Warning: email.configured=false: sender address is empty; no email will be sent")
@@ -8798,7 +8798,7 @@ func reportInstalledUpdate(update *updater.InstalledUpdate, cfg *config.AppConfi
 			"new_version":      update.NewVersion,
 		})
 	}
-	if cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateInstalled {
+	if cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateInstalled {
 		sendOperatorEmail(cfg, emailMgr, "update_installed", map[string]string{
 			"app_name":         projectName,
 			"app_url":          cfg.Server.BaseURL,
@@ -8821,7 +8821,7 @@ func reportManualWindowsUpdate(cfg *config.AppConfig, configDir, logsDir string,
 		defer logMgr.Close()
 	}
 	var emailMgr *email.EmailManager
-	if installed != nil && cfg.Server.Notifications.Email.Events.UpdateInstalled || rollback != nil && cfg.Server.Notifications.Email.Events.UpdateFailed {
+	if installed != nil && cfg.Notify.Email.Events.UpdateInstalled || rollback != nil && cfg.Notify.Email.Events.UpdateFailed {
 		emailMgr, _ = configuredEmailManager(cfg, configDir)
 	}
 	if installed != nil {
@@ -8856,7 +8856,7 @@ func reportUpdateRollback(rollback *updater.UpdateRollback, cfg *config.AppConfi
 }
 
 func notifyUpdateRollback(rollback *updater.UpdateRollback, cfg *config.AppConfig, emailMgr *email.EmailManager) {
-	if rollback != nil && cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
+	if rollback != nil && cfg != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateFailed {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", updateRollbackEmailVars(rollback))
 	}
 }
@@ -8963,7 +8963,7 @@ func reportStartupUpdateRecoveryFailure(logDir, configDir, dataDir string, cfg *
 			"reason":        reason,
 		})
 	}
-	if emailMgr != nil && emailMgr.IsEnabled() && cfg.Server.Notifications.Email.Events.UpdateFailed {
+	if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.UpdateFailed {
 		sendOperatorEmail(cfg, emailMgr, "update_failed", map[string]string{
 			"version": Version,
 			"stage":   "replace",
@@ -8973,7 +8973,7 @@ func reportStartupUpdateRecoveryFailure(logDir, configDir, dataDir string, cfg *
 }
 
 func sendSSLRenewedNotification(cfg *config.AppConfig, renewed, smtpAvailable bool, vars map[string]string, send func(string, map[string]string) bool) bool {
-	if !renewed || !smtpAvailable || cfg == nil || !cfg.Server.Notifications.Email.Events.SSLRenewed || send == nil {
+	if !renewed || !smtpAvailable || cfg == nil || !cfg.Notify.Email.Events.SSLRenewed || send == nil {
 		return false
 	}
 	return send("ssl_renewed", vars)
@@ -9002,7 +9002,7 @@ func operatorEmailVars(cfg *config.AppConfig, vars map[string]string) map[string
 	messageVars["i2p_url"] = ""
 	messageVars["notification_reply_to"] = ""
 	if cfg != nil {
-		messageVars["notification_reply_to"] = cfg.Server.Notifications.Email.ReplyTo
+		messageVars["notification_reply_to"] = cfg.Notify.Email.ReplyTo
 	}
 	messageVars["timestamp"] = now.Format(time.RFC3339)
 	messageVars["year"] = strconv.Itoa(now.Year())
@@ -9375,7 +9375,7 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 }
 
 func notifyManualWindowsUpdateRollback(cfg *config.AppConfig, configDir string, rollback *updater.UpdateRollback) {
-	if cfg == nil || rollback == nil || !cfg.Server.Notifications.Email.Events.UpdateFailed {
+	if cfg == nil || rollback == nil || !cfg.Notify.Email.Events.UpdateFailed {
 		return
 	}
 	emailMgr, _ := configuredEmailManager(cfg, configDir)

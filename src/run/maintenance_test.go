@@ -403,7 +403,7 @@ func TestBuildLogConfig_MapsLoggingFields(t *testing.T) {
 	cfg.Server.Logging.Level = "debug"
 	cfg.Server.Logging.Access.Filename = "access.log"
 	cfg.Server.Token = "server-secret"
-	cfg.Server.Notifications.Email.SMTP.Password = "smtp-secret"
+	cfg.Notify.Email.SMTP.Password = "smtp-secret"
 	cfg.Server.Contact.Admin.Webhooks.Telegram = "https://hooks.example/credential"
 	cfg.Server.Contact.Admin.Webhooks.TelegramSecret = "webhook-secret"
 	lc := buildLogConfig(cfg)
@@ -898,7 +898,7 @@ func TestEmailTestSampleVariablesUsesConfiguredIdentity(t *testing.T) {
 	cfg.Server.Branding.Title = "Test IPGaze"
 	cfg.Server.FQDN = "reference-only.example.test"
 	cfg.Server.SSL.Enabled = true
-	cfg.Server.Notifications.Email.ReplyTo = "ops@example.test"
+	cfg.Notify.Email.ReplyTo = "ops@example.test"
 	variables := emailTestSampleVariables(cfg)
 	if variables["app_name"] != "Test IPGaze" || variables["app_url"] != "https://ips.example.com" || variables["notification_reply_to"] != "ops@example.test" {
 		t.Fatalf("sample variables = %#v", variables)

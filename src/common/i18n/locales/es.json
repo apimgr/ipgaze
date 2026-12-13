@@ -944,7 +944,7 @@
     "email_sending": "Enviando a {recipient} con la plantilla test: {subject}",
     "email_sent": "Correo de prueba enviado.",
     "email_invalid_recipient": "Dirección del destinatario no válida",
-    "email_recipient_required": "Configura server.notifications.email.reply_to o indica --to ADDRESS",
+    "email_recipient_required": "Configura notify.email.reply_to o indica --to ADDRESS",
     "email_smtp_failed": "Falló la conexión SMTP: {error}",
     "email_render_failed": "No se puede procesar el correo de prueba: {error}",
     "email_audit_failed": "No se puede abrir el registro de auditoría: {error}",

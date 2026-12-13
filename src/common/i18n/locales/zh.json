@@ -929,7 +929,7 @@
     "email_sending": "正在使用模板 test 向 {recipient} 发送：{subject}",
     "email_sent": "测试邮件已发送。",
     "email_invalid_recipient": "收件人地址无效",
-    "email_recipient_required": "请设置 server.notifications.email.reply_to 或传入 --to ADDRESS",
+    "email_recipient_required": "请设置 notify.email.reply_to 或传入 --to ADDRESS",
     "email_smtp_failed": "SMTP 连接失败：{error}",
     "email_render_failed": "无法渲染测试邮件：{error}",
     "email_audit_failed": "无法打开审计日志：{error}",

@@ -1001,7 +1001,7 @@
     "email_sending": "جارٍ الإرسال إلى {recipient} باستخدام القالب test: {subject}",
     "email_sent": "تم إرسال رسالة الاختبار.",
     "email_invalid_recipient": "عنوان المستلم غير صالح",
-    "email_recipient_required": "عيّن server.notifications.email.reply_to أو مرّر --to ADDRESS",
+    "email_recipient_required": "عيّن notify.email.reply_to أو مرّر --to ADDRESS",
     "email_smtp_failed": "فشل اتصال SMTP: {error}",
     "email_render_failed": "تعذّر عرض رسالة الاختبار: {error}",
     "email_audit_failed": "تعذّر فتح سجل التدقيق: {error}",

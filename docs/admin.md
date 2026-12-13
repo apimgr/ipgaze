@@ -64,7 +64,7 @@ validates and imports the secret rows before reporting success.
 
 ## Email Maintenance
 
-Configure SMTP under `server.notifications.email` before using email features.
+Configure SMTP under `notify.email` before using email features.
 The maintenance test command sends a real test message to the configured
 reply-to address, or to an explicit address. Its dry-run validates and renders
 all built-in templates and any file overrides without contacting SMTP:

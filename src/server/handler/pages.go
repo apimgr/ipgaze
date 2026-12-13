@@ -488,7 +488,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		BaseURL:              strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/"),
 	}
 	if h.Config != nil {
-		webui := h.Config.Server.Notifications.WebUI
+		webui := h.Config.Notify.WebUI
 		if webui.Position != "" {
 			data.ToastPosition = webui.Position
 		}

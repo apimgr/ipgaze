@@ -38,6 +38,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	move("server.compliance", "compliance")
 	move("server.third_party", "third_party")
 	changed = flattenLegacyPrivacyKeys(root) || changed
+	changed = migrateLegacyNotifications(root) || changed
 	changed = migrateLegacySchedules(root) || changed
 	changed = flattenSchedulerTasks(root) || changed
 	move("server.web.cookie_consent.message", "privacy.consent.message")
@@ -275,6 +276,43 @@ func flattenLegacyPrivacyKeys(root *yaml.Node) bool {
 		{"privacy.cookies.analytics.enabled", "privacy.cookies.analytics_enabled"},
 	} {
 		changed = moveLegacyNode(root, field.oldPath, field.newPath) || changed
+	}
+	return changed
+}
+
+func migrateLegacyNotifications(root *yaml.Node) bool {
+	changed := false
+	for _, mapping := range [][2]string{
+		{"server.notifications.webui", "notify.webui"},
+		{"server.notifications.database_error", "notify.database_error"},
+		{"server.notifications.disk_low", "notify.disk_low"},
+		{"server.notifications.email.smtp.host", "notify.email.smtp_host"},
+		{"server.notifications.email.smtp.port", "notify.email.smtp_port"},
+		{"server.notifications.email.smtp.username", "notify.email.smtp_username"},
+		{"server.notifications.email.smtp.password", "notify.email.smtp_password"},
+		{"server.notifications.email.smtp.tls", "notify.email.smtp_tls"},
+		{"server.notifications.email.from.name", "notify.email.from_name"},
+		{"server.notifications.email.from.email", "notify.email.from_email"},
+		{"server.notifications.email.reply_to", "notify.email.reply_to"},
+		{"server.notifications.email.events.startup", "notify.email.events_startup"},
+		{"server.notifications.email.events.shutdown", "notify.email.events_shutdown"},
+		{"server.notifications.email.events.backup_complete", "notify.email.events_backup_complete"},
+		{"server.notifications.email.events.backup_failed", "notify.email.events_backup_failed"},
+		{"server.notifications.email.events.ssl_expiring", "notify.email.events_ssl_expiring"},
+		{"server.notifications.email.events.ssl_renewed", "notify.email.events_ssl_renewed"},
+		{"server.notifications.email.events.ssl_renewal_failed", "notify.email.events_ssl_renewal_failed"},
+		{"server.notifications.email.events.security_alert", "notify.email.events_security_alert"},
+		{"server.notifications.email.events.ip_blocked", "notify.email.events_ip_blocked"},
+		{"server.notifications.email.events.scheduler_error", "notify.email.events_scheduler_error"},
+		{"server.notifications.email.events.update_available", "notify.email.events_update_available"},
+		{"server.notifications.email.events.update_installed", "notify.email.events_update_installed"},
+		{"server.notifications.email.events.update_failed", "notify.email.events_update_failed"},
+		{"server.notifications.email.events.update_staged", "notify.email.events_update_staged"},
+	} {
+		changed = moveLegacyNode(root, mapping[0], mapping[1]) || changed
+	}
+	if removeLegacyNode(root, "server.notifications") {
+		changed = true
 	}
 	return changed
 }

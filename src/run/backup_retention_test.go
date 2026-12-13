@@ -370,7 +370,7 @@ func TestNotifyBackupComplete_EventDisabled_DoesNotSend(t *testing.T) {
 	f := writeBackupFile(t, dir, "ipgaze_backup_2026-01-01.tar.gz", 100, time.Now())
 	m := email.NewEmailManager(email.SMTPConfig{Enabled: true, Host: "smtp.example.invalid", Port: 587}, t.TempDir())
 	cfg := &config.AppConfig{}
-	cfg.Server.Notifications.Email.Events.BackupComplete = false
+	cfg.Notify.Email.Events.BackupComplete = false
 	// Should return immediately without attempting to connect (would block/error otherwise).
 	notifyBackupComplete(cfg, m, "ipgaze", f)
 }
@@ -378,6 +378,6 @@ func TestNotifyBackupComplete_EventDisabled_DoesNotSend(t *testing.T) {
 func TestNotifyBackupFailed_EventDisabled_DoesNotSend(t *testing.T) {
 	m := email.NewEmailManager(email.SMTPConfig{Enabled: true, Host: "smtp.example.invalid", Port: 587}, t.TempDir())
 	cfg := &config.AppConfig{}
-	cfg.Server.Notifications.Email.Events.BackupFailed = false
+	cfg.Notify.Email.Events.BackupFailed = false
 	notifyBackupFailed(cfg, m, "ipgaze", errors.New("boom"))
 }

@@ -1710,7 +1710,7 @@ func TestPageContainerWidthClass(t *testing.T) {
 func TestNewPageData_UsesConfiguredToastSettings(t *testing.T) {
 	h := newTestPagesHandler()
 	cfg := config.DefaultConfig()
-	cfg.Server.Notifications.WebUI = config.WebUINotificationsConfig{Position: "bottom-left", Duration: 0, WarningDuration: 8}
+	cfg.Notify.WebUI = config.WebUINotificationsConfig{Position: "bottom-left", Duration: 0, WarningDuration: 8}
 	h.Config = cfg
 	data := h.NewPageData(httptest.NewRequest(http.MethodGet, "/server/about", nil))
 	if data.ToastPosition != "bottom-left" || data.ToastDuration != 0 || data.ToastWarningDuration != 8 {

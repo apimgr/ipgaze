@@ -944,7 +944,7 @@
     "email_sending": "Envoi à {recipient} avec le modèle test : {subject}",
     "email_sent": "E-mail de test envoyé.",
     "email_invalid_recipient": "Adresse du destinataire invalide",
-    "email_recipient_required": "Définissez server.notifications.email.reply_to ou indiquez --to ADDRESS",
+    "email_recipient_required": "Définissez notify.email.reply_to ou indiquez --to ADDRESS",
     "email_smtp_failed": "Échec de la connexion SMTP : {error}",
     "email_render_failed": "Impossible de générer l’e-mail de test : {error}",
     "email_audit_failed": "Impossible d’ouvrir le journal d’audit : {error}",

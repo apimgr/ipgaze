@@ -124,7 +124,7 @@ func (s *Server) notifyMaintenanceEvent(event, message string) {
 }
 
 func maintenanceSecurityAlertsEnabled(cfg *config.AppConfig) bool {
-	return cfg != nil && cfg.Server.Notifications.Email.Events.SecurityAlert
+	return cfg != nil && cfg.Notify.Email.Events.SecurityAlert
 }
 
 func operatorEmailLanguage(cfg *config.AppConfig) string {
