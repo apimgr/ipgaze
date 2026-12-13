@@ -195,6 +195,13 @@ flows. It uses Docker for the Go test process and Chromium sidecar.
 ./tests/e2e.sh
 ```
 
+Use `--skip-build` to reuse an existing server binary, `--quiet` to hide
+individual test names, or `--run REGEX` to select tests by name. Run
+`./tests/e2e.sh --help` for the option summary. The harness also accepts
+`IPGAZE_E2E_BROWSER_IMAGE`, `IPGAZE_E2E_TIMEOUT`, and
+`IPGAZE_E2E_CONTAINER_TIMEOUT` to configure Chromium, the Go test deadline,
+and the Docker container deadline.
+
 ## Documentation
 
 ### Build Docs Locally

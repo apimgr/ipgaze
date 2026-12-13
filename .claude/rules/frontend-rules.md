@@ -23,6 +23,7 @@
 |---|---|---|
 | What renders the UI? | Go templates and semantic HTML. | PART 16 |
 | Where do page-specific visuals come from? | Shared theme classes and components. | PART 16 |
+| What is in the header on `/server/preferences`? | Only the preferences link; that page provides its own theme control. | PART 30 |
 
 ## TERMINOLOGY
 | Term | Meaning |
