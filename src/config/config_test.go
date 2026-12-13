@@ -1093,6 +1093,9 @@ func TestDefaultConfig_CacheDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	c := cfg.Cache
 
+	if c.Dir == "" {
+		t.Error("Cache.Dir is empty")
+	}
 	if c.Type != "memory" {
 		t.Errorf("Cache.Type: got %q, want %q", c.Type, "memory")
 	}
@@ -1823,6 +1826,40 @@ func TestPeekServerPIDFileMergesDropInsAndFallsThroughInvalidValues(t *testing.T
 	}
 }
 
+func TestPeekCacheDirMergesDropInsAndFallsThroughInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("cache:\n  dir: /lower/cache\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-invalid.yml"), []byte("cache:\n  dir: ../escape\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := PeekCacheDir(path); err != nil || !found || got != "/lower/cache" {
+		t.Fatalf("PeekCacheDir after invalid override = (%q, %t, %v), want (%q, true, nil)", got, found, err, "/lower/cache")
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-valid.yml"), []byte("cache:\n  dir: /upper/cache\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := PeekCacheDir(path); err != nil || !found || got != "/upper/cache" {
+		t.Fatalf("PeekCacheDir after valid override = (%q, %t, %v), want (%q, true, nil)", got, found, err, "/upper/cache")
+	}
+}
+
+func TestValidateConfigCacheDirFallsBackFromInvalidValue(t *testing.T) {
+	cfg := DefaultConfig()
+	want := cfg.Cache.Dir
+	cfg.Cache.Dir = "../escape"
+	validateConfig(cfg)
+	if cfg.Cache.Dir != want {
+		t.Fatalf("invalid cache.dir = %q, want default %q", cfg.Cache.Dir, want)
+	}
+}
+
 func TestPeekServerPIDFileDefaultAndMalformedDocument(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
@@ -2343,11 +2380,12 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 		{name: "invalid range", body: "server:\n  compression:\n    level: 99\n", want: "7"},
 		{name: "invalid boolean", body: "server:\n  metrics:\n    enabled: invalid\n", want: "true"},
 		{name: "empty boolean", body: "server:\n  metrics:\n    enabled: \"\"\n", want: "true"},
+		{name: "invalid cache dir", body: "cache:\n  dir: ../escape\n", want: "/lower/cache"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "server.yml")
-			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  rate_limit:\n    global_burst: 321\n  compression:\n    level: 7\n    types: [text/plain, application/json]\n  metrics:\n    enabled: true\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [CN]\n  allow_countries: [US]\n"
+			base := "server:\n  branding:\n    title: Lower layer\n  port: \"18080\"\n  rate_limit:\n    global_burst: 321\n  compression:\n    level: 7\n    types: [text/plain, application/json]\n  metrics:\n    enabled: true\ncache:\n  dir: /lower/cache\nproxy:\n  trusted: [198.51.100.0/24]\ngeoip:\n  deny_countries: [CN]\n  allow_countries: [US]\n"
 			if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -2379,6 +2417,10 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 			case "invalid range":
 				if strconv.Itoa(cfg.Server.Compression.Level) != test.want {
 					t.Errorf("compression level = %d, want lower-layer %s", cfg.Server.Compression.Level, test.want)
+				}
+			case "invalid cache dir":
+				if cfg.Cache.Dir != test.want {
+					t.Errorf("cache.dir = %q, want lower-layer %q", cfg.Cache.Dir, test.want)
 				}
 			case "empty compression types":
 				if len(cfg.Server.Compression.Types) != 2 || cfg.Server.Compression.Types[1] != test.want {
@@ -3507,7 +3549,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"    enabled: false\n    # OCI image reference; the layer media type is validated before use\n    source: \"ghcr.io/aquasecurity/trivy-db:2\"",
 		"tor:",
 		"cache:",
-		"\ncache:\n  type: \"memory\"",
+		"\ncache:\n  dir: \"" + cfg.Cache.Dir + "\"\n  type: \"memory\"",
 		"branding:",
 		"title_separator: \" - \"",
 		"antispam:",

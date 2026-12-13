@@ -155,6 +155,10 @@ func shadowedConfigPaths() []string {
 
 func shadowedConfigPathsForFlags(flagSet map[string]bool) []string {
 	paths := make(map[string]struct{})
+	if strings.TrimSpace(os.Getenv("CACHE_DIR")) != "" ||
+		(flagSet["cache"] && cacheDirFlag != nil && strings.TrimSpace(*cacheDirFlag) != "") {
+		paths["cache.dir"] = struct{}{}
+	}
 	if strings.TrimSpace(os.Getenv("PORT")) != "" || (port != nil && strings.TrimSpace(*port) != "") {
 		paths["server.port"] = struct{}{}
 	}
@@ -316,7 +320,18 @@ func configuredDirectories() (paths.Directories, error) {
 	}
 	dirs.Config = selectPath(flagValue(configDirFlag), "CONFIG_DIR", dirs.Config)
 	dirs.Data = selectPath(flagValue(dataDir), "DATA_DIR", dirs.Data)
-	dirs.Cache = selectPath(flagValue(cacheDirFlag), "CACHE_DIR", dirs.Cache)
+	cacheOverride := selectPath(flagValue(cacheDirFlag), "CACHE_DIR", "")
+	if cacheOverride != "" {
+		dirs.Cache = cacheOverride
+	} else {
+		cacheDir, found, peekErr := config.PeekCacheDir(filepath.Join(dirs.Config, "server.yml"))
+		if peekErr != nil {
+			return paths.Directories{}, fmt.Errorf("read cache.dir configuration: %w", peekErr)
+		}
+		if found {
+			dirs.Cache = cacheDir
+		}
+	}
 	dirs.Logs = selectPath(flagValue(logDirFlag), "LOG_DIR", dirs.Logs)
 	dirs.Backup = paths.GetBackupDir(flagValue(backupDirFlag), dirs.Data)
 	dirs.PID = resolvePIDFilePath(flagValue(pidFileFlag), dirs.PID)

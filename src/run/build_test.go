@@ -98,6 +98,50 @@ func TestConfiguredDirectoriesResolveAppLinksBeforeStartup(t *testing.T) {
 	}
 }
 
+func TestConfiguredDirectoriesUsesCacheDirConfigFallback(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config")
+	want := filepath.Join(root, "configured-cache")
+	if err := os.MkdirAll(configPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configPath, "server.yml"), []byte("cache:\n  dir: "+want+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldConfig, oldCache := configDirFlag, cacheDirFlag
+	configDirFlag, cacheDirFlag = new(string), new(string)
+	*configDirFlag = configPath
+	t.Cleanup(func() { configDirFlag, cacheDirFlag = oldConfig, oldCache })
+	for _, name := range []string{"CONFIG_DIR", "CACHE_DIR", "DATA_DIR", "LOG_DIR", "BACKUP_DIR", "DATABASE_DIR", "PID_FILE"} {
+		t.Setenv(name, "")
+	}
+
+	dirs, err := configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories: %v", err)
+	}
+	if dirs.Cache != want {
+		t.Fatalf("cache directory = %q, want configured cache.dir %q", dirs.Cache, want)
+	}
+	*cacheDirFlag = filepath.Join(root, "flag-cache")
+	dirs, err = configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories with --cache: %v", err)
+	}
+	if dirs.Cache != *cacheDirFlag {
+		t.Fatalf("--cache directory = %q, want %q", dirs.Cache, *cacheDirFlag)
+	}
+	*cacheDirFlag = ""
+	t.Setenv("CACHE_DIR", filepath.Join(root, "env-cache"))
+	dirs, err = configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories with CACHE_DIR: %v", err)
+	}
+	if dirs.Cache != os.Getenv("CACHE_DIR") {
+		t.Fatalf("CACHE_DIR directory = %q, want %q", dirs.Cache, os.Getenv("CACHE_DIR"))
+	}
+}
+
 func TestShadowedConfigPathsIncludesEnvironmentAndCLIValues(t *testing.T) {
 	oldPort := port
 	port = new(string)
@@ -111,6 +155,22 @@ func TestShadowedConfigPathsIncludesEnvironmentAndCLIValues(t *testing.T) {
 	*port = "8081"
 	if !containsConfigPath(shadowedConfigPaths(), "server.port") {
 		t.Fatal("--port did not shadow server.port")
+	}
+}
+
+func TestCacheDirectoryOverridesShadowConfiguredValue(t *testing.T) {
+	oldCache := cacheDirFlag
+	cacheDirFlag = new(string)
+	t.Cleanup(func() { cacheDirFlag = oldCache })
+	t.Setenv("CACHE_DIR", "")
+	*cacheDirFlag = "/flag/cache"
+	if !containsConfigPath(shadowedConfigPathsForFlags(map[string]bool{"cache": true}), "cache.dir") {
+		t.Fatal("--cache did not shadow cache.dir")
+	}
+	*cacheDirFlag = ""
+	t.Setenv("CACHE_DIR", "/env/cache")
+	if !containsConfigPath(shadowedConfigPaths(), "cache.dir") {
+		t.Fatal("CACHE_DIR did not shadow cache.dir")
 	}
 }
 

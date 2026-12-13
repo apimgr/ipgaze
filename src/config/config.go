@@ -1171,6 +1171,8 @@ func (p *PrivacyConfig) IsCCPAApplicable() bool {
 
 // CacheConfig defines the caching backend and its connection parameters.
 type CacheConfig struct {
+	// Dir is the cache directory used when no higher-priority path override is set.
+	Dir string `yaml:"dir"`
 	// Type is the cache backend: "none", "memory" (default), "valkey", or "redis".
 	Type string `yaml:"type"`
 	// URL is the full connection string (takes precedence over host/port when set).
@@ -2426,6 +2428,7 @@ func DefaultConfig() *AppConfig {
 			Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
 		},
 		Cache: CacheConfig{
+			Dir:           paths.GetDirectories().Cache,
 			Type:          "memory",
 			TLSSkipVerify: true,
 			Host:          "localhost",
@@ -3778,6 +3781,13 @@ func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
 
 func validateConfigValues(cfg *AppConfig) {
 	def := DefaultConfig()
+	cacheDir, cacheDirErr := paths.SafeDirPath(cfg.Cache.Dir)
+	if cacheDirErr != nil {
+		warnConfigReplaced("cache.dir", cfg.Cache.Dir, def.Cache.Dir)
+		cfg.Cache.Dir = def.Cache.Dir
+	} else {
+		cfg.Cache.Dir = cacheDir
+	}
 	if port := strings.TrimSpace(cfg.Server.Port); port != "" && !validServerPortSpec(port) {
 		warnConfigReplaced("server.port", cfg.Server.Port, def.Server.Port)
 		cfg.Server.Port = def.Server.Port
@@ -7007,6 +7017,7 @@ server:
       mcp: %q
 
 cache:
+  dir: %q
   type: "%s"
   url: "%s"
   host: "%s"
@@ -7457,6 +7468,7 @@ proxy:
 		cfg.Server.Pages.Contact.Antispam.ReviewMaxSeconds,
 		cfg.Server.Pages.Contact.Antispam.DuplicateWindowHours,
 		cfg.Server.Pages.Help.MCP,
+		cfg.Cache.Dir,
 		cfg.Cache.Type,
 		cfg.Cache.URL,
 		cfg.Cache.Host,
@@ -7730,6 +7742,65 @@ func PeekServerPort(path string) (string, error) {
 		return "", nil
 	}
 	return "", nil
+}
+
+// PeekCacheDir reads only cache.dir from the base config and ordered drop-ins.
+// Invalid documents or values do not override the lower layer.
+func PeekCacheDir(path string) (string, bool, error) {
+	var cacheDir string
+	found := false
+	files := []string{path}
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
+	if err != nil {
+		return "", false, err
+	}
+	files = append(files, dropins...)
+	for _, file := range files {
+		data, readErr := os.ReadFile(file)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return "", false, readErr
+		}
+		var document yaml.Node
+		if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
+			continue
+		}
+		root := document.Content[0]
+		if root.Kind != yaml.MappingNode {
+			continue
+		}
+		var cache *yaml.Node
+		cacheMatches := 0
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			if root.Content[i].Value == "cache" {
+				cacheMatches++
+				cache = root.Content[i+1]
+			}
+		}
+		if cacheMatches != 1 || cache == nil || cache.Kind != yaml.MappingNode {
+			continue
+		}
+		var value *yaml.Node
+		valueMatches := 0
+		for i := 0; i+1 < len(cache.Content); i += 2 {
+			if cache.Content[i].Value == "dir" {
+				valueMatches++
+				value = cache.Content[i+1]
+			}
+		}
+		if valueMatches != 1 || value == nil || value.Tag != "!!str" || strings.TrimSpace(value.Value) == "" {
+			continue
+		}
+		candidate, pathErr := paths.SafeDirPath(value.Value)
+		if pathErr != nil {
+			continue
+		}
+		cacheDir = candidate
+		found = true
+	}
+	return cacheDir, found, nil
 }
 
 // PeekServerPIDFile reads only server.pidfile from the base config and ordered
