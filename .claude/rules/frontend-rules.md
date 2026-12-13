@@ -13,6 +13,9 @@
 - Give every page one `<main>`, one `<h1>`, labelled cards, accessible focus, and responsive layouts.
 - Build no-JS POST/redirect flows first; JavaScript only enhances them.
 - Use the shared header/footer, correct navigation placement, skip links, and localized strings.
+- Keep theme, language, and app preference cookies HttpOnly and server-written only after Preferences consent; JavaScript never reads or writes them.
+- Let the server own consent and banner-dismissal cookies. Their JavaScript enhancements submit the same forms and update the page only after a successful server response.
+- The theme enhancement must detect the server's consent-required redirect before changing the current page's theme class.
 - Verify both themes, keyboard use, mobile layout, and contrast requirements.
 
 ## KEY DECISIONS

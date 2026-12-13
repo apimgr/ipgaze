@@ -54,6 +54,10 @@ with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-onl
   404 response.
 - PART 16: credential copy controls no longer place token values in HTML
   attributes; JavaScript reads the visible value only after Copy is activated.
+- PART 16: theme and app preference cookies now use `HttpOnly`; the theme
+  enhancement checks the server's consent redirect before changing the page.
+  Banner dismissal now waits for the server response and never reads or writes
+  its server-managed cookie in JavaScript.
 
 ## Remaining work
 

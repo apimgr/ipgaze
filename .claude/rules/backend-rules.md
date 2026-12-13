@@ -20,6 +20,7 @@
 |---|---|---|
 | Is a failed migration a startup exit? | No; serve health in maintenance and retry. | PART 10, 12 |
 | Are overlay daemons mandatory? | No; use them only when available/configured. | PART 31 |
+| What does token revocation clear in browsers? | Cache and storage by default, never cookies; open execution contexts are opt-in. | PART 11 |
 
 ## TERMINOLOGY
 | Term | Meaning |

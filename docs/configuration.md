@@ -1319,8 +1319,9 @@ separately in [Migration](#migration), not as current settings.
 | `web.headers.honor_dnt` | `false` | DNT is dead in modern browsers — off by default |
 | `web.headers.sec_fetch_validation` | `true` | Reject cross-site state-changing requests on frontend routes only (a CSRF defense layer) |
 | `web.headers.server_timing_in_debug_only` | `true` | never emit Server-Timing in production |
+| `web.headers.clear_site_data_on_token_revocation` | `true` | Send cache and storage clearing on token revocation |
 | `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when consent is withdrawn |
-| `web.headers.clear_site_data_execution_contexts` | `false` | set true to also reload SPA tabs on logout |
+| `web.headers.clear_site_data_execution_contexts` | `false` | Also reload open SPA tabs on token revocation |
 | `web.headers.nel_enabled` | `true` | Send Network Error Logging headers |
 | `web.headers.nel_max_age_seconds` | `2592000` | NEL `max_age` in seconds (30 days) |
 | `web.headers.nel_include_subdomains` | `true` | NEL covers subdomains |
@@ -1344,7 +1345,6 @@ separately in [Migration](#migration), not as current settings.
 | `web.csrf.enabled` | `true` | CSRF protection; disable only for an API-only deployment with no browser forms |
 | `web.csrf.secure` | `auto` | `Secure` flag of the CSRF cookie: `auto` follows the scheme |
 | `web.csrf.exempt_paths` | `[]` | Frontend paths exempt from CSRF (globs); `/api/**` never needs one |
-| `web.headers.clear_site_data_on_token_revocation` | `true` | Send `Clear-Site-Data` when a token is revoked |
 | `web.security.policy` | `""` | Disclosure policy page body (Markdown); empty uses the built-in safe-harbor text |
 
 #### `security.*`: Security

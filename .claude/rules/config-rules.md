@@ -21,6 +21,7 @@
 |---|---|---|
 | Where is operator configuration stored? | Files only; the database stores application state. | PART 5 |
 | What is the default mode? | Production. | PART 6 |
+| How are `Clear-Site-Data` controls named? | Use the flat `web.headers.clear_site_data_*` keys; nested `clear_site_data` is a legacy shape. | PART 12 |
 
 ## TERMINOLOGY
 | Term | Meaning |

@@ -76,10 +76,20 @@ The following endpoints are accessible without authentication:
 | `GET` or `POST https://ifcfg.us/api/v1/server/graphql` | Canonical GraphQL endpoint |
 | `GET` or `POST https://ifcfg.us/api/graphql` | Direct alias for the current version's GraphQL endpoint |
 
-The `cookie_consent` cookie stores compact JSON percent-encoded for a cookie
-value. The server decodes it with path-unescaping; malformed values count as
-missing consent, so analytics stays disabled and the consent banner appears.
-The browser writer uses `encodeURIComponent` for the same format.
+The `cookie_consent` cookie stores compact percent-encoded JSON. The server
+sets and reads it; JavaScript only enhances the same consent form POST and
+never reads or writes consent state. Malformed values count as missing consent,
+so analytics stays disabled and the consent banner appears. Theme, language,
+and the `ipgaze_pref_*` guest preference cookies are also server-written and
+HttpOnly. The server requires accepted Preferences consent before writing them.
+
+By default, successful token revocation and consent withdrawal return
+`Clear-Site-Data: "cache", "storage"`; token revocation also clears the
+explicit owner cookie. The token Forget action clears storage only because it
+does not revoke a credential. `web.headers.clear_site_data_on_token_revocation`
+and `web.headers.clear_site_data_on_consent_withdrawal` control those headers.
+`web.headers.clear_site_data_execution_contexts` is opt-in and adds the
+`"executionContexts"` directive to token-revocation responses.
 
 Metrics endpoints are internal operational interfaces, not public endpoints.
 When enabled, every service route requires its service-specific bearer token
