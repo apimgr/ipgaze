@@ -49,8 +49,10 @@ To replace the token, update its value in `secrets.yml` and restart the service.
 
 Run `ipgaze --maintenance restore <file>` with the server stopped. The
 CLI verifies the archive before changing data and asks for confirmation. It
-requires operator authorization unless the database is empty or the command
-runs as root. An encrypted `.tar.gz.enc` archive also requires its backup
+requires operator authorization unless the database has no user resources or
+the command runs as root. Schema, generated-secret bookkeeping, seeded system
+rows, rate-limit counters, and audit-log rows do not make it non-empty. An
+encrypted `.tar.gz.enc` archive also requires its backup
 password, separate from the operator token. Incremental archives require their
 base archive alongside the uploaded archive.
 

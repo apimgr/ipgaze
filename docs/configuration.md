@@ -1657,28 +1657,22 @@ separately in [Migration](#migration), not as current settings.
 | `branding.description` | `""` | Longer description for SEO/about |
 | `branding.favicon` | `""` | https URL, data |
 | `branding.logo` | `""` | https URL, data |
-| `branding.content.header_format` | `html` | Header content is HTML only |
-| `branding.content.header_body` | `"<span>Example</span>"` | Optional HTML appended after the public header actions |
-| `branding.content.about_format` | `md` | `md` (default), `html` or `txt` |
-| `branding.content.about_body_default` | `Run by the Example team.` | About content for every language; use a language map with an optional `default` entry when needed |
-| `branding.content.about_body_fr` | `Géré par l'équipe Example.` | French About content; language-specific entries override the default |
-| `branding.content.privacy_format` | `md` | `md` (default), `html` or `txt` |
-| `branding.content.privacy_body_default` | unset | Content appended to the built-in privacy page |
-| `branding.content.terms_format` | `md` | `md` (default), `html` or `txt` |
-| `branding.content.terms_body_default` | unset | Content that replaces the built-in terms page |
-| `branding.content.footer_format` | `html` | Footer content is HTML only |
-| `branding.content.footer_body` | `'<p>Powered by <strong>Example</strong></p>'` | Optional HTML rendered before the built-in footer rows |
+| `branding.content.{name}.format` | `md` | `md` (default), `html` or `txt`; header and footer are HTML only |
+| `branding.content.{name}.body` | empty | A string for all languages or a language map with an optional `default` entry |
 
 ```yaml
 branding:
   content:
-    about_format: md
-    about_body_default: |
-      Run by the Example team.
-    about_body_fr: |
-      Géré par l'équipe Example.
-    footer_format: html
-    footer_body: '<p>Powered by <strong>Example</strong></p>'
+    about:
+      format: md
+      body:
+        default: |
+          Run by the Example team.
+        fr: |
+          Géré par l'équipe Example.
+    footer:
+      format: html
+      body: '<p>Powered by <strong>Example</strong></p>'
 ```
 
 Body language maps select the request language, then `default`, then built-in
