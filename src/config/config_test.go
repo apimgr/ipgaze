@@ -2293,7 +2293,7 @@ func TestLoadConfigRemovesLegacyDatabaseCacheSwitches(t *testing.T) {
 func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  branding:\n    title: Base\nproxy:\n  trusted: [192.0.2.0/24]\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  branding:\n    title: Base\nproxy:\n  trusted: [192.0.2.0/24]\ngeoip:\n  presets: {blocked: [CN]}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropinDir := filepath.Join(dir, "server.d")
@@ -2301,7 +2301,7 @@ func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
-		"20-late.yml":  "server:\n  branding:\n    title: Later\n",
+		"20-late.yml":  "server:\n  branding:\n    title: Later\ngeoip:\n  presets: {}\n",
 		"10-early.yml": "server:\n  branding:\n    tagline: Kept\nproxy:\n  trusted: [198.51.100.0/24]\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dropinDir, name), []byte(body), 0o600); err != nil {
@@ -2317,6 +2317,9 @@ func TestLoadConfigDropInsMergeMapsReplaceListsAndSortFiles(t *testing.T) {
 	}
 	if got := strings.Join(cfg.Proxy.Trusted, ","); got != "198.51.100.0/24" {
 		t.Errorf("drop-in list = %q, want replacement list", got)
+	}
+	if got := cfg.GeoIP.Presets["blocked"]; !reflect.DeepEqual(got, []string{"CN"}) {
+		t.Errorf("empty preset map overrode lower-layer entries: got %v", cfg.GeoIP.Presets)
 	}
 }
 
