@@ -22,10 +22,16 @@ func TestMigrateLegacyKeysMapsAndRemovesLegacySettings(t *testing.T) {
 limit:
   read:
     requests: 44
+token:
+  cookie_max_age: 2h
 healthz:
   root:
     enabled: false
 server:
+  tokens:
+    max_linked: 11
+    cookie_max_age: 4h
+    idle_purge_days: 30
   healthz:
     root:
       enabled: true
@@ -206,6 +212,9 @@ web:
 		{"backup.retention.max_backups", "9"},
 		{"backup.retention.keep_weekly", "2"},
 		{"healthz.root.enabled", "false"},
+		{"token.max_linked", "11"},
+		{"token.cookie_max_age", "2h"},
+		{"token.idle_purge_days", "30"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			node := findConfigNode(root, test.path)
@@ -215,7 +224,7 @@ web:
 		})
 	}
 	for _, path := range []string{
-		"server.logging", "server.schedule.geoip_update", "server.web", "server.security_headers",
+		"server.logging", "server.schedule.geoip_update", "server.web", "server.security_headers", "server.tokens",
 		"server.security.hsts", "server.security.nel", "server.security.headers", "server.security.csrf", "web.csrf",
 		"server.title", "server.description", "server.branding.logo_url", "server.branding.favicon_url",
 		"server.branding.primary_color", "server.branding.footer_text", "server.branding.theme_color",

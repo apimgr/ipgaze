@@ -43,10 +43,12 @@ import (
 const brandingDefaultTitle = "ipgaze"
 
 // AppConfig is the root of server.yml — the sole source of truth for all
-// operator configuration, grouping server, web, scheduler, data, cache, GeoIP, and proxy sections.
+// operator configuration, grouping server, token, web, scheduler, data, cache,
+// GeoIP, and proxy sections.
 type AppConfig struct {
 	Lang                 string                          `yaml:"lang,omitempty"`
 	Server               ServerConfig                    `yaml:"server"`
+	Tokens               OwnerTokensConfig               `yaml:"token"`
 	Tracking             TrackingConfig                  `yaml:"tracking"`
 	Privacy              PrivacyConfig                   `yaml:"privacy"`
 	Compliance           ComplianceConfig                `yaml:"compliance"`
@@ -461,7 +463,6 @@ type ServerConfig struct {
 	Daemonize     bool                      `yaml:"daemonize"`
 	Database      DatabaseConfig            `yaml:"database"`
 	Metrics       MetricsConfig             `yaml:"metrics"`
-	Tokens        OwnerTokensConfig         `yaml:"tokens"`
 	Logging       LoggingConfig             `yaml:"logs"`
 	Security      SecurityConfig            `yaml:"security"`
 	Tor           TorConfig                 `yaml:"tor"`
@@ -2412,7 +2413,8 @@ func ConfigurationMigrationDegraded() bool {
 // DefaultConfig returns the default configuration
 func DefaultConfig() *AppConfig {
 	return &AppConfig{
-		Lang: "auto",
+		Lang:   "auto",
+		Tokens: OwnerTokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0},
 		GeoIP: GeoIPConfig{
 			DenyCountries: []string{}, AllowCountries: []string{},
 			UnknownBehavior: "allow", TorBehavior: "allow",
@@ -2534,7 +2536,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				DurationBuckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
 				SizeBuckets:     []float64{100, 1000, 10000, 100000, 1000000, 10000000},
 			},
-			Tokens: OwnerTokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0},
 			Logging: LoggingConfig{
 				Level:    "",
 				Defaults: LoggingDefaultsConfig{Rotate: "weekly,50MB", Keep: "none"},
@@ -4010,9 +4011,9 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("server.update.defer_days", cfg.Server.Update.DeferDays, def.Server.Update.DeferDays)
 		cfg.Server.Update.DeferDays = def.Server.Update.DeferDays
 	}
-	if cfg.Server.Tokens.IdlePurgeDays < 0 {
-		warnConfigReplaced("server.tokens.idle_purge_days", cfg.Server.Tokens.IdlePurgeDays, def.Server.Tokens.IdlePurgeDays)
-		cfg.Server.Tokens.IdlePurgeDays = def.Server.Tokens.IdlePurgeDays
+	if cfg.Tokens.IdlePurgeDays < 0 {
+		warnConfigReplaced("token.idle_purge_days", cfg.Tokens.IdlePurgeDays, def.Tokens.IdlePurgeDays)
+		cfg.Tokens.IdlePurgeDays = def.Tokens.IdlePurgeDays
 	}
 	if cfg.Server.Security.Reports.RetentionDays < 1 {
 		warnConfigReplaced("server.security.reports.retention_days", cfg.Server.Security.Reports.RetentionDays, def.Server.Security.Reports.RetentionDays)
@@ -6876,11 +6877,6 @@ server:
     include_runtime: %t
     duration_buckets: %s
     size_buckets: %s
-  tokens:
-    max_linked: %d
-    cookie_max_age: "%s"
-    idle_purge_days: %d
-
   # Response compression
   compression:
     enabled: %t
@@ -7176,6 +7172,11 @@ server:
       content: ""
       mcp: %q
 
+token:
+  max_linked: %d
+  cookie_max_age: "%s"
+  idle_purge_days: %d
+
 log:
   dir: %q
 
@@ -7382,9 +7383,6 @@ proxy:
 		cfg.Server.Metrics.IncludeRuntime,
 		formatFloatSlice(cfg.Server.Metrics.DurationBuckets),
 		formatFloatSlice(cfg.Server.Metrics.SizeBuckets),
-		cfg.Server.Tokens.MaxLinked,
-		cfg.Server.Tokens.CookieMaxAge,
-		cfg.Server.Tokens.IdlePurgeDays,
 		cfg.Server.Compression.Enabled,
 		cfg.Server.Compression.Level,
 		formatStringSlice(cfg.Server.Compression.Types),
@@ -7592,6 +7590,9 @@ proxy:
 		cfg.Server.Pages.Contact.Antispam.ReviewMaxSeconds,
 		cfg.Server.Pages.Contact.Antispam.DuplicateWindowHours,
 		cfg.Server.Pages.Help.MCP,
+		cfg.Tokens.MaxLinked,
+		cfg.Tokens.CookieMaxAge,
+		cfg.Tokens.IdlePurgeDays,
 		cfg.Log.Dir,
 		cfg.Backup.Dir,
 		cfg.Backup.Retention.MaxBackups,

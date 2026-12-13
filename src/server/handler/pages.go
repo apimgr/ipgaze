@@ -3479,8 +3479,8 @@ func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWrite
 
 func ownerTokenCookieMaxAge(cfg *config.AppConfig) int {
 	maxAge := 365 * 24 * time.Hour
-	if cfg != nil && strings.TrimSpace(cfg.Server.Tokens.CookieMaxAge) != "" {
-		configured := strings.TrimSpace(cfg.Server.Tokens.CookieMaxAge)
+	if cfg != nil && strings.TrimSpace(cfg.Tokens.CookieMaxAge) != "" {
+		configured := strings.TrimSpace(cfg.Tokens.CookieMaxAge)
 		unit := time.Duration(1)
 		if strings.HasSuffix(configured, "y") {
 			configured = strings.TrimSuffix(configured, "y")

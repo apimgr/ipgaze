@@ -463,16 +463,36 @@ func TestValidateUpdateDeferDaysBounds(t *testing.T) {
 
 func TestValidateIdlePurgeDaysRejectsNegativeValue(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Tokens.IdlePurgeDays = -1
+	if cfg.Tokens != (OwnerTokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0}) {
+		t.Fatalf("owner token defaults = %+v", cfg.Tokens)
+	}
+	generated := generateConfigYAML(cfg)
+	if !strings.Contains(generated, "\ntoken:\n  max_linked: 25\n  cookie_max_age: \"1y\"\n  idle_purge_days: 0\n") {
+		t.Fatal("generated config is missing root token settings")
+	}
+	cfg.Tokens.IdlePurgeDays = -1
 	validateConfig(cfg)
-	if got := cfg.Server.Tokens.IdlePurgeDays; got != 0 {
+	if got := cfg.Tokens.IdlePurgeDays; got != 0 {
 		t.Errorf("negative idle_purge_days = %d, want default 0", got)
 	}
 	cfg = DefaultConfig()
-	cfg.Server.Tokens.IdlePurgeDays = 1
+	cfg.Tokens.IdlePurgeDays = 1
 	validateConfig(cfg)
-	if got := cfg.Server.Tokens.IdlePurgeDays; got != 1 {
+	if got := cfg.Tokens.IdlePurgeDays; got != 1 {
 		t.Errorf("positive idle_purge_days = %d, want 1", got)
+	}
+}
+
+func TestLoadRootTokenConfig(t *testing.T) {
+	resetGlobals()
+	t.Cleanup(resetGlobals)
+	path := writeTempYAML(t, "token:\n  max_linked: 12\n  cookie_max_age: 2h\n  idle_purge_days: 7\n")
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Tokens; got != (OwnerTokensConfig{MaxLinked: 12, CookieMaxAge: "2h", IdlePurgeDays: 7}) {
+		t.Fatalf("root token settings = %+v", got)
 	}
 }
 

@@ -463,9 +463,9 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenCreateHandler(w http.Response
 		http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 		return
 	}
-	if h.Config != nil && h.Config.Server.Tokens.MaxLinked > 0 {
+	if h.Config != nil && h.Config.Tokens.MaxLinked > 0 {
 		var count int
-		if h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > strftime('%s','now'))`, identity.OwnerID).Scan(&count) != nil || count >= h.Config.Server.Tokens.MaxLinked {
+		if h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > strftime('%s','now'))`, identity.OwnerID).Scan(&count) != nil || count >= h.Config.Tokens.MaxLinked {
 			http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 			return
 		}
@@ -1047,8 +1047,8 @@ func (h *PagesHandler) APIV1ServerTokensListHandler(w http.ResponseWriter, r *ht
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	maxLinked := 25
-	if h.Config != nil && h.Config.Server.Tokens.MaxLinked > 0 {
-		maxLinked = h.Config.Server.Tokens.MaxLinked
+	if h.Config != nil && h.Config.Tokens.MaxLinked > 0 {
+		maxLinked = h.Config.Tokens.MaxLinked
 	}
 	SendAPIResponseOK(w, map[string]any{"primary": primary, "linked": linked, "max_linked": maxLinked}, nil)
 }
@@ -1187,7 +1187,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenCreateHandler(w http.ResponseWriter
 		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "SERVER_ERROR", "errors.server_error", nil)
 		return
 	}
-	if h.Config != nil && h.Config.Server.Tokens.MaxLinked > 0 && count >= h.Config.Server.Tokens.MaxLinked {
+	if h.Config != nil && h.Config.Tokens.MaxLinked > 0 && count >= h.Config.Tokens.MaxLinked {
 		SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", nil)
 		return
 	}

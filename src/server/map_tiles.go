@@ -71,7 +71,7 @@ func (s *Server) mapTileHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "map tile unavailable", http.StatusBadGateway)
 		return
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone {
 			http.NotFound(w, r)

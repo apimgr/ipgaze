@@ -775,12 +775,15 @@ creating an IP lookup resource. The primary token identifies its owner; linked
 tokens provide separate credentials for MCP clients.
 
 ```yaml
-server:
-  tokens:
-    max_linked: 25
-    cookie_max_age: 1y
-    idle_purge_days: 0
+token:
+  max_linked: 25
+  cookie_max_age: 1y
+  idle_purge_days: 0
 ```
+
+These owner-token settings use the root `token.*` section. Legacy
+`server.tokens.*` values are migrated to this section; explicit root values
+take precedence when both forms are present.
 
 `cookie_max_age` is a sliding lifetime refreshed when the primary owner cookie
 is used. `idle_purge_days: 0` keeps owners indefinitely. A positive value

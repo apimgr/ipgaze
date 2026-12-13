@@ -1480,12 +1480,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "geoip_update",
 			Name:        "GeoIP Database Update",
-			Schedule:    scheduleFor("0 3 * * 0", cfg.Scheduler.ScheduleTasksConfig.GeoIPUpdate),
-			Enabled:     enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.GeoIPUpdate),
+			Schedule:    scheduleFor("0 3 * * 0", cfg.Scheduler.GeoIPUpdate),
+			Enabled:     enabledFor(true, cfg.Scheduler.GeoIPUpdate),
 			Skippable:   true,
-			Timeout:     taskTimeout("geoip_update", cfg.Scheduler.ScheduleTasksConfig.GeoIPUpdate),
-			RetryOnFail: retryEnabled(true, cfg.Scheduler.ScheduleTasksConfig.GeoIPUpdate),
-			RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.ScheduleTasksConfig.GeoIPUpdate),
+			Timeout:     taskTimeout("geoip_update", cfg.Scheduler.GeoIPUpdate),
+			RetryOnFail: retryEnabled(true, cfg.Scheduler.GeoIPUpdate),
+			RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.GeoIPUpdate),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running geoip_update")
 				err := geoMgr.Update()
@@ -1500,11 +1500,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "ssl_renewal",
 			Name:        "SSL Certificate Renewal",
-			Schedule:    scheduleFor("0 3 * * *", cfg.Scheduler.ScheduleTasksConfig.SSLRenewal),
+			Schedule:    scheduleFor("0 3 * * *", cfg.Scheduler.SSLRenewal),
 			Enabled:     true,
-			Timeout:     taskTimeout("ssl_renewal", cfg.Scheduler.ScheduleTasksConfig.SSLRenewal),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.SSLRenewal),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.SSLRenewal),
+			Timeout:     taskTimeout("ssl_renewal", cfg.Scheduler.SSLRenewal),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.SSLRenewal),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.SSLRenewal),
 			Fn: func() error {
 				domains := getSSLDomains()
 				if len(domains) == 0 {
@@ -1605,11 +1605,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "blocklist_update",
 			Name:        "IP Blocklist Update",
-			Schedule:    scheduleFor("0 4 * * *", cfg.Scheduler.ScheduleTasksConfig.BlocklistUpdate),
-			Enabled:     enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.BlocklistUpdate),
-			RetryOnFail: retryEnabled(true, cfg.Scheduler.ScheduleTasksConfig.BlocklistUpdate),
-			RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.ScheduleTasksConfig.BlocklistUpdate),
-			Timeout:     taskTimeout("blocklist_update", cfg.Scheduler.ScheduleTasksConfig.BlocklistUpdate),
+			Schedule:    scheduleFor("0 4 * * *", cfg.Scheduler.BlocklistUpdate),
+			Enabled:     enabledFor(true, cfg.Scheduler.BlocklistUpdate),
+			RetryOnFail: retryEnabled(true, cfg.Scheduler.BlocklistUpdate),
+			RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.BlocklistUpdate),
+			Timeout:     taskTimeout("blocklist_update", cfg.Scheduler.BlocklistUpdate),
 			Skippable:   true,
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running blocklist_update")
@@ -1626,11 +1626,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "security_cleanup",
 			Name:        "Security Data Cleanup",
-			Schedule:    scheduleFor("30 3 * * *", cfg.Scheduler.ScheduleTasksConfig.SecurityCleanup),
+			Schedule:    scheduleFor("30 3 * * *", cfg.Scheduler.SecurityCleanup),
 			Enabled:     true,
-			Timeout:     taskTimeout("security_cleanup", cfg.Scheduler.ScheduleTasksConfig.SecurityCleanup),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.SecurityCleanup),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.SecurityCleanup),
+			Timeout:     taskTimeout("security_cleanup", cfg.Scheduler.SecurityCleanup),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.SecurityCleanup),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.SecurityCleanup),
 			Fn: func() error {
 				currentCfg := config.Get()
 				if currentCfg == nil {
@@ -1646,12 +1646,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "threat_update",
 			Name:        "Threat Intelligence Update",
-			Schedule:    scheduleFor("30 4 * * *", cfg.Scheduler.ScheduleTasksConfig.ThreatUpdate),
-			Enabled:     enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.ThreatUpdate),
+			Schedule:    scheduleFor("30 4 * * *", cfg.Scheduler.ThreatUpdate),
+			Enabled:     enabledFor(true, cfg.Scheduler.ThreatUpdate),
 			Skippable:   true,
-			Timeout:     taskTimeout("threat_update", cfg.Scheduler.ScheduleTasksConfig.ThreatUpdate),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.ThreatUpdate),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.ThreatUpdate),
+			Timeout:     taskTimeout("threat_update", cfg.Scheduler.ThreatUpdate),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.ThreatUpdate),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ThreatUpdate),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running threat_update")
 				return threatMgr.Update(threatLookup)
@@ -1664,11 +1664,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "cve_update",
 			Name:        "CVE Database Update",
-			Schedule:    scheduleFor("0 5 * * *", cfg.Scheduler.ScheduleTasksConfig.CVEUpdate),
-			Enabled:     enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.CVEUpdate),
-			RetryOnFail: retryEnabled(true, cfg.Scheduler.ScheduleTasksConfig.CVEUpdate),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.CVEUpdate),
-			Timeout:     taskTimeout("cve_update", cfg.Scheduler.ScheduleTasksConfig.CVEUpdate),
+			Schedule:    scheduleFor("0 5 * * *", cfg.Scheduler.CVEUpdate),
+			Enabled:     enabledFor(true, cfg.Scheduler.CVEUpdate),
+			RetryOnFail: retryEnabled(true, cfg.Scheduler.CVEUpdate),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.CVEUpdate),
+			Timeout:     taskTimeout("cve_update", cfg.Scheduler.CVEUpdate),
 			Skippable:   true,
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running cve_update")
@@ -1690,12 +1690,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "update_check",
 			Name:        "Update Check",
-			Schedule:    scheduleFor("0 6 * * *", cfg.Scheduler.ScheduleTasksConfig.UpdateCheck),
-			Enabled:     enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.UpdateCheck),
+			Schedule:    scheduleFor("0 6 * * *", cfg.Scheduler.UpdateCheck),
+			Enabled:     enabledFor(true, cfg.Scheduler.UpdateCheck),
 			Skippable:   true,
-			Timeout:     taskTimeout("update_check", cfg.Scheduler.ScheduleTasksConfig.UpdateCheck),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.UpdateCheck),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.UpdateCheck),
+			Timeout:     taskTimeout("update_check", cfg.Scheduler.UpdateCheck),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.UpdateCheck),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.UpdateCheck),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running update_check")
 				updateNotifiedPath := filepath.Join(dataDirPath, "update_notified_version")
@@ -1809,12 +1809,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "log_rotation",
 			Name:        "Log Rotation",
-			Schedule:    scheduleFor("0 0 * * *", cfg.Scheduler.ScheduleTasksConfig.LogRotation),
+			Schedule:    scheduleFor("0 0 * * *", cfg.Scheduler.LogRotation),
 			Timezone:    "UTC",
 			Enabled:     true,
-			Timeout:     taskTimeout("log_rotation", cfg.Scheduler.ScheduleTasksConfig.LogRotation),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.LogRotation),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.LogRotation),
+			Timeout:     taskTimeout("log_rotation", cfg.Scheduler.LogRotation),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.LogRotation),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.LogRotation),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running log_rotation")
 				return logMgr.Rotate()
@@ -1827,12 +1827,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "backup_daily",
 			Name:        "Daily Backup",
-			Schedule:    scheduleFor("0 2 * * *", cfg.Scheduler.ScheduleTasksConfig.BackupDaily),
-			Enabled:     enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.BackupDaily),
+			Schedule:    scheduleFor("0 2 * * *", cfg.Scheduler.BackupDaily),
+			Enabled:     enabledFor(true, cfg.Scheduler.BackupDaily),
 			Skippable:   true,
-			Timeout:     taskTimeout("backup_daily", cfg.Scheduler.ScheduleTasksConfig.BackupDaily),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.BackupDaily),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.BackupDaily),
+			Timeout:     taskTimeout("backup_daily", cfg.Scheduler.BackupDaily),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.BackupDaily),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.BackupDaily),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running backup_daily")
 				currentCfg := config.Get()
@@ -1958,12 +1958,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "backup_hourly",
 			Name:        "Hourly Backup",
-			Schedule:    scheduleFor("@hourly", cfg.Scheduler.ScheduleTasksConfig.BackupHourly),
-			Enabled:     enabledFor(false, cfg.Scheduler.ScheduleTasksConfig.BackupHourly),
+			Schedule:    scheduleFor("@hourly", cfg.Scheduler.BackupHourly),
+			Enabled:     enabledFor(false, cfg.Scheduler.BackupHourly),
 			Skippable:   true,
-			Timeout:     taskTimeout("backup_hourly", cfg.Scheduler.ScheduleTasksConfig.BackupHourly),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.BackupHourly),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.BackupHourly),
+			Timeout:     taskTimeout("backup_hourly", cfg.Scheduler.BackupHourly),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.BackupHourly),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.BackupHourly),
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running backup_hourly")
 				currentCfg := config.Get()
@@ -2030,11 +2030,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "tor_health",
 			Name:        "Tor Health Check",
-			Schedule:    scheduleFor("@every 10m", cfg.Scheduler.ScheduleTasksConfig.TorHealth),
+			Schedule:    scheduleFor("@every 10m", cfg.Scheduler.TorHealth),
 			Enabled:     true,
-			Timeout:     taskTimeout("tor_health", cfg.Scheduler.ScheduleTasksConfig.TorHealth),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.TorHealth),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.TorHealth),
+			Timeout:     taskTimeout("tor_health", cfg.Scheduler.TorHealth),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.TorHealth),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.TorHealth),
 			Fn: func() error {
 				if schedulerServerAlreadyRunning {
 					return checkSchedulerFeatureHealth(*port, cfg, "tor")
@@ -2082,11 +2082,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			if err := sched.AddTask(&scheduler.Task{
 				ID:          "i2p_health",
 				Name:        "I2P Health Check",
-				Schedule:    scheduleFor("@every 10m", cfg.Scheduler.ScheduleTasksConfig.I2PHealth),
+				Schedule:    scheduleFor("@every 10m", cfg.Scheduler.I2PHealth),
 				Enabled:     true,
-				Timeout:     taskTimeout("i2p_health", cfg.Scheduler.ScheduleTasksConfig.I2PHealth),
-				RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.I2PHealth),
-				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.I2PHealth),
+				Timeout:     taskTimeout("i2p_health", cfg.Scheduler.I2PHealth),
+				RetryOnFail: retryEnabled(false, cfg.Scheduler.I2PHealth),
+				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.I2PHealth),
 				Fn: func() error {
 					if schedulerServerAlreadyRunning {
 						return checkSchedulerFeatureHealth(*port, cfg, "i2p")
@@ -2263,11 +2263,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "healthcheck_self",
 			Name:        "Self Health Check",
-			Schedule:    scheduleFor("@every 5m", cfg.Scheduler.ScheduleTasksConfig.HealthcheckSelf),
+			Schedule:    scheduleFor("@every 5m", cfg.Scheduler.HealthcheckSelf),
 			Enabled:     true,
-			Timeout:     taskTimeout("healthcheck_self", cfg.Scheduler.ScheduleTasksConfig.HealthcheckSelf),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.HealthcheckSelf),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.HealthcheckSelf),
+			Timeout:     taskTimeout("healthcheck_self", cfg.Scheduler.HealthcheckSelf),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.HealthcheckSelf),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.HealthcheckSelf),
 			Fn: func() error {
 				// Use the canonical /server/healthz path, not the /healthz root
 				// alias — that alias is optional and disabled by default (AI.md
@@ -2295,11 +2295,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "token_cleanup",
 			Name:        "Token Cleanup",
-			Schedule:    scheduleFor("@every 15m", cfg.Scheduler.ScheduleTasksConfig.TokenCleanup),
+			Schedule:    scheduleFor("@every 15m", cfg.Scheduler.TokenCleanup),
 			Enabled:     true,
-			Timeout:     taskTimeout("token_cleanup", cfg.Scheduler.ScheduleTasksConfig.TokenCleanup),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.TokenCleanup),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.TokenCleanup),
+			Timeout:     taskTimeout("token_cleanup", cfg.Scheduler.TokenCleanup),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.TokenCleanup),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.TokenCleanup),
 			Fn: func() error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil {
@@ -2313,7 +2313,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if err := deleteInBatches(cleanupCtx, dbConn, `DELETE FROM token_view_nonces WHERE nonce IN (SELECT nonce FROM token_view_nonces WHERE expires_at <= ? LIMIT 500)`, time.Now().Unix()); err != nil {
 					return err
 				}
-				days := cfg.Server.Tokens.IdlePurgeDays
+				days := cfg.Tokens.IdlePurgeDays
 				if days <= 0 {
 					return nil
 				}
@@ -2328,11 +2328,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "ip_block_cleanup",
 			Name:        "Expired IP Block Cleanup",
-			Schedule:    scheduleFor("@every 1m", cfg.Scheduler.ScheduleTasksConfig.IPBlockCleanup),
+			Schedule:    scheduleFor("@every 1m", cfg.Scheduler.IPBlockCleanup),
 			Enabled:     true,
-			Timeout:     taskTimeout("ip_block_cleanup", cfg.Scheduler.ScheduleTasksConfig.IPBlockCleanup),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.IPBlockCleanup),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.IPBlockCleanup),
+			Timeout:     taskTimeout("ip_block_cleanup", cfg.Scheduler.IPBlockCleanup),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.IPBlockCleanup),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.IPBlockCleanup),
 			Fn: func() error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil {
@@ -2350,7 +2350,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		databaseFailures := 0
 		var databaseSince, databaseLastNotice time.Time
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "database_check", Name: "Database Connection Check", Schedule: scheduleFor("@every 1m", cfg.Scheduler.ScheduleTasksConfig.DatabaseCheck), Enabled: enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.DatabaseCheck), Skippable: true, Timeout: taskTimeout("database_check", cfg.Scheduler.ScheduleTasksConfig.DatabaseCheck), RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.DatabaseCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.DatabaseCheck),
+			ID: "database_check", Name: "Database Connection Check", Schedule: scheduleFor("@every 1m", cfg.Scheduler.DatabaseCheck), Enabled: enabledFor(true, cfg.Scheduler.DatabaseCheck), Skippable: true, Timeout: taskTimeout("database_check", cfg.Scheduler.DatabaseCheck), RetryOnFail: retryEnabled(false, cfg.Scheduler.DatabaseCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.DatabaseCheck),
 			Fn: func() error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil {
@@ -2418,7 +2418,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		diskLastNotice := make(map[string]time.Time)
 		diskAboveThreshold := make(map[string]bool)
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "disk_check", Name: "Disk Space Check", Schedule: scheduleFor("@every 5m", cfg.Scheduler.ScheduleTasksConfig.DiskCheck), Enabled: enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.DiskCheck), Skippable: true, Timeout: taskTimeout("disk_check", cfg.Scheduler.ScheduleTasksConfig.DiskCheck), RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.DiskCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.DiskCheck),
+			ID: "disk_check", Name: "Disk Space Check", Schedule: scheduleFor("@every 5m", cfg.Scheduler.DiskCheck), Enabled: enabledFor(true, cfg.Scheduler.DiskCheck), Skippable: true, Timeout: taskTimeout("disk_check", cfg.Scheduler.DiskCheck), RetryOnFail: retryEnabled(false, cfg.Scheduler.DiskCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.DiskCheck),
 			Fn: func() error {
 				currentCfg := config.Get()
 				if currentCfg == nil {
@@ -2486,7 +2486,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "keyserver_retry", Name: "PGP Keyserver Retry", Schedule: scheduleFor("@every 15m", cfg.Scheduler.ScheduleTasksConfig.KeyserverRetry), Enabled: true, Timeout: taskTimeout("keyserver_retry", cfg.Scheduler.ScheduleTasksConfig.KeyserverRetry), RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.KeyserverRetry), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.KeyserverRetry),
+			ID: "keyserver_retry", Name: "PGP Keyserver Retry", Schedule: scheduleFor("@every 15m", cfg.Scheduler.KeyserverRetry), Enabled: true, Timeout: taskTimeout("keyserver_retry", cfg.Scheduler.KeyserverRetry), RetryOnFail: retryEnabled(false, cfg.Scheduler.KeyserverRetry), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.KeyserverRetry),
 			Fn: func() error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil || len(cfg.Web.Security.Keyservers) == 0 {
@@ -2559,11 +2559,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "public_ip_refresh",
 			Name:        "Public IP Refresh",
-			Schedule:    scheduleFor("@every 12h", cfg.Scheduler.ScheduleTasksConfig.PublicIPRefresh),
-			Enabled:     enabledFor(true, cfg.Scheduler.ScheduleTasksConfig.PublicIPRefresh),
-			Timeout:     taskTimeout("public_ip_refresh", cfg.Scheduler.ScheduleTasksConfig.PublicIPRefresh),
-			RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.PublicIPRefresh),
-			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.PublicIPRefresh),
+			Schedule:    scheduleFor("@every 12h", cfg.Scheduler.PublicIPRefresh),
+			Enabled:     enabledFor(true, cfg.Scheduler.PublicIPRefresh),
+			Timeout:     taskTimeout("public_ip_refresh", cfg.Scheduler.PublicIPRefresh),
+			RetryOnFail: retryEnabled(false, cfg.Scheduler.PublicIPRefresh),
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.PublicIPRefresh),
 			Fn: func() error {
 				if err := srv.RefreshPublicIP(); err != nil {
 					log.Printf("scheduler: public_ip_refresh failed: %v", err)
@@ -2675,7 +2675,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Warning: Failed to add health_probe task: %v", err)
 		}
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "health_dataset_refresh", Name: "Health Dataset Refresh", Schedule: scheduleFor("@every 1m", cfg.Scheduler.ScheduleTasksConfig.HealthDatasetRefresh), Enabled: true, Timeout: taskTimeout("health_dataset_refresh", cfg.Scheduler.ScheduleTasksConfig.HealthDatasetRefresh), RetryOnFail: retryEnabled(false, cfg.Scheduler.ScheduleTasksConfig.HealthDatasetRefresh), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.ScheduleTasksConfig.HealthDatasetRefresh),
+			ID: "health_dataset_refresh", Name: "Health Dataset Refresh", Schedule: scheduleFor("@every 1m", cfg.Scheduler.HealthDatasetRefresh), Enabled: true, Timeout: taskTimeout("health_dataset_refresh", cfg.Scheduler.HealthDatasetRefresh), RetryOnFail: retryEnabled(false, cfg.Scheduler.HealthDatasetRefresh), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.HealthDatasetRefresh),
 			Fn: func() error { srv.HealthHandler.RefreshHealthChecks(); return nil },
 		}); err != nil {
 			log.Printf("Warning: Failed to add health_dataset_refresh task: %v", err)
