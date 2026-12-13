@@ -1419,12 +1419,6 @@ func parseMergedConfigWithOverridesAndBackupDefault(path string, data []byte, ov
 		}
 		cfg.Backup.Dir = paths.GetDefaultBackupDir(defaultDataDir)
 	}
-	if cfg.Server.Update.CLIMinVersion == "" {
-		cfg.Server.Update.CLIMinVersion = cfg.Server.CLIMinVersion
-	}
-	if cfg.Server.UpdateBranch != "" && cfg.Server.Update.Branch == "" {
-		cfg.Server.Update.Branch = cfg.Server.UpdateBranch
-	}
 	cfg.sourceLocations = locations
 	cfg.sourceValues = sourceValues
 	cfg.sourceOverrides = overrides

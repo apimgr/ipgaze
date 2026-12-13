@@ -465,7 +465,7 @@ func TestAutodiscoverHandler(t *testing.T) {
 	writeTestCLIBinary(t, filepath.Join(s.DataDir, "cli"), "1.3.0")
 	cfg := config.DefaultConfig()
 	cfg.Server.Tor.Expose = true
-	cfg.Server.Update.CLIMinVersion = "1.2.3"
+	cfg.Update.CLIMinVersion = "1.2.3"
 	s.SetConfig(cfg)
 	s.SetTorStatus(&stubTorController{})
 	ts := httptest.NewServer(s.Handler())
@@ -512,7 +512,7 @@ func TestAutodiscoverOmitsInvalidCLIMinVersion(t *testing.T) {
 	s.DataDir = t.TempDir()
 	writeTestCLIBinary(t, filepath.Join(s.DataDir, "cli"), "1.3.0")
 	cfg := config.DefaultConfig()
-	cfg.Server.Update.CLIMinVersion = "20251205143022-beta"
+	cfg.Update.CLIMinVersion = "20251205143022-beta"
 	s.SetConfig(cfg)
 
 	w := httptest.NewRecorder()

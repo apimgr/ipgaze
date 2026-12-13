@@ -658,7 +658,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if mayApplyStagedUpdate(paths.StartedElevated(), runtime.GOOS == "windows" && svc.IsRunningAsService()) {
 		stagedVersion := updater.StagedVersion(dataDirPath)
 		startupUpdateVersion = stagedVersion
-		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Server.Update.AutoInstall)
+		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Update.AutoInstall)
 		if applyErr != nil {
 			startupUpdateErr = applyErr
 			_ = os.RemoveAll(filepath.Join(dataDirPath, "update"))
@@ -1699,14 +1699,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Fn: func() error {
 				log.Println("DEBUG scheduler: running update_check")
 				updateNotifiedPath := filepath.Join(dataDirPath, "update_notified_version")
-				branch := cfg.Server.Update.Branch
-				if branch == "" {
-					branch = cfg.Server.UpdateBranch
-				}
+				branch := cfg.Update.Branch
 				if branch == "" {
 					branch = "stable"
 				}
-				release, err := updater.CheckForScheduledUpdate(context.Background(), Version, branch, buildEpoch(), cfg.Server.Update.DeferDays)
+				release, err := updater.CheckForScheduledUpdate(context.Background(), Version, branch, buildEpoch(), cfg.Update.DeferDays)
 				if err != nil {
 					return fmt.Errorf("update_check: %w", err)
 				}
@@ -1748,7 +1745,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if !alreadyNotified {
 					writeUpdateNotifiedVersion(updateNotifiedPath, latestVersion)
 				}
-				if cfg.Server.Update.AutoInstall {
+				if cfg.Update.AutoInstall {
 					if readUpdateNotifiedVersion(failedVersionPath) == latestVersion {
 						log.Printf("scheduler: update_check — %s previously failed; waiting for a newer release", latestVersion)
 						return nil
@@ -9229,10 +9226,7 @@ func addUpdateStatusToReport(body []byte, cfg *config.AppConfig, dirs paths.Dire
 
 func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, logsDir string) {
 	args := flag.Args()
-	branch := cfg.Server.Update.Branch
-	if branch == "" {
-		branch = cfg.Server.UpdateBranch
-	}
+	branch := cfg.Update.Branch
 	if branch == "" {
 		branch = "stable"
 	}
@@ -9359,9 +9353,8 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 			)
 			os.Exit(exUsage)
 		}
-		cfg.Server.Update.Branch = canonical
-		cfg.Server.UpdateBranch = canonical
-		if err := config.SetConfigValue(config.ConfigDirectory(), "server.update.branch", canonical); err != nil {
+		cfg.Update.Branch = canonical
+		if err := config.SetConfigValue(config.ConfigDirectory(), "update.branch", canonical); err != nil {
 			log.Printf("Failed to save config: %v", err)
 		}
 		fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_branch_set", "branch", canonical))

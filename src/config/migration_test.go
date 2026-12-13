@@ -467,6 +467,36 @@ func TestMigrateLegacyTopLevelDatabase(t *testing.T) {
 	}
 }
 
+func TestMigrateLegacyUpdateSettingsToRootWithCanonicalPrecedence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	content := []byte("update:\n  branch: beta\n  auto_install: true\nserver:\n  update:\n    branch: stable\n    defer_days: 30\n  update_branch: devel\n  cli_min_version: 1.2.3\n")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	migrated := migrateLegacyKeys(path, content)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatal(err)
+	}
+	root := document.Content[0]
+	for key, want := range map[string]string{
+		"update.branch":          "beta",
+		"update.auto_install":    "true",
+		"update.defer_days":      "30",
+		"update.cli_min_version": "1.2.3",
+	} {
+		if got := findConfigNode(root, key); got == nil || got.Value != want {
+			t.Errorf("%s = %v, want %q", key, got, want)
+		}
+	}
+	for _, legacy := range []string{"server.update", "server.update_branch", "server.cli_min_version"} {
+		if findConfigNode(root, legacy) != nil {
+			t.Errorf("legacy update key %s was retained", legacy)
+		}
+	}
+}
+
 func TestMigrateLegacyKeysDestinationWinsAndCreatesPrivateBackup(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
 	original := []byte(`server:

@@ -99,7 +99,7 @@ func TestValidatedCLIMinVersionWarnsOnce(t *testing.T) {
 	for range 2 {
 		validatedCLIMinVersion("not-a-version!", map[string]cliVersionEntry{"linux-amd64": {Version: "1.2.3"}})
 	}
-	if count := strings.Count(output.String(), "server.update.cli_min_version ignored"); count != 1 {
+	if count := strings.Count(output.String(), "update.cli_min_version ignored"); count != 1 {
 		t.Errorf("warning count = %d, want 1; output: %s", count, output.String())
 	}
 }

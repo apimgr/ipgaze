@@ -426,8 +426,9 @@ server:
     use_network: false  # Route supported server-originated HTTP requests via Tor
     startup_timeout: 60  # Control-port file wait, 10-300 seconds
     contact_email: ""   # Optional address shown only in Tor responses
-  update:
-    cli_min_version: "" # Empty means no minimum CLI version is enforced
+
+update:
+  cli_min_version: "" # Empty means no minimum CLI version is enforced
 ```
 
 The Tor contact address is `server.tor.contact_email`. If it is empty, Tor

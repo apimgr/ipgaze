@@ -360,11 +360,11 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	if !cfg.Server.PIDFile {
 		t.Error("PIDFile: got false, want true")
 	}
-	if cfg.Server.UpdateBranch != "stable" {
-		t.Errorf("UpdateBranch: got %q, want %q", cfg.Server.UpdateBranch, "stable")
+	if cfg.Update.Branch != "stable" {
+		t.Errorf("Update.Branch: got %q, want %q", cfg.Update.Branch, "stable")
 	}
-	if cfg.Server.Update.CLIMinVersion != "" {
-		t.Errorf("Update.CLIMinVersion: got %q, want empty (no minimum enforced)", cfg.Server.Update.CLIMinVersion)
+	if cfg.Update.CLIMinVersion != "" {
+		t.Errorf("Update.CLIMinVersion: got %q, want empty (no minimum enforced)", cfg.Update.CLIMinVersion)
 	}
 	if cfg.Proxy.IPHeader != "auto" {
 		t.Errorf("TrustedProxies.IPHeader: got %q, want auto", cfg.Proxy.IPHeader)
@@ -479,19 +479,19 @@ func TestValidateScheduleOverridesIgnoresUndocumentedTaskKeys(t *testing.T) {
 }
 
 func TestValidateUpdateDeferDaysBounds(t *testing.T) {
-	defaultDays := DefaultConfig().Server.Update.DeferDays
+	defaultDays := DefaultConfig().Update.DeferDays
 	for _, value := range []int{-1, 366} {
 		cfg := DefaultConfig()
-		cfg.Server.Update.DeferDays = value
+		cfg.Update.DeferDays = value
 		validateConfig(cfg)
-		if got := cfg.Server.Update.DeferDays; got != defaultDays {
+		if got := cfg.Update.DeferDays; got != defaultDays {
 			t.Errorf("defer_days for invalid value %d = %d, want default %d", value, got, defaultDays)
 		}
 	}
 	cfg := DefaultConfig()
-	cfg.Server.Update.DeferDays = 365
+	cfg.Update.DeferDays = 365
 	validateConfig(cfg)
-	if got := cfg.Server.Update.DeferDays; got != 365 {
+	if got := cfg.Update.DeferDays; got != 365 {
 		t.Errorf("valid defer_days = %d, want 365", got)
 	}
 }
@@ -2665,8 +2665,20 @@ func TestLoadConfigFromFile_NormalizesUpdateChannelAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile: %v", err)
 	}
-	if cfg.Server.Update.Branch != "devel" || cfg.Server.UpdateBranch != "devel" {
-		t.Fatalf("update branches = (%q, %q), want canonical devel", cfg.Server.Update.Branch, cfg.Server.UpdateBranch)
+	if cfg.Update.Branch != "devel" {
+		t.Fatalf("update branch = %q, want canonical devel", cfg.Update.Branch)
+	}
+	migrated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatal(err)
+	}
+	root := document.Content[0]
+	if got := findConfigNode(root, "update.branch"); got == nil || got.Value != "rolling" || findConfigNode(root, "server.update") != nil {
+		t.Fatalf("legacy update block was not migrated in place: %s", migrated)
 	}
 }
 
@@ -3980,6 +3992,9 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	if strings.Contains(yaml, "  healthz:\n") {
 		t.Error("generated config nests healthz settings under server")
 	}
+	if !strings.Contains(yaml, "\nupdate:\n  branch: \"stable\"") || strings.Contains(yaml, "\nserver:\n  update:\n") {
+		t.Error("generated config does not use the root update schema")
+	}
 	for _, key := range []string{"ip_blocked: false", "update_failed: true", "update_staged: true"} {
 		if !strings.Contains(yaml, key) {
 			t.Errorf("generated config missing email event setting %q", key)
@@ -4034,6 +4049,7 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	original.Server.Logging.Level = "debug"
 	original.Server.Logging.Audit.Group = "auditreaders"
 	original.Server.Logging.Audit.Filename = "security-events.log"
+	original.Update = UpdateConfig{Branch: "beta", AutoInstall: true, DeferDays: 30, CLIMinVersion: "1.2.3"}
 
 	yamlContent := generateConfigYAML(original)
 	if !strings.Contains(yamlContent, "\nnotify:\n  webui:\n") || !strings.Contains(yamlContent, "    smtp_host: \"\"") || strings.Contains(yamlContent, "\nserver:\n  notifications:\n") || strings.Contains(yamlContent, "smtp_password:") {
@@ -4041,6 +4057,9 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	}
 	if !strings.Contains(yamlContent, "\ndb:\n  driver: \"sqlite\"") || strings.Contains(yamlContent, "\nserver:\n  database:\n") {
 		t.Fatal("generated config does not use the root db schema")
+	}
+	if !strings.Contains(yamlContent, "\nupdate:\n  branch: \"beta\"") || strings.Contains(yamlContent, "\nserver:\n  update:\n") {
+		t.Fatal("generated config does not use the root update schema")
 	}
 
 	dir := t.TempDir()
@@ -4064,6 +4083,9 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	}
 	if loaded.Server.Logging.Audit.Filename != "security-events.log" {
 		t.Errorf("Round-trip audit filename: got %q, want %q", loaded.Server.Logging.Audit.Filename, "security-events.log")
+	}
+	if loaded.Update != original.Update {
+		t.Errorf("Round-trip update config: got %+v, want %+v", loaded.Update, original.Update)
 	}
 }
 
@@ -4540,10 +4562,10 @@ func TestCompareConfigs_GlobalBurst(t *testing.T) {
 func TestCompareConfigs_DetectsPreviouslyUnmonitoredSetting(t *testing.T) {
 	a := DefaultConfig()
 	b := DefaultConfig()
-	b.Server.UpdateBranch = "beta"
+	b.Update.Branch = "beta"
 	changes := compareConfigs(a, b)
-	if !contains(changes, "server.update_branch") {
-		t.Errorf("compareConfigs: expected server.update_branch in %v", changes)
+	if !contains(changes, "update.branch") {
+		t.Errorf("compareConfigs: expected update.branch in %v", changes)
 	}
 }
 
@@ -4758,7 +4780,7 @@ func TestTorConfig_YAMLRoundTrip(t *testing.T) {
 	cfg.Server.Tor.ContactEmail = "contact@abc123def456.onion"
 	cfg.Server.Tor.Expose = true
 	cfg.Server.I2P.Expose = true
-	cfg.Server.Update.CLIMinVersion = "2.0.0"
+	cfg.Update.CLIMinVersion = "2.0.0"
 	cfg.Web.LLMs.CustomSections = []LLMCustomSection{{Title: "Project", Content: "Details"}}
 
 	generated := generateConfigYAML(cfg)
@@ -4802,8 +4824,8 @@ func TestUpdateCLIMinVersionMigratesLegacyKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse legacy CLI minimum version: %v", err)
 	}
-	if cfg.Server.Update.CLIMinVersion != "1.2.3" {
-		t.Errorf("server.update.cli_min_version = %q, want 1.2.3", cfg.Server.Update.CLIMinVersion)
+	if cfg.Update.CLIMinVersion != "1.2.3" {
+		t.Errorf("update.cli_min_version = %q, want 1.2.3", cfg.Update.CLIMinVersion)
 	}
 }
 

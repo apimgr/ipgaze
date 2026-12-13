@@ -409,6 +409,7 @@ first run; credentials are stored in `secrets.yml`.
 | `server.port` / `server.address` | Listen port/address (default: random `64xxx`, `[::]`) |
 | `server.mode` | `production` (default) or `development` |
 | `db.*` | Database driver, URL, libSQL token, local mirror path and sync age, and connection pool settings |
+| `update.*` | Release channel, automatic installation, release deferral, and accepted CLI minimum version |
 | `geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
 | `limit` | Per-class request limits and HTTP request size/timeouts |
 | `cache` | `none`, `memory` (default), `valkey`, or `redis` |

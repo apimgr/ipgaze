@@ -2136,7 +2136,7 @@ func validatedCLIMinVersion(minimum string, versions map[string]cliVersionEntry)
 		return minimum
 	}
 	if _, loaded := cliMinVersionWarnings.LoadOrStore(minimum, struct{}{}); !loaded {
-		log.Printf("WARN: server.update.cli_min_version ignored: %s", reason)
+		log.Printf("WARN: update.cli_min_version ignored: %s", reason)
 	}
 	return ""
 }
@@ -2190,7 +2190,7 @@ func (s *Server) autodiscoverHandler() http.HandlerFunc {
 			CLIMinVersion: "",
 		}}
 		if s.config != nil {
-			resp.Data.CLIMinVersion = validatedCLIMinVersion(s.config.Server.Update.CLIMinVersion, cliVersions)
+			resp.Data.CLIMinVersion = validatedCLIMinVersion(s.config.Update.CLIMinVersion, cliVersions)
 			if s.config.Server.Tor.Expose && s.TorStatus != nil && s.TorStatus.IsAvailable() && s.TorStatus.IsRunning() {
 				resp.Data.Onion = s.TorStatus.GetHostname()
 			}

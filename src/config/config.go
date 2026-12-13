@@ -49,6 +49,7 @@ type AppConfig struct {
 	Lang                 string                          `yaml:"lang,omitempty"`
 	Server               ServerConfig                    `yaml:"server"`
 	Database             DatabaseConfig                  `yaml:"db"`
+	Update               UpdateConfig                    `yaml:"update"`
 	Tokens               OwnerTokensConfig               `yaml:"token"`
 	Notify               ServerNotificationsConfig       `yaml:"notify"`
 	Tracking             TrackingConfig                  `yaml:"tracking"`
@@ -445,20 +446,16 @@ type ServerConfig struct {
 	// Token is the operator token (server.token).
 	// Auto-generated on first run, stored in secrets.yml.
 	// Never stored in the DB — validated via SHA-256 hash comparison in memory.
-	Token        string           `yaml:"token"`
-	Port         string           `yaml:"port"`
-	PIDFile      bool             `yaml:"pidfile"`
-	CORS         ServerCORSConfig `yaml:"cors"`
-	CSRF         CSRFConfig       `yaml:"csrf"`
-	AdminPath    string           `yaml:"admin_path"`
-	FQDN         string           `yaml:"fqdn"`
-	BaseURL      string           `yaml:"baseurl"`
-	Address      string           `yaml:"address"`
-	Mode         string           `yaml:"mode"`
-	UpdateBranch string           `yaml:"update_branch"`
-	Update       UpdateConfig     `yaml:"update"`
-	// CLIMinVersion is deprecated; use server.update.cli_min_version.
-	CLIMinVersion string `yaml:"cli_min_version"`
+	Token     string           `yaml:"token"`
+	Port      string           `yaml:"port"`
+	PIDFile   bool             `yaml:"pidfile"`
+	CORS      ServerCORSConfig `yaml:"cors"`
+	CSRF      CSRFConfig       `yaml:"csrf"`
+	AdminPath string           `yaml:"admin_path"`
+	FQDN      string           `yaml:"fqdn"`
+	BaseURL   string           `yaml:"baseurl"`
+	Address   string           `yaml:"address"`
+	Mode      string           `yaml:"mode"`
 	// Daemonize forks the process and detaches from the terminal on startup.
 	// Default false — modern service managers (systemd, launchd, runit) prefer foreground.
 	// Ignored when started via --service start (service manager controls daemonization).
@@ -2472,6 +2469,7 @@ func DefaultConfig() *AppConfig {
 	return &AppConfig{
 		Lang:     "auto",
 		Database: DatabaseConfig{Driver: "sqlite", Pool: DefaultDatabasePoolConfig(), Cache: DefaultDatabaseCacheConfig(), SlowQueryThreshold: "1s"},
+		Update:   UpdateConfig{Branch: "stable"},
 		Tokens:   OwnerTokensConfig{MaxLinked: 25, CookieMaxAge: "1y", IdlePurgeDays: 0},
 		Notify:   defaultServerNotificationsConfig(),
 		GeoIP: GeoIPConfig{
@@ -2548,11 +2546,9 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				MaxArchiveSize: "1G", MaxExpandedSize: "4G", MaxFiles: 10000,
 				MaxFileSize: "512M", MaxRatio: 100,
 			},
-			FQDN:         "",
-			Address:      "[::]",
-			Mode:         "production",
-			UpdateBranch: "stable",
-			Update:       UpdateConfig{Branch: "stable"},
+			FQDN:    "",
+			Address: "[::]",
+			Mode:    "production",
 			Tor: TorConfig{
 				UseNetwork:                false,
 				AllowUserPreference:       true,
@@ -4025,29 +4021,19 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("server.ssl.min_version", cfg.Server.SSL.MinVersion, def.Server.SSL.MinVersion)
 		cfg.Server.SSL.MinVersion = def.Server.SSL.MinVersion
 	}
-	branch := cfg.Server.Update.Branch
-	if strings.TrimSpace(branch) == "" {
-		branch = cfg.Server.UpdateBranch
-	}
+	branch := cfg.Update.Branch
 	if strings.TrimSpace(branch) == "" {
 		branch = "stable"
 	}
 	canonicalBranch, validBranch := updatechannel.Normalize(branch)
 	if !validBranch {
-		warningKey := "server.update.branch"
-		if _, ok := configValidationLocations[warningKey]; !ok {
-			if _, legacyOK := configValidationLocations["server.update_branch"]; legacyOK {
-				warningKey = "server.update_branch"
-			}
-		}
-		warnConfigReplaced(warningKey, branch, "stable")
+		warnConfigReplaced("update.branch", branch, "stable")
 		canonicalBranch = "stable"
 	}
-	cfg.Server.Update.Branch = canonicalBranch
-	cfg.Server.UpdateBranch = canonicalBranch
-	if cfg.Server.Update.DeferDays < 0 || cfg.Server.Update.DeferDays > 365 {
-		warnConfigReplaced("server.update.defer_days", cfg.Server.Update.DeferDays, def.Server.Update.DeferDays)
-		cfg.Server.Update.DeferDays = def.Server.Update.DeferDays
+	cfg.Update.Branch = canonicalBranch
+	if cfg.Update.DeferDays < 0 || cfg.Update.DeferDays > 365 {
+		warnConfigReplaced("update.defer_days", cfg.Update.DeferDays, def.Update.DeferDays)
+		cfg.Update.DeferDays = def.Update.DeferDays
 	}
 	if cfg.Tokens.IdlePurgeDays < 0 {
 		warnConfigReplaced("token.idle_purge_days", cfg.Tokens.IdlePurgeDays, def.Tokens.IdlePurgeDays)
@@ -6869,12 +6855,6 @@ server:
   i18n:
     default_language: %q
     available_languages: %s
-  update:
-    branch: "%s"
-    auto_install: %t
-    defer_days: %d
-    cli_min_version: "%s"
-
   metrics:
     enabled: %t
     # Root aliases /metrics and /metrics/{service}
@@ -7370,6 +7350,12 @@ proxy:
   # Header carrying the client IP: auto or a pinned header name
   ip_header: "%s"
 
+update:
+  branch: "%s"
+  auto_install: %t
+  defer_days: %d
+  cli_min_version: "%s"
+
 `,
 		cfg.Lang,
 		cfg.Server.Token,
@@ -7383,10 +7369,6 @@ proxy:
 		cfg.Server.Address,
 		cfg.Server.I18n.DefaultLanguage,
 		formatStringSlice(cfg.Server.I18n.AvailableLanguages),
-		cfg.Server.Update.Branch,
-		cfg.Server.Update.AutoInstall,
-		cfg.Server.Update.DeferDays,
-		cfg.Server.Update.CLIMinVersion,
 		cfg.Server.Metrics.Enabled,
 		cfg.Server.Metrics.Root.Enabled,
 		cfg.Server.Metrics.Auth.AllowUnauthenticated,
@@ -7718,6 +7700,10 @@ proxy:
 		formatCountryPresets(cfg.GeoIP.ContentRestrictions),
 		formatStringSlice(cfg.Proxy.Trusted),
 		cfg.Proxy.IPHeader,
+		cfg.Update.Branch,
+		cfg.Update.AutoInstall,
+		cfg.Update.DeferDays,
+		cfg.Update.CLIMinVersion,
 	)
 	generated = strings.Replace(generated, "\nweb:\n", "\n"+formatLimitYAML(cfg.Limit)+fmt.Sprintf("\nhealthz:\n  root:\n    enabled: %t\n", cfg.Healthz.Root.Enabled)+"\nweb:\n", 1)
 	return strings.TrimRight(generated, "\n") + "\n"
