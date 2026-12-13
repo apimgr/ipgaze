@@ -626,30 +626,29 @@ MCP-specific tokens.
 
 ## Caching
 
-Response/lookup caching is configured under `server.cache`:
+Response/lookup caching is configured under `cache`:
 
 ```yaml
-server:
-  cache:
-    # type: none, memory (default), valkey, redis, or memcache
-    type: memory
-    url: ""
-    host: localhost
-    port: 6379
-    username: ""
-    password: ""
-    db: 0
-    tls: false
-    tls_skip_verify: false
-    pool_size: 10
-    min_idle: 2
-    timeout: "5s"
-    prefix: "ipgaze:"
-    ttl: "1h"
+cache:
+  # type: none, memory (default), valkey, or redis
+  type: memory
+  url: ""
+  host: localhost
+  port: 6379
+  username: ""
+  password: ""
+  db: 0
+  tls: false
+  tls_skip_verify: false
+  pool_size: 10
+  min_idle: 2
+  timeout: "5s"
+  prefix: "ipgaze:"
+  ttl: "1h"
 ```
 
-Set `type: none` to disable caching entirely. `memcache` uses `host`/`port`
-(default port `11211`) and ignores the Redis-only auth, TLS, and pool keys.
+Set `type: none` to disable caching entirely. The supported remote backends are
+Valkey and Redis.
 
 ## Rate Limiting
 
@@ -684,7 +683,7 @@ server:
 ```
 
 Counters use sliding windows persisted in `server.db` by default. When
-`server.cache.type` is `valkey` or `redis`, the counters use that external
+`cache.type` is `valkey` or `redis`, the counters use that external
 cache instead, so rate limits are shared across server instances. Anonymous
 requests use the normalized client IP; authenticated requests use the
 validated token, and strict token actions use the owner identity.

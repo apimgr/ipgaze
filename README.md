@@ -411,7 +411,7 @@ first run; credentials are stored in `secrets.yml`.
 | `server.database` | `sqlite` (default) or `libsql`/Turso; remote mode mirrors locally, journals outage writes, alerts on degraded/recovered transitions, and reconciles on reconnect with remote values winning conflicts |
 | `geoip` | Always-on GeoIP, country request policies, and per-country lookup-field restrictions |
 | `server.rate_limit` | Per-class (read/write/health) request limits |
-| `server.cache` | `none`, `memory` (default), `valkey`, `redis`, or `memcache` |
+| `cache` | `none`, `memory` (default), `valkey`, or `redis` |
 | `server.logs` | Global + per-log level, rotation, retention, system-mode audit group permissions, optional Loki/syslog delivery |
 | `server.ssl` | TLS on the selected port and Let's Encrypt (DNS-01/HTTP-01) |
 | `proxy.trusted` / `proxy.ip_header` | Additional trusted proxy CIDRs and client-IP header selection (private ranges always trusted) |
