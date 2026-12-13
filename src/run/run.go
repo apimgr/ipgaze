@@ -2833,7 +2833,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			data := srv.PagesHandler.NewPageData(r)
 			data.AssetStamp = srv.AssetStamp()
-			data.SwaggerSpecURL = netutil.BuildURL(r, trust, "") + "/api/v1/server/swagger"
+			data.SwaggerSpecURL = netutil.BuildURL(r, trust, "") + "/api/" + data.APIVersion + "/server/swagger"
 			if err := srv.PagesHandler.Render(w, r, page, data); err != nil {
 				log.Printf("Swagger page render failed: %v", err)
 				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())
@@ -2856,6 +2856,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.GraphQLHandler = gql.Handler(gql.GraphQLHandlerConfig{
 		Version:          Version,
 		CommitID:         CommitID,
+		APIVersion:       cfg.Server.APIVersion,
 		RegisteredRoutes: srv.RegisteredAPIRoutes,
 		RenderUI: func(w http.ResponseWriter, r *http.Request, page string) error {
 			if srv.PagesHandler == nil || srv.PagesHandler.Render == nil {
@@ -2866,7 +2867,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			data := srv.PagesHandler.NewPageData(r)
 			data.AssetStamp = srv.AssetStamp()
-			data.GraphQLEndpoint = netutil.BuildURL(r, trust, "") + "/api/v1/server/graphql"
+			data.GraphQLEndpoint = netutil.BuildURL(r, trust, "") + "/api/" + data.APIVersion + "/server/graphql"
 			if err := srv.PagesHandler.Render(w, r, page, data); err != nil {
 				log.Printf("GraphQL page render failed: %v", err)
 				serverhandler.WriteErrorHTML(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), srv.AssetStamp())

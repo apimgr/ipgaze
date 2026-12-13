@@ -861,16 +861,19 @@ func (rl *RateLimiter) AllowClass(clientIP string, class rateClass) bool {
 
 // classifyRequest maps a request to its endpoint class per AI.md PART 12.
 func classifyRequest(r *http.Request) rateClass {
-	if healthCheckPaths[r.URL.Path] {
+	if healthCheckPaths[r.URL.Path] || isVersionedAPISuffix(r.URL.Path, "server/healthz") {
 		return rateClassHealth
 	}
 	switch r.URL.Path {
 	case "/server/preferences/token/reveal", "/server/preferences/token/rotate", "/server/preferences/token/restore", "/server/preferences/token/create",
-		"/server/preferences/token/revoke", "/api/v1/server/preferences/tokens/primary", "/api/v1/server/preferences/tokens/primary/reveal", "/api/v1/server/preferences/tokens/primary/rotate":
+		"/server/preferences/token/revoke":
 		return rateClassStrict
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/v1/server/preferences/tokens/") &&
+	if isVersionedAPIPath(r.URL.Path) && strings.Contains(r.URL.Path, "/server/preferences/tokens/") &&
 		(strings.HasSuffix(r.URL.Path, "/reveal") || strings.HasSuffix(r.URL.Path, "/rotate")) {
+		return rateClassStrict
+	}
+	if isVersionedAPIPath(r.URL.Path) && strings.HasSuffix(r.URL.Path, "/server/preferences/tokens/primary") {
 		return rateClassStrict
 	}
 	if strings.HasPrefix(r.URL.Path, "/server/preferences/tokens/") &&

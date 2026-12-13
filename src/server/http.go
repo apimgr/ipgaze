@@ -1174,8 +1174,8 @@ func (s *Server) APIV1IPHandler(w http.ResponseWriter, r *http.Request) *appErro
 // APIV1IPLookupHandler serves GET /api/v1/ip/{ip}, returning the full lookup
 // response for an explicitly supplied address.
 func (s *Server) APIV1IPLookupHandler(w http.ResponseWriter, r *http.Request) *appError {
-	// Extract IP from /api/v1/ip/{ip}
-	ipStr := strings.TrimPrefix(r.URL.Path, "/api/v1/ip/")
+	// The shared registry binds the supplied address for every configured API version.
+	ipStr := routePathParam(r, "ip")
 	ipStr = strings.Trim(ipStr, "[]")
 
 	ip := net.ParseIP(ipStr)
@@ -1328,6 +1328,13 @@ func (s *Server) serveActiveHandler(w http.ResponseWriter, r *http.Request) {
 	s.activeHandler.ServeHTTP(w, r)
 }
 
+func (s *Server) apiVersion() string {
+	if s != nil && s.config != nil && s.config.Server.APIVersion != "" {
+		return s.config.Server.APIVersion
+	}
+	return "v1"
+}
+
 // buildHandler creates the full router and middleware stack from the active
 // config snapshot. Callers hold handlerMu while invoking it.
 func (s *Server) buildHandler() http.Handler {
@@ -1400,6 +1407,10 @@ func (s *Server) buildHandler() http.Handler {
 	if s.config != nil {
 		csrfCfg = csrfConfigFrom(s.config.Server.CSRF)
 	}
+	apiPrefix := "/api/" + s.apiVersion()
+	for i, exemptPath := range csrfCfg.ExemptPaths {
+		csrfCfg.ExemptPaths[i] = strings.ReplaceAll(exemptPath, "/api/v1", apiPrefix)
+	}
 	if csrfCfg.Enabled {
 		if db := s.database(); db != nil {
 			secret, err := security.GetOrCreateSecret(db, security.SecretCSRFTokenSecret)
@@ -1423,6 +1434,7 @@ func (s *Server) buildHandler() http.Handler {
 	if s.SpecialHandler == nil {
 		s.SpecialHandler = handler.NewSpecialHandler()
 	}
+	s.SpecialHandler.APIVersion = s.apiVersion()
 	s.SpecialHandler.BaseURLPath = s.BaseURL
 	// Embed the running build's commit into the service worker cache name
 	// (AI.md PART 16 "Cache Versioning & Updates") so browsers reliably
@@ -1660,11 +1672,11 @@ func (s *Server) buildHandler() http.Handler {
 	errorPageAssetStamp = s.AssetStamp()
 	// /api/autodiscover — unversioned; returns server info, cli_versions, cli_min_version (AI.md PART 32)
 
-	// API v1 routes
+	// Versioned API routes use server.api_version (AI.md PART 12).
 	mcpHandler := s.MCPHandler()
 	var apiRootRoute *swagger.Route
-	r.Route("/api/v1", func(r chi.Router) {
-		// A `.txt` suffix on ANY /api/v1 route forces plain text (AI.md PART 14
+	r.Route(apiPrefix, func(r chi.Router) {
+		// A `.txt` suffix on ANY versioned API route forces plain text (AI.md PART 14
 		// "Content Negotiation Priority"); the middleware strips it before
 		// routing so no endpoint needs a second registration.
 		r.Use(APITextSuffixMiddleware)
@@ -1683,7 +1695,7 @@ func (s *Server) buildHandler() http.Handler {
 		s.routesMu.Unlock()
 		s.apiOperationIDs = make(map[string]struct{})
 		for _, route := range routes {
-			if route.Handler == nil || !strings.HasPrefix(route.Path, "/api/v1") {
+			if route.Handler == nil || !strings.HasPrefix(route.Path, apiPrefix) {
 				continue
 			}
 			s.apiOperationIDs[route.OperationID] = struct{}{}
@@ -1698,7 +1710,7 @@ func (s *Server) buildHandler() http.Handler {
 			if routePath == "" {
 				routePath = route.Path
 			}
-			routePath = strings.TrimPrefix(routePath, "/api/v1")
+			routePath = strings.TrimPrefix(routePath, apiPrefix)
 			if routePath == "" {
 				routePath = "/"
 			}
@@ -1721,7 +1733,7 @@ func (s *Server) buildHandler() http.Handler {
 	// Mount every handler-bearing root and server route from the same registry
 	// values used by API documentation and discovery.
 	for _, route := range s.RegisteredAPIRoutes() {
-		if route.Handler == nil || strings.HasPrefix(route.Path, "/api/v1") || strings.HasPrefix(route.Path, "/debug/") {
+		if route.Handler == nil || strings.HasPrefix(route.Path, apiPrefix) || strings.HasPrefix(route.Path, "/debug/") {
 			continue
 		}
 		routePath := route.RuntimePath
@@ -2181,7 +2193,7 @@ func (s *Server) autodiscoverHandler() http.HandlerFunc {
 		resp := model.APIDiscoveryEnvelope{OK: true, Data: model.APIDiscoveryData{
 			Name:    "ipgaze",
 			Version: s.Version,
-			API:     model.APIDiscoveryAPI{CurrentVersion: "v1"},
+			API:     model.APIDiscoveryAPI{CurrentVersion: s.apiVersion()},
 			URLs:    []string{baseURL},
 			// Scan the provisioned CLI release artifacts on each request so changes
 			// to the directory are reflected without restarting the server.

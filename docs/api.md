@@ -3,6 +3,8 @@
 IPGaze accepts requests at the configured server URL. The public service is
 available at `https://ifcfg.us`. All lookup endpoints are anonymous. A
 deployment may apply rate limits and block abusive traffic.
+The versioned API prefix defaults to `/api/v1` and follows the live
+`server.api_version` setting; the public-service examples below use its default.
 
 The REST API is public. MCP uses the same API but requires an `Authorization:
 Bearer` token. Visitors can issue an owner token from the tokens page or

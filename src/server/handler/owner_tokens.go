@@ -934,7 +934,7 @@ func (h *PagesHandler) issueOwnerTokenAPI(w http.ResponseWriter, r *http.Request
 	if h.TokenAuditLogger != nil {
 		h.TokenAuditLogger("token.created", "issue", identity.OwnerID, identity.Prefix)
 	}
-	w.Header().Set("Location", "/api/v1/server/preferences/tokens")
+	w.Header().Set("Location", "/api/"+h.apiVersion()+"/server/preferences/tokens")
 	SendAPIResponseCreated(w, map[string]string{"owner_token": token})
 }
 

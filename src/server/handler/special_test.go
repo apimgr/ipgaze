@@ -389,7 +389,7 @@ func TestLLMsReadRateLimitUsesConfiguration(t *testing.T) {
 
 func TestLLMsAPIRoutesRespectActiveRuntimeRegistry(t *testing.T) {
 	active := map[string]struct{}{"v1Healthz": {}}
-	endpoints := llmsAPIRoutes(swagger.LLMRouteDefinitions(), active)
+	endpoints := llmsAPIRoutes(swagger.LLMRouteDefinitions(), active, "v1")
 	joined := strings.Join(endpoints, "\n")
 	if !strings.Contains(joined, "GET /api/v1/server/healthz") {
 		t.Fatal("active health endpoint missing from llms.txt endpoint list")
@@ -408,8 +408,16 @@ func TestLLMsAPIRoutesUseListedRegistryValues(t *testing.T) {
 		{Method: "GET", Path: "/api/v1/hidden", OperationID: "hidden", Summary: "Hidden endpoint", Listed: false},
 		{Method: "GET", Path: "/api/v1/internal", OperationID: "internal", Summary: "Internal endpoint", Listed: true, Internal: true},
 	}
-	got := llmsAPIRoutes(routes, nil)
+	got := llmsAPIRoutes(routes, nil, "v1")
 	if len(got) != 1 || got[0] != "GET /api/v1/visible — Visible endpoint" {
 		t.Fatalf("llmsAPIRoutes() = %#v", got)
+	}
+}
+
+func TestLLMsAPIRoutesUseConfiguredVersion(t *testing.T) {
+	routes := []swagger.RouteDefinition{{Method: "GET", Path: "/api/v1/ip", OperationID: "v1IP", Listed: true}}
+	got := llmsAPIRoutes(routes, nil, "v2")
+	if len(got) != 1 || got[0] != "GET /api/v2/ip" {
+		t.Fatalf("llmsAPIRoutes() = %#v, want configured v2 route", got)
 	}
 }

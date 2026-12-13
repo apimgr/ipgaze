@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +17,25 @@ import (
 )
 
 const defaultTimeout = 10 * time.Second
+
+var apiVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// VersionedAPIPath returns a safe API path using the discovered version.
+// Invalid or missing values fall back to the compiled default.
+func VersionedAPIPath(version, route string) string {
+	switch version {
+	case "autodiscover", "graphql", "healthz", "mcp", "metrics", "swagger":
+		version = ""
+	}
+	if !apiVersionPattern.MatchString(version) {
+		version = "v1"
+	}
+	route = strings.Trim(route, "/")
+	if route == "" {
+		return "/api/" + version
+	}
+	return "/api/" + version + "/" + route
+}
 
 // APIResponse is the canonical JSON response envelope used by the server.
 type APIResponse struct {

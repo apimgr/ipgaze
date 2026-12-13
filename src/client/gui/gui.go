@@ -246,7 +246,15 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 					}
 					status.Set(translate(locale, "gui.testing"))
 					go func() {
-						req, err := http.NewRequest(http.MethodGet, base+"/api/v1/server/healthz", nil)
+						discovery, err := api.NewAPIClient(base, "", "ipgaze-cli/gui", locale).Autodiscover(context.Background())
+						apiVersion := "v1"
+						if err == nil && discovery.APIVersion != "" {
+							apiVersion = discovery.APIVersion
+						}
+						var req *http.Request
+						if err == nil {
+							req, err = http.NewRequest(http.MethodGet, base+api.VersionedAPIPath(apiVersion, "server/healthz"), nil)
+						}
 						if err == nil {
 							req.Header.Set("Accept", "application/json")
 							if tokenSnapshot != "" {
@@ -263,7 +271,7 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 							}
 						}
 						if err == nil && tokenSnapshot != "" {
-							checkReq, checkErr := http.NewRequest(http.MethodGet, base+"/api/v1/server/auth/check", nil)
+							checkReq, checkErr := http.NewRequest(http.MethodGet, base+api.VersionedAPIPath(apiVersion, "server/auth/check"), nil)
 							if checkErr == nil {
 								checkReq.Header.Set("Authorization", "Bearer "+tokenSnapshot)
 								checkResponse, requestErr := (&http.Client{Timeout: 10 * time.Second}).Do(checkReq)

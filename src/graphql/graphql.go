@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 
 	gql "github.com/graphql-go/graphql"
@@ -17,15 +18,17 @@ import (
 
 // Schema represents the GraphQL schema (populated by InitSchema in schema.go)
 var Schema gql.Schema
+var apiVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // GraphQLHandlerConfig holds GraphQL handler configuration.
 // Resolver callbacks are optional; a nil callback makes the matching resolver
 // return a GraphQL error instead of serving live data. Pass the same server
 // methods and page definitions that back REST endpoints (see main.go).
 type GraphQLHandlerConfig struct {
-	Version  string
-	CommitID string
-	RenderUI func(http.ResponseWriter, *http.Request, string) error
+	Version    string
+	CommitID   string
+	APIVersion string
+	RenderUI   func(http.ResponseWriter, *http.Request, string) error
 	// ClientIP extracts the caller's IP from an incoming HTTP request.
 	ClientIP func(r *http.Request, allowOverride bool) (net.IP, error)
 	// LookupIP resolves GeoIP/ASN/hostname/threat info for ip.
@@ -203,10 +206,23 @@ func serveGraphiQL(w http.ResponseWriter, r *http.Request, cfg GraphQLHandlerCon
 	lang := i18n.DetectLocale(r)
 	assetStamp := cfg.Version + "-" + cfg.CommitID
 	themeName := getTheme(r)
-	endpoint := "/api/v1/server/graphql"
+	apiVersion := cfg.APIVersion
+	if !apiVersionPattern.MatchString(apiVersion) || isUnversionedAPIName(apiVersion) {
+		apiVersion = "v1"
+	}
+	endpoint := "/api/" + apiVersion + "/server/graphql"
 	html := `<!DOCTYPE html><html lang="` + lang + `" dir="` + string(i18n.LocaleDirection(lang)) + `" class="theme-` + themeName + `"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>` + tr(lang, "graphql.ui.title") + `</title><link rel="stylesheet" href="/static/css/common.css?v=` + assetStamp + `"><link rel="stylesheet" href="/theme.css?v=` + assetStamp + `"><link rel="stylesheet" href="/static/css/components.css?v=` + assetStamp + `"><link rel="stylesheet" href="/static/css/public.css?v=` + assetStamp + `"><link rel="stylesheet" href="/static/vendor/graphiql/graphiql-3.9.0.min.css"><link rel="stylesheet" href="/server/docs/graphql/theme.css?theme=` + themeName + `"></head><body><a class="skip-link" href="#main-content">` + tr(lang, "accessibility.skip_to_content") + `</a><main id="main-content" class="main-content container container-md"><header class="page-header"><h1 class="page-title">` + tr(lang, "graphql.ui.title") + `</h1><p class="page-lead">` + tr(lang, "graphql.ui.lead") + `</p></header><section class="section-card" aria-labelledby="graphql-explorer-heading"><h2 id="graphql-explorer-heading">` + tr(lang, "graphql.ui.endpoint_link") + `</h2><p><a href="` + endpoint + `">` + tr(lang, "graphql.ui.endpoint_link") + `</a></p><div id="graphiql" class="graphiql" data-endpoint="` + endpoint + `" aria-label="` + tr(lang, "graphql.ui.title") + `"></div></section><noscript><section class="section-card" aria-labelledby="graphql-noscript-heading"><h2 id="graphql-noscript-heading">` + tr(lang, "graphql.ui.javascript_required") + `</h2><p><a href="` + endpoint + `">` + tr(lang, "graphql.ui.endpoint_link") + `</a></p></section></noscript></main><script src="/static/vendor/graphiql/react-18.3.1.production.min.js"></script><script src="/static/vendor/graphiql/react-dom-18.3.1.production.min.js"></script><script src="/static/vendor/graphiql/graphiql-3.9.0.min.js"></script><script src="/static/js/docs-graphql.js"></script></body></html>`
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(html))
+}
+
+func isUnversionedAPIName(name string) bool {
+	switch name {
+	case "autodiscover", "graphql", "healthz", "mcp", "metrics", "swagger":
+		return true
+	default:
+		return false
+	}
 }
 
 // getTheme gets the current theme from cookie or defaults to dark.

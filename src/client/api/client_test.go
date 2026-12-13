@@ -25,6 +25,23 @@ func TestNewAPIClient_AddsHTTPS(t *testing.T) {
 	}
 }
 
+func TestVersionedAPIPath(t *testing.T) {
+	for _, test := range []struct {
+		version string
+		route   string
+		want    string
+	}{
+		{version: "v2", route: "server/healthz", want: "/api/v2/server/healthz"},
+		{version: "", route: "/ip", want: "/api/v1/ip"},
+		{version: "../other", route: "server/auth/check", want: "/api/v1/server/auth/check"},
+		{version: "metrics", route: "server/healthz", want: "/api/v1/server/healthz"},
+	} {
+		if got := VersionedAPIPath(test.version, test.route); got != test.want {
+			t.Errorf("VersionedAPIPath(%q, %q) = %q, want %q", test.version, test.route, got, test.want)
+		}
+	}
+}
+
 func TestNewAPIClient_PreservesHTTP(t *testing.T) {
 	c := NewAPIClient("http://example.com", "tok", "ua/1", "")
 	if !strings.HasPrefix(c.baseURL, "http://") {

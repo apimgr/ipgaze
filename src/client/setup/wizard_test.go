@@ -16,17 +16,17 @@ func TestTestConnection_ValidatesAutodiscoverAndHealth(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/autodiscover" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"ipgaze","version":"1.2.3"}}`))
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"ipgaze","version":"1.2.3","api":{"current_version":"v2"}}}`))
 			return
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer token-value" {
 			t.Errorf("Authorization = %q, want supplied bearer token", got)
 		}
-		if r.URL.Path == "/api/v1/server/auth/check" {
+		if r.URL.Path == "/api/v2/server/auth/check" {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if r.URL.Path != "/api/v1/server/healthz" {
+		if r.URL.Path != "/api/v2/server/healthz" {
 			t.Errorf("request path = %q, want health or auth-check endpoint", r.URL.Path)
 		}
 		w.WriteHeader(http.StatusOK)

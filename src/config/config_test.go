@@ -357,6 +357,9 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	if cfg.Server.Mode != "production" {
 		t.Errorf("Mode: got %q, want %q", cfg.Server.Mode, "production")
 	}
+	if cfg.Server.APIVersion != "v1" {
+		t.Errorf("APIVersion: got %q, want v1", cfg.Server.APIVersion)
+	}
 	if !cfg.Server.PIDFile {
 		t.Error("PIDFile: got false, want true")
 	}
@@ -378,6 +381,26 @@ func TestDefaultConfig_ServerDefaults(t *testing.T) {
 	}
 	if got := cfg.Database.Cache; got.Path != "{data_dir}/db/cache.db" || got.SyncInterval != "30s" || got.MaxAge != "1h" {
 		t.Errorf("database cache defaults = %+v, want auto-path/30s/1h", got)
+	}
+}
+
+func TestValidAPIVersion(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		valid bool
+	}{
+		{value: "v1", valid: true},
+		{value: "v2", valid: true},
+		{value: "release-2", valid: true},
+		{value: "", valid: false},
+		{value: "metrics", valid: false},
+		{value: "../v2", valid: false},
+		{value: "v2/other", valid: false},
+		{value: " v2", valid: false},
+	} {
+		if got := validAPIVersion(test.value); got != test.valid {
+			t.Errorf("validAPIVersion(%q) = %v, want %v", test.value, got, test.valid)
+		}
 	}
 }
 
@@ -3967,6 +3990,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"server:",
 		"\nlimit:\n  read:\n    requests: 120",
 		"pid: true",
+		"api_version: \"v1\"",
 		"# URL path prefix for all routes; trusted reverse-proxy prefix headers take priority.\n  baseurl:",
 		"web:",
 		"port:",
@@ -4072,6 +4096,7 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	resetGlobals()
 	original := DefaultConfig()
 	original.Server.Port = "7890"
+	original.Server.APIVersion = "v2"
 	original.Server.Logging.Level = "debug"
 	original.Server.Logging.Audit.Group = "auditreaders"
 	original.Server.Logging.Audit.Filename = "security-events.log"
@@ -4100,6 +4125,9 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	}
 	if loaded.Server.Port != "7890" {
 		t.Errorf("Round-trip Port: got %q, want %q", loaded.Server.Port, "7890")
+	}
+	if loaded.Server.APIVersion != "v2" {
+		t.Errorf("Round-trip API version: got %q, want v2", loaded.Server.APIVersion)
 	}
 	if loaded.Server.Logging.Level != "debug" {
 		t.Errorf("Round-trip Level: got %q, want %q", loaded.Server.Logging.Level, "debug")

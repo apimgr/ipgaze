@@ -230,7 +230,13 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 			registry.Add(route)
 		}
 	}
-	return registry.Routes()
+	routes := registry.Routes()
+	apiPrefix := "/api/" + s.apiVersion()
+	for index := range routes {
+		routes[index].Path = strings.ReplaceAll(routes[index].Path, "/api/v1", apiPrefix)
+		routes[index].RuntimePath = strings.ReplaceAll(routes[index].RuntimePath, "/api/v1", apiPrefix)
+	}
+	return routes
 }
 
 func (s *Server) compatibilityRouteDefinitions() []swagger.Route {

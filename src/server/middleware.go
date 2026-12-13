@@ -748,7 +748,7 @@ func suppressAccessLog(r *http.Request, status int, _ bool) bool {
 	if status < 200 || status > 299 {
 		return false
 	}
-	return healthCheckPaths[r.URL.Path]
+	return healthCheckPaths[r.URL.Path] || isVersionedAPISuffix(r.URL.Path, "server/healthz")
 }
 
 // LoggingMiddleware returns middleware that logs HTTP requests in Apache Combined Log Format.

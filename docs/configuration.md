@@ -325,6 +325,13 @@ The `--port`/`--address` CLI flags resolve in this order:
 - Port: `--port` flag → `PORT` env on every start → `server.port` → random `64xxx` default
 - Address: `--address` flag → `LISTEN` environment variable on every start → `server.address` → default `[::]` (dual-stack; falls back to `0.0.0.0` if the kernel has no IPv6)
 
+### API Version
+
+`server.api_version` sets the version segment for versioned API routes under
+`/api/{api_version}/`. It defaults to `v1`; changing it takes effect when the
+configuration reloads. The value must be one URL path segment containing
+letters, digits, dots, underscores, or hyphens, and start with a letter or digit.
+
 ### Docker Environment
 
 ```yaml

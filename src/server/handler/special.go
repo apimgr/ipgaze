@@ -68,6 +68,7 @@ type SpecialHandler struct {
 	// BaseURLPath is the configured mount prefix used when no trusted proxy
 	// supplies a request-specific prefix.
 	BaseURLPath string
+	APIVersion  string
 	// APIV1OperationIDs contains the versioned API operations registered by
 	// the active runtime router. llms.txt uses it to omit disabled endpoints.
 	APIV1OperationIDs map[string]struct{}
@@ -80,6 +81,7 @@ type SpecialHandler struct {
 func NewSpecialHandler() *SpecialHandler {
 	return &SpecialHandler{
 		RobotsAllow: []string{"/", "/api"},
+		APIVersion:  "v1",
 	}
 }
 
@@ -567,7 +569,11 @@ func (h *SpecialHandler) baseURLPath(r *http.Request) string {
 // Served at both /.well-known/llms.txt and /llms.txt.
 func (h *SpecialHandler) LLMsTxtHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	apiBaseURL := netutil.BuildURL(r, h.Trust, "/api/v1")
+	apiVersion := h.APIVersion
+	if apiVersion == "" {
+		apiVersion = "v1"
+	}
+	apiBaseURL := netutil.BuildURL(r, h.Trust, "/api/"+apiVersion)
 	spec := swagger.GenerateSpec(swagger.SwaggerHandlerConfig{}, apiBaseURL, "en")
 	content := `# IPGaze
 > Lightweight, fast IP address lookup service with GeoIP information.
@@ -588,7 +594,7 @@ Authentication: None required for public endpoints
 		if cfg.Web.LLMs.IncludeEndpoints {
 			content += "\n## Endpoints\n"
 			routes := swagger.LLMRouteDefinitions()
-			for _, endpoint := range llmsAPIRoutes(routes, h.APIV1OperationIDs) {
+			for _, endpoint := range llmsAPIRoutes(routes, h.APIV1OperationIDs, h.APIVersion) {
 				content += "- " + endpoint + "\n"
 			}
 		}
@@ -633,8 +639,11 @@ Authentication: None required for public endpoints
 	_, _ = fmt.Fprint(w, content)
 }
 
-func llmsAPIRoutes(routes []swagger.RouteDefinition, active map[string]struct{}) []string {
+func llmsAPIRoutes(routes []swagger.RouteDefinition, active map[string]struct{}, apiVersion string) []string {
 	endpoints := make([]string, 0, len(routes))
+	if apiVersion == "" {
+		apiVersion = "v1"
+	}
 	for _, route := range routes {
 		if route.Internal || !route.Listed {
 			continue
@@ -644,7 +653,8 @@ func llmsAPIRoutes(routes []swagger.RouteDefinition, active map[string]struct{})
 				continue
 			}
 		}
-		line := route.Method + " " + route.Path
+		path := strings.ReplaceAll(route.Path, "/api/v1", "/api/"+apiVersion)
+		line := route.Method + " " + path
 		if route.Summary != "" {
 			line += " — " + route.Summary
 		}

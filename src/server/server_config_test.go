@@ -3,6 +3,7 @@ package server
 import (
 	"io"
 	"log"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -63,6 +64,51 @@ func TestReloadRuntimeConfigRejectsMalformedOperatorToken(t *testing.T) {
 	srv.ReloadRuntimeConfig(cfg, cfg.Server.BaseURL)
 	if srv.ValidateOperatorToken(cfg.Server.Token) {
 		t.Fatal("malformed operator token was accepted after config reload")
+	}
+}
+
+func TestConfiguredAPIVersionRoutesAndDiscovery(t *testing.T) {
+	srv := testServer()
+	cfg := config.DefaultConfig()
+	cfg.Server.APIVersion = "v2"
+	srv.ReloadRuntimeConfig(cfg, cfg.Server.BaseURL)
+
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/ip", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("configured API route status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+	}
+	legacyResponse := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(legacyResponse, httptest.NewRequest(http.MethodGet, "/api/v1/ip", nil))
+	if legacyResponse.Code != http.StatusNotFound {
+		t.Fatalf("default API route remained active after changing version: status=%d", legacyResponse.Code)
+	}
+	lookup := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lookup, httptest.NewRequest(http.MethodGet, "/api/v2/ip/8.8.8.8", nil))
+	if lookup.Code != http.StatusOK || !strings.Contains(lookup.Body.String(), "8.8.8.8") {
+		t.Fatalf("configured IP lookup route failed: status=%d body=%s", lookup.Code, lookup.Body.String())
+	}
+	registered := false
+	for _, route := range srv.RegisteredAPIRoutes() {
+		if route.Path == "/api/v2/ip" {
+			registered = true
+			break
+		}
+	}
+	if !registered {
+		t.Fatal("runtime route registry did not use the configured API prefix")
+	}
+
+	discovery := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(discovery, httptest.NewRequest(http.MethodGet, "/api/autodiscover", nil))
+	if discovery.Code != http.StatusOK || !strings.Contains(discovery.Body.String(), `"current_version": "v2"`) {
+		t.Fatalf("discovery did not report configured API version: status=%d body=%s", discovery.Code, discovery.Body.String())
+	}
+
+	mcpHelp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(mcpHelp, httptest.NewRequest(http.MethodGet, "/api/v2/server/help/mcp", nil))
+	if mcpHelp.Code != http.StatusOK || !strings.Contains(mcpHelp.Body.String(), "/api/v2/server/mcp") {
+		t.Fatalf("MCP help did not use configured API version: status=%d body=%s", mcpHelp.Code, mcpHelp.Body.String())
 	}
 }
 

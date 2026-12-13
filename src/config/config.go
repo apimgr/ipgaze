@@ -456,6 +456,8 @@ type ServerConfig struct {
 	BaseURL   string           `yaml:"baseurl"`
 	Address   string           `yaml:"address"`
 	Mode      string           `yaml:"mode"`
+	// APIVersion is the live version prefix for API routes under /api/.
+	APIVersion string `yaml:"api_version"`
 	// Daemonize forks the process and detaches from the terminal on startup.
 	// Default false — modern service managers (systemd, launchd, runit) prefer foreground.
 	// Ignored when started via --service start (service manager controls daemonization).
@@ -2546,9 +2548,10 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				MaxArchiveSize: "1G", MaxExpandedSize: "4G", MaxFiles: 10000,
 				MaxFileSize: "512M", MaxRatio: 100,
 			},
-			FQDN:    "",
-			Address: "[::]",
-			Mode:    "production",
+			FQDN:       "",
+			Address:    "[::]",
+			Mode:       "production",
+			APIVersion: "v1",
 			Tor: TorConfig{
 				UseNetwork:                false,
 				AllowUserPreference:       true,
@@ -3867,6 +3870,12 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("server.port", cfg.Server.Port, def.Server.Port)
 		cfg.Server.Port = def.Server.Port
 	}
+	if version := strings.TrimSpace(cfg.Server.APIVersion); !validAPIVersion(version) {
+		warnConfigReplaced("server.api_version", cfg.Server.APIVersion, def.Server.APIVersion)
+		cfg.Server.APIVersion = def.Server.APIVersion
+	} else {
+		cfg.Server.APIVersion = version
+	}
 	validateScheduleOverrides(&cfg.Scheduler.ScheduleTasksConfig)
 	baseURL, baseURLErr := NormalizeBaseURLPath(cfg.Server.BaseURL)
 	if baseURLErr != nil {
@@ -4460,8 +4469,21 @@ func validateGeoIPConfig(value *GeoIPConfig, defaults GeoIPConfig) {
 	}
 }
 
+var apiVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 var auditFilenamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 var auditGroupPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,31}$`)
+
+func validAPIVersion(version string) bool {
+	if !apiVersionPattern.MatchString(version) {
+		return false
+	}
+	switch version {
+	case "autodiscover", "graphql", "healthz", "mcp", "metrics", "swagger":
+		return false
+	default:
+		return true
+	}
+}
 
 // AuditFilenameValid reports whether a configured audit filename is a plain
 // filename accepted by the startup permission check.
@@ -6842,6 +6864,8 @@ server:
   # on first run; treat as a secret, never share or log the raw value.
   token: "%s"
   port: "%s"
+  # Versioned API route prefix; defaults to v1.
+  api_version: %q
   # PID checks are enabled by default; containers and Windows ignore this setting.
   pid: %t
   cors:
@@ -7360,6 +7384,7 @@ update:
 		cfg.Lang,
 		cfg.Server.Token,
 		cfg.Server.Port,
+		cfg.Server.APIVersion,
 		cfg.Server.PIDFile,
 		formatStringSlice(effectiveCORSOrigins(cfg)),
 		GetCORSAllowCredentialsFor(cfg),

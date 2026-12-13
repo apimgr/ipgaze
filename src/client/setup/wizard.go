@@ -267,7 +267,8 @@ func testConnection(url, token, lang string) tea.Cmd {
 			return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.server_error"))}
 		}
 
-		req, err := http.NewRequest(http.MethodGet, url+"/api/v1/server/healthz", nil)
+		apiVersion := discovery.APIVersion
+		req, err := http.NewRequest(http.MethodGet, url+api.VersionedAPIPath(apiVersion, "server/healthz"), nil)
 		if err != nil {
 			return testResultMsg{err: err}
 		}
@@ -295,7 +296,7 @@ func testConnection(url, token, lang string) tea.Cmd {
 		}
 
 		if token != "" {
-			checkReq, reqErr := http.NewRequest(http.MethodGet, url+"/api/v1/server/auth/check", nil)
+			checkReq, reqErr := http.NewRequest(http.MethodGet, url+api.VersionedAPIPath(apiVersion, "server/auth/check"), nil)
 			if reqErr != nil {
 				return testResultMsg{err: reqErr}
 			}

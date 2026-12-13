@@ -1065,6 +1065,15 @@ func TestServeGraphiQL_ContainsScriptTags(t *testing.T) {
 	}
 }
 
+func TestServeGraphiQLUsesConfiguredAPIVersion(t *testing.T) {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/graphql", nil)
+	serveGraphiQL(w, r, GraphQLHandlerConfig{APIVersion: "v2"})
+	if !strings.Contains(w.Body.String(), `data-endpoint="/api/v2/server/graphql"`) {
+		t.Fatalf("GraphiQL did not use configured API version: %s", w.Body.String())
+	}
+}
+
 func TestServeGraphiQL_ContentTypeHTML(t *testing.T) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/graphql", nil)

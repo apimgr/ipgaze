@@ -172,6 +172,7 @@ func RequestFQDN(r *http.Request, trust *netutil.TrustResolver) string {
 // PageData is the template context for simple public pages.
 type PageData struct {
 	Lang                 string
+	APIVersion           string
 	LanguageName         string
 	Dir                  string
 	RequestPath          string
@@ -460,6 +461,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 	}
 	data := PageData{
 		Lang:                 lang,
+		APIVersion:           h.apiVersion(),
 		LanguageName:         nativeLanguageName(lang),
 		Dir:                  dir,
 		RequestPath:          r.URL.Path,
@@ -915,7 +917,7 @@ func (h *PagesHandler) buildMCPHelpResponse(r *http.Request) MCPHelpResponse {
 	}
 	response := MCPHelpResponse{
 		Enabled: true,
-		URL:     baseURL + "/api/v1/server/mcp",
+		URL:     baseURL + "/api/" + h.apiVersion() + "/server/mcp",
 		Aliases: []string{baseURL + "/api/mcp", baseURL + "/mcp"},
 		Tools:   tools,
 		Project: h.helpConfig().MCP,
@@ -993,10 +995,17 @@ func (h *PagesHandler) helpConfig() config.HelpPageConfig {
 func (h *PagesHandler) buildHelpResponse(ctx context.Context, language string) HelpResponse {
 	return HelpResponse{
 		Title:   i18n.T(ctx, "api_help.title"),
-		Content: h.helpConfig().ContentForLanguage(language, builtInHelpMarkdown),
+		Content: strings.ReplaceAll(h.helpConfig().ContentForLanguage(language, builtInHelpMarkdown), "/api/v1", "/api/"+h.apiVersion()),
 		Format:  "markdown",
 		Pages:   registeredHubPages(ctx, helpPageRegistry),
 	}
+}
+
+func (h *PagesHandler) apiVersion() string {
+	if h != nil && h.Config != nil && h.Config.Server.APIVersion != "" {
+		return h.Config.Server.APIVersion
+	}
+	return "v1"
 }
 
 // APIV1ServerHelpHandler serves /api/v1/server/help (JSON)
@@ -1442,6 +1451,7 @@ func (h *PagesHandler) ServerContactHandler(w http.ResponseWriter, r *http.Reque
 
 func (h *PagesHandler) buildContactPageResponse(r *http.Request, req ContactRequest, formToken, provider, question, captcha string) ContactFormResponse {
 	form := buildContactFormResponse()
+	form.Action = "/api/" + h.apiVersion() + "/server/contact"
 	form.FormToken = formToken
 	form.Types = []string{"abuse", "dmca", "privacy"}
 	if req.SecurityID != "" {
@@ -1693,6 +1703,7 @@ func (h *PagesHandler) ContactFormDefinition(r *http.Request) ContactFormRespons
 	data := h.NewPageData(r)
 	provider, question, challenge := h.newContactCaptcha(r, time.Now())
 	form := buildContactFormResponse()
+	form.Action = "/api/" + h.apiVersion() + "/server/contact"
 	form.FormToken = h.newContactFormToken(time.Now())
 	form.Captcha = h.contactCaptchaDescriptor(provider, question, challenge)
 	form.SecurityURL = netutil.BuildURL(r, h.Trust, "/server/security")

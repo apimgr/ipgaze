@@ -164,7 +164,9 @@ active language.
 ### API routes
 
 IPGaze's project-defined lookup API is public and requires no authentication.
-The versioned routes expose the canonical lookup operations under `/api/v1`.
+The versioned routes expose the canonical lookup operations under
+`/api/{api_version}`; `server.api_version` defaults to `v1` and changes the
+active prefix when configuration is reloaded.
 The echoip compatibility profile is implemented on the existing unversioned
 routes. The ifconfig.me, ipinfo.io, and ipify profiles are isolated under
 `/compat/{service}/...`; when a parent domain is listed in `DOMAIN` or safely
@@ -185,18 +187,18 @@ and do not change the canonical or echoip contracts.
 | `GET` | `/asn` | None | Return the caller's autonomous system number when GeoIP data is available. | compatibility |
 | `GET` | `/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. | compatibility |
 | `GET` | `/{ip}` | None | Look up the supplied IPv4 or IPv6 address from the path and return its available address and GeoIP fields; invalid addresses are rejected. | compatibility |
-| `GET` | `/api/v1` | None | Return the API discovery envelope with the current version and available service URLs. |  |
-| `GET` | `/api/v1/homepage` | None | Return the canonical localized homepage envelope: title, description and sections; this is the JSON data model rendered by `/`. |  |
-| `GET` | `/api/v1/json` | None | Return the caller's address and lookup fields as JSON. |  |
-| `GET` | `/api/v1/ip` | None | Return the caller's IP address. |  |
-| `GET` | `/api/v1/ip/{ip}` | None | Look up a supplied IPv4 or IPv6 address and return its available address and GeoIP fields; invalid addresses are rejected. |  |
-| `GET` | `/api/v1/country` | None | Return the caller's country name when GeoIP data is available. |  |
-| `GET` | `/api/v1/country-iso` | None | Return the caller's ISO country code when GeoIP data is available. |  |
-| `GET` | `/api/v1/city` | None | Return the caller's city when GeoIP data is available. |  |
-| `GET` | `/api/v1/coordinates` | None | Return the caller's latitude and longitude when GeoIP data is available. |  |
-| `GET` | `/api/v1/asn` | None | Return the caller's autonomous system number when GeoIP data is available. |  |
-| `GET` | `/api/v1/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. |  |
-| `GET` | `/api/v1/port/{port}` | None | Check TCP reachability for the requested port and return the result. |  |
+| `GET` | `/api/{api_version}` | None | Return the API discovery envelope with the current version and available service URLs. |  |
+| `GET` | `/api/{api_version}/homepage` | None | Return the canonical localized homepage envelope: title, description and sections; this is the JSON data model rendered by `/`. |  |
+| `GET` | `/api/{api_version}/json` | None | Return the caller's address and lookup fields as JSON. |  |
+| `GET` | `/api/{api_version}/ip` | None | Return the caller's IP address. |  |
+| `GET` | `/api/{api_version}/ip/{ip}` | None | Look up a supplied IPv4 or IPv6 address and return its available address and GeoIP fields; invalid addresses are rejected. |  |
+| `GET` | `/api/{api_version}/country` | None | Return the caller's country name when GeoIP data is available. |  |
+| `GET` | `/api/{api_version}/country-iso` | None | Return the caller's ISO country code when GeoIP data is available. |  |
+| `GET` | `/api/{api_version}/city` | None | Return the caller's city when GeoIP data is available. |  |
+| `GET` | `/api/{api_version}/coordinates` | None | Return the caller's latitude and longitude when GeoIP data is available. |  |
+| `GET` | `/api/{api_version}/asn` | None | Return the caller's autonomous system number when GeoIP data is available. |  |
+| `GET` | `/api/{api_version}/asn-org` | None | Return the caller's autonomous system organization when GeoIP data is available. |  |
+| `GET` | `/api/{api_version}/port/{port}` | None | Check TCP reachability for the requested port and return the result. |  |
 | `GET` | `/compat/ifconfig.me/ip` | None | Return the caller's IP as plain text. | compatibility |
 | `GET` | `/compat/ifconfig.me/all.json` | None | Return ifconfig.me-style JSON for the caller's IP and available lookup fields. | compatibility |
 | `GET` | `/compat/ipinfo.io` | None | Return ipinfo.io-style JSON for the caller's IP and available lookup fields. | compatibility |
@@ -216,8 +218,8 @@ and do not change the canonical or echoip contracts.
 | `GET` | `/theme.css` | None | Serve the theme stylesheet for the current request preferences. |  |
 | `GET` | `/cli/binaries/{filename}` | Optional bearer token | Download a published CLI binary when binary download authorization is enabled. |  |
 | `GET` | `/api/healthz.txt` | None | Plain-text response from the unversioned health alias. |  |
-| `GET` | `/api/v1/server/healthz.txt` | None | Plain-text response from the versioned health endpoint. |  |
-| `GET` | `/api/v1/version` | None | Return the running server version for CLI compatibility checks. |  |
+| `GET` | `/api/{api_version}/server/healthz.txt` | None | Plain-text response from the versioned health endpoint. |  |
+| `GET` | `/api/{api_version}/version` | None | Return the running server version for CLI compatibility checks. |  |
 | `GET` | `/manifest.json` | None | Serve the installable web app manifest. |  |
 | `GET` | `/sw.js` | None | Serve the service worker for offline static assets. |  |
 | `GET` | `/robots.txt` | None | Serve the crawler policy and sitemap location. |  |

@@ -367,11 +367,16 @@ func validReportedURL(raw string, h *PagesHandler, r *http.Request) bool {
 		path = "/"
 	}
 	decoded, err := url.PathUnescape(path)
-	if err != nil || decoded == "/" || decoded == "/server/contact" || strings.HasPrefix(decoded, "/api/") || strings.HasPrefix(decoded, "/server/admin/") {
+	if err != nil || decoded == "/" || decoded == "/server/contact" || strings.HasPrefix(decoded, "/server/admin/") {
 		return false
 	}
-	if strings.HasPrefix(decoded, "/api/v1/ip/") {
-		return net.ParseIP(strings.TrimPrefix(decoded, "/api/v1/ip/")) != nil && h.RouteMatch != nil && h.RouteMatch(http.MethodGet, decoded)
+	if strings.HasPrefix(decoded, "/api/") {
+		apiPath := strings.TrimPrefix(decoded, "/api/")
+		_, apiRoute, found := strings.Cut(apiPath, "/")
+		if found && strings.HasPrefix(apiRoute, "ip/") {
+			return net.ParseIP(strings.TrimPrefix(apiRoute, "ip/")) != nil && h.RouteMatch != nil && h.RouteMatch(http.MethodGet, decoded)
+		}
+		return false
 	}
 	if candidate := strings.TrimPrefix(decoded, "/"); candidate != decoded && !strings.Contains(candidate, "/") && net.ParseIP(candidate) != nil {
 		return h.RouteMatch != nil && h.RouteMatch(http.MethodGet, decoded)

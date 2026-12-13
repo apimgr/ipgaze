@@ -275,7 +275,7 @@ func (s *Server) registeredMCPOperations(r *http.Request) []registeredMCPOperati
 	var registered []registeredMCPOperation
 	for _, route := range routes {
 		path, method := route.Path, route.Method
-		if !isVersionedAPIOperation(path) || route.Handler == nil || route.Internal || route.OperationID == "v1Mcp" {
+		if !isVersionedAPIPath(path) || route.Handler == nil || route.Internal || route.OperationID == "v1Mcp" {
 			continue
 		}
 		if !s.isAPIOperationRegistered(route.OperationID, path, method) || !s.mcpOperationVisible(r, path, route) {
@@ -293,7 +293,7 @@ func (s *Server) mcpOperationVisible(r *http.Request, path string, route swagger
 	if route.Internal || route.Auth == "service" {
 		return false
 	}
-	if strings.HasPrefix(path, "/api/v1/server/preferences/tokens") {
+	if isVersionedAPIPath(path) && strings.Contains(path, "/server/preferences/tokens") {
 		return false
 	}
 	switch route.Auth {
@@ -312,7 +312,7 @@ func (s *Server) mcpTokenAuthorized(token, requiredScope string) bool {
 }
 
 func mcpOperationRequiredScope(path, method, auth string) string {
-	if strings.HasPrefix(path, "/api/v1/server/preferences/tokens") {
+	if isVersionedAPIPath(path) && strings.Contains(path, "/server/preferences/tokens") {
 		return handler.OwnerTokenScopeGlobal
 	}
 	if auth == "operator" {
@@ -345,7 +345,7 @@ func (s *Server) mcpToolRequiredScope(r *http.Request) string {
 		return ""
 	}
 	for _, route := range s.RegisteredAPIRoutes() {
-		if route.Handler == nil || !isVersionedAPIOperation(route.Path) || route.OperationID == "v1Mcp" {
+		if route.Handler == nil || !isVersionedAPIPath(route.Path) || route.OperationID == "v1Mcp" {
 			continue
 		}
 		operation := swagger.OperationForRoute(route, "en")
@@ -424,10 +424,6 @@ func (s *Server) isAPIOperationRegistered(operationID, documentedPath, documente
 		return registered
 	}
 	return s.hasRegisteredAPIOperation(documentedPath, documentedMethod)
-}
-
-func isVersionedAPIOperation(path string) bool {
-	return path == "/api/v1" || strings.HasPrefix(path, "/api/v1/")
 }
 
 func mcpToolSpec(path, method string, op *swagger.Operation) *mcp.Tool {

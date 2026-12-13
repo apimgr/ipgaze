@@ -29,6 +29,16 @@ func SecurityHeaderConfigFromApp(cfg *config.AppConfig) SecurityHeaderConfig {
 
 	applyHSTSConfig(&headerCfg, cfg.Web.HSTS)
 	applyCSPConfig(&headerCfg, cfg.Web.CSP)
+	apiPrefix := "/api/" + cfg.Server.APIVersion
+	if cfg.Server.APIVersion == "" {
+		apiPrefix = "/api/v1"
+	}
+	headerCfg.ReportsPath = apiPrefix + "/server/reports"
+	for i := range headerCfg.CSP.Directives {
+		if headerCfg.CSP.Directives[i].Name == "report-uri" && headerCfg.CSP.Directives[i].Value == "/api/v1/server/reports/csp" {
+			headerCfg.CSP.Directives[i].Value = apiPrefix + "/server/reports/csp"
+		}
+	}
 	applyContactCaptchaCSP(&headerCfg, cfg.Server.Pages.Contact.Captcha)
 	applyMiscHeaderConfig(&headerCfg, cfg.Web.Headers)
 	applyNELConfig(&headerCfg, cfg.Web.Headers.NEL)

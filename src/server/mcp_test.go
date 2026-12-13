@@ -305,7 +305,7 @@ func TestMCPToolSpecUsesOperationIDAndOpenAPISchema(t *testing.T) {
 	if properties["ip"] == nil {
 		t.Fatalf("path parameter missing from schema: %#v", schema)
 	}
-	if !isVersionedAPIOperation("/api/v1/server/about") || isVersionedAPIOperation("/server/about") || isVersionedAPIOperation("/api/autodiscover") {
+	if !isVersionedAPIPath("/api/v1/server/about") || isVersionedAPIPath("/server/about") || isVersionedAPIPath("/api/autodiscover") {
 		t.Fatal("versioned API operation filter accepted the wrong paths")
 	}
 }

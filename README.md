@@ -20,7 +20,7 @@ https://ifcfg.us
 - **Instant IP Detection** - Returns your public IP address
 - **GeoIP Location Data** - Country, city, coordinates with an approximate homepage OpenStreetMap preview, timezone, ASN; homepage links provide JSON, plain-text, and API documentation options
 - **Full IPv6 Support** - Dual-stack IPv4 and IPv6
-- **RESTful API** - Versioned API at `/api/v1`
+- **RESTful API** - Versioned API at `/api/v1` by default; `server.api_version` can change the prefix
 - **Service Compatibility** - ifconfig.me, ipinfo.io, and ipify lookup profiles at `/compat/` paths and optional service subdomains
 - **Multiple Output Formats** - JSON, plain text, or server-rendered HTML
 - **Built-In Languages** - Interface and CLI translations in English, Spanish, French, German, Italian, Chinese, Arabic, and Japanese
