@@ -1,7 +1,7 @@
 # AI.md Compliance Audit
 
 Scope: confirmed implementation gaps found while comparing the current tree
-with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-only.
+with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-only.
 
 ## Resolved in this pass
 
@@ -58,17 +58,29 @@ with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-onl
   enhancement checks the server's consent redirect before changing the page.
   Banner dismissal now waits for the server response and never reads or writes
   its server-managed cookie in JavaScript.
+- PART 12: canonical root logging and metrics keys now decode into the existing
+  runtime settings, generate under canonical paths, migrate from the previous
+  layout, and use the specified restart-only audit log settings.
+- PART 12: Loki batch size, flush interval, queue capacity, and service label
+  now use the fixed values in AI.md; they are not operator settings.
+- PART 12: Loki and syslog debug forwarding now use their separate settings,
+  while `log.include_debug` continues to enable debug forwarding to all sinks.
+- PART 17: stale GeoIP datasets now emit one WARN per dataset per UTC day,
+  including when a failed refresh has already marked the source degraded.
+- PART 30: onion and I2P addresses now use accessible single-line scroll boxes
+  on narrow layouts, with CSS regression coverage.
+- PART 27: GitLab build outputs use explicit paths, GitLab cache paths follow
+  the required workspace-local `.ci-tmp` layout, and generated CI output is
+  cleaned after the job.
 
 ## Remaining work
 
-- Complete the remaining PART 12 configuration categories tracked in
-  `TODO.AI.md`. The canonical key matrix has been added to
-  `docs/configuration.md`; the Session-cookie entry was removed because
-  AI.md specifies that there is no session cookie or Session config section.
-- Complete the PARTS 6–15 implementation comparison; remaining areas are
-  tracked in `TODO.AI.md`.
-- Finish the PART 17 operator-email matrix; remaining review is tracked in
+- Finish the remaining PART 12 configuration categories and full key matrix
+  comparison; tracked in `TODO.AI.md`.
+- Finish the line-by-line PARTS 6–15 behavior comparison; tracked in
   `TODO.AI.md`.
+- Finish the PART 17 operator notification recipient, default, template, and
+  lifecycle/deduplication review; tracked in `TODO.AI.md`.
 
 ## Verification
 
@@ -87,6 +99,5 @@ with AI.md PARTS 6, 9–12, 16, and 17. AI.md remains authoritative and read-onl
   after the shell, homepage lookup control, and tracking fallback corrections.
 - `golangci-lint run` passed with 0 issues.
 - `git diff --check` passed.
-- Windows runtime behavior and the browser suite remain unverified; these
-  limitations and the remaining AI.md comparison work are tracked in
-  `TODO.AI.md`.
+- Verification results for the current combined changes are recorded after
+  the final primary-session validation passes.
