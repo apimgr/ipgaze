@@ -87,6 +87,7 @@ type APIHandlers struct {
 	ServerPreferencesSync, ServerPreferencesSyncPost, ServerPreferencesSyncImport                                     http.HandlerFunc
 	ServerSwagger, ServerGraphQLGet, ServerGraphQLPost                                                                http.HandlerFunc
 	ServerHealth, ServerHealthRoot                                                                                    http.HandlerFunc
+	ServerMapTile                                                                                                      http.HandlerFunc
 }
 
 // Registry stores routes in declaration order and rejects duplicate method/path

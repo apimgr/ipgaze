@@ -165,6 +165,9 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		ServerHealth:                s.HealthHandler.HealthzHandler,
 		Report:                      s.reportsHandler(""),
 	}
+	if s.config != nil && s.config.ThirdParty.Maps.Enabled && s.config.ThirdParty.Maps.Proxy {
+		handlers.ServerMapTile = s.mapTileHandler
+	}
 	if s.HealthzRootEnabled {
 		handlers.ServerHealthRoot = s.HealthHandler.HealthzHandler
 	}

@@ -47,6 +47,10 @@ const brandingDefaultTitle = "ipgaze"
 type AppConfig struct {
 	Lang                 string                          `yaml:"lang,omitempty"`
 	Server               ServerConfig                    `yaml:"server"`
+	Tracking             TrackingConfig                  `yaml:"tracking"`
+	Privacy              PrivacyConfig                   `yaml:"privacy"`
+	Compliance           ComplianceConfig                `yaml:"compliance"`
+	ThirdParty           ThirdPartyRootConfig            `yaml:"third_party"`
 	Web                  WebConfig                       `yaml:"web"`
 	Data                 DataConfig                      `yaml:"data"`
 	Log                  LogConfig                       `yaml:"log"`
@@ -464,8 +468,6 @@ type ServerConfig struct {
 	I2P           I2PConfig                 `yaml:"i2p"`
 	I18n          I18nConfig                `yaml:"i18n"`
 	Contact       ContactConfig             `yaml:"contact"`
-	Tracking      TrackingConfig            `yaml:"tracking"`
-	Privacy       PrivacyConfig             `yaml:"privacy"`
 	SSL           SSLConfig                 `yaml:"ssl"`
 	Maintenance   MaintenanceConfig         `yaml:"maintenance"`
 	Branding      BrandingConfig            `yaml:"branding"`
@@ -474,7 +476,6 @@ type ServerConfig struct {
 	URLDetection  URLDetectionConfig        `yaml:"url_detection"`
 	Notifications ServerNotificationsConfig `yaml:"notifications"`
 	Restore       RestoreConfig             `yaml:"restore"`
-	Compliance    ComplianceConfig          `yaml:"compliance"`
 	CLI           CLIConfig                 `yaml:"cli"`
 	Debug         DebugConfig               `yaml:"debug"`
 }
@@ -1031,13 +1032,12 @@ func validTrackingDomain(value string) bool {
 
 // PrivacyConfig controls data handling, consent, cookies, and retention per AI.md PART 16.
 type PrivacyConfig struct {
-	HashReportIPs bool             `yaml:"hash_report_ips"`
-	Data          DataPolicy       `yaml:"data"`
-	Retention     RetentionPolicy  `yaml:"retention"`
-	Consent       ConsentConfig    `yaml:"consent"`
-	Cookies       CookieCategories `yaml:"cookies"`
-	ThirdParty    ThirdPartyConfig `yaml:"third_party"`
-	Content       PrivacyContent   `yaml:"-"`
+	Data       DataPolicy              `yaml:"data"`
+	Retention  RetentionPolicy         `yaml:"retention"`
+	Consent    ConsentConfig           `yaml:"consent"`
+	Cookies    CookieCategories        `yaml:"cookies"`
+	ThirdParty PrivacyThirdPartyConfig `yaml:"third_party"`
+	Content    PrivacyContent          `yaml:"-"`
 }
 
 // DataPolicy controls data handling and CCPA compliance.
@@ -1066,17 +1066,13 @@ type ConsentConfig struct {
 	ShowUntilAcknowledged bool   `yaml:"show_until_acknowledged"`
 	Message               string `yaml:"message"`
 	MessageIfSold         string `yaml:"message_if_sold"`
-	Policy                struct {
-		Text    string `yaml:"text"`
-		URL     string `yaml:"url"`
-		Version string `yaml:"version"`
-	} `yaml:"policy"`
-	Buttons struct {
-		Decline string `yaml:"decline"`
-		Accept  string `yaml:"accept"`
-	} `yaml:"buttons"`
-	ShowPreferences bool   `yaml:"show_preferences"`
-	PreferencesText string `yaml:"preferences_text"`
+	PolicyText            string `yaml:"policy_text"`
+	PolicyURL             string `yaml:"policy_url"`
+	PolicyVersion         string `yaml:"policy_version"`
+	ButtonsDecline        string `yaml:"buttons_decline"`
+	ButtonsAccept         string `yaml:"buttons_accept"`
+	ShowPreferences       bool   `yaml:"show_preferences"`
+	PreferencesText       string `yaml:"preferences_text"`
 }
 
 // consentDefaults returns the default consent banner configuration per AI.md PART 12.
@@ -1088,37 +1084,38 @@ func consentDefaults() ConsentConfig {
 		ShowPreferences:       true,
 		PreferencesText:       "Manage Preferences",
 	}
-	c.Policy.Text = "Privacy Policy"
-	c.Policy.URL = "/server/privacy"
-	c.Policy.Version = "1"
-	c.Buttons.Decline = "Decline"
-	c.Buttons.Accept = "I Agree"
+	c.PolicyText = "Privacy Policy"
+	c.PolicyURL = "/server/privacy"
+	c.PolicyVersion = "1"
+	c.ButtonsDecline = "Decline"
+	c.ButtonsAccept = "I Agree"
 	return c
 }
 
 // CookieCategories describes cookie groupings shown in the consent UI.
 type CookieCategories struct {
-	Essential   CookieCategory  `yaml:"essential"`
-	Preferences CookieCategory  `yaml:"preferences"`
-	Analytics   AnalyticsCookie `yaml:"analytics"`
+	PreferencesEnabled bool `yaml:"preferences_enabled"`
+	AnalyticsEnabled   bool `yaml:"analytics_enabled"`
 }
 
-// CookieCategory is a single cookie consent category.
-type CookieCategory struct {
-	Enabled     bool   `yaml:"enabled"`
-	Description string `yaml:"description"`
-}
-
-// AnalyticsCookie extends CookieCategory with sold/not-sold description suffixes.
-type AnalyticsCookie struct {
-	CookieCategory           `yaml:",inline"`
-	DescriptionSuffixNotSold string `yaml:"description_suffix_not_sold"`
-	DescriptionSuffixSold    string `yaml:"description_suffix_sold"`
-}
-
-// ThirdPartyConfig lists third-party services disclosed in the privacy policy.
-type ThirdPartyConfig struct {
+// PrivacyThirdPartyConfig lists third-party services disclosed in the privacy policy.
+type PrivacyThirdPartyConfig struct {
 	Services []ThirdPartyService `yaml:"services"`
+}
+
+// ThirdPartyRootConfig defines application-level third-party integrations.
+type ThirdPartyRootConfig struct {
+	Maps ThirdPartyMapsConfig `yaml:"maps"`
+}
+
+// ThirdPartyMapsConfig configures the GeoIP location map per AI.md PART 12.
+type ThirdPartyMapsConfig struct {
+	Enabled     bool   `yaml:"enabled"`
+	Provider    string `yaml:"provider"`
+	TileURL     string `yaml:"tile_url"`
+	Attribution string `yaml:"attribution"`
+	Proxy       bool   `yaml:"proxy"`
+	GeocoderURL string `yaml:"geocoder_url"`
 }
 
 // ThirdPartyService is a single third-party service entry.
@@ -1150,16 +1147,6 @@ func (p *PrivacyConfig) GetConsentMessage() string {
 		return p.Consent.MessageIfSold
 	}
 	return p.Consent.Message
-}
-
-// GetAnalyticsDescription returns the analytics cookie description with the appropriate suffix.
-// Exported: called directly from privacy.tmpl (`.Privacy.GetAnalyticsDescription`) per AI.md PART 16.
-func (p *PrivacyConfig) GetAnalyticsDescription() string {
-	base := p.Cookies.Analytics.Description
-	if p.Data.Sold {
-		return base + " " + p.Cookies.Analytics.DescriptionSuffixSold
-	}
-	return base + " " + p.Cookies.Analytics.DescriptionSuffixNotSold
 }
 
 // GetDataUsageContent returns the appropriate data-usage content based on the data.sold setting.
@@ -2336,7 +2323,6 @@ type RestoreConfig struct {
 // ComplianceConfig enables compliance standards described in AI.md PART 11.
 // When any standard or the general flag is enabled, backup encryption is required.
 type ComplianceConfig struct {
-	Enabled  bool `yaml:"enabled"`
 	GDPR     bool `yaml:"gdpr"`
 	CCPA     bool `yaml:"ccpa"`
 	HIPAA    bool `yaml:"hipaa"`
@@ -2350,9 +2336,9 @@ type ComplianceConfig struct {
 	PDPA     bool `yaml:"pdpa"`
 }
 
-// IsEnabled reports whether general compliance mode or an individual standard is active.
+// IsEnabled reports whether any compliance standard is active.
 func (c ComplianceConfig) IsEnabled() bool {
-	return c.Enabled || len(c.EnabledStandards()) > 0
+	return len(c.EnabledStandards()) > 0
 }
 
 // EnabledStandards returns active standards in the stable AI.md order.
@@ -2627,31 +2613,7 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"},
 				AutoBlockIP:  true, AutoAlert: true,
 			}},
-			Contact:  ContactConfig{Security: ContactEntry{Email: "security@{fqdn}"}},
-			Tracking: TrackingConfig{},
-			Privacy: PrivacyConfig{
-				HashReportIPs: true,
-				Content:       builtinPrivacy,
-				Data: DataPolicy{
-					Sold:           false,
-					StoredOnServer: true,
-				},
-				Retention: RetentionPolicy{
-					Period:            "Account data is retained while your account is active. Upon account deletion, all personal data is permanently deleted within 30 days. Anonymized analytics data may be retained for up to 12 months.",
-					ExportAvailable:   true,
-					DeletionAvailable: true,
-				},
-				Consent: consentDefaults(),
-				Cookies: CookieCategories{
-					Essential:   CookieCategory{Enabled: true, Description: "Required for the site to function."},
-					Preferences: CookieCategory{Enabled: true, Description: "Remember your preferences."},
-					Analytics: AnalyticsCookie{
-						CookieCategory:           CookieCategory{Enabled: true, Description: "Usage analytics."},
-						DescriptionSuffixNotSold: "Data is not sold.",
-						DescriptionSuffixSold:    "Data may be shared with advertising partners.",
-					},
-				},
-			},
+			Contact: ContactConfig{Security: ContactEntry{Email: "security@{fqdn}"}},
 			SSL: SSLConfig{
 				Enabled:     false,
 				MinVersion:  "TLS1.2",
@@ -2727,9 +2689,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 					},
 				},
 			},
-			Compliance: ComplianceConfig{
-				Enabled: false,
-			},
 			CLI: CLIConfig{
 				BinaryDownload: CLIBinaryDownloadConfig{
 					Dir:         "{data_dir}/cli",
@@ -2747,6 +2706,29 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				RuntimeEndpoints:     true,
 			},
 		},
+		Privacy: PrivacyConfig{
+			Content: builtinPrivacy,
+			Data: DataPolicy{
+				Sold:           false,
+				StoredOnServer: true,
+			},
+			Retention: RetentionPolicy{
+				Period:            "Account data is retained while your account is active. Upon account deletion, all personal data is permanently deleted within 30 days. Anonymized analytics data may be retained for up to 12 months.",
+				ExportAvailable:   true,
+				DeletionAvailable: true,
+			},
+			Consent: consentDefaults(),
+			Cookies: CookieCategories{PreferencesEnabled: true, AnalyticsEnabled: true},
+		},
+		Tracking:   TrackingConfig{},
+		Compliance: ComplianceConfig{},
+		ThirdParty: ThirdPartyRootConfig{Maps: ThirdPartyMapsConfig{
+			Enabled:     true,
+			Provider:    "openstreetmap",
+			TileURL:     "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+			Attribution: "© OpenStreetMap contributors",
+			GeocoderURL: "https://nominatim.openstreetmap.org",
+		}},
 		Scheduler: ScheduleConfig{
 			Timezone:      "America/New_York",
 			CatchUpWindow: "1h",
@@ -3859,7 +3841,9 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		cfg.Server.BaseURL = baseURL
 	}
 	validateRateLimitConfig(&cfg.Limit, def.Limit)
-	validatePrivacyConfig(&cfg.Server.Privacy, def.Server.Privacy)
+	validatePrivacyConfig(&cfg.Privacy, def.Privacy)
+	validateThirdPartyMapsConfig(&cfg.ThirdParty.Maps, def.ThirdParty.Maps)
+	validateCustomMapDisclosure(cfg)
 	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
 	validateGeoIPConfig(&cfg.GeoIP, def.GeoIP)
 	validateContactWebhookURLs(cfg)
@@ -4034,9 +4018,9 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("server.security.reports.retention_days", cfg.Server.Security.Reports.RetentionDays, def.Server.Security.Reports.RetentionDays)
 		cfg.Server.Security.Reports.RetentionDays = def.Server.Security.Reports.RetentionDays
 	}
-	if err := ValidateTracking(&cfg.Server.Tracking); err != nil {
-		warnConfigReplaced("server.tracking", err.Error(), "disabled")
-		cfg.Server.Tracking = def.Server.Tracking
+	if err := ValidateTracking(&cfg.Tracking); err != nil {
+		warnConfigReplaced("tracking", err.Error(), "disabled")
+		cfg.Tracking = def.Tracking
 	}
 	if cfg.Server.Tor.StartupTimeout < 10 || cfg.Server.Tor.StartupTimeout > 300 {
 		warnConfigReplaced("server.tor.startup_timeout", cfg.Server.Tor.StartupTimeout, def.Server.Tor.StartupTimeout)
@@ -4291,6 +4275,23 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Server.Security.Allowlist = validateAllowlist(cfg.Server.Security.Allowlist)
+}
+
+func validateCustomMapDisclosure(cfg *AppConfig) {
+	maps := &cfg.ThirdParty.Maps
+	if !maps.Enabled || maps.Provider != "custom" {
+		return
+	}
+	parsed, err := url.Parse(strings.ReplaceAll(maps.TileURL, "{z}", "0"))
+	if err == nil && parsed.Hostname() != "" {
+		for _, service := range cfg.Privacy.ThirdParty.Services {
+			if strings.EqualFold(strings.TrimSpace(service.Name), parsed.Hostname()) {
+				return
+			}
+		}
+	}
+	warnConfigReplaced("third_party.maps.enabled", true, false)
+	maps.Enabled = false
 }
 
 func validateBackupConfig(value *BackupConfig, defaults BackupConfig) {
@@ -4585,24 +4586,19 @@ func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
 			*target = fallback
 		}
 	}
-	checkText("server.privacy.consent.message", &value.Consent.Message, defaults.Consent.Message, 2000)
-	checkText("server.privacy.consent.message_if_sold", &value.Consent.MessageIfSold, defaults.Consent.MessageIfSold, 2000)
-	checkText("server.privacy.retention.period", &value.Retention.Period, defaults.Retention.Period, 2000)
-	checkText("server.privacy.cookies.essential.description", &value.Cookies.Essential.Description, defaults.Cookies.Essential.Description, 500)
-	checkText("server.privacy.cookies.preferences.description", &value.Cookies.Preferences.Description, defaults.Cookies.Preferences.Description, 500)
-	checkText("server.privacy.cookies.analytics.description", &value.Cookies.Analytics.Description, defaults.Cookies.Analytics.Description, 500)
-	checkText("server.privacy.cookies.analytics.description_suffix_not_sold", &value.Cookies.Analytics.DescriptionSuffixNotSold, defaults.Cookies.Analytics.DescriptionSuffixNotSold, 500)
-	checkText("server.privacy.cookies.analytics.description_suffix_sold", &value.Cookies.Analytics.DescriptionSuffixSold, defaults.Cookies.Analytics.DescriptionSuffixSold, 500)
-	checkText("server.privacy.consent.buttons.accept", &value.Consent.Buttons.Accept, defaults.Consent.Buttons.Accept, 40)
-	checkText("server.privacy.consent.buttons.decline", &value.Consent.Buttons.Decline, defaults.Consent.Buttons.Decline, 40)
-	checkText("server.privacy.consent.preferences_text", &value.Consent.PreferencesText, defaults.Consent.PreferencesText, 40)
-	checkText("server.privacy.consent.policy.text", &value.Consent.Policy.Text, defaults.Consent.Policy.Text, 80)
-	version := value.Consent.Policy.Version
+	checkText("privacy.consent.message", &value.Consent.Message, defaults.Consent.Message, 2000)
+	checkText("privacy.consent.message_if_sold", &value.Consent.MessageIfSold, defaults.Consent.MessageIfSold, 2000)
+	checkText("privacy.retention.period", &value.Retention.Period, defaults.Retention.Period, 2000)
+	checkText("privacy.consent.buttons_accept", &value.Consent.ButtonsAccept, defaults.Consent.ButtonsAccept, 40)
+	checkText("privacy.consent.buttons_decline", &value.Consent.ButtonsDecline, defaults.Consent.ButtonsDecline, 40)
+	checkText("privacy.consent.preferences_text", &value.Consent.PreferencesText, defaults.Consent.PreferencesText, 40)
+	checkText("privacy.consent.policy_text", &value.Consent.PolicyText, defaults.Consent.PolicyText, 80)
+	version := value.Consent.PolicyVersion
 	if len(version) < 1 || len(version) > 32 || !regexp.MustCompile(`^[A-Za-z0-9._-]+$`).MatchString(version) {
-		warnConfigReplaced("server.privacy.consent.policy.version", version, defaults.Consent.Policy.Version)
-		value.Consent.Policy.Version = defaults.Consent.Policy.Version
+		warnConfigReplaced("privacy.consent.policy_version", version, defaults.Consent.PolicyVersion)
+		value.Consent.PolicyVersion = defaults.Consent.PolicyVersion
 	}
-	policyURL := value.Consent.Policy.URL
+	policyURL := value.Consent.PolicyURL
 	parsedPolicy, policyErr := url.Parse(policyURL)
 	validPolicyURL := false
 	if policyErr == nil && parsedPolicy != nil {
@@ -4613,15 +4609,11 @@ func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
 		validPolicyURL = relativePolicyURL || absolutePolicyURL
 	}
 	if !validPolicyURL {
-		warnConfigReplaced("server.privacy.consent.policy.url", policyURL, defaults.Consent.Policy.URL)
-		value.Consent.Policy.URL = defaults.Consent.Policy.URL
-	}
-	if !value.Cookies.Essential.Enabled {
-		warnConfigReplaced("server.privacy.cookies.essential.enabled", false, true)
-		value.Cookies.Essential.Enabled = true
+		warnConfigReplaced("privacy.consent.policy_url", policyURL, defaults.Consent.PolicyURL)
+		value.Consent.PolicyURL = defaults.Consent.PolicyURL
 	}
 	if len(value.Data.Sharing) > 20 {
-		warnConfigReplaced("server.privacy.data.sharing", "over maximum entries", defaults.Data.Sharing)
+		warnConfigReplaced("privacy.data.sharing", "over maximum entries", defaults.Data.Sharing)
 		value.Data.Sharing = append([]SharingCondition(nil), defaults.Data.Sharing...)
 	} else {
 		for index := range value.Data.Sharing {
@@ -4631,7 +4623,7 @@ func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
 				target *string
 			}{{"condition", &item.Condition}, {"when", &item.When}, {"data", &item.Data}} {
 				if len([]rune(*field.target)) > 500 {
-					key := fmt.Sprintf("server.privacy.data.sharing.%d.%s", index, field.name)
+					key := fmt.Sprintf("privacy.data.sharing.%d.%s", index, field.name)
 					warnConfigReplaced(key, "over maximum length", "")
 					*field.target = ""
 				}
@@ -4649,8 +4641,45 @@ func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
 		}
 	}
 	if servicesInvalid {
-		warnConfigReplaced("server.privacy.third_party.services", "invalid service entry", defaults.ThirdParty.Services)
+		warnConfigReplaced("privacy.third_party.services", "invalid service entry", defaults.ThirdParty.Services)
 		value.ThirdParty.Services = append([]ThirdPartyService(nil), defaults.ThirdParty.Services...)
+	}
+}
+
+func validateThirdPartyMapsConfig(value *ThirdPartyMapsConfig, defaults ThirdPartyMapsConfig) {
+	if value.Provider != "openstreetmap" && value.Provider != "custom" {
+		warnConfigReplaced("third_party.maps.provider", value.Provider, defaults.Provider)
+		value.Provider = defaults.Provider
+	}
+	validateURL := func(key string, target *string, fallback string, placeholders []string) {
+		candidate := *target
+		check := candidate
+		for _, placeholder := range placeholders {
+			check = strings.ReplaceAll(check, "{"+placeholder+"}", "0")
+		}
+		validPlaceholders := true
+		for strings.ContainsAny(check, "{}") {
+			validPlaceholders = false
+			break
+		}
+		parsed, err := url.Parse(check)
+		if err != nil || parsed == nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || !validPlaceholders {
+			warnConfigReplaced(key, candidate, fallback)
+			*target = fallback
+		}
+	}
+	validateURL("third_party.maps.tile_url", &value.TileURL, defaults.TileURL, []string{"z", "x", "y"})
+	for _, placeholder := range []string{"{z}", "{x}", "{y}"} {
+		if !strings.Contains(value.TileURL, placeholder) {
+			warnConfigReplaced("third_party.maps.tile_url", value.TileURL, defaults.TileURL)
+			value.TileURL = defaults.TileURL
+			break
+		}
+	}
+	validateURL("third_party.maps.geocoder_url", &value.GeocoderURL, defaults.GeocoderURL, nil)
+	if strings.TrimSpace(value.Attribution) == "" || len([]rune(value.Attribution)) > 300 || strings.ContainsAny(value.Attribution, "<>") {
+		warnConfigReplaced("third_party.maps.attribution", value.Attribution, defaults.Attribution)
+		value.Attribution = defaults.Attribution
 	}
 }
 
@@ -6681,6 +6710,18 @@ func formatTaskOverride(name string, t TaskScheduleConfig) string {
 	return fmt.Sprintf("  %s:\n%s", name, fields.String())
 }
 
+func formatRootConfigSection(name string, value any) string {
+	content, err := yaml.Marshal(value)
+	if err != nil {
+		return name + ": {}"
+	}
+	lines := strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
+	for index := range lines {
+		lines[index] = "  " + lines[index]
+	}
+	return name + ":\n" + strings.Join(lines, "\n")
+}
+
 // formatScheduleTasks renders all per-task scheduler overrides under scheduler.
 func formatScheduleTasks(t ScheduleTasksConfig) string {
 	var b strings.Builder
@@ -6962,34 +7003,6 @@ server:
       name: %q
       email: %q
 
-  tracking:
-    type: "%s"
-    id: "%s"
-    url: "%s"
-
-  privacy:
-    hash_report_ips: %t
-    data:
-      sold: %t
-      stored_on_server: %t
-    retention:
-      period: "%s"
-      export_available: %t
-      deletion_available: %t
-    consent:
-      show_until_acknowledged: %t
-      message: "%s"
-      message_if_sold: "%s"
-      policy:
-        text: %q
-        url: %q
-        version: %q
-      buttons:
-        decline: %q
-        accept: %q
-      show_preferences: %t
-      preferences_text: %q
-
   ssl:
     enabled: %t
     cert: %q
@@ -7117,20 +7130,6 @@ server:
         update_failed: %t
         update_staged: %t
 
-  compliance:
-    enabled: %t
-    gdpr: %t
-    ccpa: %t
-    hipaa: %t
-    soc2: %t
-    pci_dss: %t
-    iso27001: %t
-    fedramp: %t
-    lgpd: %t
-    pipeda: %t
-    appi: %t
-    pdpa: %t
-
   cli:
     binary_download:
       dir: "%s"
@@ -7212,6 +7211,11 @@ cache:
 scheduler:
   timezone: "%s"
   catch_up_window: "%s"
+%s
+
+%s
+%s
+%s
 %s
 
 web:
@@ -7479,25 +7483,6 @@ proxy:
 		cfg.Server.Contact.General.Webhooks.GenericSecret,
 		cfg.Server.Contact.DPO.Name,
 		cfg.Server.Contact.DPO.Email,
-		cfg.Server.Tracking.Type,
-		cfg.Server.Tracking.ID,
-		cfg.Server.Tracking.URL,
-		cfg.Server.Privacy.HashReportIPs,
-		cfg.Server.Privacy.Data.Sold,
-		cfg.Server.Privacy.Data.StoredOnServer,
-		cfg.Server.Privacy.Retention.Period,
-		cfg.Server.Privacy.Retention.ExportAvailable,
-		cfg.Server.Privacy.Retention.DeletionAvailable,
-		cfg.Server.Privacy.Consent.ShowUntilAcknowledged,
-		cfg.Server.Privacy.Consent.Message,
-		cfg.Server.Privacy.Consent.MessageIfSold,
-		cfg.Server.Privacy.Consent.Policy.Text,
-		cfg.Server.Privacy.Consent.Policy.URL,
-		cfg.Server.Privacy.Consent.Policy.Version,
-		cfg.Server.Privacy.Consent.Buttons.Decline,
-		cfg.Server.Privacy.Consent.Buttons.Accept,
-		cfg.Server.Privacy.Consent.ShowPreferences,
-		cfg.Server.Privacy.Consent.PreferencesText,
 		cfg.Server.SSL.Enabled,
 		cfg.Server.SSL.Cert,
 		cfg.Server.SSL.Key,
@@ -7574,18 +7559,6 @@ proxy:
 		cfg.Server.Notifications.Email.Events.UpdateInstalled,
 		cfg.Server.Notifications.Email.Events.UpdateFailed,
 		cfg.Server.Notifications.Email.Events.UpdateStaged,
-		cfg.Server.Compliance.Enabled,
-		cfg.Server.Compliance.GDPR,
-		cfg.Server.Compliance.CCPA,
-		cfg.Server.Compliance.HIPAA,
-		cfg.Server.Compliance.SOC2,
-		cfg.Server.Compliance.PCIDSS,
-		cfg.Server.Compliance.ISO27001,
-		cfg.Server.Compliance.FedRAMP,
-		cfg.Server.Compliance.LGPD,
-		cfg.Server.Compliance.PIPEDA,
-		cfg.Server.Compliance.APPI,
-		cfg.Server.Compliance.PDPA,
 		cfg.Server.CLI.BinaryDownload.Dir,
 		cfg.Server.CLI.BinaryDownload.RequireAuth,
 		cfg.Server.Debug.Pprof,
@@ -7647,6 +7620,10 @@ proxy:
 		cfg.Scheduler.Timezone,
 		cfg.Scheduler.CatchUpWindow,
 		formatScheduleTasks(cfg.Scheduler.ScheduleTasksConfig),
+		formatRootConfigSection("tracking", cfg.Tracking),
+		formatRootConfigSection("privacy", cfg.Privacy),
+		formatRootConfigSection("compliance", cfg.Compliance),
+		formatRootConfigSection("third_party", cfg.ThirdParty),
 		cfg.Web.LLMs.IncludeEndpoints,
 		cfg.Web.LLMs.IncludeSchemas,
 		formatLLMCustomSections(cfg.Web.LLMs.CustomSections),

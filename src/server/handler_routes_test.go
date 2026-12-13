@@ -696,6 +696,7 @@ func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 func TestDefaultHandler(t *testing.T) {
 	log.SetOutput(io.Discard)
 	app := testServer()
+	app.SetConfig(config.DefaultConfig())
 	handler := app.Handler()
 	req := httptest.NewRequest(http.MethodGet, "http://example.test/?ip=8.8.8.8", nil)
 	req.RemoteAddr = "198.51.100.10:12345"
@@ -755,6 +756,7 @@ func TestDefaultHandler(t *testing.T) {
 
 func TestDefaultHandlerDoesNotContactClearnetMapOnOverlayHost(t *testing.T) {
 	srv := testServer()
+	srv.SetConfig(config.DefaultConfig())
 	handler := srv.Handler()
 	request := httptest.NewRequest(http.MethodGet, "http://ipgazeexample.onion/?ip=8.8.8.8", nil)
 	request.Host = "ipgazeexample.onion"

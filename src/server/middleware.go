@@ -462,6 +462,9 @@ type SecurityHeaderConfig struct {
 	NEL               NELHeaderConfig
 	// ReportsPath is the path prefix of the public reports endpoints.
 	ReportsPath string
+	MapTileHost string
+	MapsEnabled bool
+	MapProxy    bool
 	// ReportToMaxAgeSeconds is the Report-To group lifetime (~126 days).
 	ReportToMaxAgeSeconds int
 }
@@ -637,9 +640,9 @@ func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool)
 			setHeaderIfSet(w, "Referrer-Policy", cfg.Headers.ReferrerPolicy)
 			if cfg.CSP.Enabled {
 				csp := cfg.CSP
-				if r.URL.Path == "/" && !overlayHost(r.Host) {
+				if r.URL.Path == "/" && !overlayHost(r.Host) && cfg.MapsEnabled && !cfg.MapProxy && cfg.MapTileHost != "" {
 					csp.Directives = append([]CSPDirective(nil), cfg.CSP.Directives...)
-					addCSPSource(&csp.Directives, "img-src", "https://tile.openstreetmap.org")
+					addCSPSource(&csp.Directives, "img-src", "https://"+cfg.MapTileHost)
 				}
 				if value := csp.cspHeaderValue(); value != "" {
 					w.Header().Set(cspName, value)

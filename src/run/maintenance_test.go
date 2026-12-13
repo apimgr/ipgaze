@@ -166,9 +166,9 @@ func TestMaintenanceMode_NoArgs_ReportsDebugState(t *testing.T) {
 
 func TestMaintenanceCompliance_ReportsConfiguredValues(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Compliance.Enabled = true
-	cfg.Server.Privacy.Data.Sold = false
-	cfg.Server.Privacy.Retention.Period = "90d"
+	cfg.Compliance.GDPR = true
+	cfg.Privacy.Data.Sold = false
+	cfg.Privacy.Retention.Period = "90d"
 	logsDir := t.TempDir()
 	out := captureStdout(func() { maintenanceCompliance(nil, cfg, logsDir, nil) })
 	if !strings.Contains(out, "IPGaze Compliance Report") {

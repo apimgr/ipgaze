@@ -179,7 +179,7 @@ func TestResolveBackupEncryptionPassword_EnabledIsDerived(t *testing.T) {
 
 func TestResolveBackupEncryptionPassword_ComplianceBlocksUnencrypted(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Compliance.Enabled = true
+	cfg.Compliance.GDPR = true
 	if _, err := resolveBackupEncryptionPassword(cfg, false); err == nil {
 		t.Fatal("expected compliance mode to block unencrypted backups")
 	}
@@ -187,7 +187,7 @@ func TestResolveBackupEncryptionPassword_ComplianceBlocksUnencrypted(t *testing.
 
 func TestResolveBackupEncryptionPassword_StandardRequiresEncryption(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Compliance.GDPR = true
+	cfg.Compliance.GDPR = true
 	if _, err := resolveBackupEncryptionPassword(cfg, false); err == nil {
 		t.Fatal("expected an enabled standard to block unencrypted backups")
 	}
@@ -195,7 +195,7 @@ func TestResolveBackupEncryptionPassword_StandardRequiresEncryption(t *testing.T
 
 func TestResolveBackupEncryptionPassword_ComplianceWithPasswordConfigured(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Server.Compliance.Enabled = true
+	cfg.Compliance.GDPR = true
 	cfg.Backup.Encryption.Enabled = true
 	cfg.Backup.Encryption.Password = "compliance-pw"
 	pw, err := resolveBackupEncryptionPassword(cfg, false)

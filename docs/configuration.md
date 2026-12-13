@@ -118,19 +118,32 @@ server:
     max_file_size: 512M
     max_ratio: 100
 
-  compliance:
-    enabled: false
-    gdpr: false
-    ccpa: false
-    hipaa: false
-    soc2: false
-    pci_dss: false
-    iso27001: false
-    fedramp: false
-    lgpd: false
-    pipeda: false
-    appi: false
-    pdpa: false
+compliance:
+  gdpr: false
+  ccpa: false
+  hipaa: false
+  soc2: false
+  pci_dss: false
+  iso27001: false
+  fedramp: false
+  lgpd: false
+  pipeda: false
+  appi: false
+  pdpa: false
+
+tracking:
+  type: ""
+  id: ""
+  url: ""
+
+third_party:
+  maps:
+    enabled: true
+    provider: openstreetmap
+    tile_url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    attribution: "© OpenStreetMap contributors"
+    proxy: false
+    geocoder_url: "https://nominatim.openstreetmap.org"
 
 healthz:
   root:
@@ -150,7 +163,7 @@ geoip:
   content_restrictions: {}
 ```
 
-Enabling `server.compliance.enabled` or any individual standard requires
+Enabling any individual compliance standard requires
 encrypted backups. `ipgaze --maintenance compliance report` prints enabled
 standards and effective retention settings, owner/token/open-report counts,
 retained compliance events from the last 30 days, the last backup time, and
@@ -785,16 +798,15 @@ web:
 
 ## Analytics Tracking
 
-Configure an analytics provider under `server.tracking`. Supported types are
+Configure an analytics provider under root `tracking`. Supported types are
 `google`, `matomo`, `piwik`, `owa`, `fathom`, `plausible`, `umami`, `simple`,
 and `cloudflare`; set `type: none` to disable tracking.
 
 ```yaml
-server:
-  tracking:
-    type: plausible
-    id: "example.com"
-    url: ""
+tracking:
+  type: plausible
+  id: "example.com"
+  url: ""
 ```
 
 The `id` and `url` values depend on the provider. Self-hosted Matomo, Piwik,

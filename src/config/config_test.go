@@ -760,9 +760,9 @@ func TestLoadConfigInvalidI18nValuesUseSupportedDefaults(t *testing.T) {
 
 func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 	cfg := DefaultConfig()
-	p := cfg.Server.Privacy
+	p := cfg.Privacy
 
-	// PrivacyConfig uses nested structs per AI.md PART 16.
+	// Privacy settings live at the root per AI.md PART 12.
 	// Verify the retention period is set to the default GDPR sentence.
 	if p.Retention.Period == "" {
 		t.Error("Privacy.Retention.Period: want non-empty default")
@@ -770,23 +770,20 @@ func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 	if p.Consent.Message == "" {
 		t.Error("Privacy.Consent.Message: want a consent prompt")
 	}
-	if p.Consent.Policy.Version != "1" {
-		t.Errorf("Privacy.Consent.Policy.Version = %q, want 1", p.Consent.Policy.Version)
-	}
-	if !p.HashReportIPs {
-		t.Error("Privacy.HashReportIPs: want true by default")
+	if p.Consent.PolicyVersion != "1" {
+		t.Errorf("Privacy.Consent.PolicyVersion = %q, want 1", p.Consent.PolicyVersion)
 	}
 	generated := generateConfigYAML(cfg)
-	privacyStart := strings.Index(generated, "\n  privacy:\n")
+	privacyStart := strings.Index(generated, "\nprivacy:\n")
 	privacyLength := -1
 	if privacyStart >= 0 {
-		privacyLength = strings.Index(generated[privacyStart:], "\n  ssl:\n")
+		privacyLength = strings.Index(generated[privacyStart+1:], "\ncompliance:\n")
 	}
 	if privacyStart < 0 || privacyLength < 0 {
 		t.Fatal("generated config has no privacy section")
 	}
-	privacyYAML := generated[privacyStart : privacyStart+privacyLength]
-	for _, expected := range []string{"hash_report_ips: true", "version: \"1\"", "show_preferences: true", "preferences_text: \"Manage Preferences\""} {
+	privacyYAML := generated[privacyStart : privacyStart+privacyLength+1]
+	for _, expected := range []string{"policy_version: \"1\"", "show_preferences: true", "preferences_text:"} {
 		if !strings.Contains(privacyYAML, expected) {
 			t.Errorf("generated privacy config is missing %q", expected)
 		}
@@ -802,21 +799,41 @@ func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 
 func TestValidateConfigPrivacyBounds(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Privacy.Consent.Message = strings.Repeat("x", 2001)
-	cfg.Server.Privacy.Consent.Policy.Version = "invalid version"
-	cfg.Server.Privacy.Consent.Policy.URL = "//outside.example/path"
-	cfg.Server.Privacy.Cookies.Essential.Enabled = false
-	cfg.Server.Privacy.Data.Sharing = make([]SharingCondition, 21)
+	cfg.Privacy.Consent.Message = strings.Repeat("x", 2001)
+	cfg.Privacy.Consent.PolicyVersion = "invalid version"
+	cfg.Privacy.Consent.PolicyURL = "//outside.example/path"
+	cfg.Privacy.Data.Sharing = make([]SharingCondition, 21)
 	validateConfig(cfg)
-	defaults := DefaultConfig().Server.Privacy
-	if cfg.Server.Privacy.Consent.Message != defaults.Consent.Message || cfg.Server.Privacy.Consent.Policy.Version != defaults.Consent.Policy.Version ||
-		cfg.Server.Privacy.Consent.Policy.URL != defaults.Consent.Policy.URL || !cfg.Server.Privacy.Cookies.Essential.Enabled || len(cfg.Server.Privacy.Data.Sharing) != 0 {
-		t.Fatalf("privacy validation did not apply defaults: %+v", cfg.Server.Privacy)
+	defaults := DefaultConfig().Privacy
+	if cfg.Privacy.Consent.Message != defaults.Consent.Message || cfg.Privacy.Consent.PolicyVersion != defaults.Consent.PolicyVersion ||
+		cfg.Privacy.Consent.PolicyURL != defaults.Consent.PolicyURL || len(cfg.Privacy.Data.Sharing) != 0 {
+		t.Fatalf("privacy validation did not apply defaults: %+v", cfg.Privacy)
+	}
+}
+
+func TestCustomMapRequiresPrivacyDisclosure(t *testing.T) {
+	withDisclosure := DefaultConfig()
+	withDisclosure.ThirdParty.Maps.Provider = "custom"
+	withDisclosure.ThirdParty.Maps.TileURL = "https://tiles.example.test/{z}/{x}/{y}.png"
+	withDisclosure.Privacy.ThirdParty.Services = []ThirdPartyService{{
+		Name: "tiles.example.test", Purpose: "Map tiles", DataSent: "Tile request", PolicyURL: "https://tiles.example.test/privacy",
+	}}
+	validateConfig(withDisclosure)
+	if !withDisclosure.ThirdParty.Maps.Enabled {
+		t.Fatal("custom map was disabled despite its matching privacy disclosure")
+	}
+
+	withoutDisclosure := DefaultConfig()
+	withoutDisclosure.ThirdParty.Maps.Provider = "custom"
+	withoutDisclosure.ThirdParty.Maps.TileURL = "https://tiles.example.test/{z}/{x}/{y}.png"
+	validateConfig(withoutDisclosure)
+	if withoutDisclosure.ThirdParty.Maps.Enabled {
+		t.Fatal("custom map remained enabled without a matching privacy disclosure")
 	}
 }
 
 func TestValidatePrivacyPolicyURLRejectsNetworkPathVariants(t *testing.T) {
-	defaults := DefaultConfig().Server.Privacy.Consent.Policy.URL
+	defaults := DefaultConfig().Privacy.Consent.PolicyURL
 	for _, value := range []string{
 		"//outside.example/path",
 		"/\\\\outside.example/path",
@@ -826,9 +843,9 @@ func TestValidatePrivacyPolicyURLRejectsNetworkPathVariants(t *testing.T) {
 	} {
 		t.Run(value, func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Server.Privacy.Consent.Policy.URL = value
+			cfg.Privacy.Consent.PolicyURL = value
 			validateConfig(cfg)
-			if got := cfg.Server.Privacy.Consent.Policy.URL; got != defaults {
+			if got := cfg.Privacy.Consent.PolicyURL; got != defaults {
 				t.Errorf("policy URL = %q, want safe default %q", got, defaults)
 			}
 		})
@@ -837,12 +854,12 @@ func TestValidatePrivacyPolicyURLRejectsNetworkPathVariants(t *testing.T) {
 
 func TestValidateConfigPrivacyRejectsCredentialsInThirdPartyPolicyURL(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Privacy.ThirdParty.Services = []ThirdPartyService{{
+	cfg.Privacy.ThirdParty.Services = []ThirdPartyService{{
 		Name: "untrusted", Purpose: "disclosure", DataSent: "metadata",
 		PolicyURL: "https://user@outside.example/privacy",
 	}}
 	validateConfig(cfg)
-	for _, service := range cfg.Server.Privacy.ThirdParty.Services {
+	for _, service := range cfg.Privacy.ThirdParty.Services {
 		if service.Name == "untrusted" {
 			t.Fatal("third-party policy URL with userinfo was accepted")
 		}
@@ -4004,8 +4021,8 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	original.Server.URLDetection.MinSamples = 7
 	original.Server.Debug.LogBodies = true
 	original.Server.Debug.MaxBodyLogSize = "20KB"
-	original.Server.Compliance.GDPR = true
-	original.Server.Compliance.FedRAMP = true
+	original.Compliance.GDPR = true
+	original.Compliance.FedRAMP = true
 	original.Server.Notifications.WebUI = WebUINotificationsConfig{Position: "bottom-left", Duration: 0, WarningDuration: 9}
 	original.Server.Metrics.DurationBuckets = []float64{0.02, 0.2, 2}
 	original.Server.Metrics.SizeBuckets = []float64{256, 2048, 16384}
@@ -4119,8 +4136,8 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if !loaded.Server.Debug.LogBodies || loaded.Server.Debug.MaxBodyLogSize != "20KB" {
 		t.Errorf("Round-trip Debug: got LogBodies=%v MaxBodyLogSize=%q", loaded.Server.Debug.LogBodies, loaded.Server.Debug.MaxBodyLogSize)
 	}
-	if !loaded.Server.Compliance.GDPR || !loaded.Server.Compliance.FedRAMP {
-		t.Errorf("Round-trip Compliance: got %+v", loaded.Server.Compliance)
+	if !loaded.Compliance.GDPR || !loaded.Compliance.FedRAMP {
+		t.Errorf("Round-trip Compliance: got %+v", loaded.Compliance)
 	}
 }
 
@@ -4633,30 +4650,22 @@ func TestGet_ReturnsCurrentConfig(t *testing.T) {
 
 func TestPrivacyConfig_GetConsentMessage(t *testing.T) {
 	cfg := DefaultConfig()
-	msg := cfg.Server.Privacy.GetConsentMessage()
+	msg := cfg.Privacy.GetConsentMessage()
 	if msg == "" {
 		t.Error("GetConsentMessage() should not be empty")
-	}
-}
-
-func TestPrivacyConfig_GetAnalyticsDescription(t *testing.T) {
-	cfg := DefaultConfig()
-	desc := cfg.Server.Privacy.GetAnalyticsDescription()
-	if desc == "" {
-		t.Error("GetAnalyticsDescription() should not be empty")
 	}
 }
 
 func TestPrivacyConfig_GetDataUsageContent(t *testing.T) {
 	cfg := DefaultConfig()
 	// Just call it to increase coverage; content may be empty in default config
-	_ = cfg.Server.Privacy.GetDataUsageContent()
+	_ = cfg.Privacy.GetDataUsageContent()
 }
 
 func TestPrivacyConfig_IsCCPAApplicable(t *testing.T) {
 	cfg := DefaultConfig()
 	// Should not panic; result depends on default config
-	_ = cfg.Server.Privacy.IsCCPAApplicable()
+	_ = cfg.Privacy.IsCCPAApplicable()
 }
 
 // ───────────────────────────── Tor config ───────────────────────────────────
@@ -5056,28 +5065,6 @@ func TestGetDataUsageContent_Sold(t *testing.T) {
 	p := &PrivacyConfig{Data: DataPolicy{Sold: true}}
 	if got := p.GetDataUsageContent(); got != builtinPrivacy.DataUsageIfSold {
 		t.Errorf("GetDataUsageContent() = %q, want built-in text", got)
-	}
-}
-
-func TestGetAnalyticsDescription_NotSold(t *testing.T) {
-	p := &PrivacyConfig{Data: DataPolicy{Sold: false}}
-	p.Cookies.Analytics.Description = "base desc"
-	p.Cookies.Analytics.DescriptionSuffixNotSold = "not sold suffix"
-	p.Cookies.Analytics.DescriptionSuffixSold = "sold suffix"
-	want := "base desc not sold suffix"
-	if got := p.GetAnalyticsDescription(); got != want {
-		t.Errorf("GetAnalyticsDescription() = %q, want %q", got, want)
-	}
-}
-
-func TestGetAnalyticsDescription_Sold(t *testing.T) {
-	p := &PrivacyConfig{Data: DataPolicy{Sold: true}}
-	p.Cookies.Analytics.Description = "base desc"
-	p.Cookies.Analytics.DescriptionSuffixNotSold = "not sold suffix"
-	p.Cookies.Analytics.DescriptionSuffixSold = "sold suffix"
-	want := "base desc sold suffix"
-	if got := p.GetAnalyticsDescription(); got != want {
-		t.Errorf("GetAnalyticsDescription() = %q, want %q", got, want)
 	}
 }
 

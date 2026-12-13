@@ -18,7 +18,7 @@ func (h *PagesHandler) analyticsTracking(r *http.Request) (bool, string) {
 	if netutil.IsTorRequest(r, h.Trust) || netutil.IsI2PRequest(r, h.Trust) {
 		return false, ""
 	}
-	tracking := h.Config.Server.Tracking
+	tracking := h.Config.Tracking
 	if err := config.ValidateTracking(&tracking); err != nil || tracking.Type == "" || tracking.Type == "none" {
 		return false, ""
 	}
@@ -47,7 +47,7 @@ func (h *PagesHandler) ServerTrackingScript(w http.ResponseWriter, r *http.Reque
 		http.NotFound(w, r)
 		return
 	}
-	tracking := h.Config.Server.Tracking
+	tracking := h.Config.Tracking
 	provider, _ := json.Marshal(tracking.Type)
 	id, _ := json.Marshal(tracking.ID)
 	base, _ := json.Marshal(strings.TrimRight(tracking.URL, "/"))
@@ -57,7 +57,7 @@ func (h *PagesHandler) ServerTrackingScript(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *PagesHandler) analyticsNoScriptAllowed(r *http.Request) bool {
-	if h.Config == nil || !strings.EqualFold(strings.TrimSpace(h.Config.Server.Tracking.Type), "simple") || !h.analyticsConsentAllowed(r) {
+	if h.Config == nil || !strings.EqualFold(strings.TrimSpace(h.Config.Tracking.Type), "simple") || !h.analyticsConsentAllowed(r) {
 		return false
 	}
 	const pixelURL = "https://queue.simpleanalyticscdn.com/noscript.gif"
@@ -94,7 +94,7 @@ func (h *PagesHandler) analyticsNoScriptAllowed(r *http.Request) bool {
 }
 
 func (h *PagesHandler) analyticsConsentAllowed(r *http.Request) bool {
-	if h.Config == nil || !h.Config.Server.Privacy.Cookies.Analytics.Enabled || hasCCPAOptOutCookie(r) || strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1" || !hasConsentCookie(r) {
+	if h.Config == nil || !h.Config.Privacy.Cookies.AnalyticsEnabled || hasCCPAOptOutCookie(r) || strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1" || !hasConsentCookie(r) {
 		return false
 	}
 	_, analytics := consentCategories(r)

@@ -177,6 +177,9 @@ type PageData struct {
 	RequestPath          string
 	BaseURLPath          string
 	MapAllowed           bool
+	MapTileURL           string
+	MapAttribution       string
+	MapAttributionURL    string
 	PageClass            string
 	ToastPosition        string
 	ToastDuration        int
@@ -461,7 +464,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		Dir:                  dir,
 		RequestPath:          r.URL.Path,
 		BaseURLPath:          netutil.BaseURLPath(r, h.Trust),
-		MapAllowed:           mapRequestAllowed(r, h.Trust),
+		MapAllowed:           h.mapAllowed(r),
 		ConsentRequired:      r.URL.Query().Get("consent_required") == "1",
 		PageClass:            pageCSSClass(r.URL.Path),
 		ToastPosition:        "top-right",
@@ -507,16 +510,16 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		if data.ConsentMessage == "" {
 			data.ConsentMessage = i18n.Translate(data.Lang, "privacy.consent.message")
 		}
-		data.ConsentPolicyURL = h.Privacy.Consent.Policy.URL
-		data.ConsentPolicyText = h.Privacy.Consent.Policy.Text
+		data.ConsentPolicyURL = h.Privacy.Consent.PolicyURL
+		data.ConsentPolicyText = h.Privacy.Consent.PolicyText
 		if data.ConsentPolicyText == "" {
 			data.ConsentPolicyText = i18n.Translate(data.Lang, "privacy.consent.policy_label")
 		}
-		data.ConsentDeclineText = h.Privacy.Consent.Buttons.Decline
+		data.ConsentDeclineText = h.Privacy.Consent.ButtonsDecline
 		if data.ConsentDeclineText == "" {
 			data.ConsentDeclineText = i18n.Translate(data.Lang, "privacy.consent.decline")
 		}
-		data.ConsentAcceptText = h.Privacy.Consent.Buttons.Accept
+		data.ConsentAcceptText = h.Privacy.Consent.ButtonsAccept
 		if data.ConsentAcceptText == "" {
 			data.ConsentAcceptText = i18n.Translate(data.Lang, "privacy.consent.accept")
 		}
@@ -528,7 +531,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 	}
 	data.CCPAOptedOut = hasCCPAOptOutCookie(r)
 	if h.Config != nil {
-		data.Tracking = h.Config.Server.Tracking
+		data.Tracking = h.Config.Tracking
 		data.AnalyticsEnabled, data.AnalyticsScriptURL = h.analyticsTracking(r)
 		data.AnalyticsNoScript = data.AnalyticsEnabled && h.analyticsNoScriptAllowed(r)
 		data.CaptchaProvider = h.contactCaptchaProvider(r)
@@ -602,6 +605,13 @@ func mapRequestAllowed(r *http.Request, trust *netutil.TrustResolver) bool {
 		host = hostName
 	}
 	return !netutil.IsTorRequest(r, trust) && !netutil.IsI2PRequest(r, trust) && !strings.HasSuffix(host, ".onion") && !strings.HasSuffix(host, ".i2p")
+}
+
+func (h *PagesHandler) mapAllowed(r *http.Request) bool {
+	if h.Config == nil || !h.Config.ThirdParty.Maps.Enabled {
+		return false
+	}
+	return mapRequestAllowed(r, h.Trust) || h.Config.ThirdParty.Maps.Proxy
 }
 
 func pageCSSClass(requestPath string) string {
@@ -1001,7 +1011,7 @@ func (h *PagesHandler) ServerPrivacyHandler(w http.ResponseWriter, r *http.Reque
 }
 
 // PrivacyResponse mirrors the AI.md PART 16 "/server/privacy" API example —
-// a JSON view of the live server.privacy + server.tracking config, sourced
+// a JSON view of the live root privacy and tracking config, sourced
 // from h.Privacy/h.Config rather than hardcoded placeholder text.
 type PrivacyResponse struct {
 	Extension string `json:"extension,omitempty"`
@@ -1060,9 +1070,9 @@ func (h *PagesHandler) buildPrivacyResponse(r *http.Request) PrivacyResponse {
 		privacy.Summary.DataStoredOnServer = p.Data.StoredOnServer
 		privacy.Summary.DataSold = p.Data.Sold
 
-		privacy.Cookies.Essential = privacyCookieCategory{Enabled: p.Cookies.Essential.Enabled, Description: p.Cookies.Essential.Description}
-		privacy.Cookies.Preferences = privacyCookieCategory{Enabled: p.Cookies.Preferences.Enabled, Description: p.Cookies.Preferences.Description}
-		privacy.Cookies.Analytics = privacyCookieCategory{Enabled: p.Cookies.Analytics.Enabled, Description: p.GetAnalyticsDescription()}
+		privacy.Cookies.Essential = privacyCookieCategory{Enabled: true, Description: i18n.T(r.Context(), "cookie_consent.essential_description")}
+		privacy.Cookies.Preferences = privacyCookieCategory{Enabled: p.Cookies.PreferencesEnabled, Description: i18n.T(r.Context(), "cookie_consent.preference_description")}
+		privacy.Cookies.Analytics = privacyCookieCategory{Enabled: p.Cookies.AnalyticsEnabled, Description: i18n.T(r.Context(), "cookie_consent.analytics_description")}
 
 		privacy.Data.Sold = p.Data.Sold
 		privacy.Data.StoredOnServer = p.Data.StoredOnServer
@@ -1091,20 +1101,43 @@ func (h *PagesHandler) buildPrivacyResponse(r *http.Request) PrivacyResponse {
 		privacy.ThirdParty.Services = []config.ThirdPartyService{}
 		privacy.CCPA.OptOutURL = "/server/privacy#ccpa-opt-out"
 	}
-	services := make([]config.ThirdPartyService, 0, len(privacy.ThirdParty.Services)+1)
-	for _, service := range privacy.ThirdParty.Services {
-		if !strings.EqualFold(service.Name, "OpenStreetMap") {
-			services = append(services, service)
+	if h.Config != nil && h.Config.ThirdParty.Maps.Enabled && h.Config.ThirdParty.Maps.Provider == "openstreetmap" {
+		services := make([]config.ThirdPartyService, 0, len(privacy.ThirdParty.Services)+1)
+		for _, service := range privacy.ThirdParty.Services {
+			if !strings.EqualFold(service.Name, "OpenStreetMap") {
+				services = append(services, service)
+			}
+		}
+		dataSent := "When the map tile loads, the visitor's browser IP address, origin referrer, and requested tile coordinates are sent to OpenStreetMap"
+		if h.Config.ThirdParty.Maps.Proxy {
+			dataSent = "The server's IP address and requested tile coordinates are sent to OpenStreetMap; the visitor's IP address and referrer are not sent"
+		}
+		privacy.ThirdParty.Services = append(services, config.ThirdPartyService{
+			Name:      "OpenStreetMap",
+			Purpose:   "Display the homepage location map for available GeoIP coordinates",
+			DataSent:  dataSent,
+			PolicyURL: "https://operations.osmfoundation.org/policies/tiles/",
+		})
+	} else if h.Config != nil && h.Config.ThirdParty.Maps.Enabled && h.Config.ThirdParty.Maps.Provider == "custom" {
+		maps := h.Config.ThirdParty.Maps
+		parsed, err := url.Parse(strings.ReplaceAll(maps.TileURL, "{z}", "0"))
+		if err == nil {
+			for index := range privacy.ThirdParty.Services {
+				service := &privacy.ThirdParty.Services[index]
+				if !strings.EqualFold(service.Name, parsed.Hostname()) {
+					continue
+				}
+				service.Purpose = "Display the homepage location map for available GeoIP coordinates"
+				if maps.Proxy {
+					service.DataSent = "The server requests map tiles for the visitor's approximate IP location; the provider does not receive the visitor's IP address"
+				} else {
+					service.DataSent = "The visitor's browser IP address, origin referrer, and requested tile coordinates are sent to the configured map provider"
+				}
+			}
 		}
 	}
-	privacy.ThirdParty.Services = append(services, config.ThirdPartyService{
-		Name:      "OpenStreetMap",
-		Purpose:   "Display the homepage location map for available GeoIP coordinates",
-		DataSent:  "When the map tile loads, the visitor's browser IP address, origin referrer, and approximate GeoIP location are sent to OpenStreetMap",
-		PolicyURL: "https://operations.osmfoundation.org/policies/tiles/",
-	})
 	if h.Config != nil {
-		t := h.Config.Server.Tracking
+		t := h.Config.Tracking
 		privacy.Tracking.Enabled = t.Type != "" && t.Type != "none"
 		privacy.Tracking.Type = t.Type
 		privacy.Tracking.TypeName = t.TypeName()
@@ -3160,9 +3193,9 @@ func (h *PagesHandler) logConsentUpdated(r *http.Request, preferences, analytics
 		actorType, actorID = "owner", identity.OwnerID
 	}
 	actorIP := anonymizeConsentIP(netutil.GetClientIdentifier(r, h.Trust))
-	policyVersion := config.DefaultConfig().Server.Privacy.Consent.Policy.Version
-	if h.Config != nil && h.Config.Server.Privacy.Consent.Policy.Version != "" {
-		policyVersion = h.Config.Server.Privacy.Consent.Policy.Version
+	policyVersion := config.DefaultConfig().Privacy.Consent.PolicyVersion
+	if h.Config != nil && h.Config.Privacy.Consent.PolicyVersion != "" {
+		policyVersion = h.Config.Privacy.Consent.PolicyVersion
 	}
 	h.ConsentAuditLogger(actorType, actorID, actorIP, map[string]any{
 		"consent_type":   "cookie_consent",

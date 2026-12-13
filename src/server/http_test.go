@@ -312,16 +312,15 @@ func testServer() *Server {
 	}
 }
 
-func TestBrowserReportLogIPPrivacySetting(t *testing.T) {
+func TestBrowserReportLogIPAlwaysHashesAddress(t *testing.T) {
 	srv := testServer()
 	got := srv.browserReportLogIP("198.51.100.24")
 	if !strings.HasPrefix(got, "sha256:") || got == "198.51.100.24" {
 		t.Fatalf("default browser-report IP log value = %q, want a hash", got)
 	}
 	srv.config = config.DefaultConfig()
-	srv.config.Server.Privacy.HashReportIPs = false
-	if got := srv.browserReportLogIP("198.51.100.24"); got != "198.51.100.24" {
-		t.Fatalf("disabled browser-report IP hashing = %q, want raw address", got)
+	if got := srv.browserReportLogIP("198.51.100.24"); !strings.HasPrefix(got, "sha256:") || got == "198.51.100.24" {
+		t.Fatalf("configured browser-report IP log value = %q, want a hash", got)
 	}
 }
 

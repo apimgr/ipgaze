@@ -104,6 +104,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 | Operator-selected mail service | Sends operator notifications and report acknowledgments | Email delivery may be delayed or unavailable while the service is unreachable |
 | Official service | A compatible service available to CLI users | The CLI can be configured to use another compatible server |
 | OpenStreetMap | Shows the approximate GeoIP location on the homepage; when its map tile loads, the visitor's browser IP address and origin referrer are sent to OpenStreetMap along with the requested tile coordinates | The homepage keeps showing the coordinates without the map; policy: https://operations.osmfoundation.org/policies/tiles/ |
+| Operator-selected map tile provider | An explicitly configured custom tile provider supplies homepage map images; direct mode sends the visitor's browser IP, origin referrer, and requested tile coordinates, while proxy mode sends the server IP and tile coordinates. Its name and policy URL must be configured in `privacy.third_party.services` | The homepage keeps showing the coordinates without the map; the configured provider's policy URL is shown on `/server/privacy` |
 
 ### Threat model & abuse cases
 
@@ -138,7 +139,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 |----------|----------------|
 | Preserve echoip-compatible request and response behavior | Existing echoip integrations continue to work without changes |
 | Treat GeoIP as a deny-only risk signal | GeoIP is approximate and can be bypassed, so it cannot grant access or replace authentication |
-| Show the OpenStreetMap preview directly on the homepage without a separate homepage notice | The map is an expected GeoIP feature; the service and data sent are listed on `/server/privacy`, its map tile is lazy-loaded, and overlay visitors receive the coordinate fallback |
+| Show the configured map preview directly on the homepage without a separate homepage notice | The map is an expected GeoIP feature; the service and data sent are listed on `/server/privacy`, its map tile is lazy-loaded, and overlay visitors receive the coordinate fallback unless proxy mode is enabled |
 | Accept forwarded client addresses only from configured trusted proxies | Untrusted request headers must not let callers impersonate another address |
 | Keep security reports private and support coordinated disclosure | Researchers can report vulnerabilities without publishing sensitive details prematurely |
 

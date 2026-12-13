@@ -14,8 +14,8 @@ import (
 
 func analyticsTestHandler() *PagesHandler {
 	cfg := config.DefaultConfig()
-	cfg.Server.Tracking = config.TrackingConfig{Type: "simple"}
-	cfg.Server.Privacy.Cookies.Analytics.Enabled = true
+	cfg.Tracking = config.TrackingConfig{Type: "simple"}
+	cfg.Privacy.Cookies.AnalyticsEnabled = true
 	cfg.Web.CSP.Enabled = true
 	cfg.Web.CSP.Mode = "enforce"
 	cfg.Web.CSP.ScriptSrcExtra = "https://scripts.simpleanalyticscdn.com"
@@ -103,7 +103,7 @@ func TestGeneratedTrackingEndpointMethodErrorIsTranslated(t *testing.T) {
 
 func TestGeneratedOWATrackingScriptEnablesClickTracking(t *testing.T) {
 	h := analyticsTestHandler()
-	h.Config.Server.Tracking = config.TrackingConfig{
+	h.Config.Tracking = config.TrackingConfig{
 		Type: "owa",
 		ID:   "site-123",
 		URL:  "https://analytics.example",
@@ -131,7 +131,7 @@ func TestAnalyticsTrackingRequiresCSPSourceAndDisablesClearnetOnion(t *testing.T
 		t.Fatal("analytics enabled without a matching enforced script-src source")
 	}
 
-	h.Config.Server.Tracking = config.TrackingConfig{Type: "fathom", ID: "ABCDEFGH"}
+	h.Config.Tracking = config.TrackingConfig{Type: "fathom", ID: "ABCDEFGH"}
 	h.Config.Web.CSP.ScriptSrcExtra = "https://cdn.usefathom.com"
 	h.Trust.OnionAddress = "ipgazeexample.onion"
 	onionRequest := httptest.NewRequest(http.MethodGet, "http://ipgazeexample.onion/", nil)
@@ -142,7 +142,7 @@ func TestAnalyticsTrackingRequiresCSPSourceAndDisablesClearnetOnion(t *testing.T
 
 func TestAnalyticsTrackingDisabledOnOnionEvenForSelfHostedProvider(t *testing.T) {
 	h := analyticsTestHandler()
-	h.Config.Server.Tracking = config.TrackingConfig{Type: "matomo", ID: "1", URL: "http://ipgazeexample.onion/matomo"}
+	h.Config.Tracking = config.TrackingConfig{Type: "matomo", ID: "1", URL: "http://ipgazeexample.onion/matomo"}
 	h.Config.Web.CSP.ScriptSrcExtra = ""
 	h.Trust.OnionAddress = "ipgazeexample.onion"
 	r := httptest.NewRequest(http.MethodGet, "http://ipgazeexample.onion/", nil)

@@ -33,10 +33,15 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	move("server.logging", "server.logs")
 	move("server.logs.access_format", "server.logs.access.format")
 	move("server.scheduler", "scheduler")
+	move("server.tracking", "tracking")
+	move("server.privacy", "privacy")
+	move("server.compliance", "compliance")
+	move("server.third_party", "third_party")
+	changed = flattenLegacyPrivacyKeys(root) || changed
 	changed = migrateLegacySchedules(root) || changed
 	changed = flattenSchedulerTasks(root) || changed
-	move("server.web.cookie_consent.message", "server.privacy.consent.message")
-	move("server.web.cookie_consent.policy_url", "server.privacy.consent.policy.url")
+	move("server.web.cookie_consent.message", "privacy.consent.message")
+	move("server.web.cookie_consent.policy_url", "privacy.consent.policy_url")
 	move("server.trusted_proxies.additional", "proxy.trusted")
 	move("server.trusted_proxies.client_ip_header", "proxy.ip_header")
 	move("server.cache", "cache")
@@ -102,7 +107,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 		remove(key)
 	}
 	for _, key := range []string{
-		"server.branding.theme_color", "server.branding.source_code_url", "server.privacy.content",
+		"server.branding.theme_color", "server.branding.source_code_url", "server.privacy.content", "privacy.content",
 		"server.mcp", "server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window",
 		"server.database.cache.enabled", "server.database.cache.offline_mode",
 		"server.maintenance_mode", "server.i18n.auto_detect", "server.i18n.rtl_languages",
@@ -255,6 +260,22 @@ func migrateLegacySchedules(root *yaml.Node) bool {
 	}
 	removeLegacyNode(root, "server.schedule")
 	return true
+}
+
+func flattenLegacyPrivacyKeys(root *yaml.Node) bool {
+	changed := false
+	for _, field := range []struct{ oldPath, newPath string }{
+		{"privacy.consent.policy.text", "privacy.consent.policy_text"},
+		{"privacy.consent.policy.url", "privacy.consent.policy_url"},
+		{"privacy.consent.policy.version", "privacy.consent.policy_version"},
+		{"privacy.consent.buttons.decline", "privacy.consent.buttons_decline"},
+		{"privacy.consent.buttons.accept", "privacy.consent.buttons_accept"},
+		{"privacy.cookies.preferences.enabled", "privacy.cookies.preferences_enabled"},
+		{"privacy.cookies.analytics.enabled", "privacy.cookies.analytics_enabled"},
+	} {
+		changed = moveLegacyNode(root, field.oldPath, field.newPath) || changed
+	}
+	return changed
 }
 
 func flattenSchedulerTasks(root *yaml.Node) bool {

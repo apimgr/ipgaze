@@ -6366,12 +6366,12 @@ func maintenanceCompliance(args []string, cfg *config.AppConfig, logsDir string,
 	}
 	if logMgr, err := applog.NewManager(logsDir, buildLogConfig(cfg)); err == nil {
 		logMgr.WriteAuditEvent("", "compliance.report_generated", "compliance", "info", "success", "", map[string]any{
-			"standards": cfg.Server.Compliance.EnabledStandards(),
+			"standards": cfg.Compliance.EnabledStandards(),
 		})
 		logMgr.Close()
 	}
 
-	standards := cfg.Server.Compliance.EnabledStandards()
+	standards := cfg.Compliance.EnabledStandards()
 	standardsText := strings.Join(standards, ", ")
 	if len(standards) == 0 {
 		standardsText = i18n.Translate(activeOutputLanguage, "cli.compliance_none")
@@ -6419,13 +6419,13 @@ func maintenanceCompliance(args []string, cfg *config.AppConfig, logsDir string,
 		integrityText = i18n.TranslateFormat(activeOutputLanguage, "cli.compliance_integrity_broken", "file", configuredAuditFilename(cfg), "line", strconv.Itoa(brokenLine))
 	}
 	report := i18n.TranslateFormat(activeOutputLanguage, "cli.compliance_report",
-		"enabled", localizedCLIBoolean(cfg.Server.Compliance.IsEnabled()), "standards", standardsText,
-		"sold", localizedCLIBoolean(cfg.Server.Privacy.Data.Sold),
-		"stored", localizedCLIBoolean(cfg.Server.Privacy.Data.StoredOnServer),
-		"retention", cfg.Server.Privacy.Retention.Period,
-		"export", localizedCLIBoolean(cfg.Server.Privacy.Retention.ExportAvailable),
-		"deletion", localizedCLIBoolean(cfg.Server.Privacy.Retention.DeletionAvailable),
-		"consent", localizedCLIBoolean(cfg.Server.Privacy.Consent.ShowUntilAcknowledged),
+		"enabled", localizedCLIBoolean(cfg.Compliance.IsEnabled()), "standards", standardsText,
+		"sold", localizedCLIBoolean(cfg.Privacy.Data.Sold),
+		"stored", localizedCLIBoolean(cfg.Privacy.Data.StoredOnServer),
+		"retention", cfg.Privacy.Retention.Period,
+		"export", localizedCLIBoolean(cfg.Privacy.Retention.ExportAvailable),
+		"deletion", localizedCLIBoolean(cfg.Privacy.Retention.DeletionAvailable),
+		"consent", localizedCLIBoolean(cfg.Privacy.Consent.ShowUntilAcknowledged),
 		"tls", localizedCLIBoolean(cfg.Server.SSL.Enabled),
 		"letsencrypt", localizedCLIBoolean(cfg.Server.SSL.LetsEncrypt.Enabled),
 		"keyservers", localizedCLIBoolean(len(cfg.Web.Security.Keyservers) > 0), "log_level", effectiveLogLevel(cfg),

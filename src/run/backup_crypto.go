@@ -231,7 +231,7 @@ func resolveBackupEncryptionPassword(cfg *config.AppConfig, _ bool) (string, err
 	if cfg == nil {
 		return "", nil
 	}
-	compliance := cfg.Server.Compliance.IsEnabled()
+	compliance := cfg.Compliance.IsEnabled()
 	configured, err := config.ResolveBackupEncryptionPassword(cfg)
 	if err != nil {
 		return "", err

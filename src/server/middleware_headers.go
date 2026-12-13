@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/apimgr/ipgaze/src/common/httputil"
@@ -31,6 +32,13 @@ func SecurityHeaderConfigFromApp(cfg *config.AppConfig) SecurityHeaderConfig {
 	applyContactCaptchaCSP(&headerCfg, cfg.Server.Pages.Contact.Captcha)
 	applyMiscHeaderConfig(&headerCfg, cfg.Web.Headers)
 	applyNELConfig(&headerCfg, cfg.Web.Headers.NEL)
+	if cfg.ThirdParty.Maps.Enabled {
+		headerCfg.MapsEnabled = true
+		headerCfg.MapProxy = cfg.ThirdParty.Maps.Proxy
+		if parsed, err := url.Parse(strings.ReplaceAll(cfg.ThirdParty.Maps.TileURL, "{z}", "0")); err == nil {
+			headerCfg.MapTileHost = parsed.Hostname()
+		}
+	}
 
 	return headerCfg
 }

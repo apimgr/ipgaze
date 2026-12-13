@@ -72,10 +72,13 @@ type Server struct {
 	DataDir string
 	// ConfigDir is the runtime config directory; used to locate the PGP keypair
 	// at {config_dir}/security/pgp.pub.asc (AI.md PART 11 "GPG Keypair Management").
-	ConfigDir string
-	cache     *Cache
-	gr        geo.Reader
-	ipService *service.IPLookupService
+	ConfigDir        string
+	cache            *Cache
+	mapTileMu        sync.Mutex
+	mapTiles         map[string]cachedMapTile
+	mapTileTransport http.RoundTripper
+	gr               geo.Reader
+	ipService        *service.IPLookupService
 	// ipServiceOnce guards lazy creation of ipService so concurrent first
 	// requests do not race on the pointer write (all Set*/config wiring runs
 	// at startup before any request, so a one-time init is sufficient).
@@ -1054,6 +1057,20 @@ func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appErro
 		"curl -q -LSsf -4 " + shellQuote(pd.BaseURL),
 		s.LookupPort != nil,
 	}
+	if s.config != nil && s.config.ThirdParty.Maps.Enabled && response.CoordinatesAvailable {
+		maps := s.config.ThirdParty.Maps
+		const zoom = 6
+		x, y, _, _ := locationMapTilePosition(response.Latitude, response.Longitude)
+		if maps.Proxy {
+			data.MapTileURL = fmt.Sprintf("/server/maps/tiles/%d/%d/%d", zoom, x, y)
+		} else {
+			data.MapTileURL = strings.NewReplacer("{z}", strconv.Itoa(zoom), "{x}", strconv.Itoa(x), "{y}", strconv.Itoa(y)).Replace(maps.TileURL)
+		}
+		data.MapAttribution = maps.Attribution
+		if maps.Provider == "openstreetmap" {
+			data.MapAttributionURL = "https://www.openstreetmap.org/copyright"
+		}
+	}
 	var body bytes.Buffer
 	if err := t.ExecuteTemplate(&body, "base", &data); err != nil {
 		return internalServerError(err)
@@ -1550,7 +1567,7 @@ func (s *Server) buildHandler() http.Handler {
 	}
 	if s.config != nil {
 		s.PagesHandler.WebUI = &s.config.Web.UI
-		s.PagesHandler.Privacy = &s.config.Server.Privacy
+		s.PagesHandler.Privacy = &s.config.Privacy
 		s.PagesHandler.Config = s.config
 	}
 	s.PagesHandler.TorStatus = s.TorStatus
@@ -2415,9 +2432,6 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 }
 
 func (s *Server) browserReportLogIP(clientIP string) string {
-	if s.config != nil && !s.config.Server.Privacy.HashReportIPs {
-		return clientIP
-	}
 	day := time.Now().UTC().Format("2006-01-02")
 	s.reportIPMu.Lock()
 	defer s.reportIPMu.Unlock()

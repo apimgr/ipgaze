@@ -222,12 +222,12 @@
       <div class="stack">
         {{if $.MapAllowed}}
         <div class="map-preview" data-map-status="loading">
-          <img class="map-tile" data-js-map-tile src="{{locationMapTileURL $.Latitude $.Longitude}}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" width="256" height="256" alt="">
+          <img class="map-tile" data-js-map-tile src="{{$.MapTileURL}}" loading="lazy" referrerpolicy="strict-origin-when-cross-origin" width="256" height="256" alt="">
           <svg class="map-marker-overlay" viewBox="0 0 256 256" aria-hidden="true" focusable="false"><circle cx="{{locationMapX $.Latitude $.Longitude}}" cy="{{locationMapY $.Latitude $.Longitude}}" r="7"/></svg>
         </div>
         <p>{{$.Latitude}}, {{$.Longitude}}</p>
         <p><a href="https://www.openstreetmap.org/?mlat={{ $.Latitude }}&amp;mlon={{ $.Longitude }}#map=10/{{ $.Latitude }}/{{ $.Longitude }}" target="_blank" rel="noopener noreferrer">{{ t $.Lang "index.map_view_larger" }}</a></p>
-        <p><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></p>
+        <p>{{if $.MapAttributionURL}}<a href="{{$.MapAttributionURL}}" target="_blank" rel="noopener noreferrer">{{$.MapAttribution}}</a>{{else}}{{$.MapAttribution}}{{end}}</p>
         {{else}}
         <p>{{$.Latitude}}, {{$.Longitude}}</p>
         {{end}}

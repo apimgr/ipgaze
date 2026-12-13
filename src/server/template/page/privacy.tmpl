@@ -34,19 +34,19 @@
     </div>
   </section>
 
-  <!-- Cookie Policy Section - from server.privacy.cookies -->
+  <!-- Cookie Policy Section - translated descriptions and privacy.cookies settings -->
   <section id="cookies" class="section-card" aria-labelledby="privacy-section-2">
     <h2 id="privacy-section-2">{{t .Lang "privacy.cookie_policy"}}</h2>
 
     <h3>{{t .Lang "privacy.essential_cookies"}}</h3>
-    <p>{{.Privacy.Cookies.Essential.Description}}</p>
+    <p>{{t .Lang "cookie_consent.essential_description"}}</p>
 
     <h3>{{t .Lang "privacy.preference_cookies"}}</h3>
-    <p>{{.Privacy.Cookies.Preferences.Description}}</p>
+    <p>{{t .Lang "cookie_consent.preference_description"}}</p>
 
     <h3>{{t .Lang "privacy.analytics_cookies"}}</h3>
     {{ if .Tracking.Type }}
-    <p>{{.Privacy.GetAnalyticsDescription}}</p>
+    <p>{{t .Lang "cookie_consent.analytics_description"}}</p>
     <p>{{tf .Lang "privacy.uses_analytics" "provider" .Tracking.TypeName}}</p>
     {{ else }}
     <p>{{t .Lang "privacy.no_analytics"}}</p>
@@ -75,7 +75,7 @@
     {{.Privacy.Content.DataSecurity | markdownToHTML}}
   </section>
 
-  <!-- Data Storage - from server.privacy.data -->
+  <!-- Data Storage - from privacy.data -->
   <section id="data-storage" class="section-card" aria-labelledby="privacy-section-6">
     <h2 id="privacy-section-6">{{t .Lang "privacy.data_storage"}}</h2>
     <p><strong>{{t .Lang "privacy.all_data_stored"}}</strong></p>
@@ -96,13 +96,13 @@
     </ul>
   </section>
 
-  <!-- Data Retention - from server.privacy.retention -->
+  <!-- Data Retention - from privacy.retention -->
   <section id="data-retention" class="section-card" aria-labelledby="privacy-section-7">
     <h2 id="privacy-section-7">{{t .Lang "privacy.data_retention"}}</h2>
     <p>{{.Privacy.Retention.Period}}</p>
   </section>
 
-  <!-- Third Parties - from server.privacy.third_party -->
+  <!-- Third Parties - from privacy.third_party -->
   <section id="third-parties" class="section-card" aria-labelledby="privacy-section-8">
     <h2 id="privacy-section-8">{{t .Lang "privacy.third_party_services"}}</h2>
     {{ if .Privacy.ThirdParty.Services }}
@@ -133,7 +133,7 @@
     {{ end }}
   </section>
 
-  <!-- Your Rights - from server.privacy.retention -->
+  <!-- Your Rights - from privacy.retention -->
   <section id="your-rights" class="section-card" aria-labelledby="privacy-section-9">
     <h2 id="privacy-section-9">{{t .Lang "privacy.your_rights"}}</h2>
     <ul>
@@ -152,7 +152,7 @@
     </ul>
   </section>
 
-  <!-- CCPA "Do Not Sell" - ONLY shown when server.privacy.data.sold = true -->
+  <!-- CCPA "Do Not Sell" - ONLY shown when privacy.data.sold = true -->
   {{ if .Privacy.Data.Sold }}
   <section id="ccpa-opt-out" class="section-card" aria-labelledby="privacy-section-10">
     <h2 id="privacy-section-10">{{t .Lang "privacy.ccpa_title"}}</h2>

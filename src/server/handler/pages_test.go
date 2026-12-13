@@ -430,6 +430,7 @@ func TestServerPrivacyHandler(t *testing.T) {
 
 func TestPrivacyResponseDisclosesOpenStreetMap(t *testing.T) {
 	h := newTestPagesHandler()
+	h.Config = config.DefaultConfig()
 	privacy := h.buildPrivacyResponse(newBrowserRequest("/server/privacy"))
 	for _, service := range privacy.ThirdParty.Services {
 		if service.Name == "OpenStreetMap" {
@@ -1650,6 +1651,25 @@ func TestNewPageData_HTTP(t *testing.T) {
 	}
 	if !strings.HasPrefix(data.CanonicalURL, "http://") {
 		t.Errorf("CanonicalURL = %q, want http:// prefix", data.CanonicalURL)
+	}
+}
+
+func TestMapVisibilityRequiresConfigurationAndProxyForOverlay(t *testing.T) {
+	cfg := config.DefaultConfig()
+	h := newTestPagesHandler()
+	h.Config = cfg
+	onionRequest := httptest.NewRequest(http.MethodGet, "http://service.onion/", nil)
+	onionRequest.Host = "service.onion"
+	if h.mapAllowed(onionRequest) {
+		t.Fatal("direct map was allowed for an onion request")
+	}
+	cfg.ThirdParty.Maps.Proxy = true
+	if !h.mapAllowed(onionRequest) {
+		t.Fatal("proxied map was hidden for an onion request")
+	}
+	cfg.ThirdParty.Maps.Enabled = false
+	if h.mapAllowed(onionRequest) {
+		t.Fatal("map was allowed while third_party.maps.enabled is false")
 	}
 }
 

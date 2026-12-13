@@ -93,8 +93,8 @@ func templateFuncMap(assetStamp string) template.FuncMap {
 			}
 			return template.HTML(`<script defer src="/server/tracking.js"></script>`)
 		},
-		// markdownToHTML renders operator-supplied Markdown content blocks
-		// (server.privacy.content.*) to sanitized HTML for privacy.tmpl
+		// markdownToHTML renders built-in Markdown content blocks
+		// (privacy.content.*) to sanitized HTML for privacy.tmpl
 		// (AI.md PART 16 "/server/privacy"). goldmark's default renderer
 		// HTML-escapes raw HTML in the source by default, so this is safe
 		// against operator-authored config content.

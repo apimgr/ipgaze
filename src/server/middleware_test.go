@@ -59,7 +59,8 @@ func TestContactCaptchaCSPAddsOnlySelectedProviderHosts(t *testing.T) {
 }
 
 func TestOpenStreetMapTileSourceIsHomepageOnly(t *testing.T) {
-	middleware := SecurityHeadersMiddleware(DefaultSecurityHeaderConfig(), false, false)
+	cfg := config.DefaultConfig()
+	middleware := SecurityHeadersMiddleware(SecurityHeaderConfigFromApp(cfg), false, false)
 	for _, tt := range []struct {
 		path, host string
 		wantMap    bool

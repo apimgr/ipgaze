@@ -903,14 +903,10 @@ func TestAccessibility(t *testing.T) {
 				pageData := testPageData()
 				pageData.CSRFToken = "test-csrf-token"
 				pageData.Privacy = &config.PrivacyConfig{
-					Data:      config.DataPolicy{StoredOnServer: true, Sold: true},
-					Retention: config.RetentionPolicy{Period: "30 days", ExportAvailable: true, DeletionAvailable: true},
-					Cookies: config.CookieCategories{
-						Essential:   config.CookieCategory{Enabled: true, Description: "Required for site operation."},
-						Preferences: config.CookieCategory{Enabled: true, Description: "Stores visitor preferences."},
-						Analytics:   config.AnalyticsCookie{CookieCategory: config.CookieCategory{Enabled: true, Description: "Usage analytics."}},
-					},
-					ThirdParty: config.ThirdPartyConfig{Services: []config.ThirdPartyService{{Name: "Analytics", Purpose: "Measure usage", DataSent: "Aggregated events", PolicyURL: "https://example.com/privacy"}}},
+					Data:       config.DataPolicy{StoredOnServer: true, Sold: true},
+					Retention:  config.RetentionPolicy{Period: "30 days", ExportAvailable: true, DeletionAvailable: true},
+					Cookies:    config.CookieCategories{PreferencesEnabled: true, AnalyticsEnabled: true},
+					ThirdParty: config.PrivacyThirdPartyConfig{Services: []config.ThirdPartyService{{Name: "Analytics", Purpose: "Measure usage", DataSent: "Aggregated events", PolicyURL: "https://example.com/privacy"}}},
 					Content:    config.PrivacyContent{DataCollection: "Data collection details.", DataUsage: "Data usage details.", DataUsageIfSold: "Data usage details when data is sold.", DataSecurity: "Data security details."},
 				}
 				data = pageData
