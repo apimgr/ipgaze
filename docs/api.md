@@ -206,6 +206,10 @@ degraded, and restart-required return `200`; unhealthy, maintenance, and
 shutting-down return `503`. The public response reports version/build/runtime
 information, enabled features, subsystem checks, and aggregate statistics. It
 includes cached per-database GeoIP and per-list blocklist checks.
+When a degraded configuration condition has no component check, the response
+includes `degraded_reasons` with public-safe identifiers such as
+`server_token_invalid`, `secrets_unreadable`, and `config_conflict`. The health
+page localizes each reason and labels the list with a localized heading.
 Those checks expose only `ok`, `degraded`, or `error` and refresh at least
 every 60 seconds and after a data update. A blocklist source becomes `degraded`
 when its last good copy is older than 72 hours; its last good entries remain
