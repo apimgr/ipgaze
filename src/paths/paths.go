@@ -385,16 +385,22 @@ var testForceNonRoot bool
 // GetFullDirs returns all OS-specific directories based on privileges
 // Uses {org}/{name} structure per PART 4 spec
 func GetFullDirs(projectName string) (configDir, dataDir, logsDir, cacheDir, pidFile, sslDir, securityDir, dbDir, backupDir string) {
+	return getFullDirs(projectName, true)
+}
+
+func getFullDirs(projectName string, applyEnvironment bool) (configDir, dataDir, logsDir, cacheDir, pidFile, sslDir, securityDir, dbDir, backupDir string) {
 	// DATABASE_DIR/BACKUP_DIR are applied whenever directories are resolved,
 	// so runtime consumers use the configured environment overrides.
-	defer func() {
-		if envDB := os.Getenv("DATABASE_DIR"); envDB != "" {
-			dbDir = envDB
-		}
-		if envBackup := os.Getenv("BACKUP_DIR"); envBackup != "" {
-			backupDir = envBackup
-		}
-	}()
+	if applyEnvironment {
+		defer func() {
+			if envDB := os.Getenv("DATABASE_DIR"); envDB != "" {
+				dbDir = envDB
+			}
+			if envBackup := os.Getenv("BACKUP_DIR"); envBackup != "" {
+				backupDir = envBackup
+			}
+		}()
+	}
 
 	// Check for container environment first
 	if !testForceNonContainer && IsRunningInContainer() {
@@ -967,13 +973,18 @@ func GetBackupDir(flagValue string, dataDir string) string {
 	if envValue := os.Getenv("BACKUP_DIR"); envValue != "" {
 		return envValue
 	}
-	// Containers and user mode already resolve the correct backup path through
-	// the normal directory table.
+	return GetDefaultBackupDir(dataDir)
+}
+
+// GetDefaultBackupDir returns the platform backup path without applying
+// BACKUP_DIR, using dataDir for the system-mode fallback when needed.
+func GetDefaultBackupDir(dataDir string) string {
 	if !isElevated() || (!testForceNonContainer && IsRunningInContainer()) {
-		return GetDirectories().Backup
+		_, _, _, _, _, _, _, _, backupDir := getFullDirs(internalName, false)
+		return backupDir
 	}
 	if dataDir == "" {
-		dataDir = GetDirectories().Data
+		_, dataDir, _, _, _, _, _, _, _ = getFullDirs(internalName, false)
 	}
 	return preferSystemBackupDir(runtime.GOOS, internalName, filepath.Join(dataDir, "backup"))
 }

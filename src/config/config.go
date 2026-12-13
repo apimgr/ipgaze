@@ -44,18 +44,20 @@ const brandingDefaultTitle = "ipgaze"
 // AppConfig is the root of server.yml — the sole source of truth for all
 // operator configuration, grouping the server, web, data, cache, GeoIP, and proxy sections.
 type AppConfig struct {
-	Lang            string                          `yaml:"lang,omitempty"`
-	Server          ServerConfig                    `yaml:"server"`
-	Web             WebConfig                       `yaml:"web"`
-	Data            DataConfig                      `yaml:"data"`
-	Log             LogConfig                       `yaml:"log"`
-	Cache           CacheConfig                     `yaml:"cache"`
-	GeoIP           GeoIPConfig                     `yaml:"geoip"`
-	Proxy           TrustedProxiesConfig            `yaml:"proxy"`
-	Output          OutputConfig                    `yaml:"output,omitempty"`
-	sourceLocations map[string]configSourceLocation `yaml:"-"`
-	sourceValues    map[string][]configSourceValue  `yaml:"-"`
-	sourceOverrides map[string]struct{}             `yaml:"-"`
+	Lang                 string                          `yaml:"lang,omitempty"`
+	Server               ServerConfig                    `yaml:"server"`
+	Web                  WebConfig                       `yaml:"web"`
+	Data                 DataConfig                      `yaml:"data"`
+	Log                  LogConfig                       `yaml:"log"`
+	Backup               BackupDirectoryConfig           `yaml:"backup"`
+	Cache                CacheConfig                     `yaml:"cache"`
+	GeoIP                GeoIPConfig                     `yaml:"geoip"`
+	Proxy                TrustedProxiesConfig            `yaml:"proxy"`
+	Output               OutputConfig                    `yaml:"output,omitempty"`
+	sourceLocations      map[string]configSourceLocation `yaml:"-"`
+	sourceValues         map[string][]configSourceValue  `yaml:"-"`
+	sourceOverrides      map[string]struct{}             `yaml:"-"`
+	backupDefaultDataDir string                          `yaml:"-"`
 }
 
 type configSourceLocation struct {
@@ -156,6 +158,11 @@ type DataConfig struct {
 
 // LogConfig contains the log directory selected before logger initialization.
 type LogConfig struct {
+	Dir string `yaml:"dir"`
+}
+
+// BackupDirectoryConfig contains the backup directory selected at startup.
+type BackupDirectoryConfig struct {
 	Dir string `yaml:"dir"`
 }
 
@@ -2435,6 +2442,9 @@ func DefaultConfig() *AppConfig {
 			Presets: map[string][]string{}, ContentRestrictions: map[string][]string{},
 		},
 		Log: LogConfig{Dir: paths.GetDirectories().Logs},
+		Backup: BackupDirectoryConfig{
+			Dir: paths.GetDefaultBackupDir(paths.GetDirectories().Data),
+		},
 		Cache: CacheConfig{
 			Dir:           paths.GetDirectories().Cache,
 			Type:          "memory",
@@ -2812,7 +2822,7 @@ GeoIP fields are returned when their local databases are available. Port checks 
 // LoadConfigFromFile loads and returns configuration from the given YAML path.
 // Creates a default config file at path if it does not exist.
 func LoadConfigFromFile(path string) (*AppConfig, error) {
-	return loadInitialConfigFromFile(path, nil)
+	return loadInitialConfigFromFile(path, nil, "")
 }
 
 // LoadConfigFromFileWithOverrides omits file values shadowed by higher-priority
@@ -2822,10 +2832,20 @@ func LoadConfigFromFileWithOverrides(path string, overridePaths ...string) (*App
 	for _, key := range overridePaths {
 		overrides[key] = struct{}{}
 	}
-	return loadInitialConfigFromFile(path, overrides)
+	return loadInitialConfigFromFile(path, overrides, "")
 }
 
-func loadInitialConfigFromFile(path string, overrides map[string]struct{}) (*AppConfig, error) {
+// LoadConfigFromFileWithOverridesAndBackupDefault applies the resolved data
+// directory when selecting the platform backup fallback.
+func LoadConfigFromFileWithOverridesAndBackupDefault(path, dataDir string, overridePaths ...string) (*AppConfig, error) {
+	overrides := make(map[string]struct{}, len(overridePaths))
+	for _, key := range overridePaths {
+		overrides[key] = struct{}{}
+	}
+	return loadInitialConfigFromFile(path, overrides, dataDir)
+}
+
+func loadInitialConfigFromFile(path string, overrides map[string]struct{}, backupDefaultDataDir string) (*AppConfig, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	configurationMigrationDegraded.Store(false)
@@ -2843,6 +2863,10 @@ func loadInitialConfigFromFile(path string, overrides map[string]struct{}) (*App
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		cfg := DefaultConfig()
+		if backupDefaultDataDir != "" {
+			cfg.backupDefaultDataDir = backupDefaultDataDir
+			cfg.Backup.Dir = paths.GetDefaultBackupDir(backupDefaultDataDir)
+		}
 		seedConnectionEnvironment(cfg)
 		seedFirstRunEnvironment(cfg)
 		if err := validateOperatorSecurityConfig(cfg); err != nil {
@@ -2862,7 +2886,7 @@ func loadInitialConfigFromFile(path string, overrides map[string]struct{}) (*App
 		data = migrateLegacyKeysMode(path, data, true, preserveDNSAliases)
 		migrateLegacyDropInKeys(path, preserveDNSAliases)
 		data = migrateConfiguredSecrets(path, data)
-		cfg, err = parseMergedConfigWithOverrides(path, data, overrides)
+		cfg, err = parseMergedConfigWithOverridesAndBackupDefault(path, data, overrides, backupDefaultDataDir)
 		if err != nil {
 			return nil, err
 		}
@@ -2906,7 +2930,7 @@ func loadInitialConfigFromFile(path string, overrides map[string]struct{}) (*App
 		slog.Warn("configuration directory is read-only; automatic migration skipped for this start", "directory", filepath.Dir(path))
 	}
 
-	cfg, err := parseMergedConfigWithOverrides(path, data, overrides)
+	cfg, err := parseMergedConfigWithOverridesAndBackupDefault(path, data, overrides, backupDefaultDataDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
@@ -3712,7 +3736,8 @@ func validateConfig(cfg *AppConfig) {
 	defer func() { configValidationLocations = nil }()
 	for {
 		configValidationInvalid = make(map[string]struct{})
-		validateConfigValues(cfg)
+		defaults := DefaultConfig()
+		validateConfigValues(cfg, defaults)
 		if len(configValidationInvalid) == 0 || len(cfg.sourceValues) == 0 {
 			break
 		}
@@ -3735,7 +3760,7 @@ func validateConfig(cfg *AppConfig) {
 			} else {
 				delete(cfg.sourceLocations, key)
 			}
-			if err := setConfigStructValue(reflect.ValueOf(cfg).Elem(), key, value, reflect.ValueOf(DefaultConfig()).Elem()); err != nil {
+			if err := setConfigStructValue(reflect.ValueOf(cfg).Elem(), key, value, reflect.ValueOf(defaults).Elem()); err != nil {
 				slog.Error("config: could not apply lower-layer fallback", "key", key, "error", err)
 				continue
 			}
@@ -3788,10 +3813,15 @@ func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
 	}
 }
 
-func validateConfigValues(cfg *AppConfig) {
-	def := DefaultConfig()
+func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 	validateDirectoryConfig("data.dir", &cfg.Data.Dir, def.Data.Dir)
+	backupDefaultDataDir := cfg.Data.Dir
+	if cfg.backupDefaultDataDir != "" {
+		backupDefaultDataDir = cfg.backupDefaultDataDir
+	}
+	def.Backup.Dir = paths.GetDefaultBackupDir(backupDefaultDataDir)
 	validateDirectoryConfig("log.dir", &cfg.Log.Dir, def.Log.Dir)
+	validateDirectoryConfig("backup.dir", &cfg.Backup.Dir, def.Backup.Dir)
 	validateDirectoryConfig("cache.dir", &cfg.Cache.Dir, def.Cache.Dir)
 	if port := strings.TrimSpace(cfg.Server.Port); port != "" && !validServerPortSpec(port) {
 		warnConfigReplaced("server.port", cfg.Server.Port, def.Server.Port)
@@ -7034,6 +7064,9 @@ server:
 log:
   dir: %q
 
+backup:
+  dir: %q
+
 cache:
   dir: %q
   type: "%s"
@@ -7488,6 +7521,7 @@ proxy:
 		cfg.Server.Pages.Contact.Antispam.DuplicateWindowHours,
 		cfg.Server.Pages.Help.MCP,
 		cfg.Log.Dir,
+		cfg.Backup.Dir,
 		cfg.Cache.Dir,
 		cfg.Cache.Type,
 		cfg.Cache.URL,
@@ -7773,6 +7807,11 @@ func PeekDataDir(path string) (string, bool, error) {
 // PeekLogDir reads only log.dir from the base config and ordered drop-ins.
 func PeekLogDir(path string) (string, bool, error) {
 	return peekDirectoryConfig(path, "log")
+}
+
+// PeekBackupDir reads only backup.dir from the base config and ordered drop-ins.
+func PeekBackupDir(path string) (string, bool, error) {
+	return peekDirectoryConfig(path, "backup")
 }
 
 // PeekCacheDir reads only cache.dir from the base config and ordered drop-ins.

@@ -429,6 +429,15 @@ func TestGetBackupDir_EnvWins(t *testing.T) {
 	}
 }
 
+func TestGetDefaultBackupDirIgnoresEnvironment(t *testing.T) {
+	t.Setenv("BACKUP_DIR", "")
+	want := GetDefaultBackupDir("/var/lib/apimgr/ipgaze")
+	t.Setenv("BACKUP_DIR", "/env/backups")
+	if got := GetDefaultBackupDir("/var/lib/apimgr/ipgaze"); got != want {
+		t.Fatalf("GetDefaultBackupDir with BACKUP_DIR = %q, want platform default %q", got, want)
+	}
+}
+
 func TestGetAllDirs_XDGOverride(t *testing.T) {
 	base := newTempProjectDir(t)
 

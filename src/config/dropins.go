@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/apimgr/ipgaze/src/paths"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1297,6 +1298,10 @@ func parseMergedConfig(path string, data []byte) (*AppConfig, error) {
 }
 
 func parseMergedConfigWithOverrides(path string, data []byte, overrides map[string]struct{}) (*AppConfig, error) {
+	return parseMergedConfigWithOverridesAndBackupDefault(path, data, overrides, "")
+}
+
+func parseMergedConfigWithOverridesAndBackupDefault(path string, data []byte, overrides map[string]struct{}, backupDefaultDataDir string) (*AppConfig, error) {
 	merged, winners, lineKeys, locations, sourceValues, err := mergeYAMLForConfigFileWithOverrides(path, data, overrides)
 	if err != nil {
 		return nil, err
@@ -1370,6 +1375,14 @@ func parseMergedConfigWithOverrides(path string, data []byte, overrides map[stri
 		if len(normalized.Content) > 0 {
 			collectConfigLineKeys(normalized.Content[0], "", lineKeys)
 		}
+	}
+	cfg.backupDefaultDataDir = backupDefaultDataDir
+	if _, found := winners["backup.dir"]; !found {
+		defaultDataDir := cfg.Data.Dir
+		if backupDefaultDataDir != "" {
+			defaultDataDir = backupDefaultDataDir
+		}
+		cfg.Backup.Dir = paths.GetDefaultBackupDir(defaultDataDir)
 	}
 	if cfg.Server.Update.CLIMinVersion == "" {
 		cfg.Server.Update.CLIMinVersion = cfg.Server.CLIMinVersion

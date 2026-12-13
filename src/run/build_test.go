@@ -198,6 +198,58 @@ func TestConfiguredDirectoriesUsesDataAndLogDirConfigFallback(t *testing.T) {
 	}
 }
 
+func TestConfiguredDirectoriesUsesBackupDirConfigFallbackAndPrecedence(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "config")
+	want := filepath.Join(root, "configured-backup")
+	if err := os.MkdirAll(configPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configPath, "server.yml"), []byte("backup:\n  dir: "+want+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldRefs := []**string{&configDirFlag, &backupDirFlag, &dataDir, &logDirFlag, &cacheDirFlag, &pidFileFlag}
+	oldValues := make([]*string, len(oldRefs))
+	for index, ref := range oldRefs {
+		oldValues[index] = *ref
+		*ref = new(string)
+	}
+	*configDirFlag = configPath
+	t.Cleanup(func() {
+		for index, ref := range oldRefs {
+			*ref = oldValues[index]
+		}
+	})
+	for _, name := range []string{"CONFIG_DIR", "BACKUP_DIR", "DATA_DIR", "LOG_DIR", "CACHE_DIR", "DATABASE_DIR", "PID_FILE"} {
+		t.Setenv(name, "")
+	}
+
+	dirs, err := configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories: %v", err)
+	}
+	if dirs.Backup != want {
+		t.Fatalf("backup directory = %q, want configured backup.dir %q", dirs.Backup, want)
+	}
+	*backupDirFlag = filepath.Join(root, "flag-backup")
+	dirs, err = configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories with --backup: %v", err)
+	}
+	if dirs.Backup != *backupDirFlag {
+		t.Fatalf("--backup directory = %q, want %q", dirs.Backup, *backupDirFlag)
+	}
+	*backupDirFlag = ""
+	t.Setenv("BACKUP_DIR", filepath.Join(root, "env-backup"))
+	dirs, err = configuredDirectories()
+	if err != nil {
+		t.Fatalf("configuredDirectories with BACKUP_DIR: %v", err)
+	}
+	if dirs.Backup != os.Getenv("BACKUP_DIR") {
+		t.Fatalf("BACKUP_DIR directory = %q, want %q", dirs.Backup, os.Getenv("BACKUP_DIR"))
+	}
+}
+
 func TestShadowedConfigPathsIncludesEnvironmentAndCLIValues(t *testing.T) {
 	oldPort := port
 	port = new(string)
@@ -247,6 +299,22 @@ func TestDataAndLogDirectoryOverridesShadowConfiguredValues(t *testing.T) {
 	shadowed = shadowedConfigPaths()
 	if !containsConfigPath(shadowed, "data.dir") || !containsConfigPath(shadowed, "log.dir") {
 		t.Fatal("directory environment variables did not shadow data.dir and log.dir")
+	}
+}
+
+func TestBackupDirectoryOverridesShadowConfiguredValue(t *testing.T) {
+	oldBackup := backupDirFlag
+	backupDirFlag = new(string)
+	t.Cleanup(func() { backupDirFlag = oldBackup })
+	t.Setenv("BACKUP_DIR", "")
+	*backupDirFlag = "/flag/backup"
+	if !containsConfigPath(shadowedConfigPathsForFlags(map[string]bool{"backup": true}), "backup.dir") {
+		t.Fatal("--backup did not shadow backup.dir")
+	}
+	*backupDirFlag = ""
+	t.Setenv("BACKUP_DIR", "/env/backup")
+	if !containsConfigPath(shadowedConfigPaths(), "backup.dir") {
+		t.Fatal("BACKUP_DIR did not shadow backup.dir")
 	}
 }
 

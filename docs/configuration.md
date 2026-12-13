@@ -252,9 +252,9 @@ exception.
 
 ### Directory Variables
 
-Directory variables apply on every start. For data, log, and cache directories,
+Directory variables apply on every start. For data, log, cache, and backup directories,
 precedence is the matching flag, then environment variable, then the matching
-`data.dir`, `log.dir`, or `cache.dir` key, then the platform default. `config.dir`
+`data.dir`, `log.dir`, `cache.dir`, or `backup.dir` key, then the platform default. `config.dir`
 is not used to locate `server.yml`; `--config` and `CONFIG_DIR` do that.
 
 | Variable | Flag | Description |

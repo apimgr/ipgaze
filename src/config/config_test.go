@@ -1886,6 +1886,70 @@ func TestPeekDataAndLogDirsMergeDropInsAndFallThroughInvalidValues(t *testing.T)
 	}
 }
 
+func TestPeekBackupDirMergesDropInsAndFallsThroughInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("backup:\n  dir: /lower/backup\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, "server.d")
+	if err := os.Mkdir(dropinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-invalid.yml"), []byte("backup:\n  dir: ../escape\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := PeekBackupDir(path); err != nil || !found || got != "/lower/backup" {
+		t.Fatalf("PeekBackupDir after invalid override = (%q, %t, %v), want lower value", got, found, err)
+	}
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-valid.yml"), []byte("backup:\n  dir: /upper/backup\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := PeekBackupDir(path); err != nil || !found || got != "/upper/backup" {
+		t.Fatalf("PeekBackupDir after valid override = (%q, %t, %v), want upper value", got, found, err)
+	}
+}
+
+func TestParseMergedConfigUsesConfiguredDataDirForBackupDefault(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "configured-data")
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	cfg, err := parseMergedConfig(configPath, []byte("data:\n  dir: "+dataDir+"\n"))
+	if err != nil {
+		t.Fatalf("parseMergedConfig: %v", err)
+	}
+	want := paths.GetDefaultBackupDir(dataDir)
+	if cfg.Backup.Dir != want {
+		t.Fatalf("backup.dir default = %q, want %q for data.dir %q", cfg.Backup.Dir, want, dataDir)
+	}
+	cfg, err = parseMergedConfig(configPath, []byte("data:\n  dir: "+dataDir+"\nbackup:\n  dir: ../escape\n"))
+	if err != nil {
+		t.Fatalf("parseMergedConfig with invalid backup.dir: %v", err)
+	}
+	validateConfig(cfg)
+	if cfg.Backup.Dir != want {
+		t.Fatalf("invalid backup.dir fallback = %q, want %q for data.dir %q", cfg.Backup.Dir, want, dataDir)
+	}
+}
+
+func TestParseMergedConfigUsesResolvedDataDirForBackupFallback(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "resolved-data")
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	cfg, err := parseMergedConfigWithOverridesAndBackupDefault(
+		configPath,
+		[]byte("backup:\n  dir: ../escape\n"),
+		map[string]struct{}{"data.dir": {}},
+		dataDir,
+	)
+	if err != nil {
+		t.Fatalf("parseMergedConfigWithOverridesAndBackupDefault: %v", err)
+	}
+	validateConfig(cfg)
+	want := paths.GetDefaultBackupDir(dataDir)
+	if cfg.Backup.Dir != want {
+		t.Fatalf("backup.dir fallback = %q, want %q for resolved data directory %q", cfg.Backup.Dir, want, dataDir)
+	}
+}
+
 func TestLoadConfigInvalidDataAndLogDirsFallBackToLowerLayer(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
@@ -1928,6 +1992,16 @@ func TestValidateConfigDataAndLogDirsFallBackFromInvalidValues(t *testing.T) {
 	validateConfig(cfg)
 	if cfg.Data.Dir != wantData || cfg.Log.Dir != wantLog {
 		t.Fatalf("invalid directory values = (%q, %q), want defaults (%q, %q)", cfg.Data.Dir, cfg.Log.Dir, wantData, wantLog)
+	}
+}
+
+func TestValidateConfigBackupDirFallsBackFromInvalidValue(t *testing.T) {
+	cfg := DefaultConfig()
+	want := cfg.Backup.Dir
+	cfg.Backup.Dir = "../escape"
+	validateConfig(cfg)
+	if cfg.Backup.Dir != want {
+		t.Fatalf("invalid backup.dir = %q, want default %q", cfg.Backup.Dir, want)
 	}
 }
 
@@ -3620,6 +3694,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"    enabled: false\n    # OCI image reference; the layer media type is validated before use\n    source: \"ghcr.io/aquasecurity/trivy-db:2\"",
 		"tor:",
 		"\nlog:\n  dir: \"" + cfg.Log.Dir + "\"",
+		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"",
 		"cache:",
 		"\ncache:\n  dir: \"" + cfg.Cache.Dir + "\"\n  type: \"memory\"",
 		"\ndata:\n  dir: \"" + cfg.Data.Dir + "\"",

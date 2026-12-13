@@ -128,13 +128,14 @@ func BuildConfig() (*Config, error) {
 	if err := checkEarlyPIDFile(filepath.Join(dirs.Config, "server.yml"), dirs.PID, isServerStartupCommand(), runtime.GOOS, paths.IsRunningInContainer()); err != nil {
 		return nil, &ExitCodeError{Code: exGeneral, Err: err}
 	}
-	appConfig, err := config.LoadConfigFromFileWithOverrides(filepath.Join(dirs.Config, "server.yml"), shadowedConfigPaths()...)
+	appConfig, err := config.LoadConfigFromFileWithOverridesAndBackupDefault(filepath.Join(dirs.Config, "server.yml"), dirs.Data, shadowedConfigPaths()...)
 	if err != nil {
 		if !config.IsRecoverableConfigParseError(err) {
 			return nil, fmt.Errorf("load configuration: %w", err)
 		}
 		log.Printf("Warning: ignoring unparseable config %s/server.yml and using defaults: %v", dirs.Config, err)
 		appConfig = config.DefaultConfig()
+		appConfig.Backup.Dir = dirs.Backup
 	}
 	warnMissingAdminEmail(appConfig)
 	return &Config{
@@ -166,6 +167,10 @@ func shadowedConfigPathsForFlags(flagSet map[string]bool) []string {
 	if strings.TrimSpace(os.Getenv("CACHE_DIR")) != "" ||
 		(flagSet["cache"] && cacheDirFlag != nil && strings.TrimSpace(*cacheDirFlag) != "") {
 		paths["cache.dir"] = struct{}{}
+	}
+	if strings.TrimSpace(os.Getenv("BACKUP_DIR")) != "" ||
+		(flagSet["backup"] && backupDirFlag != nil && strings.TrimSpace(*backupDirFlag) != "") {
+		paths["backup.dir"] = struct{}{}
 	}
 	if strings.TrimSpace(os.Getenv("PORT")) != "" || (port != nil && strings.TrimSpace(*port) != "") {
 		paths["server.port"] = struct{}{}
@@ -363,7 +368,20 @@ func configuredDirectories() (paths.Directories, error) {
 			dirs.Logs = configuredLogDir
 		}
 	}
-	dirs.Backup = paths.GetBackupDir(flagValue(backupDirFlag), dirs.Data)
+	backupOverride := selectPath(flagValue(backupDirFlag), "BACKUP_DIR", "")
+	if backupOverride != "" {
+		dirs.Backup = backupOverride
+	} else {
+		configuredBackupDir, found, peekErr := config.PeekBackupDir(filepath.Join(dirs.Config, "server.yml"))
+		if peekErr != nil {
+			return paths.Directories{}, fmt.Errorf("read backup.dir configuration: %w", peekErr)
+		}
+		if found {
+			dirs.Backup = configuredBackupDir
+		} else {
+			dirs.Backup = paths.GetDefaultBackupDir(dirs.Data)
+		}
+	}
 	dirs.PID = resolvePIDFilePath(flagValue(pidFileFlag), dirs.PID)
 	dirs.SSL = filepath.Join(dirs.Config, "ssl")
 	dirs.Security = filepath.Join(dirs.Data, "security")
