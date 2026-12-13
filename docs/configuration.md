@@ -983,7 +983,9 @@ log:
 ```
 
 Remote Loki and syslog delivery are configured under `metrics.loki.*` and
-`log.syslog.*`. Their queues are bounded and delivery is asynchronous. Loki
+`log.syslog.*`. `metrics.loki.debug` and `log.syslog.forward_debug` route debug
+lines to only their named sink; `log.include_debug` enables them for both.
+Their queues are bounded and delivery is asynchronous. Loki
 credentials are not generated except for the pull token protecting the local
 status endpoint; syslog TLS verifies peers by default. Configure referenced
 TLS files under `{config_dir}/ssl/` and keep private keys mode `0600`.
@@ -1221,7 +1223,7 @@ separately in [Migration](#migration), not as current settings.
 | `log.audit.keep` | `none` | none, N, Nd, Nw, Nm |
 | `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
 | `log.audit.include_user_agent` | `true` | Add the User-Agent to audit entries |
-| `log.include_debug` | `false` | Include debug lines in remote log delivery |
+| `log.include_debug` | `false` | Include debug lines in every enabled remote log sink; `log.syslog.forward_debug` and `metrics.loki.debug` can enable one sink independently |
 
 #### `metrics.*`: Metrics and Loki
 
