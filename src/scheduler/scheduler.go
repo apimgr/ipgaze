@@ -106,9 +106,9 @@ func NewScheduler(db *dbstore.Store, cfg SchedulerRunConfig) (*Scheduler, error)
 		loc, err = time.LoadLocation(defaultZone)
 		if err != nil {
 			loc = time.UTC
-			log.Printf("WARN config: invalid server.scheduler.timezone %q; default %q unavailable, using UTC", cfg.Timezone, defaultZone)
+			log.Printf("WARN config: invalid scheduler.timezone %q; default %q unavailable, using UTC", cfg.Timezone, defaultZone)
 		} else {
-			log.Printf("WARN config: invalid server.scheduler.timezone %q; using default %q", cfg.Timezone, defaultZone)
+			log.Printf("WARN config: invalid scheduler.timezone %q; using default %q", cfg.Timezone, defaultZone)
 		}
 	}
 
@@ -355,9 +355,9 @@ func (s *Scheduler) UpdateRunConfig(cfg SchedulerRunConfig) error {
 		location, err = time.LoadLocation(fallback)
 		if err != nil {
 			location = time.UTC
-			log.Printf("WARN config: invalid server.scheduler.timezone %q; default %q unavailable, using UTC", cfg.Timezone, fallback)
+			log.Printf("WARN config: invalid scheduler.timezone %q; default %q unavailable, using UTC", cfg.Timezone, fallback)
 		} else {
-			log.Printf("WARN config: invalid server.scheduler.timezone %q; using default %q", cfg.Timezone, fallback)
+			log.Printf("WARN config: invalid scheduler.timezone %q; using default %q", cfg.Timezone, fallback)
 		}
 	}
 	catchUp := cfg.CatchUpWindow

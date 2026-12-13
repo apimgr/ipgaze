@@ -61,7 +61,7 @@ operator token. `scheduler run` builds the registered task context in the CLI
 process, takes the same persisted lock used by the server, records its result
 in `server.db`, and does not require the server to be running. Required tasks
 cannot be disabled. Task schedules, timezone, and catch-up window are
-configured under `server.scheduler`; see the
+configured under `scheduler`; see the
 [configuration guide](configuration.md#scheduler).
 
 ### Flags

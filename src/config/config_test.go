@@ -376,7 +376,7 @@ func TestComplianceConfig_StandardsDefaultDisabledAndOrdered(t *testing.T) {
 
 func TestDefaultConfig_ScheduleDefaults(t *testing.T) {
 	cfg := DefaultConfig()
-	s := cfg.Server.Schedule
+	s := cfg.Scheduler
 
 	if s.Timezone != "America/New_York" {
 		t.Errorf("Timezone: got %q, want %q", s.Timezone, "America/New_York")
@@ -388,19 +388,58 @@ func TestDefaultConfig_ScheduleDefaults(t *testing.T) {
 
 func TestValidateScheduleOverridesRestoreBuiltInDefaults(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Server.Schedule.Tasks.GeoIPUpdate.Schedule = "@every 5s"
-	cfg.Server.Schedule.Tasks.SSLRenewal.Schedule = "not a schedule"
-	cfg.Server.Schedule.Tasks.BlocklistUpdate.Schedule = "@hourly"
+	cfg.Scheduler.GeoIPUpdate.Schedule = "@every 5s"
+	cfg.Scheduler.SSLRenewal.Schedule = "not a schedule"
+	cfg.Scheduler.BlocklistUpdate.Schedule = "@hourly"
 	validateConfig(cfg)
 
-	if got := cfg.Server.Schedule.Tasks.GeoIPUpdate.Schedule; got != "" {
+	if got := cfg.Scheduler.GeoIPUpdate.Schedule; got != "" {
 		t.Errorf("invalid @every override = %q, want empty built-in fallback", got)
 	}
-	if got := cfg.Server.Schedule.Tasks.SSLRenewal.Schedule; got != "" {
+	if got := cfg.Scheduler.SSLRenewal.Schedule; got != "" {
 		t.Errorf("invalid cron override = %q, want empty built-in fallback", got)
 	}
-	if got := cfg.Server.Schedule.Tasks.BlocklistUpdate.Schedule; got != "@hourly" {
+	if got := cfg.Scheduler.BlocklistUpdate.Schedule; got != "@hourly" {
 		t.Errorf("valid schedule override = %q, want @hourly", got)
+	}
+}
+
+func TestParseMergedConfigNormalizesBooleanAliasesInScheduler(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	cfg, err := parseMergedConfig(configPath, []byte("scheduler:\n  geoip_update:\n    enabled: off\n  blocklist_update:\n    enabled: oui\n"))
+	if err != nil {
+		t.Fatalf("parseMergedConfig: %v", err)
+	}
+	if cfg.Scheduler.GeoIPUpdate.Enabled == nil || *cfg.Scheduler.GeoIPUpdate.Enabled {
+		t.Fatalf("scheduler.geoip_update.enabled = %v, want false", cfg.Scheduler.GeoIPUpdate.Enabled)
+	}
+	if cfg.Scheduler.BlocklistUpdate.Enabled == nil || !*cfg.Scheduler.BlocklistUpdate.Enabled {
+		t.Fatalf("scheduler.blocklist_update.enabled = %v, want true", cfg.Scheduler.BlocklistUpdate.Enabled)
+	}
+}
+
+func TestValidateScheduleOverridesIgnoresUndocumentedTaskKeys(t *testing.T) {
+	cfg := DefaultConfig()
+	enabled := true
+	disabled := false
+	retry := true
+	cfg.Scheduler.DatabaseCheck.Enabled = &enabled
+	cfg.Scheduler.SSLRenewal.RetryOnFail = &retry
+	cfg.Scheduler.SSLRenewal.RetryDelay = "5m"
+	cfg.Scheduler.SSLRenewal.Enabled = &disabled
+	cfg.Scheduler.GeoIPUpdate.Enabled = &disabled
+	validateScheduleOverrides(&cfg.Scheduler.ScheduleTasksConfig)
+	if cfg.Scheduler.DatabaseCheck.Enabled != nil {
+		t.Error("database_check.enabled is not a documented scheduler key")
+	}
+	if cfg.Scheduler.SSLRenewal.RetryOnFail != nil || cfg.Scheduler.SSLRenewal.RetryDelay != "" {
+		t.Error("ssl_renewal retry settings are not documented scheduler keys")
+	}
+	if cfg.Scheduler.SSLRenewal.Enabled == nil || !*cfg.Scheduler.SSLRenewal.Enabled {
+		t.Error("required ssl_renewal task cannot be disabled")
+	}
+	if cfg.Scheduler.GeoIPUpdate.Enabled == nil || *cfg.Scheduler.GeoIPUpdate.Enabled {
+		t.Error("skippable geoip_update task should retain the disabled override")
 	}
 }
 
@@ -3954,7 +3993,8 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 		{CIDR: "10.0.0.0/8", Description: "internal net"},
 	}
 	enabled := false
-	original.Server.Schedule.Tasks.SSLRenewal = TaskScheduleConfig{Schedule: "0 0 * * *", Enabled: &enabled}
+	original.Scheduler.SSLRenewal = TaskScheduleConfig{Schedule: "0 0 * * *"}
+	original.Scheduler.BackupHourly = TaskScheduleConfig{Schedule: "@every 2h", Enabled: &enabled}
 	original.Limit.Read.Requests = 42
 	original.Limit.MaxBodySize = "5MB"
 	original.Limit.MaxActiveRequests = OptionalInt{Present: true, Value: 128}
@@ -4031,6 +4071,12 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if strings.Contains(yamlContent, "must-not-be-written") {
 		t.Error("generated config exposed the SMTP password")
 	}
+	if !strings.Contains(yamlContent, "\nscheduler:\n  timezone:") || !strings.Contains(yamlContent, "\n  ssl_renewal:\n    schedule: \"0 0 * * *\"") {
+		t.Error("generated config did not emit flattened root scheduler settings")
+	}
+	if strings.Contains(yamlContent, "server:\n  scheduler:") || strings.Contains(yamlContent, "    tasks:\n") {
+		t.Error("generated config retained the legacy nested scheduler layout")
+	}
 	if loaded.Server.Database.Driver != "libsql" || loaded.Server.Database.URL != "libsql://example.turso.io" || loaded.Server.Database.Token != "db-token-abc123" {
 		t.Errorf("Round-trip Database: got %+v", loaded.Server.Database)
 	}
@@ -4040,8 +4086,11 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if len(loaded.Server.Security.Allowlist) != 2 || loaded.Server.Security.Allowlist[0].CIDR != "127.0.0.1/32" || loaded.Server.Security.Allowlist[1].Description != "internal net" {
 		t.Errorf("Round-trip Allowlist: got %+v", loaded.Server.Security.Allowlist)
 	}
-	if loaded.Server.Schedule.Tasks.SSLRenewal.Schedule != "0 0 * * *" || loaded.Server.Schedule.Tasks.SSLRenewal.Enabled == nil || *loaded.Server.Schedule.Tasks.SSLRenewal.Enabled != false {
-		t.Errorf("Round-trip Schedule.Tasks.SSLRenewal: got %+v", loaded.Server.Schedule.Tasks.SSLRenewal)
+	if loaded.Scheduler.SSLRenewal.Schedule != "0 0 * * *" {
+		t.Errorf("Round-trip Scheduler.SSLRenewal: got %+v", loaded.Scheduler.SSLRenewal)
+	}
+	if loaded.Scheduler.BackupHourly.Schedule != "@every 2h" || loaded.Scheduler.BackupHourly.Enabled == nil || *loaded.Scheduler.BackupHourly.Enabled {
+		t.Errorf("Round-trip Scheduler.BackupHourly: got %+v", loaded.Scheduler.BackupHourly)
 	}
 	if loaded.Limit.Read.Requests != 42 {
 		t.Errorf("Round-trip RateLimit.Read.Requests: got %d, want 42", loaded.Limit.Read.Requests)

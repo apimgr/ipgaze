@@ -57,7 +57,7 @@ func handleSchedulerMaintenanceWithScheduler(args []string, configDir, logsDir, 
 	}()
 	stateScheduler := taskScheduler
 	if stateScheduler == nil {
-		stateScheduler, err = scheduler.NewScheduler(dbConn, schedulerConfigFromConfig(cfg.Server.Schedule))
+		stateScheduler, err = scheduler.NewScheduler(dbConn, schedulerConfigFromConfig(cfg.Scheduler))
 		if err != nil {
 			fmt.Println(schedulerCLIError(lang, "initialize", err))
 			os.Exit(exIoErr)
@@ -387,7 +387,7 @@ func waitSchedulerCLIRun(dbConn *db.Store, id string, previousHistoryID int64) (
 }
 
 func writeSchedulerEnabled(configDir, taskID string, enabled bool) error {
-	key := "server.scheduler.tasks." + taskID + ".enabled"
+	key := "scheduler." + taskID + ".enabled"
 	return config.SetBooleanConfigValue(configDir, key, enabled)
 }
 

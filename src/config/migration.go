@@ -32,11 +32,9 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	changed = migrateLegacyDatabase(root) || changed
 	move("server.logging", "server.logs")
 	move("server.logs.access_format", "server.logs.access.format")
+	move("server.scheduler", "scheduler")
 	changed = migrateLegacySchedules(root) || changed
-	remove("server.scheduler.enabled")
-	if node := findConfigNode(root, "server.scheduler.geoip_update"); node != nil && node.Kind == yaml.ScalarNode {
-		remove("server.scheduler.geoip_update")
-	}
+	changed = flattenSchedulerTasks(root) || changed
 	move("server.web.cookie_consent.message", "server.privacy.consent.message")
 	move("server.web.cookie_consent.policy_url", "server.privacy.consent.policy.url")
 	move("server.trusted_proxies.additional", "proxy.trusted")
@@ -103,7 +101,6 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	} {
 		remove(key)
 	}
-	changed = pruneSchedulerTaskKeys(root) || changed
 	for _, key := range []string{
 		"server.branding.theme_color", "server.branding.source_code_url", "server.privacy.content",
 		"server.mcp", "server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window",
@@ -213,15 +210,6 @@ func migrateLegacySchedules(root *yaml.Node) bool {
 	if legacy == nil {
 		return false
 	}
-	knownIDs := map[string]bool{
-		"ssl_renewal": true, "geoip_update": true, "blocklist_update": true,
-		"security_cleanup": true, "keyserver_retry": true, "token_cleanup": true,
-		"ip_block_cleanup": true, "threat_update": true, "cve_update": true,
-		"update_check": true, "log_rotation": true, "backup_daily": true,
-		"backup_hourly": true, "disk_check": true, "database_check": true,
-		"healthcheck_self": true, "tor_health": true, "i2p_health": true,
-		"public_ip_refresh": true, "health_dataset_refresh": true,
-	}
 	if legacy.Kind != yaml.MappingNode {
 		log.Printf("config: legacy server.schedule is not a mapping; preserving it in server.yml.bak")
 		removeLegacyNode(root, "server.schedule")
@@ -230,21 +218,21 @@ func migrateLegacySchedules(root *yaml.Node) bool {
 	warned := false
 	for index := 0; index+1 < len(legacy.Content); index += 2 {
 		id, schedule := legacy.Content[index].Value, legacy.Content[index+1]
-		if !knownIDs[id] || schedule.Kind != yaml.ScalarNode || schedule.Tag != "!!str" {
+		if !isKnownSchedulerTask(id) || schedule.Kind != yaml.ScalarNode || schedule.Tag != "!!str" {
 			if !warned {
 				log.Printf("config: unknown or malformed legacy server.schedule entries are preserved in server.yml.bak")
 				warned = true
 			}
 			continue
 		}
-		tasks := findConfigNode(root, "server.scheduler.tasks")
+		tasks := findConfigNode(root, "scheduler")
 		if tasks == nil {
-			setConfigNode(root, "server.scheduler.tasks", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
-			tasks = findConfigNode(root, "server.scheduler.tasks")
+			setConfigNode(root, "scheduler", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
+			tasks = findConfigNode(root, "scheduler")
 		}
 		if tasks.Kind != yaml.MappingNode {
 			if !warned {
-				log.Printf("config: legacy server.schedule entries are preserved in server.yml.bak because server.scheduler.tasks is malformed")
+				log.Printf("config: legacy server.schedule entries are preserved in server.yml.bak because scheduler is malformed")
 				warned = true
 			}
 			continue
@@ -266,6 +254,92 @@ func migrateLegacySchedules(root *yaml.Node) bool {
 		}
 	}
 	removeLegacyNode(root, "server.schedule")
+	return true
+}
+
+func flattenSchedulerTasks(root *yaml.Node) bool {
+	tasks := findConfigNode(root, "scheduler.tasks")
+	if tasks == nil {
+		return false
+	}
+	if tasks.Kind != yaml.MappingNode {
+		log.Printf("config: malformed legacy scheduler.tasks is removed and preserved in the migration backup")
+		removeLegacyNode(root, "scheduler.tasks")
+		return true
+	}
+	warned := false
+	for index := 0; index+1 < len(tasks.Content); index += 2 {
+		id, task := tasks.Content[index].Value, tasks.Content[index+1]
+		if !isKnownSchedulerTask(id) || task.Kind != yaml.MappingNode {
+			if !warned {
+				log.Printf("config: unknown or malformed legacy scheduler tasks are removed and preserved in the migration backup")
+				warned = true
+			}
+			continue
+		}
+		pruneLegacySchedulerTaskKeys(task)
+		if isDefaultLegacySchedulerTask(id, task) {
+			continue
+		}
+		if findConfigNode(root, "scheduler."+id) == nil {
+			setConfigNode(root, "scheduler."+id, cloneYAMLNode(task))
+		} else if existing := findConfigNode(root, "scheduler."+id); existing.Kind == yaml.MappingNode && task.Kind == yaml.MappingNode {
+			mergeMissingConfigNodes(existing, task)
+		}
+	}
+	removeLegacyNode(root, "scheduler.tasks")
+	return true
+}
+
+func pruneLegacySchedulerTaskKeys(task *yaml.Node) {
+	warned := false
+	for index := len(task.Content) - 2; index >= 0; index -= 2 {
+		switch task.Content[index].Value {
+		case "enabled", "schedule", "retry_on_fail", "retry_delay", "timeout":
+		default:
+			if !warned {
+				log.Printf("config: unknown legacy scheduler task keys are removed and preserved in the migration backup")
+				warned = true
+			}
+			task.Content = append(task.Content[:index], task.Content[index+2:]...)
+		}
+	}
+}
+
+func isDefaultLegacySchedulerTask(id string, task *yaml.Node) bool {
+	defaults := map[string]map[string]string{
+		"ssl_renewal":            {"enabled": "true", "schedule": "0 3 * * *", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"geoip_update":           {"enabled": "true", "schedule": "0 3 * * 0", "retry_on_fail": "true", "retry_delay": "1h", "timeout": "1h"},
+		"blocklist_update":       {"enabled": "true", "schedule": "0 4 * * *", "retry_on_fail": "true", "retry_delay": "1h", "timeout": "1h"},
+		"security_cleanup":       {"enabled": "true", "schedule": "30 3 * * *", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"keyserver_retry":        {"enabled": "true", "schedule": "@every 15m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"token_cleanup":          {"enabled": "true", "schedule": "@every 15m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"ip_block_cleanup":       {"enabled": "true", "schedule": "@every 1m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"threat_update":          {"enabled": "true", "schedule": "30 4 * * *", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"cve_update":             {"enabled": "true", "schedule": "0 5 * * *", "retry_on_fail": "true", "retry_delay": "5m", "timeout": "1h"},
+		"update_check":           {"enabled": "true", "schedule": "0 6 * * *", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"log_rotation":           {"enabled": "true", "schedule": "0 0 * * *", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"backup_daily":           {"enabled": "true", "schedule": "0 2 * * *", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"backup_hourly":          {"enabled": "false", "schedule": "@hourly", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"disk_check":             {"enabled": "true", "schedule": "@every 5m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"database_check":         {"enabled": "true", "schedule": "@every 1m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"healthcheck_self":       {"enabled": "true", "schedule": "@every 5m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"health_probe":           {"enabled": "true", "schedule": "@every 30s", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"tor_health":             {"enabled": "true", "schedule": "@every 10m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"i2p_health":             {"enabled": "true", "schedule": "@every 10m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"public_ip_refresh":      {"enabled": "true", "schedule": "@every 12h", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+		"health_dataset_refresh": {"enabled": "true", "schedule": "@every 1m", "retry_on_fail": "false", "retry_delay": "5m", "timeout": "1h"},
+	}
+	known, ok := defaults[id]
+	if !ok {
+		return false
+	}
+	for index := 0; index+1 < len(task.Content); index += 2 {
+		key, value := task.Content[index].Value, task.Content[index+1]
+		if value.Kind != yaml.ScalarNode || value.Value != known[key] {
+			return false
+		}
+	}
 	return true
 }
 
@@ -299,60 +373,13 @@ func migrateLegacyDatabase(root *yaml.Node) bool {
 	return true
 }
 
-func pruneSchedulerTaskKeys(root *yaml.Node) bool {
-	tasks := findConfigNode(root, "server.scheduler.tasks")
-	if tasks == nil || tasks.Kind != yaml.MappingNode {
+func isKnownSchedulerTask(name string) bool {
+	switch name {
+	case "ssl_renewal", "geoip_update", "blocklist_update", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup", "threat_update", "cve_update", "update_check", "log_rotation", "backup_daily", "backup_hourly", "disk_check", "database_check", "healthcheck_self", "health_probe", "tor_health", "i2p_health", "public_ip_refresh", "health_dataset_refresh":
+		return true
+	default:
 		return false
 	}
-	changed := false
-	for i := 0; i+1 < len(tasks.Content); i += 2 {
-		name, task := tasks.Content[i].Value, tasks.Content[i+1]
-		if task.Kind != yaml.MappingNode {
-			tasks.Content = append(tasks.Content[:i], tasks.Content[i+2:]...)
-			changed = true
-			i -= 2
-			continue
-		}
-		for j := len(task.Content) - 2; j >= 0; j -= 2 {
-			key := task.Content[j].Value
-			allowed := key == "enabled" || key == "schedule" || key == "retry_on_fail" || key == "retry_delay" || key == "timeout"
-			if !allowed {
-				task.Content = append(task.Content[:j], task.Content[j+2:]...)
-				changed = true
-			}
-		}
-		if isDefaultSchedulerTask(name, task) {
-			tasks.Content = append(tasks.Content[:i], tasks.Content[i+2:]...)
-			changed = true
-			i -= 2
-		}
-	}
-	return changed
-}
-
-func isDefaultSchedulerTask(name string, task *yaml.Node) bool {
-	defaults := map[string]map[string]string{
-		"geoip_update":     {"enabled": "true", "schedule": "0 3 * * 0", "retry_on_fail": "true", "retry_delay": "1h"},
-		"blocklist_update": {"enabled": "true", "schedule": "0 4 * * *", "retry_on_fail": "true", "retry_delay": "1h"},
-		"cve_update":       {"enabled": "true", "schedule": "0 5 * * *", "retry_on_fail": "true", "retry_delay": "1h"},
-		"log_rotation":     {"enabled": "true", "schedule": "0 0 * * *"},
-		"token_cleanup":    {"enabled": "true", "schedule": "*/15 * * * *"},
-		"backup":           {"enabled": "true", "schedule": "0 2 * * *", "retention": "5"},
-		"ssl_renewal":      {"enabled": "true", "schedule": "0 3 * * *"},
-		"health_check":     {"enabled": "true", "schedule": "*/5 * * * *"},
-		"tor_health":       {"enabled": "true", "schedule": "*/10 * * * *"},
-	}
-	known, ok := defaults[name]
-	if !ok {
-		return false
-	}
-	for i := 0; i+1 < len(task.Content); i += 2 {
-		key, value := task.Content[i].Value, task.Content[i+1]
-		if known[key] == "" || value.Value != known[key] {
-			return false
-		}
-	}
-	return true
 }
 
 func pruneEmptyConfigMaps(node *yaml.Node) {

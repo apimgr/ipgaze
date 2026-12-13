@@ -162,8 +162,8 @@ web:
 		t.Fatalf("parse migrated config: %v", err)
 	}
 	root := document.Content[0]
-	if findConfigNode(root, "server.scheduler.enabled") != nil {
-		t.Fatal("retired server.scheduler.enabled key was retained")
+	if got := findConfigNode(root, "scheduler.enabled"); got == nil || got.Value != "false" {
+		t.Fatalf("unrecognized scheduler.enabled key was not retained: %v", got)
 	}
 	for _, test := range []struct {
 		path string
@@ -174,7 +174,7 @@ web:
 		{"server.logs.access.filename", "access.log"},
 		{"server.logs.access.rotate", "daily"},
 		{"server.logs.access.keep", "7"},
-		{"server.scheduler.tasks.geoip_update.schedule", "weekly"},
+		{"scheduler.geoip_update.schedule", "weekly"},
 		{"web.cors", "https://old.example"},
 		{"server.privacy.consent.message", "old consent"},
 		{"server.privacy.consent.policy.url", "https://example.com/privacy"},
@@ -340,7 +340,10 @@ func TestMigrateLegacyKeysPreservesUnchangedSourceBytes(t *testing.T) {
 
 func TestMigrateLegacyScheduleKeepsCanonicalTaskAndFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
-	original := []byte(`server:
+	original := []byte(`scheduler:
+  geoip_update:
+    schedule: canonical
+server:
   schedule:
     geoip_update: weekly
     unknown_task: hourly
@@ -361,9 +364,9 @@ func TestMigrateLegacyScheduleKeepsCanonicalTaskAndFields(t *testing.T) {
 	}
 	root := document.Content[0]
 	for key, want := range map[string]string{
-		"server.scheduler.tasks.geoip_update.enabled":     "false",
-		"server.scheduler.tasks.geoip_update.schedule":    "daily",
-		"server.scheduler.tasks.geoip_update.retry_delay": "5m",
+		"scheduler.geoip_update.enabled":     "false",
+		"scheduler.geoip_update.schedule":    "canonical",
+		"scheduler.geoip_update.retry_delay": "5m",
 	} {
 		if got := findConfigNode(root, key); got == nil || got.Value != want {
 			t.Errorf("%s = %v, want %q", key, got, want)
@@ -530,27 +533,33 @@ func TestMigrateLegacyKeysPrimaryColorAndHTTPSWithoutPrimaryPort(t *testing.T) {
 	}
 }
 
-func TestMigrateLegacyKeysPrunesSchedulerTaskKeys(t *testing.T) {
+func TestMigrateLegacyKeysFlattensAndCleansLegacySchedulerTasks(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
 	content := []byte(`server:
   scheduler:
     tasks:
-      backup:
+      backup_daily:
         enabled: true
         schedule: "0 2 * * *"
         retry_on_fail: true
         retry_delay: 30s
+        timeout: 2h
         retention: 7
         obsolete: true
       geoip_update:
         enabled: true
         schedule: weekly
+        retry_on_fail: true
+        retry_delay: 30s
         retention: 3
       blocklist_update:
         enabled: true
         schedule: "0 4 * * *"
         retry_on_fail: true
         retry_delay: 1h
+      unknown_task:
+        schedule: "@daily"
+      malformed_task: false
 `)
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
@@ -562,27 +571,38 @@ func TestMigrateLegacyKeysPrunesSchedulerTaskKeys(t *testing.T) {
 	}
 	root := document.Content[0]
 	for path, want := range map[string]string{
-		"server.scheduler.tasks.backup.retry_on_fail":  "true",
-		"server.scheduler.tasks.backup.retry_delay":    "30s",
-		"server.scheduler.tasks.geoip_update.schedule": "weekly",
+		"scheduler.backup_daily.retry_on_fail": "true",
+		"scheduler.backup_daily.retry_delay":   "30s",
+		"scheduler.backup_daily.timeout":       "2h",
+		"scheduler.geoip_update.retry_on_fail": "true",
+		"scheduler.geoip_update.retry_delay":   "30s",
+		"scheduler.geoip_update.schedule":      "weekly",
 	} {
 		if got := findConfigNode(root, path); got == nil || got.Value != want {
 			t.Errorf("%s = %v, want %q", path, got, want)
 		}
 	}
+	if findConfigNode(root, "scheduler.tasks") != nil || findConfigNode(root, "server.scheduler") != nil {
+		t.Error("legacy nested scheduler layout was retained")
+	}
+	if findConfigNode(root, "scheduler.blocklist_update") != nil {
+		t.Error("default blocklist_update settings were retained")
+	}
+	if findConfigNode(root, "scheduler.unknown_task") != nil || findConfigNode(root, "scheduler.malformed_task") != nil {
+		t.Error("unknown or malformed legacy scheduler task was retained")
+	}
 	for _, path := range []string{
-		"server.scheduler.tasks.backup.obsolete", "server.scheduler.tasks.backup.retention", "server.scheduler.tasks.geoip_update.retention",
-		"server.scheduler.tasks.blocklist_update",
+		"scheduler.backup_daily.retention", "scheduler.backup_daily.obsolete", "scheduler.geoip_update.retention",
 	} {
 		if findConfigNode(root, path) != nil {
-			t.Errorf("obsolete scheduler key %s was retained", path)
+			t.Errorf("unsupported legacy scheduler key %s was retained", path)
 		}
 	}
 	backup, err := os.ReadFile(path + ".bak")
 	if err != nil {
 		t.Fatalf("read migration backup: %v", err)
 	}
-	if !strings.Contains(string(backup), "retention: 7") {
-		t.Fatal("legacy scheduler retention was not preserved in the migration backup")
+	if !strings.Contains(string(backup), "retention: 7") || !strings.Contains(string(backup), "unknown_task:") || !strings.Contains(string(backup), "malformed_task: false") {
+		t.Fatal("removed legacy scheduler entries were not preserved in the migration backup")
 	}
 }

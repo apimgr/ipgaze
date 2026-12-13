@@ -1448,29 +1448,38 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	}
 	sslTask := &scheduler.Task{ID: "ssl_renewal", Name: "SSL Renewal", Schedule: "0 3 * * *", Enabled: true, Fn: func() error { return nil }}
 	hourlyTask := &scheduler.Task{ID: "backup_hourly", Name: "Hourly Backup", Schedule: "@hourly", Skippable: true, Fn: func() error { return nil }}
+	geoIPTask := &scheduler.Task{ID: "geoip_update", Name: "GeoIP Update", Schedule: "0 3 * * 0", Enabled: true, Skippable: true, Fn: func() error { return nil }}
 	if err := sched.AddTask(sslTask); err != nil {
 		t.Fatalf("AddTask ssl_renewal: %v", err)
 	}
 	if err := sched.AddTask(hourlyTask); err != nil {
 		t.Fatalf("AddTask backup_hourly: %v", err)
 	}
+	if err := sched.AddTask(geoIPTask); err != nil {
+		t.Fatalf("AddTask geoip_update: %v", err)
+	}
 	sslEnabled := false
 	sslRetry := true
 	hourlyEnabled := true
+	geoIPEnabled := false
 	cfg := config.DefaultConfig()
-	cfg.Server.Schedule.Tasks.SSLRenewal = config.TaskScheduleConfig{
+	cfg.Scheduler.SSLRenewal = config.TaskScheduleConfig{
 		Schedule: "@every 45m", Enabled: &sslEnabled, RetryOnFail: &sslRetry, RetryDelay: "7m", Timeout: "2h",
 	}
-	cfg.Server.Schedule.Tasks.BackupHourly = config.TaskScheduleConfig{Schedule: "@every 2h", Enabled: &hourlyEnabled}
-	if err := configureSchedulerTasks(sched, cfg.Server.Schedule.Tasks); err != nil {
+	cfg.Scheduler.BackupHourly = config.TaskScheduleConfig{Schedule: "@every 2h", Enabled: &hourlyEnabled}
+	cfg.Scheduler.GeoIPUpdate = config.TaskScheduleConfig{Enabled: &geoIPEnabled}
+	if err := configureSchedulerTasks(sched, cfg.Scheduler.ScheduleTasksConfig); err != nil {
 		t.Fatalf("configureSchedulerTasks with overrides: %v", err)
 	}
 	states := sched.Status()
-	if state := states["ssl_renewal"]; state.Schedule != "@every 45m" || state.Enabled {
-		t.Fatalf("SSL renewal state = %+v, want custom disabled schedule", state)
+	if state := states["ssl_renewal"]; state.Schedule != "@every 45m" || !state.Enabled || sslTask.Timeout != 2*time.Hour {
+		t.Fatalf("SSL renewal state = %+v with timeout %s, want custom schedule, required enabled state, and 2h timeout", state, sslTask.Timeout)
 	}
 	if state := states["backup_hourly"]; state.Schedule != "@every 2h" || !state.Enabled {
 		t.Fatalf("hourly backup state = %+v, want custom enabled schedule", state)
+	}
+	if state := states["geoip_update"]; state.Enabled {
+		t.Fatalf("GeoIP update state = %+v, want disabled skippable task", state)
 	}
 
 	if err := configureSchedulerTasks(sched, config.ScheduleTasksConfig{}); err != nil {
@@ -1482,6 +1491,9 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	}
 	if state := states["backup_hourly"]; state.Schedule != "@hourly" || state.Enabled {
 		t.Fatalf("hourly backup after reset = %+v, want built-in disabled default", state)
+	}
+	if state := states["geoip_update"]; state.Schedule != "0 3 * * 0" || !state.Enabled {
+		t.Fatalf("GeoIP update after reset = %+v, want built-in enabled default", state)
 	}
 }
 

@@ -336,28 +336,28 @@ persisted port; otherwise, the configured port is used.
 
 The built-in scheduler is always active while the server runs. Task state and
 run history persist in `server.db`. Configure the scheduler timezone, startup
-catch-up window, and individual task schedules under `server.scheduler`:
+catch-up window, and individual task schedules under `scheduler`:
 
 ```yaml
-server:
-  scheduler:
-    timezone: America/New_York
-    catch_up_window: 1h
-    tasks:
-      backup_hourly:
-        enabled: false
-        schedule: "@hourly"
-      blocklist_update:
-        schedule: "0 4 * * *"
-        retry_on_fail: true
-        retry_delay: 1h
-        timeout: 1h
+scheduler:
+  timezone: America/New_York
+  catch_up_window: 1h
+  backup_hourly:
+    enabled: false
+    schedule: "@hourly"
+  blocklist_update:
+    schedule: "0 4 * * *"
+    retry_on_fail: true
+    retry_delay: 1h
 ```
 
 Schedules accept five-field cron expressions, `@hourly`, `@daily`, `@weekly`,
-`@monthly`, and `@every` durations of at least 10 seconds. Per-task keys are
-`enabled`, `schedule`, `retry_on_fail`, `retry_delay`, and `timeout`. Tasks
-marked required in the built-in task list cannot be disabled. The
+`@monthly`, and `@every` durations of at least 10 seconds. `geoip_update`,
+`blocklist_update`, and `cve_update` accept `enabled`, `schedule`,
+`retry_on_fail`, and `retry_delay`; other listed tasks accept `enabled` and
+`schedule`, except `database_check` and `disk_check`, which accept only
+`schedule`. All configured tasks accept `timeout` (default `1h`). Tasks marked
+required in the built-in task list cannot be disabled. The
 `--maintenance scheduler` commands inspect task state and history, run enabled
 tasks, or change eligible task settings; see the [CLI reference](cli.md).
 

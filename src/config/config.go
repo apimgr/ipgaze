@@ -2,12 +2,12 @@ package config
 
 import (
 	"bytes"
-	"errors"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -43,7 +43,7 @@ import (
 const brandingDefaultTitle = "ipgaze"
 
 // AppConfig is the root of server.yml — the sole source of truth for all
-// operator configuration, grouping the server, web, data, cache, GeoIP, and proxy sections.
+// operator configuration, grouping server, web, scheduler, data, cache, GeoIP, and proxy sections.
 type AppConfig struct {
 	Lang                 string                          `yaml:"lang,omitempty"`
 	Server               ServerConfig                    `yaml:"server"`
@@ -56,6 +56,7 @@ type AppConfig struct {
 	GeoIP                GeoIPConfig                     `yaml:"geoip"`
 	Proxy                TrustedProxiesConfig            `yaml:"proxy"`
 	Healthz              HealthzConfig                   `yaml:"healthz"`
+	Scheduler            ScheduleConfig                  `yaml:"scheduler"`
 	Output               OutputConfig                    `yaml:"output,omitempty"`
 	sourceLocations      map[string]configSourceLocation `yaml:"-"`
 	sourceValues         map[string][]configSourceValue  `yaml:"-"`
@@ -455,7 +456,6 @@ type ServerConfig struct {
 	// Ignored when started via --service start (service manager controls daemonization).
 	Daemonize     bool                      `yaml:"daemonize"`
 	Database      DatabaseConfig            `yaml:"database"`
-	Schedule      ScheduleConfig            `yaml:"scheduler"`
 	Metrics       MetricsConfig             `yaml:"metrics"`
 	Tokens        OwnerTokensConfig         `yaml:"tokens"`
 	Logging       LoggingConfig             `yaml:"logs"`
@@ -1729,9 +1729,9 @@ func (d *DatabaseConfig) ValidateLibSQL() error {
 // ScheduleConfig contains scheduler settings per AI.md PART 18.
 // Individual task schedules can be overridden here; defaults are used when empty.
 type ScheduleConfig struct {
-	Timezone      string              `yaml:"timezone"`
-	CatchUpWindow string              `yaml:"catch_up_window"`
-	Tasks         ScheduleTasksConfig `yaml:"tasks"`
+	Timezone            string `yaml:"timezone"`
+	CatchUpWindow       string `yaml:"catch_up_window"`
+	ScheduleTasksConfig `yaml:",inline"`
 }
 
 // ScheduleTasksConfig holds per-task schedule overrides.
@@ -1739,11 +1739,11 @@ type ScheduleTasksConfig struct {
 	SSLRenewal           TaskScheduleConfig `yaml:"ssl_renewal"`
 	GeoIPUpdate          TaskScheduleConfig `yaml:"geoip_update"`
 	BlocklistUpdate      TaskScheduleConfig `yaml:"blocklist_update"`
-	SecurityCleanup      TaskScheduleConfig `yaml:"security_cleanup"`
+	SecurityCleanup      TaskScheduleConfig `yaml:"-"`
 	KeyserverRetry       TaskScheduleConfig `yaml:"keyserver_retry"`
 	TokenCleanup         TaskScheduleConfig `yaml:"token_cleanup"`
-	IPBlockCleanup       TaskScheduleConfig `yaml:"ip_block_cleanup"`
-	ThreatUpdate         TaskScheduleConfig `yaml:"threat_update"`
+	IPBlockCleanup       TaskScheduleConfig `yaml:"-"`
+	ThreatUpdate         TaskScheduleConfig `yaml:"-"`
 	CVEUpdate            TaskScheduleConfig `yaml:"cve_update"`
 	UpdateCheck          TaskScheduleConfig `yaml:"update_check"`
 	LogRotation          TaskScheduleConfig `yaml:"log_rotation"`
@@ -1753,9 +1753,9 @@ type ScheduleTasksConfig struct {
 	DatabaseCheck        TaskScheduleConfig `yaml:"database_check"`
 	HealthcheckSelf      TaskScheduleConfig `yaml:"healthcheck_self"`
 	TorHealth            TaskScheduleConfig `yaml:"tor_health"`
-	I2PHealth            TaskScheduleConfig `yaml:"i2p_health"`
+	I2PHealth            TaskScheduleConfig `yaml:"-"`
 	PublicIPRefresh      TaskScheduleConfig `yaml:"public_ip_refresh"`
-	HealthDatasetRefresh TaskScheduleConfig `yaml:"health_dataset_refresh"`
+	HealthDatasetRefresh TaskScheduleConfig `yaml:"-"`
 }
 
 // TaskScheduleConfig holds per-task scheduling overrides.
@@ -2434,7 +2434,7 @@ func DefaultConfig() *AppConfig {
 		},
 		Log: LogConfig{Dir: paths.GetDirectories().Logs},
 		Backup: BackupConfig{
-			Dir: paths.GetDefaultBackupDir(paths.GetDirectories().Data),
+			Dir:       paths.GetDefaultBackupDir(paths.GetDirectories().Data),
 			Retention: BackupRetentionConfig{MaxBackups: 1, MaxTotalSize: "10%"},
 		},
 		Limit: LimitConfig{
@@ -2511,10 +2511,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				Pool:               DefaultDatabasePoolConfig(),
 				Cache:              DefaultDatabaseCacheConfig(),
 				SlowQueryThreshold: "1s",
-			},
-			Schedule: ScheduleConfig{
-				Timezone:      "America/New_York",
-				CatchUpWindow: "1h",
 			},
 			Tor: TorConfig{
 				UseNetwork:                false,
@@ -2750,6 +2746,10 @@ GeoIP fields are returned when their local databases are available. Port checks 
 				MutexProfileFraction: 1,
 				RuntimeEndpoints:     true,
 			},
+		},
+		Scheduler: ScheduleConfig{
+			Timezone:      "America/New_York",
+			CatchUpWindow: "1h",
 		},
 		Web: WebConfig{
 			UI: WebUIConfig{
@@ -3784,18 +3784,54 @@ func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
 		{key: "public_ip_refresh", task: &tasks.PublicIPRefresh},
 		{key: "health_dataset_refresh", task: &tasks.HealthDatasetRefresh},
 	} {
+		retrySettingsAllowed := item.key == "geoip_update" || item.key == "blocklist_update" || item.key == "cve_update"
+		enabledSettingAllowed := item.key != "database_check" && item.key != "disk_check"
+		if !enabledSettingAllowed && item.task.Enabled != nil {
+			warnSchedulerSettingIgnored("scheduler." + item.key + ".enabled")
+			item.task.Enabled = nil
+		}
+		if enabledSettingAllowed && item.task.Enabled != nil && !schedulerTaskSkippable(item.key) && !*item.task.Enabled {
+			warnSchedulerSettingIgnored("scheduler." + item.key + ".enabled")
+			enabled := true
+			item.task.Enabled = &enabled
+		}
+		if !retrySettingsAllowed && item.task.RetryOnFail != nil {
+			warnSchedulerSettingIgnored("scheduler." + item.key + ".retry_on_fail")
+			item.task.RetryOnFail = nil
+		}
+		if !retrySettingsAllowed && item.task.RetryDelay != "" {
+			warnSchedulerSettingIgnored("scheduler." + item.key + ".retry_delay")
+			item.task.RetryDelay = ""
+		}
 		value := strings.TrimSpace(item.task.Schedule)
 		if value == "" {
 			item.task.Schedule = ""
 			continue
 		}
 		if _, err := schedule.Normalize(value); err != nil {
-			warnConfigReplaced("server.scheduler.tasks."+item.key+".schedule", item.task.Schedule, "")
+			warnConfigReplaced("scheduler."+item.key+".schedule", item.task.Schedule, "")
 			item.task.Schedule = ""
 			continue
 		}
 		item.task.Schedule = value
 	}
+}
+
+func schedulerTaskSkippable(task string) bool {
+	switch task {
+	case "geoip_update", "blocklist_update", "cve_update", "update_check", "backup_daily", "backup_hourly", "disk_check", "database_check", "public_ip_refresh":
+		return true
+	default:
+		return false
+	}
+}
+
+func warnSchedulerSettingIgnored(key string) {
+	attrs := []any{"key", key}
+	if location := configValidationLocations[key]; location.file != "" {
+		attrs = append(attrs, "file", location.file, "line", location.line)
+	}
+	slog.Warn("scheduler setting ignored because the task is not skippable or the key is unsupported", attrs...)
 }
 
 func validateConfigValues(cfg *AppConfig, def *AppConfig) {
@@ -3814,7 +3850,7 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("server.port", cfg.Server.Port, def.Server.Port)
 		cfg.Server.Port = def.Server.Port
 	}
-	validateScheduleOverrides(&cfg.Server.Schedule.Tasks)
+	validateScheduleOverrides(&cfg.Scheduler.ScheduleTasksConfig)
 	baseURL, baseURLErr := NormalizeBaseURLPath(cfg.Server.BaseURL)
 	if baseURLErr != nil {
 		warnConfigReplaced("server.baseurl", cfg.Server.BaseURL, def.Server.BaseURL)
@@ -6621,37 +6657,38 @@ func formatBlockedIPs(entries []BlockedIPEntry) string {
 	return b.String()
 }
 
-// formatTaskOverride renders a single scheduler task override block.
+// formatTaskOverride renders a single root scheduler task override block.
 func formatTaskOverride(name string, t TaskScheduleConfig) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "      %s:\n", name)
-	fmt.Fprintf(&b, "        schedule: %q\n", t.Schedule)
+	var fields strings.Builder
+	if t.Schedule != "" {
+		fmt.Fprintf(&fields, "    schedule: %q\n", t.Schedule)
+	}
 	if t.Enabled != nil {
-		fmt.Fprintf(&b, "        enabled: %t\n", *t.Enabled)
+		fmt.Fprintf(&fields, "    enabled: %t\n", *t.Enabled)
 	}
 	if t.RetryOnFail != nil {
-		fmt.Fprintf(&b, "        retry_on_fail: %t\n", *t.RetryOnFail)
+		fmt.Fprintf(&fields, "    retry_on_fail: %t\n", *t.RetryOnFail)
 	}
 	if t.RetryDelay != "" {
-		fmt.Fprintf(&b, "        retry_delay: %q\n", t.RetryDelay)
+		fmt.Fprintf(&fields, "    retry_delay: %q\n", t.RetryDelay)
 	}
 	if t.Timeout != "" {
-		fmt.Fprintf(&b, "        timeout: %q\n", t.Timeout)
+		fmt.Fprintf(&fields, "    timeout: %q\n", t.Timeout)
 	}
-	return b.String()
+	if fields.Len() == 0 {
+		return ""
+	}
+	return fmt.Sprintf("  %s:\n%s", name, fields.String())
 }
 
-// formatScheduleTasks renders all per-task scheduler overrides under scheduler.tasks.
+// formatScheduleTasks renders all per-task scheduler overrides under scheduler.
 func formatScheduleTasks(t ScheduleTasksConfig) string {
 	var b strings.Builder
 	b.WriteString(formatTaskOverride("ssl_renewal", t.SSLRenewal))
 	b.WriteString(formatTaskOverride("geoip_update", t.GeoIPUpdate))
 	b.WriteString(formatTaskOverride("blocklist_update", t.BlocklistUpdate))
-	b.WriteString(formatTaskOverride("security_cleanup", t.SecurityCleanup))
 	b.WriteString(formatTaskOverride("keyserver_retry", t.KeyserverRetry))
 	b.WriteString(formatTaskOverride("token_cleanup", t.TokenCleanup))
-	b.WriteString(formatTaskOverride("ip_block_cleanup", t.IPBlockCleanup))
-	b.WriteString(formatTaskOverride("threat_update", t.ThreatUpdate))
 	b.WriteString(formatTaskOverride("cve_update", t.CVEUpdate))
 	b.WriteString(formatTaskOverride("update_check", t.UpdateCheck))
 	b.WriteString(formatTaskOverride("log_rotation", t.LogRotation))
@@ -6661,9 +6698,7 @@ func formatScheduleTasks(t ScheduleTasksConfig) string {
 	b.WriteString(formatTaskOverride("database_check", t.DatabaseCheck))
 	b.WriteString(formatTaskOverride("healthcheck_self", t.HealthcheckSelf))
 	b.WriteString(formatTaskOverride("tor_health", t.TorHealth))
-	b.WriteString(formatTaskOverride("i2p_health", t.I2PHealth))
 	b.WriteString(formatTaskOverride("public_ip_refresh", t.PublicIPRefresh))
-	b.WriteString(formatTaskOverride("health_dataset_refresh", t.HealthDatasetRefresh))
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -6780,13 +6815,6 @@ server:
       path: %q
       sync_interval: %q
       max_age: %q
-
-  scheduler:
-    timezone: "%s"
-    catch_up_window: "%s"
-    # Per-task schedule/enabled overrides; blank schedule uses the built-in default
-    tasks:
-%s
 
   metrics:
     enabled: %t
@@ -7181,6 +7209,11 @@ cache:
   prefix: "%s"
   ttl: "%s"
 
+scheduler:
+  timezone: "%s"
+  catch_up_window: "%s"
+%s
+
 web:
   llms:
     include_endpoints: %t
@@ -7335,9 +7368,6 @@ proxy:
 		cfg.Server.Database.Cache.Path,
 		cfg.Server.Database.Cache.SyncInterval,
 		cfg.Server.Database.Cache.MaxAge,
-		cfg.Server.Schedule.Timezone,
-		cfg.Server.Schedule.CatchUpWindow,
-		formatScheduleTasks(cfg.Server.Schedule.Tasks),
 		cfg.Server.Metrics.Enabled,
 		cfg.Server.Metrics.Root.Enabled,
 		cfg.Server.Metrics.Auth.AllowUnauthenticated,
@@ -7614,6 +7644,9 @@ proxy:
 		cfg.Cache.Timeout,
 		cfg.Cache.Prefix,
 		cfg.Cache.TTL,
+		cfg.Scheduler.Timezone,
+		cfg.Scheduler.CatchUpWindow,
+		formatScheduleTasks(cfg.Scheduler.ScheduleTasksConfig),
 		cfg.Web.LLMs.IncludeEndpoints,
 		cfg.Web.LLMs.IncludeSchemas,
 		formatLLMCustomSections(cfg.Web.LLMs.CustomSections),

@@ -433,6 +433,52 @@ func sanitizeConfigYAMLNodeWithOverrides(node *yaml.Node, keyPath, path string, 
 	return nil
 }
 
+func configStructField(valueType reflect.Type, defaults reflect.Value, name string) (reflect.Type, reflect.Value, bool) {
+	for valueType.Kind() == reflect.Pointer {
+		valueType = valueType.Elem()
+		if defaults.IsValid() && defaults.Kind() == reflect.Pointer && !defaults.IsNil() {
+			defaults = defaults.Elem()
+		} else {
+			defaults = reflect.Value{}
+		}
+	}
+	if valueType.Kind() != reflect.Struct {
+		return nil, reflect.Value{}, false
+	}
+	for index := 0; index < valueType.NumField(); index++ {
+		field := valueType.Field(index)
+		if field.PkgPath != "" {
+			continue
+		}
+		tagParts := strings.Split(field.Tag.Get("yaml"), ",")
+		tag := tagParts[0]
+		inline := field.Anonymous
+		for _, option := range tagParts[1:] {
+			inline = inline || option == "inline"
+		}
+		if tag == "-" {
+			continue
+		}
+		var fieldDefaults reflect.Value
+		if defaults.IsValid() && defaults.Kind() == reflect.Struct {
+			fieldDefaults = defaults.Field(index)
+		}
+		if inline {
+			if nestedType, nestedDefaults, ok := configStructField(field.Type, fieldDefaults, name); ok {
+				return nestedType, nestedDefaults, true
+			}
+			continue
+		}
+		if tag == "" {
+			tag = strings.ToLower(field.Name)
+		}
+		if tag == name {
+			return field.Type, fieldDefaults, true
+		}
+	}
+	return nil, reflect.Value{}, false
+}
+
 func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaults reflect.Value, prefix, configPath string, winners map[string]string, invalid map[string]bool) {
 	for valueType.Kind() == reflect.Pointer {
 		valueType = valueType.Elem()
@@ -467,29 +513,15 @@ func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaul
 	if valueType.Kind() == reflect.Struct && node.Kind == yaml.MappingNode {
 		for index := 0; index+1 < len(node.Content); index += 2 {
 			key, child := node.Content[index], node.Content[index+1]
-			fieldIndex := -1
-			for field := 0; field < valueType.NumField(); field++ {
-				tag := strings.Split(valueType.Field(field).Tag.Get("yaml"), ",")[0]
-				if tag == "" {
-					tag = valueType.Field(field).Name
-				}
-				if tag == key.Value {
-					fieldIndex = field
-					break
-				}
-			}
-			if fieldIndex < 0 {
+			fieldType, fieldDefaults, found := configStructField(valueType, defaults, key.Value)
+			if !found {
 				continue
-			}
-			var fieldDefaults reflect.Value
-			if defaults.IsValid() && defaults.Kind() == reflect.Struct {
-				fieldDefaults = defaults.Field(fieldIndex)
 			}
 			path := key.Value
 			if prefix != "" {
 				path = prefix + "." + path
 			}
-			normalizeConfigBooleanNodes(child, valueType.Field(fieldIndex).Type, fieldDefaults, path, configPath, winners, invalid)
+			normalizeConfigBooleanNodes(child, fieldType, fieldDefaults, path, configPath, winners, invalid)
 		}
 		return
 	}
