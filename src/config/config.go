@@ -448,7 +448,7 @@ type ServerConfig struct {
 	// Never stored in the DB — validated via SHA-256 hash comparison in memory.
 	Token     string           `yaml:"token"`
 	Port      string           `yaml:"port"`
-	PIDFile   bool             `yaml:"pidfile"`
+	PIDFile   bool             `yaml:"pid"`
 	CORS      ServerCORSConfig `yaml:"cors"`
 	CSRF      CSRFConfig       `yaml:"csrf"`
 	AdminPath string           `yaml:"admin_path"`
@@ -6843,7 +6843,7 @@ server:
   token: "%s"
   port: "%s"
   # PID checks are enabled by default; containers and Windows ignore this setting.
-  pidfile: %t
+  pid: %t
   cors:
     allowed_origins: %s
     allow_credentials: %t
@@ -8020,8 +8020,8 @@ func peekDirectoryConfig(path, section string) (string, bool, error) {
 	return directory, found, nil
 }
 
-// PeekServerPIDFile reads only server.pidfile from the base config and ordered
-// drop-ins. Invalid documents or values do not override the lower layer.
+// PeekServerPIDFile reads only server.pid from the base config and ordered
+// drop-ins. It accepts server.pidfile as a legacy fallback until migration.
 func PeekServerPIDFile(path string) (bool, error) {
 	enabled := true
 	files := []string{path}
@@ -8058,14 +8058,32 @@ func PeekServerPIDFile(path string) (bool, error) {
 			continue
 		}
 		var value *yaml.Node
+		var legacyValue *yaml.Node
 		matches := 0
+		legacyMatches := 0
 		for i := 0; i+1 < len(server.Content); i += 2 {
-			if server.Content[i].Value == "pidfile" {
+			switch server.Content[i].Value {
+			case "pid":
 				matches++
 				value = server.Content[i+1]
+			case "pidfile":
+				legacyMatches++
+				legacyValue = server.Content[i+1]
 			}
 		}
-		if matches != 1 || value == nil || value.Tag == "!!null" || strings.TrimSpace(value.Value) == "" {
+		if matches > 0 {
+			if matches != 1 {
+				continue
+			}
+		} else if legacyMatches > 0 {
+			if legacyMatches != 1 {
+				continue
+			}
+			value = legacyValue
+		} else {
+			continue
+		}
+		if value == nil || value.Tag == "!!null" || strings.TrimSpace(value.Value) == "" {
 			continue
 		}
 		var candidate bool

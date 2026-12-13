@@ -2050,20 +2050,20 @@ func TestPeekServerPort(t *testing.T) {
 func TestPeekServerPIDFileMergesDropInsAndFallsThroughInvalidValues(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("server:\n  pidfile: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  pid: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropinDir := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pidfile: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pid: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "20-invalid.yml"), []byte("server:\n  pidfile: not-a-boolean\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "20-invalid.yml"), []byte("server:\n  pid: not-a-boolean\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "30-empty.yml"), []byte("server:\n  pidfile: null\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "30-empty.yml"), []byte("server:\n  pid: null\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2268,13 +2268,36 @@ func TestPeekServerPIDFileDefaultAndMalformedDocument(t *testing.T) {
 }
 
 func TestPeekServerPIDFileIgnoresDuplicateScalar(t *testing.T) {
-	path := writeTempYAML(t, "server:\n  pidfile: false\n  pidfile: true\n")
+	path := writeTempYAML(t, "server:\n  pid: false\n  pid: true\n")
 	enabled, err := PeekServerPIDFile(path)
 	if err != nil {
 		t.Fatalf("PeekServerPIDFile: %v", err)
 	}
 	if !enabled {
 		t.Fatal("PeekServerPIDFile = false, want invalid duplicate to fall through to default true")
+	}
+}
+
+func TestPeekServerPIDFileSupportsLegacyKeyAndCanonicalPrecedence(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		data string
+		want bool
+	}{
+		{name: "legacy fallback", data: "server:\n  pidfile: false\n", want: false},
+		{name: "canonical wins", data: "server:\n  pid: false\n  pidfile: true\n", want: false},
+		{name: "invalid canonical does not use legacy", data: "server:\n  pid: invalid\n  pidfile: false\n", want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := writeTempYAML(t, test.data)
+			got, err := PeekServerPIDFile(path)
+			if err != nil {
+				t.Fatalf("PeekServerPIDFile: %v", err)
+			}
+			if got != test.want {
+				t.Errorf("PeekServerPIDFile = %t, want %t", got, test.want)
+			}
+		})
 	}
 }
 
@@ -3943,7 +3966,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"lang: \"auto\"",
 		"server:",
 		"\nlimit:\n  read:\n    requests: 120",
-		"pidfile: true",
+		"pid: true",
 		"# URL path prefix for all routes; trusted reverse-proxy prefix headers take priority.\n  baseurl:",
 		"web:",
 		"port:",
@@ -3991,6 +4014,9 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	}
 	if strings.Contains(yaml, "  healthz:\n") {
 		t.Error("generated config nests healthz settings under server")
+	}
+	if strings.Contains(yaml, "pidfile:") {
+		t.Error("generated config retains the legacy server.pidfile key")
 	}
 	if !strings.Contains(yaml, "\nupdate:\n  branch: \"stable\"") || strings.Contains(yaml, "\nserver:\n  update:\n") {
 		t.Error("generated config does not use the root update schema")
@@ -4358,7 +4384,7 @@ func TestCategorizeChanges_RestartRequired(t *testing.T) {
 		"ssl.key",
 		"ssl.min_version",
 		"server.daemonize",
-		"server.pidfile",
+		"server.pid",
 		"database.path",
 	}
 	for _, trigger := range restartTriggers {

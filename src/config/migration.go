@@ -31,6 +31,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	remove := func(keyPath string) { changed = removeLegacyNode(root, keyPath) || changed }
 	changed = migrateLegacyDatabase(root) || changed
 	move("server.database", "db")
+	move("server.pidfile", "server.pid")
 	move("server.update", "update")
 	move("server.update_branch", "update.branch")
 	move("server.cli_min_version", "update.cli_min_version")

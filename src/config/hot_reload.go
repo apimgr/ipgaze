@@ -27,7 +27,7 @@ var restartRequiredPrefixes = []string{
 	"server.port",
 	"server.address",
 	"server.daemonize",
-	"server.pidfile",
+	"server.pid",
 	"ssl.enabled",
 	"ssl.cert",
 	"ssl.key",

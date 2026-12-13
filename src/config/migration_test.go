@@ -497,6 +497,37 @@ func TestMigrateLegacyUpdateSettingsToRootWithCanonicalPrecedence(t *testing.T) 
 	}
 }
 
+func TestMigrateLegacyServerPIDFileKeyToPIDWithCanonicalPrecedence(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "legacy value migrates", content: "server:\n  pidfile: false\n", want: "false"},
+		{name: "canonical value wins", content: "server:\n  pid: true\n  pidfile: false\n", want: "true"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "server.yml")
+			content := []byte(test.content)
+			if err := os.WriteFile(path, content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			migrated := migrateLegacyKeys(path, content)
+			var document yaml.Node
+			if err := yaml.Unmarshal(migrated, &document); err != nil {
+				t.Fatal(err)
+			}
+			root := document.Content[0]
+			if got := findConfigNode(root, "server.pid"); got == nil || got.Value != test.want {
+				t.Errorf("server.pid = %v, want %s", got, test.want)
+			}
+			if findConfigNode(root, "server.pidfile") != nil {
+				t.Error("legacy server.pidfile key was retained")
+			}
+		})
+	}
+}
+
 func TestMigrateLegacyKeysDestinationWinsAndCreatesPrivateBackup(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.yml")
 	original := []byte(`server:

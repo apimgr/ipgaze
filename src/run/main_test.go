@@ -342,14 +342,14 @@ func TestCheckEarlyPIDFileUsesMergedDropIns(t *testing.T) {
 	}
 	root := t.TempDir()
 	configPath := filepath.Join(root, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  pidfile: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("server:\n  pid: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropinDir := filepath.Join(root, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pidfile: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dropinDir, "10-disable.yml"), []byte("server:\n  pid: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pidPath := filepath.Join(root, "ipgaze.pid")
@@ -370,7 +370,7 @@ func TestCheckEarlyPIDFileRejectsRunningInstanceBeforeFullLoad(t *testing.T) {
 	}
 	root := t.TempDir()
 	configPath := filepath.Join(root, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  pidfile: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("server:\n  pid: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pidPath := filepath.Join(root, "ipgaze.pid")

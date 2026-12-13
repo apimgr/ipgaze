@@ -320,7 +320,7 @@ func checkEarlyPIDFile(configPath, pidPath string, serverStartup bool, goos stri
 	}
 	enabled, err := config.PeekServerPIDFile(configPath)
 	if err != nil {
-		log.Printf("Warning: could not read early server.pidfile setting: %v", err)
+		log.Printf("Warning: could not read early server.pid setting: %v", err)
 	}
 	return checkStartupPIDFile(pidPath, enabled, goos, inContainer)
 }
