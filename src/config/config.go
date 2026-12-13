@@ -55,6 +55,7 @@ type AppConfig struct {
 	Cache                CacheConfig                     `yaml:"cache"`
 	GeoIP                GeoIPConfig                     `yaml:"geoip"`
 	Proxy                TrustedProxiesConfig            `yaml:"proxy"`
+	Healthz              HealthzConfig                   `yaml:"healthz"`
 	Output               OutputConfig                    `yaml:"output,omitempty"`
 	sourceLocations      map[string]configSourceLocation `yaml:"-"`
 	sourceValues         map[string][]configSourceValue  `yaml:"-"`
@@ -462,7 +463,6 @@ type ServerConfig struct {
 	Tor           TorConfig                 `yaml:"tor"`
 	I2P           I2PConfig                 `yaml:"i2p"`
 	I18n          I18nConfig                `yaml:"i18n"`
-	Healthz       HealthzConfig             `yaml:"healthz"`
 	Contact       ContactConfig             `yaml:"contact"`
 	Tracking      TrackingConfig            `yaml:"tracking"`
 	Privacy       PrivacyConfig             `yaml:"privacy"`
@@ -2626,9 +2626,6 @@ GeoIP fields are returned when their local databases are available. Port checks 
 			I18n: I18nConfig{
 				DefaultLanguage:    "en",
 				AvailableLanguages: []string{"en", "es", "fr", "de", "it", "ar"},
-			},
-			Healthz: HealthzConfig{
-				Root: RootHealthzConfig{Enabled: false},
 			},
 			Security: SecurityConfig{Blocklists: BlocklistsConfig{Enabled: true}, Reports: SecurityReportsConfig{RetentionDays: 365}, AbuseDetection: AbuseDetectionConfig{
 				RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"},
@@ -6784,10 +6781,6 @@ server:
       sync_interval: %q
       max_age: %q
 
-  healthz:
-    root:
-      enabled: %t
-
   scheduler:
     timezone: "%s"
     catch_up_window: "%s"
@@ -7342,7 +7335,6 @@ proxy:
 		cfg.Server.Database.Cache.Path,
 		cfg.Server.Database.Cache.SyncInterval,
 		cfg.Server.Database.Cache.MaxAge,
-		cfg.Server.Healthz.Root.Enabled,
 		cfg.Server.Schedule.Timezone,
 		cfg.Server.Schedule.CatchUpWindow,
 		formatScheduleTasks(cfg.Server.Schedule.Tasks),
@@ -7692,7 +7684,7 @@ proxy:
 		formatStringSlice(cfg.Proxy.Trusted),
 		cfg.Proxy.IPHeader,
 	)
-	generated = strings.Replace(generated, "\nweb:\n", "\n"+formatLimitYAML(cfg.Limit)+"\nweb:\n", 1)
+	generated = strings.Replace(generated, "\nweb:\n", "\n"+formatLimitYAML(cfg.Limit)+fmt.Sprintf("\nhealthz:\n  root:\n    enabled: %t\n", cfg.Healthz.Root.Enabled)+"\nweb:\n", 1)
 	return strings.TrimRight(generated, "\n") + "\n"
 }
 

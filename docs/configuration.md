@@ -100,10 +100,6 @@ server:
   address: "[::]"
   mode: production
 
-  healthz:
-    root:
-      enabled: false
-
   logs:
     level: warn
 
@@ -135,6 +131,10 @@ server:
     pipeda: false
     appi: false
     pdpa: false
+
+healthz:
+  root:
+    enabled: false
 
 web:
   ui:
@@ -1118,10 +1118,6 @@ server:
   address: "[::]"
   mode: production
 
-  healthz:
-    root:
-      enabled: false
-
   database:
     driver: sqlite
 
@@ -1154,6 +1150,10 @@ server:
     min_version: "TLS1.2"
     letsencrypt:
       enabled: false
+
+healthz:
+  root:
+    enabled: false
 
 limit:
   read:

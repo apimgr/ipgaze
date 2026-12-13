@@ -2214,7 +2214,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 	srv.BaseURL = resolvedBaseURL
 	// Per AI.md PART 13: /healthz root alias is optional, gated by config.
-	srv.HealthzRootEnabled = cfg.Server.Healthz.Root.Enabled
+	srv.HealthzRootEnabled = cfg.Healthz.Root.Enabled
 	// HOST_IPV4 / HOST_IPV6: host's public IPs for container deployments.
 	// Invalid values are silently ignored per spec.
 	srv.SetHostIPs(os.Getenv("HOST_IPV4"), os.Getenv("HOST_IPV6"))

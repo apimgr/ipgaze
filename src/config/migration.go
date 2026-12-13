@@ -124,6 +124,7 @@ func migrateLegacyKeysMode(path string, content []byte, persist, preserveDNSAlia
 	move("backup.encryption.encryption_password", "backup.encryption.password")
 	move("server.backup", "backup")
 	move("server.geoip", "geoip")
+	move("server.healthz", "healthz")
 	if changed {
 		pruneEmptyConfigMaps(root)
 		if !persist {

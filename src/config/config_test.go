@@ -1484,7 +1484,7 @@ func TestDefaultConfig_WebSecurityDefaults(t *testing.T) {
 
 func TestDefaultConfig_HealthzRootEnabled(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Server.Healthz.Root.Enabled {
+	if cfg.Healthz.Root.Enabled {
 		t.Error("Healthz.Root.Enabled: want false (opt-in root alias, AI.md PART 5/13)")
 	}
 }
@@ -3818,6 +3818,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"\nlog:\n  dir: \"" + cfg.Log.Dir + "\"",
 		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"",
 		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"\n  retention:\n    max_backups: 1\n    keep_weekly: 0\n    keep_monthly: 0\n    keep_yearly: 0\n    max_total_size: \"10%\"",
+		"\nhealthz:\n  root:\n    enabled: false",
 		"cache:",
 		"\ncache:\n  dir: \"" + cfg.Cache.Dir + "\"\n  type: \"memory\"",
 		"\ndata:\n  dir: \"" + cfg.Data.Dir + "\"",
@@ -3849,6 +3850,9 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	}
 	if strings.Contains(yaml, "  rate_limit:\n") || strings.Contains(yaml, "  limits:\n") {
 		t.Error("generated config nests rate/request limits under server")
+	}
+	if strings.Contains(yaml, "  healthz:\n") {
+		t.Error("generated config nests healthz settings under server")
 	}
 	for _, key := range []string{"ip_blocked: false", "update_failed: true", "update_staged: true"} {
 		if !strings.Contains(yaml, key) {

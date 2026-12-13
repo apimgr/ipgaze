@@ -22,7 +22,13 @@ func TestMigrateLegacyKeysMapsAndRemovesLegacySettings(t *testing.T) {
 limit:
   read:
     requests: 44
+healthz:
+  root:
+    enabled: false
 server:
+  healthz:
+    root:
+      enabled: true
   logging:
     level: debug
     access_format: json
@@ -199,6 +205,7 @@ web:
 		{"backup.encryption.password", "canonical-password"},
 		{"backup.retention.max_backups", "9"},
 		{"backup.retention.keep_weekly", "2"},
+		{"healthz.root.enabled", "false"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			node := findConfigNode(root, test.path)
@@ -218,7 +225,7 @@ web:
 		"server.admin.token", "server.admin.username", "server.admin.two_factor", "server.https_port",
 		"server.privacy.content",
 		"server.ssl.letsencrypt.validated_at", "server.ssl.letsencrypt.domain",
-		"server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window", "server.rate_limit.read", "server.limits", "server.maintenance_mode",
+		"server.rate_limit.enabled", "server.rate_limit.requests", "server.rate_limit.window", "server.rate_limit.read", "server.limits", "server.maintenance_mode", "server.healthz",
 		"server.mcp", "server.secret_key", "server.geoip.dir", "server.geoip.databases", "server.geoip.country_mode",
 		"server.database.sqlite", "server.metrics.endpoint", "server.notifications.email_enabled",
 		"server.database.cache.enabled", "server.database.cache.offline_mode",

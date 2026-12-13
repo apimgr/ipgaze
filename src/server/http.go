@@ -136,7 +136,7 @@ type Server struct {
 	// available and its routes answer 404 like any unknown path.
 	TorControl TorController
 	// HealthzRootEnabled controls whether /healthz root alias is registered.
-	// Per AI.md PART 13: optional, gated by server.healthz.root.enabled config.
+	// Per AI.md PART 13: optional, gated by healthz.root.enabled config.
 	HealthzRootEnabled bool
 	// Metrics configuration
 	metricsEnabled bool
@@ -343,7 +343,7 @@ func (s *Server) ReloadRuntimeConfig(cfg *config.AppConfig, baseURL string) {
 	s.SetConfig(cfg)
 	s.BaseURL = baseURL
 	s.getTrust().SetBaseURLPath(baseURL)
-	s.HealthzRootEnabled = cfg.Server.Healthz.Root.Enabled
+	s.HealthzRootEnabled = cfg.Healthz.Root.Enabled
 	if config.IsValidOperatorToken(cfg.Server.Token) {
 		s.SetOperatorToken(cfg.Server.Token)
 	} else {
