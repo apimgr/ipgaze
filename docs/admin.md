@@ -64,11 +64,12 @@ base archive alongside the uploaded archive.
 
 Archives include `app_secrets.json` with every generated database secret and
 rotation row, including when the primary database is remote. A local SQLite
-database is archived as `db/server.db`; with libSQL, that file is the local
-mirror snapshot at `db.cache.path`. The remote
-database itself is never included. On a remote restore, `db/server.db` seeds an
-empty remote database; existing application data is left untouched. Restore
-validates and imports the secret rows before reporting success.
+database is archived as `db/server.db`. With any remote database driver, the
+remote database and its derived SQLite mirror are excluded; back up the remote
+database through its provider. A SQLite-source archive can seed an empty
+remote database during restore, while an archive made from a remote database
+does not replace existing remote application data. Restore validates and
+imports secret rows according to the destination database's existing state.
 
 ## Email Maintenance
 

@@ -64,7 +64,7 @@ repository:        https://github.com/apimgr/ipgaze
 - CLI user-agent detection: curl, wget, HTTPie, Go HTTP client, Mikrotik, ddclient, xh → plain text response
 - Reverse DNS hostname lookup
 - TCP port reachability testing
-- Remote libSQL deployments serve reads and writes from a local SQLite mirror during outages, journal offline writes, and reconcile them against remote row baselines after reconnection; remote values win conflicts. Outage and recovery transitions are logged and audited, reflected in health status, and emailed to the operator when notifications are enabled
+- Remote libSQL, PostgreSQL, MySQL/MariaDB, and MSSQL deployments serve reads and writes from a local SQLite mirror during outages, journal offline writes, and reconcile them against remote row baselines after reconnection; remote values win conflicts. Outage and recovery transitions are logged and audited, reflected in health status, and emailed to the operator when notifications are enabled
 - Automatic maintenance that keeps lookup data, threat data, certificates, tokens, logs, backups, and service health current
 - Integrity-checked self-updates retain the prior binary until the replacement passes local readiness; Windows service installs use an elevated updater to coordinate SCM restarts, while per-user installs stay unelevated and finalize after readiness; a failed startup restores the prior version and alerts the operator
 - Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available; the internal recipient defaults to `webmaster@{fqdn}` when a public FQDN resolves, remains private, and is skipped when no FQDN resolves

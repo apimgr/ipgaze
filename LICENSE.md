@@ -38,13 +38,16 @@ This software includes the following third-party libraries:
 | github.com/chromedp/chromedp | v0.16.0 | MIT | 2016-2025 Kenneth Shaw |
 | github.com/cretz/bine | v0.2.0 | MIT | 2018 cretz |
 | github.com/go-acme/lego/v5 | v5.6.0 | MIT | 2017-2024 Ludovic Fernandez; 2015-2017 Sebastian Erhart |
-| github.com/go-chi/chi/v5 | v5.2.0 | MIT | 2015 Peter Kieltyka, Google Inc |
+| github.com/go-chi/chi/v5 | v5.3.0 | MIT | 2015 Peter Kieltyka, Google Inc |
+| github.com/go-sql-driver/mysql | v1.11.0 | MPL-2.0 | 2012 The Go-MySQL-Driver Authors |
 | github.com/gogpu/gg | v0.52.6 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/gogpu | v0.54.1 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/ui | v0.1.55 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/google/uuid | v1.6.0 | BSD-3-Clause | 2009 Google Inc |
 | github.com/graphql-go/graphql | v0.8.1 | MIT | 2015 Chris Ramon |
+| github.com/jackc/pgx/v5 | v5.13.0 | MIT | 2013-2024 Jack Christensen |
 | github.com/microcosm-cc/bluemonday | v1.0.27 | BSD-3-Clause | 2014 David Kitchen |
+| github.com/microsoft/go-mssqldb | v1.12.0 | BSD-3-Clause | 2012 The Go Authors; Microsoft Corporation |
 | github.com/modelcontextprotocol/go-sdk | v1.8.0 | Apache-2.0 / MIT | 2024-2025 Model Context Protocol a Series of LF Projects, LLC |
 | github.com/oschwald/maxminddb-golang | v1.8.0 | ISC | 2015 Gregory Oschwald |
 | github.com/pires/go-proxyproto | v0.15.0 | Apache-2.0 | 2016 Paulo Pires |
@@ -85,6 +88,14 @@ Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
 **github.com/google/uuid v1.6.0**
 Copyright (c) 2009 Google Inc. All rights reserved.
+Full license: https://spdx.org/licenses/BSD-3-Clause.html
+
+**github.com/microsoft/go-mssqldb v1.12.0**
+Copyright (c) 2012 The Go Authors. All rights reserved.
+Copyright (c) Microsoft Corporation.
+Neither the name of Google Inc. nor the names of its contributors may be
+used to endorse or promote products derived from this software without
+specific prior written permission.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
 **github.com/microcosm-cc/bluemonday v1.0.27**
@@ -168,6 +179,16 @@ Copyright 2011-2019 Canonical Ltd.
 
 Licensed under the Apache License, Version 2.0. Full text:
 https://www.apache.org/licenses/LICENSE-2.0
+
+---
+
+### MPL-2.0 Dependencies
+
+**github.com/go-sql-driver/mysql v1.11.0**
+Copyright (c) 2012 The Go-MySQL-Driver Authors.
+
+The source files are distributed under the Mozilla Public License, Version 2.0.
+Full license: https://www.mozilla.org/MPL/2.0/
 
 ---
 

@@ -165,6 +165,15 @@ runner below when you want to rerun that tier without the full commit gate.
 ./tests/run_tests.sh
 ```
 
+The remote database integration test is opt-in. Point one or more of these
+variables at dedicated disposable databases before running the Go tests:
+`IPGAZE_TEST_POSTGRES_URL`, `IPGAZE_TEST_MYSQL_URL`, and
+`IPGAZE_TEST_MSSQL_URL`. Each configured case applies the application schema,
+checks a mirrored owner insert/read/delete, and uses a temporary local SQLite
+cache. It leaves the standard application schema in place, so never point these
+variables at a database containing production or other valuable data. With no
+variables set, the remote cases are skipped.
+
 ### Docker Tests
 
 ```bash

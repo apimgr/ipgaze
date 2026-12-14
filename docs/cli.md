@@ -72,7 +72,7 @@ Only `-h` (help) and `-v` (version) have short forms.
 |------|-------------|---------|
 | `-h`, `--help` | Show top-level help | - |
 | `-v`, `--version` | Show version | - |
-| `--status` | Print the JSON health report to stdout; healthy exits `0`, degraded/unhealthy exits `1` with a reason on stderr. The persisted update result is read-only and never triggers a network request. | - |
+| `--status` | Print the JSON health report to stdout; healthy exits `0`, degraded/unhealthy exits `1` with a reason on stderr. Uses the HTTP listener or HTTPS for a single TLS listener. The persisted update result is read-only and never triggers a network request. | - |
 | `--mode {production\|development\|debug}` | Application mode; `debug` selects development mode and enables debug output unless overridden | `production` |
 | `--config DIR` | Config directory | - |
 | `--data DIR` | Data directory | - |

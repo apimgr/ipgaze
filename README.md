@@ -188,7 +188,7 @@ docker run -d \
 |------|-------------|
 | `-h`, `--help` | Show help |
 | `-v`, `--version` | Show version information |
-| `--status` | Show server status and health (used by the container healthcheck) |
+| `--status` | Show server status and health (used by the container healthcheck; probes HTTPS for a single TLS listener) |
 | `--mode {production\|development\|debug}` | Application mode (default: `production`) |
 | `--config DIR` | Configuration directory |
 | `--data DIR` | Data directory |

@@ -56,7 +56,8 @@ restart.
 The first run does not create files in `server.d/`. It records the detected
 system hostname in the informational `server.fqdn` setting and writes values
 seeded from init-only environment variables; when the server selects its first
-random port, it adds that value to `server.yml`. A setting changed by the server is
+port, it adds that value to `server.yml` (port `80` in an application
+container, otherwise an available random port in `64000`–`64999`). A setting changed by the server is
 written to the file that currently supplies it; a setting supplied only by its
 built-in default is written to `server.yml`. Credentials are always written to
 `secrets.yml`. If the supplying file cannot be written, the change is refused
@@ -316,7 +317,7 @@ saved to `secrets.yml`:
 | `DATABASE_DRIVER` | Deprecated alias for `DB_TYPE` |
 | `CACHE_URL` | Cache connection string; credential-bearing URLs are saved in `secrets.yml` |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset; the password is saved to `secrets.yml` |
-| `I2P_ENABLED` | `i2p.enabled`; the `--i2p` flag applies on every start |
+| `I2P_ENABLED` | Seeds `i2p.enabled` on first run; change it later in the configuration files |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | SMTP host, port, username, and TLS mode |
 | `SMTP_PASSWORD` | SMTP password in `secrets.yml` |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | SMTP sender name and address |
@@ -338,7 +339,7 @@ Boolean-like values are parsed via the server's truthy-value parser
 
 The `--port`/`--address` CLI flags resolve in this order:
 
-- Port: `--port` flag → `PORT` env on every start → `server.port` → random `64xxx` default
+- Port: `--port` flag → `PORT` env on every start → `server.port` → port `80` in an application container, otherwise an available random port in `64000`–`64999`
 - Address: `--address` flag → `LISTEN` environment variable on every start → `server.address` → default `[::]` (dual-stack; falls back to `0.0.0.0` if the kernel has no IPv6)
 
 ### API Version
@@ -360,7 +361,8 @@ environment:
 ## Port Selection
 
 When no `--port`, `PORT`, or configured `server.port` is supplied, the server
-chooses a random unused port in the `64000`-`64999` range and saves it to
+uses port `80` in an application container, or chooses a random unused port in
+the `64000`-`64999` range on a host or system container, and saves the choice to
 `server.yml`. A `PORT` value is re-read on every startup and overrides the
 persisted port; otherwise, the configured port is used.
 
@@ -1056,11 +1058,14 @@ db:
     max_idle_time: 1m
 ```
 
-For remote libSQL, the local SQLite mirror is maintained automatically:
+For remote libSQL, PostgreSQL, MySQL/MariaDB, or MSSQL, the local SQLite
+mirror is maintained automatically. Set `db.driver` to the matching driver
+(`libsql`, `postgres`, `mysql`/`mariadb`, or `mssql`) and provide either its
+URL or the separate host fields. Examples:
 
 ```yaml
 db:
-  driver: libsql
+  driver: postgres
   url: "${DATABASE_URL}"
   cache:
     path: "{data_dir}/db/cache.db"
@@ -1068,12 +1073,20 @@ db:
     max_age: 1h
 ```
 
+Use `postgresql://`, `mysql://`/`mariadb://`, or `sqlserver://`/`mssql://`
+URLs for those drivers. MSSQL database names use the `database` query option;
+for example, `sqlserver://user:password@db.example:1433?database=ipgaze&encrypt=true`.
+Connection credentials are kept in `secrets.yml`. TLS CA and client certificate
+files belong under `{config_dir}/ssl/` and use `db.ssl_ca`, `db.ssl_cert`, and
+`db.ssl_key`.
+
 The remote database is authoritative during normal operation and for conflicts.
 During an outage, writes acknowledged by the mirror are replayed on recovery.
 The cache is a separate SQLite file with mode `0600` in a directory with mode
-`0700`; it omits application secrets, audit records, and per-request
-rate-limit counters. Tables with `updated_at` use a watermark and reconcile
-deletions; other cached tables are reread in full on each synchronization.
+`0700`; it mirrors the standard database tables except per-request rate-limit
+counters. `app_secrets` values are encrypted in the mirror. Tables with
+`updated_at` use a watermark and reconcile deletions; other cached tables are
+reread in full on each synchronization.
 Reads older than `max_age` use the remote while it is reachable.
 
 ## Representative Example
@@ -1205,8 +1218,17 @@ schedule refreshes.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `db.driver` | `sqlite` | `sqlite` or `libsql`; empty keeps the SQLite default. This project defines no other database driver |
+| `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql`/`mariadb`, or `mssql`; empty keeps the SQLite default |
 | `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `db.host` | `localhost` | Remote database host or supported Unix socket, used when `db.url` is empty |
+| `db.port` | `""` | Driver default port when empty: PostgreSQL 5432, MySQL/MariaDB 3306, MSSQL 1433 |
+| `db.name` | `ipgaze` | Remote database name |
+| `db.username` | `ipgaze` | Remote database user |
+| `db.password` | `""` | Remote database password (secret, kept in `secrets.yml`) |
+| `db.sslmode` | `""` | `disable`, `prefer`, `require`, `verify-ca`, or `verify-full`; empty follows connection-string TLS options |
+| `db.ssl_ca` | `""` | Private CA certificate path under `{config_dir}/ssl/` |
+| `db.ssl_cert` | `""` | Client certificate path under `{config_dir}/ssl/` for mutual TLS |
+| `db.ssl_key` | `""` | Client private key path under `{config_dir}/ssl/` for mutual TLS |
 | `db.token` | `""` | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
 | `db.cache.path` | `{data_dir}/db/cache.db` | Local SQLite mirror file kept beside a remote primary database |
 | `db.cache.sync_interval` | `30s` | How often the mirror pulls changes from the remote |
@@ -1806,8 +1828,17 @@ empty an explicit meaning. These are the current keys whose definitions do so:
 | `server.port` | `{random}` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
 | `server.baseurl` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
 | `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
-| `db.driver` | `sqlite` | `sqlite` or `libsql`; empty keeps the SQLite default. This project defines no other database driver |
+| `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql`/`mariadb`, or `mssql`; empty keeps the SQLite default |
 | `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `db.host` | `localhost` | Remote database host or supported Unix socket, used when `db.url` is empty |
+| `db.port` | `""` | Driver default port when empty: PostgreSQL 5432, MySQL/MariaDB 3306, MSSQL 1433 |
+| `db.name` | `ipgaze` | Remote database name |
+| `db.username` | `ipgaze` | Remote database user |
+| `db.password` | `""` | Remote database password (secret, kept in `secrets.yml`) |
+| `db.sslmode` | `""` | `disable`, `prefer`, `require`, `verify-ca`, or `verify-full`; empty follows connection-string TLS options |
+| `db.ssl_ca` | `""` | Private CA certificate path under `{config_dir}/ssl/` |
+| `db.ssl_cert` | `""` | Client certificate path under `{config_dir}/ssl/` for mutual TLS |
+| `db.ssl_key` | `""` | Client private key path under `{config_dir}/ssl/` for mutual TLS |
 | `log.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
 | `log.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
 | `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |

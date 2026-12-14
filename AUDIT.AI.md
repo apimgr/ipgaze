@@ -129,6 +129,26 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
   field. The shared error writers now add only safe status/request-ID metadata
   when debug is enabled, with production-stripping and debug-mode tests; no
   internal error chain or stack trace is returned.
+- PART 8: the server exposed an undocumented top-level `--i2p` flag despite
+  the spec's closed flag set. Removed it from flag parsing, localized help,
+  completions and configuration guidance; added a parser regression check.
+- PART 8: first-run startup selected a random high port in application
+  containers instead of the required port 80. Container defaults now use 80;
+  host/system-container selection remains random, and configuration docs and
+  regression coverage describe the distinction.
+- PART 8: generic container markers overrode runit/s6 supervision evidence.
+  Container classification and service-manager detection now preserve the
+  specified runit/s6 precedence, with regression cases for both markers.
+- PART 8: `--daemon` ran before immediate-exit commands and could fork inside
+  containers or managed services; config daemonization could do the same.
+  Daemonization now runs only for an actual manual server start, with regression
+  coverage for manual, container and service contexts.
+- PART 8: `--status` always used HTTP, so it could not query an HTTPS-only
+  listener. It now selects HTTPS for a single TLS listener and uses a loopback
+  TLS transport; an HTTPS health regression case covers the response path.
+- Pass 2: the testable stale-PID helper silently discarded PID-read errors.
+  It now returns wrapped errors, and its callers in regression coverage assert
+  the result.
 
 ## Remaining work
 
@@ -136,6 +156,14 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
   comparison; tracked in `TODO.AI.md`.
 - Finish the line-by-line PARTS 6–15 behavior comparison; tracked in
   `TODO.AI.md`.
+- PART 10: PostgreSQL, MySQL/MariaDB, and MSSQL support is being implemented
+  across config and secrets, connection/TLS setup, dialect SQL and schema,
+  application queries, local mirror/recovery, and remote backup seeding.
+  Confirmed portability gaps addressed so far include SQL Server identity
+  seeding and filtered indexes, MySQL generated-column index equivalents,
+  portable CAPTCHA expiry and single-use handling, bounded deletes, and
+  mirror/cache backup paths. The complete app-SQL and driver integration pass
+  is still open in `TODO.AI.md`; no validation has been run by this subagent.
 
 ## Verification
 
