@@ -1141,6 +1141,13 @@ separately in [Migration](#migration), not as current settings.
 | `server.baseurl` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
 | `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
 
+#### `output.*`: Terminal output
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `output.color` | `auto` | Server terminal color preference; `IPGAZE_OUTPUT_COLOR` overrides the file value. |
+| `output.emoji` | unset | Emoji preference; `IPGAZE_OUTPUT_EMOJI` overrides the file value. |
+
 #### `config.*`: Directories
 
 | Key | Default | Description |

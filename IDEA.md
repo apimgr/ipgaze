@@ -34,7 +34,7 @@ repository:        https://github.com/apimgr/ipgaze
 - Always-on GeoIP with operator-defined request country policy
 - VPN/proxy detection using public threat intelligence
 - Tor exit-node detection using the Tor exit-node list
-- echoip-compatible API surface (same routes, response formats, user-agent detection behavior)
+- Documented echoip/ifconfig.co-compatible lookup subset (routes, response formats, and user-agent detection behavior listed in the inventory below)
 - echoip and ifconfig.co route compatibility inventory (the root route is handled by Smart Content Negotiation):
   | Target route | Status | Notes |
   |---|---|---|
@@ -46,13 +46,14 @@ repository:        https://github.com/apimgr/ipgaze
   | `GET /city` | Implemented | Caller city. |
   | `GET /asn` | Implemented | Caller ASN. |
   | `GET /asn-org` | Implemented | Caller ASN organization. |
-  | `GET /{ip}` | Implemented | Supplied-address lookup. |
+  | `GET /{ip}` | Implemented by frontend | Supplied-address lookup is handled by the frontend's lowest-priority vanity lookup route. |
   | `GET /{ip}/json` | Implemented | Echoip-compatible supplied-address JSON. |
   | `GET /{ip}/{field}` | Implemented | Supported lookup fields return plain text. |
   | `GET /port/{port}` | Not supported | Port checks are available at `/api/{api_version}/port/{port}`. |
   | `GET /coordinates` | Implemented | Caller coordinates. |
-  | `GET /?ip={ip}` and other lookup routes with `?ip={ip}` | Implemented | Lookup routes accept the documented custom IP selector; `/port` is excluded. |
-  | `GET /port/{port}` | Not supported | Port checks are available at `/api/{api_version}/port/{port}`. |
+  The documented `?ip={address}` selector is accepted on lookup routes except
+  port checks; explicit-address lookups are also available at `/{ip}` and
+  `/api/{api_version}/ip/{ip}`.
 - Echoip and ifconfig.co compatibility collision table:
   | Target route | Project route owner | Resolution | New path |
   |---|---|---|---|
