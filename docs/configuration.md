@@ -829,8 +829,9 @@ signal, and checks the enforced CSP script allowlist. It returns 404 when
 tracking is disabled, consent is absent, or the request is served over Tor or
 I2P.
 Simple Analytics also uses its no-script pixel only when consent is present
-and `img-src` permits its host. For a third-party provider, add its script
-host to `web.csp.script_src_extra`.
+and `img-src` permits its host. The server adds each configured provider's
+required script and connection hosts to the enforced CSP automatically;
+`web.csp.script_src_extra` is for additional operator-managed origins.
 Clearnet tracking scripts and pixels are never loaded over Tor or I2P.
 
 ### Contact CAPTCHA and Disclosure Policy
@@ -922,9 +923,10 @@ other headers can be adjusted under `web.hsts`, `web.csp`, and `web.headers`.
 Permissions-Policy is fixed by the project and always emitted:
 
 - The default Content-Security-Policy uses `script-src 'self'`; inline scripts
-  are blocked. Add a provider host to `web.csp.script_src_extra` only when the
-  service is intentionally configured. Analytics loads only after analytics
-  consent, and clearnet providers are suppressed for onion requests.
+  are blocked. Configured analytics providers add their required hosts
+  automatically. Use `web.csp.script_src_extra` for additional operator-managed
+  origins. Analytics loads only after analytics consent, and clearnet providers
+  are suppressed for onion requests.
 - HSTS is emitted for TLS-enabled service endpoints.
 - Permissions Policy and the remaining response headers use the defaults in
   `AI.md` PART 11; per-header configuration can extend or override them.
@@ -1455,24 +1457,40 @@ separately in [Migration](#migration), not as current settings.
 | `contact.admin.webhooks_telegram` | `""` | Telegram webhook URL for admin contact messages |
 | `contact.admin.webhooks_discord` | `""` | Discord webhook URL for admin contact messages |
 | `contact.admin.webhooks_slack` | `""` | Slack webhook URL for admin contact messages |
+| `contact.admin.webhooks_mattermost` | `""` | Mattermost incoming webhook URL for admin contact messages |
+| `contact.admin.webhooks_pushover` | `""` | Pushover API URL and credentials for admin contact messages |
+| `contact.admin.webhooks_gotify` | `""` | Gotify endpoint for admin contact messages |
 | `contact.admin.webhooks_generic` | `""` | Generic webhook URL for admin contact messages |
+| `contact.admin.webhooks_{name}` | `""` | URL for a registered custom webhook transport; its secret is `contact.admin.webhooks_{name}_secret` |
 | `contact.security.email` | `"security@{fqdn}"` | RFC 2142 standard role mailbox |
 | `contact.security.webhooks_telegram` | `""` | Telegram webhook URL for security contact messages |
 | `contact.security.webhooks_discord` | `""` | Discord webhook URL for security contact messages |
 | `contact.security.webhooks_slack` | `""` | Slack webhook URL for security contact messages |
+| `contact.security.webhooks_mattermost` | `""` | Mattermost incoming webhook URL for security contact messages |
+| `contact.security.webhooks_pushover` | `""` | Pushover API URL and credentials for security contact messages |
+| `contact.security.webhooks_gotify` | `""` | Gotify endpoint for security contact messages |
 | `contact.security.webhooks_generic` | `""` | Generic webhook URL for security contact messages |
+| `contact.security.webhooks_{name}` | `""` | URL for a registered custom webhook transport; its secret is `contact.security.webhooks_{name}_secret` |
 | `contact.abuse.email` | `""` | RFC 2142 standard role mailbox is abuse@{fqdn} — opt in explicitly |
 | `contact.abuse.webhooks_telegram` | `""` | Telegram webhook URL for abuse contact messages |
 | `contact.abuse.webhooks_discord` | `""` | Discord webhook URL for abuse contact messages |
 | `contact.abuse.webhooks_slack` | `""` | Slack webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_mattermost` | `""` | Mattermost incoming webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_pushover` | `""` | Pushover API URL and credentials for abuse contact messages |
+| `contact.abuse.webhooks_gotify` | `""` | Gotify endpoint for abuse contact messages |
 | `contact.abuse.webhooks_generic` | `""` | Generic webhook URL for abuse contact messages |
+| `contact.abuse.webhooks_{name}` | `""` | URL for a registered custom webhook transport; its secret is `contact.abuse.webhooks_{name}_secret` |
 | `contact.dpo.name` | `""` | Data protection officer name |
 | `contact.dpo.email` | `""` | Data protection officer e-mail |
 | `contact.general.email` | `""` | General contact e-mail; empty = none |
 | `contact.general.webhooks_telegram` | `""` | Telegram webhook URL for general contact messages |
 | `contact.general.webhooks_discord` | `""` | Discord webhook URL for general contact messages |
 | `contact.general.webhooks_slack` | `""` | Slack webhook URL for general contact messages |
+| `contact.general.webhooks_mattermost` | `""` | Mattermost incoming webhook URL for general contact messages |
+| `contact.general.webhooks_pushover` | `""` | Pushover API URL and credentials for general contact messages |
+| `contact.general.webhooks_gotify` | `""` | Gotify endpoint for general contact messages |
 | `contact.general.webhooks_generic` | `""` | Generic webhook URL for general contact messages |
+| `contact.general.webhooks_{name}` | `""` | URL for a registered custom webhook transport; its secret is `contact.general.webhooks_{name}_secret` |
 
 #### `scheduler.*`: Scheduler
 
@@ -1602,7 +1620,7 @@ separately in [Migration](#migration), not as current settings.
 | `privacy.data.sold` | `false` | Declare that user data is sold (true selects the sale notice) |
 | `privacy.data.stored_on_server` | `true` | Where is user data stored? All data on this server (not third-party cloud) |
 | `privacy.data.sharing` | `- condition: "analytics" when: "Tra...` | When data MAY be shared with third parties |
-| `privacy.retention.period` | `"Account data is retained while you...` | How long user data is kept (shown on privacy page) |
+| `privacy.retention.period` | `""` | Operator text for the retention statement; accepts one string for every language or a locale map with an optional `default` entry. Empty uses the localized built-in statement. |
 | `privacy.retention.export_available` | `true` | Can users export their data? |
 | `privacy.retention.deletion_available` | `true` | Can users delete their account? |
 | `privacy.consent.show_until_acknowledged` | `true` | Show the banner until the visitor acts |
