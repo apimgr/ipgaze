@@ -35,6 +35,28 @@ repository:        https://github.com/apimgr/ipgaze
 - VPN/proxy detection using public threat intelligence
 - Tor exit-node detection using the Tor exit-node list
 - echoip-compatible API surface (same routes, response formats, user-agent detection behavior)
+- echoip and ifconfig.co route compatibility inventory (the root route is handled by Smart Content Negotiation):
+  | Target route | Status | Notes |
+  |---|---|---|
+  | `GET /` | Implemented by frontend | HTML for browsers, negotiated JSON or CLI plain text for lookup clients. |
+  | `GET /json` | Implemented | Echoip-compatible caller lookup JSON. |
+  | `GET /ip` | Implemented | Caller IP as plain text. |
+  | `GET /country` | Implemented | Caller country. |
+  | `GET /country-iso` | Implemented | Caller ISO country code. |
+  | `GET /city` | Implemented | Caller city. |
+  | `GET /asn` | Implemented | Caller ASN. |
+  | `GET /asn-org` | Implemented | Caller ASN organization. |
+  | `GET /{ip}` | Implemented | Supplied-address lookup. |
+  | `GET /{ip}/json` | Implemented | Echoip-compatible supplied-address JSON. |
+  | `GET /{ip}/{field}` | Implemented | Supported lookup fields return plain text. |
+  | `GET /port/{port}` | Not supported | Port checks are available at `/api/{api_version}/port/{port}`. |
+  | `GET /coordinates` | Implemented | Caller coordinates. |
+  | `GET /?ip={ip}` and other lookup routes with `?ip={ip}` | Implemented | Lookup routes accept the documented custom IP selector; `/port` is excluded. |
+  | `GET /port/{port}` | Not supported | Port checks are available at `/api/{api_version}/port/{port}`. |
+- Echoip and ifconfig.co compatibility collision table:
+  | Target route | Project route owner | Resolution | New path |
+  |---|---|---|---|
+  | None | None | No method/path collisions with project API routes. | None |
 - Service compatibility profiles: echoip, ifconfig.me, ipinfo.io, and ipify. The three service profiles expose their public-IP lookup conventions under `/compat/{service}/...` and, when a parent domain is listed in `DOMAIN` or safely learned by the PART 8 URL resolver, on `me.{fqdn}`, `ipinfo.{fqdn}`, and `ipify.{fqdn}` respectively. They do not clone account, token, geolocation-database, or other paid/provider-specific APIs and do not change canonical or echoip behavior.
 - Multiple output formats per endpoint: JSON, plain text, HTML (content negotiation)
 - Guest preferences for theme, language, and the default landing-page curl example; preference cookies persist only after that device accepts the Preferences cookie category, while a `?lang=` choice still applies to its current response. The UI and CLI support English, Spanish, French, German, Italian, Chinese, Arabic, and Japanese. Visitors can carry preferences between browsers, and these choices never alter echoip-compatible API responses

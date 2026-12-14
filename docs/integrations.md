@@ -6,7 +6,7 @@ ipgaze exposes several standard protocol surfaces that allow integration with ex
 
 ## echoip-Compatible API
 
-ipgaze implements the same routes and response formats used by echoip-compatible services (such as `ifconfig.co` and `ifconfig.me`). Any tool or script already targeting those endpoints can point to an ipgaze instance with no client changes.
+ipgaze implements the documented lookup routes and response formats used by echoip-compatible services such as `ifconfig.co`. The inventory in [IDEA.md](../IDEA.md#product-scope--non-goals) lists the supported subset and the unsupported `/port/{port}` alias; port checks remain available through the versioned API.
 
 **Compatible routes:**
 
@@ -24,6 +24,12 @@ ipgaze implements the same routes and response formats used by echoip-compatible
 | `GET https://ifcfg.us/coordinates` | `latitude,longitude` |
 | `GET https://ifcfg.us/asn` | ASN number |
 | `GET https://ifcfg.us/asn-org` | ASN organization name |
+| `GET https://ifcfg.us/coordinates` | Latitude and longitude |
+| `GET https://ifcfg.us/port/{port}` | Not supported; use `/api/v1/port/{port}` |
+
+The documented `?ip={address}` selector is accepted on lookup routes except
+port checks. Explicit-address lookups are also available at `/{ip}` and
+`/api/v1/ip/{ip}`.
 
 **CLI user-agent detection:** `curl`, `wget`, `HTTPie`, `xh`, `Go-http-client`, `Mikrotik`, `ddclient` — all receive plain text automatically.
 

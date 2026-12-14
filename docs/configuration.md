@@ -1162,7 +1162,7 @@ separately in [Migration](#migration), not as current settings.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `cache.dir` | `{cache_dir}` | Cache directory (`--cache`, then `CACHE_DIR`, then this key) |
-| `cache.type` | `memory` | `none`, `memory`, `valkey` or `redis` (use valkey or redis for cluster mode) |
+| `cache.type` | `memory` | `none`, `memory`, `valkey` or `redis` (external cache backends) |
 | `cache.url` | `""` | Connection URL; when set it wins over host, port, password and db |
 | `cache.host` | `localhost` | Individual connection settings (alternative to url) |
 | `cache.port` | `6379` | Cache port |
@@ -1295,7 +1295,7 @@ separately in [Migration](#migration), not as current settings.
 | `limit.auth_failures.global_requests` | `1000` | failed attempts server-wide |
 | `limit.global_burst` | `240` | per minute per IP (per token when authenticated) (absolute ceiling across all endpoint types) |
 | `limit.max_body_size` | `10MB` | Largest accepted request body |
-| `limit.max_active_requests` | `128` | Optional override |
+| `limit.max_active_requests` | CPU-scaled | Optional override; omit to use `max(32, min(4096, logical CPUs × 64))` |
 | `limit.read_timeout` | `30s` | HTTP read timeout |
 | `limit.write_timeout` | `30s` | HTTP write timeout |
 | `limit.idle_timeout` | `120s` | HTTP keep-alive idle timeout |
