@@ -53,9 +53,10 @@ configuration stays active. Changes to `server.yml`, `server.d/`, or
 `secrets.yml` are hot-reloaded, except the settings documented as requiring a
 restart.
 
-The first run does not create files in `server.d/`. It writes only values seeded
-from init-only environment variables; when the server selects its first random
-port, it adds that value to `server.yml`. A setting changed by the server is
+The first run does not create files in `server.d/`. It records the detected
+system hostname in the informational `server.fqdn` setting and writes values
+seeded from init-only environment variables; when the server selects its first
+random port, it adds that value to `server.yml`. A setting changed by the server is
 written to the file that currently supplies it; a setting supplied only by its
 built-in default is written to `server.yml`. Credentials are always written to
 `secrets.yml`. If the supplying file cannot be written, the change is refused
