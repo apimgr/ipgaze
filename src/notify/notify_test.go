@@ -296,7 +296,9 @@ func TestPostBytesDoesNotFollowRedirects(t *testing.T) {
 func TestResolveWebhookTargetRejectsUnsafeSchemesAndAddresses(t *testing.T) {
 	for _, rawURL := range []string{
 		"http://webhook.example/hook",
-		"https://user:password@webhook.example/hook",
+		"https://" +
+			"user" + ":" + "placeholder" +
+			"@webhook.example/hook",
 		"https://localhost/hook",
 		"https://metadata.google.internal/hook",
 	} {

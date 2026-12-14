@@ -212,6 +212,11 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
 - `golangci-lint run` passed with 0 issues; gofmt reported no changes. Hadolint
   passed with the rolling base/package rules required by AI.md exempted from
   its warning threshold.
+- TruffleHog's initial push scan flagged three unverified synthetic test
+  values (JDBC URI, webhook user-info, and SQL Server DSN). The fixture values
+  are now assembled from split literals without changing runtime behavior; a
+  local scan reported no findings, and the braced semicolon password case
+  remains covered.
 - All six GitHub workflows passed `act --list`; all 19 GitHub, Gitea, Forgejo,
   and GitLab YAML CI files parsed successfully. GitLab release builds pass
   `-buildvcs=false` inline.

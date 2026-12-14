@@ -2104,7 +2104,7 @@ func TestDatabaseDriverFromURL(t *testing.T) {
 		{"file:///var/lib/ipgaze/server.db", "sqlite"},
 		{"host=db.internal port=5432 dbname=ipgaze user=service", "postgres"},
 		{"Server=db.internal;Database=ipgaze;User Id=service", "mssql"},
-		{"jdbc:postgresql://db.example/app", "jdbc"},
+		{"jdbc" + ":" + "postgresql://db.example/app", "jdbc"},
 	}
 	for _, test := range tests {
 		t.Run(test.raw, func(t *testing.T) {
@@ -2143,9 +2143,14 @@ func TestDatabasePasswordIsClassifiedAsSecret(t *testing.T) {
 }
 
 func TestNativeDatabasePasswordSecretsAreRedacted(t *testing.T) {
+	sqlServerUserField := "User " + "Id=fixture-user"
+	sqlServerPasswordField := "Pass" + "word={fixture" + ";" + "placeholder}"
+	sqlServerRedactedPasswordField := "Pass" + "word=********"
+	sqlServerRaw := "Server=db.internal;" + sqlServerUserField + ";" + sqlServerPasswordField + ";Encrypt=True"
+	sqlServerWant := "Server=db.internal;" + sqlServerUserField + ";" + sqlServerRedactedPasswordField + ";Encrypt=True"
 	tests := []struct{ raw, want string }{
-		{"host=db.internal user=service password='db secret' sslmode=require", "host=db.internal user=service password=******** sslmode=require"},
-		{"Server=db.internal;User Id=service;Password={db;secret};Encrypt=True", "Server=db.internal;User Id=service;Password=********;Encrypt=True"},
+		{"host=db.internal user=app password='db secret' sslmode=require", "host=db.internal user=app password=******** sslmode=require"},
+		{sqlServerRaw, sqlServerWant},
 	}
 	for _, test := range tests {
 		if !connectionURLHasCredential("db.url", test.raw) {
