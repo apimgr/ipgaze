@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
 )
@@ -196,6 +197,7 @@ func fetchPublicIP(client *http.Client, sources []string, family int) (string, e
 			continue
 		}
 		request.Host = host
+		request.Header.Set("User-Agent", commonversion.ServerUserAgent())
 		resp, err := client.Do(request)
 		if err != nil {
 			lastErr = err

@@ -721,13 +721,20 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 		"/country.txt":             true,
 	}
 	for _, path := range documented {
+		method := http.MethodGet
+		for _, candidate := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			if _, ok := doc.Paths[path][strings.ToLower(candidate)]; ok {
+				method = candidate
+				break
+			}
+		}
 		if strings.Contains(path, "{") {
 			path = strings.NewReplacer("{ip}", "8.8.8.8", "{field}", "ip").Replace(path)
 			if strings.Contains(path, "{") {
 				continue
 			}
 		}
-		res := browserRequest(t, http.MethodGet, path, nil)
+		res := browserRequest(t, method, path, nil)
 		res.Body.Close()
 		if res.StatusCode == http.StatusNotFound && !optionalWhenUnconfigured[path] {
 			t.Errorf("OpenAPI spec documents %s but the server returns 404 for it", path)

@@ -4,11 +4,9 @@
 package banner
 
 import (
-	"fmt"
 	"os"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
@@ -25,30 +23,6 @@ var cacheMu sync.RWMutex
 // read at any time without calling the OS. The zero value is safe: callers
 // should fall back to terminal.GetTerminalSize() when Cols == 0.
 var CachedSize terminal.TerminalSize
-
-// BannerPrintConfig holds the values printed in the startup banner.
-type BannerPrintConfig struct {
-	AppName string
-	Version string
-	// AppMode is "production", "development", or "debug"
-	AppMode string
-	Debug   bool
-	// URLs is the list of display URLs shown on the "Listening on" lines. Per
-	// AI.md PART 12 startup step 20 these are always resolved {proto}://{fqdn}
-	// URLs (e.g. ["https://example.com", "http://abc.onion"]) — never a raw
-	// wildcard bind address such as 0.0.0.0 or [::].
-	URLs        []string
-	TorURL      string
-	I2PURL      string
-	SMTPAddress string
-	Lang        string
-	// ColorFlag is "auto" or a truthy/falsey --color value.
-	ColorFlag string
-	// StartedAt is the time the server started. Zero value prints the current time.
-	StartedAt time.Time
-	// FirstStartToken is printed once, immediately after the banner.
-	FirstStartToken string
-}
 
 // ClientBannerPrintConfig holds the identity shown when an interactive client starts.
 type ClientBannerPrintConfig struct {
@@ -76,12 +50,12 @@ func (line Line) fancy() string {
 	return line.Plain
 }
 
-// Banner stores ordered line groups, a small-terminal line, and post-banner lines.
+// Banner stores ordered line groups and an optional small-terminal line.
 type Banner struct {
-	Groups    [][]Line
-	Micro     string
-	After     []string
-	ColorFlag string
+	Groups     [][]Line
+	Micro      string
+	MicroToken string
+	ColorFlag  string
 }
 
 // Render builds a banner as a single string using the current terminal width.
@@ -126,6 +100,9 @@ func render(b Banner, width int, plain, color bool) string {
 		} else {
 			writeWrappedText(&out, b.Micro, width, color)
 		}
+		if b.MicroToken != "" {
+			out.WriteString(b.MicroToken + "\n")
+		}
 	case width < 60:
 		writeLines(false)
 	case width < 80:
@@ -136,9 +113,6 @@ func render(b Banner, width int, plain, color bool) string {
 		} else {
 			writeLines(true)
 		}
-	}
-	for _, line := range b.After {
-		out.WriteString(line + "\n")
 	}
 	return out.String()
 }
@@ -189,24 +163,6 @@ func renderBox(groups [][]Line, width int, color bool) (string, bool) {
 	return out.String(), true
 }
 
-// formatStartedAt formats the startup time in the server's timezone.
-func formatStartedAt(t time.Time) string {
-	if t.IsZero() {
-		t = time.Now()
-	}
-	return t.Format("January 02, 2006 at 15:04:05 MST")
-}
-
-// PrintStartupBanner prints the startup banner at the appropriate verbosity
-// for the current terminal width. It respects NO_COLOR, TERM=dumb and config
-// preferences via the shared display package.
-func PrintStartupBanner(cfg BannerPrintConfig) {
-	output := RenderStartupBanner(cfg)
-	applog.ConsoleMu.Lock()
-	defer applog.ConsoleMu.Unlock()
-	_, _ = os.Stdout.Write([]byte(output))
-}
-
 // PrintClientStartupBanner prints the interactive client's identity through
 // the shared responsive banner renderer.
 func PrintClientStartupBanner(cfg ClientBannerPrintConfig) {
@@ -231,10 +187,10 @@ func ClientIdentityLines(cfg ClientBannerPrintConfig, icons bool) (string, strin
 	if serverLabel == "client.version_server_label" {
 		serverLabel = "Server"
 	}
-	identity := name + " · " + cfg.Version
-	server := serverLabel + ": " + cfg.ServerURL
+	identity := name + ": " + cfg.Version
+	server := strings.ToLower(serverLabel) + ": " + cfg.ServerURL
 	if icons {
-		identity = "🚀 " + name + " · 📦 " + cfg.Version
+		identity = "🚀 " + name + ": 📦 " + cfg.Version
 		server = "📡 " + server
 	}
 	return identity, server
@@ -276,112 +232,4 @@ func wrapBannerLine(value string, width int) string {
 		out.WriteString(line + "\n")
 	}
 	return out.String()
-}
-
-// RenderStartupBanner returns the complete banner in one string.
-func RenderStartupBanner(cfg BannerPrintConfig) string {
-	return Render(serverBanner(cfg))
-}
-
-func serverBanner(cfg BannerPrintConfig) Banner {
-	appName := strings.TrimSpace(cfg.AppName)
-	mode := strings.TrimSpace(cfg.AppMode)
-	if mode == "" {
-		mode = "production"
-	}
-	if mode == "debug" {
-		mode = "development"
-	}
-	modeLine := i18n.Translate(cfg.Lang, "cli.running_in_mode_label") + ": " + mode
-	if cfg.Debug && !strings.Contains(modeLine, "[debugging]") {
-		modeLine += " [debugging]"
-	}
-	modeIcon := "🔒"
-	if mode == "development" || mode == "debug" || mode == "dev" {
-		modeIcon = "🔧"
-	}
-	groups := [][]Line{
-		{{Plain: appName + " · " + cfg.Version, Fancy: "🚀 " + appName + " · 📦 " + cfg.Version}},
-		{{Plain: modeLine, Fancy: modeIcon + " " + modeLine}},
-	}
-	var overlays []Line
-	if cfg.TorURL != "" {
-		overlays = append(overlays, bannerLine(cfg.Lang, "onion", "🧅", "Tor: "+cfg.TorURL))
-	}
-	if cfg.I2PURL != "" {
-		overlays = append(overlays, bannerLine(cfg.Lang, "i2p", "🔗", "I2P: "+cfg.I2PURL))
-	}
-	if cfg.SMTPAddress != "" {
-		overlays = append(overlays, bannerLine(cfg.Lang, "smtp", "📧", "SMTP: "+cfg.SMTPAddress))
-	}
-	if len(overlays) > 0 {
-		groups = append(groups, overlays)
-	}
-	var tail []Line
-	for _, url := range cfg.URLs {
-		tail = append(tail, bannerLine(cfg.Lang, "listening", "📡", "Listening on "+url))
-	}
-	tail = append(tail, bannerLine(cfg.Lang, "started", "✅", "Server started on "+formatStartedAt(cfg.StartedAt)))
-	groups = append(groups, tail)
-	micro := appName
-	if len(cfg.URLs) > 0 {
-		micro += " " + cfg.URLs[0]
-	}
-	result := Banner{Groups: groups, Micro: micro, ColorFlag: cfg.ColorFlag}
-	if cfg.FirstStartToken != "" {
-		label := i18n.Translate(cfg.Lang, "cli.banner_admin_token_label")
-		result.After = append(result.After, label+": "+cfg.FirstStartToken)
-	}
-	return result
-}
-
-func bannerLine(lang, labelKey, icon, fallback string) Line {
-	label := i18n.Translate(lang, "cli.banner_"+labelKey+"_label")
-	if label == "cli.banner_"+labelKey+"_label" {
-		return Line{Icon: icon, Plain: fallback}
-	}
-	value := strings.TrimPrefix(fallback, map[string]string{
-		"onion":     "Tor: ",
-		"i2p":       "I2P: ",
-		"smtp":      "SMTP: ",
-		"listening": "Listening on ",
-		"started":   "Server started on ",
-	}[labelKey])
-	separator := ": "
-	if labelKey == "listening" || labelKey == "started" {
-		separator = " "
-	}
-	return Line{Icon: icon, Plain: label + separator + value}
-}
-
-func renderFull(cfg BannerPrintConfig, size terminal.TerminalSize, color, emoji bool) string {
-	return render(serverBanner(cfg), size.Cols, !emoji, color)
-}
-
-func renderCompact(cfg BannerPrintConfig, color, emoji bool) string {
-	return render(serverBanner(cfg), 60, !emoji, color)
-}
-
-func renderMinimal(cfg BannerPrintConfig, emoji bool) string {
-	return render(serverBanner(cfg), 50, !emoji, display.ColorEnabled("auto"))
-}
-
-func renderMicro(cfg BannerPrintConfig) string {
-	return render(serverBanner(cfg), 39, true, false)
-}
-
-func printFull(cfg BannerPrintConfig, size terminal.TerminalSize, color, emoji bool) {
-	fmt.Print(renderFull(cfg, size, color, emoji))
-}
-
-func printCompact(cfg BannerPrintConfig, color, emoji bool) {
-	fmt.Print(renderCompact(cfg, color, emoji))
-}
-
-func printMinimal(cfg BannerPrintConfig, emoji bool) {
-	fmt.Print(renderMinimal(cfg, emoji))
-}
-
-func printMicro(cfg BannerPrintConfig) {
-	fmt.Print(renderMicro(cfg))
 }

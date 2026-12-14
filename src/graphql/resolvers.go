@@ -58,24 +58,32 @@ type Deps struct {
 
 func resolveContactForm(p gql.ResolveParams) (interface{}, error) {
 	if resolverDeps.ContactForm == nil {
-		return nil, errors.New("contactForm is unavailable: GraphQL server dependencies are not configured")
+		return nil, graphQLError(errors.New("contactForm is unavailable: GraphQL server dependencies are not configured"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	r := requestFromContext(p.Context)
 	if r == nil {
-		return nil, errors.New("contactForm requires an HTTP request context")
+		return nil, graphQLError(errors.New("contactForm requires an HTTP request context"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
-	return resolverDeps.ContactForm(r)
+	value, err := resolverDeps.ContactForm(r)
+	if err != nil {
+		return nil, graphQLError(err, "SERVER_ERROR", http.StatusInternalServerError)
+	}
+	return value, nil
 }
 
 func resolveAuthCheck(p gql.ResolveParams) (interface{}, error) {
 	if resolverDeps.AuthCheck == nil {
-		return nil, errors.New("authCheck is unavailable: GraphQL server dependencies are not configured")
+		return nil, graphQLError(errors.New("authCheck is unavailable: GraphQL server dependencies are not configured"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	r := requestFromContext(p.Context)
 	if r == nil {
-		return nil, errors.New("authCheck requires an HTTP request context")
+		return nil, graphQLError(errors.New("authCheck requires an HTTP request context"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
-	return resolverDeps.AuthCheck(r)
+	value, err := resolverDeps.AuthCheck(r)
+	if err != nil {
+		return nil, graphQLError(err, "UNAUTHORIZED", http.StatusUnauthorized)
+	}
+	return value, nil
 }
 
 // resolverDeps holds the dependencies wired in by Handler(). It is package-level
@@ -148,19 +156,19 @@ func boolPtrToInterface(b *bool) interface{} {
 // own IP, detected from the incoming HTTP request the same way REST /json does.
 func resolveMyIP(p gql.ResolveParams) (interface{}, error) {
 	if resolverDeps.ClientIP == nil || resolverDeps.LookupIP == nil {
-		return nil, errors.New("myIP is unavailable: GraphQL server dependencies are not configured")
+		return nil, graphQLError(errors.New("myIP is unavailable: GraphQL server dependencies are not configured"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	r := requestFromContext(p.Context)
 	if r == nil {
-		return nil, errors.New("myIP requires an HTTP request context")
+		return nil, graphQLError(errors.New("myIP requires an HTTP request context"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	ip, err := resolverDeps.ClientIP(r, true)
 	if err != nil {
-		return nil, err
+		return nil, graphQLError(err, "BAD_REQUEST", http.StatusBadRequest)
 	}
 	resp, err := resolverDeps.LookupIP(ip)
 	if err != nil {
-		return nil, err
+		return nil, graphQLError(err, "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	if resolverDeps.FilterLookup != nil {
 		resp = resolverDeps.FilterLookup(r, resp)
@@ -177,16 +185,16 @@ func resolveMyIP(p gql.ResolveParams) (interface{}, error) {
 // explicit IP argument, matching REST /{ip}.
 func resolveLookupIP(p gql.ResolveParams) (interface{}, error) {
 	if resolverDeps.LookupIP == nil {
-		return nil, errors.New("lookupIP is unavailable: GraphQL server dependencies are not configured")
+		return nil, graphQLError(errors.New("lookupIP is unavailable: GraphQL server dependencies are not configured"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	ipArg, _ := p.Args["ip"].(string)
 	ip := net.ParseIP(ipArg)
 	if ip == nil {
-		return nil, fmt.Errorf("invalid IP address: %q", ipArg)
+		return nil, graphQLError(fmt.Errorf("invalid IP address: %q", ipArg), "BAD_REQUEST", http.StatusBadRequest)
 	}
 	resp, err := resolverDeps.LookupIP(ip)
 	if err != nil {
-		return nil, err
+		return nil, graphQLError(err, "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	if r := requestFromContext(p.Context); r != nil && resolverDeps.FilterLookup != nil {
 		resp = resolverDeps.FilterLookup(r, resp)
@@ -198,23 +206,23 @@ func resolveLookupIP(p gql.ResolveParams) (interface{}, error) {
 // against the caller's own IP, matching REST /api/v1/port/{port}.
 func resolveCheckPort(p gql.ResolveParams) (interface{}, error) {
 	if resolverDeps.CheckPort == nil || resolverDeps.ClientIP == nil {
-		return nil, errors.New("checkPort is unavailable: GraphQL server dependencies are not configured")
+		return nil, graphQLError(errors.New("checkPort is unavailable: GraphQL server dependencies are not configured"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	r := requestFromContext(p.Context)
 	if r == nil {
-		return nil, errors.New("checkPort requires an HTTP request context")
+		return nil, graphQLError(errors.New("checkPort requires an HTTP request context"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	port, _ := p.Args["port"].(int)
 	if port < 1 || port > 65535 {
-		return nil, fmt.Errorf("invalid port: %d", port)
+		return nil, graphQLError(fmt.Errorf("invalid port: %d", port), "BAD_REQUEST", http.StatusBadRequest)
 	}
 	ip, err := resolverDeps.ClientIP(r, false)
 	if err != nil {
-		return nil, err
+		return nil, graphQLError(err, "BAD_REQUEST", http.StatusBadRequest)
 	}
 	reachable, err := resolverDeps.CheckPort(ip, uint64(port))
 	if err != nil {
-		return nil, err
+		return nil, graphQLError(err, "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	return map[string]interface{}{
 		"ip":        ip.String(),
@@ -227,7 +235,7 @@ func resolveCheckPort(p gql.ResolveParams) (interface{}, error) {
 // the REST health endpoints render, so both interfaces report identical state.
 func resolveHealth(p gql.ResolveParams) (interface{}, error) {
 	if resolverDeps.Health == nil {
-		return nil, errors.New("health is unavailable: GraphQL server dependencies are not configured")
+		return nil, graphQLError(errors.New("health is unavailable: GraphQL server dependencies are not configured"), "SERVER_ERROR", http.StatusInternalServerError)
 	}
 	return healthResponseToMap(resolverDeps.Health()), nil
 }

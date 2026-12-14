@@ -204,9 +204,12 @@ docker run -d \
 | `--color {auto\|on\|off}` | Color output (default: `auto`; truthy/falsey values are accepted; non-empty `NO_COLOR` disables color and emoji) |
 | `--lang CODE` | Language for output (default: auto-detect from `LANG`; supported (8): `en`, `es`, `fr`, `de`, `it`, `zh`, `ar`, `ja`) |
 
-The startup banner builds its main URL from the detected host and the configured
-base URL. It does not use the listen address or `server.fqdn` as the public
-origin, and it omits the main URL when host resolution fails.
+The startup banner shows the effective process identity, any detected global
+address and bound port, active Tor or I2P URLs, and one resolved FQDN URL for
+each active HTTP or HTTPS listener. It preserves the configured base path and
+omits clearnet URLs when no FQDN resolves; it never presents a bind address as
+a public URL. A token generated on the current first start appears once in the
+banner.
 
 #### Subcommands
 
@@ -214,7 +217,7 @@ origin, and it omits the main URL when host resolution fails.
 |---------|-------------|
 | `--service start\|stop\|restart\|reload\|status` | Control the installed OS service |
 | `--service --install\|--uninstall\|--disable` | Install, remove, or disable the detected service (Linux systemd/OpenRC/runit/SysVinit/s6, macOS launchd, BSD rc.d, or Windows Service Control Manager) |
-| `--maintenance backup [file]` | Create and verify a timestamped full `.tar.gz` archive; backup modifiers `--include-ssl` and `--include-data` opt in to private keys and the full data directory |
+| `--maintenance backup [file] [--include-ssl] [--include-data]` | Create and verify a timestamped full `.tar.gz` archive; modifiers opt in to private keys and the full data directory |
 | `--maintenance backup test` | Dry-run restore the backup set and verify the encrypted PGP key decrypts |
 | `--maintenance restore <file>` | Restore from a backup archive |
 | `--maintenance update` | Alias for `--update yes` — install the newest binary |
@@ -282,7 +285,7 @@ ipgaze-cli --output json
 ipgaze-cli --field country
 
 # Point at a specific server
-ipgaze-cli --server https://ifcfg.us
+ipgaze-cli --server https://YOUR_SERVER
 
 # Shell completions
 ipgaze-cli --shell completions bash
@@ -395,23 +398,27 @@ precedence details.
 
 ### Health Check
 
-`GET https://ifcfg.us/server/healthz` returns the public server status. Browsers receive the
+`GET /server/healthz` returns the public server status. Browsers receive the
 health page by default. Recognized non-interactive HTTP tools such as curl and wget
 receive readable text unless a supported `Accept` type selects another format;
 an empty `User-Agent` uses the default browser format. `Accept: application/json`
 returns bare JSON on either frontend route. The versioned
-API route is `GET https://ifcfg.us/api/v1/server/healthz`; it returns JSON by default and text
+API route is `GET /api/v1/server/healthz`; it returns JSON by default and text
 for `.txt`, `Accept: text/plain`, or a recognized non-interactive client when no
 supported explicit `Accept` type selects JSON or text. Media types are matched
 exactly, case-insensitively; parameters such as `charset` are ignored, while
 `q=0`, `*/*`, and unsupported types count as absent. The root `/healthz` alias
 is disabled by default and can be enabled in `server.yml`.
+During maintenance, the JSON API retains operator guidance while human-readable
+text and HTML show a translated summary, reason, and recovery state without
+internal paths. Frontend text labels cache and remote-database fallback as
+translated enabled/disabled values; API text keeps the raw dot-notation fields.
 
 The public security contact file is served at `/.well-known/security.txt`; its
 absolute links use the resolved request host and trusted proxy protocol.
 
-The versioned API also provides `GET https://ifcfg.us/api/v1/server/contact` for the public
-report-form definition and `GET https://ifcfg.us/api/v1/server/auth/check` to validate an
+The versioned API also provides `GET /api/v1/server/contact` for the public
+report-form definition and `GET /api/v1/server/auth/check` to validate an
 operator or owner Bearer token. Reports use a review-and-confirm submission
 flow and enforce the limits returned by the form definition. See
 [docs/api.md](docs/api.md) for the complete route list and validation details.
@@ -424,15 +431,17 @@ active.
 
 ### Quick Examples
 
+Replace `YOUR_SERVER` in these commands with the origin of your deployment.
+
 #### Get Your IP
 
 ```bash
 # Plain text
-curl -q -LSsf https://ifcfg.us/
+curl -q -LSsf https://YOUR_SERVER/
 # Output: 203.0.113.42
 
 # JSON
-curl -q -LSsf https://ifcfg.us/json
+curl -q -LSsf https://YOUR_SERVER/json
 ```
 
 ```json
@@ -457,51 +466,51 @@ plain GET request, so it works without JavaScript.
 
 ```bash
 # IPv4
-curl -q -LSsf https://ifcfg.us/8.8.8.8
+curl -q -LSsf https://YOUR_SERVER/8.8.8.8
 
 # IPv6
-curl -q -LSsf https://ifcfg.us/2001:4860:4860::8888
+curl -q -LSsf https://YOUR_SERVER/2001:4860:4860::8888
 
 # echoip-compatible JSON and field lookups for a specific address
-curl -q -LSsf https://ifcfg.us/8.8.8.8/json
-curl -q -LSsf https://ifcfg.us/8.8.8.8/country
+curl -q -LSsf https://YOUR_SERVER/8.8.8.8/json
+curl -q -LSsf https://YOUR_SERVER/8.8.8.8/country
 ```
 
 #### Get Specific Fields
 
 ```bash
-curl -q -LSsf https://ifcfg.us/ip          # Your IP address
-curl -q -LSsf https://ifcfg.us/country     # Your country
-curl -q -LSsf https://ifcfg.us/city        # Your city
-curl -q -LSsf https://ifcfg.us/asn         # Your ASN
+curl -q -LSsf https://YOUR_SERVER/ip          # Your IP address
+curl -q -LSsf https://YOUR_SERVER/country     # Your country
+curl -q -LSsf https://YOUR_SERVER/city        # Your city
+curl -q -LSsf https://YOUR_SERVER/asn         # Your ASN
 ```
 
 ### API v1 Endpoints
 
 ```bash
 # Your IP info (JSON)
-curl -q -LSsf https://ifcfg.us/api/v1
+curl -q -LSsf https://YOUR_SERVER/api/v1
 
 # Lookup specific IP
-curl -q -LSsf https://ifcfg.us/api/v1/ip/8.8.8.8
+curl -q -LSsf https://YOUR_SERVER/api/v1/ip/8.8.8.8
 
 # Get specific fields
-curl -q -LSsf https://ifcfg.us/api/v1/country
-curl -q -LSsf https://ifcfg.us/api/v1/city
-curl -q -LSsf https://ifcfg.us/api/v1/asn
+curl -q -LSsf https://YOUR_SERVER/api/v1/country
+curl -q -LSsf https://YOUR_SERVER/api/v1/city
+curl -q -LSsf https://YOUR_SERVER/api/v1/asn
 ```
 
 ### IPv6 Support
 
 ```bash
 # Force IPv4
-curl -q -LSsf -4 https://ifcfg.us/
+curl -q -LSsf -4 https://YOUR_SERVER/
 
 # Force IPv6
-curl -q -LSsf -6 https://ifcfg.us/
+curl -q -LSsf -6 https://YOUR_SERVER/
 
 # Lookup IPv6 address
-curl -q -LSsf https://ifcfg.us/2001:4860:4860::8888
+curl -q -LSsf https://YOUR_SERVER/2001:4860:4860::8888
 ```
 
 ### Rate Limiting
@@ -513,7 +522,7 @@ IPv4 and IPv6 addresses use separate exact-address buckets; IPv6 prefixes are
 never grouped automatically. Proxy addresses are used only when the immediate
 peer is trusted, and equivalent IPv4-mapped IPv6 forms share the IPv4 bucket.
 
-On the public instance at https://ifcfg.us, please keep automated use to
+On the public instance, please keep automated use to
 **1 request per minute**.
 
 ## Other

@@ -124,7 +124,12 @@
       "value": "值",
       "no_results": "没有结果",
       "no_results_description": "没有可显示的内容。",
-      "informational_banner": "网站信息横幅。"
+      "informational_banner": "网站信息横幅。",
+      "lead_matrix": "每种组件状态均以深色和浅色主题显示，并分别采用从左到右和从右到左的文字方向。",
+      "variant_dark_ltr": "深色主题 · 从左到右",
+      "variant_dark_rtl": "深色主题 · 从右到左",
+      "variant_light_ltr": "浅色主题 · 从左到右",
+      "variant_light_rtl": "浅色主题 · 从右到左"
     }
   },
   "meta": {
@@ -202,7 +207,9 @@
     "close_notification": "关闭通知",
     "running": "运行中…",
     "boot_recovery_title": "页面恢复失败",
-    "boot_recovery_message": "清除浏览器缓存后，页面仍未能完成加载。请关闭此网站的其他标签页，然后重新加载页面。"
+    "boot_recovery_message": "清除浏览器缓存后，页面仍未能完成加载。请关闭此网站的其他标签页，然后重新加载页面。",
+    "method": "方法",
+    "path": "路径"
   },
   "theme": {
     "light": "浅色",
@@ -264,6 +271,12 @@
     "title": "系统状态",
     "all_operational": "所有系统正常运行",
     "degraded": "性能下降",
+    "degraded_reasons": {
+      "server_token_invalid": "管理员令牌无效。",
+      "secrets_unreadable": "无法读取密钥文件。",
+      "config_conflict": "已保留相互冲突的旧版配置别名，供操作员检查。"
+    },
+    "degraded_reasons_title": "性能下降原因",
     "unhealthy": "不健康",
     "healthy": "健康",
     "version": "版本",
@@ -294,6 +307,13 @@
     "remote": "远程",
     "check": {
       "unknown": "检查：{key}"
+    },
+    "section": {
+      "version": "版本和构建信息",
+      "runtime": "运行时",
+      "features": "功能",
+      "checks": "组件状态",
+      "stats": "服务器统计"
     }
   },
   "status_values": {
@@ -324,7 +344,8 @@
     "github": "GitHub",
     "form_heading": "报告详情",
     "report_received": "已收到安全报告",
-    "report_received_body": "我们已收到您的报告。请查看电子邮件中的状态链接和确认信息。",
+    "report_received_body": "我们已收到您的报告。您的跟踪编号是 {tracking_id}。",
+    "report_received_ack_body": "我们已收到您的报告。您的跟踪编号是 {tracking_id}。确认邮件已发送。",
     "submit_error": "无法提交表单。请检查必填字段和验证码，然后重试。",
     "tracking_id": "跟踪 ID",
     "security_report_intro": "提交有关 IPGaze 官方服务的安全报告。请勿包含凭据或属于他人的数据。",
@@ -390,6 +411,11 @@
     "review_report": "检查报告",
     "choose_type": "选择报告类型",
     "action_abuse": "举报滥用行为",
+    "security_issues_title": "安全问题",
+    "abuse_reports_title": "滥用举报",
+    "abuse_notice_pre": "如需举报滥用内容或违反条款的行为，请选择类型",
+    "abuse_notice_dmca": "如需发送 DMCA 通知，请选择类型",
+    "abuse_notice_email": "或发送邮件至",
     "action_dmca": "发送 DMCA 通知",
     "action_privacy": "提出隐私请求",
     "action_security": "报告安全漏洞",
@@ -433,6 +459,9 @@
     "troubleshooting_route_body": "检查路径并使用受支持的端点，例如 /ip、/json、/country 或 /{ip}。"
   },
   "privacy": {
+    "retention": {
+      "period": "您创建的资源会保留至过期，或直到您使用所有者令牌将其删除。偏好设置仅保存在浏览器 Cookie 中。运行日志最多保留 30 天。匿名分析数据可能保留最多 12 个月。"
+    },
     "consent": {
       "message": "根据欧盟 GDPR 法律，显示此消息。",
       "policy_label": "隐私政策",
@@ -441,6 +470,8 @@
       "preferences": "管理偏好"
     },
     "title": "隐私政策",
+    "signal_gpc_received": "已收到并尊重您的 Global Privacy Control 信号。我们不会出售或共享您的个人信息，并已停用非必要 Cookie、个性化和行为分析。",
+    "signal_dnt_received": "已收到并尊重本次请求的 Do Not Track 信号。非必要 Cookie 和行为分析已停用。此信号不会更改您依据 CCPA 选择退出数据出售或共享的状态。",
     "last_updated": "最后更新：",
     "summary": "摘要",
     "data_stored": "您的数据存储在我们的服务器上",
@@ -452,6 +483,13 @@
     "preference_cookies": "偏好 Cookie",
     "analytics_cookies": "分析 Cookie",
     "no_analytics": "我们不在本网站使用分析跟踪。",
+    "cookies": {
+      "essential": "网站正常运行所必需。包括所有者 Cookie、安全令牌（CSRF）和同意 Cookie 本身。",
+      "preferences": "记住您的设置，例如主题、语言和界面偏好。",
+      "analytics": "帮助我们了解访客如何使用本网站。分析数据会进行匿名化处理。",
+      "analytics_suffix_not_sold": "绝不会出售。",
+      "analytics_suffix_sold": "可能会与第三方共享。"
+    },
     "uses_analytics": "我们使用{provider}进行分析。",
     "manage_cookies": "管理 Cookie 偏好",
     "data_we_collect": "我们收集的数据",
@@ -476,6 +514,7 @@
     "contact_us": "联系我们",
     "privacy_inquiries": "如有隐私相关咨询，请联系我们。",
     "ccpa_title": "加利福尼亚隐私权（CCPA）",
+    "ccpa_never_sell": "我们不会出售您的个人信息。",
     "ccpa_do_not_sell": "不出售我的个人信息",
     "ccpa_opted_out": "您已选择退出数据销售。",
     "ccpa_opt_back_in": "重新加入",
@@ -546,7 +585,8 @@
     "report_status_help": "此页面仅显示报告状态。请使用确认邮件中的一次性链接查看更新。",
     "acknowledgments_title": "安全致谢",
     "researchers": "研究者",
-    "no_researchers": "目前尚未列出研究者。仅在研究者同意后才会公开致谢。",
+    "no_researchers": "仅在研究者同意后才会公开致谢。",
+    "no_researchers_title": "目前尚未列出研究者",
     "status_received": "已收到",
     "status_triaged": "已分类",
     "status_confirmed": "已确认",
@@ -564,7 +604,8 @@
     "report_email_subject": "已收到安全报告 {tracking_id}",
     "report_email_body": "我们已收到您的安全报告。跟踪编号：{tracking_id}\n状态：{status_url}",
     "report_notification_subject": "已加密的安全报告 {tracking_id}",
-    "report_notification_body": "已附上使用 AES-256-GCM 加密的安全报告。请使用 security.encryption_key 解密。"
+    "report_notification_body": "已附上使用 AES-256-GCM 加密的安全报告。请使用 security.encryption_key 解密。",
+    "acknowledgments_lead": "为 IPGaze 做出贡献的安全研究人员。"
   },
   "cookie_consent": {
     "message": "根据欧盟 GDPR 法律，显示此消息。",
@@ -677,7 +718,8 @@
     "tokens_forget": "忘记已保存的令牌",
     "tokens_created_linked": "你的令牌：",
     "tokens_created_primary": "你的令牌：",
-    "tokens_no_linked": "尚无关联令牌。请为每个应用创建一个，例如 MCP 客户端。",
+    "tokens_no_linked": "请为每个应用创建一个，例如 MCP 客户端。",
+    "tokens_no_linked_title": "尚无关联令牌",
     "tokens_created_at": "创建时间",
     "tokens_last_used": "上次使用",
     "tokens_expires": "到期时间",
@@ -862,8 +904,8 @@
     "reload": "重新加载配置"
   },
   "cli": {
-    "server_help_extra": "其他服务器选项：\n  --i2p                            启用 I2P 站点（容器中默认启用）\n\n退出代码（>2）：65 数据无效；70 软件错误；71 系统错误；73 无法创建输出；74 I/O 错误；75 临时失败；77 权限被拒绝；78 配置错误。",
-    "main_help": "{binary} {version} - IP 地址查询服务，提供 GeoIP 信息\n\n用法：\n  {binary} [选项]\n\n信息：\n  -h, --help                        显示帮助（每个命令都有自己的帮助）\n  -v, --version                     显示版本\n      --status                      显示服务器状态和健康状况\n\nShell 集成：\n      --shell completions [SHELL]   显示 Shell 补全\n      --shell init [SHELL]          显示 Shell 初始化命令\n      --shell --help                显示 Shell 帮助\n\n服务器配置：\n      --mode {production|development|debug}  应用模式（默认：production）\n      --config DIR                  配置目录\n      --data DIR                    数据目录\n      --cache DIR                   缓存目录\n      --log DIR                     日志目录\n      --backup DIR                  备份目录\n      --include-ssl                 在备份中包含 SSL/TLS 密钥（默认：否）\n      --include-data                在备份中包含完整数据目录（默认：否）\n      --pid FILE                    PID 文件路径\n      --address ADDR                监听地址（默认：[::]）\n      --port PORT                   监听端口（默认：随机 64xxx；容器内为 80）\n      --baseurl PATH                URL 路径前缀（默认：/）\n      --daemon                      以守护进程运行\n      --debug                       启用调试模式\n      --color {auto|on|off}         彩色输出（默认：auto）\n      --lang CODE                   输出语言（默认：auto；支持：{locales}）\n\n服务管理：\n      --service CMD                 服务管理（详情：--service --help）\n      --maintenance CMD             维护操作（详情：--maintenance --help）\n      --update [CMD]                检查或安装更新（详情：--update --help）\n\n详细帮助：\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
+    "server_help_extra": "退出代码（>2）：65 数据无效；69 服务不可用；74 I/O 错误；75 临时失败；77 权限被拒绝；78 配置错误。",
+    "main_help": "{binary} {version} - IP 地址查询服务，提供 GeoIP 信息\n\n用法：\n  {binary} [选项]\n\n信息：\n  -h, --help                        显示帮助（每个命令都有自己的帮助）\n  -v, --version                     显示版本\n      --status                      显示服务器状态和健康状况\n\nShell 集成：\n      --shell completions [SHELL]   显示 Shell 补全\n      --shell init [SHELL]          显示 Shell 初始化命令\n      --shell --help                显示 Shell 帮助\n\n服务器配置：\n      --mode {production|development|debug}  应用模式（默认：production）\n      --config DIR                  配置目录\n      --data DIR                    数据目录\n      --cache DIR                   缓存目录\n      --log DIR                     日志目录\n      --backup DIR                  备份目录\n      --pid FILE                    PID 文件路径\n      --address ADDR                监听地址（默认：[::]）\n      --port PORT                   监听端口（默认：随机 64xxx；容器内为 80）\n      --baseurl PATH                URL 路径前缀（默认：/）\n      --daemon                      以守护进程运行\n      --debug                       启用调试模式\n      --color {auto|on|off}         彩色输出（默认：auto）\n      --lang CODE                   输出语言（默认：auto；支持：{locales}）\n\n服务管理：\n      --service CMD                 服务管理（详情：--service --help）\n      --maintenance CMD             维护操作（详情：--maintenance --help）\n      --update [CMD]                检查或安装更新（详情：--update --help）\n\n详细帮助：\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "用法：--maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "未知的 scheduler 命令：{command}",
     "scheduler_auth": "需要授权：请以管理员身份运行，或提供有效的操作员令牌。",
@@ -903,10 +945,10 @@
     "running_in_mode_label": "运行模式",
     "banner_onion_label": "Tor",
     "banner_i2p_label": "I2P",
-    "banner_smtp_label": "SMTP",
+    "banner_smtp_label": "smtp",
     "banner_listening_label": "监听于",
-    "banner_started_label": "服务器启动时间",
-    "banner_admin_token_label": "管理员令牌（仅显示一次）",
+    "banner_started_label": "启动于",
+    "banner_admin_token_label": "令牌",
     "listening_on": "正在监听 {proto}://{fqdn}:{port}",
     "version_info": "版本：{version}（{commit}），构建于 {date}",
     "help_flag": "显示此帮助信息",
@@ -950,8 +992,8 @@
     "scheduler_col_details": "详情",
     "error_invalid_command": "命令行无效：{error}",
     "usage_hint": "运行 {binary} --help 查看用法。",
-    "error_load_configuration": "无法加载配置：{error}",
-    "error_runtime": "ipgaze 运行失败：{error}",
+    "error_load_configuration": "{binary}: 无法加载配置：{error}",
+    "error_runtime": "{binary} 运行失败：{error}",
     "status_port_missing": "未配置用于健康检查的服务器端口。",
     "status_failed": "健康检查失败：{error}",
     "status_ok": "正常",
@@ -1153,7 +1195,7 @@
     "shell_help": "Shell 集成命令：\n\n  completions [SHELL]   输出 shell 补全脚本\n                        支持：bash、zsh、fish、powershell、pwsh\n                        sh、dash 和 ksh 不支持可编程补全\n\n  init [SHELL]          输出 shell 初始化命令\n\n用法：\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} 不支持可编程补全，无需加载",
     "shell_unknown": "未知 shell：{shell}。支持：bash、zsh、fish、powershell、pwsh",
-    "maintenance_help": "维护命令：backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor\n\n备份：\n  --maintenance backup [file]     创建备份归档\n  --maintenance backup test       验证归档和备份的 PGP 密钥\n      --include-ssl                包含 SSL/TLS 私钥（默认排除）\n      --include-data               包含完整数据目录（默认排除）\n\n  默认内容：server.yml、server.db、template/ 和 theme/。\n  示例：{binary} --maintenance backup；{binary} --include-ssl --maintenance backup\n\n恢复：\n  --maintenance restore <file>    从备份归档恢复\n恢复前必须停止服务。CLI 不会管理服务；成功后请运行显示的启动命令。\n  部分归档会保留被排除的 SSL 密钥和数据。\n\n安全报告：\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list 和 show 不会显示报告正文。修改需要操作员授权。\n\n邮件：\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  发送测试邮件，或预览并验证模板。需要授权。",
+    "maintenance_help": "维护命令：backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor\n\n备份：\n  --maintenance backup [file] [--include-ssl] [--include-data]     创建备份归档\n  --maintenance backup test       验证归档和备份的 PGP 密钥\n      --include-ssl                包含 SSL/TLS 私钥（默认排除）\n      --include-data               包含完整数据目录（默认排除）\n\n  默认内容：server.yml、server.db、template/ 和 theme/。\n  示例：{binary} --maintenance backup；{binary} --maintenance backup --include-ssl\n\n恢复：\n  --maintenance restore <file>    从备份归档恢复\n恢复前必须停止服务。CLI 不会管理服务；成功后请运行显示的启动命令。\n  部分归档会保留被排除的 SSL 密钥和数据。\n\n安全报告：\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list 和 show 不会显示报告正文。修改需要操作员授权。\n\n邮件：\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  发送测试邮件，或预览并验证模板。需要授权。",
     "maintenance_unknown": "未知维护命令：{command}",
     "maintenance_available": "可用命令：backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor",
     "backup_check_archive_exists": "归档存在",
@@ -1183,7 +1225,9 @@
     "boolean_true": "是",
     "boolean_false": "否",
     "email_template_validation_failed": "电子邮件模板验证失败：{error}",
-    "i2p_provider_missing": "未找到 I2P 提供程序，无法{action}该地址。"
+    "i2p_provider_missing": "未找到 I2P 提供程序，无法{action}该地址。",
+    "banner_running_as_label": "运行身份",
+    "banner_shown_once": "仅显示一次"
   },
   "accessibility": {
     "skip_to_content": "跳转到内容",
@@ -1273,8 +1317,8 @@
     "mcp_401_cause": "令牌缺失、无效或已过期",
     "mcp_403_cause": "Origin 无效或令牌权限范围不足",
     "mcp_403_fix": "请从允许的 Origin 连接，并使用具有所需权限范围的令牌。",
-    "mcp_404_cause": "MCP 已禁用",
-    "mcp_404_fix": "MCP 始终可用；请检查端点路径是否正确且可访问。",
+    "mcp_404_cause": "未知的 JSON-RPC 方法 (-32601)",
+    "mcp_404_fix": "请调用服务器列出的方法。",
     "mcp_405_cause": "在 MCP 端点上使用了 GET 或 DELETE",
     "mcp_405_fix": "MCP 请求请使用 POST。",
     "mcp_project_tools": "IPGaze 工具",
@@ -1335,8 +1379,6 @@
     "version_build_heading": "版本和构建信息",
     "geoip_always_active": "GeoIP 始终处于启用状态",
     "degraded_performance": "性能下降",
-    "reason_server_token_invalid": "管理员令牌无效。",
-    "reason_secrets_unreadable": "无法读取密钥文件。",
     "restart_required": "需要重启",
     "maintenance": "正在维护",
     "maintenance_label": "维护",
@@ -2092,7 +2134,9 @@
       "title": "IPGaze API - Swagger 界面",
       "lead": "浏览并试用 REST API。",
       "javascript_required": "交互式浏览器需要 JavaScript。请查看 OpenAPI 文档：",
-      "openapi_json": "OpenAPI JSON"
+      "openapi_json": "OpenAPI JSON",
+      "operations": "可用操作",
+      "no_operations": "目前没有已记录的 API 操作。"
     }
   },
   "graphql": {
@@ -2324,5 +2368,10 @@
     "yes": "是",
     "no": "否",
     "continue": "继续"
+  },
+  "format": {
+    "date": "2006年01月02日",
+    "time": "15:04",
+    "datetime": "2006年01月02日 15:04:05 MST"
   }
 }

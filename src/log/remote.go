@@ -1,6 +1,7 @@
 package log
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
+	"github.com/apimgr/ipgaze/src/tor"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -24,6 +28,12 @@ var remoteLogDropped = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "ipgaze_remote_log_dropped_events_total",
 	Help: "Remote log events dropped because a sink queue was full.",
 }, []string{"sink"})
+
+const (
+	lokiBatchSize       = 1000
+	lokiFlushInterval   = time.Second
+	remoteQueueCapacity = 10000
+)
 
 func init() {
 	prometheus.MustRegister(remoteLogDropped)
@@ -39,22 +49,23 @@ type RemoteConfig struct {
 }
 
 type RemoteLokiConfig struct {
-	Enabled       bool
-	PushURL       string
-	TenantID      string
-	AuthType      string
-	BearerToken   string
-	Username      string
-	Password      string
-	Service       string
-	Environment   string
-	BatchSize     int
-	FlushInterval time.Duration
-	QueueCapacity int
+	Enabled      bool
+	IncludeDebug bool
+	PushURL      string
+	TenantID     string
+	AuthType     string
+	BearerToken  string
+	Username     string
+	Password     string
+	Service      string
+	Environment  string
+	// testTransport allows package tests to route synthetic URLs to local servers.
+	testTransport http.RoundTripper
 }
 
 type RemoteSyslogConfig struct {
 	Enabled        bool
+	IncludeDebug   bool
 	Address        string
 	Transport      string
 	AppName        string
@@ -63,7 +74,6 @@ type RemoteSyslogConfig struct {
 	CAFile         string
 	ClientCertFile string
 	ClientKeyFile  string
-	QueueCapacity  int
 }
 
 type LokiDeliveryStatus struct {
@@ -100,12 +110,14 @@ type remoteSink struct {
 }
 
 type remoteDelivery struct {
-	loki   *remoteSink
-	syslog *remoteSink
+	loki               *remoteSink
+	syslog             *remoteSink
+	includeLokiDebug   bool
+	includeSyslogDebug bool
 }
 
 func newRemoteDelivery(cfg RemoteConfig) *remoteDelivery {
-	delivery := &remoteDelivery{}
+	delivery := &remoteDelivery{includeLokiDebug: cfg.Loki.IncludeDebug, includeSyslogDebug: cfg.Syslog.IncludeDebug}
 	redactions := append([]string(nil), cfg.RedactValues...)
 	redactions = append(redactions, cfg.Loki.BearerToken, cfg.Loki.Username, cfg.Loki.Password)
 	redactor := newRemoteRedactor(redactions)
@@ -143,14 +155,14 @@ func (d *remoteDelivery) publish(category, level, line string) {
 }
 
 func (d *remoteDelivery) publishDebug(line string, enabled bool) {
-	if !enabled || d == nil || line == "" {
+	if d == nil || line == "" || !enabled && !d.includeLokiDebug && !d.includeSyslogDebug {
 		return
 	}
 	event := remoteLogEvent{time: time.Now().UTC(), category: "debug", level: "debug", line: sanitizeLine(line)}
-	if d.loki != nil {
+	if d.loki != nil && (enabled || d.includeLokiDebug) {
 		d.loki.enqueue(event)
 	}
-	if d.syslog != nil {
+	if d.syslog != nil && (enabled || d.includeSyslogDebug) {
 		d.syslog.enqueue(event)
 	}
 }
@@ -355,10 +367,98 @@ type lokiStream struct {
 	Values [][]string        `json:"values"`
 }
 
+var blockedLokiRanges = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
+func isBlockedLokiIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return true
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+		return true
+	}
+	for _, prefix := range blockedLokiRanges {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func newLokiHTTPClient(timeout time.Duration) *http.Client {
+	client := tor.NewHTTPClient(timeout)
+	base, ok := client.Transport.(*http.Transport)
+	if !ok {
+		base, _ = http.DefaultTransport.(*http.Transport)
+	}
+	transport := base.Clone()
+	transport.Proxy = nil
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+	baseDial := base.DialContext
+	if baseDial == nil {
+		baseDial = dialer.DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, errors.New("invalid loki destination")
+		}
+		ips := make([]netip.Addr, 0, 1)
+		if parsed, parseErr := netip.ParseAddr(host); parseErr == nil {
+			ips = append(ips, parsed)
+		} else {
+			answers, lookupErr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if lookupErr != nil || len(answers) == 0 {
+				return nil, errors.New("loki destination lookup failed")
+			}
+			ips = answers
+		}
+		for _, ip := range ips {
+			if isBlockedLokiIP(ip) {
+				return nil, errors.New("loki destination resolves to a prohibited address")
+			}
+		}
+		// The HTTP request retains its hostname for Host and TLS verification; only
+		// the socket address is replaced by the address validated above.
+		return baseDial(ctx, network, net.JoinHostPort(ips[0].String(), port))
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many loki redirects")
+			}
+			if !strings.EqualFold(req.URL.Scheme, "https") || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				return errors.New("cross-origin or insecure loki redirect refused")
+			}
+			return nil
+		},
+	}
+}
+
 func newLokiSink(cfg RemoteLokiConfig, redact func(string) string) (*remoteSink, error) {
 	u, err := http.NewRequest(http.MethodPost, cfg.PushURL, nil)
 	if err != nil || u.URL == nil || u.URL.Host == "" || u.URL.User != nil || !strings.HasSuffix(u.URL.Path, "/loki/api/v1/push") {
 		return nil, errors.New("invalid push URL")
+	}
+	if cfg.testTransport == nil && !strings.EqualFold(u.URL.Scheme, "https") {
+		return nil, errors.New("loki requires HTTPS")
 	}
 	if cfg.AuthType != "none" && cfg.AuthType != "bearer" && cfg.AuthType != "basic" {
 		return nil, errors.New("invalid Loki authentication type")
@@ -366,14 +466,11 @@ func newLokiSink(cfg RemoteLokiConfig, redact func(string) string) (*remoteSink,
 	if cfg.AuthType == "bearer" && cfg.BearerToken == "" || cfg.AuthType == "basic" && (cfg.Username == "" || cfg.Password == "") {
 		return nil, errors.New("loki credentials are incomplete")
 	}
-	if cfg.BatchSize < 1 || cfg.QueueCapacity < 1 {
-		return nil, errors.New("loki queue settings must be positive")
+	client := newLokiHTTPClient(10 * time.Second)
+	if cfg.testTransport != nil {
+		client = &http.Client{Timeout: 10 * time.Second, Transport: cfg.testTransport}
 	}
-	if cfg.FlushInterval <= 0 {
-		cfg.FlushInterval = time.Second
-	}
-	client := &http.Client{Timeout: 10 * time.Second}
-	return newRemoteSink("loki", cfg.QueueCapacity, cfg.BatchSize, cfg.FlushInterval, func(events []remoteLogEvent) error {
+	return newRemoteSink("loki", remoteQueueCapacity, lokiBatchSize, lokiFlushInterval, func(events []remoteLogEvent) error {
 		streams := make(map[string]*lokiStream)
 		for _, event := range events {
 			labels := map[string]string{"service": cfg.Service, "level": event.level}
@@ -401,6 +498,7 @@ func newLokiSink(cfg RemoteLokiConfig, redact func(string) string) (*remoteSink,
 			return err
 		}
 		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("User-Agent", commonversion.ServerUserAgent())
 		if cfg.TenantID != "" {
 			request.Header.Set("X-Scope-OrgID", cfg.TenantID)
 		}
@@ -490,12 +588,8 @@ func newSyslogSink(cfg RemoteConfig, redact func(string) string) (*remoteSink, e
 	if !ok {
 		return nil, errors.New("invalid syslog facility")
 	}
-	queueCapacity := remote.QueueCapacity
-	if queueCapacity < 1 {
-		queueCapacity = 10000
-	}
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	return newRemoteSink("syslog", queueCapacity, 1, time.Second, func(events []remoteLogEvent) error {
+	return newRemoteSink("syslog", remoteQueueCapacity, 1, time.Second, func(events []remoteLogEvent) error {
 		for _, event := range events {
 			message := formatRFC5424(event, facility, appName, cfg.Program)
 			message = redact(message)

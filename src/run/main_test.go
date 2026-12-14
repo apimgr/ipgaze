@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -440,6 +441,39 @@ func TestParsePortSpec(t *testing.T) {
 	}
 }
 
+func TestRejectUnexpectedServerArgs(t *testing.T) {
+	if err := rejectUnexpectedServerArgs(nil, false); err != nil {
+		t.Fatalf("empty args: %v", err)
+	}
+	if err := rejectUnexpectedServerArgs([]string{"run"}, true); err != nil {
+		t.Fatalf("scheduler run args: %v", err)
+	}
+	err := rejectUnexpectedServerArgs([]string{"unknown", "extra"}, false)
+	if ExitCode(err, 1) != exUsage || !strings.Contains(err.Error(), `"unknown"`) {
+		t.Fatalf("unexpected args error = %v, want usage error naming first argument", err)
+	}
+}
+
+func TestStatusProbeUsesTLSOnlyForSingleHTTPSListener(t *testing.T) {
+	tests := []struct {
+		name                string
+		httpPort, httpsPort string
+		sslEnabled, wantTLS bool
+	}{
+		{name: "443 is HTTPS only", httpPort: "443", wantTLS: true},
+		{name: "configured SSL is HTTPS only", httpPort: "8443", sslEnabled: true, wantTLS: true},
+		{name: "dual listener probes HTTP", httpPort: "8080", httpsPort: "8443", sslEnabled: true},
+		{name: "plain HTTP listener", httpPort: "8080"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := statusProbeUsesTLS(test.httpPort, test.httpsPort, test.sslEnabled); got != test.wantTLS {
+				t.Errorf("statusProbeUsesTLS() = %t, want %t", got, test.wantTLS)
+			}
+		})
+	}
+}
+
 func TestResolveListenerAddresses(t *testing.T) {
 	tests := []struct {
 		name, address, portSpec, wantHTTP, wantHTTPS string
@@ -480,6 +514,38 @@ func TestResolveServerPortPrecedence(t *testing.T) {
 	t.Setenv("PORT", "")
 	if got := resolveServerPort("", nil); got != "" {
 		t.Errorf("empty port = %q, want empty", got)
+	}
+}
+
+func TestDefaultServerPortForApplicationContainer(t *testing.T) {
+	if got := defaultServerPort(true); got != "80" {
+		t.Fatalf("defaultServerPort(true) = %q, want 80", got)
+	}
+}
+
+func TestShouldDaemonizeManualStart(t *testing.T) {
+	tests := []struct {
+		name           string
+		inContainer    bool
+		managedService bool
+		flag           bool
+		configured     bool
+		want           bool
+	}{
+		{name: "explicit manual flag", flag: true, want: true},
+		{name: "manual config", configured: true, want: true},
+		{name: "container ignores explicit flag", inContainer: true, flag: true},
+		{name: "service ignores explicit flag", managedService: true, flag: true},
+		{name: "container ignores config", inContainer: true, configured: true},
+		{name: "service ignores config", managedService: true, configured: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := shouldDaemonizeManualStart(test.inContainer, test.managedService, test.flag, test.configured)
+			if got != test.want {
+				t.Errorf("shouldDaemonizeManualStart() = %t, want %t", got, test.want)
+			}
+		})
 	}
 }
 
@@ -875,7 +941,9 @@ func TestRemovePIDFile_NonExistentFile_NoError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCheckStalePID_NoFile_NoOp(t *testing.T) {
-	checkStalePID("/tmp/apimgr-nosuchpidfile-xyz.pid")
+	if err := checkStalePID("/tmp/apimgr-nosuchpidfile-xyz.pid"); err != nil {
+		t.Fatalf("checkStalePID() error: %v", err)
+	}
 }
 
 func TestCheckStalePID_InvalidPIDContent_RemovesFile(t *testing.T) {
@@ -884,7 +952,9 @@ func TestCheckStalePID_InvalidPIDContent_RemovesFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not-a-pid\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	checkStalePID(path)
+	if err := checkStalePID(path); err != nil {
+		t.Fatalf("checkStalePID() error: %v", err)
+	}
 	if !shouldUsePIDFile(config.DefaultConfig(), runtime.GOOS, paths.IsRunningInContainer()) {
 		// AI.md PART 8 "PID File Handling": containers and Windows skip PID file
 		// checking entirely, so the planted file stays put.
@@ -905,7 +975,9 @@ func TestCheckStalePID_DeadPID_RemovesFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("999999\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	checkStalePID(path)
+	if err := checkStalePID(path); err != nil {
+		t.Fatalf("checkStalePID() error: %v", err)
+	}
 	if !shouldUsePIDFile(config.DefaultConfig(), runtime.GOOS, paths.IsRunningInContainer()) {
 		// AI.md PART 8 "PID File Handling": containers and Windows skip PID file
 		// checking entirely, so the planted file stays put.
@@ -927,7 +999,9 @@ func TestCheckStalePID_CurrentProcess_DifferentProgram(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	// The test binary is not named "ipgaze", so checkStalePID should remove the file.
-	checkStalePID(path)
+	if err := checkStalePID(path); err != nil {
+		t.Fatalf("checkStalePID() error: %v", err)
+	}
 	// After the call the file is either removed (different program) or it still exists
 	// if the current process happens to be ipgaze (won't happen in tests).
 	// We only care that the function doesn't panic.
@@ -950,13 +1024,14 @@ func captureStdout(fn func()) string {
 }
 
 func TestWarnMissingAdminEmail(t *testing.T) {
+	t.Setenv("DOMAIN", "")
 	var output bytes.Buffer
 	previous := log.Writer()
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previous) })
 	warnMissingAdminEmail(config.DefaultConfig())
-	if !strings.Contains(output.String(), "server.contact.admin.email is empty") {
-		t.Fatalf("missing admin email warning = %q", output.String())
+	if !strings.Contains(output.String(), "INFO: no operator email recipient is available") {
+		t.Fatalf("missing admin email info = %q", output.String())
 	}
 	output.Reset()
 	cfg := config.DefaultConfig()
@@ -1053,8 +1128,8 @@ func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
 	cfg.Server.BaseURL = "/ipgaze/"
 	cfg.Server.SSL.Enabled = true
 	cfg.Notify.Email.From.Email = "no-reply@app.example.com"
-	if got := operatorRecipients(cfg); len(got) != 0 {
-		t.Fatalf("recipients without configured admin = %v, want none", got)
+	if got := operatorRecipients(cfg); len(got) != 1 || got[0] != "webmaster@app.example.com" {
+		t.Fatalf("default recipients = %v, want FQDN-derived admin mailbox", got)
 	}
 	cfg.Server.Contact.Admin.Email = "admin@example.test"
 	if got := operatorRecipients(cfg); len(got) != 1 || got[0] != "admin@example.test" {
@@ -1068,6 +1143,21 @@ func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
 		if _, ok := vars[key]; !ok {
 			t.Errorf("operator email vars omit global template variable %q", key)
 		}
+	}
+}
+
+func TestFormatOperatorEmailTimestampsUsesLocaleAndServerZone(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := formatOperatorEmailTimestamps(map[string]string{
+		"timestamp":   "2024-12-31T23:00:00Z",
+		"expiry_date": "2024-12-31",
+		"retry":       "30s",
+	}, "de", zone)
+	if got["timestamp"] != "31.12.2024 18:00:00 EST" || got["expiry_date"] != "31.12.2024" || got["retry"] != "30s" {
+		t.Fatalf("localized email timestamps = %v", got)
 	}
 }
 
@@ -1130,6 +1220,19 @@ func TestSSLRenewedNotificationRequiresRenewalAndConfiguration(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("send callback calls = %d, want 1", calls)
+	}
+}
+
+func TestSSLCertificateUrgentWarningDays(t *testing.T) {
+	for _, day := range []int{7, 3, 1} {
+		if !isSSLCertificateUrgentWarningDay(day) {
+			t.Errorf("day %d must produce an urgent certificate warning", day)
+		}
+	}
+	for _, day := range []int{30, 14, 10, 0, -1} {
+		if isSSLCertificateUrgentWarningDay(day) {
+			t.Errorf("day %d must not produce an urgent certificate warning", day)
+		}
 	}
 }
 
@@ -1225,16 +1328,83 @@ func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 
 func TestPrintHelp_ContainsFlags(t *testing.T) {
 	out := captureStdout(func() { printHelp("ipgaze", "en") })
-	flags := []string{"--port", "--address", "--config", "--debug", "--i2p", "--service", "--version", "--shell --help", "--service --help", "--maintenance --help", "--update --help", "65 invalid data", "78 configuration error"}
+	flags := []string{"--port", "--address", "--config", "--debug", "--service", "--version", "--shell --help", "--service --help", "--maintenance --help", "--update --help", "65 invalid data", "78 configuration error"}
 	for _, f := range flags {
 		if !strings.Contains(out, f) {
 			t.Errorf("printHelp() missing flag %q", f)
+		}
+	}
+	for _, modifier := range []string{"--include-ssl", "--include-data"} {
+		if strings.Contains(out, modifier) {
+			t.Errorf("printHelp() exposes backup-only modifier %q at the top level", modifier)
 		}
 	}
 	locales := i18n.DefaultLocales()
 	wantLanguages := "supported: " + strings.Join(locales, ", ")
 	if !strings.Contains(out, wantLanguages) {
 		t.Errorf("printHelp() missing registry locale list %q", wantLanguages)
+	}
+}
+
+func TestRegisterFlagsRejectsUndocumentedI2PFlag(t *testing.T) {
+	flags := flag.NewFlagSet("ipgaze", flag.ContinueOnError)
+	RegisterFlags(flags)
+	if flags.Lookup("i2p") != nil {
+		t.Fatal("RegisterFlags() exposes undocumented --i2p")
+	}
+	for _, name := range []string{"include-ssl", "include-data"} {
+		if flags.Lookup(name) != nil {
+			t.Errorf("RegisterFlags() exposes backup modifier --%s as a top-level flag", name)
+		}
+	}
+	if err := flags.Parse([]string{"--i2p"}); err == nil {
+		t.Fatal("--i2p unexpectedly parsed as a top-level flag")
+	}
+}
+
+func TestExtractMaintenanceBackupModifiers(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantArgs []string
+		wantSSL  bool
+		wantData bool
+		wantErr  bool
+	}{
+		{name: "standalone ssl modifier rejected", args: []string{"--include-ssl"}, wantErr: true},
+		{name: "standalone data modifier rejected", args: []string{"--include-data"}, wantErr: true},
+		{name: "restore modifier rejected", args: []string{"--maintenance", "restore", "--include-data"}, wantErr: true},
+		{name: "backup test modifier rejected", args: []string{"--maintenance", "backup", "test", "--include-data"}, wantErr: true},
+		{name: "equals backup test modifier rejected", args: []string{"--maintenance=backup", "test", "--include-ssl"}, wantErr: true},
+		{name: "backup test after modifier rejected", args: []string{"--maintenance", "backup", "--include-data", "test"}, wantErr: true},
+		{name: "equals backup test after modifier rejected", args: []string{"--maintenance=backup", "--include-ssl", "test"}, wantErr: true},
+		{name: "backup test after root boolean flag rejected", args: []string{"--maintenance", "backup", "--include-data", "--debug", "test"}, wantErr: true},
+		{name: "backup test after root value flag rejected", args: []string{"--maintenance=backup", "--include-ssl", "--lang", "en", "test"}, wantErr: true},
+		{name: "backup modifiers follow archive", args: []string{"--maintenance", "backup", "archive.tar.gz", "--include-ssl", "--include-data"}, wantArgs: []string{"--maintenance", "backup", "archive.tar.gz"}, wantSSL: true, wantData: true},
+		{name: "equals command form", args: []string{"--maintenance=backup", "--include-data"}, wantArgs: []string{"--maintenance=backup"}, wantData: true},
+		{name: "single dash equals command form", args: []string{"-maintenance=backup", "--include-ssl"}, wantArgs: []string{"-maintenance=backup"}, wantSSL: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			flags := flag.NewFlagSet("ipgaze", flag.ContinueOnError)
+			RegisterFlags(flags)
+			gotArgs, err := ExtractMaintenanceBackupModifiers(test.args)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("ExtractMaintenanceBackupModifiers() error = %v, wantErr %t", err, test.wantErr)
+			}
+			if test.wantErr {
+				return
+			}
+			if !reflect.DeepEqual(gotArgs, test.wantArgs) {
+				t.Fatalf("ExtractMaintenanceBackupModifiers() args = %#v, want %#v", gotArgs, test.wantArgs)
+			}
+			if err := flags.Parse(gotArgs); err != nil {
+				t.Fatalf("parse remaining top-level flags: %v", err)
+			}
+			if *includeSSLFlag != test.wantSSL || *includeDataFlag != test.wantData {
+				t.Fatalf("backup modifiers = ssl:%t data:%t, want ssl:%t data:%t", *includeSSLFlag, *includeDataFlag, test.wantSSL, test.wantData)
+			}
+		})
 	}
 }
 
@@ -1250,6 +1420,15 @@ func TestPrintShellCompletions_Bash(t *testing.T) {
 	if !strings.Contains(out, "complete") {
 		t.Errorf("bash completions missing 'complete' keyword, got:\n%s", out)
 	}
+	if strings.Contains(out, `local opts="-h -v --help --version --status --config --data --cache --log --backup --pid --port --address --baseurl --mode --service --maintenance --update --shell --debug --color --lang --daemon --include-ssl --include-data"`) {
+		t.Error("bash completion exposes backup-only modifiers in the top-level option list")
+	}
+	if !strings.Contains(out, `[[ "${COMP_WORDS[index]}" == "--maintenance" || "${COMP_WORDS[index]}" == "-maintenance" ]]`) || !strings.Contains(out, `[[ "${COMP_WORDS[index]}" == "--maintenance=backup" || "${COMP_WORDS[index]}" == "-maintenance=backup" ]]`) {
+		t.Error("bash completion does not scope backup modifiers to --maintenance backup")
+	}
+	if !strings.Contains(out, `[[ "$arg" == "test" ]] && allow_backup_modifiers=0`) {
+		t.Error("bash completion does not suppress backup modifiers for backup test")
+	}
 }
 
 func TestPrintShellCompletions_Zsh(t *testing.T) {
@@ -1260,6 +1439,12 @@ func TestPrintShellCompletions_Zsh(t *testing.T) {
 	if !strings.Contains(out, "_arguments") {
 		t.Errorf("zsh completions missing '_arguments', got:\n%s", out)
 	}
+	if !strings.Contains(out, "--include-ssl[Include SSL/TLS private keys in backup]") || !strings.Contains(out, "--include-data[Include full data directory in backup]") {
+		t.Error("zsh completion does not include backup modifiers")
+	}
+	if !strings.Contains(out, "[[ ${words[i]} == '--maintenance' || ${words[i]} == '-maintenance' ]]") || !strings.Contains(out, "[[ ${words[i]} == '--maintenance=backup' || ${words[i]} == '-maintenance=backup' ]]") || !strings.Contains(out, "${words[next_index]} == 'test'") {
+		t.Error("zsh completion does not scope modifiers to backup creation")
+	}
 }
 
 func TestPrintShellCompletions_Fish(t *testing.T) {
@@ -1269,6 +1454,28 @@ func TestPrintShellCompletions_Fish(t *testing.T) {
 	}
 	if !strings.Contains(out, "complete") {
 		t.Errorf("fish completions missing 'complete' keyword, got:\n%s", out)
+	}
+	if !strings.Contains(out, "function __ipgaze_maintenance_backup_creation") || !strings.Contains(out, "contains -- \"$args[$next_index]\" --include-data --include-ssl") || !strings.Contains(out, "contains -- \"$args[$next_index]\" --address --baseurl") || !strings.Contains(out, "test \"$args[$i]\" = '--maintenance=backup' -o \"$args[$i]\" = '-maintenance=backup'") || !strings.Contains(out, "test \"$args[$next_index]\" != 'test'") || !strings.Contains(out, "-n '__ipgaze_maintenance_backup_creation' -l include-ssl") || !strings.Contains(out, "-n '__ipgaze_maintenance_backup_creation' -l include-data") {
+		t.Error("fish completion does not scope backup modifiers to --maintenance backup")
+	}
+}
+
+func TestPrintShellCompletions_PowerShell(t *testing.T) {
+	out := captureStdout(func() { _ = printShellCompletions("testbin", "powershell", "en") })
+	if !strings.Contains(out, "$options = @(") {
+		t.Fatal("PowerShell completion missing root option list")
+	}
+	rootOptions := strings.SplitN(out, "$elements =", 2)[0]
+	for _, modifier := range []string{"--include-ssl", "--include-data"} {
+		if strings.Contains(rootOptions, modifier) {
+			t.Errorf("PowerShell completion exposes backup-only modifier %q at the top level", modifier)
+		}
+	}
+	if !strings.Contains(out, "$options += @('--include-ssl','--include-data')") {
+		t.Error("PowerShell completion does not add modifiers conditionally")
+	}
+	if !strings.Contains(out, "$elements[$index] -in @('--maintenance=backup','-maintenance=backup')") || !strings.Contains(out, "if ($argument -eq 'test') { $allowBackupModifiers = $false }") {
+		t.Error("PowerShell completion does not suppress backup modifiers for backup test")
 	}
 }
 
@@ -1390,40 +1597,27 @@ func TestStartupBannerUsesConfiguredURLResolver(t *testing.T) {
 	if !ok || got != "https://example.test:8443/mounted" {
 		t.Errorf("BuildStartupURL() = %q, %t; want https://example.test:8443/mounted, true", got, ok)
 	}
-	if got := appendStartupBaseURL("http://service.onion", "/mounted"); got != "http://service.onion/mounted" {
-		t.Errorf("appendStartupBaseURL() = %q, want http://service.onion/mounted", got)
+	httpListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestApplyI2PEnablementPrecedence(t *testing.T) {
-	tests := []struct {
-		name       string
-		configured bool
-		flagValue  bool
-		flagSet    bool
-		envValue   string
-		want       bool
-		wantErr    bool
-	}{
-		{name: "config fallback", configured: true, want: true},
-		{name: "environment enables", envValue: "yes", want: true},
-		{name: "environment disables", configured: true, envValue: "false", want: false},
-		{name: "flag enables over environment", flagValue: true, flagSet: true, envValue: "false", want: true},
-		{name: "flag disables over environment", configured: true, flagSet: true, envValue: "true", want: false},
-		{name: "invalid environment preserves config", configured: true, envValue: "sometimes", want: true, wantErr: true},
+	t.Cleanup(func() {
+		if err := httpListener.Close(); err != nil {
+			t.Errorf("close HTTP listener: %v", err)
+		}
+	})
+	httpsListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := config.DefaultConfig()
-			cfg.Server.I2P.Enabled = tt.configured
-			err := applyI2PEnablement(cfg, tt.flagValue, tt.flagSet, tt.envValue)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("applyI2PEnablement() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got := cfg.Server.I2P.Enabled; got != tt.want {
-				t.Errorf("I2P enabled = %v, want %v", got, tt.want)
-			}
-		})
+	t.Cleanup(func() {
+		if err := httpsListener.Close(); err != nil {
+			t.Errorf("close HTTPS listener: %v", err)
+		}
+	})
+	urls := serverStartupBannerURLsFrom(got, httpListener, httpsListener)
+	if len(urls) != 2 || !strings.HasPrefix(urls[0], "http://example.test:") || !strings.HasSuffix(urls[0], "/mounted") || !strings.HasPrefix(urls[1], "https://example.test:") || !strings.HasSuffix(urls[1], "/mounted") {
+		t.Errorf("serverStartupBannerURLsFrom() = %v, want one HTTP and one HTTPS FQDN URL", urls)
 	}
 }
 
@@ -1527,17 +1721,22 @@ func TestFetchHealthReportReturnsCompleteJSONForDegradedHealth(t *testing.T) {
 	}
 }
 
-func TestCheckHealthUsesServerIdentity(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestFetchHealthReportSupportsTLSListener(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got, want := r.Header.Get("User-Agent"), fmt.Sprintf("%s/%s", projectName, Version); got != want {
 			t.Errorf("User-Agent = %q, want %q", got, want)
 		}
-		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"healthy","version":"1.0","mode":"production"}`)
 	}))
 	defer server.Close()
 	port := server.Listener.Addr().(*net.TCPAddr).Port
-	if err := checkHealth(fmt.Sprint(port)); err != nil {
-		t.Fatalf("checkHealth() error: %v", err)
+	report, _, err := fetchHealthReportWithTLS(fmt.Sprint(port), "en", true)
+	if err != nil {
+		t.Fatalf("fetchHealthReportWithTLS() error: %v", err)
+	}
+	if report.Status != "healthy" {
+		t.Fatalf("report status = %q, want healthy", report.Status)
 	}
 }
 
@@ -1587,4 +1786,20 @@ func TestValidColorMode(t *testing.T) {
 			t.Errorf("ValidColorMode(%q) = true", value)
 		}
 	}
+}
+
+func TestContactWebhookSecretsUsesCanonicalConfigKey(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Contact.Admin.Webhooks.Telegram = "https://example.test/hook"
+	cfg.Server.Contact.Admin.Webhooks.TelegramSecret = "secret"
+	for _, secret := range contactWebhookSecrets(cfg) {
+		if secret.url != "https://example.test/hook" {
+			continue
+		}
+		if secret.key != "contact.admin.webhooks_telegram_secret" {
+			t.Fatalf("generated secret key = %q, want contact.admin.webhooks_telegram_secret", secret.key)
+		}
+		return
+	}
+	t.Fatal("configured Telegram webhook secret was not returned")
 }

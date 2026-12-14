@@ -7,9 +7,9 @@ import (
 )
 
 // loggingCache wraps a Cache backend to log every operation (hits, misses,
-// evictions via Delete/Flush) when server.debug.log_cache is enabled per
+// evictions via Delete/Flush) when debug.log_cache is enabled per
 // AI.md PART 6. Only constructed when both --debug/DEBUG=true and
-// server.debug.log_cache are active; otherwise callers use the plain
+// debug.log_cache are active; otherwise callers use the plain
 // backend directly.
 type loggingCache struct {
 	inner Cache
@@ -17,7 +17,7 @@ type loggingCache struct {
 
 // NewLogging wraps inner so every Get/Set/Delete/Flush operation logs its
 // key, hit/miss outcome, and duration via slog.Debug. Callers should only
-// use this when server.debug.log_cache is enabled (AI.md PART 6) — the
+// use this when debug.log_cache is enabled (AI.md PART 6) — the
 // wrapper itself performs no gating of its own.
 func NewLogging(inner Cache) Cache {
 	return &loggingCache{inner: inner}

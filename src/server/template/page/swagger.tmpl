@@ -7,15 +7,32 @@
 {{end}}
 {{define "content"}}
 <header class="page-header">
+  <nav class="breadcrumb" aria-label="{{t .Lang "nav.help"}}"><a href="{{path "/server/help"}}">← {{t .Lang "nav.help"}}</a></nav>
   <h1 class="page-title">{{t .Lang "swagger.ui.title"}}</h1>
   <p class="page-lead">{{t .Lang "swagger.ui.lead"}}</p>
 </header>
 <section class="section-card" aria-labelledby="swagger-explorer-heading">
   <h2 id="swagger-explorer-heading">{{t .Lang "swagger.ui.openapi_json"}}</h2>
+  {{if javascriptEnabled}}
   <div id="swagger-ui" data-spec-url="{{.SwaggerSpecURL}}" data-servers-label="{{t .Lang "swagger.ui.title"}}" data-expand-label="{{t .Lang "common.expand"}}" data-collapse-label="{{t .Lang "common.collapse"}}" data-script-swagger="{{asset "/static/vendor/swagger-ui/swagger-ui-bundle.js"}}" data-script-preset="{{asset "/static/vendor/swagger-ui/swagger-ui-standalone-preset.js"}}" data-script-page="{{asset "/static/js/docs-swagger.js"}}"></div>
-</section>
-<noscript><section class="section-card" aria-labelledby="swagger-noscript-heading">
-  <h2 id="swagger-noscript-heading">{{t .Lang "swagger.ui.javascript_required"}}</h2>
+  <section aria-labelledby="swagger-operations-heading">
+  <h3 id="swagger-operations-heading">{{t .Lang "swagger.ui.operations"}}</h3>
+  <div class="table-wrapper">
+    <table class="data-table">
+      <thead><tr><th scope="col">{{t .Lang "common.method"}}</th><th scope="col">{{t .Lang "common.path"}}</th><th scope="col">{{t .Lang "common.details"}}</th></tr></thead>
+      <tbody>{{range .SwaggerOperations}}<tr><td><code>{{.Method}}</code></td><td><code>{{.Path}}</code></td><td>{{.Summary}}</td></tr>{{else}}<tr><td colspan="3">{{t .Lang "swagger.ui.no_operations"}}</td></tr>{{end}}</tbody>
+    </table>
+  </div>
+  </section>
+  {{else}}
   <p><a href="{{.SwaggerSpecURL}}">{{t .Lang "swagger.ui.openapi_json"}}</a></p>
-</section></noscript>
+  <h3>{{t .Lang "swagger.ui.operations"}}</h3>
+  <div class="table-wrapper">
+    <table class="data-table">
+      <thead><tr><th scope="col">{{t .Lang "common.method"}}</th><th scope="col">{{t .Lang "common.path"}}</th><th scope="col">{{t .Lang "common.details"}}</th></tr></thead>
+      <tbody>{{range .SwaggerOperations}}<tr><td><code>{{.Method}}</code></td><td><code>{{.Path}}</code></td><td>{{.Summary}}</td></tr>{{else}}<tr><td colspan="3">{{t .Lang "swagger.ui.no_operations"}}</td></tr>{{end}}</tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
 {{end}}

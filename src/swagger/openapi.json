@@ -1,0 +1,3242 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "IPGaze API",
+    "description": "IP address lookup service with GeoIP information, exposed over REST, GraphQL and a plain-text CLI-friendly interface.",
+    "version": "",
+    "contact": {
+      "name": "apimgr",
+      "url": "https://github.com/apimgr/ipgaze",
+      "email": "noreply@example.com"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://example.com",
+      "description": "IPGaze API Server"
+    }
+  ],
+  "paths": {
+    "/api/autodiscover": {
+      "get": {
+        "operationId": "autodiscover",
+        "summary": "Client autodiscovery",
+        "description": "Returns the server identity, the published command-line client versions and the minimum client version this server accepts.",
+        "tags": [
+          "System"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "api": {
+                          "type": "object",
+                          "properties": {
+                            "current_version": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "current_version"
+                          ]
+                        },
+                        "cli_min_version": {
+                          "type": "string"
+                        },
+                        "cli_versions": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "object",
+                            "properties": {
+                              "sha256": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "version",
+                              "sha256"
+                            ]
+                          }
+                        },
+                        "i2p": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "onion": {
+                          "type": "string"
+                        },
+                        "urls": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "version",
+                        "api",
+                        "urls",
+                        "cli_versions"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/graphql": {
+      "get": {
+        "operationId": "apiGraphqlGet",
+        "summary": "GraphQL explorer (unversioned API alias)",
+        "description": "Serves the self-contained GraphQL explorer interface for composing and running queries.",
+        "tags": [
+          "Documentation"
+        ],
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "description": "GraphQL query document; required for GET requests",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "variables",
+            "in": "query",
+            "description": "Optional JSON object of GraphQL variables, encoded as a query parameter",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operationName",
+            "in": "query",
+            "description": "Optional GraphQL operation name",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "GraphQL execution result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphQLResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "GraphQL query parameter is missing",
+            "content": {
+              "application/graphql-response+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphQLResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "apiGraphqlPost",
+        "summary": "Execute a GraphQL query (unversioned API alias)",
+        "description": "Executes a GraphQL query against the schema that mirrors the REST API. Queries exceeding the depth or alias limits are rejected with a GraphQL-shaped error body.",
+        "tags": [
+          "Documentation"
+        ],
+        "requestBody": {
+          "description": "GraphQL query, variables and operation name",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphQLRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "GraphQL execution result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphQLResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/healthz": {
+      "get": {
+        "operationId": "apiHealthz",
+        "summary": "Health check (unversioned API alias)",
+        "description": "Unversioned API alias for the health check. Always returns JSON, with no content negotiation.",
+        "tags": [
+          "System"
+        ],
+        "responses": {
+          "200": {
+            "description": "Server health status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "build": {
+                      "type": "object",
+                      "properties": {
+                        "commit": {
+                          "type": "string"
+                        },
+                        "date": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "commit",
+                        "date"
+                      ]
+                    },
+                    "checks": {
+                      "type": "object",
+                      "properties": {
+                        "cache": {
+                          "type": "string"
+                        },
+                        "database": {
+                          "type": "string"
+                        },
+                        "disk": {
+                          "type": "string"
+                        },
+                        "i2p": {
+                          "type": "string"
+                        },
+                        "scheduler": {
+                          "type": "string"
+                        },
+                        "tor": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "database",
+                        "cache",
+                        "disk",
+                        "scheduler"
+                      ]
+                    },
+                    "db_locality": {
+                      "type": "string"
+                    },
+                    "db_type": {
+                      "type": "string"
+                    },
+                    "degraded_reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "features": {
+                      "type": "object",
+                      "properties": {
+                        "cache": {
+                          "type": "object",
+                          "properties": {
+                            "fallback": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "fallback"
+                          ]
+                        },
+                        "database": {
+                          "type": "object",
+                          "properties": {
+                            "fallback": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "fallback"
+                          ]
+                        },
+                        "geoip": {
+                          "type": "string"
+                        },
+                        "i2p": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "hostname": {
+                              "type": "string"
+                            },
+                            "provider": {
+                              "type": "string"
+                            },
+                            "running": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "running",
+                            "state",
+                            "status",
+                            "hostname",
+                            "provider"
+                          ]
+                        },
+                        "tor": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "hostname": {
+                              "type": "string"
+                            },
+                            "running": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "running",
+                            "state",
+                            "status",
+                            "hostname"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "tor",
+                        "i2p",
+                        "geoip",
+                        "cache"
+                      ]
+                    },
+                    "go_version": {
+                      "type": "string"
+                    },
+                    "maintenance": {
+                      "type": "object",
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "self_healing": {
+                          "type": "object",
+                          "properties": {
+                            "attempts": {
+                              "type": "integer"
+                            },
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "exhausted": {
+                              "type": "boolean"
+                            },
+                            "last_attempt": {
+                              "type": "string"
+                            },
+                            "next_attempt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "exhausted",
+                            "attempts"
+                          ]
+                        },
+                        "since": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "reason",
+                        "message",
+                        "since",
+                        "self_healing"
+                      ]
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "pending_restart": {
+                      "type": "boolean"
+                    },
+                    "project": {
+                      "type": "object",
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "tagline": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "tagline",
+                        "description"
+                      ]
+                    },
+                    "restart_reason": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "stats": {
+                      "type": "object",
+                      "properties": {
+                        "active_connections": {
+                          "type": "integer"
+                        },
+                        "requests_24h": {
+                          "type": "integer"
+                        },
+                        "requests_total": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "requests_total",
+                        "requests_24h",
+                        "active_connections"
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "uptime": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "project",
+                    "status",
+                    "version",
+                    "go_version",
+                    "build",
+                    "uptime",
+                    "mode",
+                    "db_type",
+                    "db_locality",
+                    "timestamp",
+                    "features",
+                    "checks",
+                    "stats"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is unhealthy, in maintenance mode, or shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/healthz.txt": {
+      "get": {
+        "operationId": "apiHealthzTxt",
+        "summary": "Health check (unversioned API alias, .txt)",
+        "description": "Plain-text variant of the matching endpoint; the .txt suffix forces a text/plain response regardless of the Accept header.",
+        "tags": [
+          "System"
+        ],
+        "responses": {
+          "200": {
+            "description": "Server health status",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "healthy"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is unhealthy, in maintenance mode, or shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mcp": {
+      "post": {
+        "operationId": "apiMcp",
+        "summary": "Connect to the MCP endpoint",
+        "description": "Authenticated JSON-RPC 2.0 endpoint for Model Context Protocol clients.",
+        "tags": [
+          "Documentation"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/swagger": {
+      "get": {
+        "operationId": "apiSwagger",
+        "summary": "OpenAPI document",
+        "description": "Returns this OpenAPI 3.0 document as JSON unconditionally, without content negotiation.",
+        "tags": [
+          "Documentation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.0 specification document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1": {
+      "get": {
+        "operationId": "v1Info",
+        "summary": "Get full IP info (API v1)",
+        "description": "Returns the complete IP record as JSON, identical to /json.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "api": {
+                          "type": "object",
+                          "properties": {
+                            "current_version": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "current_version"
+                          ]
+                        },
+                        "cli_min_version": {
+                          "type": "string"
+                        },
+                        "cli_versions": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "object",
+                            "properties": {
+                              "sha256": {
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "version",
+                              "sha256"
+                            ]
+                          }
+                        },
+                        "i2p": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "onion": {
+                          "type": "string"
+                        },
+                        "urls": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "version",
+                        "api",
+                        "urls",
+                        "cli_versions"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/asn": {
+      "get": {
+        "operationId": "v1Asn",
+        "summary": "Get ASN (API v1)",
+        "description": "Returns the Autonomous System Number announcing the caller's IP address.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain text value",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "AS15169"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/asn-org": {
+      "get": {
+        "operationId": "v1AsnOrg",
+        "summary": "Get ASN organization (API v1)",
+        "description": "Returns the organization name that owns the Autonomous System announcing the caller's IP address.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "asn_org": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/city": {
+      "get": {
+        "operationId": "v1City",
+        "summary": "Get city (API v1)",
+        "description": "Returns the city name resolved for the caller's IP address.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain text value",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "Mountain View"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cli/binaries/{filename}": {
+      "get": {
+        "operationId": "cliBinaryV1",
+        "summary": "Download a command-line client binary (API v1)",
+        "description": "Streams the published command-line client binary for the requested operating system and architecture.",
+        "tags": [
+          "Assets"
+        ],
+        "parameters": [
+          {
+            "name": "filename",
+            "in": "path",
+            "description": "Command-line client file name, for example ipgaze-linux-amd64",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Binary file stream",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/coordinates": {
+      "get": {
+        "operationId": "v1Coordinates",
+        "summary": "Get coordinates (API v1)",
+        "description": "Returns the latitude and longitude resolved for the caller's IP address as comma-separated decimal degrees.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "coordinates": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/country": {
+      "get": {
+        "operationId": "v1Country",
+        "summary": "Get country (API v1)",
+        "description": "Returns the country name resolved for the caller's IP address.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain text value",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "United States"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/country-iso": {
+      "get": {
+        "operationId": "v1CountryIso",
+        "summary": "Get country ISO code (API v1)",
+        "description": "Returns the ISO 3166-1 alpha-2 country code resolved for the caller's IP address.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "country_iso": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/homepage": {
+      "get": {
+        "operationId": "v1Homepage",
+        "summary": "Get homepage content (API v1)",
+        "description": "Returns the localized title, description, actions and sections rendered by the homepage.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "actions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "primary": {
+                                "type": "boolean"
+                              },
+                              "url": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "url",
+                              "primary"
+                            ]
+                          }
+                        },
+                        "badge": {
+                          "type": "object",
+                          "properties": {
+                            "label": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "label",
+                            "status"
+                          ]
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "lead_component": {
+                          "type": "string"
+                        },
+                        "sections": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "commands": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "command": {
+                                      "type": "string"
+                                    },
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "lang": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "lang",
+                                    "command"
+                                  ]
+                                }
+                              },
+                              "component": {
+                                "type": "string"
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "id": {
+                                "type": "string"
+                              },
+                              "items": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "description": {
+                                      "type": "string"
+                                    },
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "label": {
+                                      "type": "string"
+                                    },
+                                    "url": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "label",
+                                    "description"
+                                  ]
+                                }
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "title",
+                              "description"
+                            ]
+                          }
+                        },
+                        "stats": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "label": {
+                                "type": "string"
+                              },
+                              "value": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "label",
+                              "value"
+                            ]
+                          }
+                        },
+                        "title": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "title",
+                        "description",
+                        "actions",
+                        "stats",
+                        "sections"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ip": {
+      "get": {
+        "operationId": "v1Ip",
+        "summary": "Get your IP (API v1)",
+        "description": "Returns only the caller's IP address.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain text value",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "203.0.113.42"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ip/{ip}": {
+      "get": {
+        "operationId": "v1IpLookup",
+        "summary": "Look up a specific IP (API v1)",
+        "description": "Returns GeoIP, ASN and reverse DNS information for any IPv4 or IPv6 address.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "ip",
+            "in": "path",
+            "description": "IP address to look up (IPv4 or IPv6)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "IP address information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "asn": {
+                      "type": "string"
+                    },
+                    "asn_org": {
+                      "type": "string"
+                    },
+                    "city": {
+                      "type": "string"
+                    },
+                    "country": {
+                      "type": "string"
+                    },
+                    "country_eu": {
+                      "type": "boolean"
+                    },
+                    "country_iso": {
+                      "type": "string"
+                    },
+                    "hostname": {
+                      "type": "string"
+                    },
+                    "ip": {
+                      "type": "string",
+                      "format": "ip"
+                    },
+                    "ip_decimal": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "is_proxy": {
+                      "type": "boolean"
+                    },
+                    "is_tor": {
+                      "type": "boolean"
+                    },
+                    "is_tor_hidden_service": {
+                      "type": "boolean"
+                    },
+                    "is_vpn": {
+                      "type": "boolean"
+                    },
+                    "latitude": {
+                      "type": "number"
+                    },
+                    "longitude": {
+                      "type": "number"
+                    },
+                    "metro_code": {
+                      "type": "integer"
+                    },
+                    "region_code": {
+                      "type": "string"
+                    },
+                    "region_name": {
+                      "type": "string"
+                    },
+                    "time_zone": {
+                      "type": "string"
+                    },
+                    "user_agent": {
+                      "type": "object",
+                      "properties": {
+                        "comment": {
+                          "type": "string"
+                        },
+                        "product": {
+                          "type": "string"
+                        },
+                        "raw_value": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "zip_code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ip"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid IP address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/json": {
+      "get": {
+        "operationId": "v1Json",
+        "summary": "Get full IP info as JSON (API v1)",
+        "description": "Returns the complete IP record as JSON, the API mirror of /json.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "ip",
+            "in": "query",
+            "description": "Optional IP address to look up; defaults to the caller's IP",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "IP address information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IPResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/port/{port}": {
+      "get": {
+        "operationId": "v1PortCheck",
+        "summary": "Check port reachability (API v1)",
+        "description": "Opens a TCP connection from the server back to the caller's IP address on the requested port and reports whether it succeeded.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "port",
+            "in": "path",
+            "description": "Port number to check (1-65535)",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Port reachability result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ip": {
+                      "type": "string",
+                      "format": "ip"
+                    },
+                    "port": {
+                      "type": "integer"
+                    },
+                    "reachable": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ip",
+                    "port",
+                    "reachable"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid port number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/about": {
+      "get": {
+        "operationId": "v1About",
+        "summary": "About this server (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/auth/check": {
+      "get": {
+        "operationId": "v1AuthCheck",
+        "summary": "Validate bearer token (API v1)",
+        "description": "Accepts an operator or active owner Authorization: Bearer token. Returns kind operator or owner when valid and 401 otherwise; the token is never returned.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Bearer token is missing or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/contact": {
+      "get": {
+        "operationId": "v1ContactGet",
+        "summary": "Get contact form definition (API v1)",
+        "description": "Returns the public contact form fields, captcha descriptor, security URL and abuse contact address.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "v1Contact",
+        "summary": "Submit the contact form (API v1)",
+        "description": "Validates and delivers a contact message, returning the result as JSON.",
+        "tags": [
+          "API v1"
+        ],
+        "requestBody": {
+          "description": "Contact form submission",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/dpo": {
+      "get": {
+        "operationId": "v1Dpo",
+        "summary": "DPO contact details (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/graphql": {
+      "get": {
+        "operationId": "v1GraphqlGet",
+        "summary": "GraphQL explorer (API v1)",
+        "description": "Serves the self-contained GraphQL explorer interface for composing and running queries.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "description": "GraphQL query document; required for GET requests",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "variables",
+            "in": "query",
+            "description": "Optional JSON object of GraphQL variables, encoded as a query parameter",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operationName",
+            "in": "query",
+            "description": "Optional GraphQL operation name",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "GraphQL execution result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphQLResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "GraphQL query parameter is missing",
+            "content": {
+              "application/graphql-response+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphQLResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "v1GraphqlPost",
+        "summary": "Execute a GraphQL query (API v1)",
+        "description": "Executes a GraphQL query against the schema that mirrors the REST API. Queries exceeding the depth or alias limits are rejected with a GraphQL-shaped error body.",
+        "tags": [
+          "API v1"
+        ],
+        "requestBody": {
+          "description": "GraphQL query, variables and operation name",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphQLRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "GraphQL execution result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphQLResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/healthz": {
+      "get": {
+        "operationId": "v1Healthz",
+        "summary": "Health check (API v1)",
+        "description": "Returns the full server health record as JSON. Always JSON, with no content negotiation.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "Server health status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "build": {
+                      "type": "object",
+                      "properties": {
+                        "commit": {
+                          "type": "string"
+                        },
+                        "date": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "commit",
+                        "date"
+                      ]
+                    },
+                    "checks": {
+                      "type": "object",
+                      "properties": {
+                        "cache": {
+                          "type": "string"
+                        },
+                        "database": {
+                          "type": "string"
+                        },
+                        "disk": {
+                          "type": "string"
+                        },
+                        "i2p": {
+                          "type": "string"
+                        },
+                        "scheduler": {
+                          "type": "string"
+                        },
+                        "tor": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "database",
+                        "cache",
+                        "disk",
+                        "scheduler"
+                      ]
+                    },
+                    "db_locality": {
+                      "type": "string"
+                    },
+                    "db_type": {
+                      "type": "string"
+                    },
+                    "degraded_reasons": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "features": {
+                      "type": "object",
+                      "properties": {
+                        "cache": {
+                          "type": "object",
+                          "properties": {
+                            "fallback": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "fallback"
+                          ]
+                        },
+                        "database": {
+                          "type": "object",
+                          "properties": {
+                            "fallback": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "fallback"
+                          ]
+                        },
+                        "geoip": {
+                          "type": "string"
+                        },
+                        "i2p": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "hostname": {
+                              "type": "string"
+                            },
+                            "provider": {
+                              "type": "string"
+                            },
+                            "running": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "running",
+                            "state",
+                            "status",
+                            "hostname",
+                            "provider"
+                          ]
+                        },
+                        "tor": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "hostname": {
+                              "type": "string"
+                            },
+                            "running": {
+                              "type": "boolean"
+                            },
+                            "state": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "running",
+                            "state",
+                            "status",
+                            "hostname"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "tor",
+                        "i2p",
+                        "geoip",
+                        "cache"
+                      ]
+                    },
+                    "go_version": {
+                      "type": "string"
+                    },
+                    "maintenance": {
+                      "type": "object",
+                      "properties": {
+                        "message": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "self_healing": {
+                          "type": "object",
+                          "properties": {
+                            "attempts": {
+                              "type": "integer"
+                            },
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "exhausted": {
+                              "type": "boolean"
+                            },
+                            "last_attempt": {
+                              "type": "string"
+                            },
+                            "next_attempt": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "exhausted",
+                            "attempts"
+                          ]
+                        },
+                        "since": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "reason",
+                        "message",
+                        "since",
+                        "self_healing"
+                      ]
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "pending_restart": {
+                      "type": "boolean"
+                    },
+                    "project": {
+                      "type": "object",
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "tagline": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "tagline",
+                        "description"
+                      ]
+                    },
+                    "restart_reason": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "stats": {
+                      "type": "object",
+                      "properties": {
+                        "active_connections": {
+                          "type": "integer"
+                        },
+                        "requests_24h": {
+                          "type": "integer"
+                        },
+                        "requests_total": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "requests_total",
+                        "requests_24h",
+                        "active_connections"
+                      ]
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "uptime": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "project",
+                    "status",
+                    "version",
+                    "go_version",
+                    "build",
+                    "uptime",
+                    "mode",
+                    "db_type",
+                    "db_locality",
+                    "timestamp",
+                    "features",
+                    "checks",
+                    "stats"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is unhealthy, in maintenance mode, or shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/healthz.txt": {
+      "get": {
+        "operationId": "v1HealthzTxt",
+        "summary": "Health check (API v1, .txt)",
+        "description": "Plain-text variant of the matching endpoint; the .txt suffix forces a text/plain response regardless of the Accept header.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "Server health status",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "healthy"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is unhealthy, in maintenance mode, or shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/help": {
+      "get": {
+        "operationId": "v1Help",
+        "summary": "Usage help (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/help/mcp": {
+      "get": {
+        "operationId": "v1HelpMcp",
+        "summary": "MCP connection help (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/mcp": {
+      "post": {
+        "operationId": "v1Mcp",
+        "summary": "Connect to the MCP endpoint",
+        "description": "Authenticated JSON-RPC 2.0 endpoint for Model Context Protocol clients.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/preferences": {
+      "get": {
+        "operationId": "v1Preferences",
+        "summary": "Get preferences (API v1)",
+        "description": "Returns the theme and locale currently stored in the caller's cookies.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "v1PreferencesUpdate",
+        "summary": "Update preferences (API v1)",
+        "description": "Validates the submitted theme, stores it as a browser cookie and returns the updated preferences.",
+        "tags": [
+          "API v1"
+        ],
+        "requestBody": {
+          "description": "Guest preference fields and consent controls",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferencesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/preferences/sync": {
+      "get": {
+        "operationId": "v1PreferencesSync",
+        "summary": "Sync preferences (API v1)",
+        "description": "Returns current guest preferences as a full import URL and a short base64url code.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesExportResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/preferences/sync/import": {
+      "get": {
+        "operationId": "v1PreferencesSyncImport",
+        "summary": "Import preferences (API v1)",
+        "description": "Validates preference values and sets matching cookies.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "theme",
+            "in": "query",
+            "description": "Theme to apply: dark, light or auto",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Locale to apply, as a BCP 47 code",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "Base64url preference code returned by the preference sync page",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ipgaze_pref_widget",
+            "in": "query",
+            "description": "Default lookup example: ip, country, country-iso, city, asn, json or port",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/preferences/tokens": {
+      "get": {
+        "operationId": "v1TokensList",
+        "summary": "List owner tokens",
+        "description": "Returns masked primary and linked token metadata for the authenticated owner. Token values are never returned by list operations.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "v1TokensLinkedCreate",
+        "summary": "Create a linked owner token",
+        "description": "Creates a linked token for the authenticated owner with the supplied name and optional expiry.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/preferences/tokens/primary": {
+      "post": {
+        "operationId": "v1TokensIssue",
+        "summary": "Issue a primary owner token",
+        "description": "Creates a new owner and primary token when the caller has no valid token. The raw token is returned in this response only.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "201": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current token state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "v1TokensPrimaryRevoke",
+        "summary": "Revoke the primary owner token",
+        "description": "Deletes the authenticated owner, all of its tokens and all owner resources after last-four confirmation.",
+        "tags": [
+          "API v1"
+        ],
+        "requestBody": {
+          "description": "Confirmation containing the last four characters of the primary token.",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirm"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/preferences/tokens/primary/reveal": {
+      "post": {
+        "operationId": "v1TokensPrimaryReveal",
+        "summary": "Reveal the primary owner token",
+        "description": "Decrypts and returns the authenticated owner's primary token. Requires the primary token.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/preferences/tokens/primary/rotate": {
+      "post": {
+        "operationId": "v1TokensPrimaryRotate",
+        "summary": "Rotate the primary owner token",
+        "description": "Replaces the authenticated owner's primary token in place; linked tokens remain valid.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/preferences/tokens/{id}": {
+      "delete": {
+        "operationId": "v1TokensLinkedRevoke",
+        "summary": "Revoke a linked owner token",
+        "description": "Immediately and permanently revokes the selected linked token.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque UUID of the linked owner token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "v1TokensLinkedUpdate",
+        "summary": "Update a linked owner token",
+        "description": "Changes the selected linked token's name and expiry.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque UUID of the linked owner token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "New linked-token name and expiry value",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expiry": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/preferences/tokens/{id}/reveal": {
+      "post": {
+        "operationId": "v1TokensLinkedReveal",
+        "summary": "Reveal a linked owner token",
+        "description": "Decrypts and returns the selected linked token. Requires the owner's primary token.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque UUID of the linked owner token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/preferences/tokens/{id}/rotate": {
+      "post": {
+        "operationId": "v1TokensLinkedRotate",
+        "summary": "Rotate a linked owner token",
+        "description": "Replaces the selected linked token in place without affecting other owner tokens.",
+        "tags": [
+          "API v1"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Opaque UUID of the linked owner token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/server/privacy": {
+      "get": {
+        "operationId": "v1Privacy",
+        "summary": "Privacy policy (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/reports/{name}": {
+      "post": {
+        "operationId": "reportBrowser",
+        "summary": "Browser report intake",
+        "description": "Accepts a browser-generated report and records it in the server log.",
+        "tags": [
+          "Reports"
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Browser reporting group: csp, nel or default",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csp",
+                "nel",
+                "default"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Browser-generated report payload",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Report accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/security": {
+      "get": {
+        "operationId": "v1Security",
+        "summary": "Security policy (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/security/policy": {
+      "get": {
+        "operationId": "v1SecurityPolicy",
+        "summary": "Security disclosure policy (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/security/thanks": {
+      "get": {
+        "operationId": "v1SecurityThanks",
+        "summary": "Security acknowledgments (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/swagger": {
+      "get": {
+        "operationId": "v1Swagger",
+        "summary": "OpenAPI document (API v1)",
+        "description": "Returns this OpenAPI 3.0 document as JSON from the versioned API path.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.0 specification document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server/terms": {
+      "get": {
+        "operationId": "v1Terms",
+        "summary": "Terms of service (API v1)",
+        "description": "JSON mirror of the matching web page, per the web-route to API-route parity rule.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/version": {
+      "get": {
+        "operationId": "v1Version",
+        "summary": "Get build version",
+        "description": "Returns the running version, the source commit and the build date.",
+        "tags": [
+          "API v1"
+        ],
+        "responses": {
+          "200": {
+            "description": "Build version information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "commit": {
+                      "type": "string"
+                    },
+                    "date": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "commit",
+                    "date"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "operationId": "mcpRootAlias",
+        "summary": "Connect to the MCP endpoint (root alias)",
+        "description": "Authenticated JSON-RPC 2.0 alias for the versioned Model Context Protocol endpoint.",
+        "tags": [
+          "Documentation"
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ContactRequest": {
+        "type": "object",
+        "properties": {
+          "affected_component": {
+            "type": "string"
+          },
+          "affected_endpoint": {
+            "type": "string"
+          },
+          "captcha": {
+            "type": "string"
+          },
+          "captcha_token": {
+            "type": "string"
+          },
+          "coordinated_disclosure_agreement": {
+            "type": "boolean"
+          },
+          "credit_preference": {
+            "type": "string",
+            "example": "anonymous"
+          },
+          "cve_requested": {
+            "type": "boolean"
+          },
+          "disclosure_days": {
+            "type": "string",
+            "example": "90"
+          },
+          "email": {
+            "type": "string",
+            "example": "ada@example.com"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "example": "Ada Lovelace"
+          },
+          "researcher_gpg": {
+            "type": "string"
+          },
+          "security_id": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string",
+            "example": "high"
+          },
+          "steps_to_reproduce": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "example": "Question about the API"
+          },
+          "suggested_fix": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "details": {
+            "type": "object"
+          },
+          "error": {
+            "type": "string",
+            "example": "BAD_REQUEST"
+          },
+          "message": {
+            "type": "string",
+            "example": "Invalid IP address"
+          },
+          "ok": {
+            "type": "boolean",
+            "example": false
+          }
+        }
+      },
+      "GraphQLRequest": {
+        "type": "object",
+        "properties": {
+          "operationName": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string",
+            "example": "query { myIP { ip country } }"
+          },
+          "variables": {
+            "type": "object"
+          }
+        }
+      },
+      "GraphQLResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "properties": {
+          "build": {
+            "type": "object",
+            "properties": {
+              "commit": {
+                "type": "string",
+                "example": "a1b2c3d"
+              },
+              "date": {
+                "type": "string",
+                "example": "2026-01-15T10:30:00Z"
+              }
+            }
+          },
+          "checks": {
+            "type": "object",
+            "properties": {
+              "cache": {
+                "type": "string",
+                "example": "ok"
+              },
+              "database": {
+                "type": "string",
+                "example": "ok"
+              },
+              "disk": {
+                "type": "string",
+                "example": "ok"
+              },
+              "i2p": {
+                "type": "string",
+                "example": "ok"
+              },
+              "scheduler": {
+                "type": "string",
+                "example": "ok"
+              },
+              "tor": {
+                "type": "string",
+                "example": "ok"
+              }
+            }
+          },
+          "degraded_reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "features": {
+            "type": "object",
+            "properties": {
+              "geoip": {
+                "type": "boolean",
+                "example": true
+              },
+              "i2p": {
+                "$ref": "#/components/schemas/I2PInfo"
+              },
+              "tor": {
+                "$ref": "#/components/schemas/TorInfo"
+              }
+            }
+          },
+          "go_version": {
+            "type": "string",
+            "example": "go1.27.0"
+          },
+          "mode": {
+            "type": "string",
+            "example": "production"
+          },
+          "pending_restart": {
+            "type": "boolean",
+            "example": false
+          },
+          "project": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string",
+                "example": "IPGaze"
+              },
+              "tagline": {
+                "type": "string"
+              }
+            }
+          },
+          "restart_reason": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "stats": {
+            "type": "object",
+            "properties": {
+              "active_connections": {
+                "type": "integer",
+                "example": 7
+              },
+              "requests_24h": {
+                "type": "integer",
+                "example": 4210
+              },
+              "requests_total": {
+                "type": "integer",
+                "example": 128401
+              }
+            }
+          },
+          "status": {
+            "type": "string",
+            "example": "healthy"
+          },
+          "timestamp": {
+            "type": "string",
+            "example": "2026-01-15T10:30:00Z"
+          },
+          "uptime": {
+            "type": "string",
+            "example": "72h13m5s"
+          },
+          "version": {
+            "type": "string",
+            "example": "1.0.0"
+          }
+        }
+      },
+      "I2PInfo": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "example": false
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "example": "none"
+          },
+          "running": {
+            "type": "boolean",
+            "example": false
+          },
+          "status": {
+            "type": "string",
+            "example": "disabled"
+          }
+        }
+      },
+      "IPResponse": {
+        "type": "object",
+        "properties": {
+          "asn": {
+            "type": "string",
+            "example": "AS15169"
+          },
+          "asn_org": {
+            "type": "string",
+            "example": "Google LLC"
+          },
+          "city": {
+            "type": "string",
+            "example": "Mountain View"
+          },
+          "country": {
+            "type": "string",
+            "example": "United States"
+          },
+          "country_eu": {
+            "type": "boolean",
+            "example": false
+          },
+          "country_iso": {
+            "type": "string",
+            "example": "US"
+          },
+          "hostname": {
+            "type": "string",
+            "example": "dns.google"
+          },
+          "ip": {
+            "type": "string",
+            "example": "203.0.113.42"
+          },
+          "ip_decimal": {
+            "type": "integer",
+            "example": 3405803818
+          },
+          "is_proxy": {
+            "type": "boolean",
+            "example": false
+          },
+          "is_tor": {
+            "type": "boolean",
+            "example": false
+          },
+          "is_vpn": {
+            "type": "boolean",
+            "example": false
+          },
+          "latitude": {
+            "type": "number",
+            "example": 37.4223
+          },
+          "longitude": {
+            "type": "number",
+            "example": -122.084
+          },
+          "metro_code": {
+            "type": "integer",
+            "example": 807
+          },
+          "region_code": {
+            "type": "string",
+            "example": "CA"
+          },
+          "region_name": {
+            "type": "string",
+            "example": "California"
+          },
+          "time_zone": {
+            "type": "string",
+            "example": "America/Los_Angeles"
+          },
+          "user_agent": {
+            "type": "object",
+            "properties": {
+              "product": {
+                "type": "string",
+                "example": "curl"
+              },
+              "raw_value": {
+                "type": "string",
+                "example": "curl/7.88.1"
+              },
+              "version": {
+                "type": "string",
+                "example": "7.88.1"
+              }
+            }
+          },
+          "zip_code": {
+            "type": "string",
+            "example": "94043"
+          }
+        }
+      },
+      "PortResponse": {
+        "type": "object",
+        "properties": {
+          "ip": {
+            "type": "string",
+            "example": "203.0.113.42"
+          },
+          "port": {
+            "type": "integer",
+            "example": 443
+          },
+          "reachable": {
+            "type": "boolean",
+            "example": true
+          }
+        }
+      },
+      "PreferencesExportResponse": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "bGFuZz1mciZ0aGVtZT1kYXJr"
+          },
+          "lang": {
+            "type": "string",
+            "example": "fr"
+          },
+          "prefs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "theme": {
+            "type": "string",
+            "example": "dark"
+          },
+          "url": {
+            "type": "string",
+            "example": "https://ifcfg.us/server/preferences/sync/import?lang=fr\u0026theme=dark"
+          }
+        }
+      },
+      "PreferencesRequest": {
+        "type": "object",
+        "properties": {
+          "ipgaze_pref_widget": {
+            "type": "string",
+            "example": "ip"
+          },
+          "lang": {
+            "type": "string",
+            "example": "en"
+          },
+          "prefs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "theme": {
+            "type": "string",
+            "example": "dark"
+          }
+        }
+      },
+      "PreferencesResponse": {
+        "type": "object",
+        "properties": {
+          "applied": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ignored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lang": {
+            "type": "string",
+            "example": "en"
+          },
+          "prefs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "theme": {
+            "type": "string",
+            "example": "dark"
+          }
+        }
+      },
+      "TorInfo": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "example": false
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean",
+            "example": false
+          },
+          "status": {
+            "type": "string",
+            "example": "disabled"
+          }
+        }
+      },
+      "VersionResponse": {
+        "type": "object",
+        "properties": {
+          "commit": {
+            "type": "string",
+            "example": "a1b2c3d"
+          },
+          "date": {
+            "type": "string",
+            "example": "2026-01-15T10:30:00Z"
+          },
+          "version": {
+            "type": "string",
+            "example": "1.0.0"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque"
+      }
+    }
+  }
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
@@ -70,7 +71,11 @@ func (s *Server) notifyMaintenanceRecovered() {
 }
 
 func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {
-	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || s.config == nil || s.config.Server.Contact.Admin.Email == "" {
+	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || s.config == nil {
+		return true
+	}
+	recipient := config.ResolveContactRoleForFQDN(s.config, "admin", netutil.GetFQDN()).Email
+	if recipient == "" {
 		return true
 	}
 	appName := strings.TrimSpace(s.config.Server.Branding.Title)
@@ -85,10 +90,10 @@ func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {
 	if s.HealthHandler != nil && s.HealthHandler.HealthSnapshot().Status == "healthy" {
 		status = "healthy"
 	}
-	if err := s.emailMgr.SendLocalizedTemplate("maintenance_recovered", language, []string{s.config.Server.Contact.Admin.Email}, map[string]string{
+	if err := s.emailMgr.SendLocalizedTemplate("maintenance_recovered", language, []string{recipient}, map[string]string{
 		"app_name":     appName,
 		"cause":        cause,
-		"recovered_at": time.Now().UTC().Format(time.RFC3339),
+		"recovered_at": i18n.FormatTimeInZone(time.Now(), language, i18n.ServerTimeZone()),
 		"status":       status,
 	}); err != nil {
 		log.Printf("maintenance: recovery notification failed: %v", err)
@@ -98,7 +103,11 @@ func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {
 }
 
 func (s *Server) notifyMaintenanceEvent(event, message string) {
-	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || !maintenanceSecurityAlertsEnabled(s.config) || s.config.Server.Contact.Admin.Email == "" {
+	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || !maintenanceSecurityAlertsEnabled(s.config) {
+		return
+	}
+	recipient := config.ResolveContactRoleForFQDN(s.config, "admin", netutil.GetFQDN()).Email
+	if recipient == "" {
 		return
 	}
 	appName := strings.TrimSpace(s.config.Server.Branding.Title)
@@ -110,14 +119,14 @@ func (s *Server) notifyMaintenanceEvent(event, message string) {
 	if parsed, err := url.Parse(resolvedURL); err == nil && parsed != nil {
 		fqdn = parsed.Hostname()
 	}
-	if err := s.emailMgr.SendLocalizedTemplate("security_alert", operatorEmailLanguage(s.config), []string{s.config.Server.Contact.Admin.Email}, map[string]string{
+	if err := s.emailMgr.SendLocalizedTemplate("security_alert", operatorEmailLanguage(s.config), []string{recipient}, map[string]string{
 		"app_name": appName,
 		"app_url":  resolvedURL,
 		"fqdn":     fqdn,
 		"event":    event,
 		"ip":       "",
 		"details":  message,
-		"time":     time.Now().UTC().Format(time.RFC3339),
+		"time":     i18n.FormatTimeInZone(time.Now(), operatorEmailLanguage(s.config), i18n.ServerTimeZone()),
 	}); err != nil {
 		log.Printf("maintenance: notification %s failed: %v", event, err)
 	}

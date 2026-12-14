@@ -1,6 +1,7 @@
 package server
 
 import (
+	"net"
 	"net/http"
 	"strings"
 
@@ -226,7 +227,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		if s.logManager != nil {
 			lokiStatus = s.logManager.LokiDeliveryStatus
 		}
-		for _, route := range handler.MetricsRouteDefinitionsWithLokiStatus(s.metricsConfig, "ipgaze", lokiStatus, s.auditRejectedCLIToken) {
+		for _, route := range handler.MetricsRouteDefinitionsWithLokiStatus(s.metricsConfig, s.apiVersion(), "ipgaze", lokiStatus, s.auditRejectedCLIToken) {
 			registry.Add(route)
 		}
 	}
@@ -236,6 +237,21 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		routes[index].Path = strings.ReplaceAll(routes[index].Path, "/api/v1", apiPrefix)
 		routes[index].RuntimePath = strings.ReplaceAll(routes[index].RuntimePath, "/api/v1", apiPrefix)
 	}
+	for index := range routes {
+		route := &routes[index]
+		if route.Handler == nil || !strings.HasPrefix(route.Path, "/api/") && route.OperationID != "mcpRootAlias" {
+			continue
+		}
+		cacheControl := "private, no-store"
+		if route.Path == apiPrefix+"/version" {
+			cacheControl = "public, max-age=60"
+		}
+		handler := route.Handler
+		route.Handler = func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", cacheControl)
+			handler(w, r)
+		}
+	}
 	return routes
 }
 
@@ -243,6 +259,8 @@ func (s *Server) compatibilityRouteDefinitions() []swagger.Route {
 	definitions := []struct {
 		path, profile, profilePath, operation string
 	}{
+		{"/{ip}/json", "echoip", "/json", "compatEchoIPJSON"},
+		{"/{ip}/{field}", "echoip", "/{field}", "compatEchoIPField"},
 		{"/compat/ifconfig.me/ip", "ifconfig.me", "/ip", "compatIfconfigIP"},
 		{"/compat/ifconfig.me/all.json", "ifconfig.me", "/all.json", "compatIfconfigAll"},
 		{"/compat/ifconfig.me/{path}", "ifconfig.me", "/{path}", "compatIfconfigPath"},
@@ -257,11 +275,28 @@ func (s *Server) compatibilityRouteDefinitions() []swagger.Route {
 			Method: http.MethodGet, Path: definition.path, OperationID: definition.operation,
 			Kind: "compatibility", Auth: "none",
 			Handler: func(w http.ResponseWriter, r *http.Request) {
+				switch profile {
+				case "echoip":
+					ip := net.ParseIP(strings.Trim(routePathParam(r, "ip"), "[]"))
+					if ip == nil {
+						appHandlerToHTTP(appHandler(NotFoundHandler))(w, r)
+						return
+					}
+					if profilePath == "/json" {
+						appHandlerToHTTP(s.IPLookupHandler)(w, r)
+						return
+					}
+					field := routePathParam(r, "field")
+					appHandlerToHTTP(s.ipLookupFieldHandler(ip, field))(w, r)
+					return
+				}
 				path := profilePath
 				if strings.Contains(profilePath, "{") {
-					path = "/" + routePathParam(r, "path")
-					if profile == "ipinfo.io" {
+					switch profile {
+					case "ipinfo.io":
 						path = "/" + routePathParam(r, "ip")
+					default:
+						path = "/" + routePathParam(r, "path")
 					}
 				}
 				s.serveCompatibility(w, r, profile, path)
@@ -269,12 +304,25 @@ func (s *Server) compatibilityRouteDefinitions() []swagger.Route {
 		}
 		if strings.Contains(definition.path, "{") {
 			parameter := "path"
-			if profile == "ipinfo.io" {
+			switch profile {
+			case "echoip":
+				parameter = "ip"
+				properties := map[string]swagger.Schema{"ip": {Type: "string"}}
+				if definition.operation == "compatEchoIPField" {
+					properties["field"] = swagger.Schema{Type: "string"}
+				}
+				route.PathParams = swagger.Schema{Type: "object", Properties: properties, Required: []string{"ip"}}
+				if definition.operation == "compatEchoIPField" {
+					route.PathParams = swagger.Schema{Type: "object", Properties: properties, Required: []string{"ip", "field"}}
+				}
+			case "ipinfo.io":
 				parameter = "ip"
 			}
-			route.PathParams = swagger.Schema{
-				Type: "object", Properties: map[string]swagger.Schema{parameter: {Type: "string"}},
-				Required: []string{parameter},
+			if profile != "echoip" {
+				route.PathParams = swagger.Schema{
+					Type: "object", Properties: map[string]swagger.Schema{parameter: {Type: "string"}},
+					Required: []string{parameter},
+				}
 			}
 		}
 		routes = append(routes, route)

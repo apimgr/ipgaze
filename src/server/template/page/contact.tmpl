@@ -42,6 +42,13 @@
 {{end}}
 {{define "contact-required-indicator"}}<span aria-hidden="true">*</span><span aria-hidden="true"> ({{t .Lang "contact.required"}})</span><span class="visually-hidden">({{t .Lang "contact.required"}})</span>{{end}}
 {{define "contact-optional-indicator"}} <span>({{t .Lang "contact.optional"}})</span>{{end}}
+{{define "contact-captcha-fallback"}}
+<input type="hidden" name="captcha_id" value="{{.CaptchaToken}}">
+<div class="form-group">
+  <label class="form-group-label" for="captcha-fallback">{{.CaptchaQuestion}}{{template "contact-required-indicator" .}}</label>
+  <input class="input" type="text" id="captcha-fallback" name="captcha_answer" required aria-required="true" autocomplete="off">
+</div>
+{{end}}
 {{define "contact-captcha"}}
 {{if eq .CaptchaProvider "simple"}}
 <input type="hidden" name="captcha_id" value="{{.CaptchaToken}}">
@@ -51,17 +58,25 @@
   <input type="text" id="captcha" name="captcha_answer" class="input" required aria-required="true" autocomplete="off">
 </div>
 {{else if eq .CaptchaProvider "recaptcha"}}
+{{if javascriptEnabled}}
 <div class="form-group">
   <div class="g-recaptcha" data-sitekey="{{.CaptchaSiteKey}}"></div>
-  <noscript><input type="hidden" name="captcha_id" value="{{.CaptchaToken}}"><label class="form-group-label" for="captcha-fallback">{{.CaptchaQuestion}}{{template "contact-required-indicator" .}}</label><input class="input" type="text" id="captcha-fallback" name="captcha_answer" required aria-required="true" autocomplete="off"></noscript>
 </div>
+<noscript>{{template "contact-captcha-fallback" .}}</noscript>
 <script async defer src="https://www.google.com/recaptcha/api.js"></script>
+{{else}}
+{{template "contact-captcha-fallback" .}}
+{{end}}
 {{else if eq .CaptchaProvider "hcaptcha"}}
+{{if javascriptEnabled}}
 <div class="form-group">
   <div class="h-captcha" data-sitekey="{{.CaptchaSiteKey}}"></div>
-  <noscript><input type="hidden" name="captcha_id" value="{{.CaptchaToken}}"><label class="form-group-label" for="captcha-fallback">{{.CaptchaQuestion}}{{template "contact-required-indicator" .}}</label><input class="input" type="text" id="captcha-fallback" name="captcha_answer" required aria-required="true" autocomplete="off"></noscript>
 </div>
+<noscript>{{template "contact-captcha-fallback" .}}</noscript>
 <script async defer src="https://js.hcaptcha.com/1/api.js"></script>
+{{else}}
+{{template "contact-captcha-fallback" .}}
+{{end}}
 {{end}}
 {{end}}
 {{define "content"}}
@@ -77,7 +92,7 @@
 {{else if .SecurityReportSubmitted}}
 <section class="section-card" role="status" aria-labelledby="contact-section-2">
   <h2 id="contact-section-2">{{t .Lang "contact.report_received"}}</h2>
-  <p>{{t .Lang "contact.report_received_body"}}</p>
+  <p>{{.SecurityReportMessage}}</p>
   <p>{{t .Lang "contact.tracking_id"}}: <code>{{.SecurityReportTrackingID}}</code></p>
 </section>
 {{else if .ContactReview}}
@@ -178,6 +193,17 @@
   </ul>
 </section>
 {{end}}
+{{if .ContactChooser}}
+<section class="section-card" aria-labelledby="contact-security-issues">
+  <h2 id="contact-security-issues">{{t .Lang "contact.security_issues_title"}}</h2>
+  <p>{{t .Lang "contact.security_pointer_pre"}} <a href="{{path "/server/security"}}">{{t .Lang "contact.security_pointer_link"}}</a>.</p>
+</section>
+<section class="section-card" aria-labelledby="contact-abuse-reports">
+  <h2 id="contact-abuse-reports">{{t .Lang "contact.abuse_reports_title"}}</h2>
+  <p>{{t .Lang "contact.abuse_notice_pre"}} <a href="{{path "/server/contact?type=abuse"}}">{{t .Lang "contact.action_abuse"}}</a>. {{t .Lang "contact.abuse_notice_dmca"}} <a href="{{path "/server/contact?type=dmca"}}">{{t .Lang "contact.action_dmca"}}</a>{{if .AbuseEmail}} {{t .Lang "contact.abuse_notice_email"}} <a href="mailto:{{.AbuseEmail}}">{{.AbuseEmail}}</a>{{end}}.</p>
+</section>
+{{else}}
 <p>{{t .Lang "contact.security_pointer_pre"}} <a href="{{path "/server/security"}}">{{t .Lang "contact.security_pointer_link"}}</a>.</p>
+{{end}}
 {{end}}{{end}}
 {{end}}

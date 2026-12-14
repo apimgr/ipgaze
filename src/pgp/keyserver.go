@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/tor"
 )
@@ -84,6 +85,7 @@ func publishOne(host, publicArmor string) error {
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 
 		resp, err := tor.NewHTTPClient(keyserverTimeout).Do(req)
 		cancel()

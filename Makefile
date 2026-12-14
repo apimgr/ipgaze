@@ -71,7 +71,7 @@ DOCKER_TIMEOUT ?= 3600
 
 # GO_DOCKER_RUN: shared docker run prefix (no image) so targets can add mounts before the image
 GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
-	--name $(PROJECT_NAME)-$$(tr -dc 'a-z0-9' </dev/urandom | head -c8) \
+	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	$(BUILD_OUTPUT_MOUNT) \
 	-v $(PWD):/app \
@@ -80,10 +80,13 @@ GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthchec
 	-w /app \
 	-e CGO_ENABLED=0 \
 	-e PROJECT_TMP_DIR=$(PROJECT_TMP_DIR) \
+	-e PROJECT_ORG=$(PROJECT_ORG) \
+	-e INTERNAL_NAME=$(INTERNAL_NAME) \
 	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
 	-e GOCACHE=/usr/local/share/go/cache \
 	-e GOMEMLIMIT=4GiB \
 	-e GOFLAGS=-buildvcs=false
+GO_TEST_REMOTE_DB_ENV := $(foreach name,IPGAZE_TEST_POSTGRES_URL IPGAZE_TEST_MYSQL_URL IPGAZE_TEST_MSSQL_URL,$(if $(value $(name)),-e $(name)))
 GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 GO_TEST_TIMEOUT ?= 30m
 # CGO_ENABLED=0 and GOFLAGS=-buildvcs=false are casjaysdev/go:latest defaults; set explicitly for clarity
@@ -101,6 +104,7 @@ build: clean
 		set -e; \
 		go mod tidy; \
 		go mod download; \
+		bash scripts/check-api-snapshots.sh; \
 		echo "Building $(PROJECT_NAME) (local platform)..."; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags="all=-N -l" -ldflags "$$BUILD_LDFLAGS" -o $(BUILD_BINDIR)/$(PROJECT_NAME) ./src; \
 		if [ -d src/client ]; then \
@@ -190,7 +194,7 @@ else
 test:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
 	@echo "Running lint, vulnerability, CSS, and Go checks..."
-	@$(GO_DOCKER_RUN) casjaysdev/go:latest sh -c " \
+	@$(GO_DOCKER_RUN) $(GO_TEST_REMOTE_DB_ENV) casjaysdev/go:latest sh -c " \
 		TEST_ROOT= && \
 		TEST_BASE=\"$(PROJECT_TMP_DIR)/runs\" && \
 		cleanup() { \
@@ -203,11 +207,12 @@ test:
 		TEST_ROOT=\$$(mktemp -d \"\$$TEST_BASE/$(INTERNAL_NAME)-XXXXXX\") && \
 		export TMPDIR=\$$TEST_ROOT && \
 		go mod download && \
+		bash scripts/check-api-snapshots.sh && \
 		go vet ./... && \
 		staticcheck ./... && \
 		govulncheck ./... && \
 		shellcheck tests/*.sh && \
-		shfmt -d tests/*.sh && \
+		shfmt -d -i 2 -ci tests/*.sh && \
 		mkdir -p \$$TEST_ROOT/data && \
 		go test -timeout $(GO_TEST_TIMEOUT) -v -cover ./src/... -args -test.gocoverdir=\$$TEST_ROOT/data && \
 		go tool covdata textfmt -i=\$$TEST_ROOT/data -o=\$$TEST_ROOT/coverage.out && \

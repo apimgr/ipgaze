@@ -42,7 +42,7 @@
   <link rel="stylesheet" href="{{ asset "/theme.css" }}">
   <link rel="stylesheet" href="{{ asset "/static/css/components.css" }}">
   <link rel="stylesheet" href="{{ asset "/static/css/public.css" }}">
-  <script type="application/ld+json">
+  {{if javascriptEnabled}}<script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "WebSite",
@@ -50,7 +50,7 @@
     "description": {{if .Description}}{{.Description}}{{else}}{{t .Lang "app.description"}}{{end}},
     "url": {{.CanonicalURL}}
   }
-  </script>
+  </script>{{end}}
   {{block "extra_head" .}}{{end}}
 </head>
 {{end}}

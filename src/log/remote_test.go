@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -35,8 +36,7 @@ func TestRemoteLokiDeliveryRedactsAndReportsStatus(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Remote.Loki = RemoteLokiConfig{
 		Enabled: true, PushURL: server.URL + "/loki/api/v1/push", TenantID: "tenant",
-		AuthType: "none", Service: "ipgaze", BatchSize: 1, FlushInterval: time.Millisecond,
-		QueueCapacity: 4,
+		AuthType: "none", Service: "ipgaze", testTransport: server.Client().Transport,
 	}
 	cfg.Remote.RedactValues = []string{"sensitive-value"}
 	manager, err := NewManager(t.TempDir(), cfg)
@@ -108,6 +108,90 @@ func TestRemoteLokiStatusUsesContractStates(t *testing.T) {
 			t.Fatalf("failure status did not settle: %+v", status)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestRemoteDebugCanTargetLokiWithoutSyslog(t *testing.T) {
+	loki := &remoteSink{name: "loki", queue: make(chan remoteLogEvent, 2)}
+	syslog := &remoteSink{name: "syslog", queue: make(chan remoteLogEvent, 2)}
+	delivery := &remoteDelivery{loki: loki, syslog: syslog, includeLokiDebug: true}
+	delivery.publishDebug("debug detail", false)
+	if got := len(loki.queue); got != 1 {
+		t.Fatalf("Loki debug queue length = %d, want 1", got)
+	}
+	if got := len(syslog.queue); got != 0 {
+		t.Fatalf("syslog debug queue length = %d, want 0", got)
+	}
+}
+
+func TestRemoteDebugCanTargetSyslogWithoutLoki(t *testing.T) {
+	loki := &remoteSink{name: "loki", queue: make(chan remoteLogEvent, 2)}
+	syslog := &remoteSink{name: "syslog", queue: make(chan remoteLogEvent, 2)}
+	delivery := &remoteDelivery{loki: loki, syslog: syslog, includeSyslogDebug: true}
+	delivery.publishDebug("debug detail", false)
+	if got := len(syslog.queue); got != 1 {
+		t.Fatalf("syslog debug queue length = %d, want 1", got)
+	}
+	if got := len(loki.queue); got != 0 {
+		t.Fatalf("Loki debug queue length = %d, want 0", got)
+	}
+}
+
+func TestRemoteDebugGlobalSettingTargetsAllSinks(t *testing.T) {
+	loki := &remoteSink{name: "loki", queue: make(chan remoteLogEvent, 2)}
+	syslog := &remoteSink{name: "syslog", queue: make(chan remoteLogEvent, 2)}
+	delivery := &remoteDelivery{loki: loki, syslog: syslog}
+	delivery.publishDebug("debug detail", true)
+	if got := len(loki.queue); got != 1 {
+		t.Fatalf("Loki debug queue length = %d, want 1", got)
+	}
+	if got := len(syslog.queue); got != 1 {
+		t.Fatalf("syslog debug queue length = %d, want 1", got)
+	}
+}
+
+func TestLokiSinkUsesSpecFixedQueueSettings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	sink, err := newLokiSink(RemoteLokiConfig{
+		PushURL: server.URL + "/loki/api/v1/push", AuthType: "none", Service: "ipgaze", testTransport: server.Client().Transport,
+	}, newRemoteRedactor(nil))
+	if err != nil {
+		t.Fatalf("newLokiSink: %v", err)
+	}
+	defer sink.close()
+	if sink.batchSize != lokiBatchSize || sink.flushInterval != lokiFlushInterval || cap(sink.queue) != remoteQueueCapacity {
+		t.Fatalf("Loki settings = batch %d, flush %s, queue %d; want 1000, 1s, 10000", sink.batchSize, sink.flushInterval, cap(sink.queue))
+	}
+}
+
+func TestLokiSinkRequiresHTTPSOutsideInjectedTestTransport(t *testing.T) {
+	_, err := newLokiSink(RemoteLokiConfig{
+		PushURL: "http://logs.example/loki/api/v1/push", AuthType: "none",
+	}, newRemoteRedactor(nil))
+	if err == nil {
+		t.Fatal("production Loki sink accepted HTTP")
+	}
+}
+
+func TestLokiDestinationRejectsProhibitedRanges(t *testing.T) {
+	for _, raw := range []string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "168.63.129.16", "::1", "fd00::1"} {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		if !isBlockedLokiIP(ip) {
+			t.Errorf("prohibited Loki destination %s was accepted", raw)
+		}
+	}
+	for _, raw := range []string{"1.1.1.1", "2606:4700:4700::1111"} {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", raw, err)
+		}
+		if isBlockedLokiIP(ip) {
+			t.Errorf("public Loki destination %s was rejected", raw)
+		}
 	}
 }
 

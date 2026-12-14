@@ -29,6 +29,7 @@ func SecurityHeaderConfigFromApp(cfg *config.AppConfig) SecurityHeaderConfig {
 
 	applyHSTSConfig(&headerCfg, cfg.Web.HSTS)
 	applyCSPConfig(&headerCfg, cfg.Web.CSP)
+	headerCfg.AppMode = cfg.Server.Mode
 	apiPrefix := "/api/" + cfg.Server.APIVersion
 	if cfg.Server.APIVersion == "" {
 		apiPrefix = "/api/v1"
@@ -40,8 +41,9 @@ func SecurityHeaderConfigFromApp(cfg *config.AppConfig) SecurityHeaderConfig {
 		}
 	}
 	applyContactCaptchaCSP(&headerCfg, cfg.Server.Pages.Contact.Captcha)
+	applyTrackingCSP(&headerCfg, cfg.Tracking)
 	applyMiscHeaderConfig(&headerCfg, cfg.Web.Headers)
-	applyNELConfig(&headerCfg, cfg.Web.Headers.NEL)
+	applyNELConfig(&headerCfg, cfg.Web.Headers)
 	if cfg.ThirdParty.Maps.Enabled {
 		headerCfg.MapsEnabled = true
 		headerCfg.MapProxy = cfg.ThirdParty.Maps.Proxy
@@ -51,6 +53,77 @@ func SecurityHeaderConfigFromApp(cfg *config.AppConfig) SecurityHeaderConfig {
 	}
 
 	return headerCfg
+}
+
+func applyTrackingCSP(target *SecurityHeaderConfig, tracking config.TrackingConfig) {
+	if config.ValidateTracking(&tracking) != nil || tracking.Type == "" || tracking.Type == "none" {
+		return
+	}
+	scriptURL := ""
+	connectURL := ""
+	switch tracking.Type {
+	case "google":
+		if strings.HasPrefix(tracking.ID, "G-") {
+			scriptURL, connectURL = "https://www.googletagmanager.com/gtag/js", "https://www.google-analytics.com"
+		} else {
+			scriptURL, connectURL = "https://www.google-analytics.com/analytics.js", "https://www.google-analytics.com"
+		}
+	case "matomo", "piwik":
+		scriptURL, connectURL = strings.TrimRight(tracking.URL, "/")+"/matomo.js", strings.TrimRight(tracking.URL, "/")
+	case "owa":
+		scriptURL, connectURL = strings.TrimRight(tracking.URL, "/")+"/modules/base/js/owa.tracker-combined-min.js", strings.TrimRight(tracking.URL, "/")
+	case "fathom":
+		scriptURL = "https://cdn.usefathom.com/script.js"
+		if tracking.URL != "" {
+			scriptURL = strings.TrimRight(tracking.URL, "/") + "/tracker.js"
+		}
+		connectURL = "https://cdn.usefathom.com"
+	case "plausible":
+		scriptURL = "https://plausible.io/js/script.js"
+		if tracking.URL != "" {
+			scriptURL = strings.TrimRight(tracking.URL, "/") + "/js/script.js"
+		}
+		connectURL = "https://plausible.io"
+	case "umami":
+		scriptURL, connectURL = strings.TrimRight(tracking.URL, "/")+"/script.js", strings.TrimRight(tracking.URL, "/")
+	case "simple":
+		scriptURL, connectURL = "https://scripts.simpleanalyticscdn.com/latest.js", "https://queue.simpleanalyticscdn.com"
+	case "cloudflare":
+		scriptURL, connectURL = "https://static.cloudflareinsights.com/beacon.min.js", "https://cloudflareinsights.com"
+	default:
+		return
+	}
+	scriptHost := trackingCSPOrigin(scriptURL)
+	connectHost := trackingCSPOrigin(connectURL)
+	for index := range target.CSP.Directives {
+		directive := &target.CSP.Directives[index]
+		switch directive.Name {
+		case "script-src":
+			directive.Extra = appendCSPSource(directive.Extra, scriptHost)
+		case "connect-src":
+			directive.Extra = appendCSPSource(directive.Extra, connectHost)
+		}
+	}
+}
+
+func trackingCSPOrigin(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
+func appendCSPSource(existing, source string) string {
+	if source == "" {
+		return strings.TrimSpace(existing)
+	}
+	for _, current := range strings.Fields(existing) {
+		if strings.EqualFold(current, source) {
+			return strings.TrimSpace(existing)
+		}
+	}
+	return strings.TrimSpace(existing + " " + source)
 }
 
 func applyContactCaptchaCSP(target *SecurityHeaderConfig, provider string) {
@@ -126,17 +199,15 @@ func applyMiscHeaderConfig(target *SecurityHeaderConfig, headers config.Security
 	target.Headers.DNSPrefetchControl = headers.DNSPrefetchControl
 }
 
-// applyNELConfig overlays web.headers.nel. As with HSTS, a zero max_age keeps
+// applyNELConfig overlays the flat web.headers.nel_* keys. As with HSTS, a zero max_age keeps
 // the default rather than publishing an immediately-expiring policy.
-func applyNELConfig(target *SecurityHeaderConfig, nel config.NELConfig) {
-	target.NEL.Enabled = nel.Enabled
-	target.NEL.IncludeSubdomains = nel.IncludeSubdomains
-	if nel.MaxAgeSeconds > 0 {
-		target.NEL.MaxAgeSeconds = nel.MaxAgeSeconds
+func applyNELConfig(target *SecurityHeaderConfig, headers config.SecurityHeadersConfig) {
+	target.NEL.Enabled = headers.NELEnabled
+	target.NEL.IncludeSubdomains = headers.NELIncludeSubdomains
+	if headers.NELMaxAgeSeconds > 0 {
+		target.NEL.MaxAgeSeconds = headers.NELMaxAgeSeconds
 	}
-	if nel.SampleRate > 0 && nel.SampleRate <= 1.0 {
-		target.NEL.SampleRate = nel.SampleRate
-	}
+	target.NEL.SampleRate = headers.NELSampleRate
 }
 
 // onionLocationWriter withdraws a pre-set Onion-Location header once the real

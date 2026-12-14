@@ -30,8 +30,8 @@ type Cache interface {
 	// Flush removes all entries from the cache.
 	Flush(ctx context.Context) error
 	// Ping verifies connectivity to the backend. Backends with no network
-	// dependency (noop, memory) always report healthy. Used by the /server/healthz
-	// checks.cache probe (AI.md PART 13).
+	// dependency (noop, memory) always report healthy. The health endpoint uses
+	// the public cache operations below for its SET/GET/DELETE probe (AI.md PART 13).
 	Ping(ctx context.Context) error
 	// Close releases any connections held by the backend.
 	Close() error

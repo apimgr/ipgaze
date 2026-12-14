@@ -486,6 +486,17 @@ func (rl *RateLimiter) requestSubject(r *http.Request, class rateClass) string {
 	return "ip:" + clientIP
 }
 
+func (rl *RateLimiter) tokenAbuseSubject(r *http.Request) (string, bool) {
+	if rl == nil || rl.identityForToken == nil {
+		return "", false
+	}
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", false
+	}
+	return rl.identityForToken(parts[1], false)
+}
+
 func (rl *RateLimiter) allowPersisted(class rateClass, subject string) bool {
 	if !rl.hasWindowBackend() {
 		return false

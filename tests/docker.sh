@@ -8,7 +8,7 @@ DOCKER_TEST_ROOT="$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd)"
 cd "$DOCKER_TEST_ROOT"
 
 __idea_value() {
-	awk -v key="$1:" '$1 == key { $1 = ""; sub(/^[[:space:]]+/, ""); print; exit }' IDEA.md
+  awk -v key="$1:" '$1 == key { $1 = ""; sub(/^[[:space:]]+/, ""); print; exit }' IDEA.md
 }
 
 DOCKER_TEST_PROJECT_NAME="$(__idea_value project_name)"
@@ -31,18 +31,18 @@ DOCKER_TEST_CONTAINER=""
 DOCKER_TEST_TEMP=""
 
 __cleanup() {
-	local status=$?
-	set +e
-	if [ -n "$DOCKER_TEST_CONTAINER" ]; then
-		docker stop --time 10 "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
-		docker rm -v "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
-	fi
-	if [ -n "$DOCKER_TEST_TEMP" ] && [ -d "$DOCKER_TEST_TEMP" ] && [ ! -L "$DOCKER_TEST_TEMP" ]; then
-		case "$DOCKER_TEST_TEMP" in
-		"$DOCKER_TEST_PROJECT_TMP/runs/${DOCKER_TEST_INTERNAL_NAME}-"*) rm -r -- "$DOCKER_TEST_TEMP" ;;
-		esac
-	fi
-	exit "$status"
+  local status=$?
+  set +e
+  if [ -n "$DOCKER_TEST_CONTAINER" ]; then
+    docker stop --time 10 "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -v "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$DOCKER_TEST_TEMP" ] && [ -d "$DOCKER_TEST_TEMP" ] && [ ! -L "$DOCKER_TEST_TEMP" ]; then
+    case "$DOCKER_TEST_TEMP" in
+      "$DOCKER_TEST_PROJECT_TMP/runs/${DOCKER_TEST_INTERNAL_NAME}-"*) rm -r -- "$DOCKER_TEST_TEMP" ;;
+    esac
+  fi
+  exit "$status"
 }
 
 trap __cleanup EXIT INT TERM
@@ -50,18 +50,18 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ -z "$DOCKER_TEST_PROJECT_NAME" ] || [ -z "$DOCKER_TEST_PROJECT_ORG" ] || [ -z "$DOCKER_TEST_INTERNAL_NAME" ]; then
-	printf 'ERROR: IDEA.md must define project_name, project_org, and internal_name\n' >&2
-	exit 78
+  printf 'ERROR: IDEA.md must define project_name, project_org, and internal_name\n' >&2
+  exit 78
 fi
 
 if [ "$#" -ne 0 ]; then
-	printf 'Usage: %s\n' "${BASH_SOURCE[0]}" >&2
-	exit 2
+  printf 'Usage: %s\n' "${BASH_SOURCE[0]}" >&2
+  exit 2
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
-	printf 'ERROR: docker is required for the basic tests\n' >&2
-	exit 69
+  printf 'ERROR: docker is required for the basic tests\n' >&2
+  exit 69
 fi
 
 DOCKER_TEST_TEMP_BASE="$DOCKER_TEST_PROJECT_TMP/runs"
@@ -77,20 +77,20 @@ echo "Building host-platform server and client in casjaysdev/go:latest..."
 # The single-quoted script runs inside the toolchain container.
 # shellcheck disable=SC2016
 timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm --no-healthcheck \
-	--name "$DOCKER_TEST_CONTAINER" \
-	--memory="$DOCKER_TEST_MEM" --cpus="$DOCKER_TEST_CPUS" --cpu-shares="$DOCKER_TEST_CPU_SHARES" \
-	-v "$DOCKER_TEST_ROOT:/app" \
-	-v "$DOCKER_TEST_BIN_DIR:$DOCKER_TEST_BIN_DIR" \
-	-v "$DOCKER_TEST_GO_CACHE:/usr/local/share/go/pkg/mod" \
-	-v "$DOCKER_TEST_GO_BUILD:/usr/local/share/go/cache" \
-	-w /app \
-	-e CGO_ENABLED=0 \
-	-e GOMODCACHE=/usr/local/share/go/pkg/mod \
-	-e GOCACHE=/usr/local/share/go/cache \
-	-e GOFLAGS=-buildvcs=false \
-	-e "DOCKER_TEST_PROJECT_NAME=$DOCKER_TEST_PROJECT_NAME" \
-	-e "DOCKER_TEST_BIN_DIR=$DOCKER_TEST_BIN_DIR" \
-	casjaysdev/go:latest sh -ec '
+  --name "$DOCKER_TEST_CONTAINER" \
+  --memory="$DOCKER_TEST_MEM" --cpus="$DOCKER_TEST_CPUS" --cpu-shares="$DOCKER_TEST_CPU_SHARES" \
+  -v "$DOCKER_TEST_ROOT:/app" \
+  -v "$DOCKER_TEST_BIN_DIR:$DOCKER_TEST_BIN_DIR" \
+  -v "$DOCKER_TEST_GO_CACHE:/usr/local/share/go/pkg/mod" \
+  -v "$DOCKER_TEST_GO_BUILD:/usr/local/share/go/cache" \
+  -w /app \
+  -e CGO_ENABLED=0 \
+  -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+  -e GOCACHE=/usr/local/share/go/cache \
+  -e GOFLAGS=-buildvcs=false \
+  -e "DOCKER_TEST_PROJECT_NAME=$DOCKER_TEST_PROJECT_NAME" \
+  -e "DOCKER_TEST_BIN_DIR=$DOCKER_TEST_BIN_DIR" \
+  casjaysdev/go:latest sh -ec '
 		mkdir -p "$DOCKER_TEST_BIN_DIR"
 		GOOS="$(go env GOOS)" GOARCH="$(go env GOARCH)" go build -buildvcs=false -gcflags "all=-N -l" -o "$DOCKER_TEST_BIN_DIR/$DOCKER_TEST_PROJECT_NAME" ./src
 		if [ -d src/client ]; then
@@ -99,38 +99,38 @@ timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm --no-healthcheck \
 	'
 
 if [ ! -x "$DOCKER_TEST_BIN_DIR/$DOCKER_TEST_PROJECT_NAME" ]; then
-	printf 'ERROR: build did not produce the server binary\n' >&2
-	exit 1
+  printf 'ERROR: build did not produce the server binary\n' >&2
+  exit 1
 fi
 if [ -d src/client ] && [ ! -x "$DOCKER_TEST_BIN_DIR/$DOCKER_TEST_PROJECT_NAME-cli" ]; then
-	printf 'ERROR: build did not produce the client binary\n' >&2
-	exit 1
+  printf 'ERROR: build did not produce the client binary\n' >&2
+  exit 1
 fi
 
 mkdir -p "$DOCKER_TEST_TEMP/config" "$DOCKER_TEST_TEMP/data" \
-	"$DOCKER_TEST_TEMP/cache" "$DOCKER_TEST_TEMP/logs" "$DOCKER_TEST_TEMP/backup" "$DOCKER_TEST_TEMP/tmp"
+  "$DOCKER_TEST_TEMP/cache" "$DOCKER_TEST_TEMP/logs" "$DOCKER_TEST_TEMP/backup" "$DOCKER_TEST_TEMP/tmp"
 chmod 0700 "$DOCKER_TEST_TEMP/config" "$DOCKER_TEST_TEMP/data" \
-	"$DOCKER_TEST_TEMP/cache" "$DOCKER_TEST_TEMP/logs" "$DOCKER_TEST_TEMP/backup" "$DOCKER_TEST_TEMP/tmp"
+  "$DOCKER_TEST_TEMP/cache" "$DOCKER_TEST_TEMP/logs" "$DOCKER_TEST_TEMP/backup" "$DOCKER_TEST_TEMP/tmp"
 
 echo "Running binary and API checks in Alpine..."
 timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm -i --no-healthcheck \
-	--name "$DOCKER_TEST_CONTAINER" \
-	--memory="$DOCKER_TEST_MEM" --cpus="$DOCKER_TEST_CPUS" --cpu-shares="$DOCKER_TEST_CPU_SHARES" \
-	-v "$DOCKER_TEST_BIN_ABS:/app:ro" \
-	-v "$DOCKER_TEST_TEMP/config:/testdata/config" \
-	-v "$DOCKER_TEST_TEMP/data:/testdata/data" \
-	-v "$DOCKER_TEST_TEMP/cache:/testdata/cache" \
-	-v "$DOCKER_TEST_TEMP/logs:/testdata/logs" \
-	-v "$DOCKER_TEST_TEMP/backup:/testdata/backup" \
-	-v "$DOCKER_TEST_TEMP/tmp:/testdata/tmp" \
-	-e DATABASE_DIR=/testdata/data/db/sqlite \
-	-e PROJECT_TMP_DIR=/testdata/tmp \
-	-e "DOCKER_TEST_PROJECT_NAME=$DOCKER_TEST_PROJECT_NAME" \
-	-e "DOCKER_TEST_INTERNAL_NAME=$DOCKER_TEST_INTERNAL_NAME" \
-	-e "DOCKER_TEST_TOR_WAIT=$DOCKER_TEST_TOR_WAIT" \
-	-e "DOCKER_TEST_I2P_WAIT=$DOCKER_TEST_I2P_WAIT" \
-	-e "DOCKER_TEST_REQUIRE_OVERLAY=$DOCKER_TEST_REQUIRE_OVERLAY" \
-	alpine:latest sh -s <<'CONTAINER_SCRIPT'
+  --name "$DOCKER_TEST_CONTAINER" \
+  --memory="$DOCKER_TEST_MEM" --cpus="$DOCKER_TEST_CPUS" --cpu-shares="$DOCKER_TEST_CPU_SHARES" \
+  -v "$DOCKER_TEST_BIN_ABS:/app:ro" \
+  -v "$DOCKER_TEST_TEMP/config:/testdata/config" \
+  -v "$DOCKER_TEST_TEMP/data:/testdata/data" \
+  -v "$DOCKER_TEST_TEMP/cache:/testdata/cache" \
+  -v "$DOCKER_TEST_TEMP/logs:/testdata/logs" \
+  -v "$DOCKER_TEST_TEMP/backup:/testdata/backup" \
+  -v "$DOCKER_TEST_TEMP/tmp:/testdata/tmp" \
+  -e DATABASE_DIR=/testdata/data/db/sqlite \
+  -e PROJECT_TMP_DIR=/testdata/tmp \
+  -e "DOCKER_TEST_PROJECT_NAME=$DOCKER_TEST_PROJECT_NAME" \
+  -e "DOCKER_TEST_INTERNAL_NAME=$DOCKER_TEST_INTERNAL_NAME" \
+  -e "DOCKER_TEST_TOR_WAIT=$DOCKER_TEST_TOR_WAIT" \
+  -e "DOCKER_TEST_I2P_WAIT=$DOCKER_TEST_I2P_WAIT" \
+  -e "DOCKER_TEST_REQUIRE_OVERLAY=$DOCKER_TEST_REQUIRE_OVERLAY" \
+  alpine:latest sh -s <<'CONTAINER_SCRIPT'
 set -e
 umask 077
 

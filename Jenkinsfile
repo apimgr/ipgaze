@@ -17,14 +17,14 @@ pipeline {
         // INTERNAL_NAME is frozen at first-time setup (IDEA.md ## Project variables) - used for
         // every registry/repo-path identifier so a later PROJECT_NAME rename never orphans them
         INTERNAL_NAME = 'ipgaze'
-        PROJECT_TMP_DIR = "${env.TMPDIR ?: env.JENKINS_HOME + '/tmp'}/${env.PROJECT_ORG}/${env.INTERNAL_NAME}"
+        PROJECT_TMP_DIR = "${env.TMPDIR ?: env.HOME + '/.local/tmp'}/${env.PROJECT_ORG}/${env.INTERNAL_NAME}"
         GO_CACHE = "${PROJECT_TMP_DIR}/go/mod"
         GO_BUILD = "${PROJECT_TMP_DIR}/go/build"
         BINDIR = "${PROJECT_TMP_DIR}/go/bin/${env.BUILD_TAG}"
         RELDIR = "${PROJECT_TMP_DIR}/go/release/${env.BUILD_TAG}"
         GIT_FQDN = 'github.com'
         // Jenkins credentials ID
-        GIT_TOKEN = credentials('github-token')
+        GIT_CREDENTIALS_ID = 'github-token'
         REGISTRY = "ghcr.io/${PROJECT_ORG}/${INTERNAL_NAME}"
     }
 
@@ -34,7 +34,7 @@ pipeline {
             steps {
                 script {
                     // Determine build type and version
-                    if (env.TAG_NAME && env.TAG_NAME ==~ /v?\d+\.\d+\.\d+/) {
+                    if (env.TAG_NAME && env.TAG_NAME ==~ /v\d+\.\d+\.\d+/) {
                         // Release build (tag push) - matches release.yml
                         env.BUILD_TYPE = 'release'
                         env.VERSION = env.TAG_NAME.replaceFirst('^v', '')
@@ -75,6 +75,28 @@ pipeline {
                 }
                 sh 'mkdir -p ${BINDIR} ${RELDIR} ${GO_CACHE} ${GO_BUILD}'
                 echo "Build type: ${BUILD_TYPE}, Version: ${VERSION}"
+            }
+        }
+
+        stage('API Snapshot Drift') {
+            agent { label 'amd64' }
+            steps {
+                sh '''
+                    docker run --rm \
+                        --name "${PROJECT_NAME}-api-snapshots-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        -v ${WORKSPACE}:/app \
+                        -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
+                        -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
+                        -e CGO_ENABLED=0 \
+                        -e GOFLAGS=-buildvcs=false \
+                        -w /app \
+                        casjaysdev/go:latest \
+                        bash scripts/check-api-snapshots.sh
+                '''
             }
         }
 
@@ -439,11 +461,15 @@ pipeline {
                     docker run --rm \
                         --name "${PROJECT_NAME}-lint-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -w /app \
                         -e CGO_ENABLED=0 \
                         -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
                         casjaysdev/go:latest \
-                        sh -ec 'shellcheck tests/*.sh && shfmt -d tests/*.sh && go vet ./... && staticcheck ./...'
+                        sh -ec 'shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh && go vet ./... && staticcheck ./...'
                 '''
             }
         }
@@ -469,17 +495,28 @@ pipeline {
                     }
                 }
                 stage('Vuln Scan') {
+                    when {
+                        expression { fileExists('go.sum') }
+                    }
                     steps {
                         sh '''
                             docker run --rm \
                                 -v ${WORKSPACE}:/app \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
+                                -e GOMEMLIMIT=4GiB \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 casjaysdev/go:latest \
                                 govulncheck ./...
                         '''
                     }
                 }
                 stage('Image Scan') {
+                    when {
+                        expression { fileExists('docker/Dockerfile') }
+                    }
                     steps {
                         sh '''
                             IMAGE="local/${PROJECT_NAME}:ci-${BUILD_NUMBER}"
@@ -533,8 +570,8 @@ pipeline {
                         -v "$TMP_ROOT:/cov" \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
-                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
-                                -e GOCACHE=/usr/local/share/go/cache \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
                         -w /app \
                         -e CGO_ENABLED=0 \
                         -e GOFLAGS=-buildvcs=false \
@@ -556,9 +593,13 @@ pipeline {
                     docker run --rm \
                         --name "${PROJECT_NAME}-licenses-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -w /app \
                         -e CGO_ENABLED=0 \
                         -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
                         casjaysdev/go:latest \
                         ./scripts/verify-licenses.sh
                 '''
@@ -569,7 +610,10 @@ pipeline {
         stage('Release: Stable') {
             agent { label 'amd64' }
             when {
-                expression { env.BUILD_TYPE == 'release' }
+                allOf {
+                    tag 'v*'
+                    expression { env.BUILD_TYPE == 'release' }
+                }
             }
             steps {
                 sh '''
@@ -611,8 +655,12 @@ pipeline {
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -w /app \
                         -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
                 '''
@@ -628,13 +676,9 @@ pipeline {
                         exit 1
                     fi
                 '''
-                ws(RELDIR) {
-                    script {
-                        if (pwd() != RELDIR) {
-                            error("Could not allocate the release temp workspace at ${RELDIR}")
-                        }
-                    }
-                    archiveArtifacts artifacts: '*', fingerprint: true
+                sh 'mkdir -p "$ARCHIVE_DIR" && cp "$RELDIR"/* "$ARCHIVE_DIR"/'
+                archiveArtifacts artifacts: "${ARCHIVE_DIR}/*", fingerprint: true
+                dir(ARCHIVE_DIR) {
                     deleteDir()
                 }
                 ws(BINDIR) {
@@ -674,8 +718,12 @@ pipeline {
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -w /app \
                         -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
                 '''
@@ -685,13 +733,9 @@ pipeline {
                     cp checksums.txt sha256.txt
                     find . -maxdepth 1 -type f ! -name 'checksums.txt' ! -name 'sha256.txt' ! -name 'sha512.txt' -printf '%f\0' | LC_ALL=C sort -z | xargs -0 sha512sum > sha512.txt
                 '''
-                ws(RELDIR) {
-                    script {
-                        if (pwd() != RELDIR) {
-                            error("Could not allocate the release temp workspace at ${RELDIR}")
-                        }
-                    }
-                    archiveArtifacts artifacts: '*', fingerprint: true
+                sh 'mkdir -p "$ARCHIVE_DIR" && cp "$RELDIR"/* "$ARCHIVE_DIR"/'
+                archiveArtifacts artifacts: "${ARCHIVE_DIR}/*", fingerprint: true
+                dir(ARCHIVE_DIR) {
                     deleteDir()
                 }
                 ws(BINDIR) {
@@ -731,8 +775,12 @@ pipeline {
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -w /app \
                         -e GOFLAGS=-buildvcs=false \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
                         casjaysdev/go:latest \
                         cyclonedx-gomod mod -json -output "${RELDIR}/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
                 '''
@@ -742,13 +790,9 @@ pipeline {
                     cp checksums.txt sha256.txt
                     find . -maxdepth 1 -type f ! -name 'checksums.txt' ! -name 'sha256.txt' ! -name 'sha512.txt' -printf '%f\0' | LC_ALL=C sort -z | xargs -0 sha512sum > sha512.txt
                 '''
-                ws(RELDIR) {
-                    script {
-                        if (pwd() != RELDIR) {
-                            error("Could not allocate the release temp workspace at ${RELDIR}")
-                        }
-                    }
-                    archiveArtifacts artifacts: '*', fingerprint: true
+                sh 'mkdir -p "$ARCHIVE_DIR" && cp "$RELDIR"/* "$ARCHIVE_DIR"/'
+                archiveArtifacts artifacts: "${ARCHIVE_DIR}/*", fingerprint: true
+                dir(ARCHIVE_DIR) {
                     deleteDir()
                 }
                 ws(BINDIR) {
@@ -765,6 +809,12 @@ pipeline {
         // Docker - matches docker.yml build-standard job (tags + non-scheduled pushes)
         stage('Docker') {
             agent { label 'amd64' }
+            when {
+                anyOf {
+                    branch 'main'
+                    buildingTag()
+                }
+            }
             steps {
                 script {
                     def tags = "-t ${REGISTRY}:${COMMIT_ID}"
@@ -783,11 +833,12 @@ pipeline {
                     // above - :devel is built separately by the "Docker: Devel"
                     // stage below, never by this stage
 
-                    // Login to container registry
-                    // Works with: ghcr.io, registry.gitlab.com, gitea/forgejo, docker.io
-                    sh """
-                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
-                    """
+                    // Bind the registry credential only for the login command.
+                    withCredentials([string(credentialsId: env.GIT_CREDENTIALS_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
 
                     // Build multi-arch with OCI labels and manifest annotations
                     sh """
@@ -832,18 +883,23 @@ pipeline {
             }
         }
 
-        // Docker Devel - matches docker.yml build-devel job (every push + daily cron, never the main Docker stage)
+        // Docker Devel - matches docker.yml build-devel job (main pushes and daily schedule only)
         stage('Docker: Devel') {
             agent { label 'amd64' }
+            when {
+                branch 'main'
+            }
             steps {
                 script {
-                    // Runs on every push (this pipeline's global cron trigger above
-                    // also fires it daily) and always builds Dockerfile.dev with a
+                    // Runs only on main pushes (the global cron trigger above
+                    // also runs on main daily) and always builds Dockerfile.dev with a
                     // single static :devel tag - MODE=devel is baked into
                     // Dockerfile.dev via ENV, no extra build-arg needed here.
-                    sh """
-                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
-                    """
+                    withCredentials([string(credentialsId: env.GIT_CREDENTIALS_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
 
                     sh """
                         docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/apimgr/ipgaze/src/common/httputil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/theme"
 	"github.com/apimgr/ipgaze/src/config"
@@ -41,10 +42,13 @@ var staticFS embed.FS
 // browser cache never survives a deploy.
 func templateFuncMap(assetStamp string) template.FuncMap {
 	return template.FuncMap{
-		"shellQuote":         shellQuote,
-		"locationMapTileURL": locationMapTileURL,
-		"locationMapX":       locationMapPixelX,
-		"locationMapY":       locationMapPixelY,
+		"componentGalleryVariants": componentGalleryVariants,
+		"javascriptEnabled":        func() bool { return true },
+		"operatorHTML":             func(string) template.HTML { return "" },
+		"shellQuote":               shellQuote,
+		"locationMapTileURL":       locationMapTileURL,
+		"locationMapX":             locationMapPixelX,
+		"locationMapY":             locationMapPixelY,
 		"t": func(lang, key string) string {
 			return i18n.Translate(lang, key)
 		},
@@ -122,6 +126,38 @@ func templateFuncMap(assetStamp string) template.FuncMap {
 			return strings.Join(words, " ")
 		},
 	}
+}
+
+type componentGalleryPageData struct {
+	handler.PageData
+	VariantID       string
+	VariantLabelKey string
+}
+
+func componentGalleryVariants(data handler.PageData) []componentGalleryPageData {
+	variants := []struct {
+		theme string
+		dir   string
+		id    string
+		label string
+	}{
+		{theme: "dark", dir: "ltr", id: "gallery-dark-ltr", label: "debug.components.variant_dark_ltr"},
+		{theme: "dark", dir: "rtl", id: "gallery-dark-rtl", label: "debug.components.variant_dark_rtl"},
+		{theme: "light", dir: "ltr", id: "gallery-light-ltr", label: "debug.components.variant_light_ltr"},
+		{theme: "light", dir: "rtl", id: "gallery-light-rtl", label: "debug.components.variant_light_rtl"},
+	}
+	result := make([]componentGalleryPageData, 0, len(variants))
+	for _, variant := range variants {
+		page := data
+		page.Theme = variant.theme
+		page.Dir = variant.dir
+		result = append(result, componentGalleryPageData{
+			PageData:        page,
+			VariantID:       variant.id,
+			VariantLabelKey: variant.label,
+		})
+	}
+	return result
 }
 
 func locationMapTileURL(latitude, longitude float64) string {
@@ -321,7 +357,16 @@ func NewPageRenderer(assetStamp string, trustResolvers ...*netutil.TrustResolver
 			return prefix + "/" + strings.TrimLeft(path, "/")
 		}
 		t = t.Funcs(template.FuncMap{
+			"operatorHTML": func(name string) template.HTML {
+				if provider, ok := data.(interface{ OperatorContent(string) template.HTML }); ok {
+					return provider.OperatorContent(name)
+				}
+				return ""
+			},
 			"path": withPrefix,
+			"javascriptEnabled": func() bool {
+				return !httputil.IsTextBrowser(r.UserAgent())
+			},
 			"asset": func(path string) string {
 				path = withPrefix(path)
 				if assetStamp == "" {
@@ -334,7 +379,7 @@ func NewPageRenderer(assetStamp string, trustResolvers ...*netutil.TrustResolver
 				return path + sep + "v=" + assetStamp
 			},
 			"trackingScript": func(tracking config.TrackingConfig, enabled bool, sourceURL string) template.HTML {
-				if !enabled || sourceURL == "" || config.ValidateTracking(&tracking) != nil {
+				if httputil.IsTextBrowser(r.UserAgent()) || !enabled || sourceURL == "" || config.ValidateTracking(&tracking) != nil {
 					return ""
 				}
 				return template.HTML(`<script defer src="` + template.HTMLEscapeString(withPrefix("/server/tracking.js")) + `"></script>`)
@@ -395,6 +440,9 @@ func NewTemplateExecutor(assetStamp string, trustResolvers ...*netutil.TrustReso
 		}
 		t = t.Funcs(template.FuncMap{
 			"path": withPrefix,
+			"javascriptEnabled": func() bool {
+				return !httputil.IsTextBrowser(r.UserAgent())
+			},
 			"asset": func(path string) string {
 				path = withPrefix(path)
 				if assetStamp == "" {
@@ -407,7 +455,7 @@ func NewTemplateExecutor(assetStamp string, trustResolvers ...*netutil.TrustReso
 				return path + sep + "v=" + assetStamp
 			},
 			"trackingScript": func(tracking config.TrackingConfig, enabled bool, sourceURL string) template.HTML {
-				if !enabled || sourceURL == "" || config.ValidateTracking(&tracking) != nil {
+				if httputil.IsTextBrowser(r.UserAgent()) || !enabled || sourceURL == "" || config.ValidateTracking(&tracking) != nil {
 					return ""
 				}
 				return template.HTML(`<script defer src="` + template.HTMLEscapeString(withPrefix("/server/tracking.js")) + `"></script>`)

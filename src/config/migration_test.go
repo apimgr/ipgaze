@@ -9,9 +9,285 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestMigrateLegacyLoggingToCanonicalRootKeys(t *testing.T) {
+	input := []byte(`server:
+  logs:
+    level: info
+    access:
+      filename: old-access.log
+      format: apache
+    remote:
+      syslog:
+        enabled: true
+        address: syslog.example:514
+        tls:
+          verify_peer: false
+      loki:
+        enabled: true
+        push_url: https://logs.example/loki/api/v1/push
+        batch_size: 22
+        flush_interval: 3s
+        queue_capacity: 77
+        labels:
+          service: old-service-label
+        auth:
+          type: bearer
+          bearer_token: push-secret
+`)
+	got := migrateLegacyKeysInMemory("server.yml", input)
+	var document yaml.Node
+	if err := yaml.Unmarshal(got, &document); err != nil {
+		t.Fatalf("decode migrated config: %v", err)
+	}
+	root := document.Content[0]
+	for _, key := range []string{"server.logs", "log.access.filename", "log.access.format"} {
+		if findConfigNode(root, key) != nil {
+			t.Errorf("legacy key %s remains after migration", key)
+		}
+	}
+	for key, want := range map[string]string{
+		"log.level": "info", "log.access.file": "old-access.log", "log.access.type": "apache",
+		"log.syslog.address": "syslog.example:514", "log.syslog.tls_verify_peer": "false",
+		"metrics.loki.url": "https://logs.example/loki/api/v1/push", "metrics.loki.token.push": "push-secret",
+	} {
+		if value := findConfigNode(root, key); value == nil || value.Value != want {
+			t.Errorf("migrated %s = %v, want %q", key, value, want)
+		}
+	}
+	for _, key := range []string{
+		"metrics.loki.batch_size", "metrics.loki.flush_interval", "metrics.loki.queue_capacity",
+		"metrics.loki.service", "metrics.loki.auth.type",
+	} {
+		if findConfigNode(root, key) != nil {
+			t.Errorf("fixed or unsupported Loki value was migrated to %s", key)
+		}
+	}
+	for key, want := range map[string]string{
+		"log.remote.loki_batch_size": "22", "log.remote.loki_flush_interval": "3s",
+		"log.remote.loki_queue_capacity": "77", "log.remote.loki_labels_service": "old-service-label",
+		"log.remote.loki_auth_type": "bearer",
+	} {
+		if value := findConfigNode(root, key); value == nil || value.Value != want {
+			t.Errorf("unlisted legacy key %s = %v, want preserved value %q", key, value, want)
+		}
+	}
+}
+
+func TestMigrateEveryLegacyServerSectionAndPreserveIdentity(t *testing.T) {
+	input := []byte(`server:
+  port: "18080"
+  address: "[::1]"
+  mode: development
+  fqdn: service.example.test
+  api_version: v2
+  pid: false
+  daemonize: true
+  baseurl: /service
+  token: operator-token
+  data:
+    dir: /legacy/data
+  metrics:
+    enabled: false
+    include_runtime: false
+    auth:
+      tokens:
+        prometheus: old-prom-token
+        loki: old-loki-pull-token
+  ssl:
+    enabled: true
+  compression:
+    enabled: false
+  url_detection:
+    learning: false
+  i18n:
+    default_language: fr
+  tor:
+    enabled: false
+  i2p:
+    enabled: false
+  contact:
+    admin:
+      email: old@example.test
+  branding:
+    title: Legacy title
+  seo:
+    twitter_handle: legacy-handle
+  cli:
+    binary_download:
+      enabled: true
+  pages:
+    contact:
+      enabled: false
+  security:
+    allowlist:
+      enabled: true
+  custom_previous_section:
+    retained_unknown: value
+data:
+  dir: /canonical/data
+metrics:
+  enabled: true
+`)
+	got := migrateLegacyKeysInMemory("server.yml", input)
+	var document yaml.Node
+	if err := yaml.Unmarshal(got, &document); err != nil {
+		t.Fatalf("decode migrated config: %v", err)
+	}
+	root := document.Content[0]
+	for _, key := range []string{
+		"server.data", "server.metrics", "server.ssl", "server.compression", "server.url_detection",
+		"server.i18n", "server.tor", "server.i2p", "server.contact", "server.branding",
+		"server.seo", "server.cli", "server.pages", "server.security", "server.custom_previous_section",
+	} {
+		if findConfigNode(root, key) != nil {
+			t.Errorf("legacy section %s remains after migration", key)
+		}
+	}
+	for key, want := range map[string]string{
+		"server.port": "18080", "server.address": "[::1]", "server.mode": "development",
+		"server.fqdn": "service.example.test", "server.api_version": "v2", "server.pid": "false",
+		"server.daemonize": "true", "server.baseurl": "/service", "server.token": "operator-token",
+		"data.dir":        "/canonical/data",
+		"metrics.enabled": "true", "metrics.include_runtime": "false", "ssl.enabled": "true",
+		"metrics.prometheus.token": "old-prom-token", "metrics.loki.token.pull": "old-loki-pull-token",
+		"compression.enabled": "false", "url_detection.learning": "false", "i18n.default_language": "fr",
+		"tor.enabled": "false", "i2p.enabled": "false", "contact.admin.email": "old@example.test",
+		"branding.title": "Legacy title", "seo.twitter_handle": "legacy-handle",
+		"cli.binary_download.enabled": "true", "page.contact.enabled": "false",
+		"security.allowlist.enabled": "true", "custom_previous_section.retained_unknown": "value",
+	} {
+		if value := findConfigNode(root, key); value == nil || value.Value != want {
+			t.Errorf("migrated %s = %v, want %q", key, value, want)
+		}
+	}
+}
+
+func TestMigrateLegacyServerDeepKeysAndPreserveDynamicMaps(t *testing.T) {
+	input := []byte(`server:
+  custom_section:
+    nested:
+      branch:
+        leaf: legacy-value
+        deeper:
+          value: tail-value
+  contact:
+    admin:
+      webhooks:
+        custom_transport:
+          url: https://hooks.example.test/events
+          secret: encrypted-secret
+`)
+	migrated := migrateLegacyKeysInMemory("server.yml", input)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("parse migrated config: %v", err)
+	}
+	root := document.Content[0]
+	for path, want := range map[string]string{
+		"custom_section.nested.branch_leaf":              "legacy-value",
+		"custom_section.nested.branch_deeper_value":      "tail-value",
+		"contact.admin.webhooks.custom_transport.url":    "https://hooks.example.test/events",
+		"contact.admin.webhooks.custom_transport.secret": "encrypted-secret",
+	} {
+		value := findConfigNode(root, path)
+		if value == nil || value.Value != want {
+			t.Errorf("migrated %s = %v, want %q", path, value, want)
+		}
+	}
+}
+
+func TestMigrateLegacyDeepSecurityAndSSLKeys(t *testing.T) {
+	input := []byte(`server:
+  security:
+    custom_extension:
+      root:
+        branch:
+          leaf: security-value
+  ssl:
+    custom_extension:
+      root:
+        branch:
+          leaf: ssl-value
+`)
+	migrated := migrateLegacyKeysInMemory("server.yml", input)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("parse migrated config: %v", err)
+	}
+	root := document.Content[0]
+	for path, want := range map[string]string{
+		"security.custom_extension.root_branch_leaf": "security-value",
+		"ssl.custom_extension.root_branch_leaf":      "ssl-value",
+	} {
+		value := findConfigNode(root, path)
+		if value == nil || value.Value != want {
+			t.Errorf("migrated %s = %v, want %q", path, value, want)
+		}
+	}
+}
+
+func TestMigrateLegacyMetricsSectionsWithCanonicalPrecedence(t *testing.T) {
+	input := []byte(`server:
+  metrics:
+    auth:
+      tokens:
+        prometheus: legacy-prom-token
+        grafana: legacy-grafana-token
+        loki: legacy-loki-token
+metrics:
+  loki:
+    token:
+      pull: canonical-loki-token
+`)
+	migrated := migrateLegacyKeysInMemory("server.yml", input)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("decode migrated metrics configuration: %v", err)
+	}
+	root := document.Content[0]
+	for key, want := range map[string]string{
+		"metrics.prometheus.token": "legacy-prom-token",
+		"metrics.grafana.token":    "legacy-grafana-token",
+		"metrics.loki.token.pull":  "canonical-loki-token",
+	} {
+		if value := findConfigNode(root, key); value == nil || value.Value != want {
+			t.Errorf("migrated %s = %v, want %q", key, value, want)
+		}
+	}
+}
+
+func TestMigrateLegacyServerCORSAsCanonicalString(t *testing.T) {
+	input := []byte(`server:
+  cors:
+    allowed_origins: [https://legacy.example.test, https://other.example.test]
+    legacy_option: true
+web:
+  cors: https://canonical.example.test
+`)
+	migrated := migrateLegacyKeysInMemory("server.yml", input)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatalf("decode migrated CORS configuration: %v", err)
+	}
+	root := document.Content[0]
+	if got := findConfigNode(root, "web.cors"); got == nil || got.Value != "https://canonical.example.test" {
+		t.Errorf("canonical web.cors = %v, want canonical value", got)
+	}
+	if got := findConfigNode(root, "server.cors.allowed_origins"); got != nil {
+		t.Errorf("legacy CORS origin key remains: %v", got)
+	}
+	if got := findConfigNode(root, "server.cors.legacy_option"); got == nil || got.Value != "true" {
+		t.Errorf("unlisted legacy CORS key = %v, want preserved value", got)
+	}
+}
+
 func TestMigrateLegacyKeysMapsAndRemovesLegacySettings(t *testing.T) {
 	configurationMigrationDegraded.Store(false)
-	t.Cleanup(func() { configurationMigrationDegraded.Store(false) })
+	configurationAliasConflict.Store(false)
+	t.Cleanup(func() {
+		configurationMigrationDegraded.Store(false)
+		configurationAliasConflict.Store(false)
+	})
 	path := filepath.Join(t.TempDir(), "server.yml")
 	original := []byte(`backup:
   dir: /canonical/backup
@@ -95,6 +371,8 @@ server:
     nel:
       enabled: true
       max_age_seconds: 60
+      include_subdomains: false
+      sample_rate: 0.25
     headers:
       clear_site_data:
         on_consent_withdrawal: true
@@ -200,40 +478,42 @@ web:
 		t.Fatalf("parse migrated config: %v", err)
 	}
 	root := document.Content[0]
-	if got := findConfigNode(root, "scheduler.enabled"); got == nil || got.Value != "false" {
-		t.Fatalf("unrecognized scheduler.enabled key was not retained: %v", got)
+	if got := findConfigNode(root, "scheduler.enabled"); got != nil {
+		t.Fatalf("removed scheduler.enabled key remains after migration: %v", got)
 	}
 	for _, test := range []struct {
 		path string
 		want string
 	}{
-		{"server.logs.level", "debug"},
-		{"server.logs.access.format", "json"},
-		{"server.logs.access.filename", "access.log"},
-		{"server.logs.access.rotate", "daily"},
-		{"server.logs.access.keep", "7"},
+		{"log.level", "debug"},
+		{"log.access.type", "json"},
+		{"log.access.file", "access.log"},
+		{"log.access.rotate", "daily"},
+		{"log.access.keep", "7"},
 		{"scheduler.geoip_update.schedule", "weekly"},
 		{"web.cors", "https://old.example"},
 		{"privacy.consent.message", "old consent"},
 		{"privacy.consent.policy_url", "https://example.com/privacy"},
 		{"web.hsts.enabled", "true"},
 		{"web.hsts.max_age_seconds", "3600"},
-		{"web.headers.nel.enabled", "true"},
-		{"web.headers.nel.max_age_seconds", "60"},
-		{"web.headers.clear_site_data.on_consent_withdrawal", "true"},
+		{"web.headers.nel_enabled", "true"},
+		{"web.headers.nel_max_age_seconds", "60"},
+		{"web.headers.nel_include_subdomains", "false"},
+		{"web.headers.nel_sample_rate", "0.25"},
+		{"web.headers.clear_site_data_on_consent_withdrawal", "true"},
 		{"web.csrf.enabled", "false"},
-		{"server.branding.title", "Old title"},
-		{"server.branding.description", "Old description"},
-		{"server.branding.logo", "logo.svg"},
-		{"server.branding.favicon", "icon.svg"},
+		{"branding.title", "Old title"},
+		{"branding.description", "Old description"},
+		{"branding.logo", "logo.svg"},
+		{"branding.favicon", "icon.svg"},
 		{"web.ui.accent", "#abcdef"},
-		{"server.branding.content.footer.format", "html"},
-		{"server.branding.content.footer.body", "<p>&lt;b&gt;Legacy&lt;/b&gt;</p>"},
-		{"server.branding.content.about.format", "md"},
-		{"server.branding.content.about.body", "# About"},
-		{"server.branding.content.privacy.body", "Privacy extension"},
-		{"server.branding.content.terms.body", "Terms override"},
-		{"server.contact.admin.email", "admin@example.com"},
+		{"branding.content.footer.format", "html"},
+		{"branding.content.footer.body", "<p>&lt;b&gt;Legacy&lt;/b&gt;</p>"},
+		{"branding.content.about.format", "md"},
+		{"branding.content.about.body", "# About"},
+		{"branding.content.privacy.body", "Privacy extension"},
+		{"branding.content.terms.body", "Terms override"},
+		{"contact.admin.email", "admin@example.com"},
 		{"server.port", "80,8443"},
 		{"limit.read.requests", "44"},
 		{"limit.read.window", "45"},
@@ -305,6 +585,9 @@ web:
 	if !configurationMigrationDegraded.Load() {
 		t.Fatal("conflicting DNS providers did not degrade configuration health")
 	}
+	if got := strings.Join(HealthDegradedReasons(), ","); !strings.Contains(got, "config_conflict") {
+		t.Fatalf("health reasons = %q, want config_conflict", got)
+	}
 	for path, want := range map[string]string{
 		"server.ssl.dns01.credentials":                 "old-dns-secret",
 		"server.ssl.letsencrypt.credentials_encrypted": "encrypted-dns",
@@ -322,6 +605,41 @@ web:
 	}
 	if !strings.Contains(string(backup), "old-dns-secret") || !strings.Contains(string(backup), "encrypted-dns") {
 		t.Fatal("legacy DNS credentials were not preserved in the migration backup")
+	}
+}
+
+func TestMigrateClearSiteDataAliasesToCanonicalKeys(t *testing.T) {
+	original := []byte(`server:
+  security:
+    headers:
+      clear_site_data:
+        on_token_revocation: false
+        on_consent_withdrawal: true
+web:
+  headers:
+    clear_site_data:
+      execution_contexts: true
+    clear_site_data_on_token_revocation: true
+`)
+	migrated := migrateLegacyKeysInMemory("server.yml", original)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatal(err)
+	}
+	root := document.Content[0]
+	for path, want := range map[string]string{
+		"web.headers.clear_site_data_on_token_revocation":   "true",
+		"web.headers.clear_site_data_on_consent_withdrawal": "true",
+		"web.headers.clear_site_data_execution_contexts":    "true",
+	} {
+		if got := findConfigNode(root, path); got == nil || got.Value != want {
+			t.Errorf("%s = %v, want %q; migrated config:\n%s", path, got, want, migrated)
+		}
+	}
+	for _, path := range []string{"server.security.headers.clear_site_data", "web.headers.clear_site_data"} {
+		if got := findConfigNode(root, path); got != nil {
+			t.Errorf("legacy setting %s remains in migrated config:\n%s", path, migrated)
+		}
 	}
 }
 
@@ -415,7 +733,7 @@ func TestMigrateLegacyKeysPreservesUnchangedSourceBytes(t *testing.T) {
 	if err := yaml.Unmarshal(migrated, &doc); err != nil {
 		t.Fatalf("parse migrated config: %v", err)
 	}
-	if got := findConfigNode(doc.Content[0], "server.logs.level"); got == nil || got.Value != "debug" {
+	if got := findConfigNode(doc.Content[0], "log.level"); got == nil || got.Value != "debug" {
 		t.Fatalf("migrated logging level = %v, want debug", got)
 	}
 	for _, preserved := range []string{"# retain header\n", "  port: \"8080\"   # retain spacing and comment\n", "# retain footer\n"} {
@@ -595,10 +913,10 @@ func TestMigrateLegacyKeysDestinationWinsAndCreatesPrivateBackup(t *testing.T) {
 	}
 	root := document.Content[0]
 	for path, want := range map[string]string{
-		"server.logs.level":                   "error",
-		"server.logs.access.filename":         "modern.log",
-		"server.branding.content.footer.body": "modern footer",
-		"server.port":                         "8080,8443",
+		"log.level":                    "error",
+		"log.access.file":              "modern.log",
+		"branding.content.footer.body": "modern footer",
+		"server.port":                  "8080,8443",
 	} {
 		if got := findConfigNode(root, path); got == nil || got.Value != want {
 			t.Errorf("%s = %v, want %q", path, got, want)
@@ -645,10 +963,10 @@ server:
 		t.Fatal(err)
 	}
 	root := document.Content[0]
-	if got := findConfigNode(root, "server.branding.content.footer.format"); got == nil || got.Value != "html" {
+	if got := findConfigNode(root, "branding.content.footer.format"); got == nil || got.Value != "html" {
 		t.Fatalf("footer format = %v, want html", got)
 	}
-	if got := findConfigNode(root, "server.branding.content.footer.body"); got == nil || got.Value != "<p>Keep <strong>markup</strong></p>" {
+	if got := findConfigNode(root, "branding.content.footer.body"); got == nil || got.Value != "<p>Keep <strong>markup</strong></p>" {
 		t.Fatalf("footer body = %v, want original HTML", got)
 	}
 	if got := findConfigNode(root, "server.ssl.letsencrypt.credentials_encrypted"); got == nil || got.Value != "legacy-credential" {
@@ -661,6 +979,27 @@ server:
 	}
 	if got := findConfigNode(root, "server.ssl.letsencrypt.domains"); got == nil || len(got.Content) != 1 || got.Content[0].Value != "example.com" {
 		t.Errorf("certificate domains = %v, want preserved example.com", got)
+	}
+}
+
+func TestMigrateLegacyAuthLimitKeysRemovesThem(t *testing.T) {
+	input := []byte(`rate_limit:
+  auth:
+    requests: 5
+limits:
+  auth:
+    login: 10
+`)
+	migrated := migrateLegacyKeysInMemory("server.yml", input)
+	var document yaml.Node
+	if err := yaml.Unmarshal(migrated, &document); err != nil {
+		t.Fatal(err)
+	}
+	root := document.Content[0]
+	for _, path := range []string{"rate_limit.auth", "limits.auth", "limit.auth"} {
+		if findConfigNode(root, path) != nil {
+			t.Errorf("obsolete auth limit %s survived migration", path)
+		}
 	}
 }
 

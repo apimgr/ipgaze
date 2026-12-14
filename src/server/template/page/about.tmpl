@@ -3,9 +3,10 @@
 {{define "content"}}
 <header class="page-header">
   <h1 class="page-title">{{t .Lang "about.title"}} — {{.ProjectName}}</h1>
-  <p class="page-lead">{{if .Description}}{{.Description}}{{else}}{{t .Lang "about.intro"}}{{end}}</p>
+  {{if .About.Tagline}}<p class="tagline">{{.About.Tagline}}</p>{{end}}
+  <p class="page-lead">{{.About.Description}}</p>
 </header>
-{{index .OperatorContents "about"}}
+{{operatorHTML "about"}}
 <section class="section-card" aria-labelledby="about-section-1">
   <h2 id="about-section-1">{{t .Lang "about.version"}}</h2>
   <p>{{.About.Version}}</p>

@@ -1,4 +1,4 @@
-// Package config — ConfigManager watches server.yml and server.d/ for changes and applies
+// Package config — ConfigManager watches server.yml, server.d/ and secrets.yml for changes and applies
 // hot-reload or signals restart-required per AI.md PART 12.
 package config
 
@@ -36,12 +36,19 @@ var restartRequiredPrefixes = []string{
 	"server.ssl.cert",
 	"server.ssl.key",
 	"server.ssl.min_version",
+	"config.dir",
+	"data.dir",
+	"cache.dir",
 	"db.",
 	"database.",
 	"server.database.",
+	"backup.dir",
+	"log.dir",
+	"log.audit.file",
+	"log.audit.group",
 }
 
-// ConfigManager watches server.yml and server.d/ for changes and applies hot-reload or
+// ConfigManager watches server.yml, server.d/ and secrets.yml for changes and applies hot-reload or
 // signals restart-required. Configuration is file-only — no runtime mutation.
 type ConfigManager struct {
 	configPath      string
@@ -63,7 +70,7 @@ func (m *ConfigManager) SetReloadHandler(handler func(*AppConfig, []string) erro
 	m.mu.Unlock()
 }
 
-// NewConfigManager creates a ConfigManager for the given server.yml path and adjacent server.d/ directory.
+// NewConfigManager creates a ConfigManager for server.yml and its adjacent configuration layers.
 // Call Start() to begin watching for file changes.
 func NewConfigManager(path string) *ConfigManager {
 	var modTime time.Time
@@ -77,7 +84,7 @@ func NewConfigManager(path string) *ConfigManager {
 	}
 }
 
-// Start launches a background goroutine that polls server.yml and server.d/ every 5 s.
+// Start launches a background goroutine that polls server.yml, server.d/ and secrets.yml every 5 s.
 // Returns a stop function; call it to halt polling (e.g. on graceful shutdown).
 func (m *ConfigManager) Start() (stop func()) {
 	done := make(chan struct{})
@@ -125,7 +132,7 @@ func (m *ConfigManager) checkFileChanges() {
 	m.lastFingerprint = fingerprint
 }
 
-// loadConfigFromFile merges server.yml and ordered server.d/ overlays into an
+// loadConfigFromFile merges server.yml, ordered server.d/ overlays and secrets.yml into an
 // AppConfig seeded with embedded defaults.
 func loadConfigFromFile(path string) (*AppConfig, error) {
 	return loadConfigFromFileMode(path, false)
@@ -515,7 +522,7 @@ func categorizeReloadChanges(changes []string) (hotReload, gracefulReload, needs
 
 func requiresGracefulReload(setting string) bool {
 	if setting == "server.baseurl" ||
-		strings.HasPrefix(setting, "server.logs.") && setting != "server.logs.level" ||
+		strings.HasPrefix(setting, "log.") && setting != "log.level" ||
 		strings.HasPrefix(setting, "server.tor.") {
 		return true
 	}

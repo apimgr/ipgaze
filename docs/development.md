@@ -349,5 +349,5 @@ make docker
 
 - [Repository](https://github.com/apimgr/ipgaze)
 - [Issues](https://github.com/apimgr/ipgaze/issues)
-- [Swagger UI](https://ifcfg.us/server/docs/swagger)
-- [GraphQL UI](https://ifcfg.us/server/docs/graphql)
+- Swagger UI (`/server/docs/swagger`)
+- GraphQL UI (`/server/docs/graphql`)

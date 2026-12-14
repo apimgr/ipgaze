@@ -74,6 +74,8 @@ func TestEnsureSchema_CreatesAllTables(t *testing.T) {
 		"backups",
 		"owners",
 		"api_tokens",
+		"security_reports",
+		"security_thanks",
 		"captcha_challenges",
 	}
 	for _, tbl := range expected {
@@ -82,6 +84,83 @@ func TestEnsureSchema_CreatesAllTables(t *testing.T) {
 		if err := row.Scan(&name); err != nil {
 			t.Errorf("table %q not found after EnsureSchema: %v", tbl, err)
 		}
+	}
+}
+
+func TestEnsureSchemaMigratesLegacySecurityCreditPreference(t *testing.T) {
+	db := openMemDB(t)
+	if _, err := db.Exec(`CREATE TABLE security_reports (
+		tracking_id TEXT PRIMARY KEY,
+		id_window BIGINT NOT NULL DEFAULT 1,
+		credit_preference TEXT NOT NULL DEFAULT 'no',
+		created_at INTEGER NOT NULL DEFAULT 0
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, credit_preference) VALUES ('legacy-name', 'real_name'), ('legacy-anon', 'anonymous')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(db); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	for _, test := range []struct{ id, want string }{{"legacy-name", "name"}, {"legacy-anon", "anon"}} {
+		var got string
+		if err := db.QueryRow(`SELECT credit_pref FROM security_reports WHERE tracking_id = ?`, test.id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != test.want {
+			t.Errorf("legacy credit preference for %s = %q, want %q", test.id, got, test.want)
+		}
+	}
+}
+
+func TestEnsureSchemaMakesSecurityCreditNameNullable(t *testing.T) {
+	db := openMemDB(t)
+	if _, err := db.Exec(`CREATE TABLE security_reports (
+		tracking_id TEXT PRIMARY KEY,
+		id_window INTEGER NOT NULL DEFAULT 0,
+		credit_preference TEXT NOT NULL DEFAULT 'no',
+		credit_name TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL DEFAULT 0
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO security_reports (tracking_id, credit_preference, credit_name)
+		VALUES ('legacy-anon', 'anonymous', '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(db); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	rows, err := db.Query(`PRAGMA table_info(security_reports)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nullable bool
+	for rows.Next() {
+		var cid, notNull, primary int
+		var name, kind string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		if name == "credit_name" {
+			nullable = notNull == 0
+		}
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !nullable {
+		t.Fatal("credit_name remains NOT NULL after migration")
+	}
+	var stored sql.NullString
+	if err := db.QueryRow(`SELECT credit_name FROM security_reports WHERE tracking_id = 'legacy-anon'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Valid {
+		t.Fatalf("anonymous report credit_name = %q, want NULL", stored.String)
 	}
 }
 

@@ -8,12 +8,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	mssqlDriver "github.com/microsoft/go-mssqldb"
 )
 
 // createStatements are the idempotent CREATE TABLE / CREATE INDEX statements
@@ -231,10 +233,17 @@ var createStatements = []string{
     created_at         INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     updated_at         INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     closed_at          INTEGER,
-    credit_preference  TEXT NOT NULL DEFAULT 'no',
-    credit_name        TEXT NOT NULL DEFAULT '',
+    credit_pref        TEXT NOT NULL DEFAULT 'no',
+    credit_name        TEXT,
     disclosed_year     INTEGER,
     short_credit       TEXT NOT NULL DEFAULT ''
+)`,
+	`CREATE TABLE IF NOT EXISTS security_thanks (
+    tracking_id  VARCHAR(32) PRIMARY KEY,
+    credit       VARCHAR(120) NOT NULL,
+    visible      BOOLEAN NOT NULL DEFAULT TRUE,
+    severity     VARCHAR(16) NOT NULL,
+    disclosed_on DATE NOT NULL
 )`,
 	`CREATE TABLE IF NOT EXISTS captcha_challenges (
     id          VARCHAR(32) PRIMARY KEY,
@@ -294,6 +303,7 @@ func EnsureSchema(store *Store) error {
 func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 	schemaMigrationDegraded.Store(false)
 	if err := store.writeMigration(ctx, func(tx *sql.Tx) error {
+		var indexes []string
 		if store.remoteDB {
 			if err := adoptLegacyRemoteNames(ctx, tx); err != nil {
 				return fmt.Errorf("db: remote naming migration: %w", err)
@@ -305,22 +315,30 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 		if err := renameCanonicalSchedulerColumns(ctx, tx); err != nil {
 			return fmt.Errorf("db: scheduler_tasks/scheduler_history migration: %w", err)
 		}
-		if err := upgradeAPITokensSchema(ctx, tx); err != nil {
+		createTokenPublicIDIndex, err := upgradeAPITokensSchema(ctx, tx)
+		if err != nil {
 			return fmt.Errorf("db: api_tokens migration: %w", err)
+		}
+		if createTokenPublicIDIndex {
+			indexes = append(indexes, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id)`)
 		}
 		if err := upgradeSecurityReportsSchema(ctx, tx); err != nil {
 			return fmt.Errorf("db: security_reports migration: %w", err)
 		}
 		for _, stmt := range createStatements {
+			if isCreateIndexStatement(stmt) {
+				indexes = append(indexes, stmt)
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
-				if schemaMigrationDegraded.Load() && isCreateIndexStatement(stmt) && isMissingSchemaColumnError(err) {
-					slog.Error("database schema index creation deferred because a column migration failed", "statement", stmt, "error", err)
-					continue
-				}
 				return fmt.Errorf("db: migration statement %q failed: %w", stmt, err)
 			}
 		}
 		for _, stmt := range schemaUpdates {
+			if isCreateIndexStatement(stmt) {
+				indexes = append(indexes, stmt)
+				continue
+			}
 			if isAddColumnStatement(stmt) {
 				if err := addSchemaColumn(ctx, tx, stmt); err != nil {
 					return err
@@ -331,8 +349,20 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 				if isAlreadyExistsError(err) {
 					continue
 				}
+				return fmt.Errorf("db: migration statement %q failed: %w", stmt, err)
+			}
+		}
+		if store.driver == "mysql" {
+			if err := ensureMySQLGeneratedIndexColumns(ctx, tx); err != nil {
+				return err
+			}
+		}
+		for _, stmt := range indexes {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				if isAlreadyExistsError(err) {
+					continue
+				}
 				if schemaMigrationDegraded.Load() && isMissingSchemaColumnError(err) {
-					slog.Error("database schema index creation deferred because a column migration failed", "statement", stmt, "error", err)
 					continue
 				}
 				return fmt.Errorf("db: migration statement %q failed: %w", stmt, err)
@@ -367,6 +397,20 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 		}
 	}
 	return rows.Err()
+}
+
+func ensureMySQLGeneratedIndexColumns(ctx context.Context, execer schemaExecer) error {
+	statements := []string{
+		`ALTER TABLE api_tokens ADD COLUMN active_primary_owner_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'primary' AND revoked_at IS NULL THEN owner_id ELSE NULL END) STORED`,
+		`ALTER TABLE api_tokens ADD COLUMN active_linked_owner_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN owner_id ELSE NULL END) STORED`,
+		`ALTER TABLE api_tokens ADD COLUMN active_linked_name VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN kind = 'linked' THEN name ELSE NULL END) STORED`,
+	}
+	for _, statement := range statements {
+		if err := addSchemaColumn(ctx, execer, statement); err != nil {
+			return fmt.Errorf("db: add MySQL partial-index support column: %w", err)
+		}
+	}
+	return nil
 }
 
 func isAddColumnStatement(statement string) bool {
@@ -598,10 +642,10 @@ func schemaTableColumns(ctx context.Context, tx *sql.Tx, table string) (map[stri
 // upgradeAPITokensSchema adds the canonical token columns in place while
 // retaining legacy columns and rows, as required by PART 10's additive schema
 // contract.
-func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) error {
+func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) (bool, error) {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
 	if err != nil {
-		return err
+		return false, err
 	}
 	columns := map[string]bool{}
 	idType := ""
@@ -610,7 +654,7 @@ func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) error {
 		var name, columnType string
 		var defaultValue sql.NullString
 		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return errors.Join(err, rows.Close())
+			return false, errors.Join(err, rows.Close())
 		}
 		columns[name] = true
 		if name == "id" {
@@ -618,13 +662,13 @@ func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) error {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return errors.Join(err, rows.Close())
+		return false, errors.Join(err, rows.Close())
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return false, err
 	}
 	if len(columns) == 0 {
-		return nil
+		return false, nil
 	}
 	legacyID := strings.Contains(idType, "INT")
 	additions := []struct{ name, definition string }{
@@ -646,54 +690,51 @@ func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) error {
 		}
 		statement := `ALTER TABLE api_tokens ADD COLUMN ` + addition.name + ` ` + addition.definition
 		if err := addSchemaColumn(ctx, db, statement); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if legacyID {
 		if !columns["public_id"] {
 			statement := `ALTER TABLE api_tokens ADD COLUMN public_id TEXT`
 			if err := addSchemaColumn(ctx, db, statement); err != nil {
-				return err
+				return false, err
 			}
 		}
 		rows, err := db.QueryContext(ctx, `SELECT id FROM api_tokens WHERE public_id IS NULL OR public_id = ''`)
 		if err != nil {
-			return err
+			return false, err
 		}
 		var ids []int64
 		for rows.Next() {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
 				_ = rows.Close()
-				return err
+				return false, err
 			}
 			ids = append(ids, id)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
-			return err
+			return false, err
 		}
 		if err := rows.Close(); err != nil {
-			return err
+			return false, err
 		}
 		for _, id := range ids {
 			publicID, err := uuid.NewV7()
 			if err != nil {
-				return fmt.Errorf("generate public token UUID: %w", err)
+				return false, fmt.Errorf("generate public token UUID: %w", err)
 			}
 			if _, err := db.ExecContext(ctx, `UPDATE api_tokens SET public_id = ? WHERE id = ? AND (public_id IS NULL OR public_id = '')`, publicID.String(), id); err != nil {
-				return err
+				return false, err
 			}
-		}
-		if _, err := db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id)`); err != nil {
-			return err
 		}
 	}
 	statement := `UPDATE api_tokens SET scope = 'global' WHERE kind = 'primary' AND scope <> 'global'`
 	if _, err := db.ExecContext(ctx, statement); err != nil {
-		return fmt.Errorf("db: migration statement %q failed: %w", statement, err)
+		return false, fmt.Errorf("db: migration statement %q failed: %w", statement, err)
 	}
-	return nil
+	return legacyID, nil
 }
 
 // upgradeSecurityReportsSchema adds canonical columns in place and copies
@@ -704,6 +745,7 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		return err
 	}
 	columns := map[string]bool{}
+	creditNameNotNull := false
 	for rows.Next() {
 		var cid, notNull, primary int
 		var name, kind string
@@ -713,6 +755,9 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 			return err
 		}
 		columns[name] = true
+		if name == "credit_name" {
+			creditNameNotNull = notNull != 0
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -724,6 +769,16 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 	if len(columns) == 0 {
 		return nil
 	}
+	if creditNameNotNull {
+		if columns["credit_name_legacy"] {
+			return fmt.Errorf("db: security_reports contains both a required credit_name and credit_name_legacy")
+		}
+		if _, err := db.ExecContext(ctx, `ALTER TABLE security_reports RENAME COLUMN credit_name TO credit_name_legacy`); err != nil {
+			return fmt.Errorf("db: migrate required security report credit_name column: %w", err)
+		}
+		columns["credit_name_legacy"] = true
+		delete(columns, "credit_name")
+	}
 	additions := []struct{ name, definition string }{
 		{"id_window", `BIGINT`}, {"security_id", `TEXT NOT NULL DEFAULT ''`}, {"severity", `TEXT NOT NULL DEFAULT 'low'`},
 		{"component", `TEXT NOT NULL DEFAULT ''`}, {"status", `TEXT NOT NULL DEFAULT 'received'`},
@@ -733,8 +788,8 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		{"cve_id", `TEXT`},
 		{"token_hash", `TEXT NOT NULL DEFAULT ''`}, {"token_last_used", `DATE`},
 		{"created_at", `INTEGER NOT NULL DEFAULT 0`}, {"updated_at", `INTEGER NOT NULL DEFAULT 0`},
-		{"closed_at", `INTEGER`}, {"credit_preference", `TEXT NOT NULL DEFAULT 'no'`},
-		{"credit_name", `TEXT NOT NULL DEFAULT ''`}, {"disclosed_year", `INTEGER`},
+		{"closed_at", `INTEGER`}, {"credit_pref", `TEXT NOT NULL DEFAULT 'no'`},
+		{"credit_name", `TEXT`}, {"disclosed_year", `INTEGER`},
 		{"short_credit", `TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, addition := range additions {
@@ -745,6 +800,21 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		if err := addSchemaColumn(ctx, db, statement); err != nil {
 			return err
 		}
+	}
+	if columns["credit_name_legacy"] {
+		if _, err := db.ExecContext(ctx, `UPDATE security_reports SET credit_name = NULLIF(credit_name_legacy, '') WHERE credit_name IS NULL`); err != nil {
+			return fmt.Errorf("db: migrate legacy security report credit names: %w", err)
+		}
+	}
+	if columns["credit_preference"] {
+		if _, err := db.ExecContext(ctx, `UPDATE security_reports SET credit_pref = CASE credit_preference
+			WHEN 'real_name' THEN 'name' WHEN 'anonymous' THEN 'anon' ELSE credit_preference END
+			WHERE credit_pref = 'no' AND credit_preference <> 'no'`); err != nil {
+			return fmt.Errorf("db: migrate legacy security credit preferences: %w", err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE security_reports SET credit_name = NULL WHERE credit_pref IN ('anon', 'no')`); err != nil {
+		return fmt.Errorf("db: clear non-name security report credits: %w", err)
 	}
 	{
 		type legacyReportWindow struct {
@@ -831,6 +901,21 @@ func legacyReportCreatedAtUnix(value any) (int64, bool) {
 // isAlreadyExistsError returns true when err indicates that a column, index,
 // table, or trigger already exists — all of which are harmless in this context.
 func isAlreadyExistsError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) && (pgError.Code == "42701" || pgError.Code == "42P07") {
+		return true
+	}
+	var mysqlError *mysqlDriver.MySQLError
+	if errors.As(err, &mysqlError) && (mysqlError.Number == 1050 || mysqlError.Number == 1060 || mysqlError.Number == 1061) {
+		return true
+	}
+	var sqlServerError mssqlDriver.Error
+	if errors.As(err, &sqlServerError) && sqlServerError.Number == 2705 {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "already exists") ||
 		strings.Contains(msg, "duplicate column")

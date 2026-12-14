@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
 )
@@ -389,6 +390,7 @@ func (m *CVEManager) fetchPage(start, end time.Time, startIndex int, incremental
 		return nil, fmt.Errorf("cve: build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	if m.apiKey != "" {
 		req.Header.Set("apiKey", m.apiKey)
 	}

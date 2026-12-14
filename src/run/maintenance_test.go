@@ -105,8 +105,18 @@ func TestIsDatabaseEmpty_WithAuditRow(t *testing.T) {
 	if _, err := conn.Exec(`INSERT INTO audit_log (category, action) VALUES ('x','y')`); err != nil {
 		t.Fatalf("insert audit_log: %v", err)
 	}
+	if !isDatabaseEmpty(conn) {
+		t.Error("isDatabaseEmpty with audit row = false, want true")
+	}
+}
+
+func TestIsDatabaseEmpty_WithBackupRow(t *testing.T) {
+	conn := openTestDB(t)
+	if _, err := conn.Exec(`INSERT INTO backups (filename, filepath, size_bytes) VALUES ('backup.zip','backup.zip',1)`); err != nil {
+		t.Fatalf("insert backup: %v", err)
+	}
 	if isDatabaseEmpty(conn) {
-		t.Error("isDatabaseEmpty with audit row = true, want false")
+		t.Error("isDatabaseEmpty with backup row = true, want false")
 	}
 }
 
@@ -168,7 +178,7 @@ func TestMaintenanceCompliance_ReportsConfiguredValues(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Compliance.GDPR = true
 	cfg.Privacy.Data.Sold = false
-	cfg.Privacy.Retention.Period = "90d"
+	cfg.Privacy.Retention.Period = config.LocalizedText{Text: "90d"}
 	logsDir := t.TempDir()
 	out := captureStdout(func() { maintenanceCompliance(nil, cfg, logsDir, nil) })
 	if !strings.Contains(out, "IPGaze Compliance Report") {
@@ -179,6 +189,33 @@ func TestMaintenanceCompliance_ReportsConfiguredValues(t *testing.T) {
 	}
 	if !strings.Contains(out, "Retention period:  90d") {
 		t.Errorf("output missing retention period: %q", out)
+	}
+	if !strings.Contains(out, "audit log minimum: 12m") {
+		t.Errorf("output missing GDPR audit retention floor: %q", out)
+	}
+}
+
+func TestAuditKeepWithComplianceFloor(t *testing.T) {
+	tests := []struct {
+		name          string
+		configured    string
+		minimumMonths int
+		want          string
+	}{
+		{name: "no compliance floor", configured: "none", want: "none"},
+		{name: "floor replaces none", configured: "none", minimumMonths: 12, want: "12m"},
+		{name: "hipaa floor", configured: "90d", minimumMonths: 72, want: "72m"},
+		{name: "longer age retained", configured: "80m", minimumMonths: 72, want: "80m"},
+		{name: "longer week age retained", configured: "400w", minimumMonths: 72, want: "400w"},
+		{name: "forever retained", configured: "forever", minimumMonths: 72, want: "forever"},
+		{name: "count cannot satisfy floor", configured: "20", minimumMonths: 12, want: "12m"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := auditKeepWithComplianceFloor(test.configured, test.minimumMonths); got != test.want {
+				t.Errorf("auditKeepWithComplianceFloor(%q, %d) = %q, want %q", test.configured, test.minimumMonths, got, test.want)
+			}
+		})
 	}
 }
 
@@ -208,6 +245,26 @@ func TestComplianceCountsAreOwnerScopedAndExcludeClosedReports(t *testing.T) {
 	}
 	if owners != 2 || tokens != 1 || reports != 1 {
 		t.Fatalf("counts = owners:%d tokens:%d reports:%d", owners, tokens, reports)
+	}
+}
+
+func TestVerifyAuditLogIntegrityUsesConfiguredFilenameAnchor(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "compliance-events.jsonl")
+	previous := strings.Repeat("a", 64)
+	line := `{"prev":"` + previous + `","event":"one"}`
+	if err := os.WriteFile(filepath.Join(dir, "compliance-events.anchor"), []byte(previous+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "audit.anchor"), []byte(strings.Repeat("0", 64)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, brokenLine, err := verifyAuditLogIntegrity(path)
+	if err != nil || entries != 1 || brokenLine != 0 {
+		t.Fatalf("configured audit filename chain = (%d,%d,%v), want (1,0,nil)", entries, brokenLine, err)
 	}
 }
 
@@ -417,6 +474,15 @@ func TestBuildLogConfig_MapsLoggingFields(t *testing.T) {
 		if !strings.Contains(strings.Join(lc.Remote.RedactValues, "\x00"), secret) {
 			t.Errorf("remote redaction values do not contain configured secret %q", secret)
 		}
+	}
+}
+
+func TestBuildLogConfigAppliesComplianceAuditRetentionFloor(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Compliance.HIPAA = true
+	cfg.Server.Logging.Audit.Keep = "none"
+	if got := buildLogConfig(cfg).Audit.Keep; got != "72m" {
+		t.Fatalf("audit keep = %q, want HIPAA minimum 72m", got)
 	}
 }
 

@@ -1,9 +1,9 @@
 {{template "base" .}}
-{{define "title"}}{{t .Lang "healthz.page_title"}}{{end}}
+{{define "title"}}{{.ProjectName}} - Health Status{{end}}
 {{define "extra_head"}}{{end}}
 {{define "content"}}
 <header class="page-header">
-  <h1 class="page-title">{{t .Lang "healthz.page_title"}}</h1>
+  <h1 class="page-title">{{.ProjectName}}</h1>
   <p class="page-lead">{{.Health.Project.Tagline}}</p>
   <p>{{.Health.Project.Description}}</p>
 </header>
@@ -14,7 +14,10 @@
   <span class="status-icon">{{.StatusIcon}}</span>
   <span class="status-text">{{t .Lang .StatusMessageKey}}</span>
   </div>
+  {{if .DegradedReasons}}
+  <h3>{{t .Lang "health.degraded_reasons_title"}}</h3>
   {{range .DegradedReasons}}<p>{{.}}</p>{{end}}
+  {{end}}
 
 {{if .Health.PendingRestart}}
 <div class="status-banner status-warning">
@@ -27,7 +30,7 @@
 {{if .Health.Maintenance}}
 <section class="section-card" aria-labelledby="healthz-maintenance-heading">
   <h2 id="healthz-maintenance-heading">{{t .Lang "healthz.maintenance_label"}}</h2>
-  <p>{{.Health.Maintenance.Message}}</p>
+  <p>{{.MaintenanceDisplay.MessageText}}</p>
   <dl class="info-list">
     <dt>{{t .Lang "healthz.reason_label"}}:</dt><dd>{{.MaintenanceDisplay.ReasonText}}</dd>
     <dt>{{t .Lang "healthz.since_label"}}:</dt><dd><time datetime="{{.Health.Maintenance.Since}}">{{.MaintenanceDisplay.SinceText}}</time></dd>
@@ -40,7 +43,7 @@
 {{end}}
 
 <section class="section-card" aria-labelledby="healthz-version-heading">
-  <h2 id="healthz-version-heading">{{t .Lang "healthz.version_build_heading"}}</h2>
+  <h2 id="healthz-version-heading">{{t .Lang "health.section.version"}}</h2>
   <dl class="info-list">
     <dt>{{t .Lang "health.version"}}:</dt><dd><code>{{.Health.Version}}</code></dd>
     <dt>{{t .Lang "health.go_version"}}:</dt><dd><code>{{.Health.GoVersion}}</code></dd>
@@ -50,7 +53,7 @@
 </section>
 
 <section class="section-card" aria-labelledby="healthz-runtime-heading">
-  <h2 id="healthz-runtime-heading">{{t .Lang "healthz.runtime_heading"}}</h2>
+  <h2 id="healthz-runtime-heading">{{t .Lang "health.section.runtime"}}</h2>
   <dl class="info-list">
     <dt data-health-field="uptime">{{t .Lang "health.uptime"}}:</dt><dd>{{.UptimeText}}</dd>
     <dt data-health-field="mode">{{t .Lang "health.mode"}}:</dt><dd><span class="badge badge-{{.Health.Mode}}">{{.ModeText}}</span></dd>
@@ -60,7 +63,7 @@
 </section>
 
 <section class="section-card" aria-labelledby="healthz-section-3">
-  <h2 id="healthz-section-3">{{t .Lang "health.features"}}</h2>
+  <h2 id="healthz-section-3">{{t .Lang "health.section.features"}}</h2>
   <ul class="feature-list">
     <li class="{{if .Health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">🧅 {{t .Lang "healthz.check_tor"}}
       <span class="status {{.TorStatusClass}}">{{.TorStatusIcon}} {{.TorStatusText}}</span>
@@ -97,7 +100,7 @@
 </section>
 
 <section class="section-card" aria-labelledby="healthz-section-4">
-  <h2 id="healthz-section-4">{{t .Lang "healthz.checks_heading"}}</h2>
+  <h2 id="healthz-section-4">{{t .Lang "health.section.checks"}}</h2>
   <div class="table-wrapper">
     <table class="data-table" role="table">
       <thead><tr><th scope="col">{{t .Lang "healthz.column_component"}}</th><th scope="col">{{t .Lang "health.status"}}</th></tr></thead>
@@ -121,7 +124,7 @@
 </section>
 
 <section class="section-card" aria-labelledby="healthz-section-5">
-  <h2 id="healthz-section-5">{{t .Lang "health.server_statistics"}}</h2>
+  <h2 id="healthz-section-5">{{t .Lang "health.section.stats"}}</h2>
   <dl class="info-list stats-grid">
     <dt>{{t .Lang "health.total_requests"}}:</dt><dd>{{.RequestsTotalText}}</dd>
     <dt>{{t .Lang "health.requests_24h"}}:</dt><dd>{{.Requests24hText}}</dd>

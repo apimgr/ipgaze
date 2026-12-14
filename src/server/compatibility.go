@@ -28,13 +28,36 @@ func (s *Server) compatibilityRouteMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func compatibilityPath(method, path string) bool {
+	if strings.HasPrefix(path, "/compat/") {
+		return true
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	path = strings.TrimSuffix(path, "/")
+	switch path {
+	case "/json", "/ip", "/ip.txt", "/country", "/country.txt", "/country-iso", "/country-iso.txt",
+		"/city", "/city.txt", "/coordinates", "/coordinates.txt", "/asn", "/asn.txt", "/asn-org", "/asn-org.txt":
+		return true
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	return len(parts) > 0 && net.ParseIP(strings.Trim(parts[0], "[]")) != nil
+}
+
 func (s *Server) compatibilityRequest(r *http.Request) (string, string, bool) {
 	if r.URL != nil && strings.HasPrefix(r.URL.Path, "/compat/") {
 		path := strings.TrimPrefix(r.URL.Path, "/compat/")
 		profile, remainder, found := strings.Cut(path, "/")
 		if !found {
+			if profile != "ipinfo.io" && profile != "ipify" {
+				return "", "", false
+			}
 			remainder = "/"
 		} else {
+			if remainder == "" || strings.Contains(remainder, "/") || (profile == "ipify") {
+				return "", "", false
+			}
 			remainder = "/" + remainder
 		}
 		if supportedCompatibilityProfile(profile) {
@@ -137,7 +160,7 @@ func (s *Server) serveIfconfigCompatibility(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) serveIPInfoCompatibility(w http.ResponseWriter, r *http.Request, path string, response model.IPLookupResponse) {
-	if path != "/" && path != "/json" {
+	if path != "/" {
 		ip := strings.Trim(strings.TrimPrefix(path, "/"), "[]")
 		if net.ParseIP(ip) == nil || strings.Contains(ip, "/") {
 			s.writeCompatibilityError(w, "ipinfo.io", http.StatusBadRequest, "Invalid IP address")

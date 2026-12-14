@@ -200,7 +200,7 @@ func TestNewModel_InitialState(t *testing.T) {
 func TestNewModelWithBanner_RendersIdentityAndServerInView(t *testing.T) {
 	m := NewModelWithBannerAndLang("renamed-cli", "1.2.3", "https://api.example.test", "en")
 	view := m.View()
-	for _, expected := range []string{"renamed-cli", "1.2.3", "Server:", "https://api.example.test"} {
+	for _, expected := range []string{"renamed-cli", "1.2.3", "server:", "https://api.example.test"} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("banner header missing %q: %q", expected, view)
 		}
@@ -213,7 +213,7 @@ func TestNewModelWithBanner_RendersIdentityAndServerInView(t *testing.T) {
 func TestModelStartupHeaderSurvivesResponsiveResize(t *testing.T) {
 	m := NewModelWithBannerAndLang("ipgaze-cli", "1.2.3", "https://api.example.test", "en")
 	m.resize(35, 8)
-	if got := m.View(); !strings.Contains(got, "ipgaze-cli") || !strings.Contains(got, "Server:") {
+	if got := m.View(); !strings.Contains(got, "ipgaze-cli") || !strings.Contains(got, "server:") {
 		t.Errorf("micro TUI omitted its identity header: %q", got)
 	}
 	if m.viewportHeight != 6 {

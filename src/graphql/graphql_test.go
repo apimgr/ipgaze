@@ -82,6 +82,12 @@ func TestInitSchema_Succeeds(t *testing.T) {
 	}
 }
 
+func TestEmbeddedSchemaMatchesCodeFirstContract(t *testing.T) {
+	if err := verifyEmbeddedSchemaSnapshot(); err != nil {
+		t.Fatalf("embedded schema does not match the code-first contract: %v", err)
+	}
+}
+
 func TestInitSchema_Idempotent(t *testing.T) {
 	// Calling InitSchema twice should not panic or error
 	resetSchema()
@@ -798,6 +804,66 @@ func TestHandler_GET_ServesGraphiQL(t *testing.T) {
 	}
 }
 
+func TestHandler_GET_ExecutesGraphQLQuery(t *testing.T) {
+	resetSchema()
+	h := Handler(GraphQLHandlerConfig{Health: func() model.HealthResponse { return fakeHealth() }})
+	req := httptest.NewRequest(http.MethodGet, "/graphql?query=%7Bhealth%7Bstatus%7D%7D", nil)
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("GET GraphQL query response = %d %q: %s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"status": "healthy"`) {
+		t.Fatalf("GET GraphQL query omitted health status: %s", rec.Body.String())
+	}
+}
+
+func TestHandler_API_GETRequiresQueryParameter(t *testing.T) {
+	resetSchema()
+	h := Handler(GraphQLHandlerConfig{})
+	for _, path := range []string{"/api/v1/server/graphql", "/api/graphql"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("GET %s status = %d, want 422", path, rec.Code)
+		}
+		if got, want := rec.Header().Get("Content-Type"), "application/graphql-response+json"; got != want {
+			t.Errorf("GET %s Content-Type = %q, want %q", path, got, want)
+		}
+		var response map[string]interface{}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode GET %s GraphQL error: %v", path, err)
+		}
+		if _, exists := response["data"]; exists {
+			t.Errorf("GET %s missing-query response must omit data: %#v", path, response)
+		}
+		graphqlErrors, ok := response["errors"].([]interface{})
+		if !ok || len(graphqlErrors) != 1 {
+			t.Fatalf("GET %s errors = %#v, want one error", path, response["errors"])
+		}
+		graphqlError := graphqlErrors[0].(map[string]interface{})
+		if graphqlError["message"] != "Missing required query parameter: query" {
+			t.Errorf("GET %s error message = %#v", path, graphqlError["message"])
+		}
+		extensions, ok := graphqlError["extensions"].(map[string]interface{})
+		if !ok || extensions["code"] != "UNPROCESSABLE_ENTITY" || extensions["status"] != float64(http.StatusUnprocessableEntity) {
+			t.Errorf("GET %s extensions = %#v, want UNPROCESSABLE_ENTITY / 422", path, graphqlError["extensions"])
+		}
+	}
+}
+
+func TestHandler_GET_RejectsMutation(t *testing.T) {
+	resetSchema()
+	h := Handler(GraphQLHandlerConfig{})
+	req := httptest.NewRequest(http.MethodGet, "/graphql?query=mutation%20%7B%20noop%20%7D", nil)
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET GraphQL mutation status = %d, want 405: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHandler_GET_DoesNotReflectRequestPathIntoGraphiQLHTML(t *testing.T) {
 	resetSchema()
 	h := Handler(GraphQLHandlerConfig{Version: "v1", CommitID: "test"})
@@ -909,6 +975,31 @@ func TestHandler_POST_AuthCheckUsesBearerToken(t *testing.T) {
 	h(rec, req)
 	if !strings.Contains(rec.Body.String(), `"authCheck": "operator"`) {
 		t.Fatalf("authCheck result does not report token kind: %s", rec.Body.String())
+	}
+}
+
+func TestHandler_POST_AuthCheckErrorsExposeRESTStatus(t *testing.T) {
+	resetSchema()
+	h := Handler(GraphQLHandlerConfig{AuthCheck: func(*http.Request) (string, error) {
+		return "", errors.New("unauthorized")
+	}})
+	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{ authCheck }"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	var response struct {
+		Errors []struct {
+			Extensions map[string]interface{} `json:"extensions"`
+		} `json:"errors"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+		t.Fatalf("decode GraphQL error response: %v", err)
+	}
+	if rec.Code != http.StatusOK || len(response.Errors) != 1 {
+		t.Fatalf("GraphQL response = %d with %d errors, want 200 with one GraphQL error", rec.Code, len(response.Errors))
+	}
+	if response.Errors[0].Extensions["code"] != "UNAUTHORIZED" || response.Errors[0].Extensions["status"] != float64(http.StatusUnauthorized) {
+		t.Errorf("extensions = %#v, want UNAUTHORIZED / 401", response.Errors[0].Extensions)
 	}
 }
 
@@ -1046,6 +1137,15 @@ func TestHandler_POST_UnknownField_ReturnsGraphQLError(t *testing.T) {
 	}
 	if resp["errors"] == nil {
 		t.Error("expected 'errors' key in response for unknown field query")
+	} else {
+		graphqlErrors := resp["errors"].([]interface{})
+		if len(graphqlErrors) == 0 {
+			t.Fatal("expected at least one GraphQL error")
+		}
+		extensions := graphqlErrors[0].(map[string]interface{})["extensions"].(map[string]interface{})
+		if extensions["code"] != "BAD_REQUEST" || extensions["status"] != float64(http.StatusBadRequest) {
+			t.Errorf("validation error extensions = %#v, want BAD_REQUEST / 400", extensions)
+		}
 	}
 }
 

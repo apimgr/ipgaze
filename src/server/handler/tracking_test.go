@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
@@ -20,6 +21,16 @@ func analyticsTestHandler() *PagesHandler {
 	cfg.Web.CSP.Mode = "enforce"
 	cfg.Web.CSP.ScriptSrcExtra = "https://scripts.simpleanalyticscdn.com"
 	return &PagesHandler{Config: cfg, Trust: netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")}
+}
+
+func TestAnalyticsTrackingHonorsRequestWideDNT(t *testing.T) {
+	h := analyticsTestHandler()
+	r := httptest.NewRequest(http.MethodGet, "https://ipgaze.example/", nil)
+	r.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"analytics":true}`)})
+	r = privacysignal.WithSignal(r, privacysignal.DNT)
+	if enabled, _ := h.analyticsTracking(r); enabled {
+		t.Fatal("analyticsTracking enabled for an honored DNT signal")
+	}
 }
 
 func TestAnalyticsTrackingConsentAndPolicy(t *testing.T) {
@@ -123,12 +134,13 @@ func TestGeneratedOWATrackingScriptEnablesClickTracking(t *testing.T) {
 	}
 }
 
-func TestAnalyticsTrackingRequiresCSPSourceAndDisablesClearnetOnion(t *testing.T) {
+func TestAnalyticsTrackingAddsProviderCSPAndDisablesClearnetOnion(t *testing.T) {
 	h := analyticsTestHandler()
 	r := httptest.NewRequest(http.MethodGet, "https://ipgaze.example/", nil)
+	r.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"analytics":true}`)})
 	h.Config.Web.CSP.ScriptSrcExtra = ""
-	if enabled, _ := h.analyticsTracking(r); enabled {
-		t.Fatal("analytics enabled without a matching enforced script-src source")
+	if enabled, _ := h.analyticsTracking(r); !enabled {
+		t.Fatal("valid configured analytics must not depend on a manually added CSP source")
 	}
 
 	h.Config.Tracking = config.TrackingConfig{Type: "fathom", ID: "ABCDEFGH"}

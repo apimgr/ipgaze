@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
 )
@@ -164,7 +165,12 @@ func (m *Manager) Update(lk *Lookup) error {
 
 // download fetches url and writes it atomically to dest (write to temp then rename).
 func download(client *http.Client, id, url, dest string) error {
-	resp, err := client.Get(url)
+	request, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
+	resp, err := client.Do(request)
 	if err != nil {
 		return err
 	}

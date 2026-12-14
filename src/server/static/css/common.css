@@ -2,7 +2,8 @@
 
 @layer tokens {
   :root,
-  html.theme-dark {
+  html.theme-dark,
+  .component-gallery-variant.theme-dark {
     color-scheme: dark;
     --color-bg: #282a36;
     --color-bg-secondary: #21222c;
@@ -53,8 +54,9 @@
 
     --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace,
       SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-    --font-sans: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-      Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
+    --font-sans: Inter, "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR",
+      system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen,
+      Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
     --font-serif: "Lora", Georgia, "Times New Roman", Times, serif;
     --font-size-xs: 0.75rem;
     --font-size-sm: 0.875rem;
@@ -142,7 +144,8 @@
     --color-print-text: #000000;
   }
 
-  html.theme-light {
+  html.theme-light,
+  .component-gallery-variant.theme-light {
     color-scheme: light;
     --color-bg: #ffffff;
     --color-bg-secondary: #f6f8fa;
@@ -257,6 +260,7 @@
     color: var(--color-text);
     font-family: var(--font-sans);
     line-height: var(--line-height-normal);
+    overflow-wrap: anywhere;
   }
 
   .site-main {

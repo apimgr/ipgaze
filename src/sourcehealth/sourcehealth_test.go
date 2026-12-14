@@ -51,3 +51,17 @@ func TestMarkGoneIgnoresTransientStatuses(t *testing.T) {
 		t.Fatal("transient status changed source health")
 	}
 }
+
+func TestWarnOutdatedLogsOncePerSourcePerDay(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	id := "geoip_test_outdated"
+	WarnOutdated(id)
+	WarnOutdated(id)
+	if got := strings.Count(output.String(), "GeoIP database outdated"); got != 1 {
+		t.Fatalf("warning count = %d, want 1; output: %s", got, output.String())
+	}
+}

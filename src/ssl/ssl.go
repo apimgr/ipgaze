@@ -862,9 +862,16 @@ func (p *tlsALPNProvider) tlsConfig() *tls.Config {
 
 // GetHTTPHandler returns an HTTP handler that serves ACME HTTP-01 challenge
 // responses (if any are pending), falling back to fallback otherwise.
-func (m *SSLManager) GetHTTPHandler(fallback http.Handler) http.Handler {
+func (m *SSLManager) GetHTTPHandler(fallback http.Handler, redirect ...func(http.ResponseWriter, *http.Request) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if m.challengeServer.ServeHTTP(w, r) {
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
+			fallback.ServeHTTP(w, r)
+			return
+		}
+		if len(redirect) > 0 && redirect[0] != nil && redirect[0](w, r) {
 			return
 		}
 		fallback.ServeHTTP(w, r)

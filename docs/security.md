@@ -34,47 +34,47 @@ The following endpoints are accessible without authentication:
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET https://ifcfg.us/` | IP lookup for caller (content negotiation: JSON/text/HTML) |
-| `GET https://ifcfg.us/ip` | Caller IP address (plain text) |
-| `GET https://ifcfg.us/json` | Full JSON lookup for caller |
-| `GET https://ifcfg.us/{ip}` | Lookup a specific IP address |
-| `GET https://ifcfg.us/country` | Country name for caller |
-| `GET https://ifcfg.us/country-iso` | ISO country code for caller |
-| `GET https://ifcfg.us/city` | City for caller |
-| `GET https://ifcfg.us/coordinates` | Latitude/longitude for caller |
-| `GET https://ifcfg.us/asn` | ASN number for caller |
-| `GET https://ifcfg.us/asn-org` | ASN organization for caller |
-| `GET https://ifcfg.us/server/healthz` | Health check (content negotiation) |
-| `GET https://ifcfg.us/api/v1/server/healthz` | Versioned health check |
-| `GET https://ifcfg.us/api/healthz` | Direct JSON health alias |
-| `GET https://ifcfg.us/healthz` | Optional health alias when `healthz.root.enabled` is true |
-| `GET https://ifcfg.us/server/security` | Security overview and reporting links |
-| `GET https://ifcfg.us/server/dpo` | Public DPO contact details, privacy link, and security page link |
-| `GET https://ifcfg.us/server/security/policy` | Coordinated disclosure policy |
-| `GET https://ifcfg.us/server/security/thanks` | Public researcher acknowledgments |
-| `GET https://ifcfg.us/server/security/report/{tracking_id}` | Researcher report status using the one-shot token in the private acknowledgment link |
-| `GET https://ifcfg.us/server/preferences` | Guest preferences hub |
-| `GET https://ifcfg.us/server/preferences/tokens` | Public token page; token lists/actions require the primary owner cookie |
-| `POST https://ifcfg.us/server/preferences` | Update guest preference cookies; CSRF-protected browser form |
-| `GET https://ifcfg.us/server/preferences/sync` | Export guest preferences |
-| `POST https://ifcfg.us/server/preferences/sync` | Import guest preferences; CSRF-protected browser form |
-| `GET https://ifcfg.us/server/preferences/sync/import` | Apply preferences from a shared link |
-| `GET https://ifcfg.us/api/v1/server/preferences` | Read guest preference state |
-| `POST https://ifcfg.us/api/v1/server/preferences` | Update guest preference cookies without browser-session authority |
-| `GET https://ifcfg.us/api/v1/server/preferences/sync` | Export guest preferences |
-| `GET https://ifcfg.us/api/v1/server/preferences/sync/import` | Apply preferences from a code or query |
-| `GET https://ifcfg.us/.well-known/security.txt` | RFC 9116 security contact information |
-| `GET https://ifcfg.us/.well-known/pgp-key.asc` | Public report encryption key while a keypair exists |
-| `GET https://ifcfg.us/robots.txt` | Robots policy |
-| `GET https://ifcfg.us/favicon.ico` | Site favicon |
-| `GET https://ifcfg.us/manifest.json` | PWA manifest |
-| `GET https://ifcfg.us/sw.js` | Service worker |
-| `GET https://ifcfg.us/server/docs/swagger` | OpenAPI documentation (HTML) |
-| `GET https://ifcfg.us/api/v1/server/swagger` | Canonical OpenAPI schema (JSON) |
-| `GET https://ifcfg.us/api/swagger` | Direct alias for the current version's OpenAPI schema |
-| `GET` or `POST https://ifcfg.us/server/docs/graphql` | GraphiQL UI |
-| `GET` or `POST https://ifcfg.us/api/v1/server/graphql` | Canonical GraphQL endpoint |
-| `GET` or `POST https://ifcfg.us/api/graphql` | Direct alias for the current version's GraphQL endpoint |
+| `GET /` | IP lookup for caller (content negotiation: JSON/text/HTML) |
+| `GET /ip` | Caller IP address (plain text) |
+| `GET /json` | Full JSON lookup for caller |
+| `GET /{ip}` | Lookup a specific IP address |
+| `GET /country` | Country name for caller |
+| `GET /country-iso` | ISO country code for caller |
+| `GET /city` | City for caller |
+| `GET /coordinates` | Latitude/longitude for caller |
+| `GET /asn` | ASN number for caller |
+| `GET /asn-org` | ASN organization for caller |
+| `GET /server/healthz` | Health check (content negotiation) |
+| `GET /api/v1/server/healthz` | Versioned health check |
+| `GET /api/healthz` | Direct JSON health alias |
+| `GET /healthz` | Optional health alias when `healthz.root.enabled` is true |
+| `GET /server/security` | Security overview and reporting links |
+| `GET /server/dpo` | Public DPO contact details, privacy link, and security page link |
+| `GET /server/security/policy` | Coordinated disclosure policy |
+| `GET /server/security/thanks` | Public researcher acknowledgments |
+| `GET /server/security/report/{tracking_id}` | Researcher report status using the one-shot token in the private acknowledgment link |
+| `GET /server/preferences` | Guest preferences hub |
+| `GET /server/preferences/tokens` | Public token page; token lists/actions require the primary owner cookie |
+| `POST /server/preferences` | Update guest preference cookies; CSRF-protected browser form |
+| `GET /server/preferences/sync` | Export guest preferences |
+| `POST /server/preferences/sync` | Import guest preferences; CSRF-protected browser form |
+| `GET /server/preferences/sync/import` | Apply preferences from a shared link |
+| `GET /api/v1/server/preferences` | Read guest preference state |
+| `POST /api/v1/server/preferences` | Update guest preference cookies without browser-session authority |
+| `GET /api/v1/server/preferences/sync` | Export guest preferences |
+| `GET /api/v1/server/preferences/sync/import` | Apply preferences from a code or query |
+| `GET /.well-known/security.txt` | RFC 9116 security contact information |
+| `GET /.well-known/pgp-key.asc` | Public report encryption key while a keypair exists |
+| `GET /robots.txt` | Robots policy |
+| `GET /favicon.ico` | Site favicon |
+| `GET /manifest.json` | PWA manifest |
+| `GET /sw.js` | Service worker |
+| `GET /server/docs/swagger` | OpenAPI documentation (HTML) |
+| `GET /api/v1/server/swagger` | Canonical OpenAPI schema (JSON) |
+| `GET /api/swagger` | Direct alias for the current version's OpenAPI schema |
+| `GET /server/docs/graphql` | GraphiQL UI |
+| `GET` or `POST /api/v1/server/graphql` | Canonical GraphQL endpoint |
+| `GET` or `POST /api/graphql` | Direct alias for the current version's GraphQL endpoint |
 
 The `cookie_consent` cookie stores compact percent-encoded JSON. The server
 sets and reads it; JavaScript only enhances the same consent form POST and
@@ -104,15 +104,15 @@ ipgaze serves the following well-known endpoints:
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET https://ifcfg.us/.well-known/security.txt` | RFC 9116 security contact |
-| `GET https://ifcfg.us/.well-known/pgp-key.asc` | Public PGP key while a keypair exists |
-| `GET https://ifcfg.us/.well-known/llms.txt` | Service and API summary |
+| `GET /.well-known/security.txt` | RFC 9116 security contact |
+| `GET /.well-known/pgp-key.asc` | Public PGP key while a keypair exists |
+| `GET /.well-known/llms.txt` | Service and API summary |
 
 The canonical security contact file is `/.well-known/security.txt` and follows
 [RFC 9116](https://www.rfc-editor.org/rfc/rfc9116). `/security.txt` is not a
 supported canonical route. Unknown `/.well-known/*` paths return `404`.
 When a PGP key is active, the file also includes its 40-character OpenPGP v4
-fingerprint as a comment; `GET https://ifcfg.us/api/v1/server/security` returns the same
+fingerprint as a comment; `GET /api/v1/server/security` returns the same
 fingerprint with the public-key URL. `Preferred-Languages` follows the configured
 available locales with the default first, is omitted when only one locale is
 available, and is omitted for Tor and I2P requests.
@@ -172,8 +172,10 @@ automatic blocking, and alerts are fixed. Permanent blocks and allowlists use
 The built-in contact CAPTCHA stores only a keyed answer hash, expires after 10
 minutes, and is consumed on the first verification attempt. Contact form
 submissions are rate-limited per client IP. Optional reCAPTCHA and hCaptcha
-providers fail closed if verification is unavailable; requests over Tor or I2P
-always use the built-in challenge.
+providers fail closed if verification is unavailable. Their browser widgets
+include a built-in challenge fallback inside `<noscript>`, and text browsers
+receive that challenge directly. Requests over Tor or I2P always use the
+built-in challenge.
 
 ---
 
@@ -183,10 +185,10 @@ always use the built-in challenge.
 
 ### Coordinated disclosure scope
 
-The public policy at [`/server/security/policy`](https://ifcfg.us/server/security/policy)
+The public policy at `/server/security/policy`
 and the versioned JSON endpoint at `/api/v1/server/security/policy` describe
 the official service's coordinated disclosure terms. By default, the in-scope
-asset is the official IPGaze service at `https://ifcfg.us`; self-hosted
+asset is the official IPGaze deployment; self-hosted
 installations and services operated by third parties are out of scope. The
 default request is a 90-day coordinated disclosure period from acknowledgment.
 Denial-of-service testing, spam, social engineering, physical attacks,
@@ -203,13 +205,13 @@ Report repository vulnerabilities privately:
 
 The coordinated disclosure policy applies to the official `ifcfg.us` service.
 For issues against that deployed service, use the security report link in
-[`security.txt`](https://ifcfg.us/.well-known/security.txt), which opens the
+`security.txt` (`/.well-known/security.txt`), which opens the
 security mode of the contact form. For abuse, DMCA, and privacy reports, use
-the corresponding typed form linked from [`/server/security`](https://ifcfg.us/server/security).
+the corresponding typed form linked from `/server/security`.
 The form does not accept general questions, support requests, bug reports, or
 feature requests. Repository vulnerabilities should use GitHub private
 reporting. Researcher acknowledgments are shown at
-[`/server/security/thanks`](https://ifcfg.us/server/security/thanks) when
+`/server/security/thanks` when
 consented credits are available. Entries show the disclosed credit, year, and
 severity. Their disclosure date and severity are retained separately from the
 report, so public credits remain after the encrypted report is purged. The

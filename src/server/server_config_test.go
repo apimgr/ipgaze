@@ -89,14 +89,24 @@ func TestConfiguredAPIVersionRoutesAndDiscovery(t *testing.T) {
 		t.Fatalf("configured IP lookup route failed: status=%d body=%s", lookup.Code, lookup.Body.String())
 	}
 	registered := false
+	registeredMetrics := false
+	legacyMetrics := false
 	for _, route := range srv.RegisteredAPIRoutes() {
 		if route.Path == "/api/v2/ip" {
 			registered = true
-			break
+		}
+		if route.Path == "/api/v2/server/metrics" {
+			registeredMetrics = true
+		}
+		if route.Path == "/api/v1/server/metrics" {
+			legacyMetrics = true
 		}
 	}
 	if !registered {
 		t.Fatal("runtime route registry did not use the configured API prefix")
+	}
+	if !registeredMetrics || legacyMetrics {
+		t.Fatalf("metrics routes did not use configured API version: v2=%t v1=%t", registeredMetrics, legacyMetrics)
 	}
 
 	discovery := httptest.NewRecorder()

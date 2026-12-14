@@ -1,0 +1,243 @@
+schema {
+  query: Query
+}
+
+"""Build metadata for the running binary"""
+type BuildInfo {
+"""Source commit the binary was built from"""
+  commit: String
+"""Build timestamp"""
+  date: String
+}
+
+type CacheInfo {
+"""Whether in-process rate-limit counters are active"""
+  fallback: Boolean
+}
+
+"""Individual subsystem health results"""
+type ChecksInfo {
+"""Cache check result"""
+  cache: String
+"""Database check result"""
+  database: String
+"""Disk check result"""
+  disk: String
+"""I2P subsystem check result"""
+  i2p: String
+"""Scheduler check result"""
+  scheduler: String
+"""Tor subsystem check result"""
+  tor: String
+}
+
+type ContactCaptcha {
+  challengeId: String
+  provider: String!
+  question: String
+  siteKey: String
+}
+
+type ContactField {
+  maxLength: Int
+  name: String!
+  required: Boolean!
+  type: String!
+}
+
+type ContactForm {
+  abuseEmail: String!
+  captcha: ContactCaptcha!
+  fields: [ContactField!]!
+  securityUrl: String!
+}
+
+"""Optional feature availability"""
+type FeaturesInfo {
+"""Rate-limit counter backend status"""
+  cache: CacheInfo
+"""Whether GeoIP databases are loaded"""
+  geoip: String
+"""I2P eepsite status"""
+  i2p: I2PInfo
+"""Tor hidden service status"""
+  tor: TorInfo
+}
+
+"""Server health record, mirroring the REST health endpoint field for field"""
+type HealthResponse {
+"""Build metadata"""
+  build: BuildInfo
+"""Individual subsystem health results"""
+  checks: ChecksInfo
+"""Database locality"""
+  dbLocality: String
+"""Database engine family"""
+  dbType: String
+"""Credential health reasons for degraded service"""
+  degradedReasons: [String]
+"""Optional feature availability"""
+  features: FeaturesInfo
+"""Go runtime version the binary was built with"""
+  goVersion: String
+"""Active maintenance and self-healing status"""
+  maintenance: MaintenanceInfo
+"""Operational mode: production or development"""
+  mode: String
+"""Whether a configuration change is waiting for a restart"""
+  pendingRestart: Boolean
+"""Project identity"""
+  project: ProjectInfo
+"""Reasons a restart is pending"""
+  restartReason: [String]
+"""Aggregate request counters"""
+  stats: StatsInfo
+"""Overall status: healthy, degraded, restart_required, unhealthy, maintenance or shutting_down"""
+  status: String
+"""Time this health record was produced, in RFC 3339 format"""
+  timestamp: String
+"""Time elapsed since the server started"""
+  uptime: String
+"""Application version"""
+  version: String
+}
+
+"""I2P eepsite status"""
+type I2PInfo {
+"""Whether the I2P eepsite is enabled in the configuration"""
+  enabled: Boolean
+"""Published .i2p hostname"""
+  hostname: String
+"""Eepsite backend in use: i2pd, sam or none"""
+  provider: String
+"""Whether the I2P eepsite is currently running"""
+  running: Boolean
+"""Human-readable I2P status"""
+  status: String
+}
+
+"""IP address lookup response with GeoIP information"""
+type IPResponse {
+"""Autonomous System Number, for example AS15169"""
+  asn: String
+"""Autonomous System organization name"""
+  asnOrg: String
+"""City name"""
+  city: String
+"""Country name"""
+  country: String
+"""Whether the country is in the European Union"""
+  countryEu: Boolean
+"""ISO 3166-1 alpha-2 country code"""
+  countryIso: String
+"""Reverse DNS hostname"""
+  hostname: String
+"""IP address"""
+  ip: String
+"""IP address as a decimal number"""
+  ipDecimal: String
+"""True when the IP is a known open proxy or data-center proxy"""
+  isProxy: Boolean
+"""True when the IP is a known Tor exit node"""
+  isTor: Boolean
+"""True when the IP is associated with a known VPN or hosting provider"""
+  isVpn: Boolean
+"""Latitude coordinate"""
+  latitude: Float
+"""Longitude coordinate"""
+  longitude: Float
+"""Metro code"""
+  metroCode: Int
+"""Region or state code"""
+  regionCode: String
+"""Region or state name"""
+  regionName: String
+"""Timezone, for example America/Los_Angeles"""
+  timezone: String
+"""Parsed user agent information"""
+  userAgent: UserAgent
+"""Postal or ZIP code"""
+  zipCode: String
+}
+
+type MaintenanceInfo {
+  message: String
+  reason: String
+  selfHealing: SelfHealingInfo
+  since: String
+}
+
+"""Port reachability check response"""
+type PortResponse {
+"""IP address the check was made against"""
+  ip: String
+"""Port number"""
+  port: Int
+"""Whether the port is reachable"""
+  reachable: Boolean
+}
+
+"""Project identity reported by the server"""
+type ProjectInfo {
+"""Longer project description"""
+  description: String
+"""Project name"""
+  name: String
+"""Short project tagline"""
+  tagline: String
+}
+
+type Query {
+"""Validate the caller's operator Bearer token without returning it"""
+  authCheck: String
+"""Check whether a port is reachable on your IP address"""
+  checkPort(port: Int!): PortResponse
+"""Get the request-specific public contact form definition"""
+  contactForm: ContactForm
+"""Get the full server health record"""
+  health: HealthResponse
+"""Look up a specific IP address"""
+  lookupIP(ip: String!): IPResponse
+"""Get your IP address with GeoIP information"""
+  myIP: IPResponse
+}
+
+type SelfHealingInfo {
+  attempts: Int
+  enabled: Boolean
+  exhausted: Boolean
+  lastAttempt: String
+  nextAttempt: String
+}
+
+"""Aggregate request counters"""
+type StatsInfo {
+"""Currently active connections"""
+  activeConnections: Int
+"""Requests served in the last 24 hours"""
+  requests24h: Int
+"""Requests served since start"""
+  requestsTotal: Int
+}
+
+"""Tor hidden service status"""
+type TorInfo {
+"""Whether the Tor hidden service is enabled in the configuration"""
+  enabled: Boolean
+"""Published .onion hostname"""
+  hostname: String
+"""Whether the Tor hidden service is currently running"""
+  running: Boolean
+"""Human-readable Tor status"""
+  status: String
+}
+
+"""Parsed user agent information"""
+type UserAgent {
+"""User agent product, for example curl or wget"""
+  product: String
+"""Raw user agent string"""
+  rawValue: String
+"""User agent version"""
+  version: String
+}

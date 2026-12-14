@@ -5,8 +5,10 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/config"
 )
 
 // APIResponse is the canonical JSON envelope for all API responses per AI.md PART 9 and PART 14.
@@ -26,6 +28,21 @@ type APIResponse struct {
 	Message string `json:"message,omitempty"`
 	// Details carries structured error context; errors with no context use an empty object.
 	Details any `json:"details,omitempty"`
+	// Debug carries safe diagnostics only while DEBUG is explicitly enabled.
+	Debug map[string]any `json:"_debug,omitempty"`
+}
+
+// DebugErrorContext returns request diagnostics for error envelopes only when
+// the operator explicitly enabled debug mode. It never copies request data.
+func DebugErrorContext(w http.ResponseWriter, status int) map[string]any {
+	if !config.IsTruthy(os.Getenv("DEBUG")) {
+		return nil
+	}
+	debug := map[string]any{"http_status": status}
+	if requestID := w.Header().Get("X-Request-ID"); requestID != "" {
+		debug["request_id"] = requestID
+	}
+	return debug
 }
 
 // APIPagination carries list pagination metadata per AI.md PART 14 (default limit 250).
@@ -59,7 +76,7 @@ func SendAPIResponseError(w http.ResponseWriter, status int, code, message strin
 	if details == nil {
 		details = map[string]any{}
 	}
-	sendAPIResponse(w, status, &APIResponse{OK: false, Error: code, Message: message, Details: details})
+	sendAPIResponse(w, status, &APIResponse{OK: false, Error: code, Message: message, Details: details, Debug: DebugErrorContext(w, status)})
 }
 
 // SendAPIResponseErrorForRequest writes an API error translated to the

@@ -83,7 +83,7 @@ func (r *recordingRouter) Get(pattern string, h http.HandlerFunc) {
 
 func TestRegisterMetricsRoutes_AllAliasesMounted(t *testing.T) {
 	rr := newRecordingRouter()
-	RegisterMetricsRoutes(rr, metricsTestConfig("ptok", "gtok", "ltok"), "ipgaze")
+	RegisterMetricsRoutes(rr, metricsTestConfig("ptok", "gtok", "ltok"), "v1", "ipgaze")
 
 	prefixes := []string{
 		"/server/metrics",
@@ -108,7 +108,7 @@ func TestRegisterMetricsRoutes_RootAliasDisabled(t *testing.T) {
 	cfg := metricsTestConfig("ptok", "gtok", "ltok")
 	cfg.Root.Enabled = false
 	rr := newRecordingRouter()
-	RegisterMetricsRoutes(rr, cfg, "ipgaze")
+	RegisterMetricsRoutes(rr, cfg, "v1", "ipgaze")
 
 	if rr.routes["/metrics"] != nil {
 		t.Error("/metrics mounted while root.enabled is false")
@@ -118,9 +118,31 @@ func TestRegisterMetricsRoutes_RootAliasDisabled(t *testing.T) {
 	}
 }
 
+func TestMetricsRouteDefinitionsCarryMountConditions(t *testing.T) {
+	cfg := metricsTestConfig("ptok", "gtok", "ltok")
+	cfg.Enabled = true
+	cfg.Root.Enabled = true
+	routes := MetricsRouteDefinitions(cfg, "v1", "ipgaze")
+	if len(routes) == 0 {
+		t.Fatal("metrics route definitions are empty")
+	}
+	for _, route := range routes {
+		want := "metrics.enabled"
+		if strings.HasPrefix(route.Path, "/metrics") {
+			want += " && metrics.root.enabled"
+		}
+		if route.MountedWhen != want {
+			t.Errorf("%s mount condition = %q, want %q", route.Path, route.MountedWhen, want)
+		}
+		if !route.Internal {
+			t.Errorf("metrics route %s is not classified INTERNAL", route.Path)
+		}
+	}
+}
+
 func TestRegisterMetricsRoutes_AliasesShareOneHandler(t *testing.T) {
 	rr := newRecordingRouter()
-	RegisterMetricsRoutes(rr, metricsTestConfig("ptok", "gtok", "ltok"), "ipgaze")
+	RegisterMetricsRoutes(rr, metricsTestConfig("ptok", "gtok", "ltok"), "v1", "ipgaze")
 
 	for _, path := range []string{"/server/metrics", "/api/v1/server/metrics", "/api/metrics", "/metrics"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -134,6 +156,20 @@ func TestRegisterMetricsRoutes_AliasesShareOneHandler(t *testing.T) {
 		if loc := res.Header.Get("Location"); loc != "" {
 			t.Errorf("%s: alias redirected to %q, want same handler", path, loc)
 		}
+	}
+}
+
+func TestRegisterMetricsRoutes_UsesConfiguredAPIVersion(t *testing.T) {
+	rr := newRecordingRouter()
+	RegisterMetricsRoutes(rr, metricsTestConfig("ptok", "gtok", "ltok"), "v2", "ipgaze")
+	if rr.routes["/api/v2/server/metrics"] == nil {
+		t.Fatal("configured versioned metrics route was not mounted")
+	}
+	if rr.routes["/api/v1/server/metrics"] != nil {
+		t.Fatal("default versioned metrics route remained mounted")
+	}
+	if rr.routes["/api/metrics"] == nil {
+		t.Fatal("unversioned metrics alias was not mounted")
 	}
 }
 

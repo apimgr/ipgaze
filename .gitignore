@@ -114,6 +114,7 @@ server.db-shm
 # Dependencies and build output
 /vendor/
 /bin/
+.ci-tmp/
 binaries/
 releases/
 /rootfs/

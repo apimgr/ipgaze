@@ -61,6 +61,23 @@ func MarkDegraded(id string) {
 	sourceStates.Unlock()
 }
 
+// WarnOutdated emits at most one freshness warning per source per UTC day.
+func WarnOutdated(id string) {
+	if id == "" {
+		return
+	}
+	today := time.Now().UTC().Format(time.DateOnly)
+	sourceStates.Lock()
+	shouldWarn := sourceStates.warned["outdated:"+id] != today
+	if shouldWarn {
+		sourceStates.warned["outdated:"+id] = today
+	}
+	sourceStates.Unlock()
+	if shouldWarn {
+		slog.Warn("GeoIP database outdated", "source", id)
+	}
+}
+
 // Clear removes a previous permanent failure after a successful source fetch.
 func Clear(id string) {
 	sourceStates.Lock()

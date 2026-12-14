@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/config"
@@ -95,5 +96,77 @@ func TestCompatibilityDoesNotChangeCanonicalJSON(t *testing.T) {
 	}
 	if fields["ip"] != "192.0.2.1" {
 		t.Fatalf("canonical IP field = %v, want 192.0.2.1", fields["ip"])
+	}
+}
+
+func TestCompatibilityHEADContentLengthUsesGETRepresentation(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	srv := testServer()
+	srv.SetConfig(config.DefaultConfig())
+	var route http.Handler
+	for _, definition := range srv.compatibilityRouteDefinitions() {
+		if definition.Path == "/compat/ifconfig.me/all.json" {
+			route = definition.Handler
+			break
+		}
+	}
+	if route == nil {
+		t.Fatal("compatibility route not found")
+	}
+
+	getRequest := httptest.NewRequest(http.MethodGet, "/compat/ifconfig.me/all.json", nil)
+	getRequest.Host = "example.com"
+	getRequest.RemoteAddr = "192.0.2.1:49152"
+	getRequest.Header.Set("Accept-Encoding", "identity")
+	getResponse := httptest.NewRecorder()
+	route.ServeHTTP(getResponse, getRequest)
+	if getResponse.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, want %d", getResponse.Code, http.StatusOK)
+	}
+
+	headRequest := httptest.NewRequest(http.MethodHead, "/compat/ifconfig.me/all.json", nil)
+	headRequest.Host = getRequest.Host
+	headRequest.RemoteAddr = getRequest.RemoteAddr
+	headRequest.Header = getRequest.Header.Clone()
+	headResponse := httptest.NewRecorder()
+	headOnlyHandler(route).ServeHTTP(headResponse, headRequest)
+	if headResponse.Code != getResponse.Code {
+		t.Fatalf("HEAD status = %d, GET status = %d", headResponse.Code, getResponse.Code)
+	}
+	if got, want := headResponse.Header().Get("Content-Length"), strconv.Itoa(getResponse.Body.Len()); got != want {
+		t.Fatalf("HEAD Content-Length = %q, GET body length = %q", got, want)
+	}
+	if headResponse.Body.Len() != 0 {
+		t.Fatalf("HEAD body length = %d, want 0", headResponse.Body.Len())
+	}
+}
+
+func TestCompatibilityRoutesRequireExactPaths(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	srv := testServer()
+	srv.SetConfig(config.DefaultConfig())
+	for _, test := range []struct {
+		path string
+		want int
+	}{
+		{path: "/compat/ifconfig.me", want: http.StatusNotFound},
+		{path: "/compat/ifconfig.me/ip/", want: http.StatusNotFound},
+		{path: "/compat/ifconfig.me/ip/extra", want: http.StatusNotFound},
+		{path: "/compat/ipinfo.io/", want: http.StatusNotFound},
+		{path: "/compat/ipinfo.io/198.51.100.1/extra", want: http.StatusNotFound},
+		{path: "/compat/ipify/", want: http.StatusNotFound},
+		{path: "/compat/ipify/extra", want: http.StatusNotFound},
+		{path: "/ip/", want: http.StatusNotFound},
+		{path: "/192.0.2.1/", want: http.StatusNotFound},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Host = "example.com"
+			response := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(response, request)
+			if response.Code != test.want {
+				t.Fatalf("status = %d, want %d; body=%q", response.Code, test.want, response.Body.String())
+			}
+		})
 	}
 }

@@ -90,6 +90,14 @@ func DetectServiceManager() ServiceType {
 		if isStatOK("/run/openrc") {
 			return ServiceOpenRC
 		}
+		// Explicit runit and s6 supervision evidence wins over generic
+		// container markers, matching the host/container precedence contract.
+		if os.Getenv("SVDIR") != "" {
+			return ServiceRunit
+		}
+		if os.Getenv("S6_LOGGING") != "" {
+			return ServiceS6
+		}
 	}
 
 	if paths.IsRunningInContainer() {
@@ -106,17 +114,9 @@ func DetectServiceManager() ServiceType {
 		if _, err := os.Stat("/etc/systemd"); err == nil {
 			return ServiceSystemd
 		}
-		// runit: SVDIR env var
-		if os.Getenv("SVDIR") != "" {
-			return ServiceRunit
-		}
 		// runit: check for run directory
 		if _, err := os.Stat("/run/runit"); err == nil {
 			return ServiceRunit
-		}
-		// s6: S6_LOGGING env var
-		if os.Getenv("S6_LOGGING") != "" {
-			return ServiceS6
 		}
 		// OpenRC: check for its init binary
 		if _, err := os.Stat("/sbin/openrc-run"); err == nil {

@@ -47,17 +47,31 @@ func getProto(r *http.Request, trusted bool) string {
 		if v := firstHeaderValue(r.Header.Get("X-Forwarded-Proto")); v == "http" || v == "https" {
 			return v
 		}
-		if v := r.Header.Get("X-Forwarded-Ssl"); strings.ToLower(v) == "on" {
+		if v := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Ssl"))); v == "on" {
 			return "https"
+		} else if v == "off" {
+			return "http"
 		}
 		if v := firstHeaderValue(r.Header.Get("X-Url-Scheme")); v == "http" || v == "https" {
 			return v
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Front-End-Https")), "on") {
+			return "https"
 		}
 	}
 	if r.TLS != nil {
 		return "https"
 	}
 	return "http"
+}
+
+// IsHTTPSRequest reports the resolved request scheme, honoring proxy headers
+// only for a trusted peer and treating Tor/I2P requests as HTTP overlays.
+func IsHTTPSRequest(r *http.Request, tr *TrustResolver) bool {
+	if IsTorRequest(r, tr) || IsI2PRequest(r, tr) {
+		return false
+	}
+	return getProto(r, tr.IsTrustedPeer(r)) == "https"
 }
 
 // getPort returns the non-default port for the request.
@@ -77,6 +91,24 @@ func getPort(r *http.Request, trusted bool) string {
 				return ""
 			}
 		}
+		if v := firstHeaderValue(r.Header.Get("X-Real-Port")); v != "" {
+			if port, ok := validatedPort(v); ok && port != "80" && port != "443" {
+				return port
+			}
+			if v == "80" || v == "443" {
+				return ""
+			}
+		}
+		for _, name := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
+			if value := firstHeaderValue(r.Header.Get(name)); value != "" {
+				if port, ok := hostPort(value); ok {
+					if port == "80" || port == "443" {
+						return ""
+					}
+					return port
+				}
+			}
+		}
 	}
 	host := r.Host
 	if host == "" {
@@ -88,6 +120,14 @@ func getPort(r *http.Request, trusted bool) string {
 		}
 	}
 	return ""
+}
+
+func hostPort(value string) (string, bool) {
+	_, port, err := net.SplitHostPort(strings.TrimSpace(value))
+	if err != nil {
+		return "", false
+	}
+	return validatedPort(port)
 }
 
 // getBaseURLPath returns the path prefix set by a reverse proxy.
@@ -498,11 +538,34 @@ func getURLVars(r *http.Request, tr *TrustResolver) (proto, fqdn, port string) {
 	proto = getProto(r, trusted)
 
 	resolver := requestURLResolver(tr)
-	fqdn = resolveRequestHost(r, trusted, resolver.current(), resolver)
+	settings := resolver.current()
+	fqdn = resolveRequestHost(r, trusted, settings, resolver)
 
 	port = getPort(r, trusted)
+	if port == "" {
+		port = configuredRequestPort(settings.port, proto)
+	}
+	if (proto == "http" && port == "80") || (proto == "https" && port == "443") {
+		port = ""
+	}
 
 	return proto, fqdn, port
+}
+
+func configuredRequestPort(configured, proto string) string {
+	configured = strings.TrimSpace(configured)
+	if httpPort, httpsPort, dual := strings.Cut(configured, ","); dual {
+		if proto == "https" {
+			configured = strings.TrimSpace(httpsPort)
+		} else {
+			configured = strings.TrimSpace(httpPort)
+		}
+	}
+	port, ok := validatedPort(configured)
+	if !ok {
+		return ""
+	}
+	return port
 }
 
 func resolveRequestHost(r *http.Request, trusted bool, settings *urlResolverSettings, resolver *URLResolver) string {
@@ -617,8 +680,12 @@ func primaryConfiguredDomain(domains []string) string {
 // :80 and :443 are never included in the output per AI.md PART 15.
 func BuildURL(r *http.Request, tr *TrustResolver, path string) string {
 	proto, fqdn, port := getURLVars(r, tr)
+	prefix := BaseURLPath(r, tr)
+	if prefix != "/" && path != prefix && !strings.HasPrefix(path, prefix+"/") {
+		path = prefix + "/" + strings.TrimLeft(path, "/")
+	}
 	if strings.TrimSpace(fqdn) == "" {
-		return ""
+		return path
 	}
 	authority := fqdn
 	if ip := net.ParseIP(fqdn); ip != nil && strings.Contains(fqdn, ":") {
@@ -626,10 +693,6 @@ func BuildURL(r *http.Request, tr *TrustResolver, path string) string {
 	}
 	if port != "" {
 		authority = net.JoinHostPort(fqdn, port)
-	}
-	prefix := BaseURLPath(r, tr)
-	if prefix != "/" && path != prefix && !strings.HasPrefix(path, prefix+"/") {
-		path = prefix + "/" + strings.TrimLeft(path, "/")
 	}
 	if port == "" {
 		return fmt.Sprintf("%s://%s%s", proto, authority, path)

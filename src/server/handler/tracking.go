@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
@@ -27,7 +28,7 @@ func (h *PagesHandler) analyticsTracking(r *http.Request) (bool, string) {
 	}
 
 	sourceURL := analyticsScriptURL(tracking)
-	if sourceURL == "" || !analyticsSourceAllowed(r, h.Trust, h.Config.Web.CSP, sourceURL) {
+	if sourceURL == "" {
 		return false, ""
 	}
 	return true, sourceURL
@@ -94,7 +95,7 @@ func (h *PagesHandler) analyticsNoScriptAllowed(r *http.Request) bool {
 }
 
 func (h *PagesHandler) analyticsConsentAllowed(r *http.Request) bool {
-	if h.Config == nil || !h.Config.Privacy.Cookies.AnalyticsEnabled || hasCCPAOptOutCookie(r) || strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1" || !hasConsentCookie(r) {
+	if h.Config == nil || !h.Config.Privacy.Cookies.AnalyticsEnabled || hasCCPAOptOutCookie(r) || privacysignal.OptedOut(r) || strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1" || !hasConsentCookie(r) {
 		return false
 	}
 	_, analytics := consentCategories(r)
@@ -132,38 +133,6 @@ func analyticsScriptURL(tracking config.TrackingConfig) string {
 	default:
 		return ""
 	}
-}
-
-func analyticsSourceAllowed(r *http.Request, trust *netutil.TrustResolver, csp config.CSPConfig, source string) bool {
-	parsed, err := url.Parse(source)
-	if err != nil || !parsed.IsAbs() || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return false
-	}
-	origin, err := url.Parse(netutil.BuildURL(r, trust, ""))
-	if err != nil {
-		return false
-	}
-	sameOrigin := strings.EqualFold(parsed.Scheme, origin.Scheme) && strings.EqualFold(parsed.Host, origin.Host)
-	if netutil.IsTorRequest(r, trust) {
-		return sameOrigin
-	}
-	if parsed.Scheme != "https" && !sameOrigin {
-		return false
-	}
-	if !csp.Enabled || strings.EqualFold(strings.TrimSpace(csp.Mode), "report-only") {
-		return true
-	}
-	sources := strings.TrimSpace(csp.ScriptSrcOverride)
-	if sources == "" {
-		sources = "'self' " + csp.ScriptSrcExtra
-	}
-	for _, sourceRule := range strings.Fields(sources) {
-		if sourceRule == "*" || sourceRule == "https:" && parsed.Scheme == "https" ||
-			sourceRule == "'self'" && sameOrigin || cspHostSourceMatches(sourceRule, parsed) {
-			return true
-		}
-	}
-	return false
 }
 
 func cspHostSourceMatches(sourceRule string, source *url.URL) bool {

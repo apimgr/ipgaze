@@ -683,7 +683,9 @@ func (h *PagesHandler) ServerPreferencesTokenRevokeHandler(w http.ResponseWriter
 		return
 	}
 	h.clearOwnerTokenCookie(w, r)
-	w.Header().Set("Clear-Site-Data", `"storage"`)
+	if value := h.clearSiteDataHeader(true); value != "" {
+		w.Header().Set("Clear-Site-Data", value)
+	}
 	if h.TokenOwnerRevokeLogger != nil {
 		h.TokenOwnerRevokeLogger("web", identity.OwnerID, identity.Prefix, tokens, resources)
 	}
@@ -707,7 +709,7 @@ func (h *PagesHandler) renderOwnerTokensPageState(w http.ResponseWriter, r *http
 			data.HasOwner = true
 			data.IsOperator = identity.OwnerID == "system"
 			data.PrimaryMasked = maskOwnerToken(identity)
-			data.LinkedTokens = h.ownerLinkedTokens(r.Context(), identity.OwnerID)
+			data.LinkedTokens = h.ownerLinkedTokens(r.Context(), identity.OwnerID, data.Lang)
 			if !data.IsOperator {
 				data.RevokeLast4 = identity.Last4
 				data.RevokeTokens, data.RevokeResources, data.RevokeCountsAvailable = h.ownerTokenCounts(r.Context(), identity.OwnerID)
@@ -723,7 +725,7 @@ func (h *PagesHandler) renderOwnerTokensPageState(w http.ResponseWriter, r *http
 			if revealedToken == "" || revealTokenID != "" {
 				data.PrimaryMasked = maskOwnerToken(identity)
 			}
-			data.LinkedTokens = h.ownerLinkedTokens(r.Context(), identity.OwnerID)
+			data.LinkedTokens = h.ownerLinkedTokens(r.Context(), identity.OwnerID, data.Lang)
 			if !data.IsOperator {
 				data.RevokeLast4 = identity.Last4
 				data.RevokeTokens, data.RevokeResources, data.RevokeCountsAvailable = h.ownerTokenCounts(r.Context(), identity.OwnerID)
@@ -797,7 +799,7 @@ func (h *PagesHandler) deleteOwner(ctx context.Context, ownerID string) (tokens,
 	return tokens, 0, err
 }
 
-func (h *PagesHandler) ownerLinkedTokens(ctx context.Context, ownerID string) []OwnerLinkedTokenView {
+func (h *PagesHandler) ownerLinkedTokens(ctx context.Context, ownerID, lang string) []OwnerLinkedTokenView {
 	if h.DB == nil {
 		return nil
 	}
@@ -821,9 +823,9 @@ func (h *PagesHandler) ownerLinkedTokens(ctx context.Context, ownerID string) []
 			return nil
 		}
 		token.Masked = maskOwnerTokenSuffix(last4)
-		token.Created = formatOwnerTokenTime(created)
-		token.LastUsed = formatOwnerTokenNullableTime(lastUsed)
-		token.Expires = formatOwnerTokenNullableTime(expires)
+		token.Created = formatOwnerTokenTime(created, lang)
+		token.LastUsed = formatOwnerTokenNullableTime(lastUsed, lang)
+		token.Expires = formatOwnerTokenNullableTime(expires, lang)
 		token.Status = "active"
 		token.Expiry = "never"
 		if expires.Valid {
@@ -871,15 +873,15 @@ func maskOwnerToken(identity OwnerTokenIdentity) string {
 	return maskOwnerTokenSuffix(identity.Last4)
 }
 
-func formatOwnerTokenTime(unix int64) string {
-	return time.Unix(unix, 0).UTC().Format("2006-01-02")
+func formatOwnerTokenTime(unix int64, lang string) string {
+	return i18n.FormatDateInZone(time.Unix(unix, 0), lang, i18n.ServerTimeZone())
 }
 
-func formatOwnerTokenNullableTime(value sql.NullInt64) string {
+func formatOwnerTokenNullableTime(value sql.NullInt64, lang string) string {
 	if !value.Valid {
 		return "Never"
 	}
-	return formatOwnerTokenTime(value.Int64)
+	return formatOwnerTokenTime(value.Int64, lang)
 }
 
 func (h *PagesHandler) rotateOwnerToken(ctx context.Context, identity OwnerTokenIdentity) (string, error) {
@@ -1145,6 +1147,9 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenRevokeHandler(w http.ResponseWrite
 	}
 	if h.TokenOwnerRevokeLogger != nil {
 		h.TokenOwnerRevokeLogger("api", identity.OwnerID, identity.Prefix, tokens, resources)
+	}
+	if value := h.clearSiteDataHeader(true); value != "" {
+		w.Header().Set("Clear-Site-Data", value)
 	}
 	SendAPIResponseOK(w, map[string]int64{"tokens": tokens, "resources": resources}, nil)
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
 	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/netutil"
@@ -107,6 +108,7 @@ func ExitCode(err error, fallback int) int {
 // ConfigureBuildInfo installs the build metadata embedded by the binary linker.
 func ConfigureBuildInfo(version, commitID, buildDate, buildEpochValue, officialSite string) {
 	Version = version
+	commonversion.Version = version
 	CommitID = commitID
 	BuildDate = buildDate
 	BuildEpoch = buildEpochValue
@@ -218,8 +220,8 @@ func applyBaseURLOverride(cfg *config.AppConfig, explicit bool, value string) {
 }
 
 func warnMissingAdminEmail(cfg *config.AppConfig) {
-	if cfg != nil && strings.TrimSpace(config.ResolveContactRole(cfg, "admin").Email) == "" {
-		log.Print("Warning: server.contact.admin.email is empty; operator email notifications are disabled")
+	if cfg != nil && strings.TrimSpace(config.ResolveContactRoleForFQDN(cfg, "admin", netutil.GetFQDN()).Email) == "" {
+		log.Print("INFO: no operator email recipient is available because the FQDN could not be resolved")
 	}
 }
 
@@ -252,6 +254,11 @@ func earlyUsageErrorMessage(binaryName, language string, err error) string {
 		message += "\n" + i18n.TranslateFormat(language, "cli.usage_hint", "binary", binaryName)
 	}
 	return message
+}
+
+func localizedRuntimeError(message string) string {
+	binaryName := filepath.Base(os.Args[0])
+	return i18n.TranslateFormat(activeOutputLanguage, "cli.error_runtime", "binary", binaryName, "error", message)
 }
 
 func versionHeader(binaryName, version, commitID string) string {

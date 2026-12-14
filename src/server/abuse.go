@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"strings"
@@ -28,6 +29,7 @@ type AbusePolicy struct {
 	BlockDuration time.Duration
 	Limits        RateLimitConfig
 	Permanent     []config.BlockedIPEntry
+	TokenIdentity func(*http.Request) (string, bool)
 }
 
 // AbusePolicyFromConfig translates the operator settings to runtime policy.
@@ -59,16 +61,17 @@ func AbusePolicyFromConfig(cfg *config.AppConfig, limits RateLimitConfig) AbuseP
 }
 
 type requestCounts struct {
-	classes map[rateClass][]time.Time
-	total   []time.Time
-	last    time.Time
-	flooded bool
+	classes        map[rateClass][]time.Time
+	total          []time.Time
+	last           time.Time
+	flooded        bool
+	floodedClasses map[rateClass]bool
 }
 
 // AbuseMiddleware enforces configured permanent and persisted temporary IP
 // blocks, then counts requests for flood detection. It must run before the
 // normal rate limiter so requests rejected with 429 still count toward a flood.
-func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.TrustResolver, allowlist *AllowlistLookup, logs *applog.Manager, onAlert func(string)) func(http.Handler) http.Handler {
+func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.TrustResolver, allowlist *AllowlistLookup, logs *applog.Manager, onAlert func(string), onTokenAlert func()) func(http.Handler) http.Handler {
 	if policy.Multiplier < 1 {
 		policy.Multiplier = 10
 	}
@@ -87,7 +90,7 @@ func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.Trust
 		}
 	}
 	permanent := compileIPBlocks(policy.Permanent)
-	counts := &requestCounter{clients: make(map[string]*requestCounts)}
+	counts := &requestCounter{clients: make(map[string]*requestCounts), tokens: make(map[string]*requestCounts)}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ip := extractIP(r)
@@ -143,6 +146,22 @@ func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.Trust
 					writeSecurityBlocked(w, r)
 					return
 				}
+				if policy.TokenIdentity != nil {
+					if subject, ok := policy.TokenIdentity(r); ok && subject != "" {
+						if tokenFlood, newTokenFlood, _ := counts.addToken(subject, class, policy, time.Now()); tokenFlood {
+							if newTokenFlood {
+								if onTokenAlert != nil {
+									onTokenAlert()
+								}
+								if logs != nil {
+									logs.WriteSecurity("API token request flood detected", "")
+								}
+							}
+							writeRateLimitResponse(w, r, policy.Window)
+							return
+						}
+					}
+				}
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -167,6 +186,7 @@ func writeSecurityBlocked(w http.ResponseWriter, r *http.Request) {
 type requestCounter struct {
 	mu      sync.Mutex
 	clients map[string]*requestCounts
+	tokens  map[string]*requestCounts
 }
 
 func (c *requestCounter) add(ip string, class rateClass, policy AbusePolicy, now time.Time) (bool, bool, int) {
@@ -174,7 +194,7 @@ func (c *requestCounter) add(ip string, class rateClass, policy AbusePolicy, now
 	defer c.mu.Unlock()
 	state := c.clients[ip]
 	if state == nil {
-		state = &requestCounts{classes: make(map[rateClass][]time.Time)}
+		state = &requestCounts{classes: make(map[rateClass][]time.Time), floodedClasses: make(map[rateClass]bool)}
 		c.clients[ip] = state
 	}
 	cutoff := now.Add(-policy.Window)
@@ -193,9 +213,9 @@ func (c *requestCounter) add(ip string, class rateClass, policy AbusePolicy, now
 		}
 	}
 	classCount := len(state.classes[class])
-	limit := policy.Limits.bucketFor(class).Limit
+	limit := normalizedAbuseLimit(policy.Limits.bucketFor(class))
 	if limit < 1 {
-		limit = DefaultRateLimitConfig().bucketFor(class).Limit
+		limit = normalizedAbuseLimit(DefaultRateLimitConfig().bucketFor(class))
 	}
 	global := policy.Limits.Global.Limit
 	if global < 1 {
@@ -205,6 +225,47 @@ func (c *requestCounter) add(ip string, class rateClass, policy AbusePolicy, now
 	newFlood := flood && !state.flooded
 	state.flooded = flood
 	return flood, newFlood, max(classCount, len(state.total))
+}
+
+func (c *requestCounter) addToken(subject string, class rateClass, policy AbusePolicy, now time.Time) (bool, bool, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state := c.tokens[subject]
+	if state == nil {
+		state = &requestCounts{classes: make(map[rateClass][]time.Time), floodedClasses: make(map[rateClass]bool)}
+		c.tokens[subject] = state
+	}
+	cutoff := now.Add(-policy.Window)
+	for kind, times := range state.classes {
+		state.classes[kind] = retainRecent(times, cutoff)
+	}
+	state.classes[class] = append(state.classes[class], now)
+	state.last = now
+	if len(c.tokens) > 10000 {
+		for key, entry := range c.tokens {
+			if now.Sub(entry.last) > 10*time.Minute {
+				delete(c.tokens, key)
+			}
+		}
+	}
+	count := len(state.classes[class])
+	limit := normalizedAbuseLimit(policy.Limits.bucketFor(class))
+	if limit < 1 {
+		limit = normalizedAbuseLimit(DefaultRateLimitConfig().bucketFor(class))
+	}
+	flood := count > policy.Multiplier*limit
+	newFlood := flood && !state.floodedClasses[class]
+	state.floodedClasses[class] = flood
+	return flood, newFlood, count
+}
+
+func normalizedAbuseLimit(bucket RateLimitBucket) int {
+	limit := bucket.Limit
+	if limit < 1 {
+		return 0
+	}
+	windowSeconds := bucket.effectiveWindow().Seconds()
+	return int(math.Ceil(float64(limit*60) / windowSeconds))
 }
 
 func retainRecent(values []time.Time, cutoff time.Time) []time.Time {

@@ -112,8 +112,10 @@ func TestFormatUptime(t *testing.T) {
 		{59 * time.Second, "59s"},
 		{61 * time.Second, "1m"},
 		{90 * time.Minute, "1h 30m"},
-		{25 * time.Hour, "1d 1h 0m"},
-		{48*time.Hour + 15*time.Minute, "2d 0h 15m"},
+		{25 * time.Hour, "1d 1h"},
+		{48*time.Hour + 15*time.Minute, "2d 15m"},
+		{24 * time.Hour, "1d"},
+		{2 * time.Hour, "2h"},
 	}
 	for _, tt := range tests {
 		got := formatUptime(tt.d)
@@ -408,6 +410,7 @@ func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 	h := newTestHandler()
 	h.DegradedReasons = func() []string { return []string{"server_token_invalid"} }
 	response := h.buildHealthResponse()
+	response.Project.Name = "IPGaze"
 	if response.Status != statusDegraded {
 		t.Fatalf("status = %q, want degraded", response.Status)
 	}
@@ -421,7 +424,7 @@ func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 		t.Fatalf("API text omitted degraded reason: %s", apiText.Body.String())
 	}
 
-	page := healthzPageData(PageData{Lang: "en"}, response)
+	page := healthzPageData(PageData{Lang: "en"}, response, nil)
 	if len(page.DegradedReasons) != 1 || !strings.Contains(page.DegradedReasons[0], "operator token") {
 		t.Fatalf("localized degraded reasons = %#v", page.DegradedReasons)
 	}
@@ -437,8 +440,11 @@ func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 	if !strings.Contains(html.Body.String(), "operator token") {
 		t.Fatalf("HTML omitted localized degraded reason: %s", html.Body.String())
 	}
-	if !strings.Contains(html.Body.String(), "<title>Health Status</title>") || !strings.Contains(html.Body.String(), `<h1 class="page-title">Health Status</h1>`) {
-		t.Fatalf("HTML health title should use one complete translation: %s", html.Body.String())
+	if !strings.Contains(html.Body.String(), "<title>IPGaze - Health Status</title>") || !strings.Contains(html.Body.String(), `<h1 class="page-title">IPGaze</h1>`) {
+		t.Fatalf("HTML health page must use the project name and canonical title: %s", html.Body.String())
+	}
+	if !strings.Contains(html.Body.String(), "Degraded reasons") {
+		t.Fatalf("HTML omitted the degraded reasons heading: %s", html.Body.String())
 	}
 	for _, phrase := range []string{"Version and build information", "GeoIP is always active"} {
 		if !strings.Contains(html.Body.String(), phrase) {
@@ -613,36 +619,36 @@ func TestHealthzHandler_EmitsMaintenanceSelfHealingState(t *testing.T) {
 	if err := json.NewDecoder(w.Result().Body).Decode(&body); err != nil {
 		t.Fatalf("decode health response: %v", err)
 	}
-	if body.Status != "maintenance" || body.Maintenance == nil || !body.Maintenance.SelfHealing.Exhausted || body.Maintenance.SelfHealing.NextAttempt != nil {
+	if body.Status != "maintenance" || body.Maintenance == nil || body.Maintenance.Message != "Check database connectivity." || !body.Maintenance.SelfHealing.Exhausted || body.Maintenance.SelfHealing.NextAttempt != nil {
 		t.Fatalf("maintenance response = %+v, want exhausted self-healing state", body)
 	}
 }
 
-func TestFrontendHealthTextIncludesMaintenanceGuidance(t *testing.T) {
+func TestFrontendHealthTextShowsSafeMaintenanceSummary(t *testing.T) {
 	last := "2026-01-02T03:05:00Z"
 	health := model.HealthResponse{
 		Project: model.ProjectInfo{Name: "IPGaze", Tagline: "Lookup"},
 		Status:  "maintenance", Version: "1.2.3", Build: model.BuildInfo{Commit: "abc1234", Date: "2026-01-02T03:00:00Z"},
 		Uptime: "1m", Mode: "production", Timestamp: time.Date(2026, 1, 2, 3, 6, 0, 0, time.UTC),
-		Maintenance: &model.MaintenanceInfo{Reason: "database_connection", Message: "Verify database connectivity.", Since: "2026-01-02T03:04:05Z", SelfHealing: model.SelfHealingInfo{Enabled: true, Attempts: 1, LastAttempt: &last}},
+		Maintenance: &model.MaintenanceInfo{Reason: "database_connection", Message: "Open /var/lib/ipgaze/db/server.db and inspect private configuration.", Since: "2026-01-02T03:04:05Z", SelfHealing: model.SelfHealingInfo{Enabled: true, Attempts: 1, LastAttempt: &last}},
 	}
 	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
 	w := httptest.NewRecorder()
 	writeFrontendHealthText(req, w, health, http.StatusServiceUnavailable)
 	body := w.Body.String()
-	for _, want := range []string{"Maintenance", "Reason: Verify database connectivity.", "Recovery: Automatic recovery is retrying."} {
+	for _, want := range []string{"Maintenance: Maintenance in Progress", "Reason: Database connectivity", "Recovery: Automatic recovery is retrying."} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("frontend health text missing %q: %s", want, body)
 		}
 	}
 	checkedStart := strings.Index(body, "Last checked:")
-	maintenanceStart := strings.Index(body, "Maintenance\n")
+	maintenanceStart := strings.Index(body, "Maintenance:")
 	featuresStart := strings.Index(body, "\nFeatures\n")
 	if checkedStart < 0 || maintenanceStart <= checkedStart || featuresStart <= maintenanceStart {
 		t.Fatalf("maintenance guidance must follow Checked and precede Features: %s", body)
 	}
-	if strings.Contains(body[featuresStart:], "Reason:") || strings.Contains(body, "database_connection") {
-		t.Fatalf("maintenance details leaked into Features or exposed the internal reason: %s", body)
+	if strings.Contains(body[featuresStart:], "Reason:") || strings.Contains(body, "database_connection") || strings.Contains(body, "/var/lib/ipgaze/") {
+		t.Fatalf("maintenance details leaked into Features or exposed internal values: %s", body)
 	}
 }
 
@@ -686,6 +692,17 @@ func TestHealthzHandler_HTML(t *testing.T) {
 	if !strings.Contains(body, "<!DOCTYPE html>") {
 		t.Errorf("response body missing DOCTYPE: %q", body[:min(200, len(body))])
 	}
+	for _, heading := range []string{
+		`id="healthz-version-heading">Version and build information</h2>`,
+		`id="healthz-runtime-heading">Runtime</h2>`,
+		`id="healthz-features-heading">Features</h2>`,
+		`id="healthz-components-heading">Component Status</h2>`,
+		`id="healthz-statistics-heading">Server Statistics</h2>`,
+	} {
+		if !strings.Contains(body, heading) {
+			t.Errorf("health page is missing the spec heading %q", heading)
+		}
+	}
 	if !strings.Contains(body, `data-health-status="healthy"`) {
 		t.Errorf("response body missing machine health state")
 	}
@@ -713,6 +730,24 @@ func TestHealthzHandler_HTML(t *testing.T) {
 	}
 }
 
+func TestHealthzHandler_HTMLFallbackOmitsJavaScriptForTextBrowsers(t *testing.T) {
+	h := newTestHandler()
+	req := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("User-Agent", "Lynx/2.9.0")
+	w := httptest.NewRecorder()
+
+	h.HealthzHandler(w, req)
+
+	body := w.Body.String()
+	if strings.Contains(body, "<script") || strings.Contains(body, `id="toast-container"`) {
+		t.Fatalf("text-browser health page includes JavaScript assets: %s", body)
+	}
+	if !strings.Contains(body, `id="main-content"`) {
+		t.Fatalf("text-browser health page is missing its server-rendered content")
+	}
+}
+
 func TestHealthzHandler_HTMLMaintenanceUsesHumanValues(t *testing.T) {
 	h := newTestHandler()
 	h.ProjectName = "IPGaze"
@@ -722,7 +757,7 @@ func TestHealthzHandler_HTMLMaintenanceUsesHumanValues(t *testing.T) {
 	h.MaintenanceActive = func() bool { return true }
 	h.MaintenanceInfo = func() *model.MaintenanceInfo {
 		return &model.MaintenanceInfo{
-			Reason: "database_connection", Message: "Check database connectivity.", Since: "2026-01-02T03:04:05Z",
+			Reason: "database_connection", Message: "Open /var/lib/ipgaze/db/server.db and inspect private configuration.", Since: "2026-01-02T03:04:05Z",
 			SelfHealing: model.SelfHealingInfo{Enabled: true, Attempts: 1234},
 		}
 	}
@@ -732,8 +767,9 @@ func TestHealthzHandler_HTMLMaintenanceUsesHumanValues(t *testing.T) {
 	h.HealthzHandler(w, req)
 	body := w.Body.String()
 	for _, want := range []string{
+		"Maintenance in Progress",
 		"Database connectivity",
-		"January 02, 2026 at 03:04:05 UTC",
+		"January 01, 2026 at 22:04:05 EST",
 		`badge-debug">Debug</span>`,
 		"SQLite (Local)",
 		"GeoIP is always active",
@@ -743,7 +779,7 @@ func TestHealthzHandler_HTMLMaintenanceUsesHumanValues(t *testing.T) {
 			t.Errorf("health HTML missing human-readable value %q: %s", want, body)
 		}
 	}
-	if strings.Contains(body, "database_connection") || strings.Contains(body, "Cache fallback: false") {
+	if strings.Contains(body, "database_connection") || strings.Contains(body, "/var/lib/ipgaze/") || strings.Contains(body, "Cache fallback: false") {
 		t.Errorf("health HTML exposed a machine value: %s", body)
 	}
 	maintenanceStart := strings.Index(body, `id="healthz-maintenance-heading"`)
@@ -825,6 +861,29 @@ func TestHealthzHandler_PlainText(t *testing.T) {
 	lineEnd := strings.IndexByte(body[databaseStart:], '\n')
 	if lineEnd < 0 || !strings.Contains(body[databaseStart:databaseStart+lineEnd], "SQLite (local)") {
 		t.Errorf("database summary is not human-readable: %q", body)
+	}
+}
+
+func TestFrontendHealthTextFormatsFallbackFeaturesForPeople(t *testing.T) {
+	health := model.HealthResponse{
+		Project: model.ProjectInfo{Name: "IPGaze"}, Status: statusHealthy,
+		Features: model.FeaturesInfo{
+			GeoIP: "active", Cache: model.CacheInfo{Fallback: true},
+			Database: &model.DatabaseInfo{Fallback: false},
+		},
+		Checks: model.ChecksInfo{Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok"},
+	}
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	response := httptest.NewRecorder()
+	writeFrontendHealthText(request, response, health, http.StatusOK)
+	body := response.Body.String()
+	for _, want := range []string{"Cache fallback: Enabled", "Database fallback: Disabled"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("frontend health text missing human-readable feature %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "features.database.fallback:") || strings.Contains(body, "features.cache.fallback:") {
+		t.Errorf("frontend health text contains API dot notation: %s", body)
 	}
 }
 
@@ -916,6 +975,55 @@ func TestHealthzHandler_FrontendNegotiation(t *testing.T) {
 	}
 }
 
+func TestHealthzFrontendAndAPIJSONShareRefreshSnapshot(t *testing.T) {
+	h := newTestHandler()
+	var samples int64
+	h.Stats = func() (int64, int64, int) {
+		samples++
+		return samples, samples, int(samples)
+	}
+	requests := []struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		{path: "/server/healthz", handler: h.HealthzHandler},
+		{path: "/api/v1/server/healthz", handler: h.APIV1HealthzHandler},
+	}
+	responses := make([]map[string]any, 0, len(requests))
+	for _, request := range requests {
+		req := httptest.NewRequest(http.MethodGet, request.path, nil)
+		req.Header.Set("Accept", "application/json")
+		response := httptest.NewRecorder()
+		request.handler(response, req)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", request.path, response.Code)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode GET %s: %v", request.path, err)
+		}
+		responses = append(responses, body)
+	}
+	firstStats := responses[0]["stats"].(map[string]any)
+	secondStats := responses[1]["stats"].(map[string]any)
+	if firstStats["active_connections"] == secondStats["active_connections"] {
+		t.Fatalf("active_connections = %v for both requests; want per-response samples", firstStats["active_connections"])
+	}
+	delete(firstStats, "active_connections")
+	delete(secondStats, "active_connections")
+	first, err := json.Marshal(responses[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := json.Marshal(responses[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("frontend and API health snapshots differ:\nfrontend: %s\nAPI: %s", first, second)
+	}
+}
+
 // TestHealthzHandler_TextIncludesI2P verifies the human-readable frontend
 // text format renders I2P as one feature line (AI.md PART 13).
 func TestHealthzHandler_TextIncludesI2P(t *testing.T) {
@@ -978,11 +1086,11 @@ func TestHealthzFrontendFormatting(t *testing.T) {
 		Uptime: "2d 5h 30m",
 		Build:  model.BuildInfo{Date: "2024-01-10T10:00:00Z"},
 		Stats:  model.StatsInfo{RequestsTotal: 1234567},
-	})
+	}, nil)
 	if page.StatusClass != "status-warning" || page.StatusIcon != "🔄" || page.StatusMessageKey != "healthz.restart_required" {
 		t.Errorf("restart-required display = (%q, %q, %q)", page.StatusClass, page.StatusIcon, page.StatusMessageKey)
 	}
-	if page.UptimeText != "2 días 5 horas" || page.BuildDateText != "January 10, 2024 at 10:00:00 UTC" || page.RequestsTotalText != "1.234.567" {
+	if page.UptimeText != "2 días 5 horas" || page.BuildDateText != "10/01/2024 05:00:00 EST" || page.RequestsTotalText != "1.234.567" {
 		t.Errorf("human-readable health fields = (%q, %q, %q)", page.UptimeText, page.BuildDateText, page.RequestsTotalText)
 	}
 }

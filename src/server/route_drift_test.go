@@ -2,6 +2,7 @@ package server
 
 import (
 	"bufio"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -225,6 +226,41 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 		if item, ok := spec.Paths[route.Path]; ok && routeOperation(item, route.Method) != nil {
 			t.Errorf("IDEA.md page inventory route %s leaked into generated OpenAPI", key)
 		}
+	}
+}
+
+func TestCommittedAPISnapshotsMatchGenerators(t *testing.T) {
+	openAPIFile, err := os.ReadFile("../swagger/openapi.json")
+	if err != nil {
+		t.Fatalf("read committed OpenAPI snapshot: %v", err)
+	}
+	var committed swagger.OpenAPISpec
+	if err := json.Unmarshal(openAPIFile, &committed); err != nil {
+		t.Fatalf("decode committed OpenAPI snapshot: %v", err)
+	}
+	generated := swagger.GenerateSpec(swagger.SwaggerHandlerConfig{}, "https://example.com", "en")
+	generatedJSON, err := json.Marshal(generated)
+	if err != nil {
+		t.Fatalf("encode generated OpenAPI snapshot: %v", err)
+	}
+	committedJSON, err := json.Marshal(committed)
+	if err != nil {
+		t.Fatalf("encode committed OpenAPI snapshot: %v", err)
+	}
+	if string(generatedJSON) != string(committedJSON) {
+		t.Fatal("committed OpenAPI route and operation inventory differs from the generated full superset")
+	}
+
+	committedGraphQL, err := os.ReadFile("../graphql/schema.graphql")
+	if err != nil {
+		t.Fatalf("read committed GraphQL snapshot: %v", err)
+	}
+	generatedGraphQL, err := graphql.ExportSchemaSDL("en")
+	if err != nil {
+		t.Fatalf("generate GraphQL schema snapshot: %v", err)
+	}
+	if string(committedGraphQL) != generatedGraphQL {
+		t.Fatal("committed GraphQL schema snapshot differs from the generated query contract")
 	}
 }
 
@@ -665,6 +701,71 @@ func TestOptionalTemplateRouteUsesEnabledFeatureConditions(t *testing.T) {
 	srv.SpecialHandler = &handler.SpecialHandler{PGPPublicKeyPath: keyFile.Name()}
 	if optionalTemplateRoute("GET /.well-known/pgp-key.asc", srv, nil) {
 		t.Fatal("PGP route with an active key was treated as optional")
+	}
+}
+
+func TestFlagGatedRoutesCarryTheirMountConditions(t *testing.T) {
+	t.Setenv("DEBUG", "true")
+	cfg := config.DefaultConfig()
+	cfg.Server.Debug.RuntimeEndpoints = true
+	cfg.Server.Debug.Pprof = true
+	cfg.Server.Metrics.Enabled = true
+	cfg.Server.Metrics.Root.Enabled = true
+	cfg.ThirdParty.Maps.Enabled = true
+	cfg.ThirdParty.Maps.Proxy = true
+	srv := testServer()
+	srv.SetConfig(cfg)
+	srv.SetMetricsConfig(cfg.Server.Metrics)
+	srv.HealthzRootEnabled = true
+	srv.Handler()
+
+	conditions := map[string]string{
+		"GET /healthz":                       "healthz.root.enabled",
+		"GET /.well-known/pgp-key.asc":       "security report PGP keypair exists",
+		"GET /server/maps/tiles/{z}/{x}/{y}": "third_party.maps.enabled && third_party.maps.proxy",
+		"GET /api/v1/server/metrics":         "metrics.enabled",
+		"GET /metrics":                       "metrics.enabled && metrics.root.enabled",
+		"GET /debug/vars":                    "debug flag enabled && server.debug.runtime_endpoints",
+		"GET /debug/pprof":                   "debug flag enabled && server.debug.pprof",
+	}
+	registered := make(map[string]swagger.Route)
+	for _, route := range srv.RegisteredAPIRoutes() {
+		registered[routeKey(route.Method, route.Path)] = route
+	}
+	for key, want := range conditions {
+		route, ok := registered[key]
+		if !ok {
+			t.Errorf("conditional route %s was not registered", key)
+			continue
+		}
+		if route.MountedWhen != want {
+			t.Errorf("conditional route %s mountedWhen = %q, want %q", key, route.MountedWhen, want)
+		}
+	}
+	spec := swagger.GenerateSpec(swagger.SwaggerHandlerConfig{RegisteredRoutes: srv.RegisteredAPIRoutes}, "https://example.com", "en")
+	for _, path := range []string{"/metrics", "/api/metrics", "/api/v1/server/metrics", "/debug/vars", "/server/tor/status"} {
+		if _, ok := spec.Paths[path]; ok {
+			t.Errorf("INTERNAL route %s leaked into the OpenAPI spec", path)
+		}
+	}
+	for _, path := range []string{"/healthz", "/.well-known/pgp-key.asc", "/server/maps/tiles/{z}/{x}/{y}"} {
+		if _, ok := spec.Paths[path]; ok {
+			t.Errorf("PAGE route %s leaked into the OpenAPI spec", path)
+		}
+	}
+	for _, route := range srv.RegisteredAPIRoutes() {
+		if route.MountedWhen == "" || route.Kind != "api" || route.Internal || !route.Listed {
+			continue
+		}
+		item, ok := spec.Paths[route.Path]
+		if !ok {
+			t.Errorf("conditional API route %s is missing from the OpenAPI superset", route.Path)
+			continue
+		}
+		operation := routeOperation(item, route.Method)
+		if operation == nil || operation.MountedWhen != route.MountedWhen {
+			t.Errorf("OpenAPI operation %s %s mount condition = %#v, want %q", route.Method, route.Path, operation, route.MountedWhen)
+		}
 	}
 }
 

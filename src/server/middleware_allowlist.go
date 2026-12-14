@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
 
@@ -139,7 +140,7 @@ func ClientIPMiddleware(tr *netutil.TrustResolver) func(http.Handler) http.Handl
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tr != nil {
 				if netutil.IsTorRequest(r, tr) {
-					ctx := context.WithValue(r.Context(), ctxKeyTorRequest, true)
+					ctx := context.WithValue(i18n.WithTorTimeRequest(r.Context()), ctxKeyTorRequest, true)
 					ctx = context.WithValue(ctx, ctxKeyClientIdentifier, netutil.GetClientIdentifier(r, tr))
 					r = r.WithContext(ctx)
 				} else if identifier := netutil.GetClientIdentifier(r, tr); identifier != "" {

@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,6 +17,40 @@ import (
 )
 
 var replicaTestEncryptionKey = []byte("01234567890123456789012345678901")
+
+func TestMirrorValueForSQLitePreservesTextAndBinaryTypes(t *testing.T) {
+	text := mirrorValueForSQLite([]byte("owner-id"), "varchar")
+	if value, ok := text.(string); !ok || value != "owner-id" {
+		t.Fatalf("text mirror value = %#v, want string owner-id", text)
+	}
+	binary := mirrorValueForSQLite([]byte{0, 1, 255}, "varbinary")
+	if value, ok := binary.([]byte); !ok || len(value) != 3 || value[2] != 255 {
+		t.Fatalf("binary mirror value = %#v, want original bytes", binary)
+	}
+}
+
+func TestEquivalentJournalValueNormalizesRemoteTypes(t *testing.T) {
+	timestamp := time.Date(2026, time.December, 13, 12, 30, 45, 123456000, time.UTC)
+	encodedTimestamp, err := json.Marshal(timestamp)
+	if err != nil {
+		t.Fatal("marshal journal timestamp:", err)
+	}
+	var journalTimestamp any
+	if err := json.Unmarshal(encodedTimestamp, &journalTimestamp); err != nil {
+		t.Fatal("unmarshal journal timestamp:", err)
+	}
+	if !equivalentJournalValue(journalTimestamp, timestamp.In(time.FixedZone("UTC-5", -5*60*60))) {
+		t.Fatal("equivalent timestamp encodings were treated as a mirror conflict")
+	}
+
+	secret := []byte{0, 1, 2, 255}
+	if !equivalentJournalValue(base64.StdEncoding.EncodeToString(secret), secret) {
+		t.Fatal("JSON base64 and driver binary encodings were treated as a mirror conflict")
+	}
+	if equivalentJournalValue(base64.StdEncoding.EncodeToString(secret), []byte{0, 1, 2, 254}) {
+		t.Fatal("different binary values were treated as equal")
+	}
+}
 
 func TestDatabaseMirrorReportsDegradedUntilFullSyncCompletes(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))

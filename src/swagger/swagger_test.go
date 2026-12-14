@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/theme"
+	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/netutil"
 )
 
 func TestGenerateSpec_BasicShape(t *testing.T) {
@@ -26,6 +29,98 @@ func TestGenerateSpec_BasicShape(t *testing.T) {
 	}
 	if spec.Info.Title != "IPGaze API" {
 		t.Errorf("Info.Title = %q, want %q", spec.Info.Title, "IPGaze API")
+	}
+}
+
+func TestOperationIncludesMountedWhenExtension(t *testing.T) {
+	var registry Registry
+	registry.Add(Route{
+		Method:      http.MethodGet,
+		Path:        "/api/v1/optional",
+		OperationID: "optionalRead",
+		MountedWhen: "optional_feature.enabled",
+	})
+	operation := OperationForRoute(registry.Routes()[0], "en")
+	if operation == nil || operation.MountedWhen != "optional_feature.enabled" {
+		t.Fatalf("mounted condition = %#v, want optional_feature.enabled", operation)
+	}
+	encoded, err := json.Marshal(operation)
+	if err != nil {
+		t.Fatalf("marshal OpenAPI operation: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"x-mounted-when":"optional_feature.enabled"`) {
+		t.Fatalf("OpenAPI operation is missing x-mounted-when: %s", encoded)
+	}
+}
+
+func TestFilterEmbeddedSpecRemovesInactiveOperations(t *testing.T) {
+	operation := &Operation{
+		OperationID: "default", Summary: "snapshot summary", Description: "snapshot description",
+		MountedWhen: "snapshot.condition", Security: []map[string][]string{{"BearerAuth": {"read"}}},
+		Parameters:  []Parameter{{Name: "id", In: "path", Description: "snapshot parameter", Schema: &Schema{Type: "integer"}}},
+		RequestBody: &RequestBody{Description: "snapshot body", Required: true, Content: map[string]MediaType{"application/json": {Schema: &Schema{Type: "object"}}}},
+		Responses:   map[string]APIResponse{"200": {Description: "snapshot response", Content: map[string]MediaType{"application/json": {Schema: &Schema{Type: "object"}}}}},
+	}
+	snapshot := &OpenAPISpec{Paths: map[string]PathItem{
+		"/api/v1/default":  {Get: operation},
+		"/api/v1/optional": {Get: &Operation{OperationID: "optional", MountedWhen: "feature.enabled"}},
+	}}
+	localized := *operation
+	localized.Summary = "localized summary"
+	localized.Description = "localized description"
+	localized.MountedWhen = "localized.condition"
+	localized.Security = nil
+	localized.Parameters = []Parameter{{Name: "id", In: "path", Description: "localized parameter", Schema: &Schema{Type: "string"}}}
+	localized.RequestBody = &RequestBody{Description: "localized body", Content: map[string]MediaType{"text/plain": {Schema: &Schema{Type: "string"}}}}
+	localized.Responses = map[string]APIResponse{"200": {Description: "localized response", Content: map[string]MediaType{"text/plain": {Schema: &Schema{Type: "string"}}}}}
+	active := &OpenAPISpec{Paths: map[string]PathItem{
+		"/api/v1/default": {Get: &localized},
+	}}
+	served := filterEmbeddedSpec(snapshot, active)
+	servedOperation := served.Paths["/api/v1/default"].Get
+	if servedOperation == nil {
+		t.Fatal("default route was removed from served snapshot")
+	}
+	if servedOperation.Summary != "localized summary" || servedOperation.Description != "localized description" || servedOperation.Parameters[0].Description != "localized parameter" || servedOperation.Responses["200"].Description != "localized response" {
+		t.Fatalf("localized textual fields were not overlaid: %#v", servedOperation)
+	}
+	if servedOperation.MountedWhen != "snapshot.condition" || len(servedOperation.Security) != 1 || servedOperation.Parameters[0].Schema.Type != "integer" || servedOperation.RequestBody.Content["application/json"].Schema.Type != "object" || servedOperation.Responses["200"].Content["application/json"].Schema.Type != "object" {
+		t.Fatalf("runtime metadata replaced embedded operation structure: %#v", servedOperation)
+	}
+	if _, ok := served.Paths["/api/v1/optional"]; ok {
+		t.Fatal("operation for inactive optional route remained in served snapshot")
+	}
+}
+
+func TestServedSpecUsesEmbeddedSnapshotAndRequestMetadata(t *testing.T) {
+	cfg := SwaggerHandlerConfig{Version: "9.8.7"}
+	spec, err := ServedSpec(cfg, "https://api.example.test/base", "fr")
+	if err != nil {
+		t.Fatalf("ServedSpec returned error: %v", err)
+	}
+	if spec.Info.Version != cfg.Version {
+		t.Errorf("served version = %q, want %q", spec.Info.Version, cfg.Version)
+	}
+	if len(spec.Servers) != 1 || spec.Servers[0].URL != "https://api.example.test/base" {
+		t.Errorf("served servers = %#v, want request base URL", spec.Servers)
+	}
+	if spec.Info.Title != tr("fr", "swagger.info.title") {
+		t.Errorf("served title = %q, want French localized title", spec.Info.Title)
+	}
+	if _, ok := spec.Paths["/api/v1/server/healthz"]; !ok {
+		t.Error("default active health route missing from served snapshot")
+	}
+}
+
+func TestOpenAPISpecErrorUsesCanonicalJSONFormatting(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/swagger", nil)
+	response := httptest.NewRecorder()
+	writeOpenAPISpecError(response, request)
+	if response.Code != http.StatusInternalServerError || response.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("error response = %d %q, want 500 application/json", response.Code, response.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(response.Body.String(), "\n  \"ok\"") || !strings.HasSuffix(response.Body.String(), "\n") {
+		t.Fatalf("error JSON lacks 2-space indentation or trailing newline: %q", response.Body.String())
 	}
 }
 
@@ -141,6 +236,25 @@ func TestOpenAPIUsesRegisteredUnversionedAPIAliases(t *testing.T) {
 	for _, path := range []string{"/api/healthz", "/api/swagger", "/api/graphql", "/api/mcp", "/mcp"} {
 		if _, ok := spec.Paths[path]; !ok {
 			t.Errorf("registered API alias %q missing from OpenAPI", path)
+		}
+	}
+}
+
+func TestGraphQLGETOpenAPIContract(t *testing.T) {
+	spec := GenerateSpec(SwaggerHandlerConfig{}, "https://example.com", "en")
+	for _, path := range []string{"/api/graphql", "/api/v1/server/graphql"} {
+		operation := spec.Paths[path].Get
+		if operation == nil {
+			t.Fatalf("GraphQL GET operation missing for %s", path)
+		}
+		if operation.Responses["422"].Content["application/graphql-response+json"].Schema == nil {
+			t.Errorf("%s 422 response is missing its GraphQL response schema", path)
+		}
+		if operation.Responses["422"].Content["application/json"].Schema != nil {
+			t.Errorf("%s 422 response incorrectly documents application/json", path)
+		}
+		if len(operation.Parameters) != 3 || operation.Parameters[0].Name != "query" || !operation.Parameters[0].Required {
+			t.Errorf("%s query parameters = %#v, want required query and optional variables/operationName", path, operation.Parameters)
 		}
 	}
 }
@@ -492,12 +606,14 @@ func TestHandler_ServeSwaggerUI_InvalidThemeCookieDefaultsDark(t *testing.T) {
 }
 
 func TestHandler_BuildBaseURL_HTTP(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	netutil.ConfigureURLResolver(config.DefaultConfig())
 	cfg := SwaggerHandlerConfig{Version: "1.0.0"}
 	h := Handler(cfg)
 
 	req := httptest.NewRequest(http.MethodGet, "/server/docs/swagger", nil)
 	req.Header.Set("Accept", "application/json")
-	req.Host = "myhost:8080"
+	req.Host = "example.com:8080"
 	rec := httptest.NewRecorder()
 
 	h(rec, req)
@@ -509,12 +625,14 @@ func TestHandler_BuildBaseURL_HTTP(t *testing.T) {
 	if len(spec.Servers) == 0 {
 		t.Fatal("no servers in spec")
 	}
-	if spec.Servers[0].URL != "http://myhost:8080" {
-		t.Errorf("Server URL = %q, want %q", spec.Servers[0].URL, "http://myhost:8080")
+	if spec.Servers[0].URL != "http://example.com:8080" {
+		t.Errorf("Server URL = %q, want %q", spec.Servers[0].URL, "http://example.com:8080")
 	}
 }
 
 func TestHandler_BuildBaseURL_XForwardedProto(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	netutil.ConfigureURLResolver(config.DefaultConfig())
 	cfg := SwaggerHandlerConfig{Version: "1.0.0"}
 	h := Handler(cfg)
 
@@ -618,29 +736,29 @@ func TestGetTheme_InvalidCookie(t *testing.T) {
 
 func TestGetSwaggerThemeCSS_Dark(t *testing.T) {
 	css := getSwaggerThemeCSS("dark")
-	if !strings.Contains(css, "#282a36") {
-		t.Error("dark theme CSS missing expected background color #282a36")
+	if !strings.Contains(css, theme.ThemePaletteDark.Background) || !strings.Contains(css, "--swagger-background:") {
+		t.Error("dark theme CSS does not use the shared dark palette")
 	}
 }
 
 func TestGetSwaggerThemeCSS_Light(t *testing.T) {
 	css := getSwaggerThemeCSS("light")
-	if !strings.Contains(css, "#ffffff") {
-		t.Error("light theme CSS missing expected background color #ffffff")
+	if !strings.Contains(css, theme.ThemePaletteLight.Background) || !strings.Contains(css, "--swagger-background:") {
+		t.Error("light theme CSS does not use the shared light palette")
 	}
 }
 
 func TestGetSwaggerThemeCSS_AutoFollowsSystemPreference(t *testing.T) {
 	css := getSwaggerThemeCSS("auto")
-	if !strings.Contains(css, "@media (prefers-color-scheme: light)") || !strings.Contains(css, "#282a36") || !strings.Contains(css, "#ffffff") {
+	if !strings.Contains(css, "@media (prefers-color-scheme: light)") || !strings.Contains(css, theme.ThemePaletteDark.Background) || !strings.Contains(css, theme.ThemePaletteLight.Background) {
 		t.Error("auto theme should provide dark defaults and light system overrides")
 	}
 }
 
 func TestGetSwaggerThemeCSS_UnknownFallbackToDark(t *testing.T) {
 	css := getSwaggerThemeCSS("anything-else")
-	if !strings.Contains(css, "#282a36") {
-		t.Error("unknown theme should fall back to dark (#282a36)")
+	if !strings.Contains(css, theme.ThemePaletteDark.Background) {
+		t.Error("unknown theme should use the shared dark palette")
 	}
 }
 

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -1016,12 +1017,39 @@ func journalBaselineMatches(entry mirrorJournalEntry, info replicaTableInfo, rem
 
 func equivalentJournalValue(left, right any) bool {
 	if raw, ok := right.([]byte); ok {
+		if encoded, ok := left.(string); ok {
+			if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil && bytes.Equal(decoded, raw) {
+				return true
+			}
+			return encoded == string(raw)
+		}
 		right = string(raw)
 	}
 	if number, ok := left.(json.Number); ok {
 		return number.String() == fmt.Sprint(right)
 	}
+	if leftTime, ok := journalTime(left); ok {
+		if rightTime, ok := journalTime(right); ok {
+			return leftTime.Equal(rightTime)
+		}
+	}
 	return fmt.Sprint(left) == fmt.Sprint(right)
+}
+
+func journalTime(value any) (time.Time, bool) {
+	if timestamp, ok := value.(time.Time); ok {
+		return timestamp.UTC(), true
+	}
+	text, ok := value.(string)
+	if !ok {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05"} {
+		if timestamp, err := time.Parse(layout, text); err == nil {
+			return timestamp.UTC(), true
+		}
+	}
+	return time.Time{}, false
 }
 
 func applyJournalEntry(ctx context.Context, tx *sql.Tx, entry mirrorJournalEntry, info replicaTableInfo) error {
@@ -1170,6 +1198,7 @@ func deleteReplicaRowsTx(ctx context.Context, tx *sql.Tx, table string, primaryK
 
 type replicaTableInfo struct {
 	columns     []string
+	types       []string
 	primaryKeys []string
 	updatedAt   int
 }
@@ -1196,7 +1225,12 @@ func (r *databaseReplica) remoteTableInfo(ctx context.Context, table string) (in
 		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
 			return replicaTableInfo{}, err
 		}
+		lowerName := strings.ToLower(name)
+		if strings.HasPrefix(lowerName, "active_primary_") || strings.HasPrefix(lowerName, "active_linked_") {
+			continue
+		}
 		info.columns = append(info.columns, name)
+		info.types = append(info.types, kind)
 		if strings.EqualFold(name, "updated_at") {
 			info.updatedAt = len(info.columns) - 1
 		}
@@ -1221,7 +1255,7 @@ func (r *databaseReplica) remoteTableInfo(ctx context.Context, table string) (in
 }
 
 func (r *databaseReplica) readRemoteTable(ctx context.Context, table string, info replicaTableInfo, watermark string) (columns []string, result [][]any, retErr error) {
-	query := `SELECT * FROM ` + table
+	query := `SELECT ` + strings.Join(quoteSQLIdentifiers(info.columns), ",") + ` FROM ` + table
 	var args []any
 	if watermark != "" && info.updatedAt >= 0 {
 		query += ` WHERE updated_at >= ?`
@@ -1251,7 +1285,7 @@ func (r *databaseReplica) readRemoteTable(ctx context.Context, table string, inf
 		}
 		for i, value := range values {
 			if raw, ok := value.([]byte); ok {
-				values[i] = append([]byte(nil), raw...)
+				values[i] = mirrorValueForSQLite(raw, info.types[i])
 			}
 		}
 		result = append(result, values)
@@ -1260,6 +1294,14 @@ func (r *databaseReplica) readRemoteTable(ctx context.Context, table string, inf
 		return nil, nil, err
 	}
 	return columns, result, nil
+}
+
+func mirrorValueForSQLite(value []byte, databaseType string) any {
+	typeName := strings.ToLower(strings.TrimSpace(databaseType))
+	if strings.Contains(typeName, "blob") || strings.Contains(typeName, "binary") || typeName == "bytea" || typeName == "image" {
+		return append([]byte(nil), value...)
+	}
+	return string(value)
 }
 
 func (r *databaseReplica) staleCacheRows(ctx context.Context, table string, primaryKeys []string) ([][]any, error) {

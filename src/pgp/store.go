@@ -362,7 +362,7 @@ func ActiveRecord(db *dbstore.Store) (*Record, error) {
 	return scanRecord(row)
 }
 
-func scanRecord(row *sql.Row) (*Record, error) {
+func scanRecord(row interface{ Scan(...any) error }) (*Record, error) {
 	var (
 		id            int64
 		fingerprint   string

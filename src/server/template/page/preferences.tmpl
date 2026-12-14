@@ -5,6 +5,7 @@
   <h1 class="page-title">{{t .Lang "preferences.heading"}}</h1>
   <p class="page-lead">{{t .Lang "preferences.intro"}}</p>
 </header>
+{{if .PrivacySignalNotice}}<p class="alert alert-info" role="status">{{.PrivacySignalNotice}}</p>{{end}}
 <form method="POST" action="{{path "/server/preferences"}}">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="redirect" value="{{.CancelURL}}">
@@ -20,7 +21,7 @@
         <option value="auto"{{if eq .Theme "auto"}} selected{{end}}>{{t .Lang "theme.auto"}}</option>
       </select>
     </div>
-    <div class="form-group">
+    <div class="form-group" id="language">
       <label class="form-group-label" for="preferences-lang">{{t .Lang "preferences.current_lang_label"}}</label>
       <select id="preferences-lang" name="lang" class="input">
         <option value="auto"{{if $.LanguageAutomatic}} selected{{end}}>{{tf .Lang "preferences.language_automatic" "language" .DetectedLanguageNativeName}}</option>

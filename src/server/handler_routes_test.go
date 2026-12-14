@@ -73,17 +73,26 @@ func TestHeadMatchesRegisteredGetRoutesWithoutBodyOrCookieMutation(t *testing.T)
 			path = path[:start] + "route-check" + path[start+end+1:]
 		}
 		t.Run(path, func(t *testing.T) {
-			getResponse, err := http.Get(ts.URL + path)
+			getRequest, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _ = io.Copy(io.Discard, getResponse.Body)
+			getRequest.Header.Set("Accept-Encoding", "identity")
+			getResponse, err := http.DefaultClient.Do(getRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, readErr := io.Copy(io.Discard, getResponse.Body)
 			_ = getResponse.Body.Close()
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
 
 			headRequest, err := http.NewRequest(http.MethodHead, ts.URL+path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
+			headRequest.Header.Set("Accept-Encoding", "identity")
 			if path == "/server/preferences/tokens" {
 				headRequest.AddCookie(&http.Cookie{Name: serverhandler.OwnerTokenCookieName, Value: "invalid"})
 			}
@@ -102,9 +111,14 @@ func TestHeadMatchesRegisteredGetRoutesWithoutBodyOrCookieMutation(t *testing.T)
 			if headResponse.Header.Get("Content-Type") != getResponse.Header.Get("Content-Type") {
 				t.Errorf("HEAD content type = %q, GET content type = %q", headResponse.Header.Get("Content-Type"), getResponse.Header.Get("Content-Type"))
 			}
-			for _, header := range []string{"Cache-Control", "ETag", "Last-Modified", "Location", "Vary", "WWW-Authenticate", "Allow"} {
+			for _, header := range []string{"Cache-Control", "Content-Encoding", "ETag", "Last-Modified", "Location", "Vary", "WWW-Authenticate", "Allow"} {
 				if got, want := headResponse.Header.Values(header), getResponse.Header.Values(header); !equalStringSlices(got, want) {
 					t.Errorf("HEAD %s = %q, GET %s = %q", header, got, header, want)
+				}
+			}
+			if path != "/compat/ifconfig.me/all.json" {
+				if got, want := headResponse.Header.Values("Content-Length"), getResponse.Header.Values("Content-Length"); !equalStringSlices(got, want) {
+					t.Errorf("HEAD Content-Length = %q, GET Content-Length = %q", got, want)
 				}
 			}
 			if len(body) != 0 {
@@ -112,6 +126,65 @@ func TestHeadMatchesRegisteredGetRoutesWithoutBodyOrCookieMutation(t *testing.T)
 			}
 			if cookies := headResponse.Header.Values("Set-Cookie"); len(cookies) != 0 {
 				t.Errorf("HEAD mutated cookies: %v", cookies)
+			}
+		})
+	}
+}
+
+func TestHeadPreferenceImportsNeverWriteCookies(t *testing.T) {
+	log.SetOutput(io.Discard)
+	srv := testServer()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	consent := &http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)}
+	for _, path := range []string{
+		"/server/preferences/sync/import?theme=dark&lang=fr&ipgaze_pref_widget=city",
+		"/api/v1/server/preferences/sync/import?theme=dark&lang=fr&ipgaze_pref_widget=city",
+	} {
+		t.Run(path, func(t *testing.T) {
+			getRequest, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			getRequest.AddCookie(consent)
+			getResponse, err := client.Do(getRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, getResponse.Body)
+			_ = getResponse.Body.Close()
+			if len(getResponse.Header.Values("Set-Cookie")) == 0 {
+				t.Fatal("consented GET did not produce expected imported preference cookies")
+			}
+
+			headRequest, err := http.NewRequest(http.MethodHead, ts.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			headRequest.AddCookie(consent)
+			headResponse, err := client.Do(headRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, readErr := io.ReadAll(headResponse.Body)
+			_ = headResponse.Body.Close()
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if headResponse.StatusCode != getResponse.StatusCode {
+				t.Errorf("HEAD status = %d, GET status = %d", headResponse.StatusCode, getResponse.StatusCode)
+			}
+			for _, header := range []string{"Cache-Control", "Content-Type", "Location", "Vary"} {
+				if got, want := headResponse.Header.Values(header), getResponse.Header.Values(header); !equalStringSlices(got, want) {
+					t.Errorf("HEAD %s = %q, GET %s = %q", header, got, header, want)
+				}
+			}
+			if len(body) != 0 {
+				t.Errorf("HEAD returned %d body bytes", len(body))
+			}
+			if cookies := headResponse.Header.Values("Set-Cookie"); len(cookies) != 0 {
+				t.Errorf("consented HEAD wrote preference cookies: %v", cookies)
 			}
 		})
 	}
@@ -279,6 +352,61 @@ func TestAPIV1IPHandler(t *testing.T) {
 	}
 	if !strings.Contains(out, "127.0.0.1") {
 		t.Errorf("response missing IP: %s", out)
+	}
+}
+
+func TestAPICachePoliciesSeparateRequestStateFromPublicVersion(t *testing.T) {
+	server := testServer()
+	server.config = config.DefaultConfig()
+	server.config.Server.APIVersion = "v2"
+	handler := server.Handler()
+	tests := []struct {
+		path string
+		want string
+	}{
+		{path: "/api/v2/ip", want: "private, no-store"},
+		{path: "/api/v2/version", want: "public, max-age=60"},
+	}
+	for _, test := range tests {
+		t.Run(test.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Header.Set("User-Agent", "ipgaze-cli/1.0")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if got := response.Header().Get("Cache-Control"); got != test.want {
+				t.Errorf("Cache-Control = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestStaticAssetStampControlsCacheHeaders(t *testing.T) {
+	server := testServer()
+	handler := server.Handler()
+	tests := []struct {
+		name  string
+		stamp string
+		cache string
+		etag  string
+	}{
+		{name: "matching", stamp: server.AssetStamp(), cache: "public, max-age=31536000, immutable"},
+		{name: "mismatched", stamp: "old-build", cache: "no-cache", etag: `"` + server.AssetStamp() + `"`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/static/css/common.css?v="+test.stamp, nil)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", response.Code)
+			}
+			if got := response.Header().Get("Cache-Control"); got != test.cache {
+				t.Errorf("Cache-Control = %q, want %q", got, test.cache)
+			}
+			if got := response.Header().Get("ETag"); got != test.etag {
+				t.Errorf("ETag = %q, want %q", got, test.etag)
+			}
+		})
 	}
 }
 
@@ -528,6 +656,36 @@ func TestAutodiscoverOmitsInvalidCLIMinVersion(t *testing.T) {
 	}
 }
 
+func TestReportsHandlerAcceptsEverySpecRouteAndMediaType(t *testing.T) {
+	server := testServer()
+	cases := []struct {
+		name      string
+		mediaType string
+		body      string
+	}{
+		{"csp legacy", "application/csp-report", `{"csp-report":{"blocked-uri":"inline","violated-directive":"script-src"}}`},
+		{"csp modern", "application/reports+json", `[{"type":"csp-violation","body":{"blockedURL":"inline","effectiveDirective":"script-src"}}]`},
+		{"nel", "application/reports+json", `[{"type":"network-error","body":{}}]`},
+		{"default", "application/reports+json", `[{"type":"deprecation","body":{}}]`},
+		{"deprecation", "application/reports+json", `[{"type":"deprecation","body":{}}]`},
+		{"intervention", "application/reports+json", `[{"type":"intervention","body":{}}]`},
+		{"crash", "application/reports+json", `[{"type":"crash","body":{}}]`},
+		{"error", "application/json", `{"type":"error","message":"script error"}`},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			route := strings.Fields(test.name)[0]
+			request := httptest.NewRequest(http.MethodPost, "/api/v1/server/reports/"+route, strings.NewReader(test.body))
+			request.Header.Set("Content-Type", test.mediaType)
+			response := httptest.NewRecorder()
+			server.reportsHandler(route)(response, request)
+			if response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+				t.Fatalf("report response = %d %q, want empty 204", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestReportsHandler(t *testing.T) {
 	log.SetOutput(io.Discard)
 	ts := httptest.NewServer(testServer().Handler())
@@ -754,6 +912,31 @@ func TestDefaultHandler(t *testing.T) {
 	}
 }
 
+func TestDefaultHandlerTextBrowserGetsNoJavaScriptHTML(t *testing.T) {
+	app := testServer()
+	app.SetConfig(config.DefaultConfig())
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
+	req.RemoteAddr = "198.51.100.10:12345"
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("User-Agent", "Lynx/2.9.0")
+	response := httptest.NewRecorder()
+	app.Handler().ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.Code)
+	}
+	page := response.Body.String()
+	for _, forbidden := range []string{"<script", "<noscript", "data-js-landing-widget", "data-js-controls"} {
+		if strings.Contains(page, forbidden) {
+			t.Errorf("text-browser homepage contains %q", forbidden)
+		}
+	}
+	for _, required := range []string{`<form class="search-form search-form--lead"`, `<a href="/json">/json</a>`} {
+		if !strings.Contains(page, required) {
+			t.Errorf("text-browser homepage is missing server-rendered feature %q", required)
+		}
+	}
+}
+
 func TestDefaultHandlerDoesNotContactClearnetMapOnOverlayHost(t *testing.T) {
 	srv := testServer()
 	srv.SetConfig(config.DefaultConfig())
@@ -774,6 +957,7 @@ func TestDefaultHandlerDoesNotContactClearnetMapOnOverlayHost(t *testing.T) {
 }
 
 func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	log.SetOutput(io.Discard)
 	srv := testServer()
 	cfg := config.DefaultConfig()
@@ -807,7 +991,7 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 		"<p class=\"page-lead\">Check your public IP address and explore the network details available for it.</p>",
 		"<h1 class=\"page-title\">Example IP Service — your public IP</h1>",
 		`<img class="site-brand-logo" src="/branding/logo?size=200" srcset="/branding/logo?size=50 50w, /branding/logo?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="Example IP Service">`,
-		`<pre class="code-content" tabindex="0"><code id="command">curl -q -LSsf -4 &#39;` + ts.URL + `&#39;</code></pre>`,
+		`<pre class="code-content" tabindex="0"><code id="command">curl -q -LSsf -4 &#39;http://example.com`,
 		`<a class="nav-link" href="/server/terms">Terms of Service</a>`,
 		`<a class="nav-link" href="/server/docs/swagger">API Documentation</a>`,
 	} {
@@ -826,18 +1010,21 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 }
 
 func TestHomepageCommandRejectsMalformedRequestHost(t *testing.T) {
-	t.Setenv("DOMAIN", "example.test")
+	t.Setenv("DOMAIN", "example.com")
 	srv := testServer()
+	srv.SetConfig(config.DefaultConfig())
 	srv.Handler()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.Host = "example.test'$(touch injected)"
+	req.Host = "example.com'$(touch injected)"
 	response := httptest.NewRecorder()
 	if appErr := srv.DefaultHandler(response, req); appErr != nil {
 		t.Fatalf("homepage handler returned an error: %v", appErr)
 	}
-	command := "curl -q -LSsf -4 " + shellQuote("http://example.test")
-	if want := html.EscapeString(command); !strings.Contains(response.Body.String(), want) {
-		t.Fatalf("homepage command output does not contain shell-quoted %q", want)
+	if want := html.EscapeString("'http://example.com"); !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("homepage command output does not contain configured, shell-quoted host %q", want)
+	}
+	if strings.Contains(response.Body.String(), "touch injected") {
+		t.Fatal("homepage command included shell syntax from the malformed Host header")
 	}
 }
 
@@ -965,29 +1152,52 @@ func TestIPLookupOrNotFound(t *testing.T) {
 
 	// echoip-compatible: /{ip}/json returns full JSON
 	t.Run("IPv4 /json suffix returns JSON", func(t *testing.T) {
-		out, status, err := httpGet(ts.URL+"/1.2.3.4/json", jsonMediaType, "")
+		out, status, headers, err := httpGetWithHeaders(ts.URL+"/1.2.3.4/json", jsonMediaType, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if status != http.StatusOK {
 			t.Errorf("status = %d, want 200\nbody: %s", status, out)
 		}
-		if !strings.Contains(out, `"ip"`) {
-			t.Errorf("response missing ip field: %s", out)
+		if got := headers.Get("Content-Type"); got != jsonMediaType {
+			t.Errorf("Content-Type = %q, want %q", got, jsonMediaType)
+		}
+		want := "{\n" +
+			`  "ip": "1.2.3.4",` + "\n" +
+			`  "ip_decimal": 16909060,` + "\n" +
+			`  "country": "Elbonia",` + "\n" +
+			`  "country_iso": "EB",` + "\n" +
+			`  "country_eu": false,` + "\n" +
+			`  "region_name": "North Elbonia",` + "\n" +
+			`  "region_code": "1234",` + "\n" +
+			`  "metro_code": 1234,` + "\n" +
+			`  "zip_code": "1234",` + "\n" +
+			`  "city": "Bornyasherk",` + "\n" +
+			`  "latitude": 63.416667,` + "\n" +
+			`  "longitude": 10.416667,` + "\n" +
+			`  "time_zone": "Europe/Bornyasherk",` + "\n" +
+			`  "asn": "AS59795",` + "\n" +
+			`  "asn_org": "Hosting4Real",` + "\n" +
+			`  "hostname": "localhost"` + "\n}\n"
+		if out != want {
+			t.Errorf("response body = %q, want echoip JSON fixture %q", out, want)
 		}
 	})
 
 	// echoip-compatible: /{ip}/{field} returns specific field as plain text
 	t.Run("IPv4 /ip field returns IP as text", func(t *testing.T) {
-		out, status, err := httpGet(ts.URL+"/1.2.3.4/ip", "", "curl/1.0")
+		out, status, headers, err := httpGetWithHeaders(ts.URL+"/1.2.3.4/ip", "", "curl/1.0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if status != http.StatusOK {
 			t.Errorf("status = %d, want 200\nbody: %s", status, out)
 		}
-		if !strings.Contains(out, "1.2.3.4") {
-			t.Errorf("expected 1.2.3.4 in response, got: %s", out)
+		if got := headers.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+			t.Errorf("Content-Type = %q, want text/plain; charset=utf-8", got)
+		}
+		if out != "1.2.3.4\n" {
+			t.Errorf("response body = %q, want echoip text fixture %q", out, "1.2.3.4\n")
 		}
 	})
 
@@ -1000,6 +1210,27 @@ func TestIPLookupOrNotFound(t *testing.T) {
 			t.Error("expected non-200 for unknown field")
 		}
 	})
+}
+
+func httpGetWithHeaders(rawURL, acceptMediaType, userAgent string) (string, int, http.Header, error) {
+	request, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	if acceptMediaType != "" {
+		request.Header.Set("Accept", acceptMediaType)
+	}
+	request.Header.Set("User-Agent", userAgent)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return "", 0, response.Header, err
+	}
+	return string(body), response.StatusCode, response.Header, nil
 }
 
 func TestRootHandlerJSONAccept(t *testing.T) {
@@ -1038,11 +1269,13 @@ func TestMiddlewareContextHelpers(t *testing.T) {
 
 	t.Run("RequestIDMiddleware sets ID in context and header", func(t *testing.T) {
 		var capturedID string
-		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var forwardedID string
+		handler := RequestIDMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			forwardedID = r.Header.Get("X-Request-ID")
 			capturedID = RequestIDFromContext(r.Context())
-		})
-		handler := RequestIDMiddleware(next)
+		}))
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-Request-ID", "not-a-uuid")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if capturedID == "" {
@@ -1050,6 +1283,51 @@ func TestMiddlewareContextHelpers(t *testing.T) {
 		}
 		if rec.Header().Get("X-Request-ID") == "" {
 			t.Error("expected X-Request-ID header to be set")
+		}
+		if forwardedID != rec.Header().Get("X-Request-ID") {
+			t.Errorf("request header ID = %q, response header ID = %q", forwardedID, rec.Header().Get("X-Request-ID"))
+		}
+	})
+
+	t.Run("RequestIDMiddleware accepts valid aliases and replaces invalid IDs", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			headers    map[string]string
+			want       string
+			wantSource bool
+		}{
+			{name: "request ID precedence", headers: map[string]string{"X-Request-ID": "550e8400-e29b-41d4-a716-446655440000", "X-Correlation-ID": "550e8400-e29b-41d4-a716-446655440001"}, want: "550e8400-e29b-41d4-a716-446655440000", wantSource: true},
+			{name: "correlation alias", headers: map[string]string{"X-Correlation-ID": "550e8400-e29b-41d4-a716-446655440001"}, want: "550e8400-e29b-41d4-a716-446655440001", wantSource: true},
+			{name: "trace alias", headers: map[string]string{"X-Trace-ID": "550e8400-e29b-41d4-a716-446655440002"}, want: "550e8400-e29b-41d4-a716-446655440002", wantSource: true},
+			{name: "invalid ID replaced", headers: map[string]string{"X-Request-ID": "not-a-uuid"}},
+			{name: "non-v4 UUID replaced", headers: map[string]string{"X-Request-ID": "550e8400-e29b-11d4-a716-446655440000"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var captured, forwarded string
+				handler := RequestIDMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					captured = RequestIDFromContext(r.Context())
+					forwarded = r.Header.Get("X-Request-ID")
+				}))
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				for name, value := range tc.headers {
+					req.Header.Set(name, value)
+				}
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if captured != rec.Header().Get("X-Request-ID") {
+					t.Fatalf("context ID %q differs from response ID %q", captured, rec.Header().Get("X-Request-ID"))
+				}
+				if forwarded != captured {
+					t.Errorf("request header ID = %q, want canonical ID %q", forwarded, captured)
+				}
+				if tc.wantSource && captured != tc.want {
+					t.Errorf("request ID = %q, want %q", captured, tc.want)
+				}
+				if !tc.wantSource && !isUUIDv4(captured) {
+					t.Errorf("replacement ID %q is not UUID v4", captured)
+				}
+			})
 		}
 	})
 

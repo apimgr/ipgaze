@@ -2,6 +2,7 @@ package run
 
 import (
 	"flag"
+	"fmt"
 	"strings"
 
 	"github.com/apimgr/ipgaze/src/config"
@@ -41,7 +42,6 @@ var (
 	showStatus       *bool
 	showHelp         *bool
 	debugMode        *bool
-	i2pEnabledFlag   *bool
 	daemonMode       *bool
 	colorMode        *string
 	langFlag         *string
@@ -71,17 +71,94 @@ func RegisterFlags(flags *flag.FlagSet) {
 	showStatus = flags.Bool("status", false, "Check server status (for health checks)")
 	showHelp = flags.Bool("help", false, "Show help")
 	debugMode = flags.Bool("debug", false, "Enable debug mode")
-	i2pEnabledFlag = flags.Bool("i2p", false, "Enable the optional I2P eepsite")
 	daemonMode = flags.Bool("daemon", false, "Run as daemon (detach from terminal)")
 	colorMode = flags.String("color", "auto", "Color output: auto, on, off (any truthy/falsey value)")
 	langFlag = flags.String("lang", "", "Language for output (default: auto-detect from LANG env)")
 	serviceCmd = flags.String("service", "", "Service commands: start, stop, restart, reload, --install, --uninstall, --disable, --help")
 	maintenanceCmd = flags.String("maintenance", "", "Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor")
-	includeSSLFlag = flags.Bool("include-ssl", false, "Include SSL/TLS private keys in backup (default: excluded)")
-	includeDataFlag = flags.Bool("include-data", false, "Include full data directory in backup (default: excluded)")
+	includeSSLFlag = new(bool)
+	includeDataFlag = new(bool)
 	shellCmd = flags.String("shell", "", "Shell integration: completions, init, --help")
 	modeFlag = flags.String("mode", "", "Application mode: production, development, debug")
 	updateCmd = flags.String("update", "", "Update commands: check, yes, branch {stable|beta|devel}")
+}
+
+// ExtractMaintenanceBackupModifiers removes backup-only modifiers before the
+// root flag parser sees them, so they do not become top-level server flags.
+func ExtractMaintenanceBackupModifiers(args []string) ([]string, error) {
+	if includeSSLFlag == nil {
+		includeSSLFlag = new(bool)
+	}
+	if includeDataFlag == nil {
+		includeDataFlag = new(bool)
+	}
+	maintenanceValueIndex := -1
+	maintenanceCommand := ""
+	for index, arg := range args {
+		if arg == "--maintenance" || arg == "-maintenance" {
+			maintenanceValueIndex = index + 1
+			if index+1 < len(args) {
+				maintenanceCommand = args[index+1]
+			}
+			continue
+		}
+		value, ok := strings.CutPrefix(arg, "--maintenance=")
+		if !ok {
+			value, ok = strings.CutPrefix(arg, "-maintenance=")
+		}
+		if ok {
+			maintenanceValueIndex = index
+			maintenanceCommand = value
+		}
+	}
+	backupTest := false
+	if maintenanceCommand == "backup" {
+		firstArgumentIndex := maintenanceValueIndex + 1
+		if args[maintenanceValueIndex] == "--maintenance" || args[maintenanceValueIndex] == "-maintenance" {
+			firstArgumentIndex++
+		}
+		for firstArgumentIndex < len(args) {
+			arg := args[firstArgumentIndex]
+			if arg == "--include-ssl" || arg == "--include-data" {
+				firstArgumentIndex++
+				continue
+			}
+			if strings.HasPrefix(arg, "-") {
+				flagName, _, hasValue := strings.Cut(arg, "=")
+				if hasValue {
+					firstArgumentIndex++
+					continue
+				}
+				switch flagName {
+				case "-address", "-baseurl", "-backup", "-cache", "-color", "-config", "-data", "-lang", "-log", "-maintenance", "-mode", "-pid", "-port", "-service", "-shell", "-update", "--address", "--baseurl", "--backup", "--cache", "--color", "--config", "--data", "--lang", "--log", "--maintenance", "--mode", "--pid", "--port", "--service", "--shell", "--update":
+					firstArgumentIndex += 2
+				default:
+					firstArgumentIndex++
+				}
+				continue
+			}
+			backupTest = arg == "test"
+			break
+		}
+	}
+
+	filtered := make([]string, 0, len(args))
+	for index, arg := range args {
+		switch arg {
+		case "--include-ssl", "--include-data":
+			if maintenanceCommand != "backup" || backupTest || index <= maintenanceValueIndex {
+				return nil, fmt.Errorf("%s is only valid with --maintenance backup", arg)
+			}
+			if arg == "--include-ssl" {
+				*includeSSLFlag = true
+			} else {
+				*includeDataFlag = true
+			}
+		default:
+			filtered = append(filtered, arg)
+		}
+	}
+	return filtered, nil
 }
 
 // RewriteBareUpdateArgs makes a bare --update equivalent to --update yes.

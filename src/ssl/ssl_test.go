@@ -522,6 +522,37 @@ func TestGetHTTPHandler_NilCertManager(t *testing.T) {
 	}
 }
 
+func TestGetHTTPHandlerKeepsACMEChallengeOnHTTPAndRedirectsOtherRequests(t *testing.T) {
+	m := NewSSLManager(SSLManagerConfig{})
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	redirectCalls := 0
+	h := m.GetHTTPHandler(fallback, func(w http.ResponseWriter, _ *http.Request) bool {
+		redirectCalls++
+		w.Header().Set("Location", "https://example.test/path")
+		w.WriteHeader(http.StatusPermanentRedirect)
+		return true
+	})
+
+	challenge := httptest.NewRequest(http.MethodGet, "/.well-known/acme-challenge/token", nil)
+	challengeResponse := httptest.NewRecorder()
+	h.ServeHTTP(challengeResponse, challenge)
+	if challengeResponse.Code != http.StatusNotFound {
+		t.Fatalf("ACME challenge fallback status = %d, want 404", challengeResponse.Code)
+	}
+	if redirectCalls != 0 {
+		t.Fatal("ACME challenge path was sent to the HTTPS redirect")
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/path", nil)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, request)
+	if response.Code != http.StatusPermanentRedirect || redirectCalls != 1 {
+		t.Fatalf("normal request status/callback count = %d/%d, want 308/1", response.Code, redirectCalls)
+	}
+}
+
 func TestGetHTTPHandler_WithCertManager(t *testing.T) {
 	dir := tempDir(t)
 

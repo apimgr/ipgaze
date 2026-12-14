@@ -20,7 +20,9 @@ func TestUpdateCheckStateUpsertsSuccessfulResult(t *testing.T) {
 	if err := SaveUpdateCheckState(context.Background(), store, second); err != nil {
 		t.Fatalf("SaveUpdateCheckState(second): %v", err)
 	}
-	got, err := LoadUpdateCheckState(context.Background(), store.Read(context.Background()))
+	got, err := LoadUpdateCheckState(context.Background(), func(ctx context.Context, query string, args ...any) RowScanner {
+		return store.Read(ctx).QueryRowContext(ctx, query, args...)
+	})
 	if err != nil {
 		t.Fatalf("LoadUpdateCheckState(): %v", err)
 	}

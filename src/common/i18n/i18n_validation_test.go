@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -14,6 +15,8 @@ var (
 	templateTranslationKeyPattern = regexp.MustCompile(`\{\{\s*t(?:f|p)?\s+[^\n]*?"([a-z0-9_]+(?:\.[a-z0-9_]+)+)"`)
 	goTranslationKeyPattern       = regexp.MustCompile(`i18n\.Translate(?:Format|Plural)?\([^,]+,\s*"([a-z0-9_]+(?:\.[a-z0-9_]+)+)"`)
 	jsTranslationKeyPattern       = regexp.MustCompile(`(?:i18n\.)?(?:translate|t)\(\s*["']([a-z0-9_]+(?:\.[a-z0-9_]+)+)["']`)
+	jsDatasetKeyPattern           = regexp.MustCompile(`i18nStr\(\s*["']([a-zA-Z][a-zA-Z0-9]*)["']`)
+	templateDatasetKeyPattern     = regexp.MustCompile(`data-i18n-([a-z0-9-]+)\s*=`)
 )
 
 func TestReferencedTranslationKeysExistInEnglish(t *testing.T) {
@@ -37,6 +40,8 @@ func TestReferencedTranslationKeysExistInEnglish(t *testing.T) {
 		".js":   jsTranslationKeyPattern,
 	}
 	var missing []string
+	javascriptDataKeys := make(map[string]struct{})
+	templateDataKeys := make(map[string]struct{})
 	err = filepath.WalkDir(filepath.Join(root, "src"), func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -55,6 +60,16 @@ func TestReferencedTranslationKeysExistInEnglish(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if filepath.Ext(path) == ".tmpl" {
+			for _, match := range templateDatasetKeyPattern.FindAllSubmatch(content, -1) {
+				templateDataKeys[string(match[1])] = struct{}{}
+			}
+		}
+		if filepath.Ext(path) == ".js" {
+			for _, match := range jsDatasetKeyPattern.FindAllSubmatch(content, -1) {
+				javascriptDataKeys[camelKeyToKebab(string(match[1]))] = struct{}{}
+			}
+		}
 		for _, match := range pattern.FindAllSubmatch(content, -1) {
 			key := string(match[1])
 			if strings.HasSuffix(key, "_") {
@@ -72,6 +87,31 @@ func TestReferencedTranslationKeysExistInEnglish(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("English locale is missing referenced translation keys:\n%s", strings.Join(missing, "\n"))
 	}
+	var missingDataset []string
+	for key := range javascriptDataKeys {
+		if _, ok := templateDataKeys[strings.TrimPrefix(key, "i18n-")]; !ok {
+			missingDataset = append(missingDataset, key)
+		}
+	}
+	if len(missingDataset) > 0 {
+		sort.Strings(missingDataset)
+		t.Errorf("JavaScript i18nStr keys are missing data-i18n attributes: %s", strings.Join(missingDataset, ", "))
+	}
+}
+
+func camelKeyToKebab(value string) string {
+	var builder strings.Builder
+	for index, current := range value {
+		if current >= 'A' && current <= 'Z' {
+			if index > 0 {
+				builder.WriteByte('-')
+			}
+			builder.WriteRune(current + ('a' - 'A'))
+			continue
+		}
+		builder.WriteRune(current)
+	}
+	return builder.String()
 }
 
 func TestValidatePluralCategoryKeys(t *testing.T) {

@@ -5,8 +5,8 @@
   <h1 class="page-title">{{t .Lang "terms.title"}}</h1>
   <p class="page-lead">{{t .Lang "terms.acceptance_body"}}</p>
 </header>
-{{if index .OperatorContents "terms"}}
-{{index .OperatorContents "terms"}}
+{{if operatorHTML "terms"}}
+{{operatorHTML "terms"}}
 {{else}}
 <p>{{t .Lang "privacy.last_updated"}} {{.BuildDate}}</p>
 <section class="section-card" aria-labelledby="terms-section-1">

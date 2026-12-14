@@ -43,8 +43,8 @@ data-sale opt-out from `/server/preferences`. The separate
 link/code. Reset clears site cookies and browser storage while preserving
 security credentials.
 
-Manage owner tokens at [Preferences → Tokens](https://ifcfg.us/server/preferences/tokens); token actions require
-the primary owner credential. The [MCP setup guide](https://ifcfg.us/server/help/mcp)
+Manage owner tokens at Preferences → Tokens (`/server/preferences/tokens`); token actions require
+the primary owner credential. The MCP setup guide (`/server/help/mcp`)
 explains how to create a linked token for each client and connect it to the
 Streamable HTTP endpoint.
 
@@ -65,8 +65,8 @@ Streamable HTTP endpoint.
 - [Official site](https://ifcfg.us)
 - [Repository](https://github.com/apimgr/ipgaze)
 - [Releases](https://github.com/apimgr/ipgaze/releases)
-- [Swagger UI](https://ifcfg.us/server/docs/swagger)
-- [GraphQL UI](https://ifcfg.us/server/docs/graphql)
+- Swagger UI (`/server/docs/swagger`)
+- GraphQL UI (`/server/docs/graphql`)
 - [ReadTheDocs](https://apimgr-ipgaze.readthedocs.io)
 
 ## License

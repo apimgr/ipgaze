@@ -26,7 +26,12 @@ func GoVersion() string {
 // UserAgent returns the standard User-Agent string for the CLI client.
 // Format: ipgaze-cli/{version} (go/{go_version}; {os}/{arch})
 func UserAgent() string {
-	return "ipgaze-cli/" + Version + " (go/" + runtime.Version() + "; " + runtime.GOOS + "/" + runtime.GOARCH + ")"
+	return "ipgaze-cli/" + Version
+}
+
+// ServerUserAgent returns the standard User-Agent string for the server binary.
+func ServerUserAgent() string {
+	return "ipgaze/" + Version
 }
 
 // IsRelease returns true if this is a proper release build (not dev/unknown).

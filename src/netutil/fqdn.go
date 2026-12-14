@@ -3,11 +3,9 @@ package netutil
 import (
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"strings"
 
-	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -27,7 +25,7 @@ func ResolveStartupFQDN() (string, bool) {
 
 func resolveFQDN() (string, bool) {
 	settings := cloneURLResolverSettings(processURLResolver().current())
-	settings.domains = configuredURLDomains()
+	settings.domains = configuredURLDomains(settings.mode)
 	return resolveFQDNWithSettings(settings)
 }
 
@@ -47,40 +45,12 @@ func isLoopback(host string) bool {
 	return false
 }
 
-// getHostFromRequest extracts the canonical host name from the request.
-// Proxy headers are checked in priority order per AI.md PART 15:
-// X-Forwarded-Host → X-Real-Host → X-Original-Host → r.Host.
-func getHostFromRequest(r *http.Request) string {
-	// Check reverse-proxy host headers in priority order.
-	for _, header := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
-		if val := r.Header.Get(header); val != "" {
-			// X-Forwarded-Host may be a comma-separated chain; take the first.
-			host := strings.TrimSpace(strings.Split(val, ",")[0])
-			if host != "" {
-				if h, _, err := net.SplitHostPort(host); err == nil {
-					return h
-				}
-				return host
-			}
-		}
-	}
-
-	host := r.Host
-	if host == "" {
-		host = r.URL.Host
-	}
-	// Strip port if present.
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		return h
-	}
-	return host
-}
-
 // getAllDomains returns the list of domains configured via the DOMAIN env var
 // (comma-separated). Used for CORS configuration and SSL certificate provisioning
 // per AI.md PART 15. Falls back to [getFQDN()] when DOMAIN is not set.
 func getAllDomains() []string {
-	if domains := domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")); len(domains) > 0 {
+	settings := processURLResolver().current()
+	if domains := configuredURLDomains(settings.mode); len(domains) > 0 {
 		return domains
 	}
 	// Fallback: build list from discoverable host names / IPs.

@@ -678,11 +678,12 @@ func TestDetectServiceManager_RunitSVDIR(t *testing.T) {
 	}
 	// Clear INVOCATION_ID so systemd does not win first.
 	t.Setenv("INVOCATION_ID", "")
+	t.Setenv("RC_SVCNAME", "")
+	t.Setenv("container", "docker")
 	t.Setenv("SVDIR", "/var/service")
 	got := DetectServiceManager()
-	// Container detection can win if we are actually inside a container.
-	if got != ServiceRunit && got != ServiceSystemd && got != ServiceContainer {
-		t.Logf("DetectServiceManager() with SVDIR = %d; may be overridden by /etc/systemd presence (accepted)", got)
+	if got != ServiceRunit && got != ServiceSystemd && got != ServiceOpenRC {
+		t.Errorf("DetectServiceManager() with SVDIR and container marker = %d, want runit or a stronger active init", got)
 	}
 }
 
@@ -691,17 +692,13 @@ func TestDetectServiceManager_S6Logging(t *testing.T) {
 		t.Skip("S6_LOGGING detection only applies on linux")
 	}
 	t.Setenv("INVOCATION_ID", "")
+	t.Setenv("RC_SVCNAME", "")
 	t.Setenv("SVDIR", "")
+	t.Setenv("container", "docker")
 	t.Setenv("S6_LOGGING", "1")
 	got := DetectServiceManager()
-	// On CI hosts /etc/systemd usually wins; just ensure no panic and a valid type.
-	valid := map[ServiceType]bool{
-		ServiceS6:        true,
-		ServiceSystemd:   true,
-		ServiceContainer: true,
-	}
-	if !valid[got] {
-		t.Logf("DetectServiceManager() with S6_LOGGING = %d; may be overridden by /etc/systemd (accepted)", got)
+	if got != ServiceS6 && got != ServiceSystemd && got != ServiceOpenRC {
+		t.Errorf("DetectServiceManager() with S6_LOGGING and container marker = %d, want s6 or a stronger active init", got)
 	}
 }
 

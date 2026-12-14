@@ -38,6 +38,23 @@ func TestEmbeddedCSSLint(t *testing.T) {
 	}
 }
 
+func TestLongAddressCSSUsesAccessibleScrollBoxes(t *testing.T) {
+	content, err := staticFS.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssText := string(content)
+	addressRule := regexp.MustCompile(`(?s)\.onion-address,\s*\.i2p-address,\s*\.copy-value\s*\{([^}]*)\}`).FindStringSubmatch(cssText)
+	if len(addressRule) != 2 {
+		t.Fatal("components.css is missing the shared long-address rule")
+	}
+	for _, declaration := range []string{"overflow-x: auto", "white-space: nowrap", "font-family: var(--font-mono)"} {
+		if !strings.Contains(addressRule[1], declaration) {
+			t.Errorf("long-address styles are missing %q", declaration)
+		}
+	}
+}
+
 func readCSSClassCatalog(t *testing.T) map[string]struct{} {
 	t.Helper()
 	ai, err := os.ReadFile("../../AI.md")
@@ -265,6 +282,18 @@ func TestCSSSizingUsesPhysicalProperties(t *testing.T) {
 	}
 }
 
+func TestFontStackSupportsCJKAndWrapsUnspacedText(t *testing.T) {
+	content, err := staticFS.ReadFile("static/css/common.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{`"Noto Sans CJK SC"`, `"Noto Sans CJK JP"`, `"Noto Sans CJK KR"`, "overflow-wrap: anywhere"} {
+		if !strings.Contains(string(content), marker) {
+			t.Errorf("common.css is missing CJK text support marker %q", marker)
+		}
+	}
+}
+
 func isLogicalCSSSizeProperty(property string) bool {
 	switch property {
 	case "inline-size", "block-size", "min-inline-size", "min-block-size", "max-inline-size", "max-block-size":
@@ -473,14 +502,14 @@ func hasClassSelector(compound string) bool {
 
 func ownsElement(compound, element string) bool {
 	ownerElements := map[string]map[string]bool{
-		".site-brand": {"img": true},
+		".site-brand":  {"img": true},
 		".site-footer": {"p": true},
-		".info-list":  {"dt": true, "dd": true},
-		".stats-grid": {"dd": true},
-		".data-table": {"th": true, "td": true},
-		".tile":       {"input": true},
-		".toggle":     {"input": true, "label": true},
-		".form-group": {"label": true},
+		".info-list":   {"dt": true, "dd": true},
+		".stats-grid":  {"dd": true},
+		".data-table":  {"th": true, "td": true},
+		".tile":        {"input": true},
+		".toggle":      {"input": true, "label": true},
+		".form-group":  {"label": true},
 	}
 	for owner, allowed := range ownerElements {
 		if strings.Contains(compound, owner) && allowed[element] {

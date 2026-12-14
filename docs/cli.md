@@ -20,7 +20,7 @@ ipgaze [flags]
 |---------|-------------|
 | `--shell completions` | Generate shell completions |
 | `--shell init` | Initialize shell integration |
-| `--maintenance backup [file]` | Create and verify a timestamped full archive; SSL keys and the full data directory are excluded unless requested |
+| `--maintenance backup [file] [--include-ssl] [--include-data]` | Create and verify a timestamped full archive; SSL keys and the full data directory are excluded unless requested |
 | `--maintenance backup test` | Dry-run restore the backup set and verify the encrypted PGP key decrypts |
 | `--maintenance restore <file>` | Restore a backup archive |
 | `--maintenance update` | Install the latest binary |
@@ -73,7 +73,7 @@ Only `-h` (help) and `-v` (version) have short forms.
 | `-h`, `--help` | Show top-level help | - |
 | `-v`, `--version` | Show version | - |
 | `--status` | Print the JSON health report to stdout; healthy exits `0`, degraded/unhealthy exits `1` with a reason on stderr. Uses the HTTP listener or HTTPS for a single TLS listener. The persisted update result is read-only and never triggers a network request. | - |
-| `--mode {production\|development\|debug}` | Application mode; `debug` selects development mode and enables debug output unless overridden | `production` |
+| `--mode {production\|development\|debug}` | Application mode; `debug` is a distinct mode that enables debug output unless overridden | `production` |
 | `--config DIR` | Config directory | - |
 | `--data DIR` | Data directory | - |
 | `--cache DIR` | Cache directory | - |
@@ -250,7 +250,7 @@ Client configuration is stored at `~/.config/apimgr/ipgaze/cli.yml`:
 
 ```yaml
 # Default server
-server: "https://ifcfg.us"
+server: "https://YOUR_SERVER"
 
 # Output settings
 output: auto
@@ -265,7 +265,7 @@ On first run, the client prompts for configuration:
 $ ipgaze-cli
 Welcome to ipgaze CLI!
 
-Enter server URL [https://ifcfg.us]: https://ip.example.com
+Enter server URL [/]: https://ip.example.com
 Save configuration? [Y/n]: y
 
 Configuration saved to ~/.config/apimgr/ipgaze/cli.yml

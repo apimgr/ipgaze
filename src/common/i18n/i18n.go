@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 )
 
 //go:embed locales/*.json
@@ -50,12 +52,20 @@ var localeRegistry = []LocaleSpec{
 var translationPlaceholderPattern = regexp.MustCompile(`\{[a-zA-Z][a-zA-Z0-9_]*\}`)
 var forbiddenTranslationFormatPattern = regexp.MustCompile(`%(?:[-+#0 ]*)?[0-9]*(?:\.[0-9]+)?[sd]|\{[0-9]+\}`)
 
+func allSupportedLocales() map[string]struct{} {
+	locales := make(map[string]struct{}, len(localeRegistry))
+	for _, locale := range localeRegistry {
+		locales[locale.Code] = struct{}{}
+	}
+	return locales
+}
+
 var languageConfig = struct {
 	sync.RWMutex
 	available       map[string]struct{}
 	defaultLanguage string
 }{
-	available:       map[string]struct{}{"en": {}, "es": {}, "fr": {}, "de": {}, "it": {}, "ar": {}},
+	available:       allSupportedLocales(),
 	defaultLanguage: "en",
 }
 
@@ -69,7 +79,7 @@ func SetLanguageConfig(defaultLanguage string, available []string) {
 		}
 	}
 	if len(allowed) == 0 {
-		allowed = map[string]struct{}{"en": {}, "es": {}, "fr": {}, "de": {}, "it": {}, "ar": {}}
+		allowed = allSupportedLocales()
 	}
 	if !IsSupported(defaultLanguage) {
 		defaultLanguage = "en"
@@ -286,8 +296,10 @@ func DetectLocale(r *http.Request) string {
 // a query parameter. Use it for persisted preferences and notifications.
 func DetectLocaleFromCookieOrHeader(r *http.Request) string {
 	// 2. Cookie
-	if c, err := r.Cookie("lang"); err == nil && IsEnabled(c.Value) {
-		return c.Value
+	if !privacysignal.OptedOut(r) {
+		if c, err := r.Cookie("lang"); err == nil && IsEnabled(c.Value) {
+			return c.Value
+		}
 	}
 	// 3. Accept-Language header
 	if lang := bestAcceptLanguage(r.Header.Get("Accept-Language")); lang != "" {
@@ -633,6 +645,23 @@ func ValidateEmbeddedLocales() error {
 				return fmt.Errorf("locale %q translation %q uses a forbidden positional or printf placeholder", code, key)
 			}
 		}
+		for _, key := range []string{"format.date", "format.time", "format.datetime"} {
+			if value, ok := locale[key].(string); !ok || strings.TrimSpace(value) == "" {
+				return fmt.Errorf("locale %q is missing required date/time format %q", code, key)
+			}
+		}
+		for _, key := range []string{"format.am", "format.pm", "format.digits"} {
+			value, ok := locale[key].(string)
+			if !ok {
+				if _, exists := locale[key]; exists {
+					return fmt.Errorf("locale %q format %q must be a string", code, key)
+				}
+				continue
+			}
+			if key == "format.digits" && len([]rune(value)) != 10 {
+				return fmt.Errorf("locale %q format.digits must contain ten digits", code)
+			}
+		}
 		localizedPluralMessages := pluralMessages(locale, validCategories)
 		if len(localizedPluralMessages) != len(englishPluralMessages) {
 			return fmt.Errorf("locale %q plural message keys do not match English", code)
@@ -770,6 +799,9 @@ func registeredLocaleCategories(code string) []string {
 func regularMessages(translations map[string]any, pluralMessages map[string]map[string]string) map[string]string {
 	messages := make(map[string]string)
 	for key, rawValue := range translations {
+		if strings.HasPrefix(key, "format.") {
+			continue
+		}
 		if !strings.HasPrefix(key, "plurals.") {
 			if value, ok := rawValue.(string); ok {
 				messages[key] = value

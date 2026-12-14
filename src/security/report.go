@@ -247,6 +247,14 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	if report.CreditName != "" && !strings.HasPrefix(report.CreditName, securityCreditPrefix) {
 		return errors.New("security: researcher credit must be encrypted")
 	}
+	var creditName any
+	if report.CreditName != "" {
+		creditName = report.CreditName
+	}
+	creditPreference, ok := canonicalSecurityCreditPreference(report.CreditPreference)
+	if !ok {
+		return errors.New("security: invalid researcher credit preference")
+	}
 	component := SanitizeReportComponent(report.Component)
 	if component == "" {
 		component = SanitizeReportComponent(report.AffectedComponent)
@@ -260,14 +268,31 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	defer cancel()
 	_, err := db.ExecContext(ctx, `INSERT INTO security_reports
 		(tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, researcher_language, cve_requested,
-		 credit_preference, credit_name, short_credit, token_hash)
+		 credit_pref, credit_name, short_credit, token_hash)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, report.TrackingID, report.IDWindow,
 		report.Severity, component, status, report.Ciphertext, report.Encryption, nullableBytes(report.ContactCiphertext),
-		report.ResearcherLanguage, cveRequested, report.CreditPreference, report.CreditName, report.ShortCredit, report.AccessTokenHash)
+		report.ResearcherLanguage, cveRequested, creditPreference, creditName, report.ShortCredit, report.AccessTokenHash)
 	if err != nil {
 		return fmt.Errorf("security: store report: %w", err)
 	}
 	return nil
+}
+
+func canonicalSecurityCreditPreference(value string) (string, bool) {
+	switch value {
+	case "":
+		return "no", true
+	case "real_name", "name":
+		return "name", true
+	case "handle":
+		return "handle", true
+	case "anonymous", "anon":
+		return "anon", true
+	case "no":
+		return "no", true
+	default:
+		return "", false
+	}
 }
 
 func nullableBytes(value []byte) any {
@@ -641,6 +666,16 @@ func UpdateSecurityReportTriage(db *dbstore.Store, trackingID, status, comment s
 // returns the old and resulting status for audit logging. Status changes may
 // advance through the workflow or close a report as Won't Fix, never regress.
 func UpdateSecurityReport(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time, cveID ...*string) (string, string, error) {
+	return updateSecurityReport(db, trackingID, status, comment, disclosureDate, now, nil, cveID...)
+}
+
+// UpdateSecurityReportWithCreditKey adds an opted-in acknowledgment atomically
+// when the report first transitions to disclosed.
+func UpdateSecurityReportWithCreditKey(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time, creditKey []byte, cveID ...*string) (string, string, error) {
+	return updateSecurityReport(db, trackingID, status, comment, disclosureDate, now, creditKey, cveID...)
+}
+
+func updateSecurityReport(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time, creditKey []byte, cveID ...*string) (string, string, error) {
 	var cve *string
 	var severity *string
 	if len(cveID) > 0 {
@@ -657,7 +692,7 @@ func UpdateSecurityReport(db *dbstore.Store, trackingID string, status, comment 
 	var oldStatus, newStatus string
 	err := db.Write(ctx, func(tx *sql.Tx) error {
 		var err error
-		oldStatus, newStatus, err = updateSecurityReportTx(ctx, tx, trackingID, status, comment, disclosureDate, cve, severity, now)
+		oldStatus, newStatus, err = updateSecurityReportTx(ctx, tx, trackingID, status, comment, disclosureDate, cve, severity, now, creditKey)
 		return err
 	})
 	if err != nil {
@@ -666,7 +701,7 @@ func UpdateSecurityReport(db *dbstore.Store, trackingID string, status, comment 
 	return oldStatus, newStatus, nil
 }
 
-func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, status, comment *string, disclosureDate *time.Time, cveID, severity *string, now time.Time) (string, string, error) {
+func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, status, comment *string, disclosureDate *time.Time, cveID, severity *string, now time.Time, creditKey []byte) (string, string, error) {
 	var oldStatus, oldComment, oldSeverity string
 	var oldCVE sql.NullString
 	var oldDisclosure sql.NullString
@@ -747,7 +782,97 @@ func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 		}
 		return oldStatus, oldStatus, errors.New("security: report changed during update; reload and retry")
 	}
+	if oldStatus != "disclosed" && newStatus == "disclosed" {
+		if err := insertSecurityThanksTx(ctx, tx, trackingID, now, creditKey); err != nil {
+			return oldStatus, oldStatus, err
+		}
+	}
 	return oldStatus, newStatus, nil
+}
+
+func insertSecurityThanksTx(ctx context.Context, tx *sql.Tx, trackingID string, now time.Time, creditKey []byte) error {
+	var preference, severity string
+	var encryptedCredit sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT credit_pref, credit_name, severity FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&preference, &encryptedCredit, &severity); err != nil {
+		return fmt.Errorf("security: load disclosed report credit: %w", err)
+	}
+	if preference == "no" {
+		return nil
+	}
+	credit := ""
+	switch preference {
+	case "name", "handle":
+		if !encryptedCredit.Valid || encryptedCredit.String == "" || len(creditKey) != 32 {
+			return errors.New("security: disclosed researcher credit is unavailable")
+		}
+		var err error
+		credit, err = DecryptSecurityCredit(creditKey, encryptedCredit.String)
+		if err != nil {
+			return fmt.Errorf("security: decrypt disclosed researcher credit: %w", err)
+		}
+	case "anon":
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM security_thanks WHERE credit LIKE 'Anonymous Researcher #%'
+			AND visible = TRUE`).Scan(&count); err != nil {
+			return fmt.Errorf("security: count anonymous acknowledgments: %w", err)
+		}
+		credit = fmt.Sprintf("Anonymous Researcher #%d", count+1)
+	default:
+		return errors.New("security: invalid disclosed researcher credit preference")
+	}
+	if credit == "" || len([]rune(credit)) > 120 {
+		return errors.New("security: disclosed researcher credit is invalid")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO security_thanks (tracking_id, credit, visible, severity, disclosed_on)
+		VALUES (?, ?, TRUE, ?, ?) ON CONFLICT(tracking_id) DO NOTHING`, trackingID, credit, severity, now.UTC().Format("2006-01-02")); err != nil {
+		return fmt.Errorf("security: store acknowledgment: %w", err)
+	}
+	return nil
+}
+
+// MigrateSecurityThanks copies existing disclosed opt-in credits into the
+// retention-independent public acknowledgment table.
+func MigrateSecurityThanks(db *dbstore.Store, creditKey []byte) error {
+	if db == nil || len(creditKey) != 32 {
+		return errors.New("security: invalid acknowledgment migration input")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), securityCreditMigrationTimeout)
+	defer cancel()
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "SELECT r.tracking_id, COALESCE(r.closed_at, r.created_at) "+
+			"FROM security_reports r LEFT JOIN security_thanks t ON t.tracking_id = r.tracking_id "+
+			"WHERE r.status = 'disclosed' AND r.credit_pref <> 'no' AND t.tracking_id IS NULL "+
+			"ORDER BY COALESCE(r.closed_at, r.created_at), r.tracking_id")
+		if err != nil {
+			return fmt.Errorf("security: find legacy acknowledgments: %w", err)
+		}
+		type legacyEntry struct {
+			trackingID string
+			disclosed  int64
+		}
+		var entries []legacyEntry
+		for rows.Next() {
+			var entry legacyEntry
+			if err := rows.Scan(&entry.trackingID, &entry.disclosed); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("security: read legacy acknowledgment: %w", err)
+			}
+			entries = append(entries, entry)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("security: iterate legacy acknowledgments: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("security: close legacy acknowledgments: %w", err)
+		}
+		for _, entry := range entries {
+			if err := insertSecurityThanksTx(ctx, tx, entry.trackingID, time.Unix(entry.disclosed, 0).UTC(), creditKey); err != nil {
+				return fmt.Errorf("security: migrate acknowledgment %s: %w", entry.trackingID, err)
+			}
+		}
+		return nil
+	})
 }
 
 var cveIDPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)

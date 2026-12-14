@@ -124,7 +124,12 @@
       "value": "القيمة",
       "no_results": "لا توجد نتائج",
       "no_results_description": "لا يوجد شيء لعرضه.",
-      "informational_banner": "لافتة معلوماتية للموقع."
+      "informational_banner": "لافتة معلوماتية للموقع.",
+      "lead_matrix": "تُعرض كل حالات المكوّنات بالسمتين الداكنة والفاتحة وباتجاهي النص من اليسار إلى اليمين ومن اليمين إلى اليسار.",
+      "variant_dark_ltr": "السمة الداكنة · من اليسار إلى اليمين",
+      "variant_dark_rtl": "السمة الداكنة · من اليمين إلى اليسار",
+      "variant_light_ltr": "السمة الفاتحة · من اليسار إلى اليمين",
+      "variant_light_rtl": "السمة الفاتحة · من اليمين إلى اليسار"
     }
   },
   "meta": {
@@ -202,7 +207,9 @@
     "close_notification": "إغلاق الإشعار",
     "running": "قيد التشغيل…",
     "boot_recovery_title": "تعذر استرداد الصفحة",
-    "boot_recovery_message": "لم يكتمل تحميل الصفحة بعد مسح ذاكرة التخزين المؤقت للمتصفح. أغلق علامات التبويب الأخرى لهذا الموقع ثم أعد تحميل الصفحة."
+    "boot_recovery_message": "لم يكتمل تحميل الصفحة بعد مسح ذاكرة التخزين المؤقت للمتصفح. أغلق علامات التبويب الأخرى لهذا الموقع ثم أعد تحميل الصفحة.",
+    "method": "الطريقة",
+    "path": "المسار"
   },
   "theme": {
     "light": "فاتح",
@@ -264,6 +271,12 @@
     "title": "حالة النظام",
     "all_operational": "جميع الأنظمة تعمل",
     "degraded": "أداء منخفض",
+    "degraded_reasons": {
+      "server_token_invalid": "رمز المشغّل غير صالح.",
+      "secrets_unreadable": "يتعذر قراءة ملف الأسرار.",
+      "config_conflict": "تم الاحتفاظ بأسماء الإعدادات القديمة المتعارضة لمراجعتها من قبل المشغل."
+    },
+    "degraded_reasons_title": "أسباب الحالة المتدهورة",
     "unhealthy": "غير سليم",
     "healthy": "سليم",
     "version": "الإصدار",
@@ -294,6 +307,13 @@
     "remote": "بعيد",
     "check": {
       "unknown": "فحص: {key}"
+    },
+    "section": {
+      "version": "الإصدار ومعلومات البناء",
+      "runtime": "وقت التشغيل",
+      "features": "الميزات",
+      "checks": "حالة المكونات",
+      "stats": "إحصاءات الخادم"
     }
   },
   "status_values": {
@@ -324,7 +344,8 @@
     "github": "GitHub",
     "form_heading": "تفاصيل البلاغ",
     "report_received": "تم استلام بلاغ الأمان",
-    "report_received_body": "لقد استلمنا بلاغك. تحقق من بريدك الإلكتروني للحصول على رابط الحالة والتأكيد.",
+    "report_received_body": "لقد استلمنا بلاغك. رقم التتبع هو {tracking_id}.",
+    "report_received_ack_body": "لقد استلمنا بلاغك. رقم التتبع هو {tracking_id}. أُرسل إليك بريد تأكيد.",
     "submit_error": "تعذر إرسال النموذج. تحقق من الحقول المطلوبة واختبار التحقق، ثم حاول مرة أخرى.",
     "tracking_id": "معرّف التتبع",
     "security_report_intro": "أرسل بلاغًا أمنيًا عن خدمة IPGaze الرسمية. يُرجى عدم تضمين بيانات اعتماد أو بيانات تخص أشخاصًا آخرين.",
@@ -390,6 +411,11 @@
     "review_report": "مراجعة البلاغ",
     "choose_type": "اختر نوع البلاغ",
     "action_abuse": "الإبلاغ عن إساءة الاستخدام",
+    "security_issues_title": "مشكلات الأمان",
+    "abuse_reports_title": "تقارير إساءة الاستخدام",
+    "abuse_notice_pre": "للإبلاغ عن محتوى مسيء أو مخالفة للشروط، اختر النوع",
+    "abuse_notice_dmca": "لإرسال إشعار بموجب قانون الألفية للحقوق الرقمية، اختر النوع",
+    "abuse_notice_email": "أو أرسل بريدًا إلكترونيًا إلى",
     "action_dmca": "إرسال إشعار DMCA",
     "action_privacy": "تقديم طلب خصوصية",
     "action_security": "الإبلاغ عن ثغرة أمنية",
@@ -433,6 +459,9 @@
     "troubleshooting_route_body": "تحقق من المسار واستخدم نقطة نهاية مدعومة مثل /ip أو /json أو /country أو /{ip}."
   },
   "privacy": {
+    "retention": {
+      "period": "يتم الاحتفاظ بالموارد التي تنشئها حتى انتهاء صلاحيتها أو حذفها باستخدام رمز المالك الخاص بك. تُخزَّن التفضيلات في ملفات تعريف الارتباط في متصفحك فقط. تُحتفظ بسجلات التشغيل لمدة تصل إلى 30 يومًا. وقد تُحتفظ ببيانات التحليلات مجهولة الهوية لمدة تصل إلى 12 شهرًا."
+    },
     "consent": {
       "message": "وفقاً لقانون GDPR الأوروبي، يتم عرض هذه الرسالة.",
       "policy_label": "سياسة الخصوصية",
@@ -441,6 +470,8 @@
       "preferences": "إدارة التفضيلات"
     },
     "title": "سياسة الخصوصية",
+    "signal_gpc_received": "تم استلام إشارة التحكم العالمي بالخصوصية واحترامها. لن نبيع معلوماتك الشخصية أو نشاركها، وتم تعطيل ملفات تعريف الارتباط غير الضرورية والتخصيص والتحليلات السلوكية.",
+    "signal_dnt_received": "تم استلام إشارة عدم التتبع واحترامها لهذا الطلب. تم تعطيل ملفات تعريف الارتباط غير الضرورية والتحليلات السلوكية. لا تغيّر هذه الإشارة حالة إلغاء الاشتراك من البيع أو المشاركة بموجب قانون CCPA.",
     "last_updated": "آخر تحديث:",
     "summary": "ملخص",
     "data_stored": "يتم تخزين بياناتك على خوادمنا",
@@ -452,6 +483,13 @@
     "preference_cookies": "ملفات تعريف ارتباط التفضيلات",
     "analytics_cookies": "ملفات تعريف ارتباط التحليلات",
     "no_analytics": "لا نستخدم تتبع التحليلات على هذا الموقع.",
+    "cookies": {
+      "essential": "ضرورية لعمل الموقع. تشمل ملف تعريف ارتباط المالك ورموز الأمان (CSRF) وملف تعريف ارتباط الموافقة نفسه.",
+      "preferences": "تتذكر إعداداتك مثل المظهر واللغة وتفضيلات الواجهة.",
+      "analytics": "تساعدنا على فهم كيفية استخدام الزوار للموقع. تُجهّل بيانات التحليلات.",
+      "analytics_suffix_not_sold": "لا تُباع أبداً.",
+      "analytics_suffix_sold": "قد تتم مشاركتها مع أطراف ثالثة."
+    },
     "uses_analytics": "نستخدم {provider} لأغراض التحليلات.",
     "manage_cookies": "إدارة تفضيلات ملفات تعريف الارتباط",
     "data_we_collect": "البيانات التي نجمعها",
@@ -476,6 +514,7 @@
     "contact_us": "اتصل بنا",
     "privacy_inquiries": "للاستفسارات المتعلقة بالخصوصية، يرجى التواصل معنا.",
     "ccpa_title": "حقوق الخصوصية في كاليفورنيا (CCPA)",
+    "ccpa_never_sell": "نحن لا نبيع معلوماتك الشخصية.",
     "ccpa_do_not_sell": "لا تبيع معلوماتي الشخصية",
     "ccpa_opted_out": "لقد اخترت إلغاء الاشتراك في بيع البيانات.",
     "ccpa_opt_back_in": "إعادة الاشتراك",
@@ -546,7 +585,8 @@
     "report_status_help": "تعرض هذه الصفحة حالة البلاغ فقط. استخدم الرابط لمرة واحدة في رسالة التأكيد للاطلاع على التحديثات.",
     "acknowledgments_title": "تقدير الباحثين الأمنيين",
     "researchers": "الباحثون",
-    "no_researchers": "لم يُدرج أي باحث حتى الآن. لا يُنشر التقدير إلا بموافقة الباحث.",
+    "no_researchers": "لا يُنشر التقدير إلا بموافقة الباحث.",
+    "no_researchers_title": "لم يُدرج باحثون بعد",
     "status_received": "تم الاستلام",
     "status_triaged": "تم الفرز",
     "status_confirmed": "تم التأكيد",
@@ -564,7 +604,8 @@
     "report_email_subject": "تم استلام تقرير أمني {tracking_id}",
     "report_email_body": "لقد استلمنا تقريرك الأمني. معرّف التتبع: {tracking_id}\nالحالة: {status_url}",
     "report_notification_subject": "تقرير أمني مشفر {tracking_id}",
-    "report_notification_body": "تقرير الأمان المشفر باستخدام AES-256-GCM مرفق. فك تشفيره باستخدام security.encryption_key."
+    "report_notification_body": "تقرير الأمان المشفر باستخدام AES-256-GCM مرفق. فك تشفيره باستخدام security.encryption_key.",
+    "acknowledgments_lead": "باحثو الأمن الذين ساهموا في IPGaze."
   },
   "cookie_consent": {
     "message": "وفقاً لقانون GDPR الأوروبي، يتم عرض هذه الرسالة.",
@@ -677,7 +718,8 @@
     "tokens_forget": "نسيان الرمز المحفوظ",
     "tokens_created_linked": "رمزك:",
     "tokens_created_primary": "رمزك:",
-    "tokens_no_linked": "لا توجد رموز مرتبطة بعد. أنشئ رمزًا لكل تطبيق، مثل عميل MCP.",
+    "tokens_no_linked": "أنشئ رمزًا لكل تطبيق، مثل عميل MCP.",
+    "tokens_no_linked_title": "لا توجد رموز مرتبطة",
     "tokens_created_at": "تاريخ الإنشاء",
     "tokens_last_used": "آخر استخدام",
     "tokens_expires": "ينتهي",
@@ -934,8 +976,8 @@
     "reload": "إعادة تحميل الإعدادات"
   },
   "cli": {
-    "server_help_extra": "خيار إضافي للخادم:\n  --i2p                            تفعيل موقع I2P (مفعّل افتراضياً داخل الحاويات)\n\nرموز الخروج (>2): 65 بيانات غير صالحة؛ 70 خطأ برمجي؛ 71 خطأ نظام؛ 73 تعذّر إنشاء المخرجات؛ 74 خطأ إدخال/إخراج؛ 75 فشل مؤقت؛ 77 رفض الإذن؛ 78 خطأ إعداد.",
-    "main_help": "{binary} {version} - خدمة البحث عن عنوان IP مع معلومات GeoIP\n\nالاستخدام:\n  {binary} [خيارات]\n\nالمعلومات:\n  -h, --help                        عرض المساعدة (لكل أمر مساعدة خاصة)\n  -v, --version                     عرض الإصدار\n      --status                      عرض حالة الخادم وصحته\n\nتكامل الصدفة:\n      --shell completions [SHELL]   عرض إكمالات الصدفة\n      --shell init [SHELL]          عرض أمر التهيئة\n      --shell --help                عرض مساعدة الصدفة\n\nإعداد الخادم:\n      --mode {production|development|debug}  وضع التطبيق (الافتراضي: production)\n      --config DIR                  دليل الإعدادات\n      --data DIR                    دليل البيانات\n      --cache DIR                   دليل التخزين المؤقت\n      --log DIR                     دليل السجلات\n      --backup DIR                  دليل النسخ الاحتياطية\n      --include-ssl                 تضمين مفاتيح SSL/TLS (الافتراضي: لا)\n      --include-data                تضمين دليل البيانات كاملاً (الافتراضي: لا)\n      --pid FILE                    مسار ملف PID\n      --address ADDR                عنوان الاستماع (الافتراضي: [::])\n      --port PORT                   منفذ الاستماع (عشوائي 64xxx؛ 80 في الحاوية)\n      --baseurl PATH                بادئة مسار URL (الافتراضي: /)\n      --daemon                      التشغيل كخدمة خلفية\n      --debug                       تفعيل وضع التصحيح\n      --color {auto|on|off}         ألوان الإخراج (الافتراضي: auto)\n      --lang CODE                   اللغة (الافتراضية: auto؛ المدعومة: {locales})\n\nإدارة الخدمة:\n      --service CMD                 إدارة الخدمة (--service --help للتفاصيل)\n      --maintenance CMD             عمليات الصيانة (--maintenance --help)\n      --update [CMD]                البحث عن التحديثات وتثبيتها (--update --help)\n\nمساعدة مفصلة:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
+    "server_help_extra": "رموز الخروج (>2): 65 بيانات غير صالحة؛ 69 الخدمة غير متاحة؛ 74 خطأ إدخال/إخراج؛ 75 فشل مؤقت؛ 77 رفض الإذن؛ 78 خطأ إعداد.",
+    "main_help": "{binary} {version} - خدمة البحث عن عنوان IP مع معلومات GeoIP\n\nالاستخدام:\n  {binary} [خيارات]\n\nالمعلومات:\n  -h, --help                        عرض المساعدة (لكل أمر مساعدة خاصة)\n  -v, --version                     عرض الإصدار\n      --status                      عرض حالة الخادم وصحته\n\nتكامل الصدفة:\n      --shell completions [SHELL]   عرض إكمالات الصدفة\n      --shell init [SHELL]          عرض أمر التهيئة\n      --shell --help                عرض مساعدة الصدفة\n\nإعداد الخادم:\n      --mode {production|development|debug}  وضع التطبيق (الافتراضي: production)\n      --config DIR                  دليل الإعدادات\n      --data DIR                    دليل البيانات\n      --cache DIR                   دليل التخزين المؤقت\n      --log DIR                     دليل السجلات\n      --backup DIR                  دليل النسخ الاحتياطية\n      --pid FILE                    مسار ملف PID\n      --address ADDR                عنوان الاستماع (الافتراضي: [::])\n      --port PORT                   منفذ الاستماع (عشوائي 64xxx؛ 80 في الحاوية)\n      --baseurl PATH                بادئة مسار URL (الافتراضي: /)\n      --daemon                      التشغيل كخدمة خلفية\n      --debug                       تفعيل وضع التصحيح\n      --color {auto|on|off}         ألوان الإخراج (الافتراضي: auto)\n      --lang CODE                   اللغة (الافتراضية: auto؛ المدعومة: {locales})\n\nإدارة الخدمة:\n      --service CMD                 إدارة الخدمة (--service --help للتفاصيل)\n      --maintenance CMD             عمليات الصيانة (--maintenance --help)\n      --update [CMD]                البحث عن التحديثات وتثبيتها (--update --help)\n\nمساعدة مفصلة:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "الاستخدام: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "أمر scheduler غير معروف: {command}",
     "scheduler_auth": "يلزم التفويض: شغّل كمسؤول أو قدّم رمز مشغّل صالحاً.",
@@ -975,10 +1017,10 @@
     "running_in_mode_label": "يعمل في الوضع",
     "banner_onion_label": "Tor",
     "banner_i2p_label": "I2P",
-    "banner_smtp_label": "SMTP",
+    "banner_smtp_label": "smtp",
     "banner_listening_label": "يستمع على",
-    "banner_started_label": "بدأ الخادم في",
-    "banner_admin_token_label": "رمز المسؤول (يُعرض مرة واحدة)",
+    "banner_started_label": "بدأ في",
+    "banner_admin_token_label": "رمز",
     "listening_on": "يستمع على {proto}://{fqdn}:{port}",
     "version_info": "الإصدار: {version} ({commit})، تم البناء في {date}",
     "help_flag": "عرض رسالة المساعدة هذه",
@@ -1022,8 +1064,8 @@
     "scheduler_col_details": "التفاصيل",
     "error_invalid_command": "سطر الأوامر غير صالح: {error}",
     "usage_hint": "استخدم {binary} --help لعرض التعليمات.",
-    "error_load_configuration": "تعذر تحميل الإعدادات: {error}",
-    "error_runtime": "تعذر تشغيل ipgaze: {error}",
+    "error_load_configuration": "{binary}: تعذر تحميل الإعدادات: {error}",
+    "error_runtime": "تعذر تشغيل {binary}: {error}",
     "status_port_missing": "لم يتم إعداد منفذ الخادم لفحص الحالة.",
     "status_failed": "فشل فحص الحالة: {error}",
     "status_ok": "موافق",
@@ -1225,7 +1267,7 @@
     "shell_help": "أوامر تكامل shell:\n\n  completions [SHELL]   اطبع برنامج الإكمال\n                        المدعومة: bash وzsh وfish وpowershell وpwsh\n                        لا تدعم sh وdash وksh الإكمال البرمجي\n\n  init [SHELL]          اطبع أمر تهيئة shell\n\nالاستخدام:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} لا يدعم الإكمال البرمجي؛ لا يوجد ما يُحمّل",
     "shell_unknown": "shell غير معروف: {shell}. المدعومة: bash وzsh وfish وpowershell وpwsh",
-    "maintenance_help": "أوامر الصيانة: backup وrestore وupdate وmode وsetup وpgp وsecret وsecurity وtoken وdata وcompliance وscheduler وemail وtor\n\nالنسخ الاحتياطي:\n  --maintenance backup [file]     إنشاء أرشيف نسخة احتياطية\n  --maintenance backup test       التحقق من الأرشيف ومفتاح PGP المحفوظ\n      --include-ssl                تضمين مفاتيح SSL/TLS الخاصة (مستبعدة افتراضيًا)\n      --include-data               تضمين دليل البيانات كاملًا (مستبعد افتراضيًا)\n\n  المحتوى الافتراضي: server.yml وserver.db وtemplate/ وtheme/.\n  أمثلة: {binary} --maintenance backup؛ {binary} --include-ssl --maintenance backup\n\nالاستعادة:\n  --maintenance restore <file>    الاستعادة من أرشيف\nتتطلب الاستعادة إيقاف الخدمة. لا يدير البرنامج الخدمة؛ بعد النجاح شغّل أمر البدء المعروض.\nتتطلب الاستعادة إيقاف الخدمة. لا يدير البرنامج الخدمة؛ بعد النجاح شغّل أمر البدء المعروض.\n  تترك الأرشيفات الجزئية مفاتيح SSL والبيانات المستبعدة دون تغيير.\n\nتقارير الأمان:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  لا يعرض list أو show محتوى التقرير. تتطلب التغييرات تفويض المشغّل.\n\nالبريد الإلكتروني:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  إرسال بريد تجريبي أو معاينة القوالب والتحقق منها. يتطلب التفويض.",
+    "maintenance_help": "أوامر الصيانة: backup وrestore وupdate وmode وsetup وpgp وsecret وsecurity وtoken وdata وcompliance وscheduler وemail وtor\n\nالنسخ الاحتياطي:\n  --maintenance backup [file] [--include-ssl] [--include-data]     إنشاء أرشيف نسخة احتياطية\n  --maintenance backup test       التحقق من الأرشيف ومفتاح PGP المحفوظ\n      --include-ssl                تضمين مفاتيح SSL/TLS الخاصة (مستبعدة افتراضيًا)\n      --include-data               تضمين دليل البيانات كاملًا (مستبعد افتراضيًا)\n\n  المحتوى الافتراضي: server.yml وserver.db وtemplate/ وtheme/.\n  أمثلة: {binary} --maintenance backup؛ {binary} --maintenance backup --include-ssl\n\nالاستعادة:\n  --maintenance restore <file>    الاستعادة من أرشيف\nتتطلب الاستعادة إيقاف الخدمة. لا يدير البرنامج الخدمة؛ بعد النجاح شغّل أمر البدء المعروض.\nتتطلب الاستعادة إيقاف الخدمة. لا يدير البرنامج الخدمة؛ بعد النجاح شغّل أمر البدء المعروض.\n  تترك الأرشيفات الجزئية مفاتيح SSL والبيانات المستبعدة دون تغيير.\n\nتقارير الأمان:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  لا يعرض list أو show محتوى التقرير. تتطلب التغييرات تفويض المشغّل.\n\nالبريد الإلكتروني:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  إرسال بريد تجريبي أو معاينة القوالب والتحقق منها. يتطلب التفويض.",
     "maintenance_unknown": "أمر الصيانة غير معروف: {command}",
     "maintenance_available": "الأوامر المتاحة: backup وrestore وupdate وmode وsetup وpgp وsecret وsecurity وtoken وdata وcompliance وscheduler وemail وtor",
     "backup_check_archive_exists": "وجود الأرشيف",
@@ -1255,7 +1297,9 @@
     "boolean_true": "نعم",
     "boolean_false": "لا",
     "email_template_validation_failed": "فشل التحقق من قالب البريد الإلكتروني: {error}",
-    "i2p_provider_missing": "لم يتم العثور على موفر I2P؛ يتعذر {action} العنوان."
+    "i2p_provider_missing": "لم يتم العثور على موفر I2P؛ يتعذر {action} العنوان.",
+    "banner_running_as_label": "يعمل باسم",
+    "banner_shown_once": "يُعرض مرة واحدة"
   },
   "accessibility": {
     "skip_to_content": "انتقل إلى المحتوى",
@@ -1345,8 +1389,8 @@
     "mcp_401_cause": "الرمز مفقود أو غير صالح أو منتهي الصلاحية",
     "mcp_403_cause": "Origin غير صالح أو نطاق الرمز غير كافٍ",
     "mcp_403_fix": "اتصل من Origin مسموح واستخدم رمزًا بالنطاق المطلوب.",
-    "mcp_404_cause": "تم تعطيل MCP",
-    "mcp_404_fix": "MCP متاح دائمًا؛ تحقق من صحة مسار نقطة النهاية وإمكانية الوصول إليه.",
+    "mcp_404_cause": "طريقة JSON-RPC غير معروفة (-32601)",
+    "mcp_404_fix": "استدعِ طريقة مدرجة من الخادم.",
     "mcp_405_cause": "تم استخدام GET أو DELETE على نقطة نهاية MCP",
     "mcp_405_fix": "استخدم POST لطلبات MCP.",
     "mcp_project_tools": "أدوات IPGaze",
@@ -1407,8 +1451,6 @@
     "version_build_heading": "الإصدار ومعلومات البناء",
     "geoip_always_active": "GeoIP نشط دائمًا",
     "degraded_performance": "أداء متدهور",
-    "reason_server_token_invalid": "رمز المشغّل غير صالح.",
-    "reason_secrets_unreadable": "يتعذر قراءة ملف الأسرار.",
     "restart_required": "إعادة التشغيل مطلوبة",
     "maintenance": "الصيانة جارية",
     "maintenance_label": "الصيانة",
@@ -2164,7 +2206,9 @@
       "title": "واجهة برمجة IPGaze - واجهة Swagger",
       "lead": "استكشف واجهة REST API وجرّبها.",
       "javascript_required": "يتطلب المستكشف التفاعلي JavaScript. اطّلع على مستند OpenAPI:",
-      "openapi_json": "JSON لـ OpenAPI"
+      "openapi_json": "JSON لـ OpenAPI",
+      "operations": "العمليات المتاحة",
+      "no_operations": "لا توجد عمليات API موثقة حاليًا."
     }
   },
   "graphql": {
@@ -2396,5 +2440,13 @@
     "yes": "نعم",
     "no": "لا",
     "continue": "متابعة"
+  },
+  "format": {
+    "date": "02/01/2006",
+    "time": "3:04 PM",
+    "datetime": "02/01/2006 3:04:05 PM MST",
+    "am": "ص",
+    "pm": "م",
+    "digits": "٠١٢٣٤٥٦٧٨٩"
   }
 }

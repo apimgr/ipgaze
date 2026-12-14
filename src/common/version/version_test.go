@@ -42,23 +42,16 @@ func TestUserAgent_HasCliPrefix(t *testing.T) {
 	}
 }
 
-// UserAgent must embed the runtime Go version.
-func TestUserAgent_ContainsGoVersion(t *testing.T) {
-	ua := UserAgent()
-	goVer := runtime.Version()
-	if !strings.Contains(ua, goVer) {
-		t.Errorf("UserAgent() = %q: does not contain Go version %q", ua, goVer)
+// UserAgent must follow the exact binary/version wire format.
+func TestUserAgent_ExactWireFormat(t *testing.T) {
+	if got, want := UserAgent(), "ipgaze-cli/"+Version; got != want {
+		t.Errorf("UserAgent() = %q, want %q", got, want)
 	}
 }
 
-// UserAgent must embed the current OS/arch.
-func TestUserAgent_ContainsOSArch(t *testing.T) {
-	ua := UserAgent()
-	if !strings.Contains(ua, runtime.GOOS) {
-		t.Errorf("UserAgent() = %q: does not contain GOOS %q", ua, runtime.GOOS)
-	}
-	if !strings.Contains(ua, runtime.GOARCH) {
-		t.Errorf("UserAgent() = %q: does not contain GOARCH %q", ua, runtime.GOARCH)
+func TestServerUserAgent_ExactWireFormat(t *testing.T) {
+	if got, want := ServerUserAgent(), "ipgaze/"+Version; got != want {
+		t.Errorf("ServerUserAgent() = %q, want %q", got, want)
 	}
 }
 

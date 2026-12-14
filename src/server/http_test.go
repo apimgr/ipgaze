@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/graphql"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
 	"github.com/apimgr/ipgaze/src/netutil"
 	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
@@ -297,7 +298,7 @@ func (t *testDb) IsEmpty() bool { return false }
 func (t *testDb) HasCountryDatabase() bool { return true }
 
 func testServer() *Server {
-	return &Server{
+	s := &Server{
 		HealthHandler: serverhandler.NewHealthHandler("test", "", "", "development", time.Now()),
 		csrfSecret:    []byte("0123456789abcdef0123456789abcdef"),
 		cache:         NewCache(100),
@@ -310,6 +311,13 @@ func testServer() *Server {
 		// Enable root /healthz alias (default config has this enabled).
 		HealthzRootEnabled: true,
 	}
+	s.SwaggerHandler = swagger.Handler(swagger.SwaggerHandlerConfig{
+		Version: "test", RegisteredRoutes: s.RegisteredAPIRoutes,
+	})
+	s.GraphQLHandler = graphql.Handler(graphql.GraphQLHandlerConfig{
+		Version: "test", APIVersion: "v1", RegisteredRoutes: s.RegisteredAPIRoutes,
+	})
+	return s
 }
 
 func TestBrowserReportLogIPAlwaysHashesAddress(t *testing.T) {
@@ -1148,9 +1156,43 @@ func TestServerSetTrust(t *testing.T) {
 	}
 }
 
-type fakeCacheBackendPinger struct{ err error }
+type fakeCacheBackendPinger struct {
+	err   error
+	value []byte
+	key   string
+	ops   []string
+}
 
 func (f *fakeCacheBackendPinger) Ping(_ context.Context) error { return f.err }
+
+func (f *fakeCacheBackendPinger) Get(_ context.Context, key string) ([]byte, error) {
+	f.key = key
+	f.ops = append(f.ops, "get")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return append([]byte(nil), f.value...), nil
+}
+
+func (f *fakeCacheBackendPinger) Set(_ context.Context, key string, value []byte, _ time.Duration) error {
+	f.key = key
+	f.ops = append(f.ops, "set")
+	if f.err != nil {
+		return f.err
+	}
+	f.value = append([]byte(nil), value...)
+	return nil
+}
+
+func (f *fakeCacheBackendPinger) Delete(_ context.Context, key string) error {
+	f.key = key
+	f.ops = append(f.ops, "delete")
+	if f.err != nil {
+		return f.err
+	}
+	f.value = nil
+	return nil
+}
 
 func TestServerSetCacheBackend(t *testing.T) {
 	s := testServer()
@@ -1161,6 +1203,26 @@ func TestServerSetCacheBackend(t *testing.T) {
 	s.SetCacheBackend(backend)
 	if s.cacheBackend != backend {
 		t.Error("SetCacheBackend did not store the given backend")
+	}
+}
+
+func TestServerHealthCacheProbeUsesSetGetDelete(t *testing.T) {
+	s := testServer()
+	backend := &fakeCacheBackendPinger{}
+	s.SetCacheBackend(backend)
+	s.Handler()
+	backend.ops = nil
+	if err := s.HealthHandler.CachePing(context.Background()); err != nil {
+		t.Fatalf("health cache probe error = %v", err)
+	}
+	if backend.key != "healthz:probe" {
+		t.Errorf("health cache probe key = %q, want healthz:probe", backend.key)
+	}
+	if got, want := strings.Join(backend.ops, ","), "set,get,delete"; got != want {
+		t.Errorf("health cache probe operations = %q, want %q", got, want)
+	}
+	if len(backend.value) != 0 {
+		t.Errorf("health cache probe left a value behind: %q", backend.value)
 	}
 }
 

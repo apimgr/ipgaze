@@ -6,26 +6,26 @@ ipgaze exposes several standard protocol surfaces that allow integration with ex
 
 ## echoip-Compatible API
 
-ipgaze implements the documented lookup routes and response formats used by echoip-compatible services such as `ifconfig.co`. The inventory in [IDEA.md](../IDEA.md#product-scope--non-goals) lists the supported subset and the unsupported `/port/{port}` alias; port checks remain available through the versioned API.
+ipgaze implements the documented lookup routes and response formats used by echoip-compatible services such as `ifconfig.co`. The [IDEA.md product scope](https://github.com/apimgr/ipgaze/blob/main/IDEA.md#product-scope--non-goals) lists the supported subset and the unsupported `/port/{port}` alias; port checks remain available through the versioned API.
 
 **Compatible routes:**
 
 | Route | Response |
 |-------|----------|
-| `GET https://ifcfg.us/` | Content negotiation: JSON / plain text / HTML |
-| `GET https://ifcfg.us/json` | Full JSON response |
-| `GET https://ifcfg.us/ip` | Plain text IP address |
-| `GET https://ifcfg.us/{ip}` | Lookup specific IP |
-| `GET https://ifcfg.us/{ip}/json` | Full JSON lookup for the supplied IP, regardless of `Accept` |
-| `GET https://ifcfg.us/{ip}/{field}` | Plain text value for a supported lookup field |
-| `GET https://ifcfg.us/country` | Country name |
-| `GET https://ifcfg.us/country-iso` | ISO 3166-1 alpha-2 code |
-| `GET https://ifcfg.us/city` | City name |
-| `GET https://ifcfg.us/coordinates` | `latitude,longitude` |
-| `GET https://ifcfg.us/asn` | ASN number |
-| `GET https://ifcfg.us/asn-org` | ASN organization name |
-| `GET https://ifcfg.us/coordinates` | Latitude and longitude |
-| `GET https://ifcfg.us/port/{port}` | Not supported; use `/api/v1/port/{port}` |
+| `GET /` | Content negotiation: JSON / plain text / HTML |
+| `GET /json` | Full JSON response |
+| `GET /ip` | Plain text IP address |
+| `GET /{ip}` | Lookup specific IP |
+| `GET /{ip}/json` | Full JSON lookup for the supplied IP, regardless of `Accept` |
+| `GET /{ip}/{field}` | Plain text value for a supported lookup field |
+| `GET /country` | Country name |
+| `GET /country-iso` | ISO 3166-1 alpha-2 code |
+| `GET /city` | City name |
+| `GET /coordinates` | `latitude,longitude` |
+| `GET /asn` | ASN number |
+| `GET /asn-org` | ASN organization name |
+| `GET /coordinates` | Latitude and longitude |
+| `GET /port/{port}` | Not supported; use `/api/v1/port/{port}` |
 
 The documented `?ip={address}` selector is accepted on lookup routes except
 port checks. Explicit-address lookups are also available at `/{ip}` and
@@ -41,9 +41,9 @@ ipgaze publishes a machine-readable OpenAPI 3 schema and an interactive Swagger 
 
 | Endpoint | Format |
 |----------|--------|
-| `GET https://ifcfg.us/server/docs/swagger` | Interactive Swagger UI (HTML) |
-| `GET https://ifcfg.us/api/v1/server/swagger` | Canonical OpenAPI 3 schema (JSON) |
-| `GET https://ifcfg.us/api/swagger` | Direct alias for the current version's OpenAPI schema |
+| `GET /server/docs/swagger` | Interactive Swagger UI (HTML) |
+| `GET /api/v1/server/swagger` | Canonical OpenAPI 3 schema (JSON) |
+| `GET /api/swagger` | Direct alias for the current version's OpenAPI schema |
 
 Use `/api/v1/server/swagger` to generate client SDKs with
 `openapi-generator`, `oapi-codegen`, or any OpenAPI-compatible toolchain.
@@ -60,10 +60,13 @@ ipgaze exposes a GraphQL endpoint for flexible IP lookup queries:
 | `/api/v1/server/graphql` | Canonical GraphQL endpoint (`GET` or `POST`) |
 | `/api/graphql` | Direct alias for the current version's GraphQL endpoint |
 
-GraphQL is query-only. Its `authCheck` field validates the caller's operator
+Both endpoints are query-only. GET requires a `query` parameter; a missing
+parameter returns `422 Unprocessable Content` with the GraphQL response media
+type. GET accepts optional `variables` and `operationName` parameters. POST
+accepts GraphQL queries, never mutations. Its `authCheck` field validates the caller's operator
 Bearer token without returning it; invalid tokens produce a GraphQL error.
 The REST contact-form description is available through
-`GET https://ifcfg.us/api/v1/server/contact`.
+`GET /api/v1/server/contact`.
 
 The GraphiQL page loads pinned React 18.3.1 and GraphiQL 3.9.0 assets from the
 instance's own static files. It works without a third-party CDN, follows the
@@ -108,21 +111,21 @@ operations are excluded:
 
 | Endpoint | Purpose |
 |----------|---------|
-| `POST https://ifcfg.us/api/v1/server/mcp` | Canonical MCP endpoint |
-| `POST https://ifcfg.us/api/mcp`, `POST https://ifcfg.us/mcp` | Direct aliases |
-| `GET https://ifcfg.us/server/help/mcp` | Client setup guide, available tools, and troubleshooting |
-| `GET https://ifcfg.us/api/v1/server/help/mcp` | MCP help data as JSON |
+| `POST /api/v1/server/mcp` | Canonical MCP endpoint |
+| `POST /api/mcp`, `POST /mcp` | Direct aliases |
+| `GET /server/help/mcp` | Client setup guide, available tools, and troubleshooting |
+| `GET /api/v1/server/help/mcp` | MCP help data as JSON |
 
 MCP requires an owner or operator Bearer token; the REST API's public lookup
 operations remain anonymous. Issue an owner token from `/server/preferences/tokens`
-or `POST https://ifcfg.us/api/v1/server/preferences/tokens/primary`, then create one linked
+or `POST /api/v1/server/preferences/tokens/primary`, then create one linked
 token per MCP client. Linked tokens default to `read-write`; choose `read` for
 clients that only need lookup access. Read tokens can call `GET`, `HEAD`, and
 `OPTIONS` operations; writes require `read-write`. Operator-only API tools are listed only when the request
 carries a valid `server.token` bearer credential. Token-management operations
 are never exposed as MCP tools. Use a linked token for each client; do not put
 the primary owner token or operator token in an MCP client's configuration.
-The public [MCP setup guide](https://ifcfg.us/server/help/mcp) describes the
+The public MCP setup guide (`/server/help/mcp`) describes the
 client configuration and verification request.
 
 ---
@@ -136,9 +139,9 @@ by default; keep these routes on a trusted monitoring network.
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET https://ifcfg.us/server/metrics/prometheus` | Prometheus text exposition format |
-| `GET https://ifcfg.us/server/metrics/grafana` | Importable Grafana dashboard JSON |
-| `GET https://ifcfg.us/server/metrics/loki` | Loki delivery status JSON; it does not return log contents or probe the remote service |
+| `GET /server/metrics/prometheus` | Prometheus text exposition format |
+| `GET /server/metrics/grafana` | Importable Grafana dashboard JSON |
+| `GET /server/metrics/loki` | Loki delivery status JSON; it does not return log contents or probe the remote service |
 
 The Loki status response contains exactly `enabled`, `state`, `queue_depth`,
 `last_success_at`, and `last_failure_code`. The state is `disabled`, `idle`,
@@ -267,8 +270,8 @@ ipgaze ships PWA assets for installation as a home-screen app on mobile and desk
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET https://ifcfg.us/manifest.json` | Web App Manifest (name, icons, theme color) |
-| `GET https://ifcfg.us/sw.js` | Service worker (offline support) |
+| `GET /manifest.json` | Web App Manifest (name, icons, theme color) |
+| `GET /sw.js` | Service worker (offline support) |
 
 These endpoints are public and do not require authentication. The service
 worker and manifest are served with revalidation headers so browsers can
@@ -291,7 +294,7 @@ No native app association files (`apple-app-site-association`, `assetlinks.json`
 
 ## Autodiscovery
 
-`GET https://ifcfg.us/api/autodiscover` returns the service name and version, current API
+`GET /api/autodiscover` returns the service name and version, current API
 version, public endpoint URLs, and available CLI versions. Onion and I2P
 addresses are included only while the corresponding overlay is running and
 its `expose` setting is enabled. See [API Documentation and Discovery](api.md#api-documentation-and-discovery)

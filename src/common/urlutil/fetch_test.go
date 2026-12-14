@@ -6,9 +6,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/apimgr/ipgaze/src/tor"
 )
 
 func TestValidateRemoteURL_SchemeRejected(t *testing.T) {
@@ -50,6 +54,9 @@ func TestValidateRemoteURL_PrivateIPRejected(t *testing.T) {
 		"https://192.168.1.1/logo.png",
 		"https://172.16.0.1/logo.png",
 		"https://169.254.169.254/logo.png",
+		"https://100.64.0.1/logo.png",
+		"https://168.63.129.16/logo.png",
+		"https://100.100.100.200/logo.png",
 	} {
 		if err := ValidateRemoteURL(host, cfg); err == nil {
 			t.Errorf("expected %q to be rejected as private/link-local IP", host)
@@ -79,8 +86,11 @@ func TestIsBlockedFetchIP(t *testing.T) {
 	blocked := []string{
 		"127.0.0.1", "::1", // loopback
 		"10.0.0.1", "192.168.1.1", "172.16.0.1", // private
-		"169.254.1.1",   // link-local unicast
-		"0.0.0.0", "::", // unspecified
+		"169.254.1.1",     // link-local unicast
+		"100.64.0.1",      // Carrier-grade NAT.
+		"168.63.129.16",   // Azure metadata/platform address.
+		"100.100.100.200", // Alibaba metadata address.
+		"0.0.0.0", "::",   // unspecified
 		"224.0.0.1",   // multicast
 		"239.255.0.1", // link-local multicast (also multicast)
 	}
@@ -100,6 +110,160 @@ func TestIsBlockedFetchIP(t *testing.T) {
 		if isBlockedFetchIP(ip) {
 			t.Errorf("expected %s to be allowed", s)
 		}
+	}
+}
+
+func TestFetchRemoteImagePinsValidatedAddressesAndRedirectHops(t *testing.T) {
+	var targetURL string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("image"))
+	}))
+	defer target.Close()
+	targetParsed, err := url.Parse(target.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetURL = "http://target.example:" + targetParsed.Port() + "/image.png"
+
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetURL, http.StatusFound)
+	}))
+	defer redirect.Close()
+	redirectParsed, err := url.Parse(redirect.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startURL := "http://source.example:" + redirectParsed.Port() + "/start"
+
+	var mu sync.Mutex
+	lookups := map[string]int{}
+	lookup := func(_ context.Context, host string) ([]net.IP, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		lookups[host]++
+		switch host {
+		case "source.example":
+			return []net.IP{net.ParseIP("8.8.8.8")}, nil
+		case "target.example":
+			return []net.IP{net.ParseIP("1.1.1.1")}, nil
+		default:
+			return nil, errors.New("unexpected lookup")
+		}
+	}
+	var dialed []string
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		dialed = append(dialed, address)
+		_, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		var listener string
+		switch strings.Split(address, ":")[0] {
+		case "8.8.8.8":
+			listener = "127.0.0.1:" + redirectParsed.Port()
+		case "1.1.1.1":
+			listener = "127.0.0.1:" + targetParsed.Port()
+		default:
+			return nil, errors.New("dial destination was not pinned")
+		}
+		if port == "" {
+			return nil, errors.New("missing destination port")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, listener)
+	}
+
+	cfg := DefaultFetchRemoteImageConfig()
+	cfg.AllowedSchemes = []string{"http"}
+	data, _, err := fetchRemoteImage(context.Background(), startURL, cfg, lookup, dial)
+	if err != nil {
+		t.Fatalf("fetchRemoteImage() error = %v", err)
+	}
+	if string(data) != "image" {
+		t.Fatalf("response body = %q, want image", data)
+	}
+	if lookups["source.example"] != 1 || lookups["target.example"] != 1 {
+		t.Fatalf("DNS lookups = %#v, want each redirect host resolved once", lookups)
+	}
+	if len(dialed) != 2 || dialed[0] != "8.8.8.8:"+redirectParsed.Port() || dialed[1] != "1.1.1.1:"+targetParsed.Port() {
+		t.Fatalf("dial destinations = %#v, want pinned public addresses", dialed)
+	}
+}
+
+func TestFetchRemoteImageRejectsRedirectToPrivateAddress(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://private.example/image.png", http.StatusFound)
+	}))
+	defer server.Close()
+	parsed, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startURL := "http://source.example:" + parsed.Port() + "/start"
+	cfg := DefaultFetchRemoteImageConfig()
+	cfg.AllowedSchemes = []string{"http"}
+	lookup := func(_ context.Context, host string) ([]net.IP, error) {
+		if host == "source.example" {
+			return []net.IP{net.ParseIP("8.8.8.8")}, nil
+		}
+		return []net.IP{net.ParseIP("10.0.0.1")}, nil
+	}
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	_, _, err = fetchRemoteImage(context.Background(), startURL, cfg, lookup, dial)
+	if err == nil || !strings.Contains(err.Error(), "redirect blocked") {
+		t.Fatalf("fetchRemoteImage() error = %v, want blocked redirect", err)
+	}
+}
+
+func TestFetchRemoteImageUsesTorDialerForPinnedAddress(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("image"))
+	}))
+	defer server.Close()
+	parsed, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dialAddress string
+	tor.SetOutboundHTTPClient(&http.Client{Transport: &http.Transport{
+		Proxy: func(*http.Request) (*url.URL, error) {
+			return nil, errors.New("environment proxy should be disabled")
+		},
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			dialAddress = address
+			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+		},
+	}})
+	t.Cleanup(func() { tor.SetOutboundHTTPClient(nil) })
+
+	cfg := DefaultFetchRemoteImageConfig()
+	cfg.AllowedSchemes = []string{"http"}
+	lookup := func(_ context.Context, host string) ([]net.IP, error) {
+		if host != "source.example" {
+			return nil, errors.New("unexpected DNS lookup")
+		}
+		return []net.IP{net.ParseIP("8.8.8.8")}, nil
+	}
+	directDialCalled := false
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		directDialCalled = true
+		return nil, errors.New("direct dial should not be used")
+	}
+	data, _, err := fetchRemoteImage(context.Background(), "http://source.example:"+parsed.Port()+"/image.png", cfg, lookup, dial)
+	if err != nil {
+		t.Fatalf("fetchRemoteImage() error = %v", err)
+	}
+	if string(data) != "image" {
+		t.Fatalf("response body = %q, want image", data)
+	}
+	if directDialCalled {
+		t.Fatal("fetch used the direct dialer while Tor routing was configured")
+	}
+	if dialAddress != "8.8.8.8:"+parsed.Port() {
+		t.Fatalf("Tor dial destination = %q, want pinned address", dialAddress)
 	}
 }
 
@@ -129,8 +293,8 @@ func TestFetchRemoteImage_LoopbackRejectedEvenWithSchemeAllowed(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected loopback rejection, got data=%q contentType=%q", data, contentType)
 	}
-	if !strings.Contains(err.Error(), "localhost") {
-		t.Errorf("expected localhost rejection error, got: %v", err)
+	if !strings.Contains(err.Error(), "private/local IP") {
+		t.Errorf("expected loopback IP rejection error, got: %v", err)
 	}
 }
 

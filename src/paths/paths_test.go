@@ -598,6 +598,63 @@ func TestIsRunningInContainer_EnvVar(t *testing.T) {
 	}
 }
 
+func TestIsRunningInContainer_ServiceManagerEnvironmentTakesPrecedence(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("service-manager precedence only applies on Linux")
+	}
+	t.Setenv("container", "lxc")
+	t.Setenv("INVOCATION_ID", "unit-test")
+	t.Setenv("RC_SVCNAME", "")
+	oldSkipDockerEnvCheck := testSkipDockerEnvCheck
+	oldProcCommPath, oldProcCgroupPath := testProcCommPath, testProcCgroupPath
+	testSkipDockerEnvCheck = true
+	testProcCommPath = filepath.Join(t.TempDir(), "missing-comm")
+	testProcCgroupPath = filepath.Join(t.TempDir(), "missing-cgroup")
+	defer func() {
+		testSkipDockerEnvCheck = oldSkipDockerEnvCheck
+		testProcCommPath, testProcCgroupPath = oldProcCommPath, oldProcCgroupPath
+	}()
+
+	if IsRunningInContainer() {
+		t.Fatal("IsRunningInContainer() = true with INVOCATION_ID and container markers")
+	}
+}
+
+func TestIsRunningInContainer_SupervisorEnvironmentTakesPrecedence(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("supervisor precedence only applies on Linux")
+	}
+	oldSkipDockerEnvCheck := testSkipDockerEnvCheck
+	oldProcCommPath, oldProcCgroupPath := testProcCommPath, testProcCgroupPath
+	testSkipDockerEnvCheck = true
+	testProcCommPath = filepath.Join(t.TempDir(), "missing-comm")
+	testProcCgroupPath = filepath.Join(t.TempDir(), "missing-cgroup")
+	defer func() {
+		testSkipDockerEnvCheck = oldSkipDockerEnvCheck
+		testProcCommPath, testProcCgroupPath = oldProcCommPath, oldProcCgroupPath
+	}()
+
+	t.Setenv("container", "docker")
+	t.Setenv("INVOCATION_ID", "")
+	t.Setenv("RC_SVCNAME", "")
+	for _, tc := range []struct {
+		name string
+		key  string
+	}{
+		{name: "runit", key: "SVDIR"},
+		{name: "s6", key: "S6_LOGGING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SVDIR", "")
+			t.Setenv("S6_LOGGING", "")
+			t.Setenv(tc.key, "supervisor")
+			if IsRunningInContainer() {
+				t.Fatalf("IsRunningInContainer() = true with %s and container markers", tc.key)
+			}
+		})
+	}
+}
+
 func TestIsRunningInContainer_SystemContainerWithInit(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("system container detection only applies on Linux")
@@ -924,6 +981,10 @@ func TestRootDirs_Darwin(t *testing.T) {
 	wantPID := filepath.Join("/var/run", OrgName, "myapp", "myapp.pid")
 	if pid != wantPID {
 		t.Errorf("rootDirs(darwin) PID = %q, want %q", pid, wantPID)
+	}
+	wantData := filepath.Join("/Library/Application Support", OrgName, "myapp", "data")
+	if sec != filepath.Join(wantData, "security") || db != filepath.Join(wantData, "db") {
+		t.Errorf("rootDirs(darwin) security/database = %q / %q, want %q / %q", sec, db, filepath.Join(wantData, "security"), filepath.Join(wantData, "db"))
 	}
 }
 
@@ -1320,6 +1381,20 @@ func TestIsWritable_FileParent(t *testing.T) {
 	}
 	if isWritable(filepath.Join(blocker, "child")) {
 		t.Error("isWritable() should be false when the parent is a regular file")
+	}
+}
+
+func TestIsWritableRemovesProbeFile(t *testing.T) {
+	parent := t.TempDir()
+	if !isWritable(filepath.Join(parent, "backup")) {
+		t.Fatal("isWritable() = false for a writable parent")
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("isWritable() left probe files in the parent: %v", entries)
 	}
 }
 

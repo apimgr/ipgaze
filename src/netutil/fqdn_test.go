@@ -2,53 +2,9 @@ package netutil
 
 import (
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
-
-func TestGetHostFromRequest(t *testing.T) {
-	tests := []struct {
-		name      string
-		host      string
-		xfwdHost  string
-		xRealHost string
-		xOrigHost string
-		want      string
-	}{
-		{"plain host", "example.com", "", "", "", "example.com"},
-		{"host with port", "example.com:8080", "", "", "", "example.com"},
-		{"x-forwarded-host single", "backend", "frontend.com", "", "", "frontend.com"},
-		{"x-forwarded-host chain", "backend", "a.com, b.com, c.com", "", "", "a.com"},
-		{"x-forwarded-host with spaces", "backend", "  frontend.com  ", "", "", "frontend.com"},
-		{"x-real-host beats host", "backend.internal", "", "real.example.com", "", "real.example.com"},
-		{"x-original-host beats host", "backend.internal", "", "", "orig.example.com", "orig.example.com"},
-		{"x-forwarded-host beats x-real-host", "backend", "fwd.com", "real.com", "", "fwd.com"},
-		{"x-forwarded-host with port stripped", "backend", "proxy.example.com:8443", "", "", "proxy.example.com"},
-		{"x-real-host with port stripped", "backend", "", "real.example.com:9000", "", "real.example.com"},
-		{"empty host uses URL", "", "", "", "", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.Host = tt.host
-			if tt.xfwdHost != "" {
-				req.Header.Set("X-Forwarded-Host", tt.xfwdHost)
-			}
-			if tt.xRealHost != "" {
-				req.Header.Set("X-Real-Host", tt.xRealHost)
-			}
-			if tt.xOrigHost != "" {
-				req.Header.Set("X-Original-Host", tt.xOrigHost)
-			}
-			got := getHostFromRequest(req)
-			if got != tt.want {
-				t.Errorf("getHostFromRequest() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
 
 func TestGetWildcardDomainFromEnv(t *testing.T) {
 	tests := []struct {

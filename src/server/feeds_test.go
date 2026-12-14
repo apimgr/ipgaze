@@ -9,10 +9,14 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/netutil"
 )
 
 func TestFeedHandlerServesEmptyFeedsAndConditionalRequests(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	netutil.ConfigureURLResolver(config.DefaultConfig())
 	s := testServer()
+	s.SetConfig(config.DefaultConfig())
 	s.BuildDate = "2026-11-13T12:00:00Z"
 	for _, test := range []struct {
 		path        string
@@ -23,7 +27,7 @@ func TestFeedHandlerServesEmptyFeedsAndConditionalRequests(t *testing.T) {
 		{path: "/rss.xml", contentType: "application/rss+xml; charset=utf-8"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "https://example.test"+test.path, nil)
+			req := httptest.NewRequest(http.MethodGet, "https://example.com"+test.path, nil)
 			rec := httptest.NewRecorder()
 			s.feedHandler(test.atom)(rec, req)
 			if rec.Code != http.StatusOK {
@@ -41,10 +45,10 @@ func TestFeedHandlerServesEmptyFeedsAndConditionalRequests(t *testing.T) {
 			if strings.Contains(rec.Body.String(), "<entry>") || strings.Contains(rec.Body.String(), "<item>") {
 				t.Errorf("feed should be empty: %s", rec.Body.String())
 			}
-			if !strings.Contains(rec.Body.String(), "https://example.test"+test.path) {
+			if !strings.Contains(rec.Body.String(), "https://example.com"+test.path) {
 				t.Errorf("feed URL is not request-derived: %s", rec.Body.String())
 			}
-			conditional := httptest.NewRequest(http.MethodGet, "https://example.test"+test.path, nil)
+			conditional := httptest.NewRequest(http.MethodGet, "https://example.com"+test.path, nil)
 			conditional.Header.Set("If-None-Match", rec.Header().Get("ETag"))
 			conditionalRec := httptest.NewRecorder()
 			s.feedHandler(test.atom)(conditionalRec, conditional)

@@ -124,7 +124,12 @@
       "value": "Valor",
       "no_results": "Sin resultados",
       "no_results_description": "No hay nada que mostrar.",
-      "informational_banner": "Aviso informativo del sitio."
+      "informational_banner": "Aviso informativo del sitio.",
+      "lead_matrix": "Cada estado de componente aparece con temas oscuros y claros, y con texto de izquierda a derecha y de derecha a izquierda.",
+      "variant_dark_ltr": "Tema oscuro · izquierda a derecha",
+      "variant_dark_rtl": "Tema oscuro · derecha a izquierda",
+      "variant_light_ltr": "Tema claro · izquierda a derecha",
+      "variant_light_rtl": "Tema claro · derecha a izquierda"
     }
   },
   "meta": {
@@ -202,7 +207,9 @@
     "close_notification": "Cerrar notificación",
     "running": "Ejecutando…",
     "boot_recovery_title": "No se pudo recuperar la página",
-    "boot_recovery_message": "La página no terminó de cargarse después de borrar la caché del navegador. Cierra las otras pestañas de este sitio y vuelve a cargar la página."
+    "boot_recovery_message": "La página no terminó de cargarse después de borrar la caché del navegador. Cierra las otras pestañas de este sitio y vuelve a cargar la página.",
+    "method": "Método",
+    "path": "Ruta"
   },
   "theme": {
     "light": "Claro",
@@ -264,6 +271,12 @@
     "title": "Estado del sistema",
     "all_operational": "Todos los sistemas operativos",
     "degraded": "Degradado",
+    "degraded_reasons": {
+      "server_token_invalid": "El token del operador no es válido.",
+      "secrets_unreadable": "No se puede leer el archivo de secretos.",
+      "config_conflict": "Se conservaron alias de configuración heredados en conflicto para que el operador los revise."
+    },
+    "degraded_reasons_title": "Motivos del estado degradado",
     "unhealthy": "No saludable",
     "healthy": "Saludable",
     "version": "Versión",
@@ -294,6 +307,13 @@
     "remote": "Remoto",
     "check": {
       "unknown": "Comprobación: {key}"
+    },
+    "section": {
+      "version": "Versión e información de compilación",
+      "runtime": "Tiempo de ejecución",
+      "features": "Características",
+      "checks": "Estado de componentes",
+      "stats": "Estadísticas del servidor"
     }
   },
   "status_values": {
@@ -324,7 +344,8 @@
     "github": "GitHub",
     "form_heading": "Detalles del informe",
     "report_received": "Informe de seguridad recibido",
-    "report_received_body": "Hemos recibido su informe. Revise su correo para encontrar el enlace de estado y la confirmación.",
+    "report_received_body": "Hemos recibido su informe. Su identificador de seguimiento es {tracking_id}.",
+    "report_received_ack_body": "Hemos recibido su informe. Su identificador de seguimiento es {tracking_id}. Le enviaremos un correo de confirmación.",
     "submit_error": "No se pudo enviar el formulario. Revise los campos obligatorios y el captcha, e inténtelo de nuevo.",
     "tracking_id": "ID de seguimiento",
     "security_report_intro": "Envíe un informe de seguridad sobre el servicio oficial IPGaze. No incluya credenciales ni datos de otras personas.",
@@ -390,6 +411,11 @@
     "review_report": "Revisar informe",
     "choose_type": "Elija un tipo de informe",
     "action_abuse": "Denunciar abuso",
+    "security_issues_title": "Problemas de seguridad",
+    "abuse_reports_title": "Informes de abuso",
+    "abuse_notice_pre": "Para informar de contenido abusivo o una infracción de las condiciones, elija el tipo",
+    "abuse_notice_dmca": "Para enviar un aviso DMCA, elija el tipo",
+    "abuse_notice_email": "o escriba a",
     "action_dmca": "Enviar un aviso DMCA",
     "action_privacy": "Hacer una solicitud de privacidad",
     "action_security": "Informar de una vulnerabilidad de seguridad",
@@ -433,6 +459,9 @@
     "troubleshooting_route_body": "Compruebe la ruta y use un endpoint compatible, como /ip, /json, /country o /{ip}."
   },
   "privacy": {
+    "retention": {
+      "period": "Los recursos que creas se conservan hasta que caduquen o los elimines con tu token de propietario. Las preferencias se guardan solo en cookies de tu navegador. Los registros operativos se conservan hasta 30 días. Los datos analíticos anonimizados pueden conservarse hasta 12 meses."
+    },
     "consent": {
       "message": "De acuerdo con la ley GDPR de la UE, se muestra este mensaje.",
       "policy_label": "Política de privacidad",
@@ -441,6 +470,8 @@
       "preferences": "Gestionar preferencias"
     },
     "title": "Política de privacidad",
+    "signal_gpc_received": "Se recibió y respetó tu señal de Control Global de Privacidad. No venderemos ni compartiremos tus datos personales; se desactivaron las cookies no esenciales, la personalización y el análisis del comportamiento.",
+    "signal_dnt_received": "Se recibió y respetó tu señal de No rastrear para esta solicitud. Se desactivaron las cookies no esenciales y el análisis del comportamiento. Esta señal no cambia tu exclusión de la venta o el intercambio de datos conforme a la CCPA.",
     "last_updated": "Última actualización:",
     "summary": "Resumen",
     "data_stored": "Sus datos se almacenan en nuestros servidores",
@@ -452,6 +483,13 @@
     "preference_cookies": "Cookies de preferencias",
     "analytics_cookies": "Cookies de análisis",
     "no_analytics": "No utilizamos seguimiento analítico en este sitio.",
+    "cookies": {
+      "essential": "Necesarias para que el sitio funcione. Incluyen la cookie de propietario, los tokens de seguridad (CSRF) y la propia cookie de consentimiento.",
+      "preferences": "Recuerdan sus ajustes, como el tema, el idioma y las preferencias de la interfaz.",
+      "analytics": "Nos ayudan a entender cómo usan el sitio los visitantes. Los datos de análisis se anonimizan.",
+      "analytics_suffix_not_sold": "Nunca se venden.",
+      "analytics_suffix_sold": "Pueden compartirse con terceros."
+    },
     "uses_analytics": "Utilizamos {provider} para análisis.",
     "manage_cookies": "Gestionar preferencias de cookies",
     "data_we_collect": "Datos que recopilamos",
@@ -476,6 +514,7 @@
     "contact_us": "Contáctenos",
     "privacy_inquiries": "Para consultas relacionadas con la privacidad, contáctenos.",
     "ccpa_title": "Derechos de privacidad de California (CCPA)",
+    "ccpa_never_sell": "No vendemos su información personal.",
     "ccpa_do_not_sell": "No vender mi información personal",
     "ccpa_opted_out": "Ha optado por no participar en la venta de datos.",
     "ccpa_opt_back_in": "Volver a participar",
@@ -546,7 +585,8 @@
     "report_status_help": "Esta página solo muestra el estado del informe. Use el enlace de un solo uso del correo de confirmación para consultar las actualizaciones.",
     "acknowledgments_title": "Reconocimientos de seguridad",
     "researchers": "Investigadores",
-    "no_researchers": "Aún no se ha incluido a ningún investigador. Los reconocimientos solo se publican con el consentimiento del investigador.",
+    "no_researchers": "Los reconocimientos solo se publican con el consentimiento del investigador.",
+    "no_researchers_title": "Aún no hay investigadores en la lista",
     "status_received": "Recibido",
     "status_triaged": "Clasificado",
     "status_confirmed": "Confirmado",
@@ -564,7 +604,8 @@
     "report_email_subject": "Informe de seguridad recibido {tracking_id}",
     "report_email_body": "Hemos recibido su informe de seguridad. Identificador de seguimiento: {tracking_id}\nEstado: {status_url}",
     "report_notification_subject": "Informe de seguridad cifrado {tracking_id}",
-    "report_notification_body": "Se adjunta el informe de seguridad cifrado con AES-256-GCM. Descífrelo con security.encryption_key."
+    "report_notification_body": "Se adjunta el informe de seguridad cifrado con AES-256-GCM. Descífrelo con security.encryption_key.",
+    "acknowledgments_lead": "Investigadores de seguridad que han contribuido a IPGaze."
   },
   "cookie_consent": {
     "message": "De acuerdo con la ley GDPR de la UE, se muestra este mensaje.",
@@ -677,7 +718,8 @@
     "tokens_forget": "Olvidar token guardado",
     "tokens_created_linked": "Tu token:",
     "tokens_created_primary": "Tu token:",
-    "tokens_no_linked": "Aún no hay tokens vinculados. Crea uno por aplicación, por ejemplo para tu cliente MCP.",
+    "tokens_no_linked": "Crea uno por aplicación, por ejemplo para tu cliente MCP.",
+    "tokens_no_linked_title": "No hay tokens vinculados",
     "tokens_created_at": "Creado",
     "tokens_last_used": "Último uso",
     "tokens_expires": "Caduca",
@@ -877,8 +919,8 @@
     "reload": "Recargar configuración"
   },
   "cli": {
-    "server_help_extra": "Opción adicional del servidor:\n  --i2p                            Activar el eepsite de I2P (activado por defecto en contenedores)\n\nCódigos de salida (>2): 65 datos no válidos; 70 error de software; 71 error del sistema; 73 no se puede crear la salida; 74 error de E/S; 75 fallo temporal; 77 permiso denegado; 78 error de configuración.",
-    "main_help": "{binary} {version} - Servicio de búsqueda de direcciones IP con datos GeoIP\n\nUso:\n  {binary} [opciones]\n\nInformación:\n  -h, --help                        Mostrar ayuda (cada comando muestra su ayuda)\n  -v, --version                     Mostrar versión\n      --status                      Mostrar estado y salud del servidor\n\nIntegración con shell:\n      --shell completions [SHELL]   Mostrar autocompletados del shell\n      --shell init [SHELL]          Mostrar comando de inicialización\n      --shell --help                Mostrar ayuda del shell\n\nConfiguración del servidor:\n      --mode {production|development|debug}  Modo de aplicación (predeterminado: production)\n      --config DIR                  Directorio de configuración\n      --data DIR                    Directorio de datos\n      --cache DIR                   Directorio de caché\n      --log DIR                     Directorio de registros\n      --backup DIR                  Directorio de copias de seguridad\n      --include-ssl                 Incluir claves SSL/TLS en la copia (predeterminado: no)\n      --include-data                Incluir todos los datos en la copia (predeterminado: no)\n      --pid FILE                    Ruta del archivo PID\n      --address ADDR                Dirección de escucha (predeterminada: [::])\n      --port PORT                   Puerto de escucha (predeterminado: aleatorio 64xxx; 80 en contenedor)\n      --baseurl PATH                Prefijo de ruta URL (predeterminado: /)\n      --daemon                      Ejecutar como demonio\n      --debug                       Activar modo de depuración\n      --color {auto|on|off}         Color de salida (predeterminado: auto)\n      --lang CODE                   Idioma (predeterminado: auto; disponibles: {locales})\n\nAdministración del servicio:\n      --service CMD                 Administrar el servicio (--service --help para detalles)\n      --maintenance CMD             Operaciones de mantenimiento (--maintenance --help para detalles)\n      --update [CMD]                Buscar e instalar actualizaciones (--update --help)\n\nAyuda detallada:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
+    "server_help_extra": "Códigos de salida (>2): 65 datos no válidos; 69 servicio no disponible; 74 error de E/S; 75 fallo temporal; 77 permiso denegado; 78 error de configuración.",
+    "main_help": "{binary} {version} - Servicio de búsqueda de direcciones IP con datos GeoIP\n\nUso:\n  {binary} [opciones]\n\nInformación:\n  -h, --help                        Mostrar ayuda (cada comando muestra su ayuda)\n  -v, --version                     Mostrar versión\n      --status                      Mostrar estado y salud del servidor\n\nIntegración con shell:\n      --shell completions [SHELL]   Mostrar autocompletados del shell\n      --shell init [SHELL]          Mostrar comando de inicialización\n      --shell --help                Mostrar ayuda del shell\n\nConfiguración del servidor:\n      --mode {production|development|debug}  Modo de aplicación (predeterminado: production)\n      --config DIR                  Directorio de configuración\n      --data DIR                    Directorio de datos\n      --cache DIR                   Directorio de caché\n      --log DIR                     Directorio de registros\n      --backup DIR                  Directorio de copias de seguridad\n      --pid FILE                    Ruta del archivo PID\n      --address ADDR                Dirección de escucha (predeterminada: [::])\n      --port PORT                   Puerto de escucha (predeterminado: aleatorio 64xxx; 80 en contenedor)\n      --baseurl PATH                Prefijo de ruta URL (predeterminado: /)\n      --daemon                      Ejecutar como demonio\n      --debug                       Activar modo de depuración\n      --color {auto|on|off}         Color de salida (predeterminado: auto)\n      --lang CODE                   Idioma (predeterminado: auto; disponibles: {locales})\n\nAdministración del servicio:\n      --service CMD                 Administrar el servicio (--service --help para detalles)\n      --maintenance CMD             Operaciones de mantenimiento (--maintenance --help para detalles)\n      --update [CMD]                Buscar e instalar actualizaciones (--update --help)\n\nAyuda detallada:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "Uso: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "Comando de scheduler desconocido: {command}",
     "scheduler_auth": "Se requiere autorización: ejecuta como administrador o proporciona un token de operador válido.",
@@ -918,10 +960,10 @@
     "running_in_mode_label": "Ejecutando en modo",
     "banner_onion_label": "Tor",
     "banner_i2p_label": "I2P",
-    "banner_smtp_label": "SMTP",
-    "banner_listening_label": "Escuchando en",
-    "banner_started_label": "Servidor iniciado el",
-    "banner_admin_token_label": "Token de administrador (se muestra una vez)",
+    "banner_smtp_label": "smtp",
+    "banner_listening_label": "escuchando en",
+    "banner_started_label": "iniciado el",
+    "banner_admin_token_label": "token",
     "listening_on": "Escuchando en {proto}://{fqdn}:{port}",
     "version_info": "Versión: {version} ({commit}), compilado {date}",
     "help_flag": "Mostrar este mensaje de ayuda",
@@ -965,8 +1007,8 @@
     "scheduler_col_details": "Detalles",
     "error_invalid_command": "Línea de comandos no válida: {error}",
     "usage_hint": "Ejecute {binary} --help para ver el uso.",
-    "error_load_configuration": "No se pudo cargar la configuración: {error}",
-    "error_runtime": "ipgaze falló: {error}",
+    "error_load_configuration": "{binary}: no se pudo cargar la configuración: {error}",
+    "error_runtime": "{binary} falló: {error}",
     "status_port_missing": "No hay un puerto de servidor configurado para la comprobación de estado.",
     "status_failed": "Falló la comprobación de estado: {error}",
     "status_ok": "Correcto",
@@ -1168,7 +1210,7 @@
     "shell_help": "Comandos de integración de shell:\n\n  completions [SHELL]   Imprime el script de autocompletado\n                        Compatibles: bash, zsh, fish, powershell, pwsh\n                        sh, dash y ksh no tienen autocompletado programable\n\n  init [SHELL]          Imprime el comando de inicialización del shell\n\nUso:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} no admite autocompletado programable; no hay nada que cargar",
     "shell_unknown": "Shell desconocido: {shell}. Compatibles: bash, zsh, fish, powershell, pwsh",
-    "maintenance_help": "Comandos de mantenimiento: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor\n\nCopia de seguridad:\n  --maintenance backup [file]     Crea un archivo de copia\n  --maintenance backup test       Verifica el archivo y la clave PGP guardada\n      --include-ssl                Incluye claves privadas SSL/TLS (excluidas por defecto)\n      --include-data               Incluye todo el directorio de datos (excluido por defecto)\n\n  Contenido predeterminado: server.yml, server.db, template/ y theme/.\n  Ejemplos: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\nRestauración:\n  --maintenance restore <file>    Restaura un archivo de copia\nEl servicio debe estar detenido antes de restaurar. La CLI no lo administra; tras finalizar, ejecute el comando de inicio mostrado.\n  Los archivos parciales dejan intactos los datos y claves SSL excluidos.\n\nInformes de seguridad:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list y show nunca muestran el contenido del informe. Los cambios requieren autorización.\n\nCorreo:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Envía un correo de prueba o previsualiza y valida las plantillas. Requiere autorización.",
+    "maintenance_help": "Comandos de mantenimiento: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor\n\nCopia de seguridad:\n  --maintenance backup [file] [--include-ssl] [--include-data]     Crea un archivo de copia\n  --maintenance backup test       Verifica el archivo y la clave PGP guardada\n      --include-ssl                Incluye claves privadas SSL/TLS (excluidas por defecto)\n      --include-data               Incluye todo el directorio de datos (excluido por defecto)\n\n  Contenido predeterminado: server.yml, server.db, template/ y theme/.\n  Ejemplos: {binary} --maintenance backup; {binary} --maintenance backup --include-ssl\n\nRestauración:\n  --maintenance restore <file>    Restaura un archivo de copia\nEl servicio debe estar detenido antes de restaurar. La CLI no lo administra; tras finalizar, ejecute el comando de inicio mostrado.\n  Los archivos parciales dejan intactos los datos y claves SSL excluidos.\n\nInformes de seguridad:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list y show nunca muestran el contenido del informe. Los cambios requieren autorización.\n\nCorreo:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Envía un correo de prueba o previsualiza y valida las plantillas. Requiere autorización.",
     "maintenance_unknown": "Comando de mantenimiento desconocido: {command}",
     "maintenance_available": "Comandos disponibles: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor",
     "backup_check_archive_exists": "Archivo existente",
@@ -1198,7 +1240,9 @@
     "boolean_true": "sí",
     "boolean_false": "no",
     "email_template_validation_failed": "Falló la validación de la plantilla de correo: {error}",
-    "i2p_provider_missing": "No se encontró un proveedor de I2P; no se puede {action} la dirección."
+    "i2p_provider_missing": "No se encontró un proveedor de I2P; no se puede {action} la dirección.",
+    "banner_running_as_label": "ejecutando como",
+    "banner_shown_once": "se muestra una vez"
   },
   "accessibility": {
     "skip_to_content": "Ir al contenido",
@@ -1288,8 +1332,8 @@
     "mcp_401_cause": "Falta el token, no es válido o ha caducado",
     "mcp_403_cause": "Origin no válido o alcance insuficiente del token",
     "mcp_403_fix": "Conéctese desde un origen permitido y use un token con el alcance requerido.",
-    "mcp_404_cause": "MCP está desactivado",
-    "mcp_404_fix": "MCP siempre está disponible; compruebe que la ruta del endpoint sea correcta y accesible.",
+    "mcp_404_cause": "Método JSON-RPC desconocido (-32601)",
+    "mcp_404_fix": "Llame a un método incluido en la lista del servidor.",
     "mcp_405_cause": "Se usó GET o DELETE en el endpoint MCP",
     "mcp_405_fix": "Use POST para las solicitudes MCP.",
     "mcp_project_tools": "Herramientas de IPGaze",
@@ -1350,8 +1394,6 @@
     "version_build_heading": "Versión e información de compilación",
     "geoip_always_active": "GeoIP siempre está activo",
     "degraded_performance": "Rendimiento degradado",
-    "reason_server_token_invalid": "El token del operador no es válido.",
-    "reason_secrets_unreadable": "No se puede leer el archivo de secretos.",
     "restart_required": "Reinicio requerido",
     "maintenance": "Mantenimiento en curso",
     "maintenance_label": "Mantenimiento",
@@ -2107,7 +2149,9 @@
       "title": "API de IPGaze - Interfaz de Swagger",
       "lead": "Explora y prueba la API REST.",
       "javascript_required": "El explorador interactivo necesita JavaScript. Consulta el documento OpenAPI:",
-      "openapi_json": "JSON de OpenAPI"
+      "openapi_json": "JSON de OpenAPI",
+      "operations": "Operaciones disponibles",
+      "no_operations": "Actualmente no hay operaciones de API documentadas."
     }
   },
   "graphql": {
@@ -2339,5 +2383,10 @@
     "yes": "Sí",
     "no": "No",
     "continue": "Continuar"
+  },
+  "format": {
+    "date": "02/01/2006",
+    "time": "15:04",
+    "datetime": "02/01/2006 15:04:05 MST"
   }
 }

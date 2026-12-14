@@ -19,9 +19,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// metricsAPIVersion is the API version segment of the versioned metrics alias.
-const metricsAPIVersion = "v1"
-
 // IsLoopbackRequest returns true when the request's immediate TCP peer is a
 // loopback address (127.0.0.0/8 or ::1). Proxy headers are deliberately
 // ignored — this is the gate for INTERNAL endpoints (AI.md PART 20 /metrics,
@@ -100,9 +97,9 @@ func padMetricsAuth(start time.Time) {
 // PART 20. Every alias invokes the SAME handler — never a redirect, because
 // redirects break Prometheus scrapers. appName is both the metric-name prefix
 // used in the Grafana queries and the Loki stream's app label.
-func RegisterMetricsRoutes(r MetricsRouter, cfg config.MetricsConfig, appName string, onRejected ...func(*http.Request, string)) {
+func RegisterMetricsRoutes(r MetricsRouter, cfg config.MetricsConfig, apiVersion, appName string, onRejected ...func(*http.Request, string)) {
 	var registry swagger.Registry
-	for _, route := range MetricsRouteDefinitions(cfg, appName, onRejected...) {
+	for _, route := range MetricsRouteDefinitions(cfg, apiVersion, appName, onRejected...) {
 		registry.Add(route)
 	}
 	for _, route := range registry.Routes() {
@@ -112,12 +109,12 @@ func RegisterMetricsRoutes(r MetricsRouter, cfg config.MetricsConfig, appName st
 
 // MetricsRouteDefinitions returns the Internal route values for every enabled
 // metrics alias. The server adds these values to its shared route registry.
-func MetricsRouteDefinitions(cfg config.MetricsConfig, appName string, onRejected ...func(*http.Request, string)) []swagger.Route {
-	return MetricsRouteDefinitionsWithLokiStatus(cfg, appName, nil, onRejected...)
+func MetricsRouteDefinitions(cfg config.MetricsConfig, apiVersion, appName string, onRejected ...func(*http.Request, string)) []swagger.Route {
+	return MetricsRouteDefinitionsWithLokiStatus(cfg, apiVersion, appName, nil, onRejected...)
 }
 
 // MetricsRouteDefinitionsWithLokiStatus mounts metrics routes with live local Loki sink state.
-func MetricsRouteDefinitionsWithLokiStatus(cfg config.MetricsConfig, appName string, status func() applog.LokiDeliveryStatus, onRejected ...func(*http.Request, string)) []swagger.Route {
+func MetricsRouteDefinitionsWithLokiStatus(cfg config.MetricsConfig, apiVersion, appName string, status func() applog.LokiDeliveryStatus, onRejected ...func(*http.Request, string)) []swagger.Route {
 	logDisabledMetricsServices(cfg, metrics.DefaultLogBuffer(1000))
 
 	prom := MetricsAuth(cfg, cfg.Auth.Tokens.Prometheus, promhttp.Handler(), onRejected...)
@@ -130,6 +127,10 @@ func MetricsRouteDefinitionsWithLokiStatus(cfg config.MetricsConfig, appName str
 		auth = "none"
 	}
 	add := func(prefix, prefixID string) {
+		mountedWhen := "metrics.enabled"
+		if prefix == "/metrics" {
+			mountedWhen += " && metrics.root.enabled"
+		}
 		// The bare path serves the same handler as the prometheus sub-endpoint.
 		for _, endpoint := range []struct {
 			path, id string
@@ -143,13 +144,13 @@ func MetricsRouteDefinitionsWithLokiStatus(cfg config.MetricsConfig, appName str
 			operation := "metrics" + prefixID + endpoint.id
 			routes = append(routes, swagger.Route{
 				Method: http.MethodGet, Path: endpoint.path, OperationID: operation,
-				Auth: auth, Listed: false, Internal: true, Handler: endpoint.handler,
+				Auth: auth, Listed: false, Internal: true, Handler: endpoint.handler, MountedWhen: mountedWhen,
 			})
 		}
 	}
 
 	add("/server/metrics", "Server")
-	add("/api/"+metricsAPIVersion+"/server/metrics", "VersionedAPI")
+	add("/api/"+apiVersion+"/server/metrics", "VersionedAPI")
 	add("/api/metrics", "API")
 	if cfg.Root.Enabled {
 		add("/metrics", "Root")

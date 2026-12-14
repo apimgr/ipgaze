@@ -27,6 +27,8 @@ type Route struct {
 	Binary       string
 	Handler      http.HandlerFunc
 	GraphQLField string
+	// MountedWhen records the feature or setting that controls route presence.
+	MountedWhen string
 
 	RuntimePath  string
 	RuntimeAlias bool
@@ -49,6 +51,7 @@ type Route struct {
 	bodyMediaType string
 	bodyOptional  bool
 	errs          []apiErr
+	errorContent  map[string]map[string]MediaType
 	statusOK      string
 	requiresAuth  bool
 	listedSet     bool
@@ -87,7 +90,7 @@ type APIHandlers struct {
 	ServerPreferencesSync, ServerPreferencesSyncPost, ServerPreferencesSyncImport                                     http.HandlerFunc
 	ServerSwagger, ServerGraphQLGet, ServerGraphQLPost                                                                http.HandlerFunc
 	ServerHealth, ServerHealthRoot                                                                                    http.HandlerFunc
-	ServerMapTile                                                                                                      http.HandlerFunc
+	ServerMapTile                                                                                                     http.HandlerFunc
 }
 
 // Registry stores routes in declaration order and rejects duplicate method/path

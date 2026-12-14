@@ -242,10 +242,11 @@ func WriteAPIError(w http.ResponseWriter, code int, errorCode, msg string) {
 		errorCode = ErrorCodeForStatus(code)
 	}
 	body, err := json.MarshalIndent(struct {
-		OK      bool   `json:"ok"`
-		Error   string `json:"error"`
-		Message string `json:"message"`
-	}{false, errorCode, msg}, "", "  ")
+		OK      bool           `json:"ok"`
+		Error   string         `json:"error"`
+		Message string         `json:"message"`
+		Debug   map[string]any `json:"_debug,omitempty"`
+	}{false, errorCode, msg, DebugErrorContext(w, code)}, "", "  ")
 	if err != nil {
 		// Marshalling three plain strings cannot realistically fail, but the
 		// request must still terminate in a response rather than a blank body
@@ -285,10 +286,11 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 		!isAPI && httputil.FrontendResponseType(r.Header, r.Header.Get("User-Agent")) == "json"
 	if wantsJSON {
 		body, err := json.MarshalIndent(struct {
-			OK      bool   `json:"ok"`
-			Error   string `json:"error"`
-			Message string `json:"message"`
-		}{false, ErrorCodeForStatus(code), msg}, "", "  ")
+			OK      bool           `json:"ok"`
+			Error   string         `json:"error"`
+			Message string         `json:"message"`
+			Debug   map[string]any `json:"_debug,omitempty"`
+		}{false, ErrorCodeForStatus(code), msg, DebugErrorContext(w, code)}, "", "  ")
 		if err == nil {
 			w.Header().Set("Content-Type", jsonMediaType)
 			w.WriteHeader(code)

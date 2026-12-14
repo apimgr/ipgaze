@@ -7,11 +7,13 @@
   {{template "announcement_banner" .}}
   <div class="banner-dock">{{if ne .RequestPath "/server/preferences"}}{{template "consent_banner" .}}{{end}}</div>
   {{template "layout" .}}
+  {{if javascriptEnabled}}
   {{template "toast_region" .}}
   {{if ne .RequestPath "/server/preferences"}}{{template "consent_dialog" .}}{{end}}
   {{block "page_dialogs" .}}{{end}}
   {{if .AnalyticsNoScript}}<noscript><img src="https://queue.simpleanalyticscdn.com/noscript.gif" alt="" referrerpolicy="no-referrer-when-downgrade"></noscript>{{end}}
   {{template "app_script" .}}
+  {{end}}
 </body>
 </html>
 {{end}}

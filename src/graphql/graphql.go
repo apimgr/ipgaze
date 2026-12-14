@@ -1,7 +1,9 @@
 package graphql
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -9,8 +11,11 @@ import (
 	"strings"
 
 	gql "github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/language/ast"
+	"github.com/graphql-go/graphql/language/parser"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 	"github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/apimgr/ipgaze/src/server/model"
 	"github.com/apimgr/ipgaze/src/swagger"
@@ -48,6 +53,13 @@ type GraphQLHandlerConfig struct {
 
 // Handler serves the GraphQL endpoint and GraphiQL UI
 func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
+	if err := verifyEmbeddedSchemaSnapshot(); err != nil {
+		return func(w http.ResponseWriter, r *http.Request) {
+			lang := i18n.DetectLocale(r)
+			writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), lang), "errors.server_error"), http.StatusInternalServerError)
+		}
+	}
+
 	// Wire resolver dependencies from cfg — see Deps in resolvers.go.
 	resolverDeps = Deps{
 		ClientIP:     cfg.ClientIP,
@@ -64,10 +76,7 @@ func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
 		if err := InitSchema(); err != nil {
 			return func(w http.ResponseWriter, r *http.Request) {
 				lang := i18n.DetectLocale(r)
-				// The GraphQL endpoint answers API clients, so a schema-init
-				// failure returns the canonical AI.md PART 9 envelope rather
-				// than http.Error's bare text/plain body.
-				handler.WriteAPIError(w, http.StatusInternalServerError, "", i18n.T(i18n.WithLang(r.Context(), lang), "errors.server_error"))
+				writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), lang), "errors.server_error"), http.StatusInternalServerError)
 			}
 		}
 	}
@@ -81,6 +90,14 @@ func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
 
 		// Handle GET requests (GraphiQL UI)
 		if r.Method == http.MethodGet {
+			if r.URL.Query().Has("query") {
+				handleGraphQLGetQueryWithRoutes(w, r, cfg.RegisteredRoutes)
+				return
+			}
+			if strings.Contains(r.URL.Path, "/api/") {
+				writeGraphQLErrorWithoutData(w, "Missing required query parameter: query", http.StatusUnprocessableEntity)
+				return
+			}
 			if strings.HasSuffix(r.URL.Path, "/theme.css") {
 				themeName := r.URL.Query().Get("theme")
 				switch themeName {
@@ -105,8 +122,59 @@ func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
 		}
 
 		lang := i18n.DetectLocale(r)
-		handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.T(i18n.WithLang(r.Context(), lang), "errors.method_not_allowed"))
+		writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), lang), "errors.method_not_allowed"), http.StatusMethodNotAllowed)
 	}
+}
+
+func handleGraphQLGetQueryWithRoutes(w http.ResponseWriter, r *http.Request, registeredRoutes func() []swagger.Route) {
+	params := struct {
+		Query         string                 `json:"query"`
+		Variables     map[string]interface{} `json:"variables,omitempty"`
+		OperationName string                 `json:"operationName,omitempty"`
+	}{
+		Query:         r.URL.Query().Get("query"),
+		Variables:     make(map[string]interface{}),
+		OperationName: r.URL.Query().Get("operationName"),
+	}
+	if raw := r.URL.Query().Get("variables"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &params.Variables); err != nil {
+			lang := i18n.DetectLocale(r)
+			writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), lang), "errors.bad_request"), http.StatusBadRequest)
+			return
+		}
+	}
+	if isGraphQLMutation(params.Query, params.OperationName) {
+		lang := i18n.DetectLocale(r)
+		writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), lang), "errors.method_not_allowed"), http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := json.Marshal(params)
+	if err != nil {
+		writeGraphQLError(w, "invalid GraphQL query parameters", http.StatusBadRequest)
+		return
+	}
+	queryRequest := r.Clone(r.Context())
+	queryRequest.Method = http.MethodPost
+	queryRequest.Body = io.NopCloser(bytes.NewReader(body))
+	queryRequest.ContentLength = int64(len(body))
+	handleGraphQLQueryWithRoutes(w, queryRequest, registeredRoutes)
+}
+
+func isGraphQLMutation(query, operationName string) bool {
+	document, err := parser.Parse(parser.ParseParams{Source: query})
+	if err != nil {
+		return false
+	}
+	for _, definition := range document.Definitions {
+		operation, ok := definition.(*ast.OperationDefinition)
+		if !ok || operation.Operation != "mutation" {
+			continue
+		}
+		if operationName == "" || operation.Name != nil && operation.Name.Value == operationName {
+			return true
+		}
+	}
+	return false
 }
 
 func serveGraphiQLThemeCSS(w http.ResponseWriter, r *http.Request, cfg GraphQLHandlerConfig, themeName string) {
@@ -174,6 +242,7 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 		OperationName:  params.OperationName,
 		Context:        withRequest(r.Context(), r),
 	})
+	decorateGraphQLErrors(result.Errors)
 
 	w.Header().Set("Content-Type", "application/json")
 	// AI.md PART 14: every JSON response is 2-space indented.
@@ -189,15 +258,33 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 // gql.Do already produces for execution/validation errors, so callers only
 // ever need one parser for this endpoint's responses.
 func writeGraphQLError(w http.ResponseWriter, message string, status int) {
-	w.Header().Set("Content-Type", "application/json")
+	writeGraphQLErrorResponse(w, message, status, true, "application/json")
+}
+
+func writeGraphQLErrorWithoutData(w http.ResponseWriter, message string, status int) {
+	writeGraphQLErrorResponse(w, message, status, false, "application/graphql-response+json")
+}
+
+func writeGraphQLErrorResponse(w http.ResponseWriter, message string, status int, includeData bool, contentType string) {
+	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(status)
 	// AI.md PART 14: every JSON response is 2-space indented.
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(map[string]interface{}{
-		"data":   nil,
-		"errors": []map[string]string{{"message": message}},
-	})
+	graphqlError := map[string]interface{}{
+		"message": message,
+		"extensions": map[string]interface{}{
+			"code":   handler.ErrorCodeForStatus(status),
+			"status": status,
+		},
+	}
+	response := map[string]interface{}{"errors": []interface{}{graphqlError}}
+	if includeData {
+		response["data"] = nil
+	}
+	if err := enc.Encode(response); err != nil {
+		log.Printf("GraphQL error response encoding failed: status=%d err=%v", status, err)
+	}
 }
 
 // serveGraphiQL serves the GraphQL explorer interface.
@@ -228,6 +315,9 @@ func isUnversionedAPIName(name string) bool {
 // getTheme gets the current theme from cookie or defaults to dark.
 // Per AI.md PART 16: Themes (NON-NEGOTIABLE - PROJECT-WIDE)
 func getTheme(r *http.Request) string {
+	if privacysignal.OptedOut(r) {
+		return "dark"
+	}
 	if cookie, err := r.Cookie("theme"); err == nil {
 		switch cookie.Value {
 		case "light", "dark", "auto":

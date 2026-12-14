@@ -5,29 +5,30 @@
   <h1 class="page-title">{{t .Lang "privacy.title"}}</h1>
   <p class="page-lead">{{t .Lang "privacy.summary"}}</p>
 </header>
+{{if .PrivacySignalNotice}}<p class="alert alert-info" role="status">{{.PrivacySignalNotice}}</p>{{end}}
 
   <!-- Summary - Key Points (always shown first) -->
   <section id="summary" class="section-card" aria-labelledby="privacy-section-1">
     <h2 id="privacy-section-1">{{t .Lang "privacy.summary"}}</h2>
     <p>{{t .Lang "privacy.last_updated"}} {{.BuildDate}}</p>
-    <div class="key-points">
-      <div class="key-point">
+    <div class="stack key-points">
+      <div class="stack key-point">
         <span class="icon">🔒</span>
         <strong>{{t .Lang "privacy.data_stored"}}</strong>
       </div>
       {{ if .Privacy.Data.Sold }}
-      <div class="key-point key-point-warning">
+      <div class="stack key-point key-point-warning">
         <span class="icon">⚠️</span>
         <strong>{{t .Lang "privacy.may_sell"}}</strong>
         <p><a href="#ccpa-opt-out">{{t .Lang "privacy.ccpa_do_not_sell"}}</a></p>
       </div>
       {{ else }}
-      <div class="key-point">
+      <div class="stack key-point">
         <span class="icon">🚫</span>
         <strong>{{t .Lang "privacy.never_sell"}}</strong>
       </div>
       {{ end }}
-      <div class="key-point">
+      <div class="stack key-point">
         <span class="icon">🎛️</span>
         <strong>{{t .Lang "privacy.you_control"}}</strong>
       </div>
@@ -39,14 +40,14 @@
     <h2 id="privacy-section-2">{{t .Lang "privacy.cookie_policy"}}</h2>
 
     <h3>{{t .Lang "privacy.essential_cookies"}}</h3>
-    <p>{{t .Lang "cookie_consent.essential_description"}}</p>
+    <p>{{t .Lang "privacy.cookies.essential"}}</p>
 
     <h3>{{t .Lang "privacy.preference_cookies"}}</h3>
-    <p>{{t .Lang "cookie_consent.preference_description"}}</p>
+    <p>{{t .Lang "privacy.cookies.preferences"}}</p>
 
     <h3>{{t .Lang "privacy.analytics_cookies"}}</h3>
     {{ if .Tracking.Type }}
-    <p>{{t .Lang "cookie_consent.analytics_description"}}</p>
+    <p>{{.Privacy.GetAnalyticsDescription .Lang}}</p>
     <p>{{tf .Lang "privacy.uses_analytics" "provider" .Tracking.TypeName}}</p>
     {{ else }}
     <p>{{t .Lang "privacy.no_analytics"}}</p>
@@ -99,7 +100,7 @@
   <!-- Data Retention - from privacy.retention -->
   <section id="data-retention" class="section-card" aria-labelledby="privacy-section-7">
     <h2 id="privacy-section-7">{{t .Lang "privacy.data_retention"}}</h2>
-    <p>{{.Privacy.Retention.Period}}</p>
+    <p>{{.Privacy.GetRetentionPeriod .Lang}}</p>
   </section>
 
   <!-- Third Parties - from privacy.third_party -->
@@ -152,7 +153,7 @@
     </ul>
   </section>
 
-  <!-- CCPA "Do Not Sell" - ONLY shown when privacy.data.sold = true -->
+  <!-- CCPA opt-out control - only shown when privacy.data.sold is true -->
   {{ if .Privacy.Data.Sold }}
   <section id="ccpa-opt-out" class="section-card" aria-labelledby="privacy-section-10">
     <h2 id="privacy-section-10">{{t .Lang "privacy.ccpa_title"}}</h2>
@@ -182,7 +183,14 @@
   </section>
   {{ end }}
 
-  {{index .OperatorContents "privacy"}}
+  {{ if not .Privacy.Data.Sold }}
+  <section id="ccpa-notice" class="section-card" aria-labelledby="privacy-ccpa-notice">
+    <h2 id="privacy-ccpa-notice">{{t .Lang "privacy.ccpa_title"}}</h2>
+    <p>{{t .Lang "privacy.ccpa_never_sell"}}</p>
+  </section>
+  {{ end }}
+
+  {{operatorHTML "privacy"}}
 
   <!-- Contact -->
   <section id="contact" class="section-card" aria-labelledby="privacy-section-11">

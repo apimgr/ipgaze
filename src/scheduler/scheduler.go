@@ -613,12 +613,23 @@ func (s *Scheduler) recoverInterruptedTasks() {
 			continue
 		}
 		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-		_, err = db.ExecContext(ctx, `UPDATE scheduler_tasks SET last_status = 'interrupted', locked_by = NULL, locked_at = NULL WHERE id = ? AND last_status = 'running' AND locked_by IS ?`, task.ID, lockedBy)
+		query, args := interruptedTaskRecoveryUpdate(task.ID, lockedBy)
+		_, err = db.ExecContext(ctx, query, args...)
 		cancel()
 		if err != nil {
 			log.Printf("Scheduler: failed to recover task %s state: %v", task.ID, err)
 		}
 	}
+}
+
+func interruptedTaskRecoveryUpdate(taskID string, lockedBy sql.NullString) (string, []any) {
+	query := `UPDATE scheduler_tasks SET last_status = 'interrupted', locked_by = NULL, locked_at = NULL WHERE id = ? AND last_status = 'running' AND locked_by IS NULL`
+	args := []any{taskID}
+	if lockedBy.Valid {
+		query = `UPDATE scheduler_tasks SET last_status = 'interrupted', locked_by = NULL, locked_at = NULL WHERE id = ? AND last_status = 'running' AND locked_by = ?`
+		args = append(args, lockedBy.String)
+	}
+	return query, args
 }
 
 func schedulerProcessExists(pid int) bool {
@@ -881,7 +892,7 @@ func (s *Scheduler) runTask(task *Task) {
 	if err != nil {
 		status = TaskStatusFailed
 		errMsg = err.Error()
-		log.Printf("WARN scheduler task failed: %s: %v", task.ID, err)
+		log.Printf("%s scheduler task failed: %s: %v", taskFailureSeverity(task.ID), task.ID, err)
 	} else {
 		log.Printf("DEBUG scheduler task completed: %s (took %v)", task.ID, time.Since(startTime))
 	}
@@ -911,6 +922,10 @@ func (s *Scheduler) runTask(task *Task) {
 	}
 }
 
+func taskFailureSeverity(_ string) string {
+	return "ERROR"
+}
+
 func (s *Scheduler) acquireTaskLock(task *Task) bool {
 	db := s.database()
 	if db == nil {
@@ -935,12 +950,18 @@ WHERE id = ? AND (locked_by IS NULL OR locked_at < ? - ?)`, s.nodeID, now, task.
 		return false
 	}
 	changed, err := result.RowsAffected()
-	if err != nil || changed != 1 {
+	if err != nil {
+		log.Printf("Scheduler: failed to confirm lock for task %s: %v", task.ID, err)
+		return false
+	}
+	if changed != 1 {
 		return false
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE scheduler_tasks SET last_status = 'running', last_error = NULL WHERE id = ? AND locked_by = ?`, task.ID, s.nodeID); err != nil {
 		log.Printf("Scheduler: failed to mark task %s running: %v", task.ID, err)
-		_, _ = db.ExecContext(ctx, `UPDATE scheduler_tasks SET locked_by = NULL, locked_at = NULL WHERE id = ? AND locked_by = ?`, task.ID, s.nodeID)
+		if _, cleanupErr := db.ExecContext(ctx, `UPDATE scheduler_tasks SET locked_by = NULL, locked_at = NULL WHERE id = ? AND locked_by = ?`, task.ID, s.nodeID); cleanupErr != nil {
+			log.Printf("Scheduler: failed to release lock for task %s after initialization error: %v", task.ID, cleanupErr)
+		}
 		return false
 	}
 	return true

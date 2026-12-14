@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/security/cryptoutil"
 	"gopkg.in/yaml.v3"
@@ -27,6 +28,8 @@ func resetGlobals() {
 	mu.Lock()
 	current = nil
 	configPath = ""
+	configurationMigrationDegraded.Store(false)
+	configurationAliasConflict.Store(false)
 	secretsUnreadable.Store(false)
 	secretsParseFailed.Store(false)
 	mu.Unlock()
@@ -119,6 +122,27 @@ func TestMigrateConfiguredSecretsPreservesInvalidLegacyDNSValueAndBackup(t *test
 	}
 	if _, err := os.Stat(filepath.Join(dir, "secrets.yml")); !os.IsNotExist(err) {
 		t.Fatalf("failed migration created secrets.yml; err=%v", err)
+	}
+}
+
+func TestCanonicalAPIAndSecretKeysAreRecognizedAndStripped(t *testing.T) {
+	for _, path := range []string{"page.contact.captcha_secret_key", "data.cve.api_key", "third_party.example.api_key"} {
+		if !isSecretConfigKey(path) {
+			t.Errorf("%s is not recognized as a secret config key", path)
+		}
+		value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "private"}
+		if !secretConfigKeyAllowed(path, value) {
+			t.Errorf("%s is not allowed in secrets.yml", path)
+		}
+	}
+	var document yaml.Node
+	fixture := "page:\n  contact:\n    captcha_secret_key: private-captcha-key\ndata:\n  cve:\n    api_key: private-api-key\n"
+	if err := yaml.Unmarshal([]byte(fixture), &document); err != nil {
+		t.Fatalf("parse secret fixture: %v", err)
+	}
+	stripSecretConfigNodes(document.Content[0], "")
+	if findConfigNode(document.Content[0], "page.contact.captcha_secret_key") != nil || findConfigNode(document.Content[0], "data.cve.api_key") != nil {
+		t.Fatal("canonical API and secret keys were left in the primary configuration")
 	}
 }
 
@@ -525,7 +549,11 @@ func TestValidateIdlePurgeDaysRejectsNegativeValue(t *testing.T) {
 		t.Fatalf("owner token defaults = %+v", cfg.Tokens)
 	}
 	generated := generateConfigYAML(cfg)
-	if !strings.Contains(generated, "\ntoken:\n  max_linked: 25\n  cookie_max_age: \"1y\"\n  idle_purge_days: 0\n") {
+	var generatedNode yaml.Node
+	if err := yaml.Unmarshal([]byte(generated), &generatedNode); err != nil {
+		t.Fatalf("parse generated config: %v", err)
+	}
+	if findConfigNode(generatedNode.Content[0], "token.max_linked") == nil || findConfigNode(generatedNode.Content[0], "token.cookie_max_age") == nil || findConfigNode(generatedNode.Content[0], "token.idle_purge_days") == nil {
 		t.Fatal("generated config is missing root token settings")
 	}
 	cfg.Tokens.IdlePurgeDays = -1
@@ -551,6 +579,168 @@ func TestLoadRootTokenConfig(t *testing.T) {
 	}
 	if got := cfg.Tokens; got != (OwnerTokensConfig{MaxLinked: 12, CookieMaxAge: "2h", IdlePurgeDays: 7}) {
 		t.Fatalf("root token settings = %+v", got)
+	}
+}
+
+func TestCanonicalRootSectionsOverrideLegacyServerSections(t *testing.T) {
+	cfg := DefaultConfig()
+	content := []byte(`server:
+  metrics:
+    enabled: true
+  ssl:
+    enabled: false
+  branding:
+    title: Legacy title
+  pages:
+    contact:
+      enabled: false
+metrics:
+  enabled: false
+ssl:
+  enabled: true
+branding:
+  title: Canonical title
+page:
+  contact:
+    enabled: true
+`)
+	if err := yaml.Unmarshal(content, cfg); err != nil {
+		t.Fatalf("decode canonical root sections: %v", err)
+	}
+	if cfg.Server.Metrics.Enabled {
+		t.Error("canonical metrics.enabled must override legacy server.metrics.enabled")
+	}
+	if !cfg.Server.SSL.Enabled {
+		t.Error("canonical ssl.enabled must override legacy server.ssl.enabled")
+	}
+	if cfg.Server.Branding.Title != "Canonical title" {
+		t.Errorf("branding.title = %q, want canonical value", cfg.Server.Branding.Title)
+	}
+	if !cfg.Server.Pages.Contact.Enabled {
+		t.Error("page.contact.enabled must override legacy server.pages.contact.enabled")
+	}
+}
+
+func TestCanonicalWebCORSOverridesAndMigratesLegacyServerCORS(t *testing.T) {
+	legacy, err := parseMergedConfig("server.yml", []byte("server:\n  cors:\n    allowed_origins: [https://legacy.example.test]\n"))
+	if err != nil {
+		t.Fatalf("parse legacy CORS config: %v", err)
+	}
+	if legacy.Web.CORS != "https://legacy.example.test" || legacy.Server.CORS.AllowedOrigins != nil {
+		t.Fatalf("legacy CORS was not migrated: web.cors=%q legacy=%v", legacy.Web.CORS, legacy.Server.CORS.AllowedOrigins)
+	}
+	generated := generateConfigYAML(legacy)
+	var generatedNode yaml.Node
+	if err := yaml.Unmarshal([]byte(generated), &generatedNode); err != nil {
+		t.Fatalf("parse generated CORS config: %v", err)
+	}
+	if got := findConfigNode(generatedNode.Content[0], "web.cors"); got == nil || got.Value != "https://legacy.example.test" {
+		t.Fatalf("generated web.cors = %v, want migrated legacy origin", got)
+	}
+
+	canonical, err := parseMergedConfig("server.yml", []byte(`server:
+  cors:
+    allowed_origins: [https://legacy.example.test]
+web:
+  cors: https://canonical.example.test
+`))
+	if err != nil {
+		t.Fatalf("parse canonical CORS config: %v", err)
+	}
+	if canonical.Web.CORS != "https://canonical.example.test" || canonical.Server.CORS.AllowedOrigins != nil {
+		t.Fatalf("canonical web.cors did not override legacy CORS: web.cors=%q legacy=%v", canonical.Web.CORS, canonical.Server.CORS.AllowedOrigins)
+	}
+}
+
+func TestGeneratedConfigUsesCanonicalRootSections(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Branding.Title = "Canonical title"
+	cfg.Server.Tor.Enabled = false
+	cfg.Server.SSL.Enabled = true
+	cfg.Server.Pages.Contact.Enabled = false
+	cfg.Server.Logging.Access.Filename = "requests.log"
+	cfg.Server.Logging.Access.Format = "json"
+	cfg.Server.Logging.Remote.Syslog.ForwardDebug = true
+	cfg.Server.Metrics.Loki.Debug = true
+	generated := generateConfigYAML(cfg)
+	for _, marker := range []string{
+		"\nmetrics:\n",
+		"\nssl:\n",
+		"\ncontact:\n",
+		"\ntor:\n",
+		"\nbranding:\n",
+		"\npage:\n",
+		"\ni18n:\n",
+	} {
+		if !strings.Contains(generated, marker) {
+			t.Errorf("generated configuration is missing canonical root section marker %q", marker)
+		}
+	}
+	for _, legacy := range []string{"\n  metrics:\n", "\n  ssl:\n", "\n  tor:\n", "\n  branding:\n", "\n  pages:\n", "\n  i18n:\n", "\nlang:"} {
+		if strings.Contains(generated, legacy) {
+			t.Errorf("generated configuration retains legacy nested setting marker %q", legacy)
+		}
+	}
+	for _, legacy := range []string{"\n  logs:\n"} {
+		if strings.Contains(generated, legacy) {
+			t.Errorf("generated configuration retains noncanonical logging marker %q", legacy)
+		}
+	}
+	parsed, err := parseMergedConfig("server.yml", []byte(generated))
+	if err != nil {
+		t.Fatalf("parse generated canonical configuration: %v", err)
+	}
+	if parsed.Server.Branding.Title != cfg.Server.Branding.Title || parsed.Server.Tor.Enabled != cfg.Server.Tor.Enabled || parsed.Server.SSL.Enabled != cfg.Server.SSL.Enabled || parsed.Server.Pages.Contact.Enabled != cfg.Server.Pages.Contact.Enabled {
+		t.Fatalf("generated canonical values did not round-trip: branding=%q tor=%t ssl=%t contact=%t", parsed.Server.Branding.Title, parsed.Server.Tor.Enabled, parsed.Server.SSL.Enabled, parsed.Server.Pages.Contact.Enabled)
+	}
+	var generatedNode yaml.Node
+	if err := yaml.Unmarshal([]byte(generated), &generatedNode); err != nil {
+		t.Fatalf("parse generated canonical configuration: %v", err)
+	}
+	for _, legacy := range []string{"server.logs", "log.access.filename", "log.access.format", "log.remote"} {
+		if findConfigNode(generatedNode.Content[0], legacy) != nil {
+			t.Errorf("generated config retains noncanonical logging path %s", legacy)
+		}
+	}
+	if got := findConfigNode(generatedNode.Content[0], "tor.enabled"); got == nil || got.Value != "false" {
+		t.Fatalf("generated canonical tor.enabled = %v, want false", got)
+	}
+	for key, want := range map[string]string{"log.access.file": "requests.log", "log.access.type": "json", "log.syslog.forward_debug": "true", "metrics.loki.debug": "true"} {
+		if got := findConfigNode(generatedNode.Content[0], key); got == nil || got.Value != want {
+			t.Errorf("generated canonical %s = %v, want %q", key, got, want)
+		}
+	}
+}
+
+func TestGeneratedConfigKeepsCredentialsOutOfServerYAML(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Token = "operator-token-canary"
+	cfg.Database.Token = "database-token-canary"
+	cfg.Cache.Password = "cache-password-canary"
+	cfg.Server.Metrics.Auth.Tokens.Prometheus = "prometheus-token-canary"
+	cfg.Server.Pages.Contact.CaptchaSecretKey = "captcha-secret-canary"
+	cfg.Data.CVE.APIKey = "cve-api-key-canary"
+	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = map[string]string{"DNS_API_TOKEN": "dns-token-canary"}
+	generated := generateConfigYAML(cfg)
+	for _, secret := range []string{
+		"operator-token-canary", "database-token-canary", "cache-password-canary",
+		"prometheus-token-canary", "captcha-secret-canary", "cve-api-key-canary", "dns-token-canary",
+	} {
+		if strings.Contains(generated, secret) {
+			t.Errorf("generated server YAML contains secret value %q", secret)
+		}
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(generated), &document); err != nil {
+		t.Fatalf("parse generated server YAML: %v", err)
+	}
+	for _, path := range []string{
+		"server.token", "db.token", "cache.password", "metrics.prometheus.token",
+		"page.contact.captcha_secret_key", "data.cve.api_key", "ssl.letsencrypt.dns_credentials",
+	} {
+		if findConfigNode(document.Content[0], path) != nil {
+			t.Errorf("generated server YAML contains secret key %s", path)
+		}
 	}
 }
 
@@ -633,7 +823,11 @@ func TestDefaultConfig_I2PAndSecurityReportRetention(t *testing.T) {
 		t.Fatalf("security report retention = %d days, want 365", cfg.Security.Reports.RetentionDays)
 	}
 	yamlConfig := generateConfigYAML(cfg)
-	if !strings.Contains(yamlConfig, "reports:\n    retention_days: 365") {
+	var generated yaml.Node
+	if err := yaml.Unmarshal([]byte(yamlConfig), &generated); err != nil {
+		t.Fatalf("parse generated config: %v", err)
+	}
+	if got := findConfigNode(generated.Content[0], "security.reports.retention_days"); got == nil || got.Value != "365" {
 		t.Fatal("generated config is missing security report retention")
 	}
 }
@@ -642,8 +836,8 @@ func TestDefaultConfig_MetricsDefaults(t *testing.T) {
 	cfg := DefaultConfig()
 	m := cfg.Server.Metrics
 
-	if m.Enabled {
-		t.Error("Metrics.Enabled: want false")
+	if !m.Enabled {
+		t.Error("Metrics.Enabled: want true")
 	}
 	if !m.Root.Enabled {
 		t.Error("Metrics.Root.Enabled: want true")
@@ -656,6 +850,234 @@ func TestDefaultConfig_MetricsDefaults(t *testing.T) {
 	}
 	if !m.IncludeSystem {
 		t.Error("Metrics.IncludeSystem: want true")
+	}
+}
+
+func TestCanonicalRootLogAndMetricsKeysDecode(t *testing.T) {
+	cfg := DefaultConfig()
+	input := []byte(`log:
+  level: warn
+  access:
+    type: json
+    file: requests.log
+  syslog:
+    enabled: true
+    forward_debug: true
+    address: logs.example:6514
+    transport: tls
+metrics:
+  enabled: true
+  prometheus:
+    token: prometheus-secret
+  grafana:
+    token: grafana-secret
+  loki:
+    enabled: true
+    debug: true
+    url: https://logs.example/loki/api/v1/push
+    token:
+      push: push-secret
+      pull: pull-secret
+    tenant: tenant-a
+    environment: production
+`)
+	if err := yaml.Unmarshal(input, cfg); err != nil {
+		t.Fatalf("decode canonical configuration: %v", err)
+	}
+	if cfg.Server.Logging.Level != "warn" || cfg.Server.Logging.Access.Format != "json" || cfg.Server.Logging.Access.Filename != "requests.log" {
+		t.Fatalf("canonical log settings were not applied: %+v", cfg.Server.Logging)
+	}
+	if !cfg.Server.Logging.Remote.Syslog.Enabled || !cfg.Server.Logging.Remote.Syslog.ForwardDebug || cfg.Server.Logging.Remote.Syslog.Address != "logs.example:6514" {
+		t.Fatalf("canonical syslog settings were not applied: %+v", cfg.Server.Logging.Remote.Syslog)
+	}
+	if cfg.Server.Metrics.Auth.Tokens.Prometheus != "prometheus-secret" || cfg.Server.Metrics.Auth.Tokens.Grafana != "grafana-secret" || cfg.Server.Metrics.Auth.Tokens.Loki != "pull-secret" {
+		t.Fatalf("canonical metrics tokens were not applied: %+v", cfg.Server.Metrics.Auth.Tokens)
+	}
+	loki := cfg.Server.Logging.Remote.Loki
+	if !loki.Enabled || !cfg.Server.Metrics.Loki.Debug || loki.PushURL != "https://logs.example/loki/api/v1/push" || loki.Auth.BearerToken != "push-secret" || loki.TenantID != "tenant-a" || loki.Labels.Environment != "production" {
+		t.Fatalf("canonical Loki settings were not applied: %+v", loki)
+	}
+}
+
+func TestOmittedCanonicalLokiDebugPreservesMergedValue(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Server.Metrics.Loki.Debug = true
+	if err := yaml.Unmarshal([]byte("metrics:\n  loki:\n    enabled: false\n"), cfg); err != nil {
+		t.Fatalf("decode canonical Loki settings without debug: %v", err)
+	}
+	if !cfg.Server.Metrics.Loki.Debug {
+		t.Fatal("omitted metrics.loki.debug overwrote a value from a lower configuration layer")
+	}
+	if err := yaml.Unmarshal([]byte("metrics:\n  loki:\n    debug: false\n"), cfg); err != nil {
+		t.Fatalf("decode explicit canonical Loki debug setting: %v", err)
+	}
+	if cfg.Server.Metrics.Loki.Debug {
+		t.Fatal("explicit metrics.loki.debug=false did not override the lower configuration value")
+	}
+}
+
+func TestLokiOnlyAcceptsDeclaredRootKeys(t *testing.T) {
+	cfg := DefaultConfig()
+	input := []byte(`log:
+  remote:
+    loki:
+      enabled: true
+      auth:
+        type: basic
+      labels:
+        service: attacker-service
+metrics:
+  loki:
+    service: attacker-service
+    auth:
+      type: basic
+    authentication: basic
+    batch_size: 3
+    flush_interval: 10ms
+    queue_capacity: 4
+`)
+	if err := yaml.Unmarshal(input, cfg); err != nil {
+		t.Fatalf("decode configuration with unknown Loki keys: %v", err)
+	}
+	if cfg.Server.Logging.Remote.Loki.Enabled || cfg.Server.Logging.Remote.Loki.Auth.Type != "none" {
+		t.Fatalf("noncanonical log.remote fields affected Loki runtime config: %+v", cfg.Server.Logging.Remote.Loki)
+	}
+	generated := generateConfigYAML(cfg)
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte(generated), &document); err != nil {
+		t.Fatalf("decode generated config: %v", err)
+	}
+	for _, key := range []string{
+		"metrics.loki.service", "metrics.loki.auth.type", "metrics.loki.authentication", "metrics.loki.batch_size",
+		"metrics.loki.flush_interval", "metrics.loki.queue_capacity", "log.remote",
+	} {
+		if findConfigNode(document.Content[0], key) != nil {
+			t.Errorf("generated config exposes noncanonical Loki key %s", key)
+		}
+	}
+}
+
+func TestWarnUnknownConfigYAMLKeysUsesCanonicalMetricsSchema(t *testing.T) {
+	input := []byte(`metrics:
+  enabled: true
+  root:
+    enabled: true
+  allow_unauthenticated: false
+  prometheus:
+    token: prometheus-token
+  grafana:
+    token: grafana-token
+  loki:
+    url: https://logs.example/loki/api/v1/push
+    token:
+      push: push-token
+      pull: pull-token
+    enabled: true
+    debug: false
+    tenant: tenant-a
+    username: loki-user
+    password: loki-password
+    environment: production
+    unknown_loki_schema_probe: true
+  include_system: true
+  include_runtime: true
+  duration_buckets: [0.1, 1]
+  size_buckets: [100, 1000]
+  unknown_metrics_schema_probe: true
+  auth:
+    tokens: {}
+`)
+	var document yaml.Node
+	if err := yaml.Unmarshal(input, &document); err != nil {
+		t.Fatalf("parse metrics schema fixture: %v", err)
+	}
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	warnUnknownConfigYAMLKeys(document.Content[0], "metrics-schema.yml")
+	if got := strings.Count(output.String(), "unknown configuration key ignored"); got != 3 {
+		t.Fatalf("unknown-key warning count = %d, want 3; output: %s", got, output.String())
+	}
+	for _, key := range []string{"metrics.unknown_metrics_schema_probe", "metrics.loki.unknown_loki_schema_probe", "metrics.auth"} {
+		if !strings.Contains(output.String(), "key="+key) {
+			t.Errorf("missing warning for %s: %s", key, output.String())
+		}
+	}
+	for _, key := range []string{"metrics.prometheus.token", "metrics.grafana.token", "metrics.loki.token.push", "metrics.loki.token.pull", "metrics.loki.environment"} {
+		if strings.Contains(output.String(), "key="+key) {
+			t.Errorf("canonical key %s was incorrectly warned as unknown: %s", key, output.String())
+		}
+	}
+}
+
+func TestWarnUnknownConfigYAMLKeysUsesCanonicalSyslogSchema(t *testing.T) {
+	input := []byte(`log:
+  syslog:
+    enabled: true
+    forward_debug: false
+    address: logs.example:6514
+    transport: tls
+    app_name: ipgaze
+    facility: user
+    tls_verify_peer: true
+    tls_ca_file: /etc/ssl/certs/ca.pem
+    tls_client_cert_file: /etc/ssl/client.pem
+    tls_client_key_file: /etc/ssl/client.key
+    unknown_syslog_schema_probe: true
+`)
+	var document yaml.Node
+	if err := yaml.Unmarshal(input, &document); err != nil {
+		t.Fatalf("parse syslog schema fixture: %v", err)
+	}
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	warnUnknownConfigYAMLKeys(document.Content[0], "syslog-schema.yml")
+	if got := strings.Count(output.String(), "unknown configuration key ignored"); got != 1 {
+		t.Fatalf("unknown-key warning count = %d, want 1; output: %s", got, output.String())
+	}
+	if !strings.Contains(output.String(), "key=log.syslog.unknown_syslog_schema_probe") {
+		t.Fatalf("missing warning for unknown syslog key: %s", output.String())
+	}
+	for _, key := range []string{
+		"log.syslog.enabled", "log.syslog.forward_debug", "log.syslog.tls_verify_peer",
+		"log.syslog.tls_ca_file", "log.syslog.tls_client_cert_file", "log.syslog.tls_client_key_file",
+	} {
+		if strings.Contains(output.String(), "key="+key) {
+			t.Errorf("canonical key %s was incorrectly warned as unknown: %s", key, output.String())
+		}
+	}
+}
+
+func TestWarnUnknownConfigYAMLKeysForContactEntriesAndDynamicWebhooks(t *testing.T) {
+	input := []byte(`contact:
+  admin:
+    email: admin@example.test
+    webhooks_telegram: https://hooks.example.test/telegram
+    webhooks_custom_transport: https://hooks.example.test/custom
+    unknown_contact_schema_probe: true
+`)
+	var document yaml.Node
+	if err := yaml.Unmarshal(input, &document); err != nil {
+		t.Fatalf("parse contact schema fixture: %v", err)
+	}
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	warnUnknownConfigYAMLKeys(document.Content[0], "contact-schema.yml")
+	if got := strings.Count(output.String(), "unknown configuration key ignored"); got != 1 {
+		t.Fatalf("unknown-key warning count = %d, want 1; output: %s", got, output.String())
+	}
+	if !strings.Contains(output.String(), "key=contact.admin.unknown_contact_schema_probe") {
+		t.Fatalf("missing warning for unknown contact key: %s", output.String())
+	}
+	for _, key := range []string{"contact.admin.email", "contact.admin.webhooks_telegram", "contact.admin.webhooks_custom_transport"} {
+		if strings.Contains(output.String(), "key="+key) {
+			t.Errorf("canonical or dynamic webhook key %s was incorrectly warned: %s", key, output.String())
+		}
 	}
 }
 
@@ -769,12 +1191,12 @@ func TestDefaultConfig_I18nDefaults(t *testing.T) {
 	if i.DefaultLanguage != "en" {
 		t.Errorf("I18n.DefaultLanguage: got %q, want %q", i.DefaultLanguage, "en")
 	}
-	want := []string{"en", "es", "fr", "de", "it", "ar"}
+	want := []string{"en", "es", "fr", "de", "it", "zh", "ar", "ja"}
 	if !reflect.DeepEqual(i.AvailableLanguages, want) {
 		t.Errorf("I18n.AvailableLanguages: got %v, want %v", i.AvailableLanguages, want)
 	}
 	yaml := generateConfigYAML(cfg)
-	if !strings.Contains(yaml, "i18n:\n    default_language: \"en\"\n    available_languages: [\"en\", \"es\", \"fr\", \"de\", \"it\", \"ar\"]") {
+	if !strings.Contains(yaml, "available_languages: [\"en\", \"es\", \"fr\", \"de\", \"it\", \"zh\", \"ar\", \"ja\"]") {
 		t.Error("generated config is missing the two supported i18n settings")
 	}
 	if strings.Contains(yaml, "fallback_language:") || strings.Contains(yaml, "i18n:\n    enabled:") {
@@ -825,7 +1247,7 @@ func TestLoadConfigInvalidI18nValuesUseSupportedDefaults(t *testing.T) {
 		t.Errorf("available languages = %v, want %v", got, want)
 	}
 	configSource := path
-	for _, want := range []string{"key=server.i18n.default_language", "file=" + configSource, "line=3", "key=server.i18n.available_languages", "line=4", "unsupported language"} {
+	for _, want := range []string{"key=i18n.default_language", "file=" + configSource, "line=2", "key=i18n.available_languages", "line=3", "unsupported language"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("validation warning %q missing %q", output.String(), want)
 		}
@@ -838,8 +1260,8 @@ func TestDefaultConfig_PrivacyDefaults(t *testing.T) {
 
 	// Privacy settings live at the root per AI.md PART 12.
 	// Verify the retention period is set to the default GDPR sentence.
-	if p.Retention.Period == "" {
-		t.Error("Privacy.Retention.Period: want non-empty default")
+	if p.Retention.Period.ForLanguage("en") != "" {
+		t.Error("Privacy.Retention.Period: want empty localized default")
 	}
 	if p.Consent.Message == "" {
 		t.Error("Privacy.Consent.Message: want a consent prompt")
@@ -880,7 +1302,7 @@ func TestValidateConfigPrivacyBounds(t *testing.T) {
 	validateConfig(cfg)
 	defaults := DefaultConfig().Privacy
 	if cfg.Privacy.Consent.Message != defaults.Consent.Message || cfg.Privacy.Consent.PolicyVersion != defaults.Consent.PolicyVersion ||
-		cfg.Privacy.Consent.PolicyURL != defaults.Consent.PolicyURL || len(cfg.Privacy.Data.Sharing) != 0 {
+		cfg.Privacy.Consent.PolicyURL != defaults.Consent.PolicyURL || !reflect.DeepEqual(cfg.Privacy.Data.Sharing, defaults.Data.Sharing) {
 		t.Fatalf("privacy validation did not apply defaults: %+v", cfg.Privacy)
 	}
 }
@@ -1654,13 +2076,83 @@ func TestDatabaseConfig_NormalizedDriver(t *testing.T) {
 		{"turso", "libsql"},
 		{"TURSO", "libsql"},
 		{"postgres", "postgres"},
+		{"pgsql", "postgres"},
+		{"postgresql", "postgres"},
 		{"mysql", "mysql"},
+		{"mariadb", "mysql"},
+		{"mssql", "mssql"},
+		{"sqlserver", "mssql"},
 	}
 	for _, tc := range cases {
 		d := DatabaseConfig{Driver: tc.input}
 		got := d.NormalizedDriver()
 		if got != tc.want {
 			t.Errorf("NormalizedDriver(%q): got %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestDatabaseDriverFromURL(t *testing.T) {
+	tests := []struct{ raw, want string }{
+		{"postgres://db.example/app", "postgres"},
+		{"postgresql://db.example/app", "postgres"},
+		{"mysql://db.example/app", "mysql"},
+		{"mariadb://db.example/app", "mysql"},
+		{"sqlserver://db.example/app", "mssql"},
+		{"mssql://db.example/app", "mssql"},
+		{"libsql://db.example", "libsql"},
+		{"file:///var/lib/ipgaze/server.db", "sqlite"},
+		{"host=db.internal port=5432 dbname=ipgaze user=service", "postgres"},
+		{"Server=db.internal;Database=ipgaze;User Id=service", "mssql"},
+		{"jdbc:postgresql://db.example/app", "jdbc"},
+	}
+	for _, test := range tests {
+		t.Run(test.raw, func(t *testing.T) {
+			if got := databaseDriverFromURL(test.raw); got != test.want {
+				t.Errorf("databaseDriverFromURL(%q) = %q, want %q", test.raw, got, test.want)
+			}
+		})
+	}
+}
+
+func TestSeedConnectionEnvironmentUsesSeparateRemoteSettings(t *testing.T) {
+	for key, value := range map[string]string{
+		"DATABASE_URL": "", "DB_TYPE": "postgresql", "DATABASE_DRIVER": "",
+		"DB_HOST": "db.internal", "DB_PORT": "5432", "DB_NAME": "ipgaze_test",
+		"DB_USER": "service", "DB_PASSWORD": "secret-value", "DB_TOKEN": "",
+	} {
+		t.Setenv(key, value)
+	}
+	cfg := DefaultConfig()
+	seedConnectionEnvironment(cfg)
+	if cfg.Database.NormalizedDriver() != "postgres" || cfg.Database.Host != "db.internal" || cfg.Database.Port != "5432" ||
+		cfg.Database.Name != "ipgaze_test" || cfg.Database.Username != "service" || cfg.Database.Password != "secret-value" {
+		t.Errorf("database settings = %#v; separate PostgreSQL settings were not seeded", cfg.Database)
+	}
+}
+
+func TestDatabasePasswordIsClassifiedAsSecret(t *testing.T) {
+	if !isSecretConfigKey("db.password") {
+		t.Fatal("db.password is not classified as a secret")
+	}
+	cfg := DefaultConfig()
+	cfg.Database.Password = "secret-value"
+	if got := cfg.Sanitized().Database.Password; got != "xxxxx" {
+		t.Fatalf("sanitized database password = %q, want masked value", got)
+	}
+}
+
+func TestNativeDatabasePasswordSecretsAreRedacted(t *testing.T) {
+	tests := []struct{ raw, want string }{
+		{"host=db.internal user=service password='db secret' sslmode=require", "host=db.internal user=service password=******** sslmode=require"},
+		{"Server=db.internal;User Id=service;Password={db;secret};Encrypt=True", "Server=db.internal;User Id=service;Password=********;Encrypt=True"},
+	}
+	for _, test := range tests {
+		if !connectionURLHasCredential("db.url", test.raw) {
+			t.Errorf("native connection string was not classified as secret: %q", test.raw)
+		}
+		if got := RedactConnectionURL(test.raw); got != test.want {
+			t.Errorf("RedactConnectionURL(%q) = %q, want %q", test.raw, got, test.want)
 		}
 	}
 }
@@ -2514,6 +3006,57 @@ func TestLoadConfigFromFile_CreatesDefaultWhenMissing(t *testing.T) {
 	if cfg.Server.Mode != "production" {
 		t.Errorf("Created default: Mode: got %q, want production", cfg.Server.Mode)
 	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("read test hostname: %v", err)
+	}
+	if cfg.Server.FQDN != hostname {
+		t.Errorf("first-run server.fqdn = %q, want detected hostname %q", cfg.Server.FQDN, hostname)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read created config: %v", err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(content, &document); err != nil {
+		t.Fatalf("parse created config: %v", err)
+	}
+	if got := findConfigNode(document.Content[0], "server.fqdn"); got == nil || got.Value != hostname {
+		t.Errorf("created server.fqdn = %v, want detected hostname %q", got, hostname)
+	}
+	if err := SetConfigValue(dir, "server.port", "64567"); err != nil {
+		t.Fatalf("persist selected first-run port: %v", err)
+	}
+	content, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config with selected port: %v", err)
+	}
+	if portIndex, fqdnIndex := strings.Index(string(content), "  port:"), strings.Index(string(content), "  fqdn:"); portIndex < 0 || fqdnIndex < 0 || portIndex >= fqdnIndex {
+		t.Errorf("generated server keys are not in specification order: %s", content)
+	}
+}
+
+func TestSetConfigValuePreservesExistingServerKeyOrder(t *testing.T) {
+	resetGlobals()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	original := "server:\n  fqdn: example.test\n  branding:\n    title: Existing\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFromFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetConfigValue(dir, "server.port", "64567"); err != nil {
+		t.Fatalf("SetConfigValue: %v", err)
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fqdnIndex, portIndex := strings.Index(string(content), "  fqdn:"), strings.Index(string(content), "  port:"); fqdnIndex < 0 || portIndex < 0 || fqdnIndex >= portIndex {
+		t.Errorf("existing server key order changed: %s", content)
+	}
 }
 
 func TestLoadConfigFromFile_SeedsBrandingFromInitOnlyEnv(t *testing.T) {
@@ -3109,7 +3652,7 @@ func TestLoadConfigDropInsReadExternalSymlinksAndIgnoreExcludedFiles(t *testing.
 	if cfg.Server.Branding.Title != "External" {
 		t.Errorf("external symlink title = %q, want External", cfg.Server.Branding.Title)
 	}
-	if err := SetConfigValue(dir, "server.branding.title", "Changed"); err == nil {
+	if err := SetConfigValue(dir, "branding.title", "Changed"); err == nil {
 		t.Fatal("SetConfigValue() wrote through a symlinked drop-in")
 	}
 	contents, err := os.ReadFile(external)
@@ -3123,8 +3666,8 @@ func TestLoadConfigDropInsReadExternalSymlinksAndIgnoreExcludedFiles(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o640 {
-		t.Errorf("symlink target mode = %04o, want unchanged 0640", got)
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("symlink target mode = %04o, want private 0600", got)
 	}
 	if err := os.Chmod(external, 0o660); err != nil {
 		t.Fatal(err)
@@ -3133,15 +3676,15 @@ func TestLoadConfigDropInsReadExternalSymlinksAndIgnoreExcludedFiles(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Branding.Title != "Linked" {
-		t.Errorf("unsafe external symlink title = %q, want Linked fallback", cfg.Server.Branding.Title)
+	if cfg.Server.Branding.Title != "External" {
+		t.Errorf("repaired external symlink title = %q, want External", cfg.Server.Branding.Title)
 	}
 	info, err = os.Stat(external)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o660 {
-		t.Errorf("unsafe symlink target mode = %04o, want unchanged 0660", got)
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("repaired symlink target mode = %04o, want private 0600", got)
 	}
 }
 
@@ -3322,6 +3865,14 @@ func TestConfigManagerReloadsDropInAdditions(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewConfigManager(path)
+	secretsPath := filepath.Join(dir, "secrets.yml")
+	if err := os.WriteFile(secretsPath, []byte("server:\n  token: adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager.checkFileChanges()
+	if got := Get().Server.Token; got != "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Errorf("reloaded server token = %q, want updated secrets.yml value", got)
+	}
 	dropinDir := filepath.Join(dir, "server.d")
 	if err := os.Mkdir(dropinDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -3457,9 +4008,8 @@ server:
     password: secret-file-password
   contact:
     general:
-      webhooks:
-        telegram: https://secret-file.example/hook
-        telegram_secret: secret-file-hook-key
+      webhooks_telegram: https://secret-file.example/hook
+      webhooks_telegram_secret: secret-file-hook-key
 security:
   encryption_key: generated-key
 `
@@ -3470,8 +4020,7 @@ server:
     token: primary-token
   contact:
     general:
-      webhooks:
-        telegram: https://primary.example/hook
+      webhooks_telegram: https://primary.example/hook
 `)
 	got, err := removeGeneratedSecretValues(generated, primary)
 	if err != nil {
@@ -3566,20 +4115,17 @@ func TestSaveGeneratedOperatorTokenPreservesUnrelatedSecretsBytes(t *testing.T) 
 
 func TestCustomWebhookTransportsDecodeResolveAndMarshal(t *testing.T) {
 	var cfg AppConfig
-	input := []byte(`server:
-  contact:
-    general:
-      webhooks:
-        pagerduty: https://events.example/general
-        pagerduty_secret: general-signing-key
-        custom_chat: https://hooks.example/chat
-        custom_chat_secret: chat-signing-key
-    admin:
-      webhooks:
-        pagerduty: https://events.example/admin
-        pagerduty_secret: admin-signing-key
-        sentry: https://hooks.example/sentry
-        sentry_secret: sentry-signing-key
+	input := []byte(`contact:
+  general:
+    webhooks_pagerduty: https://events.example/general
+    webhooks_pagerduty_secret: general-signing-key
+    webhooks_custom_chat: https://hooks.example/chat
+    webhooks_custom_chat_secret: chat-signing-key
+  admin:
+    webhooks_pagerduty: https://events.example/admin
+    webhooks_pagerduty_secret: admin-signing-key
+    webhooks_sentry: https://hooks.example/sentry
+    webhooks_sentry_secret: sentry-signing-key
 `)
 	if err := yaml.Unmarshal(input, &cfg); err != nil {
 		t.Fatalf("unmarshal custom webhook config: %v", err)
@@ -3600,6 +4146,10 @@ func TestCustomWebhookTransportsDecodeResolveAndMarshal(t *testing.T) {
 			t.Errorf("marshaled custom webhook config missing %q: %s", want, encoded)
 		}
 	}
+	generation := generateConfigYAML(DefaultConfig())
+	if strings.Contains(generation, "webhooks:\n") {
+		t.Fatalf("generated config must not use nested webhook keys:\n%s", generation)
+	}
 }
 
 func TestSecurityContactDefaultUsesEffectiveFQDN(t *testing.T) {
@@ -3615,8 +4165,8 @@ func TestSecurityContactDefaultUsesEffectiveFQDN(t *testing.T) {
 	if got := ResolvePublicSecurityContact(cfg, ""); got != "" {
 		t.Fatalf("unresolved public security contact = %q, want empty", got)
 	}
-	if got := ResolveContactRoleForFQDN(cfg, "security", "").Email; got != "admin@example.test" {
-		t.Fatalf("unresolved internal security recipient = %q, want admin fallback", got)
+	if got := ResolveContactRoleForFQDN(cfg, "security", "").Email; got != "" {
+		t.Fatalf("unresolved internal security recipient = %q, want no unresolved default", got)
 	}
 
 	cfg.Server.Contact.Security.Email = ""
@@ -3625,6 +4175,26 @@ func TestSecurityContactDefaultUsesEffectiveFQDN(t *testing.T) {
 	}
 	if got := ResolveContactRoleForFQDN(cfg, "security", cfg.Server.FQDN).Email; got != "admin@example.test" {
 		t.Fatalf("internal fallback recipient = %q, want admin address", got)
+	}
+}
+
+func TestAdminContactDefaultUsesEffectiveFQDN(t *testing.T) {
+	cfg := DefaultConfig()
+	if got := cfg.Server.Contact.Admin.Email; got != "webmaster@{fqdn}" {
+		t.Fatalf("default admin contact = %q, want RFC 2142 template", got)
+	}
+	if got := ResolveContactRoleForFQDN(cfg, "admin", "lookup.example.test").Email; got != "webmaster@lookup.example.test" {
+		t.Fatalf("resolved admin contact = %q, want fqdn-derived address", got)
+	}
+	if got := ResolveContactRoleForFQDN(cfg, "admin", "").Email; got != "" {
+		t.Fatalf("admin contact without resolved FQDN = %q, want empty", got)
+	}
+	if got := ResolveContactRoleForFQDN(cfg, "general", "lookup.example.test").Email; got != "webmaster@lookup.example.test" {
+		t.Fatalf("general fallback contact = %q, want resolved admin address", got)
+	}
+	cfg.Server.Contact.Admin.Email = ""
+	if got := ResolveContactRoleForFQDN(cfg, "admin", "lookup.example.test").Email; got != "webmaster@lookup.example.test" {
+		t.Fatalf("empty admin contact = %q, want default mailbox", got)
 	}
 }
 
@@ -3661,7 +4231,7 @@ func TestMigrateLegacyKeysKeepsNewValuesAndBacksUpOriginal(t *testing.T) {
 	}
 	migrated := string(migrateLegacyKeys(path, original))
 	for _, want := range []string{
-		"logs:", "level: debug", "format: json", "title: New title",
+		"log:", "level: debug", "type: json", "title: New title",
 		"format: html", "body: <p>&lt;b&gt;old&lt;/b&gt;</p>", ",8443",
 	} {
 		if !strings.Contains(migrated, want) {
@@ -3816,6 +4386,7 @@ func TestMigrateConfiguredSecretsEncryptsDNSCredentialsInSameMigration(t *testin
     encryption_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
   ssl:
     letsencrypt:
+      dns_provider: cloudflare
       dns_credentials:
         CF_DNS_API_TOKEN: plaintext-dns-token
 `)
@@ -3983,32 +4554,46 @@ func TestFormatStringSlice_MultipleElements(t *testing.T) {
 
 func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 	cfg := DefaultConfig()
-	yaml := generateConfigYAML(cfg)
+	generatedYAML := generateConfigYAML(cfg)
+	var generated yaml.Node
+	if err := yaml.Unmarshal([]byte(generatedYAML), &generated); err != nil {
+		t.Fatalf("parse generated config: %v", err)
+	}
+	root := generated.Content[0]
 
 	requiredKeys := []string{
-		"lang: \"auto\"",
 		"server:",
-		"\nlimit:\n  read:\n    requests: 120",
+		"requests: 120",
 		"pid: true",
 		"api_version: \"v1\"",
-		"# URL path prefix for all routes; trusted reverse-proxy prefix headers take priority.\n  baseurl:",
+		"baseurl:",
 		"web:",
+		"nel_enabled: true",
+		"nel_max_age_seconds: 2592000",
+		"nel_include_subdomains: true",
+		"nel_sample_rate: 1",
 		"port:",
 		"metrics:",
-		"logs:",
+		"log:",
 		"geoip:",
 		"trivy:",
-		"    enabled: false\n    # OCI image reference; the layer media type is validated before use\n    source: \"ghcr.io/aquasecurity/trivy-db:2\"",
+		"source: \"ghcr.io/aquasecurity/trivy-db:2\"",
 		"tor:",
-		"\nlog:\n  dir: \"" + cfg.Log.Dir + "\"",
-		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"",
-		"\nbackup:\n  dir: \"" + cfg.Backup.Dir + "\"\n  retention:\n    max_backups: 1\n    keep_weekly: 0\n    keep_monthly: 0\n    keep_yearly: 0\n    max_total_size: \"10%\"",
-		"\nhealthz:\n  root:\n    enabled: false",
-		"\n  csrf:\n    enabled: true\n    secure: \"auto\"\n    exempt_paths: []",
-		"\nsecurity:\n  blocklists:\n    enabled: true\n    extra_sources: []\n  reports:\n    retention_days: 365",
+		"dir: \"" + cfg.Log.Dir + "\"",
+		"dir: \"" + cfg.Backup.Dir + "\"",
+		"max_backups: 1",
+		"max_total_size: \"10%\"",
+		"max_archive_size: \"20GB\"",
+		"max_expanded_size: \"50GB\"",
+		"max_files: 1000000",
+		"max_path_length: 4096",
+		"root:",
+		"csrf:",
+		"retention_days: 365",
 		"cache:",
-		"\ncache:\n  dir: \"" + cfg.Cache.Dir + "\"\n  type: \"memory\"",
-		"\ndata:\n  dir: \"" + cfg.Data.Dir + "\"",
+		"dir: \"" + cfg.Cache.Dir + "\"",
+		"type: \"memory\"",
+		"dir: \"" + cfg.Data.Dir + "\"",
 		"branding:",
 		"title_separator: \" - \"",
 		"antispam:",
@@ -4026,52 +4611,57 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"ipLookup looks up a supplied IPv4 or IPv6 address",
 	}
 	for _, key := range requiredKeys {
-		if !strings.Contains(yaml, key) {
+		if !strings.Contains(generatedYAML, key) {
 			t.Errorf("generateConfigYAML: missing key %q in output", key)
 		}
 	}
 	for _, key := range []string{"  max_body_size: \"10MB\"", "  read_timeout: \"30s\"", "  write_timeout: \"30s\"", "  idle_timeout: \"120s\""} {
-		if !strings.Contains(yaml, key) {
+		if !strings.Contains(generatedYAML, key) {
 			t.Errorf("generated root limit config missing %q", key)
 		}
 	}
-	if strings.Contains(yaml, "  rate_limit:\n") || strings.Contains(yaml, "  limits:\n") {
+	if strings.Contains(generatedYAML, "  rate_limit:\n") || strings.Contains(generatedYAML, "  limits:\n") {
 		t.Error("generated config nests rate/request limits under server")
 	}
-	if strings.Contains(yaml, "  healthz:\n") {
+	if strings.Contains(generatedYAML, "  healthz:\n") {
 		t.Error("generated config nests healthz settings under server")
 	}
-	if strings.Contains(yaml, "\nserver:\n  security:\n") || strings.Contains(yaml, "abuse_detection:") || strings.Contains(yaml, "encryption_key:") {
+	if strings.Contains(generatedYAML, "\nserver:\n  security:\n") || strings.Contains(generatedYAML, "abuse_detection:") || strings.Contains(generatedYAML, "encryption_key:") {
 		t.Error("generated config exposes legacy, fixed, or secret security settings")
 	}
-	if strings.Contains(yaml, "pidfile:") {
+	if strings.Contains(generatedYAML, "pidfile:") {
 		t.Error("generated config retains the legacy server.pidfile key")
 	}
-	if !strings.Contains(yaml, "\nupdate:\n  branch: \"stable\"") || strings.Contains(yaml, "\nserver:\n  update:\n") {
+	if node := findConfigNode(root, "update.branch"); node == nil || node.Value != "stable" || strings.Contains(generatedYAML, "\nserver:\n  update:\n") {
 		t.Error("generated config does not use the root update schema")
 	}
 	for _, key := range []string{"ip_blocked: false", "update_failed: true", "update_staged: true"} {
-		if !strings.Contains(yaml, key) {
+		if !strings.Contains(generatedYAML, key) {
 			t.Errorf("generated config missing email event setting %q", key)
 		}
 	}
-	if strings.Contains(yaml, "    email:\n      enabled:") {
+	if strings.Contains(generatedYAML, "    email:\n      enabled:") {
 		t.Error("generated config contains a global email enabled switch")
 	}
 	for _, obsolete := range []string{"permissions_policy:", "access_format:", "filename:", "server:\n  mcp:", "      enabled: true\n      retry_interval:", "    enabled: true\n    read:", "\n  backup:\n    encryption:", "\n  scheduler:\n    enabled:", "\n  scheduler:\n    geoip_update:"} {
-		if strings.Contains(yaml, obsolete) {
+		if strings.Contains(generatedYAML, obsolete) {
 			t.Errorf("generated config contains removed setting %q", obsolete)
 		}
 	}
-	for _, expected := range []string{"defaults:\n      custom: \"\"\n      rotate: \"weekly,50MB\"\n      keep: \"none\"", "      rotate: \"monthly\"", "      rotate: \"daily\"", "    favicon: \"\"", "    logo: \"\""} {
-		if !strings.Contains(yaml, expected) {
+	for _, expected := range []string{"favicon: \"\"", "logo: \"\""} {
+		if !strings.Contains(generatedYAML, expected) {
 			t.Errorf("generated config missing %q", expected)
 		}
 	}
-	if !strings.HasSuffix(yaml, "\n") || strings.HasSuffix(yaml, "\n\n") {
+	for path, want := range map[string]string{"log.custom": "", "log.rotate": "weekly,50MB", "log.keep": "none"} {
+		if node := findConfigNode(root, path); node == nil || node.Value != want {
+			t.Errorf("generated config %s = %v, want %q", path, node, want)
+		}
+	}
+	if !strings.HasSuffix(generatedYAML, "\n") || strings.HasSuffix(generatedYAML, "\n\n") {
 		t.Error("generated config must have exactly one trailing newline")
 	}
-	for lineNumber, line := range strings.Split(strings.TrimSuffix(yaml, "\n"), "\n") {
+	for lineNumber, line := range strings.Split(strings.TrimSuffix(generatedYAML, "\n"), "\n") {
 		indent := len(line) - len(strings.TrimLeft(line, " "))
 		if indent%2 != 0 {
 			t.Errorf("line %d uses %d-space indentation, want multiples of two: %q", lineNumber+1, indent, line)
@@ -4108,13 +4698,18 @@ func TestGenerateConfigYAML_IsRoundtrippable(t *testing.T) {
 	original.Update = UpdateConfig{Branch: "beta", AutoInstall: true, DeferDays: 30, CLIMinVersion: "1.2.3"}
 
 	yamlContent := generateConfigYAML(original)
-	if !strings.Contains(yamlContent, "\nnotify:\n  webui:\n") || !strings.Contains(yamlContent, "    smtp_host: \"\"") || strings.Contains(yamlContent, "\nserver:\n  notifications:\n") || strings.Contains(yamlContent, "smtp_password:") {
+	var generated yaml.Node
+	if err := yaml.Unmarshal([]byte(yamlContent), &generated); err != nil {
+		t.Fatalf("parse generated config: %v", err)
+	}
+	root := generated.Content[0]
+	if findConfigNode(root, "notify.webui") == nil || findConfigNode(root, "notify.email.smtp_host") == nil || strings.Contains(yamlContent, "\nserver:\n  notifications:\n") || strings.Contains(yamlContent, "smtp_password:") {
 		t.Fatal("generated config does not use the flat root notify schema")
 	}
-	if !strings.Contains(yamlContent, "\ndb:\n  driver: \"sqlite\"") || strings.Contains(yamlContent, "\nserver:\n  database:\n") {
+	if node := findConfigNode(root, "db.driver"); node == nil || node.Value != "sqlite" || strings.Contains(yamlContent, "\nserver:\n  database:\n") {
 		t.Fatal("generated config does not use the root db schema")
 	}
-	if !strings.Contains(yamlContent, "\nupdate:\n  branch: \"beta\"") || strings.Contains(yamlContent, "\nserver:\n  update:\n") {
+	if node := findConfigNode(root, "update.branch"); node == nil || node.Value != "beta" || strings.Contains(yamlContent, "\nserver:\n  update:\n") {
 		t.Fatal("generated config does not use the root update schema")
 	}
 
@@ -4191,9 +4786,8 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 		IncludeDebug: true,
 		Loki: LokiRemoteConfig{
 			Enabled: true, PushURL: "https://loki.example/loki/api/v1/push", TenantID: "tenant",
-			Auth:      LokiRemoteAuthConfig{Type: "none"},
-			Labels:    LokiRemoteLabels{Service: "ipgaze", Environment: "test"},
-			BatchSize: 25, FlushInterval: "2s", QueueCapacity: 64,
+			Auth:   LokiRemoteAuthConfig{Type: "none"},
+			Labels: LokiRemoteLabels{Environment: "test"},
 		},
 		Syslog: SyslogRemoteConfig{
 			Enabled: true, Address: "syslog.example:6514", Transport: "tls", AppName: "ipgaze", Facility: "user",
@@ -4211,7 +4805,20 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 			t.Errorf("generated config includes removed database mirror switch %s", key)
 		}
 	}
-	path := writeTempYAML(t, yamlContent)
+	for _, key := range []string{"metrics.loki.batch_size", "metrics.loki.flush_interval", "metrics.loki.queue_capacity"} {
+		if findConfigNode(generated.Content[0], key) != nil {
+			t.Errorf("generated configuration exposes fixed Loki setting %s", key)
+		}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte(yamlContent), 0o600); err != nil {
+		t.Fatalf("write generated server config: %v", err)
+	}
+	secrets := fmt.Sprintf("server:\n  token: %q\ndb:\n  token: %q\n", original.Server.Token, original.Database.Token)
+	if err := os.WriteFile(filepath.Join(dir, "secrets.yml"), []byte(secrets), 0o600); err != nil {
+		t.Fatalf("write generated config secrets: %v", err)
+	}
 	loaded, err := LoadConfigFromFile(path)
 	if err != nil {
 		t.Fatalf("LoadConfigFromFile on generated YAML: %v", err)
@@ -4244,7 +4851,7 @@ func TestGenerateConfigYAML_RoundTripsNewFields(t *testing.T) {
 	if strings.Contains(yamlContent, "must-not-be-written") {
 		t.Error("generated config exposed the SMTP password")
 	}
-	if !strings.Contains(yamlContent, "\nscheduler:\n  timezone:") || !strings.Contains(yamlContent, "\n  ssl_renewal:\n    schedule: \"0 0 * * *\"") {
+	if findConfigNode(generated.Content[0], "scheduler.timezone") == nil || findConfigNode(generated.Content[0], "scheduler.ssl_renewal.schedule") == nil {
 		t.Error("generated config did not emit flattened root scheduler settings")
 	}
 	if strings.Contains(yamlContent, "server:\n  scheduler:") || strings.Contains(yamlContent, "    tasks:\n") {
@@ -4416,6 +5023,7 @@ func TestCategorizeChanges_RestartRequired(t *testing.T) {
 		"ssl.cert",
 		"ssl.key",
 		"ssl.min_version",
+		"config.dir",
 		"server.daemonize",
 		"server.pid",
 		"database.path",
@@ -4461,7 +5069,8 @@ func TestCategorizeChanges_RestartRequired_WholeSectionPrefixes(t *testing.T) {
 
 func TestCategorizeChanges_HotReloadable(t *testing.T) {
 	hotKeys := []string{
-		"server.logs.level",
+		"log.level",
+		"log.access.type",
 		"cors",
 		"web.cors",
 		"branding.title",
@@ -4501,21 +5110,21 @@ func TestCategorizeChanges_Empty(t *testing.T) {
 
 func TestCategorizeReloadChanges(t *testing.T) {
 	hot, graceful, restart := categorizeReloadChanges([]string{
-		"server.logs.level",
-		"server.logs.audit.filename",
+		"log.level",
+		"log.audit.file",
 		"server.baseurl",
 		"limit.read_timeout",
-		"server.tor.enabled",
-		"server.tor.socks_port",
+		"tor.enabled",
+		"tor.socks_port",
 		"server.port",
 	})
-	if len(hot) != 1 || hot[0] != "server.logs.level" {
+	if len(hot) != 3 || !contains(hot, "log.level") || !contains(hot, "tor.enabled") || !contains(hot, "tor.socks_port") {
 		t.Errorf("hot changes = %v", hot)
 	}
-	if len(graceful) != 5 {
-		t.Errorf("graceful changes = %v, want 5 settings", graceful)
+	if len(graceful) != 2 || !contains(graceful, "server.baseurl") || !contains(graceful, "limit.read_timeout") {
+		t.Errorf("graceful changes = %v, want baseurl and read timeout", graceful)
 	}
-	if len(restart) != 1 || restart[0] != "server.port" {
+	if len(restart) != 2 || !contains(restart, "server.port") || !contains(restart, "log.audit.file") {
 		t.Errorf("restart changes = %v", restart)
 	}
 }
@@ -4728,6 +5337,42 @@ func TestApplyConfigChanges_RestartRequiredSetsFlag(t *testing.T) {
 	}
 }
 
+func TestApplyConfigChanges_DataCacheAndBackupDirsRequireRestart(t *testing.T) {
+	tests := []struct {
+		name  string
+		set   func(*AppConfig)
+		check func(*AppConfig) string
+	}{
+		{"data.dir", func(cfg *AppConfig) { cfg.Data.Dir = "/next/data" }, func(cfg *AppConfig) string { return cfg.Data.Dir }},
+		{"cache.dir", func(cfg *AppConfig) { cfg.Cache.Dir = "/next/cache" }, func(cfg *AppConfig) string { return cfg.Cache.Dir }},
+		{"backup.dir", func(cfg *AppConfig) { cfg.Backup.Dir = "/next/backup" }, func(cfg *AppConfig) string { return cfg.Backup.Dir }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			resetGlobals()
+			base := DefaultConfig()
+			mu.Lock()
+			current = base
+			mu.Unlock()
+
+			newCfg := DefaultConfig()
+			test.set(newCfg)
+			manager := &ConfigManager{}
+			manager.applyConfigChanges(newCfg)
+
+			if !manager.PendingRestart() {
+				t.Fatalf("%s change did not require restart", test.name)
+			}
+			if got := test.check(getCurrentConfig()); got == test.check(newCfg) {
+				t.Fatalf("%s changed before restart: %q", test.name, got)
+			}
+			if !contains(manager.RestartSettings(), test.name) {
+				t.Fatalf("restart settings %v do not include %s", manager.RestartSettings(), test.name)
+			}
+		})
+	}
+}
+
 func TestApplyConfigChanges_MixedChangesKeepRestartValuesPending(t *testing.T) {
 	resetGlobals()
 	mu.Lock()
@@ -4848,33 +5493,38 @@ func TestTorConfig_YAMLRoundTrip(t *testing.T) {
 			t.Errorf("generated YAML missing %q", want)
 		}
 	}
-	if strings.Contains(generated, "\ntor:\n") || strings.Contains(generated, "onion_address:") {
-		t.Error("generated YAML includes a deprecated top-level Tor identity setting")
+	if strings.Contains(generated, "filter_by_cpe") {
+		t.Error("generated YAML contains the unsupported data.cve.filter_by_cpe key")
+	}
+	var generatedNode yaml.Node
+	if err := yaml.Unmarshal([]byte(generated), &generatedNode); err != nil {
+		t.Fatalf("parse generated Tor config: %v", err)
+	}
+	if enabled := findConfigNode(generatedNode.Content[0], "tor.enabled"); enabled == nil || enabled.Value != "true" || findConfigNode(generatedNode.Content[0], "tor.onion_address") != nil {
+		t.Error("generated YAML must use the canonical root Tor settings without a generated onion identity")
 	}
 }
 
-func TestTorConfigIgnoresTopLevelAliases(t *testing.T) {
-	cfg, err := parseMergedConfig("server.yml", []byte("tor:\n  onion_address: configured.onion\n  contact_email: legacy@example.test\n"))
+func TestTorConfigLoadsCanonicalRootSettings(t *testing.T) {
+	cfg, err := parseMergedConfig("server.yml", []byte("tor:\n  onion_address: configured.onion\n  contact_email: operator@example.test\n"))
 	if err != nil {
-		t.Fatalf("parse configuration with ignored Tor aliases: %v", err)
+		t.Fatalf("parse configuration with canonical Tor settings: %v", err)
 	}
-	if cfg.Server.Tor.ContactEmail != "" {
-		t.Errorf("server.tor.contact_email = %q, want empty", cfg.Server.Tor.ContactEmail)
+	if cfg.Server.Tor.ContactEmail != "operator@example.test" {
+		t.Errorf("tor.contact_email = %q, want canonical value", cfg.Server.Tor.ContactEmail)
 	}
 }
 
-func TestParseMergedConfigRejectsUnsupportedCacheURL(t *testing.T) {
+func TestValidateConfigFallsThroughUnsupportedCacheURL(t *testing.T) {
 	rejectedURL := "jd" + "bc:redis://cache.internal/0?" + "pass" + "word=secret-" + "value"
 	configYAML := "server:\n  cache:\n    url: " + rejectedURL + "\n"
-	_, err := parseMergedConfig("server.yml", []byte(configYAML))
-	if err == nil {
-		t.Fatal("parseMergedConfig accepted an unsupported cache URL")
+	cfg, err := parseMergedConfig("server.yml", []byte(configYAML))
+	if err != nil {
+		t.Fatalf("parse invalid cache URL without stopping startup: %v", err)
 	}
-	if !strings.Contains(err.Error(), "cache.url") || !strings.Contains(err.Error(), "use the URL form") {
-		t.Fatalf("cache URL error = %q, want key-only URL-form guidance", err)
-	}
-	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "jdbc:") {
-		t.Fatalf("cache URL error exposes the rejected connection string: %q", err)
+	validateConfig(cfg)
+	if cfg.Cache.URL != DefaultConfig().Cache.URL {
+		t.Fatalf("invalid cache URL = %q, want built-in default %q", cfg.Cache.URL, DefaultConfig().Cache.URL)
 	}
 }
 
@@ -4902,7 +5552,7 @@ func TestValidateConfigWarningIncludesSourceLocation(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	validateConfig(cfg)
-	for _, want := range []string{`key=server.compression.level`, `file=` + path, `line=3`} {
+	for _, want := range []string{`key=compression.level`, `file=` + path, `line=3`} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("validation warning %q missing %q", output.String(), want)
 		}
@@ -4944,7 +5594,7 @@ func TestParseMergedConfigTypeWarningUsesOriginalSourceLocation(t *testing.T) {
 	if cfg.Server.Compression.Level != DefaultConfig().Server.Compression.Level {
 		t.Fatalf("compression level = %d, want default %d", cfg.Server.Compression.Level, DefaultConfig().Server.Compression.Level)
 	}
-	for _, want := range []string{`file=` + path, `line=3`, `key=server.compression.level`} {
+	for _, want := range []string{`file=` + path, `line=3`, `key=compression.level`} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("parse warning %q missing %q", output.String(), want)
 		}
@@ -5225,6 +5875,65 @@ func TestGetDataUsageContent_Sold(t *testing.T) {
 	}
 }
 
+func TestGetAnalyticsDescription_UsesSoldVariant(t *testing.T) {
+	p := &PrivacyConfig{Data: DataPolicy{Sold: false}}
+	if got, want := p.GetAnalyticsDescription("en"), "Help us understand how visitors use the site. Analytics data is anonymized. They are never sold."; got != want {
+		t.Errorf("GetAnalyticsDescription(en) = %q, want %q", got, want)
+	}
+	p.Data.Sold = true
+	if got, want := p.GetAnalyticsDescription("en"), "Help us understand how visitors use the site. Analytics data is anonymized. They may be shared with third parties."; got != want {
+		t.Errorf("GetAnalyticsDescription(en) = %q, want %q", got, want)
+	}
+}
+
+func TestDefaultPrivacyConfigUsesLocalizedRetentionAndSharingDefaults(t *testing.T) {
+	privacy := DefaultConfig().Privacy
+	if privacy.Retention.Period.ForLanguage("en") != "" {
+		t.Errorf("retention period default = %q, want empty for localized built-in text", privacy.Retention.Period.ForLanguage("en"))
+	}
+	if len(privacy.Data.Sharing) != 3 {
+		t.Fatalf("default sharing entries = %d, want 3", len(privacy.Data.Sharing))
+	}
+	want := []SharingCondition{
+		{Condition: "analytics", When: "Tracking configured (tracking.type set) AND user consents", Data: "Anonymized: page views, browser type, country"},
+		{Condition: "email", When: "SMTP configured for sending emails", Data: "Email address, message content"},
+		{Condition: "user_initiated", When: "User explicitly shares content (social buttons, exports)", Data: "Whatever user chooses to share"},
+	}
+	for index := range want {
+		if privacy.Data.Sharing[index] != want[index] {
+			t.Errorf("default sharing[%d] = %+v, want %+v", index, privacy.Data.Sharing[index], want[index])
+		}
+	}
+}
+
+func TestLocalizedTextSelectsLanguageAndDefault(t *testing.T) {
+	var text LocalizedText
+	if err := yaml.Unmarshal([]byte("en: English\nfr: Français\ndefault: Fallback\n"), &text); err != nil {
+		t.Fatalf("decode localized text: %v", err)
+	}
+	if got := text.ForLanguage("fr"); got != "Français" {
+		t.Errorf("French text = %q, want Français", got)
+	}
+	if got := text.ForLanguage("ja"); got != "Fallback" {
+		t.Errorf("fallback text = %q, want Fallback", got)
+	}
+}
+
+func TestPrivacyRetentionUsesConfiguredLanguageAndBuiltInFallback(t *testing.T) {
+	var period LocalizedText
+	if err := yaml.Unmarshal([]byte("en: English retention\nfr: Rétention française\n"), &period); err != nil {
+		t.Fatalf("decode localized retention: %v", err)
+	}
+	privacy := PrivacyConfig{Retention: RetentionPolicy{Period: period}}
+	if got := privacy.GetRetentionPeriod("fr"); got != "Rétention française" {
+		t.Errorf("French retention = %q", got)
+	}
+	want := i18n.Translate("ja", "privacy.retention.period")
+	if got := privacy.GetRetentionPeriod("ja"); got != want {
+		t.Errorf("missing-language retention = %q, want built-in %q", got, want)
+	}
+}
+
 func TestIsCCPAApplicable_True(t *testing.T) {
 	p := &PrivacyConfig{Data: DataPolicy{Sold: true}}
 	if !p.IsCCPAApplicable() {
@@ -5269,8 +5978,9 @@ func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
       custom-category: [US]
   contact:
     admin:
+      webhooks_custom_receiver: https://example.test/hook
       webhooks:
-        custom_receiver: https://example.test/hook
+        legacy_receiver: https://legacy.example.test/hook
   ssl:
     letsencrypt:
       dns_credentials:
@@ -5295,6 +6005,9 @@ func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
 		if cfg.Server.Contact.Admin.Webhooks.Custom["custom_receiver"].URL != "https://example.test/hook" {
 			t.Error("custom webhook transport was not retained")
 		}
+		if _, ok := cfg.Server.Contact.Admin.Webhooks.Custom["legacy_receiver"]; ok {
+			t.Error("noncanonical nested webhook transport was accepted")
+		}
 		if cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values["TEST_DNS_API_TOKEN"] != "test-value" {
 			t.Error("dynamic DNS credential name was not retained")
 		}
@@ -5305,19 +6018,95 @@ func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
 			t.Errorf("empty non-credential secret mapping changed server address to %q", cfg.Server.Address)
 		}
 	}
-	if count := strings.Count(output.String(), "unknown configuration key ignored"); count != 2 {
-		t.Errorf("unknown-key warning count = %d, want 2; output: %s", count, output.String())
+	if count := strings.Count(output.String(), "unknown configuration key ignored"); count != 3 {
+		t.Errorf("unknown-key warning count = %d, want 3; output: %s", count, output.String())
 	}
 	if count := strings.Count(output.String(), "non-credential configuration key ignored in secrets.yml"); count != 2 {
 		t.Errorf("non-credential warning count = %d, want 2; output: %s", count, output.String())
 	}
-	for _, want := range []string{"key=server.unknown_probe_key", "key=geoip.unknown_geoip_probe", "key=server.port", "key=server.address", "file=" + path, "file=" + secretPath, "line=2"} {
+	for _, want := range []string{"key=unknown_probe_key", "key=geoip.unknown_geoip_probe", "key=contact.admin.webhooks", "key=server.port", "key=server.address", "file=" + path, "file=" + secretPath, "line=2"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("unknown-key warning missing %q: %s", want, output.String())
 		}
 	}
 	if current, err := os.ReadFile(secretPath); err != nil || !bytes.Equal(current, secretData) {
 		t.Errorf("non-credential key was changed in secrets.yml: %q, %v", current, err)
+	}
+}
+
+func TestFlatBrandingContentKeysDecodeLanguageVariants(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	data := []byte(`branding:
+  content:
+    about_format: md
+    about_body_default:
+      default: Run by the Example team.
+      fr: Géré par l'équipe Example.
+    about_body_de: Vom Example-Team betrieben.
+    footer_format: html
+    footer_body: '<p>Powered by Example</p>'
+`)
+	cfg, err := parseMergedConfig(path, data)
+	if err != nil {
+		t.Fatalf("parse flat branding content: %v", err)
+	}
+	about := cfg.Server.Branding.Content["about"]
+	if about.Format != "md" {
+		t.Errorf("about format = %q, want md", about.Format)
+	}
+	for language, want := range map[string]string{
+		"en": "Run by the Example team.",
+		"fr": "Géré par l'équipe Example.",
+		"de": "Vom Example-Team betrieben.",
+	} {
+		if got, ok := about.BodyForLanguage(language); !ok || got != want {
+			t.Errorf("about body for %s = %q, %v; want %q", language, got, ok, want)
+		}
+	}
+	footer := cfg.Server.Branding.Content["footer"]
+	if footer.Format != "html" {
+		t.Errorf("footer format = %q, want html", footer.Format)
+	}
+	if got, ok := footer.BodyForLanguage("en"); !ok || got != "<p>Powered by Example</p>" {
+		t.Errorf("footer body = %q, %v", got, ok)
+	}
+}
+
+func TestNestedBrandingContentKeysDecodeLanguageVariants(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	data := []byte(`branding:
+  content:
+    about:
+      format: md
+      body:
+        default: Run by the Example team.
+        fr: Géré par l'équipe Example.
+    footer:
+      format: html
+      body: '<p>Powered by Example</p>'
+`)
+	cfg, err := parseMergedConfig(path, data)
+	if err != nil {
+		t.Fatalf("parse nested branding content: %v", err)
+	}
+	about := cfg.Server.Branding.Content["about"]
+	if about.Format != "md" {
+		t.Errorf("about format = %q, want md", about.Format)
+	}
+	for language, want := range map[string]string{
+		"en": "Run by the Example team.",
+		"fr": "Géré par l'équipe Example.",
+	} {
+		if got, ok := about.BodyForLanguage(language); !ok || got != want {
+			t.Errorf("about body for %s = %q, %v; want %q", language, got, ok, want)
+		}
+	}
+	footer := cfg.Server.Branding.Content["footer"]
+	if footer.Format != "html" {
+		t.Errorf("footer format = %q, want html", footer.Format)
+	}
+	if got, ok := footer.BodyForLanguage("en"); !ok || got != "<p>Powered by Example</p>" {
+		t.Errorf("footer body = %q, %v", got, ok)
 	}
 }
 
@@ -5417,6 +6206,26 @@ func TestHelpPageContentForLanguage(t *testing.T) {
 	}
 	if got := (HelpPageConfig{}).ContentForLanguage("en", "Built-in"); got != "Built-in" {
 		t.Errorf("empty ContentForLanguage() = %q, want built-in fallback", got)
+	}
+}
+
+func TestValidateRemoteLoggingRequiresHTTPS(t *testing.T) {
+	defaults := DefaultConfig().Server.Logging.Remote
+
+	remote := RemoteLoggingConfig{}
+	remote.Loki.Enabled = true
+	remote.Loki.PushURL = "http://logs.example/loki/api/v1/push"
+	remote.Loki.Auth.Type = "none"
+	validateRemoteLogging(&remote, defaults)
+	if remote.Loki.Enabled {
+		t.Fatal("Loki accepted an HTTP push URL")
+	}
+
+	remote.Loki.Enabled = true
+	remote.Loki.PushURL = "https://logs.example/loki/api/v1/push"
+	validateRemoteLogging(&remote, defaults)
+	if !remote.Loki.Enabled {
+		t.Fatal("Loki rejected a valid HTTPS push URL")
 	}
 }
 

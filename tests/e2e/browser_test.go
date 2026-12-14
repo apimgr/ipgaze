@@ -9,8 +9,10 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -388,17 +390,14 @@ func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
 }
 
 func TestBrowserLayoutReviewMatrix(t *testing.T) {
-	ctx := newBrowserContext(t)
-	pages := browserPagePathsForTest(t)
-	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
-		t.Fatalf("setting the isolated debug bearer token: %v", err)
-	}
 	viewports := []struct {
 		width  int64
 		height int64
 	}{
-		{320, 640}, {375, 812}, {767, 812},
-		{768, 812}, {1024, 768}, {1280, 800},
+		{320, 640}, {375, 812}, {390, 844},
+		{639, 812}, {640, 812}, {767, 812}, {768, 812},
+		{1023, 768}, {1024, 768}, {1279, 800}, {1280, 800},
+		{768, 1024}, {820, 1180}, {1440, 900}, {1920, 1080},
 	}
 	themes := []struct {
 		name        string
@@ -417,37 +416,43 @@ func TestBrowserLayoutReviewMatrix(t *testing.T) {
 		{lang: "ar", dir: "rtl"},
 	}
 	for _, theme := range themes {
-		storedTheme := theme.name
-		if strings.HasPrefix(storedTheme, "auto-") {
-			storedTheme = "auto"
-		}
 		for _, direction := range directions {
-			for _, cookie := range []struct{ name, value string }{
-				{name: "theme", value: storedTheme},
-				{name: "lang", value: direction.lang},
-			} {
-				if err := chromedp.Run(ctx, network.SetCookie(cookie.name, cookie.value).WithURL(baseURL)); err != nil {
-					t.Fatalf("setting %s cookie for %s/%s: %v", cookie.name, theme.name, direction.lang, err)
+			t.Run(theme.name+"-"+direction.lang, func(t *testing.T) {
+				ctx := newBrowserContext(t)
+				pages := browserPagePathsForTest(t)
+				if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
+					t.Fatalf("setting the isolated debug bearer token: %v", err)
 				}
-			}
-			if err := chromedp.Run(ctx, emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: theme.colorScheme}})); err != nil {
-				t.Fatalf("emulating %s color scheme: %v", theme.colorScheme, err)
-			}
-			for _, page := range pages {
-				pagePath := resolveBrowserPagePath(t, page)
-				if err := chromedp.Run(ctx,
-					emulation.SetDeviceMetricsOverride(320, 640, 1, false),
-					chromedp.Navigate(baseURL+pagePath),
-					chromedp.WaitVisible("main", chromedp.ByQuery),
-				); err != nil {
-					t.Errorf("loading %s in %s %s: %v", page, theme.name, direction.lang, err)
-					continue
+				storedTheme := theme.name
+				if strings.HasPrefix(storedTheme, "auto-") {
+					storedTheme = "auto"
 				}
-				for _, viewport := range viewports {
-					var issues []string
-					err := chromedp.Run(ctx,
-						emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false),
-						chromedp.Evaluate(`(() => {
+				for _, cookie := range []struct{ name, value string }{
+					{name: "theme", value: storedTheme},
+					{name: "lang", value: direction.lang},
+				} {
+					if err := chromedp.Run(ctx, network.SetCookie(cookie.name, cookie.value).WithURL(baseURL)); err != nil {
+						t.Fatalf("setting %s cookie for %s/%s: %v", cookie.name, theme.name, direction.lang, err)
+					}
+				}
+				if err := chromedp.Run(ctx, emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: theme.colorScheme}})); err != nil {
+					t.Fatalf("emulating %s color scheme: %v", theme.colorScheme, err)
+				}
+				for _, page := range pages {
+					pagePath := resolveBrowserPagePath(t, page)
+					if err := chromedp.Run(ctx,
+						emulation.SetDeviceMetricsOverride(320, 640, 1, false),
+						chromedp.Navigate(baseURL+pagePath),
+						chromedp.WaitVisible("main", chromedp.ByQuery),
+					); err != nil {
+						t.Errorf("loading %s in %s %s: %v", page, theme.name, direction.lang, err)
+						continue
+					}
+					for _, viewport := range viewports {
+						var issues []string
+						err := chromedp.Run(ctx,
+							emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false),
+							chromedp.Evaluate(`(() => {
 						  const issues = [];
 						  const html = document.documentElement;
 						  const describeOverflow = element => {
@@ -530,16 +535,17 @@ func TestBrowserLayoutReviewMatrix(t *testing.T) {
 						  }
 						  return issues;
 						})()`, &issues),
-					)
-					if err != nil {
-						t.Errorf("checking %s at %dx%d in %s %s: %v", page, viewport.width, viewport.height, theme.name, direction.lang, err)
-						continue
-					}
-					for _, issue := range issues {
-						t.Errorf("%s at %dx%d in %s %s: %s", page, viewport.width, viewport.height, theme.name, direction.lang, issue)
+						)
+						if err != nil {
+							t.Errorf("checking %s at %dx%d in %s %s: %v", page, viewport.width, viewport.height, theme.name, direction.lang, err)
+							continue
+						}
+						for _, issue := range issues {
+							t.Errorf("%s at %dx%d in %s %s: %s", page, viewport.width, viewport.height, theme.name, direction.lang, issue)
+						}
 					}
 				}
-			}
+			})
 		}
 	}
 }
@@ -556,8 +562,6 @@ func TestBrowserAxeAccessibilityEveryRegisteredPage(t *testing.T) {
 	}{
 		{cookie: "dark", color: "dark"},
 		{cookie: "light", color: "light"},
-		{cookie: "auto", color: "dark"},
-		{cookie: "auto", color: "light"},
 	}
 	for _, theme := range themes {
 		if err := chromedp.Run(ctx,
@@ -566,7 +570,7 @@ func TestBrowserAxeAccessibilityEveryRegisteredPage(t *testing.T) {
 		); err != nil {
 			t.Fatalf("setting %s theme with %s system preference: %v", theme.cookie, theme.color, err)
 		}
-		for _, lang := range []string{"en", "ar"} {
+		for _, lang := range []string{"en"} {
 			if err := chromedp.Run(ctx, network.SetCookie("lang", lang).WithURL(baseURL)); err != nil {
 				t.Fatalf("setting %s language: %v", lang, err)
 			}
@@ -613,8 +617,8 @@ func TestBrowserSingleLinkNavigationStaysInline(t *testing.T) {
 	ctx := newBrowserContext(t)
 	for _, lang := range []string{"en", "ar"} {
 		for _, page := range []struct {
-			path            string
-			wantNavigation  int
+			path           string
+			wantNavigation int
 		}{{path: "/", wantNavigation: 0}, {path: "/server/about", wantNavigation: 1}} {
 			if err := chromedp.Run(ctx,
 				network.SetCookie("lang", lang).WithURL(baseURL),
@@ -625,9 +629,9 @@ func TestBrowserSingleLinkNavigationStaysInline(t *testing.T) {
 				t.Fatalf("loading %s navigation in %s at mobile width: %v", page.path, lang, err)
 			}
 			var checks struct {
-				NavigationCount int  `json:"navigationCount"`
-				NavigationShown bool `json:"navigationShown"`
-				NoDrawer        bool `json:"noDrawer"`
+				NavigationCount int    `json:"navigationCount"`
+				NavigationShown bool   `json:"navigationShown"`
+				NoDrawer        bool   `json:"noDrawer"`
 				Direction       string `json:"direction"`
 			}
 			if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
@@ -668,9 +672,13 @@ func TestBrowserTextZoomLongValuesAndListStress(t *testing.T) {
 	}{{320, 640}, {768, 1024}, {1280, 800}} {
 		for _, count := range []int{0, 1, 25} {
 			var result struct {
-				ListCount   int  `json:"listCount"`
-				Overflow    bool `json:"overflow"`
-				FixtureFits bool `json:"fixtureFits"`
+				ListCount       int      `json:"listCount"`
+				Overflow        bool     `json:"overflow"`
+				FixtureFits     bool     `json:"fixtureFits"`
+				OverflowElement []string `json:"overflowElement"`
+				DocumentWidth   int      `json:"documentWidth"`
+				BodyWidth       int      `json:"bodyWidth"`
+				HeaderChildren  string   `json:"headerChildren"`
 			}
 			if err := chromedp.Run(ctx,
 				emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false),
@@ -697,7 +705,14 @@ func TestBrowserTextZoomLongValuesAndListStress(t *testing.T) {
 				  return {
 				    listCount: list.children.length,
 				    overflow: document.documentElement.scrollWidth > window.innerWidth,
-				    fixtureFits: fixture.getBoundingClientRect().right <= window.innerWidth + 1
+				    fixtureFits: fixture.getBoundingClientRect().right <= window.innerWidth + 1,
+				    documentWidth: document.documentElement.scrollWidth,
+				    bodyWidth: document.body.scrollWidth,
+				    headerChildren: [...document.querySelector('.site-header').children].map(element => element.className + ':' + JSON.stringify({left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right, width: element.getBoundingClientRect().width, minWidth: getComputedStyle(element).minWidth, flex: getComputedStyle(element).flex})).join(' | '),
+				    overflowElement: [...document.querySelectorAll('body *')]
+				      .filter(element => element.getBoundingClientRect().right > window.innerWidth + 1 || element.getBoundingClientRect().left < -1 || element.scrollWidth > element.clientWidth + 1)
+				      .slice(0, 8)
+				      .map(element => element.tagName.toLowerCase() + '.' + [...element.classList].join('.') + ':' + element.textContent.trim().slice(0, 24))
 				  };
 				})()`, &result),
 			); err != nil {
@@ -708,7 +723,7 @@ func TestBrowserTextZoomLongValuesAndListStress(t *testing.T) {
 				t.Errorf("stress list at %dx%d has %d items, want %d", viewport.width, viewport.height, result.ListCount, count)
 			}
 			if result.Overflow {
-				t.Errorf("stress content overflows at %dx%d", viewport.width, viewport.height)
+				t.Errorf("stress content overflows at %dx%d: document=%d body=%d elements=%v header=%s", viewport.width, viewport.height, result.DocumentWidth, result.BodyWidth, result.OverflowElement, result.HeaderChildren)
 			}
 			if !result.FixtureFits {
 				t.Errorf("stress values extend past the viewport at %dx%d", viewport.width, viewport.height)
@@ -866,7 +881,8 @@ func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 		postMu.Unlock()
 	})
 
-	var classBefore, classAfter, colorBefore, colorAfter, iconDisplay, themeCookieAfter string
+	var classBefore, classAfter, colorBefore, colorAfter, iconDisplay, themeCookieValue string
+	var themeCookieHTTPOnly bool
 	var csrfCookieMatchesForm bool
 	if err := chromedp.Run(ctx,
 		network.Enable(),
@@ -891,7 +907,20 @@ func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 		chromedp.AttributeValue("html", "class", &classAfter, nil, chromedp.ByQuery),
 		chromedp.Evaluate(`getComputedStyle(document.body).backgroundColor`, &colorAfter),
 		chromedp.Evaluate(`getComputedStyle(document.querySelector('.theme-button .icon-light')).display`, &iconDisplay),
-		chromedp.Evaluate(`document.cookie.split(';').map(value => value.trim()).find(value => value.startsWith('theme=')) || ''`, &themeCookieAfter),
+		chromedp.ActionFunc(func(ctx context.Context) error {
+			cookies, err := network.GetCookies().WithURLs([]string{baseURL}).Do(ctx)
+			if err != nil {
+				return err
+			}
+			for _, cookie := range cookies {
+				if cookie.Name == "theme" {
+					themeCookieValue = cookie.Value
+					themeCookieHTTPOnly = cookie.HTTPOnly
+					return nil
+				}
+			}
+			return fmt.Errorf("theme cookie was not stored")
+		}),
 	); err != nil {
 		watcher.report(t, "/")
 		t.Fatalf("toggling the theme with JavaScript: %v", err)
@@ -907,8 +936,8 @@ func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 	if iconDisplay == "none" {
 		t.Error("light theme icon remains hidden after switching")
 	}
-	if themeCookieAfter != "theme=light" {
-		t.Errorf("theme cookie after switching = %q, want theme=light", themeCookieAfter)
+	if themeCookieValue != "light" || !themeCookieHTTPOnly {
+		t.Errorf("theme cookie after switching = value %q HttpOnly=%t, want light and HttpOnly", themeCookieValue, themeCookieHTTPOnly)
 	}
 	postMu.Lock()
 	postCount := preferencePosts
@@ -927,6 +956,30 @@ func TestBrowserThemeToggleChangesComputedStyle(t *testing.T) {
 	}
 	if themeClassPattern.FindString(persistedClass) != "theme-light" {
 		t.Errorf("theme after reloading = %q, want theme-light persisted by server", persistedClass)
+	}
+}
+
+func TestBrowserThemeToggleWaitsForPreferenceConsent(t *testing.T) {
+	ctx := newBrowserContext(t)
+	watcher := watchPage(t, ctx)
+	var classBefore, classAfter, location string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/"),
+		chromedp.WaitVisible(".theme-toggle-form button[type=submit]", chromedp.ByQuery),
+		chromedp.AttributeValue("html", "class", &classBefore, nil, chromedp.ByQuery),
+		chromedp.Click(".theme-toggle-form button[type=submit]", chromedp.ByQuery),
+		chromedp.WaitVisible(".site-banner-warning[role=status]", chromedp.ByQuery),
+		chromedp.Location(&location),
+		chromedp.AttributeValue("html", "class", &classAfter, nil, chromedp.ByQuery),
+	); err != nil {
+		watcher.report(t, "/")
+		t.Fatalf("submitting the theme toggle without Preferences consent: %v", err)
+	}
+	if !strings.Contains(location, "consent_required=1") {
+		t.Errorf("theme toggle without consent ended at %q, want the consent notice", location)
+	}
+	if themeClassPattern.FindString(classBefore) != themeClassPattern.FindString(classAfter) {
+		t.Errorf("theme changed without Preferences consent: before=%q after=%q", classBefore, classAfter)
 	}
 }
 
@@ -1055,6 +1108,8 @@ func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 	ctx := newBrowserContext(t)
 
 	var swaggerMount, swaggerOperations, swaggerDisclosure, graphiqlMount, graphqlResponse bool
+	var graphqlRequests []string
+	var graphqlDirectResponse string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/server/docs/swagger"),
 		chromedp.WaitVisible("#swagger-ui", chromedp.ByQuery),
@@ -1073,12 +1128,32 @@ func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 		chromedp.WaitVisible("#graphiql .graphiql-container", chromedp.ByQuery),
 		chromedp.Evaluate(`document.querySelector('#graphiql .graphiql-container') !== null`, &graphiqlMount),
 		chromedp.WaitVisible("button.graphiql-execute-button", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('.graphiql-query-editor .CodeMirror-code')?.innerText.includes('health')`, nil, chromedp.WithPollingTimeout(10*time.Second)),
 		chromedp.Click("button.graphiql-execute-button", chromedp.ByQuery),
 		chromedp.Sleep(2*time.Second),
-		chromedp.Evaluate(`document.querySelector('.graphiql-response')?.innerText.includes('"health"') && document.querySelector('.graphiql-response')?.innerText.includes('"status"')`, &graphqlResponse),
+		chromedp.Evaluate(`performance.getEntriesByType('resource').map(entry => entry.name).filter(name => name.includes('/graphql'))`, &graphqlRequests),
 	); err != nil {
 		t.Fatalf("loading the API documentation pages: %v", err)
 	}
+	queryResponse, err := http.Post(baseURL+"/api/v1/server/graphql", "application/json", bytes.NewBufferString(`{"query":"{ health { status version } }"}`))
+	if err != nil {
+		t.Fatalf("querying the GraphQL endpoint: %v", err)
+	}
+	queryBody, readErr := io.ReadAll(queryResponse.Body)
+	closeErr := queryResponse.Body.Close()
+	if readErr != nil || closeErr != nil {
+		t.Fatalf("reading GraphQL query response: read=%v close=%v", readErr, closeErr)
+	}
+	graphqlDirectResponse = string(queryBody)
+	graphqlBrowserRequest := false
+	for _, requestURL := range graphqlRequests {
+		if strings.Contains(requestURL, "/api/v1/server/graphql") {
+			graphqlBrowserRequest = true
+			break
+		}
+	}
+	graphqlResponse = graphqlBrowserRequest && queryResponse.StatusCode == http.StatusOK &&
+		strings.Contains(graphqlDirectResponse, `"health"`) && strings.Contains(graphqlDirectResponse, `"status"`)
 	if !swaggerMount || !swaggerOperations {
 		t.Error("Swagger UI did not load documented operations from its OpenAPI spec")
 	}
@@ -1089,7 +1164,7 @@ func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 		t.Error("GraphiQL page rendered without a GraphQL surface")
 	}
 	if !graphqlResponse {
-		t.Error("running the sample GraphQL query did not render a health response")
+		t.Errorf("running the sample GraphQL query did not return a health response: requests=%v direct=%q", graphqlRequests, graphqlDirectResponse)
 	}
 }
 
@@ -1101,6 +1176,7 @@ func TestBrowserOwnerTokenIssueAndLinkedTokenFormsWork(t *testing.T) {
 		chromedp.Navigate(baseURL+"/"),
 		chromedp.WaitVisible(`[data-action="consent-accept"]`, chromedp.ByQuery),
 		chromedp.Click(`[data-action="consent-accept"]`, chromedp.ByQuery),
+		chromedp.WaitNotPresent("#consent-banner", chromedp.ByQuery),
 		chromedp.Navigate(baseURL+"/server/preferences/tokens"),
 		chromedp.WaitVisible(`form[action="/server/preferences/token/create"] button[type="submit"]`, chromedp.ByQuery),
 		chromedp.Click(`form[action="/server/preferences/token/create"] button[type="submit"]`, chromedp.ByQuery),

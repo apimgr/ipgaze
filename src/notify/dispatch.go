@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/google/uuid"
 )
 
@@ -93,7 +94,7 @@ func buildNotifier(name, rawURL string, sign Signing) Notifier {
 	switch name {
 	case "telegram":
 		token, chatID := parseTelegramURL(rawURL)
-		return &TelegramNotifier{Token: token, ChatID: chatID, Signing: sign}
+		return &TelegramNotifier{APIURL: rawURL, Token: token, ChatID: chatID, Signing: sign}
 	case "discord":
 		return &DiscordNotifier{WebhookURL: rawURL, Signing: sign}
 	case "slack":
@@ -170,9 +171,6 @@ type Event struct {
 	Body    string
 	Level   Level
 	URL     string
-	// UserAgent is the outbound User-Agent header value:
-	// "{project_name}/{project_version} (+{app_url})" per AI.md PART 12.
-	UserAgent string
 	// Role is the contact role this event was dispatched for (admin,
 	// security, abuse, general), used by GenericWebhookNotifier's payload.
 	Role           string
@@ -180,6 +178,7 @@ type Event struct {
 	ProjectVersion string
 	AppURL         string
 	TrackingID     string
+	RequestID      string
 }
 
 // Dispatch sends ev to every configured target in targets. Each target is
@@ -199,7 +198,7 @@ func Dispatch(targets DispatchTargets, ev Event) {
 		if err != nil {
 			webhookIDStr = uuid.NewString()
 		}
-		sign := Signing{Secret: t.Secret, WebhookID: webhookIDStr, Event: ev.Name, UserAgent: ev.UserAgent}
+		sign := Signing{Secret: t.Secret, WebhookID: webhookIDStr, Event: ev.Name, UserAgent: commonversion.ServerUserAgent(), RequestID: ev.RequestID}
 		n := buildNotifier(name, t.URL, sign)
 		if n == nil {
 			return

@@ -13,6 +13,13 @@ import (
 	"github.com/apimgr/ipgaze/src/swagger"
 )
 
+func configureSpecialTestOrigin(t *testing.T, handler *SpecialHandler, host string) {
+	t.Helper()
+	t.Setenv("DOMAIN", host)
+	handler.Trust = netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	handler.Trust.SetURLConfig(config.DefaultConfig())
+}
+
 func TestRobotsTxtHandler(t *testing.T) {
 	h := NewSpecialHandler()
 	req := httptest.NewRequest(http.MethodGet, "/robots.txt", nil)
@@ -41,11 +48,14 @@ func TestRobotsTxtHandler(t *testing.T) {
 }
 
 func TestRobotsTxtHandlerUsesBaseURLPrefix(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	cfg := config.DefaultConfig()
 	h := NewSpecialHandler()
 	h.BaseURLPath = "/myproject"
 	h.RobotsAllow = []string{"/", "/api"}
 	h.RobotsDeny = []string{"/server/private"}
 	h.Trust = netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	h.Trust.SetURLConfig(cfg)
 	h.Trust.SetBaseURLPath(h.BaseURLPath)
 	req := httptest.NewRequest(http.MethodGet, "http://example.com/myproject/robots.txt", nil)
 	w := httptest.NewRecorder()
@@ -65,8 +75,9 @@ func TestRobotsTxtHandlerUsesBaseURLPrefix(t *testing.T) {
 
 func TestSecurityTxtHandler(t *testing.T) {
 	h := NewSpecialHandler()
+	configureSpecialTestOrigin(t, h, "request.example.com")
 	h.SecurityContact = "security@mysite.example"
-	req := httptest.NewRequest(http.MethodGet, "https://request.example/.well-known/security.txt", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://request.example.com/.well-known/security.txt", nil)
 	w := httptest.NewRecorder()
 
 	h.SecurityTxtHandler(w, req)
@@ -86,13 +97,13 @@ func TestSecurityTxtHandler(t *testing.T) {
 	if !strings.Contains(body, "Expires:") {
 		t.Errorf("body missing Expires field: %q", body)
 	}
-	if !strings.Contains(body, "Canonical: https://request.example/.well-known/security.txt") {
+	if !strings.Contains(body, "Canonical: https://request.example.com/.well-known/security.txt") {
 		t.Errorf("body missing request-resolved canonical URL: %q", body)
 	}
 	if strings.Contains(body, "reference-only.example") {
 		t.Errorf("security.txt used the cached reference-only site: %q", body)
 	}
-	if !strings.Contains(body, "Policy: https://request.example/server/security/policy") {
+	if !strings.Contains(body, "Policy: https://request.example.com/server/security/policy") {
 		t.Errorf("body missing request-resolved policy URL: %q", body)
 	}
 }
@@ -106,17 +117,48 @@ func TestSecurityTxtHandlerOmitsEmptySecurityContact(t *testing.T) {
 	}
 }
 
+func TestSecurityTxtPreferredLanguagesFollowConfiguredOrder(t *testing.T) {
+	h := NewSpecialHandler()
+	h.AvailableLanguages = []string{"en", "fr", "de"}
+	h.DefaultLanguage = "fr"
+	response := httptest.NewRecorder()
+	h.SecurityTxtHandler(response, httptest.NewRequest(http.MethodGet, "https://example.test/.well-known/security.txt", nil))
+	if !strings.Contains(response.Body.String(), "Preferred-Languages: fr, en, de\n") {
+		t.Fatalf("security.txt preferred languages do not put the default first: %s", response.Body.String())
+	}
+}
+
+func TestSecurityTxtOmitsPreferredLanguagesOnOverlays(t *testing.T) {
+	h := NewSpecialHandler()
+	h.AvailableLanguages = []string{"en", "fr"}
+	h.DefaultLanguage = "en"
+	h.OnionAddress = "example.onion"
+	h.Trust = netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	h.Trust.SetI2PAddress("example.b32.i2p")
+	for _, rawURL := range []string{
+		"http://example.onion/.well-known/security.txt",
+		"http://example.b32.i2p/.well-known/security.txt",
+	} {
+		response := httptest.NewRecorder()
+		h.SecurityTxtHandler(response, httptest.NewRequest(http.MethodGet, rawURL, nil))
+		if strings.Contains(response.Body.String(), "Preferred-Languages:") {
+			t.Errorf("overlay security.txt disclosed preferred languages: %s", response.Body.String())
+		}
+	}
+}
+
 func TestSecurityTxtHandlerIncludesPGPFingerprintComment(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "pgp.pub.asc")
 	if err := os.WriteFile(keyPath, []byte("public key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h := NewSpecialHandler()
+	configureSpecialTestOrigin(t, h, "example.com")
 	h.PGPPublicKeyPath = keyPath
-	h.PGPFingerprint = func() string { return strings.Repeat("a", 64) }
+	h.PGPFingerprint = func() string { return strings.Repeat("a", 40) }
 	w := httptest.NewRecorder()
-	h.SecurityTxtHandler(w, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
-	if !strings.Contains(w.Body.String(), "# PGP Fingerprint: "+strings.Repeat("a", 64)) {
+	h.SecurityTxtHandler(w, httptest.NewRequest(http.MethodGet, "https://example.com/.well-known/security.txt", nil))
+	if !strings.Contains(w.Body.String(), "# PGP Fingerprint: "+strings.Repeat("A", 40)) {
 		t.Fatalf("security.txt omitted the full PGP fingerprint comment: %s", w.Body.String())
 	}
 }
@@ -301,7 +343,8 @@ func TestServiceWorkerHandler_SpecContract(t *testing.T) {
 
 func TestLLMsTxtHandler(t *testing.T) {
 	h := NewSpecialHandler()
-	req := httptest.NewRequest(http.MethodGet, "/.well-known/llms.txt", nil)
+	configureSpecialTestOrigin(t, h, "example.com")
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/.well-known/llms.txt", nil)
 	w := httptest.NewRecorder()
 
 	h.LLMsTxtHandler(w, req)

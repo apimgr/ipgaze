@@ -99,20 +99,13 @@ function showBootRecoveryError() {
 }
 
 // ============================================================================
-// Cookie helpers — server-readable; localStorage is never load-bearing
+// CSRF cookie helper — localStorage is never load-bearing
 // ============================================================================
 
-// getCookie reads a cookie value by name; returns "" if absent.
+// getCookie reads the CSRF cookie value; returns "" if absent.
 function getCookie(name) {
   const match = document.cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
   return match ? decodeURIComponent(match[1]) : '';
-}
-
-// setCookie writes a cookie with Secure added automatically on HTTPS.
-function setCookie(name, value, maxAge, sameSite) {
-  let c = name + '=' + encodeURIComponent(value) + '; path=/; max-age=' + maxAge + '; SameSite=' + (sameSite || 'Lax');
-  if (location.protocol === 'https:') { c += '; Secure'; }
-  document.cookie = c;
 }
 
 // ============================================================================
@@ -208,10 +201,14 @@ function initThemeToggleForms() {
           body: new URLSearchParams(new FormData(form)),
           headers: { 'X-CSRF-Token': form.elements.csrf_token.value },
           credentials: 'same-origin',
-          redirect: 'manual'
+          redirect: 'follow'
         });
-        if (!response.ok && response.type !== 'opaqueredirect') {
+        if (!response.ok || !response.redirected) {
           throw new Error(String(response.status));
+        }
+        const redirectURL = new URL(response.url, window.location.href);
+        if (redirectURL.searchParams.get('consent_required') === '1') {
+          throw new Error('preference consent is required');
         }
 
         document.documentElement.classList.remove(...themes.map(function(theme) {
@@ -406,7 +403,16 @@ function initCopyButtons() {
     const btn = e.target.closest('[data-js-copy]');
     if (!btn) { return; }
     e.preventDefault();
-    const text = btn.dataset.copy;
+    const previous = btn.previousElementSibling;
+    let text = '';
+    if (btn.hasAttribute('data-copy')) {
+      text = btn.dataset.copy;
+    } else if (previous && previous.matches('.copy-value')) {
+      text = previous.textContent;
+    } else if (previous) {
+      const value = previous.querySelector('.copy-value');
+      text = value ? value.textContent : '';
+    }
     if (!text) { return; }
     const doFeedback = function() {
       const icon = btn.querySelector('.copy-icon');
@@ -562,16 +568,19 @@ function initSiteBannerDismiss() {
     const form = e.target.closest('.site-banner-dismiss');
     if (!form) { return; }
     e.preventDefault();
-    const id = form.querySelector('input[name="id"]');
-    if (!id || !id.value) { return; }
     const banner = form.closest('.site-banner');
     if (!banner) { return; }
-    const match = document.cookie.match(/(?:^|;\s*)dismissed_announcements=([^;]*)/);
-    const ids = match ? decodeURIComponent(match[1]).split(',') : [];
-    if (ids.indexOf(id.value) === -1) { ids.push(id.value); }
-    document.cookie = 'dismissed_announcements=' + encodeURIComponent(ids.join(',')) +
-      '; path=/; max-age=31536000; SameSite=Lax';
-    banner.remove();
+    fetch(form.action, {
+      method: 'POST',
+      body: new URLSearchParams(new FormData(form)),
+      headers: { 'X-CSRF-Token': form.elements.csrf_token.value },
+      credentials: 'same-origin'
+    }).then(function(response) {
+      if (!response.ok || response.status !== 204) { throw new Error(String(response.status)); }
+      banner.remove();
+    }).catch(function() {
+      form.submit();
+    });
   });
 }
 

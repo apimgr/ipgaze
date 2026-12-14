@@ -2,6 +2,7 @@ package netutil
 
 import (
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -142,6 +143,24 @@ func TestURLResolverLearnsWildcardWithinConfiguredWindow(t *testing.T) {
 	}
 }
 
+func TestURLResolverHostAllowedWithoutDomainRequiresOwnIdentity(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	config := config.DefaultConfig()
+	resolver := NewURLResolver(config)
+	hostname, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resolver.HostAllowed(hostname) {
+		t.Errorf("HostAllowed(%q) = false, want own system hostname allowed", hostname)
+	}
+	for _, host := range []string{"evil.example", "localhost", "127.0.0.1", "::1"} {
+		if resolver.HostAllowed(host) {
+			t.Errorf("HostAllowed(%q) = true, want false", host)
+		}
+	}
+}
+
 func TestURLResolverLearningHonorsSampleWindow(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	cfg := config.DefaultConfig()
@@ -178,7 +197,7 @@ func TestWildcardOriginAllowedRequiresSubdomainBoundary(t *testing.T) {
 	}
 }
 
-func TestBuildStartupURLUsesHTTPSDefaultPort(t *testing.T) {
+func TestBuildStartupURLUsesConfiguredHTTPSListenerPort(t *testing.T) {
 	t.Setenv("DOMAIN", "example.test")
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = "development"
@@ -187,8 +206,8 @@ func TestBuildStartupURLUsesHTTPSDefaultPort(t *testing.T) {
 	resolver := NewURLResolver(cfg)
 
 	got, ok := resolver.BuildStartupURL("")
-	if !ok || got != "https://example.test" {
-		t.Fatalf("BuildStartupURL() = %q, %t; want https://example.test, true", got, ok)
+	if !ok || got != "https://example.test:8080" {
+		t.Fatalf("BuildStartupURL() = %q, %t; want https://example.test:8080, true", got, ok)
 	}
 }
 
@@ -209,6 +228,16 @@ func TestStartupHostnameValidationUsesMode(t *testing.T) {
 		if got := validStartupHostname(tt.host, tt.mode); got != tt.want {
 			t.Errorf("validStartupHostname(%q, %q) = %t; want %t", tt.host, tt.mode, got, tt.want)
 		}
+	}
+}
+
+func TestConfiguredURLDomainsValidateByMode(t *testing.T) {
+	t.Setenv("DOMAIN", "https://Example.test/path,192.0.2.1,good.example.com,site.onion")
+	if got := configuredURLDomains("production"); len(got) != 1 || got[0] != "good.example.com" {
+		t.Errorf("configuredURLDomains(production) = %v; want [good.example.com]", got)
+	}
+	if got := configuredURLDomains("development"); len(got) != 2 || got[0] != "example.test" || got[1] != "good.example.com" {
+		t.Errorf("configuredURLDomains(development) = %v; want [example.test good.example.com]", got)
 	}
 }
 

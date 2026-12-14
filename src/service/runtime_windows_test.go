@@ -4,12 +4,38 @@ package service
 
 import (
 	"errors"
+	"io"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
+
+func TestWindowsDaemonizeWarnsWithInstallCommand(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = write
+	defer func() { os.Stderr = previous }()
+	if err := Daemonize("en"); err != nil {
+		t.Fatalf("Daemonize() error = %v", err)
+	}
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output), "--service --install") || !strings.Contains(string(output), "it also enables and starts it") {
+		t.Fatalf("Daemonize() warning = %q, want the documented service-install command", output)
+	}
+}
 
 func TestRestartWindowsServiceWaitsForSCMTransitions(t *testing.T) {
 	states := []svc.State{svc.Running, svc.StopPending, svc.Stopped, svc.Stopped, svc.StartPending, svc.Running}

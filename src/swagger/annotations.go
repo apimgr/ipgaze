@@ -52,6 +52,7 @@ var swaggerDefaults = map[string]string{
 	"swagger.responses.invalid_port":                   "Invalid port number",
 	"swagger.responses.not_found":                      "Resource not found",
 	"swagger.responses.bad_request":                    "Malformed request",
+	"swagger.responses.unprocessable":                  "GraphQL query parameter is missing",
 	"swagger.responses.forbidden":                      "Permission denied",
 	"swagger.responses.unauthorized":                   "Bearer token is missing or invalid",
 	"swagger.responses.unavailable":                    "Server is unhealthy, in maintenance mode, or shutting down",
@@ -63,6 +64,9 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.server_dpo.description":             "Returns the configured data protection contact page.",
 
 	"swagger.params.ip_query":                    "Optional IP address to look up; defaults to the caller's IP",
+	"swagger.params.graphql_query":               "GraphQL query document; required for GET requests",
+	"swagger.params.graphql_variables":           "Optional JSON object of GraphQL variables, encoded as a query parameter",
+	"swagger.params.graphql_operation_name":      "Optional GraphQL operation name",
 	"swagger.params.ip_path":                     "IP address to look up (IPv4 or IPv6)",
 	"swagger.params.port_path":                   "Port number to check (1-65535)",
 	"swagger.params.lang_path":                   "BCP 47 locale code, for example en, fr or ja",
@@ -189,10 +193,10 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.mcp_root_alias.description":     "Authenticated JSON-RPC 2.0 alias for the versioned Model Context Protocol endpoint.",
 	"swagger.paths.api_swagger.description":        "Returns this OpenAPI 3.0 document as JSON unconditionally, without content negotiation.",
 	"swagger.paths.docs_graphql_get.summary":       "GraphQL explorer",
-	"swagger.paths.docs_graphql_get.description":   "Serves the self-contained GraphQL explorer interface for composing and running queries.",
+	"swagger.paths.docs_graphql_get.description":   "Executes a read-only GraphQL query supplied in the query parameter. Without query, returns 422 with a GraphQL error response.",
 	"swagger.paths.docs_graphql_post.summary":      "Execute a GraphQL query",
 	"swagger.paths.docs_graphql_post.description":  "Executes a GraphQL query against the schema that mirrors the REST API. Queries exceeding the depth or alias limits are rejected with a GraphQL-shaped error body.",
-	"swagger.paths.api_graphql_get.summary":        "GraphQL explorer (unversioned API alias)",
+	"swagger.paths.api_graphql_get.summary":        "Execute a GraphQL query (unversioned API alias)",
 	"swagger.paths.api_graphql_post.summary":       "Execute a GraphQL query (unversioned API alias)",
 	"swagger.paths.autodiscover.summary":           "Client autodiscovery",
 	"swagger.paths.autodiscover.description":       "Returns the server identity, the published command-line client versions and the minimum client version this server accepts.",
@@ -285,7 +289,7 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.v1_preferences_sync_import.description": "Decodes and validates preference values and sets matching cookies.",
 	"swagger.paths.v1_swagger.summary":                     "OpenAPI document (API v1)",
 	"swagger.paths.v1_swagger.description":                 "Returns this OpenAPI 3.0 document as JSON from the versioned API path.",
-	"swagger.paths.v1_graphql_get.summary":                 "GraphQL explorer (API v1)",
+	"swagger.paths.v1_graphql_get.summary":                 "Execute a GraphQL query (API v1)",
 	"swagger.paths.v1_graphql_post.summary":                "Execute a GraphQL query (API v1)",
 	"swagger.paths.v1_json.summary":                        "Get full IP info as JSON (API v1)",
 	"swagger.paths.v1_json.description":                    "Returns the complete IP record as JSON, the API mirror of /json.",
@@ -426,6 +430,12 @@ func jsonRef(name string) map[string]MediaType {
 	}
 }
 
+func graphqlResponseContent() map[string]MediaType {
+	return map[string]MediaType{
+		"application/graphql-response+json": {Schema: &Schema{Ref: "#/components/schemas/GraphQLResponse"}},
+	}
+}
+
 // jsonObject returns response content for a free-form JSON object body.
 func jsonObject() map[string]MediaType {
 	return map[string]MediaType{
@@ -536,6 +546,11 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		h = handlers[0]
 	}
 	ipQuery := []Parameter{param(lang, "ip", "query", "ip_query", false, stringSchema())}
+	graphqlQuery := []Parameter{
+		param(lang, "query", "query", "graphql_query", true, stringSchema()),
+		param(lang, "variables", "query", "graphql_variables", false, stringSchema()),
+		param(lang, "operationName", "query", "graphql_operation_name", false, stringSchema()),
+	}
 	ipPath := []Parameter{param(lang, "ip", "path", "ip_path", true, stringSchema())}
 	prefsQuery := []Parameter{
 		param(lang, "theme", "query", "theme_query", false, stringSchema()),
@@ -564,7 +579,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{Kind: "compatibility", path: "/asn-org.txt", method: "get", id: "asn_org_txt", descKey: txtVariantKey, tagSlug: "geoip", okSlug: "text_value", content: textPlain("Google LLC"), Handler: h.ASNOrgTxtRoot},
 
 		{path: "/server/healthz", method: "get", id: "healthz", tagSlug: "system", okSlug: "health", content: negotiatedHealth(), errs: []apiErr{{"503", "unavailable"}}, Handler: h.ServerHealth},
-		{path: "/healthz", method: "get", id: "healthz_root", tagSlug: "system", okSlug: "health", content: negotiatedHealth(), errs: []apiErr{{"503", "unavailable"}}, Handler: h.ServerHealthRoot},
+		{path: "/healthz", method: "get", id: "healthz_root", tagSlug: "system", okSlug: "health", content: negotiatedHealth(), errs: []apiErr{{"503", "unavailable"}}, Handler: h.ServerHealthRoot, MountedWhen: "healthz.root.enabled"},
 		{path: "/api/healthz", method: "get", id: "api_healthz", tagSlug: "system", okSlug: "health", content: jsonRef("HealthResponse"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, Handler: h.Healthz},
 		{path: "/api/healthz.txt", method: "get", id: "api_healthz_txt", descKey: txtVariantKey, tagSlug: "system", okSlug: "health", content: textPlain("healthy"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, Handler: h.HealthzText},
 
@@ -581,7 +596,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/rss.xml", method: "get", id: "rss_feed", tagSlug: "well_known", okSlug: "feed", content: xmlDocument(), Handler: h.RSSFeed},
 		{path: "/favicon.ico", method: "get", id: "favicon", tagSlug: "well_known", okSlug: "asset", content: assetContent(), Handler: h.Favicon},
 		{path: "/.well-known/security.txt", method: "get", id: "wk_security_txt", descKey: "swagger.paths.security_txt.description", tagSlug: "well_known", okSlug: "text_value", content: textPlain("Contact: mailto:security@example.com"), Handler: h.SecurityTxt},
-		{path: "/.well-known/pgp-key.asc", method: "get", id: "wk_pgp_key", tagSlug: "well_known", okSlug: "text_value", content: textPlain("-----BEGIN PGP PUBLIC KEY BLOCK-----"), Handler: h.PGPKey},
+		{path: "/.well-known/pgp-key.asc", method: "get", id: "wk_pgp_key", tagSlug: "well_known", okSlug: "text_value", content: textPlain("-----BEGIN PGP PUBLIC KEY BLOCK-----"), Handler: h.PGPKey, MountedWhen: "security report PGP keypair exists"},
 		{path: "/llms.txt", method: "get", id: "llms_txt", tagSlug: "well_known", okSlug: "text_value", content: textPlain("# IPGaze"), Handler: h.LLMsTxt},
 		{path: "/.well-known/llms.txt", method: "get", id: "wk_llms_txt", descKey: "swagger.paths.llms_txt.description", tagSlug: "well_known", okSlug: "text_value", content: textPlain("# IPGaze"), Handler: h.WellKnownLLMsTxt},
 		{path: "/manifest.json", method: "get", id: "manifest", tagSlug: "well_known", okSlug: "manifest", content: jsonObject(), Handler: h.Manifest},
@@ -593,7 +608,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/api/swagger", method: "get", id: "api_swagger", tagSlug: "documentation", okSlug: "spec", content: jsonObject(), Handler: h.SwaggerAlias},
 		{path: "/server/docs/graphql", method: "get", id: "docs_graphql_get", tagSlug: "documentation", okSlug: "html_page", content: htmlPage(), Handler: h.ServerGraphQLGet},
 		{path: "/server/docs/graphql/theme.css", method: "get", id: "docs_graphql_theme", tagSlug: "assets", okSlug: "asset", content: textPlain(""), Handler: h.ServerGraphQLGet, listedSet: true},
-		{path: "/api/graphql", method: "get", id: "api_graphql_get", descKey: "swagger.paths.docs_graphql_get.description", tagSlug: "documentation", okSlug: "html_page", content: htmlPage(), Handler: h.GraphQLGetAlias},
+		{path: "/api/graphql", method: "get", id: "api_graphql_get", descKey: "swagger.paths.docs_graphql_get.description", tagSlug: "documentation", params: graphqlQuery, okSlug: "graphql", content: jsonRef("GraphQLResponse"), errs: []apiErr{{"422", "unprocessable"}}, errorContent: map[string]map[string]MediaType{"422": graphqlResponseContent()}, Handler: h.GraphQLGetAlias},
 		{path: "/api/graphql", method: "post", id: "api_graphql_post", descKey: "swagger.paths.docs_graphql_post.description", tagSlug: "documentation", okSlug: "graphql", content: jsonRef("GraphQLResponse"), bodySlug: "graphql", bodySchema: &Schema{Ref: "#/components/schemas/GraphQLRequest"}, errs: []apiErr{{"400", "bad_request"}}, Handler: h.GraphQLPostAlias},
 		{path: "/api/mcp", method: "post", id: "api_mcp", tagSlug: "documentation", okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.MCPAlias},
 		{path: "/mcp", method: "post", id: "mcp_root_alias", tagSlug: "documentation", okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.MCPRootAlias},
@@ -604,7 +619,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/server/help", method: "get", id: "server_help", tagSlug: "pages", okSlug: "html_page", content: htmlPage(), Handler: h.ServerHelp},
 		{path: "/server/help/mcp", method: "get", id: "server_help_mcp", tagSlug: "pages", okSlug: "html_page", content: htmlPage(), Handler: h.ServerHelpMCP},
 		{path: "/server/privacy", method: "get", id: "server_privacy", tagSlug: "pages", okSlug: "html_page", content: htmlPage(), Handler: h.ServerPrivacy},
-		{path: "/server/maps/tiles/{z}/{x}/{y}", method: "get", id: "server_map_tile", tagSlug: "pages", params: []Parameter{param(lang, "z", "path", "map_tile_zoom", true, &Schema{Type: "integer"}), param(lang, "x", "path", "map_tile_x", true, &Schema{Type: "integer"}), param(lang, "y", "path", "map_tile_y", true, &Schema{Type: "integer"})}, okSlug: "asset", content: map[string]MediaType{"image/png": {Schema: &Schema{Type: "string", Format: "binary"}}}, Handler: h.ServerMapTile},
+		{path: "/server/maps/tiles/{z}/{x}/{y}", method: "get", id: "server_map_tile", tagSlug: "pages", params: []Parameter{param(lang, "z", "path", "map_tile_zoom", true, &Schema{Type: "integer"}), param(lang, "x", "path", "map_tile_x", true, &Schema{Type: "integer"}), param(lang, "y", "path", "map_tile_y", true, &Schema{Type: "integer"})}, okSlug: "asset", content: map[string]MediaType{"image/png": {Schema: &Schema{Type: "string", Format: "binary"}}}, Handler: h.ServerMapTile, MountedWhen: "third_party.maps.enabled && third_party.maps.proxy"},
 		{path: "/server/dpo", method: "get", id: "server_dpo", tagSlug: "pages", okSlug: "html_page", content: htmlPage(), Handler: h.ServerDPO},
 		{path: "/server/contact", method: "get", id: "server_contact", tagSlug: "pages", okSlug: "html_page", content: htmlPage(), Handler: h.ServerContactGet},
 		{path: "/server/contact", method: "post", id: "server_contact_post", tagSlug: "pages", okSlug: "html_page", content: htmlPage(), bodySlug: "contact", bodySchema: &Schema{Ref: "#/components/schemas/ContactRequest"}, errs: []apiErr{{"400", "bad_request"}, {"429", "too_many_requests"}}, Handler: h.ServerContactPost},
@@ -672,7 +687,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/api/v1/server/preferences/tokens/{id}", runtimePath: "/api/v1/server/preferences/tokens/{id}", runtimeAlias: true, method: "delete", id: "v1_tokens_linked_revoke", descKey: "swagger.paths.v1_tokens_linked_revoke.description", tagSlug: "api_v1", params: []Parameter{param(lang, "id", "path", "token_id", true, stringSchema())}, okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.TokensLinkedRevoke},
 		{path: "/api/v1/server/swagger", method: "get", id: "v1_swagger", tagSlug: "api_v1", okSlug: "spec", content: jsonObject(), Handler: h.Swagger},
 		{path: "/api/v1/server/mcp", method: "post", id: "v1_mcp", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.MCP},
-		{path: "/api/v1/server/graphql", method: "get", id: "v1_graphql_get", descKey: "swagger.paths.docs_graphql_get.description", tagSlug: "api_v1", okSlug: "html_page", content: htmlPage(), Handler: h.GraphQLGet},
+		{path: "/api/v1/server/graphql", method: "get", id: "v1_graphql_get", descKey: "swagger.paths.docs_graphql_get.description", tagSlug: "api_v1", params: graphqlQuery, okSlug: "graphql", content: jsonRef("GraphQLResponse"), errs: []apiErr{{"422", "unprocessable"}}, errorContent: map[string]map[string]MediaType{"422": graphqlResponseContent()}, Handler: h.GraphQLGet},
 		{path: "/api/v1/json", method: "get", id: "v1_json", tagSlug: "api_v1", params: ipQuery, okSlug: "ip_info", content: jsonRef("IPResponse"), Handler: h.JSON},
 		{path: "/api/v1/country-iso", method: "get", id: "v1_country_iso", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Primary: "country_iso", Response: map[string]any{"country_iso": ""}, Handler: h.CountryISO},
 		{path: "/api/v1/coordinates", method: "get", id: "v1_coordinates", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Primary: "coordinates", Response: map[string]any{"coordinates": ""}, Handler: h.Coordinates},
@@ -730,9 +745,13 @@ func buildOperation(lang string, d routeDoc) *Operation {
 		},
 	}
 	for _, e := range d.errs {
+		content := d.errorContent[e.code]
+		if content == nil {
+			content = jsonRef("Error")
+		}
 		responses[e.code] = APIResponse{
 			Description: tr(lang, "swagger.responses."+e.slug),
-			Content:     jsonRef("Error"),
+			Content:     content,
 		}
 	}
 
@@ -743,6 +762,7 @@ func buildOperation(lang string, d routeDoc) *Operation {
 		Tags:        []string{tr(lang, "swagger.tags."+d.tagSlug)},
 		Parameters:  append(routePathParameters(d), routeQueryParameters(d)...),
 		Responses:   responses,
+		MountedWhen: d.MountedWhen,
 	}
 	if d.requiresAuth {
 		op.Security = []map[string][]string{{"BearerAuth": {}}}
@@ -975,11 +995,18 @@ func generatePathsForRegistry(lang string, registeredRoutes func() []Route) map[
 		}
 		route.Handler = active.Handler
 		route.Kind = active.Kind
+		route.Path = active.Path
+		route.path = active.Path
+		route.Method = active.Method
+		route.method = strings.ToLower(active.Method)
 		route.Internal = active.Internal
 		route.Listed = active.Listed
 		route.Primary = active.Primary
 		route.Message = active.Message
 		route.Binary = active.Binary
+		if active.MountedWhen != "" {
+			route.MountedWhen = active.MountedWhen
+		}
 		routes = append(routes, route)
 	}
 	return generatePathsFromRoutes(lang, routes)

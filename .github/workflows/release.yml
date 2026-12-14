@@ -4,7 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-      - '[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch: {}
 
 concurrency:
@@ -18,14 +17,11 @@ env:
   PROJECT_NAME: ipgaze
   PROJECT_ORG: apimgr
   INTERNAL_NAME: ipgaze
-  PROJECT_TMP_DIR: /root/.local/tmp/apimgr/ipgaze
-  GOMODCACHE: /root/.local/tmp/apimgr/ipgaze/go/mod
-  GOCACHE: /root/.local/tmp/apimgr/ipgaze/go/build
 
 jobs:
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
       options: "--user 0:0"
@@ -53,7 +49,18 @@ jobs:
             goarch: arm64
 
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Set canonical project paths
+        id: paths
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
+            echo "GOCACHE=/usr/local/share/go/cache"
+          } >> "$GITHUB_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -75,6 +82,8 @@ jobs:
             exit 1
           fi
 
+      - name: Check generated API snapshots
+        run: PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME}" bash scripts/check-api-snapshots.sh
       - name: Set build info
         run: |
           echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_ENV
@@ -104,7 +113,6 @@ jobs:
           go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
 
       - name: Build CLI
-        if: hashFiles('src/client/**') != ''
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -117,49 +125,52 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_TMP_DIR }}/go/bin/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ steps.paths.outputs.project_tmp_dir }}/go/bin/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       - name: Upload CLI artifact
-        if: hashFiles('src/client/**') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_TMP_DIR }}/go/bin/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ steps.paths.outputs.project_tmp_dir }}/go/bin/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
   release:
     name: Publish Release
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       id-token: write
       attestations: write
 
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-
-      - name: Set runner temp root
+      - name: Set canonical project paths
+        id: paths
         run: |
-          mkdir -p "$RUNNER_TEMP/apimgr/ipgaze/go/mod" "$RUNNER_TEMP/apimgr/ipgaze/go/build" "$RUNNER_TEMP/apimgr/ipgaze/go/release"
-          echo "PROJECT_TMP_DIR=${RUNNER_TEMP}/apimgr/ipgaze" >> "$GITHUB_ENV"
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
+            echo "GOCACHE=/usr/local/share/go/cache"
+          } >> "$GITHUB_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download all artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          path: ${{ runner.temp }}/apimgr/ipgaze/go/release
+          path: ${{ steps.paths.outputs.project_tmp_dir }}/go/release
           merge-multiple: true
 
       - name: Set version and release tag
         run: |
           TAG="${GITHUB_REF_NAME}"
-          echo "VERSION=${TAG#v}" >> $GITHUB_ENV
-          if [[ "$TAG" == v* ]]; then
-            echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
-          elif [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            echo "RELEASE_TAG=v$TAG" >> $GITHUB_ENV
-          else
-            echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
+          if [[ "$TAG" != v* ]]; then
+            echo "ERROR: stable release tags must begin with v" >&2
+            exit 1
           fi
+          echo "VERSION=${TAG#v}" >> $GITHUB_ENV
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
 
       - name: Create version.txt
         run: mkdir -p "$PROJECT_TMP_DIR/go/release" && echo "${{ env.VERSION }}" > "$PROJECT_TMP_DIR/go/release/version.txt"
@@ -175,7 +186,7 @@ jobs:
 
       - name: Generate SBOM (CycloneDX)
         run: |
-          docker run --rm -v "$PWD":/app -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -v "$PROJECT_TMP_DIR/go/mod:/usr/local/share/go/pkg/mod" -v "$PROJECT_TMP_DIR/go/build:/usr/local/share/go/cache" -w /app -e GOFLAGS=-buildvcs=false -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache casjaysdev/go:latest \
+          docker run --rm -v "$PWD":/app -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app -e GOFLAGS=-buildvcs=false -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache casjaysdev/go:latest \
             cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-sbom.cdx.json"
 
       - name: Generate checksums
@@ -188,12 +199,26 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/apimgr/ipgaze/go/release/${{ env.PROJECT_NAME }}-*
+          subject-path: ${{ steps.paths.outputs.project_tmp_dir }}/go/release/${{ env.PROJECT_NAME }}-*
+
+      - name: Generate release notes
+        run: |
+          git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
+          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
+          RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
+          {
+            echo "## Changes"
+            git log --no-merges --format='- %s (%h)' "$RANGE"
+            BREAKING="$(git log --no-merges --format='- %s (%h)' --grep='BREAKING CHANGE' "$RANGE")"
+            echo
+            echo "## Breaking changes"
+            if [ -n "$BREAKING" ]; then echo "$BREAKING"; else echo "No breaking changes were declared in commit messages."; fi
+          } > release-notes.md
 
       - name: Create Release
-        uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          files: ${{ runner.temp }}/apimgr/ipgaze/go/release/*
-          generate_release_notes: true
+          files: ${{ steps.paths.outputs.project_tmp_dir }}/go/release/*
+          body_path: release-notes.md
           make_latest: true

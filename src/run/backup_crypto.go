@@ -56,12 +56,13 @@ type BackupRestoreLimits struct {
 	MaxArchiveSize  int64
 	MaxExpandedSize int64
 	MaxFiles        int
+	MaxPathLength   int
 	MaxFileSize     int64
 	MaxRatio        int64
 }
 
 func defaultBackupRestoreLimits() BackupRestoreLimits {
-	return BackupRestoreLimits{MaxArchiveSize: 1 << 30, MaxExpandedSize: 4 << 30, MaxFiles: 10000, MaxFileSize: 512 << 20, MaxRatio: 100}
+	return BackupRestoreLimits{MaxArchiveSize: 20 << 30, MaxExpandedSize: 50 << 30, MaxFiles: 1000000, MaxPathLength: 4096}
 }
 
 // Argon2id tuning per OWASP minimum recommendations for interactive use.
@@ -1082,7 +1083,11 @@ func validateCombinedBackupLimits(archives [][]byte, limits BackupRestoreLimits)
 				_ = gr.Close()
 				return fmt.Errorf("tar read: %w", err)
 			}
-			if hdr.Size < 0 || hdr.Size > limits.MaxFileSize {
+			if len(hdr.Name) > limits.MaxPathLength {
+				_ = gr.Close()
+				return fmt.Errorf("archive entry path length %d exceeds limit %d", len(hdr.Name), limits.MaxPathLength)
+			}
+			if hdr.Size < 0 || limits.MaxFileSize > 0 && hdr.Size > limits.MaxFileSize {
 				_ = gr.Close()
 				return fmt.Errorf("archive entry %q size %d exceeds limit %d", hdr.Name, hdr.Size, limits.MaxFileSize)
 			}
@@ -1105,7 +1110,7 @@ func validateCombinedBackupLimits(archives [][]byte, limits BackupRestoreLimits)
 			return fmt.Errorf("close gzip reader: %w", err)
 		}
 	}
-	if compressed > 0 && float64(expanded)/float64(compressed) > float64(limits.MaxRatio) {
+	if limits.MaxRatio > 0 && compressed > 0 && float64(expanded)/float64(compressed) > float64(limits.MaxRatio) {
 		return fmt.Errorf("archive compression ratio exceeds limit %d", limits.MaxRatio)
 	}
 	return nil
@@ -1150,7 +1155,10 @@ func extractBackupArchiveWithLimits(archiveBytes []byte, destDir string, limits 
 		if terr != nil {
 			return fmt.Errorf("tar read: %w", terr)
 		}
-		if hdr.Size < 0 || hdr.Size > limits.MaxFileSize {
+		if len(hdr.Name) > limits.MaxPathLength {
+			return fmt.Errorf("archive entry path length %d exceeds limit %d", len(hdr.Name), limits.MaxPathLength)
+		}
+		if hdr.Size < 0 || limits.MaxFileSize > 0 && hdr.Size > limits.MaxFileSize {
 			return fmt.Errorf("archive entry %q size %d exceeds limit %d", hdr.Name, hdr.Size, limits.MaxFileSize)
 		}
 		if hdr.Typeflag == tar.TypeReg {
@@ -1164,7 +1172,7 @@ func extractBackupArchiveWithLimits(archiveBytes []byte, destDir string, limits 
 				return fmt.Errorf("expanded archive size exceeds limit %d", limits.MaxExpandedSize)
 			}
 			expandedSize += hdr.Size
-			if float64(expandedSize)/float64(len(archiveBytes)) > float64(limits.MaxRatio) {
+			if limits.MaxRatio > 0 && float64(expandedSize)/float64(len(archiveBytes)) > float64(limits.MaxRatio) {
 				return fmt.Errorf("archive compression ratio exceeds limit %d", limits.MaxRatio)
 			}
 		}

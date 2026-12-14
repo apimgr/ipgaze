@@ -9,12 +9,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/tor"
@@ -29,7 +33,16 @@ type signParams struct {
 	event     string
 	webhookID string
 	userAgent string
+	requestID string
 }
+
+type webhookIPResolver func(context.Context, string) ([]netip.Addr, error)
+type webhookHTTPClientFactory func(context.Context, string) (*http.Client, error)
+
+var webhookClientFactoryState = struct {
+	sync.RWMutex
+	factory webhookHTTPClientFactory
+}{factory: newSecureWebhookHTTPClient}
 
 // applySigningHeaders sets the X-Webhook-* headers (and User-Agent) on req.
 // The signature always covers the exact bytes about to be sent; a request
@@ -49,6 +62,9 @@ func applySigningHeaders(req *http.Request, sp signParams, body []byte) {
 	}
 	if sp.userAgent != "" {
 		req.Header.Set("User-Agent", sp.userAgent)
+	}
+	if sp.requestID != "" {
+		req.Header.Set("X-Request-ID", sp.requestID)
 	}
 }
 
@@ -145,23 +161,34 @@ func postJSON(ctx context.Context, url string, payload interface{}, sign ...sign
 // postBytes POSTs a raw body to url, optionally signed. Shared by postJSON
 // and any future non-JSON transport.
 func postBytes(ctx context.Context, url string, b []byte, contentType string, sign ...signParams) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(b))
+	return postBytesWithHeaders(ctx, url, b, contentType, nil, sign...)
+}
+
+func postBytesWithHeaders(ctx context.Context, rawURL string, body []byte, contentType string, headers map[string]string, sign ...signParams) error {
+	webhookClientFactoryState.RLock()
+	factory := webhookClientFactoryState.factory
+	webhookClientFactoryState.RUnlock()
+	client, err := factory(ctx, rawURL)
 	if err != nil {
-		return fmt.Errorf("new request: %w", err)
+		return fmt.Errorf("prepare outbound webhook: %w", err)
+	}
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("new request: invalid webhook URL")
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if len(sign) > 0 {
-		applySigningHeaders(req, sign[0], b)
+	for key, value := range headers {
+		req.Header.Set(key, value)
 	}
-	client := tor.NewHTTPClient(10 * time.Second)
-	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
+	if len(sign) > 0 {
+		applySigningHeaders(req, sign[0], body)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("do request: %w", err)
+		return errors.New("do request: outbound connection failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// Drain the body so the connection can be reused; a drain error is not actionable here.
@@ -170,6 +197,148 @@ func postBytes(ctx context.Context, url string, b []byte, contentType string, si
 		return &WebhookHTTPError{StatusCode: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	return nil
+}
+
+func newSecureWebhookHTTPClient(ctx context.Context, rawURL string) (*http.Client, error) {
+	shared := tor.NewHTTPClient(10 * time.Second)
+	base, ok := shared.Transport.(*http.Transport)
+	if !ok {
+		base, _ = http.DefaultTransport.(*http.Transport)
+	}
+	return newSecureWebhookHTTPClientWithDeps(ctx, rawURL, resolveWebhookIPs, base)
+}
+
+func newSecureWebhookHTTPClientWithDeps(ctx context.Context, rawURL string, lookup webhookIPResolver, base *http.Transport) (*http.Client, error) {
+	u, ips, err := resolveWebhookTarget(ctx, rawURL, lookup)
+	if err != nil {
+		return nil, err
+	}
+	if base == nil {
+		base, _ = http.DefaultTransport.(*http.Transport)
+	}
+	transport := base.Clone()
+	transport.Proxy = nil
+	dial := transport.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	host := normalizeWebhookHost(u.Hostname())
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		dialHost, dialPort, err := net.SplitHostPort(address)
+		if err != nil || normalizeWebhookHost(dialHost) != host || dialPort != port {
+			return nil, errors.New("webhook dial target was not validated")
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, err := dial(ctx, network, net.JoinHostPort(ip.String(), dialPort))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		if lastErr == nil {
+			return nil, errors.New("webhook destination has no validated address")
+		}
+		return nil, lastErr
+	}
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
+}
+
+func resolveWebhookIPs(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func resolveWebhookTarget(ctx context.Context, rawURL string, lookup webhookIPResolver) (*url.URL, []netip.Addr, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u == nil || !u.IsAbs() || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.Fragment != "" {
+		return nil, nil, errors.New("invalid HTTPS webhook URL")
+	}
+	host := normalizeWebhookHost(u.Hostname())
+	if blockedWebhookHostname(host) {
+		return nil, nil, errors.New("webhook destination is prohibited")
+	}
+	if port := u.Port(); port != "" {
+		value, err := strconv.Atoi(port)
+		if err != nil || value < 1 || value > 65535 {
+			return nil, nil, errors.New("invalid HTTPS webhook port")
+		}
+	}
+	var ips []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		if lookup == nil {
+			return nil, nil, errors.New("webhook DNS resolver is unavailable")
+		}
+		ips, err = lookup(ctx, host)
+		if err != nil || len(ips) == 0 {
+			return nil, nil, errors.New("webhook destination lookup failed")
+		}
+	}
+	for _, ip := range ips {
+		if blockedWebhookIP(ip) {
+			return nil, nil, errors.New("webhook destination resolves to a prohibited address")
+		}
+	}
+	return u, ips, nil
+}
+
+func normalizeWebhookHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
+func blockedWebhookHostname(host string) bool {
+	return host == "localhost" || host == "metadata" || host == "metadata.google" ||
+		host == "instance-data.ec2.internal" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal")
+}
+
+var blockedWebhookPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
+}
+
+func blockedWebhookIP(ip netip.Addr) bool {
+	if !ip.IsValid() || ip.Zone() != "" {
+		return true
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() {
+		return true
+	}
+	for _, prefix := range blockedWebhookPrefixes {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // Signing carries optional outbound-webhook signing data (AI.md PART 12).
@@ -181,6 +350,7 @@ type Signing struct {
 	WebhookID string
 	Event     string
 	UserAgent string
+	RequestID string
 }
 
 // params converts s to the variadic sign argument postJSON expects: no
@@ -189,11 +359,13 @@ func (s Signing) params() []signParams {
 	if s == (Signing{}) {
 		return nil
 	}
-	return []signParams{{secret: s.Secret, event: s.Event, webhookID: s.WebhookID, userAgent: s.UserAgent}}
+	return []signParams{{secret: s.Secret, event: s.Event, webhookID: s.WebhookID, userAgent: s.UserAgent, requestID: s.RequestID}}
 }
 
 // TelegramNotifier sends messages via the Telegram Bot API.
 type TelegramNotifier struct {
+	// APIURL is the configured Bot API URL, including its chat_id query.
+	APIURL  string
 	Token   string
 	ChatID  string
 	Signing Signing
@@ -204,17 +376,24 @@ func (t *TelegramNotifier) Name() string { return "telegram" }
 
 // Send sends a message via Telegram.
 func (t *TelegramNotifier) Send(ctx context.Context, msg Message) error {
+	text := telegramMessageText(msg)
+	apiURL := t.APIURL
+	if apiURL == "" {
+		apiURL = fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage?chat_id=%s", t.Token, url.QueryEscape(t.ChatID))
+	}
+	separator := "?"
+	if strings.Contains(apiURL, "?") {
+		separator = "&"
+	}
+	return postBytes(ctx, apiURL+separator+"text="+url.QueryEscape(text), nil, "", t.Signing.params()...)
+}
+
+func telegramMessageText(msg Message) string {
 	text := fmt.Sprintf("*%s*\n%s", msg.Title, msg.Body)
 	if msg.URL != "" {
 		text += "\n" + msg.URL
 	}
-	payload := map[string]interface{}{
-		"chat_id":    t.ChatID,
-		"text":       text,
-		"parse_mode": "Markdown",
-	}
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", t.Token)
-	return postJSON(ctx, url, payload, t.Signing.params()...)
+	return text
 }
 
 // DiscordNotifier sends messages via Discord webhooks.
@@ -398,27 +577,5 @@ func (g *GenericWebhookNotifier) Send(ctx context.Context, msg Message) error {
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.URL, bytes.NewReader(b))
-	if err != nil {
-		return fmt.Errorf("new request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range g.Headers {
-		req.Header.Set(k, v)
-	}
-	if sp := g.Signing.params(); len(sp) > 0 {
-		applySigningHeaders(req, sp[0], b)
-	}
-	client := tor.NewHTTPClient(10 * time.Second)
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("do request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	// Drain the body so the connection can be reused; a drain error is not actionable here.
-	io.Copy(io.Discard, resp.Body) //nolint:errcheck
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	return nil
+	return postBytesWithHeaders(ctx, g.URL, b, "application/json", g.Headers, g.Signing.params()...)
 }

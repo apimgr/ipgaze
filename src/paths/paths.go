@@ -463,8 +463,8 @@ func rootDirs(goos, projectName string) (configDir, dataDir, logsDir, cacheDir, 
 		cacheDir = filepath.Join("/Library/Caches", OrgName, projectName)
 		pidFile = filepath.Join("/var/run", OrgName, projectName, projectName+".pid")
 		sslDir = filepath.Join(libSupport, "ssl")
-		securityDir = filepath.Join(libSupport, "security")
-		dbDir = filepath.Join(libSupport, "db")
+		securityDir = filepath.Join(libSupport, "data", "security")
+		dbDir = filepath.Join(libSupport, "data", "db")
 	case "freebsd", "openbsd", "netbsd", "dragonfly":
 		// BSD root per PART 4: /usr/local/etc/{org}/{project}/
 		configDir = filepath.Join("/usr/local/etc", OrgName, projectName)
@@ -539,13 +539,15 @@ func isWritable(path string) bool {
 	if !info.IsDir() {
 		return false
 	}
-	testFile := filepath.Join(parent, ".write_test_"+strconv.FormatInt(time.Now().UnixNano(), 36))
-	f, err := os.Create(testFile)
+	f, err := os.CreateTemp(parent, ".write_test_*")
 	if err != nil {
 		return false
 	}
+	testFile := f.Name()
 	if err := f.Close(); err != nil {
-		_ = os.Remove(testFile)
+		if removeErr := os.Remove(testFile); removeErr != nil {
+			log.Printf("WARN: remove backup directory write probe %s: %v", testFile, removeErr)
+		}
 		return false
 	}
 	return os.Remove(testFile) == nil
@@ -883,6 +885,12 @@ func isSystemContainerWithInit() bool {
 // IsRunningInContainer checks if running inside a container.
 // Detects Docker, Podman, LXC/LXD/Incus, Kubernetes, and generic container environments.
 func IsRunningInContainer() bool {
+	// Service-manager signals identify a host-managed process even when a
+	// container marker is also present in its environment.
+	if runtime.GOOS == "linux" && (os.Getenv("INVOCATION_ID") != "" || os.Getenv("RC_SVCNAME") != "" || os.Getenv("SVDIR") != "" || os.Getenv("S6_LOGGING") != "") {
+		return false
+	}
+
 	// Incus/LXC system containers with an active init behave like hosts for
 	// service management and host directory defaults.
 	if isSystemContainerWithInit() {

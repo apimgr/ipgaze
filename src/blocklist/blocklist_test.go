@@ -1,6 +1,7 @@
 package blocklist
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,13 @@ import (
 	"testing"
 	"time"
 )
+
+func newTestBlocklistManager(t *testing.T, dir string, sources []Source) *BlocklistManager {
+	t.Helper()
+	manager := NewBlocklistManager(dir, sources)
+	manager.testHTTPClient = &http.Client{Transport: http.DefaultTransport}
+	return manager
+}
 
 // ---------------------------------------------------------------------------
 // NewBlocklistManager
@@ -38,6 +46,128 @@ func TestNewBlocklistManager_EmptySources_FallsBackToDefaults(t *testing.T) {
 	}
 }
 
+func TestIsBlockedBlocklistIP(t *testing.T) {
+	for _, raw := range []string{
+		"127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1",
+		"168.63.129.16", "100.100.100.200", "192.0.2.1", "198.18.0.1",
+		"2001:db8::1", "fd00::1", "fe80::1",
+	} {
+		if ip := net.ParseIP(raw); !isBlockedBlocklistIP(ip) {
+			t.Errorf("isBlockedBlocklistIP(%s) = false, want true", raw)
+		}
+	}
+	for _, raw := range []string{"8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"} {
+		if ip := net.ParseIP(raw); isBlockedBlocklistIP(ip) {
+			t.Errorf("isBlockedBlocklistIP(%s) = true, want false", raw)
+		}
+	}
+}
+
+func TestNewBlocklistHTTPClientPinsValidatedAddress(t *testing.T) {
+	lookupCalls := 0
+	var dialAddress string
+	client, err := newBlocklistHTTPClient("https://feeds.example.test/list", time.Second, func(_ context.Context, host string) ([]net.IP, error) {
+		lookupCalls++
+		if host != "feeds.example.test" {
+			t.Fatalf("lookup host = %q", host)
+		}
+		return []net.IP{net.ParseIP("93.184.216.34")}, nil
+	}, func(_ context.Context, _, address string) (net.Conn, error) {
+		dialAddress = address
+		local, remote := net.Pipe()
+		go func() {
+			if err := remote.Close(); err != nil {
+				t.Errorf("close peer connection: %v", err)
+			}
+		}()
+		return local, nil
+	})
+	if err != nil {
+		t.Fatalf("newBlocklistHTTPClient: %v", err)
+	}
+	transport := client.Transport.(*http.Transport)
+	conn, err := transport.DialContext(context.Background(), "tcp", "feeds.example.test:443")
+	if err != nil {
+		t.Fatalf("pinned dial: %v", err)
+	}
+	_ = conn.Close()
+	if lookupCalls != 1 {
+		t.Errorf("lookup calls = %d, want one", lookupCalls)
+	}
+	if dialAddress != "93.184.216.34:443" {
+		t.Errorf("dial address = %q, want validated address", dialAddress)
+	}
+}
+
+func TestNewBlocklistHTTPClientRejectsProhibitedAndInsecureDestinations(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		url  string
+		ip   net.IP
+	}{
+		{name: "HTTP", url: "http://feeds.example.test/list", ip: net.ParseIP("93.184.216.34")},
+		{name: "private answer", url: "https://feeds.example.test/list", ip: net.ParseIP("10.0.0.4")},
+		{name: "metadata answer", url: "https://feeds.example.test/list", ip: net.ParseIP("169.254.169.254")},
+		{name: "metadata hostname", url: "https://metadata.google.internal/list", ip: net.ParseIP("93.184.216.34")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lookupCalls := 0
+			_, err := newBlocklistHTTPClient(test.url, time.Second, func(_ context.Context, _ string) ([]net.IP, error) {
+				lookupCalls++
+				return []net.IP{test.ip}, nil
+			}, func(context.Context, string, string) (net.Conn, error) {
+				t.Fatal("dial called for rejected destination")
+				return nil, nil
+			})
+			if err == nil {
+				t.Fatal("expected destination rejection")
+			}
+			if strings.Contains(strings.ToLower(test.name), "http") && lookupCalls != 0 {
+				t.Errorf("insecure URL performed %d DNS lookups, want none", lookupCalls)
+			}
+		})
+	}
+}
+
+func TestNewBlocklistHTTPClientPinsRedirectDestination(t *testing.T) {
+	lookupCalls := 0
+	var dialAddress string
+	client, err := newBlocklistHTTPClient("https://feeds.example.test/list", time.Second, func(_ context.Context, _ string) ([]net.IP, error) {
+		lookupCalls++
+		if lookupCalls == 1 {
+			return []net.IP{net.ParseIP("93.184.216.34")}, nil
+		}
+		return []net.IP{net.ParseIP("1.1.1.1")}, nil
+	}, func(_ context.Context, _, address string) (net.Conn, error) {
+		dialAddress = address
+		local, remote := net.Pipe()
+		go func() {
+			if err := remote.Close(); err != nil {
+				t.Errorf("close peer connection: %v", err)
+			}
+		}()
+		return local, nil
+	})
+	if err != nil {
+		t.Fatalf("newBlocklistHTTPClient: %v", err)
+	}
+	redirect := httptest.NewRequest(http.MethodGet, "https://mirror.example.test/list", nil)
+	if err := client.CheckRedirect(redirect, []*http.Request{httptest.NewRequest(http.MethodGet, "https://feeds.example.test/list", nil)}); err != nil {
+		t.Fatalf("check redirect: %v", err)
+	}
+	conn, err := client.Transport.(*http.Transport).DialContext(context.Background(), "tcp", "mirror.example.test:443")
+	if err != nil {
+		t.Fatalf("redirect pinned dial: %v", err)
+	}
+	_ = conn.Close()
+	if lookupCalls != 2 {
+		t.Errorf("lookup calls = %d, want one per URL", lookupCalls)
+	}
+	if dialAddress != "1.1.1.1:443" {
+		t.Errorf("redirect dial address = %q, want validated redirect address", dialAddress)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Lookup.LoadDir — file parsing and Contains
 // ---------------------------------------------------------------------------
@@ -55,6 +185,26 @@ func TestLookup_LoadDir_EmptyDir_NoError(t *testing.T) {
 	dir := t.TempDir()
 	if err := l.LoadDir(dir); err != nil {
 		t.Errorf("LoadDir on empty dir: %v", err)
+	}
+}
+
+func TestLookupSummaryContainsCountsWithoutRules(t *testing.T) {
+	dir := t.TempDir()
+	writeTxt(t, dir, "zeta.txt", "192.0.2.1\ninvalid\n192.0.2.0/24\n")
+	writeTxt(t, dir, "alpha.txt", "198.51.100.1\n")
+	var lookup Lookup
+	if err := lookup.LoadDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	summary := lookup.Summary()
+	if summary.TotalRules != 3 || len(summary.Sources) != 2 {
+		t.Fatalf("summary = %+v, want three rules from two sources", summary)
+	}
+	if summary.Sources[0].ID != "alpha" || summary.Sources[0].RuleCount != 1 || summary.Sources[0].UpdatedAt.IsZero() {
+		t.Errorf("first source = %+v, want sorted alpha metadata", summary.Sources[0])
+	}
+	if summary.Sources[1].ID != "zeta" || summary.Sources[1].RuleCount != 2 {
+		t.Errorf("second source = %+v, want zeta with two valid rules", summary.Sources[1])
 	}
 }
 
@@ -385,7 +535,7 @@ func TestUpdate_DownloadsAllSources(t *testing.T) {
 		{Name: "src1", URL: srv.URL, File: "src1.txt"},
 		{Name: "src2", URL: srv.URL, File: "src2.txt"},
 	}
-	m := NewBlocklistManager(dir, sources)
+	m := newTestBlocklistManager(t, dir, sources)
 
 	if err := m.Update(); err != nil {
 		t.Fatalf("Update() error: %v", err)
@@ -407,7 +557,7 @@ func TestUpdate_ThrottleAndForce(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m := NewBlocklistManager(t.TempDir(), []Source{{Name: "throttle", Type: "ip", URL: srv.URL, File: "throttle.txt"}})
+	m := newTestBlocklistManager(t, t.TempDir(), []Source{{Name: "throttle", Type: "ip", URL: srv.URL, File: "throttle.txt"}})
 	for _, force := range []bool{false, false, true} {
 		if err := m.Update(force); err != nil {
 			t.Fatalf("Update(%v): %v", force, err)
@@ -449,7 +599,7 @@ func TestUpdate_WritesTimestampFile(t *testing.T) {
 
 	dir := t.TempDir()
 	sources := []Source{{Name: "s", URL: srv.URL, File: "s.txt"}}
-	m := NewBlocklistManager(dir, sources)
+	m := newTestBlocklistManager(t, dir, sources)
 
 	if err := m.Update(); err != nil {
 		t.Fatalf("Update() error: %v", err)
@@ -474,7 +624,7 @@ func TestUpdate_CreatesDirIfMissing(t *testing.T) {
 	base := t.TempDir()
 	dir := filepath.Join(base, "nested", "blocklists")
 	sources := []Source{{Name: "s", URL: srv.URL, File: "s.txt"}}
-	m := NewBlocklistManager(dir, sources)
+	m := newTestBlocklistManager(t, dir, sources)
 
 	if err := m.Update(); err != nil {
 		t.Fatalf("Update() error: %v", err)
@@ -501,7 +651,7 @@ func TestUpdate_PartialFailure_ReturnsLastError(t *testing.T) {
 		{Name: "ok", URL: srv.URL + "/ok", File: "ok.txt"},
 		{Name: "fail", URL: srv.URL + "/fail", File: "fail.txt"},
 	}
-	m := NewBlocklistManager(dir, sources)
+	m := newTestBlocklistManager(t, dir, sources)
 
 	err := m.Update()
 	if err == nil {
@@ -524,7 +674,7 @@ func TestUpdate_RejectsEmptyReplacementAndKeepsLastGoodData(t *testing.T) {
 		_, _ = w.Write([]byte("# comments only\n*.com\n"))
 	}))
 	defer srv.Close()
-	manager := NewBlocklistManager(dir, []Source{{Name: "domains", Type: "domain", URL: srv.URL, File: "domains.txt"}})
+	manager := newTestBlocklistManager(t, dir, []Source{{Name: "domains", Type: "domain", URL: srv.URL, File: "domains.txt"}})
 	if err := manager.Update(); err == nil {
 		t.Fatal("Update() accepted a source with no valid entries")
 	}
@@ -547,7 +697,7 @@ func TestUpdate_RejectsMalformedLineAndKeepsLastGoodData(t *testing.T) {
 		_, _ = w.Write([]byte("valid.example\n" + strings.Repeat("x", 70<<10) + "\n"))
 	}))
 	defer srv.Close()
-	manager := NewBlocklistManager(dir, []Source{{Name: "domains", Type: "domain", URL: srv.URL, File: "domains.txt"}})
+	manager := newTestBlocklistManager(t, dir, []Source{{Name: "domains", Type: "domain", URL: srv.URL, File: "domains.txt"}})
 	if err := manager.Update(); err == nil {
 		t.Fatal("Update() accepted a source with an overlong line")
 	}

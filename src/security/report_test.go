@@ -2,6 +2,7 @@ package security
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/base64"
 	"strings"
 	"testing"
@@ -35,6 +36,27 @@ func TestStoreSecurityReportRejectsInvalidInput(t *testing.T) {
 	}
 }
 
+func TestStoreSecurityReportKeepsCreditNameNullWhenNotProvided(t *testing.T) {
+	db := openMemDB(t)
+	defer func() { _ = db.Close() }()
+	for _, preference := range []string{"anon", "no"} {
+		trackingID := "sec_credit_" + preference
+		if err := StoreSecurityReport(db, SecurityReportMetadata{
+			TrackingID: trackingID, Ciphertext: []byte("encrypted"), Encryption: "aes-256-gcm",
+			Severity: "low", CreditPreference: preference,
+		}); err != nil {
+			t.Fatalf("StoreSecurityReport(%s): %v", preference, err)
+		}
+		var stored sql.NullString
+		if err := db.QueryRow(`SELECT credit_name FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored.Valid {
+			t.Errorf("credit_name for %s preference = %q, want NULL", preference, stored.String)
+		}
+	}
+}
+
 func TestSecurityCreditEncryptionAndLegacyMigration(t *testing.T) {
 	db := openMemDB(t)
 	defer func() { _ = db.Close() }()
@@ -60,9 +82,9 @@ func TestSecurityCreditEncryptionAndLegacyMigration(t *testing.T) {
 		t.Fatal("StoreSecurityReport accepted a plaintext legacy credit")
 	}
 	if _, err := db.Exec(`INSERT INTO security_reports
-		(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, credit_preference, credit_name)
+		(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, credit_pref, credit_name)
 		VALUES ('sec_legacy_credit', 0, 'high', 'api', 'encrypted', 'aes-256-gcm', 'token',
-		 'real_name', 'Legacy Name')`); err != nil {
+		 'name', 'Legacy Name')`); err != nil {
 		t.Fatal(err)
 	}
 	if err := EncryptLegacySecurityCredits(db, key); err != nil {
@@ -80,9 +102,9 @@ func TestSecurityCreditEncryptionAndLegacyMigration(t *testing.T) {
 		t.Fatalf("migrated credit decrypt = %q, %v", decrypted, err)
 	}
 	if _, err := db.Exec(`INSERT INTO security_reports
-		(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, credit_preference, credit_name)
+		(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, credit_pref, credit_name)
 		VALUES ('sec_invalid_credit', 0, 'high', 'api', 'encrypted', 'aes-256-gcm', 'token',
-		 'real_name', 'enc:v1:invalid')`); err != nil {
+		 'name', 'enc:v1:invalid')`); err != nil {
 		t.Fatal(err)
 	}
 	if err := EncryptLegacySecurityCredits(db, key); err == nil {
@@ -264,6 +286,41 @@ func TestUpdateSecurityReportTriage(t *testing.T) {
 	}
 	if err := UpdateSecurityReportTriage(db, "sec_missing", "received", "", nil, closed); err == nil {
 		t.Fatal("unknown report ID was accepted")
+	}
+}
+
+func TestUpdateSecurityReportPersistsDisclosureCreditAtomically(t *testing.T) {
+	db := openMemDB(t)
+	defer func() { _ = db.Close() }()
+	key := bytes.Repeat([]byte{9}, 32)
+	encryptedName, err := EncryptSecurityCredit(key, "Researcher")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := StoreSecurityReport(db, SecurityReportMetadata{
+		TrackingID: "sec_thanks", Ciphertext: []byte("encrypted"), Encryption: "aes-256-gcm",
+		Severity: "high", CreditPreference: "real_name", CreditName: encryptedName,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status := "disclosed"
+	disclosedAt := time.Date(2026, time.July, 2, 23, 30, 0, 0, time.FixedZone("UTC-4", -4*60*60))
+	if _, _, err := UpdateSecurityReportWithCreditKey(db, "sec_thanks", &status, nil, nil, disclosedAt, key); err != nil {
+		t.Fatalf("disclose report: %v", err)
+	}
+	if _, _, err := UpdateSecurityReportWithCreditKey(db, "sec_thanks", &status, nil, nil, disclosedAt, key); err != nil {
+		t.Fatalf("repeat disclosure update: %v", err)
+	}
+	var credit, severity, date string
+	var rows int
+	if err := db.QueryRow(`SELECT credit, severity, CAST(strftime('%Y-%m-%d', disclosed_on) AS TEXT) FROM security_thanks WHERE tracking_id = ?`, "sec_thanks").Scan(&credit, &severity, &date); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM security_thanks WHERE tracking_id = ?`, "sec_thanks").Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if credit != "Researcher" || severity != "high" || date != "2026-07-03" || rows != 1 {
+		t.Fatalf("acknowledgment = (%q, %q, %q), rows=%d, want public credit, severity, UTC date, one row", credit, severity, date, rows)
 	}
 }
 

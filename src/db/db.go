@@ -1,6 +1,6 @@
 // Package db provides database initialization and connection management for ipgaze.
 // Per AI.md PART 10: default driver is sqlite via modernc.org/sqlite (CGO_ENABLED=0 safe).
-// Alternate driver is libsql (Turso/libSQL remote — tursodatabase/libsql-client-go).
+// Remote drivers are libSQL, PostgreSQL, MySQL/MariaDB, and MSSQL.
 package db
 
 import (
@@ -47,7 +47,7 @@ func applyPool(db *sql.DB, pool config.DatabasePoolConfig, sqliteConn bool) {
 }
 
 // NewDB opens (or creates) the database described by cfg and returns a ready
-// Store. SQLite receives separate reader and writer handles; libSQL uses one
+// Store. SQLite receives separate reader and writer handles; remote engines use one
 // remote handle behind the same store API. The schema is applied immediately.
 //
 // dbDir is the sqlite database directory as resolved by paths.Directories.DB
@@ -94,7 +94,13 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 		var handle *sql.DB
 		handle, err = OpenLibSQL(dsn, cfg.Token)
 		if err == nil {
-			store = newRemoteStore(handle, cfg.Pool)
+			store = newRemoteStore(handle, cfg.Pool, driver)
+		}
+	case "postgres", "mysql", "mssql":
+		var handle *sql.DB
+		handle, err = openRemoteDatabase(cfg)
+		if err == nil {
+			store = newRemoteStore(handle, cfg.Pool, driver)
 		}
 	default:
 		if cfg.URL != "" {
@@ -103,12 +109,12 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 		return nil, fmt.Errorf("db: unsupported driver %q", driver)
 	}
 	if err != nil {
-		if driver == "libsql" {
-			return nil, fmt.Errorf("db: open libsql connection failed (URL credentials are omitted)")
+		if driver != "sqlite" {
+			return nil, fmt.Errorf("db: open %s connection failed (connection credentials are omitted)", driver)
 		}
 		return nil, fmt.Errorf("db: open %s: %w", driver, err)
 	}
-	if driver == "libsql" {
+	if driver != "sqlite" {
 		key, decodeErr := base64.StdEncoding.DecodeString(encryptionKey)
 		if decodeErr != nil || len(key) != 32 {
 			return nil, errors.Join(fmt.Errorf("db: remote database mirror requires a valid encryption key"), store.Close())
@@ -129,8 +135,8 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 		} else if usingMirror {
 			return store, nil
 		}
-		if driver == "libsql" {
-			return nil, errors.Join(fmt.Errorf("db: ping libsql connection failed (URL credentials are omitted)"), store.Close())
+		if driver != "sqlite" {
+			return nil, errors.Join(fmt.Errorf("db: ping %s connection failed (connection credentials are omitted)", driver), store.Close())
 		}
 		return nil, errors.Join(fmt.Errorf("db: ping %s: %w", driver, err), store.Close())
 	}
@@ -140,7 +146,7 @@ func newDB(cfg *config.DatabaseConfig, dbDir, encryptionKey string) (*Store, err
 	if err := EnsureSchemaContext(schemaCtx, store); err != nil {
 		return nil, errors.Join(fmt.Errorf("db: apply schema: %w", err), store.Close())
 	}
-	if err := verifyDatabaseIntegrity(schemaCtx, store.readDB); err != nil {
+	if err := store.CheckIntegrityContext(schemaCtx); err != nil {
 		if usingMirror, mirrorErr := startFreshMirrorFallback(store, err); mirrorErr != nil {
 			err = errors.Join(err, fmt.Errorf("verify offline database mirror integrity: %w", mirrorErr))
 		} else if usingMirror {

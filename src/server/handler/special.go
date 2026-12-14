@@ -37,6 +37,8 @@ type SpecialHandler struct {
 	// SecurityReportURL is the repository's private vulnerability reporting URL.
 	SecurityReportURL   string
 	ContactFormDisabled bool
+	AvailableLanguages  []string
+	DefaultLanguage     string
 	// SecurityID returns the current rotating security.txt token.
 	SecurityID func() (string, error)
 	// PGPPublicKeyPath is {config_dir}/security/pgp.pub.asc (AI.md PART 11
@@ -223,10 +225,38 @@ func (h *SpecialHandler) SecurityTxtHandler(w http.ResponseWriter, r *http.Reque
 		_, _ = fmt.Fprintf(w, "Encryption: %s/.well-known/pgp-key.asc\n", base)
 		h.writePGPFingerprintComment(w)
 	}
-	_, _ = fmt.Fprintln(w, "Preferred-Languages: en")
+	if !netutil.IsI2PRequest(r, h.Trust) {
+		if preferred := h.securityPreferredLanguages(); preferred != "" {
+			_, _ = fmt.Fprintln(w, "Preferred-Languages: "+preferred)
+		}
+	}
 	if base != "" {
 		_, _ = fmt.Fprintln(w, "Canonical: "+base+"/.well-known/security.txt")
 	}
+}
+
+func (h *SpecialHandler) securityPreferredLanguages() string {
+	languages := append([]string(nil), h.AvailableLanguages...)
+	if len(languages) <= 1 {
+		return ""
+	}
+	defaultLanguage := strings.TrimSpace(h.DefaultLanguage)
+	ordered := make([]string, 0, len(languages))
+	for _, language := range languages {
+		if strings.EqualFold(language, defaultLanguage) {
+			ordered = append(ordered, language)
+			break
+		}
+	}
+	for _, language := range languages {
+		if !strings.EqualFold(language, defaultLanguage) {
+			ordered = append(ordered, language)
+		}
+	}
+	if len(ordered) <= 1 {
+		return ""
+	}
+	return strings.Join(ordered, ", ")
 }
 
 func (h *SpecialHandler) writePGPFingerprintComment(w http.ResponseWriter) {
@@ -234,12 +264,12 @@ func (h *SpecialHandler) writePGPFingerprintComment(w http.ResponseWriter) {
 		return
 	}
 	if fingerprint := h.PGPFingerprint(); isValidPGPFingerprint(fingerprint) {
-		_, _ = fmt.Fprintln(w, "# PGP Fingerprint: "+fingerprint)
+		_, _ = fmt.Fprintln(w, "# PGP Fingerprint: "+strings.ToUpper(fingerprint))
 	}
 }
 
 func isValidPGPFingerprint(value string) bool {
-	if len(value) != 64 {
+	if len(value) != 40 {
 		return false
 	}
 	for _, char := range value {

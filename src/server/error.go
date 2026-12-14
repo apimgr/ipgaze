@@ -192,10 +192,11 @@ func (fn appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Format per AI.md PART 9: {"ok": false, "error": "ERROR_CODE", "message": "Human text"}
 	if e.IsJSON() {
 		data := struct {
-			OK      bool   `json:"ok"`
-			Error   string `json:"error"`
-			Message string `json:"message"`
-		}{false, e.jsonErrorCode(), msg}
+			OK      bool           `json:"ok"`
+			Error   string         `json:"error"`
+			Message string         `json:"message"`
+			Debug   map[string]any `json:"_debug,omitempty"`
+		}{false, e.jsonErrorCode(), msg, handler.DebugErrorContext(w, e.Code)}
 		b, err := json.MarshalIndent(data, "", "  ")
 		if err != nil {
 			log.Printf("error response serialization failed: request_id=%s http_status=%d err=%v",

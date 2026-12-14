@@ -8,9 +8,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
+	"github.com/apimgr/ipgaze/src/tor"
 )
 
 // FetchRemoteImageConfig configures remote image fetching.
@@ -28,57 +33,69 @@ type FetchRemoteImageConfig struct {
 // DefaultFetchRemoteImageConfig returns safe defaults.
 func DefaultFetchRemoteImageConfig() FetchRemoteImageConfig {
 	return FetchRemoteImageConfig{
-		// 10MB
-		MaxSize:      10 * 1024 * 1024,
-		Timeout:      30 * time.Second,
-		AllowedTypes: []string{"image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon"},
-		// NEVER allow http in production
+		MaxSize:        10 * 1024 * 1024,
+		Timeout:        30 * time.Second,
+		AllowedTypes:   []string{"image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon"},
 		AllowedSchemes: []string{"https"},
 	}
 }
 
+type ipLookup func(context.Context, string) ([]net.IP, error)
+type contextDial func(context.Context, string, string) (net.Conn, error)
+
 // ValidateRemoteURL validates a URL before fetching.
 func ValidateRemoteURL(rawURL string, cfg FetchRemoteImageConfig) error {
+	lookup := func(ctx context.Context, host string) ([]net.IP, error) {
+		return net.DefaultResolver.LookupIP(ctx, "ip", host)
+	}
+	_, err := resolveValidatedURL(context.Background(), rawURL, cfg, lookup)
+	return err
+}
+
+func resolveValidatedURL(ctx context.Context, rawURL string, cfg FetchRemoteImageConfig, lookup ipLookup) ([]net.IP, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("invalid URL: %w", err)
+		return nil, fmt.Errorf("invalid URL: %w", err)
 	}
-
-	// Check scheme
-	schemeAllowed := false
-	for _, s := range cfg.AllowedSchemes {
-		if strings.EqualFold(u.Scheme, s) {
-			schemeAllowed = true
+	if u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
+		return nil, fmt.Errorf("invalid URL authority")
+	}
+	allowed := false
+	for _, scheme := range cfg.AllowedSchemes {
+		if strings.EqualFold(u.Scheme, scheme) {
+			allowed = true
 			break
 		}
 	}
-	if !schemeAllowed {
-		return fmt.Errorf("scheme not allowed: %s (allowed: %v)", u.Scheme, cfg.AllowedSchemes)
+	if !allowed {
+		return nil, fmt.Errorf("scheme not allowed: %s (allowed: %v)", u.Scheme, cfg.AllowedSchemes)
 	}
 
-	// Check for localhost/loopback/unspecified
-	hostname := strings.ToLower(u.Hostname())
-	if hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1" ||
-		hostname == "0.0.0.0" || hostname == "::" {
-		return fmt.Errorf("localhost URLs not allowed")
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return nil, fmt.Errorf("local or internal hostname not allowed")
 	}
 
-	// Check for internal hostnames
-	if strings.HasSuffix(hostname, ".local") || strings.HasSuffix(hostname, ".internal") {
-		return fmt.Errorf("internal hostnames not allowed")
+	if ip := net.ParseIP(host); ip != nil {
+		if isBlockedFetchIP(ip) {
+			return nil, fmt.Errorf("private/local IP not allowed: %s", ip)
+		}
+		return []net.IP{ip}, nil
 	}
-
-	// Check for private/internal IPs (SSRF prevention)
-	if err := validateNotPrivateIP(hostname); err != nil {
-		return err
+	ips, err := lookup(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("DNS lookup failed: %w", err)
 	}
-
-	return nil
-}
-
-// validateNotPrivateIP checks if hostname resolves to a private IP.
-func validateNotPrivateIP(hostname string) error {
-	return validateNotPrivateIPWithLookup(hostname, net.LookupIP)
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("DNS lookup returned no addresses")
+	}
+	for _, ip := range ips {
+		if isBlockedFetchIP(ip) {
+			return nil, fmt.Errorf("private/local IP not allowed: %s resolves to %s", host, ip)
+		}
+	}
+	return ips, nil
 }
 
 func validateNotPrivateIPWithLookup(hostname string, lookupIP func(string) ([]net.IP, error)) error {
@@ -86,7 +103,9 @@ func validateNotPrivateIPWithLookup(hostname string, lookupIP func(string) ([]ne
 	if err != nil {
 		return fmt.Errorf("DNS lookup failed: %w", err)
 	}
-
+	if len(ips) == 0 {
+		return fmt.Errorf("DNS lookup returned no addresses")
+	}
 	for _, ip := range ips {
 		if isBlockedFetchIP(ip) {
 			return fmt.Errorf("private/local IP not allowed: %s resolves to %s", hostname, ip)
@@ -95,63 +114,121 @@ func validateNotPrivateIPWithLookup(hostname string, lookupIP func(string) ([]ne
 	return nil
 }
 
-// isBlockedFetchIP reports whether ip must never be fetched from: any
-// private, loopback, unspecified (0.0.0.0/::), or multicast/link-local
-// address. Checked both at ValidateRemoteURL time and again at connect
-// time (via the dialer in FetchRemoteImage) to close the DNS-rebinding
-// TOCTOU window between validation and the actual TCP connection.
+var blockedFetchPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),      // Carrier-grade NAT.
+	netip.MustParsePrefix("168.63.129.16/32"),   // Azure platform and metadata address.
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba metadata address.
+}
+
+// isBlockedFetchIP reports whether ip is not a public unicast destination.
 func isBlockedFetchIP(ip net.IP) bool {
-	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() ||
-		ip.IsInterfaceLocalMulticast()
+	if ip == nil || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	for _, prefix := range blockedFetchPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // FetchRemoteImage safely fetches an image from a remote URL.
 func FetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageConfig) ([]byte, string, error) {
-	// Validate URL first
-	if err := ValidateRemoteURL(rawURL, cfg); err != nil {
+	lookup := func(ctx context.Context, host string) ([]net.IP, error) {
+		return net.DefaultResolver.LookupIP(ctx, "ip", host)
+	}
+	shared := tor.NewHTTPClient(cfg.Timeout)
+	if transport, ok := shared.Transport.(*http.Transport); ok && transport.DialContext != nil {
+		return fetchRemoteImage(ctx, rawURL, cfg, lookup, transport.DialContext)
+	}
+	return fetchRemoteImage(ctx, rawURL, cfg, lookup, (&net.Dialer{Timeout: cfg.Timeout}).DialContext)
+}
+
+func fetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageConfig, lookup ipLookup, dial contextDial) ([]byte, string, error) {
+	firstIPs, err := resolveValidatedURL(ctx, rawURL, cfg, lookup)
+	if err != nil {
 		return nil, "", fmt.Errorf("URL validation failed: %w", err)
 	}
+	firstURL, _ := url.Parse(rawURL)
 
-	// Create HTTP client with timeout. The dialer re-validates the actual
-	// IP being connected to (not just the hostname resolved during
-	// ValidateRemoteURL above) so a DNS answer that changes between
-	// validation and connection (DNS rebinding) can never reach a
-	// private/loopback/unspecified/multicast address.
-	dialer := &net.Dialer{Timeout: cfg.Timeout}
-	client := &http.Client{
-		Timeout: cfg.Timeout,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				host, _, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, fmt.Errorf("invalid dial address: %w", err)
-				}
-				if ip := net.ParseIP(host); ip != nil && isBlockedFetchIP(ip) {
-					return nil, fmt.Errorf("connection blocked: %s is a private/local IP", ip)
-				}
-				conn, err := dialer.DialContext(ctx, network, addr)
-				if err != nil {
-					return nil, err
-				}
-				remoteIP, _, splitErr := net.SplitHostPort(conn.RemoteAddr().String())
-				if splitErr == nil {
-					if ip := net.ParseIP(remoteIP); ip != nil && isBlockedFetchIP(ip) {
-						_ = conn.Close()
-						return nil, fmt.Errorf("connection blocked: %s is a private/local IP", ip)
-					}
-				}
-				return conn, nil
-			},
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// Validate each redirect URL
-			if err := ValidateRemoteURL(req.URL.String(), cfg); err != nil {
-				return fmt.Errorf("redirect blocked: %w", err)
+	var pinsMu sync.RWMutex
+	pins := make(map[string][]net.IP)
+	setPins := func(u *url.URL, ips []net.IP) {
+		pinsMu.Lock()
+		pins[pinKey(u)] = ips
+		pinsMu.Unlock()
+	}
+	setPins(firstURL, firstIPs)
+
+	sharedClient := tor.NewHTTPClient(cfg.Timeout)
+	baseTransport := sharedClient.Transport
+	outboundRoutingConfigured := baseTransport != nil
+	if baseTransport == nil {
+		baseTransport = http.DefaultTransport
+	}
+	sharedTransport, ok := baseTransport.(*http.Transport)
+	if !ok {
+		return nil, "", fmt.Errorf("unsupported server outbound HTTP transport: %T", baseTransport)
+	}
+	transport := sharedTransport.Clone()
+	transport.Proxy = nil
+	transport.ForceAttemptHTTP2 = true
+	transport.DisableKeepAlives = true
+	transport.TLSHandshakeTimeout = 10 * time.Second
+	transport.ResponseHeaderTimeout = cfg.Timeout
+	dialContext := dial
+	if outboundRoutingConfigured {
+		dialContext = transport.DialContext
+	}
+	if dialContext == nil {
+		dialContext = (&net.Dialer{Timeout: cfg.Timeout}).DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dial address: %w", err)
+		}
+		pinsMu.RLock()
+		ips := pins[strings.ToLower(strings.TrimSuffix(host, "."))+":"+port]
+		pinsMu.RUnlock()
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("destination was not resolved and validated")
+		}
+		var lastErr error
+		for _, ip := range ips {
+			if isBlockedFetchIP(ip) {
+				return nil, fmt.Errorf("connection blocked: %s is a private/local IP", ip)
 			}
+			pinnedAddress := net.JoinHostPort(ip.String(), port)
+			var conn net.Conn
+			conn, err = dialContext(ctx, network, pinnedAddress)
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   cfg.Timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return fmt.Errorf("too many redirects")
 			}
+			ips, err := resolveValidatedURL(req.Context(), req.URL.String(), cfg, lookup)
+			if err != nil {
+				return fmt.Errorf("redirect blocked: %w", err)
+			}
+			setPins(req.URL, ips)
 			return nil
 		},
 	}
@@ -160,9 +237,7 @@ func FetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageCo
 	if err != nil {
 		return nil, "", fmt.Errorf("creating request: %w", err)
 	}
-
-	// Set safe headers
-	req.Header.Set("User-Agent", "ipgaze/1.0")
+	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	req.Header.Set("Accept", strings.Join(cfg.AllowedTypes, ", "))
 
 	resp, err := client.Do(req)
@@ -170,16 +245,13 @@ func FetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageCo
 		return nil, "", fmt.Errorf("fetching URL: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("unexpected status: %d", resp.StatusCode)
 	}
-
-	// Validate content type
 	contentType := resp.Header.Get("Content-Type")
 	typeAllowed := false
-	for _, t := range cfg.AllowedTypes {
-		if strings.HasPrefix(contentType, t) {
+	for _, allowedType := range cfg.AllowedTypes {
+		if strings.HasPrefix(contentType, allowedType) {
 			typeAllowed = true
 			break
 		}
@@ -187,8 +259,6 @@ func FetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageCo
 	if !typeAllowed {
 		return nil, "", fmt.Errorf("content type not allowed: %s", contentType)
 	}
-
-	// Read with size limit
 	limitedReader := io.LimitReader(resp.Body, cfg.MaxSize+1)
 	data, err := io.ReadAll(limitedReader)
 	if err != nil {
@@ -197,6 +267,18 @@ func FetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageCo
 	if int64(len(data)) > cfg.MaxSize {
 		return nil, "", fmt.Errorf("file too large (max: %d bytes)", cfg.MaxSize)
 	}
-
 	return data, contentType, nil
+}
+
+func pinKey(u *url.URL) string {
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return host + ":" + port
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -83,7 +84,7 @@ func (s *Server) registerTorControlRoutes(r interface {
 	Handle(pattern string, h http.Handler)
 }) {
 	for _, route := range s.torControlRouteDefinitions() {
-		r.Handle(route.Path, route.Handler)
+		r.Handle(route.Path, torControlRouteHandler(route))
 	}
 }
 
@@ -195,6 +196,52 @@ func TestTorControlAcceptsLoopback(t *testing.T) {
 		if !resp.OK || !resp.Data.Running || resp.Data.PID != 42 || resp.Data.Version != "0.4.8.1" || resp.Data.OnionAddress != "stub.onion" || resp.Data.BootstrapPercent != 100 || !resp.Data.CircuitEstablished {
 			t.Fatalf("unexpected status payload: %s", rec.Body.String())
 		}
+	}
+}
+
+func TestTorControlStatusSupportsHeadOnlyForLoopback(t *testing.T) {
+	router := newTorControlTestRouter(&stubTorController{})
+	server := httptest.NewServer(router)
+	defer server.Close()
+	get, err := http.Get(server.URL + "/server/tor/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, get.Body)
+	_ = get.Body.Close()
+	if get.StatusCode != http.StatusOK {
+		t.Fatalf("GET status = %d, want 200", get.StatusCode)
+	}
+
+	headRequest, err := http.NewRequest(http.MethodHead, server.URL+"/server/tor/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := http.DefaultClient.Do(headRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(head.Body)
+	_ = head.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.StatusCode != get.StatusCode {
+		t.Fatalf("HEAD status = %d, GET status = %d", head.StatusCode, get.StatusCode)
+	}
+	for _, header := range []string{"Content-Type", "Content-Length"} {
+		if got, want := head.Header.Get(header), get.Header.Get(header); got != want {
+			t.Errorf("HEAD %s = %q, GET %s = %q", header, got, header, want)
+		}
+	}
+	if len(body) != 0 {
+		t.Errorf("HEAD returned body: %s", body)
+	}
+
+	remote := httptest.NewRecorder()
+	router.ServeHTTP(remote, torControlRequestFor(http.MethodHead, "/server/tor/status", "198.51.100.7:6000", ""))
+	if remote.Code != http.StatusNotFound {
+		t.Errorf("remote HEAD status = %d, want 404", remote.Code)
 	}
 }
 

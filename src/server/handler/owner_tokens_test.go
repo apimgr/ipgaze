@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,14 @@ import (
 	"github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/security"
 )
+
+func TestFormatOwnerTokenTimeUsesLocaleAndServerZone(t *testing.T) {
+	t.Setenv("TZ", "America/New_York")
+	value := time.Date(2024, time.December, 31, 23, 0, 0, 0, time.UTC)
+	if got, want := formatOwnerTokenTime(value.Unix(), "de"), "31.12.2024"; got != want {
+		t.Errorf("formatOwnerTokenTime() = %q, want %q", got, want)
+	}
+}
 
 func TestHeadDoesNotConsumeOwnerTokenViewCookie(t *testing.T) {
 	handler := &PagesHandler{}

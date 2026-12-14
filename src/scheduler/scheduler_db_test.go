@@ -525,6 +525,40 @@ func TestRecoverInterruptedTasksMarksStaleRunWithoutFailure(t *testing.T) {
 	}
 }
 
+func TestRecoverInterruptedTasksMarksRunWithNullOwner(t *testing.T) {
+	s := newDBScheduler(t)
+	task := runningTask("null-owner", "Null Owner", "@daily", func() error { return nil })
+	s.tasks[task.ID] = task
+	if _, err := s.db.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, last_status, locked_by, locked_at) VALUES(?, ?, ?, 'running', NULL, ?)`, task.ID, task.Name, task.Schedule, time.Now().Add(-3*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	s.recoverInterruptedTasks()
+	var status string
+	if err := s.db.QueryRow(`SELECT last_status FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != string(TaskStatusInterrupted) {
+		t.Fatalf("status = %q, want %q", status, TaskStatusInterrupted)
+	}
+}
+
+func TestInterruptedTaskRecoveryUpdateUsesPortablePredicates(t *testing.T) {
+	nullQuery, nullArgs := interruptedTaskRecoveryUpdate("task-null", sql.NullString{})
+	if strings.Contains(nullQuery, "IS ?") || !strings.Contains(nullQuery, "locked_by IS NULL") {
+		t.Fatalf("null-owner query = %q, want literal IS NULL predicate", nullQuery)
+	}
+	if len(nullArgs) != 1 || nullArgs[0] != "task-null" {
+		t.Fatalf("null-owner args = %#v, want task id only", nullArgs)
+	}
+	ownerQuery, ownerArgs := interruptedTaskRecoveryUpdate("task-owner", sql.NullString{String: "dead-node", Valid: true})
+	if strings.Contains(ownerQuery, " IS ") || !strings.Contains(ownerQuery, "locked_by = ?") {
+		t.Fatalf("owner query = %q, want equality predicate", ownerQuery)
+	}
+	if len(ownerArgs) != 2 || ownerArgs[0] != "task-owner" || ownerArgs[1] != "dead-node" {
+		t.Fatalf("owner args = %#v, want task id and owner", ownerArgs)
+	}
+}
+
 func TestRecoverInterruptedTasksMarksDeadCLIRun(t *testing.T) {
 	s := newDBScheduler(t)
 	task := runningTask("dead-cli", "Dead CLI", "@daily", func() error { return nil })

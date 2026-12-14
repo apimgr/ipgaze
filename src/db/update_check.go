@@ -51,12 +51,15 @@ func ReadOnlyHandle(cfg *config.DatabaseConfig, dbDir string) (*sql.DB, error) {
 		handle, err = sql.Open("sqlite", parsed.String())
 	case "libsql":
 		handle, err = OpenLibSQL(cfg.URL, cfg.Token)
+	case "postgres", "mysql", "mssql":
+		handle, err = openRemoteDatabase(cfg)
 	default:
 		return nil, fmt.Errorf("db: unsupported driver %q", cfg.NormalizedDriver())
 	}
 	if err != nil {
 		return nil, err
 	}
+	applyPool(handle, cfg.Pool, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := handle.PingContext(ctx); err != nil {
@@ -80,18 +83,21 @@ func SaveUpdateCheckState(ctx context.Context, store *Store, state UpdateCheckSt
 		ON CONFLICT(id) DO UPDATE SET channel=excluded.channel,
 		current_version=excluded.current_version, latest_version=excluded.latest_version,
 		available=excluded.available, checked_at=excluded.checked_at`,
-		state.Channel, state.CurrentVersion, state.LatestVersion, state.Available, state.CheckedAt.UTC().Unix())
+		state.Channel, state.CurrentVersion, state.LatestVersion, boolToInt(state.Available), state.CheckedAt.UTC().Unix())
 	return err
 }
 
+// RowScanner is the part of sql.Row needed by state-loading helpers.
+type RowScanner interface {
+	Scan(...any) error
+}
+
 // LoadUpdateCheckState reads the last successful state, returning sql.ErrNoRows when absent.
-func LoadUpdateCheckState(ctx context.Context, handle interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}) (UpdateCheckState, error) {
+func LoadUpdateCheckState(ctx context.Context, queryRow func(context.Context, string, ...any) RowScanner) (UpdateCheckState, error) {
 	var state UpdateCheckState
 	var available int
 	var checkedAt int64
-	err := handle.QueryRowContext(ctx, `SELECT channel, current_version, latest_version, available, checked_at
+	err := queryRow(ctx, `SELECT channel, current_version, latest_version, available, checked_at
 		FROM update_check_state WHERE id = 'server'`).Scan(&state.Channel, &state.CurrentVersion,
 		&state.LatestVersion, &available, &checkedAt)
 	if err != nil {

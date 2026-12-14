@@ -44,6 +44,32 @@ func TestSeedFromSQLiteCopiesTablesIntoInitializedTarget(t *testing.T) {
 	}
 }
 
+func TestSQLiteIdentityColumnRecognizesIntegerPrimaryKey(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "server.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := EnsureSchema(store); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		table string
+		want  string
+	}{
+		{table: "audit_log", want: "id"},
+		{table: "owners", want: ""},
+	} {
+		got, err := sqliteIdentityColumn(context.Background(), store.readDB, test.table)
+		if err != nil {
+			t.Fatalf("sqliteIdentityColumn(%q): %v", test.table, err)
+		}
+		if got != test.want {
+			t.Errorf("sqliteIdentityColumn(%q) = %q, want %q", test.table, got, test.want)
+		}
+	}
+}
+
 func TestSeedFromSQLiteWritesImportsInBatches(t *testing.T) {
 	backupPath := filepath.Join(t.TempDir(), "server.db")
 	source, err := OpenSQLite(backupPath)

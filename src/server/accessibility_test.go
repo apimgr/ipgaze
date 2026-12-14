@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -15,7 +16,9 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/security"
 	"github.com/apimgr/ipgaze/src/server/handler"
+	"github.com/go-chi/chi/v5"
 )
 
 // imgTagPattern matches a complete image tag so each one can be checked for
@@ -154,6 +157,13 @@ func assertLayoutStructure(t *testing.T, page, source string) {
 
 func assertPageConformance(t *testing.T, page, source string) {
 	t.Helper()
+	server := testServer()
+	server.Handler()
+	assertPageConformanceWithServer(t, page, source, server)
+}
+
+func assertPageConformanceWithServer(t *testing.T, page, source string, server *Server) {
+	t.Helper()
 	doc, err := html.Parse(strings.NewReader(source))
 	if err != nil {
 		t.Fatalf("parse %s: %v", page, err)
@@ -224,6 +234,7 @@ func assertPageConformance(t *testing.T, page, source string) {
 		}
 	}
 	walk(doc, nil)
+	assertInternalLinksResolve(t, page, doc, server)
 	if counts["main"] != 1 {
 		t.Errorf("%s: rendered %d main elements, want exactly one", page, counts["main"])
 	}
@@ -256,6 +267,197 @@ func assertPageConformance(t *testing.T, page, source string) {
 		t.Errorf("%s: the two skip links must be the first body elements", page)
 	}
 	assertHeaderConformance(t, page, doc)
+}
+
+func assertInternalLinksResolve(t *testing.T, page string, doc *html.Node, server *Server) {
+	t.Helper()
+	basePath := "/"
+	if strings.HasPrefix(page, "/") {
+		basePath = page
+	} else {
+		basePath = map[string]string{
+			"index.tmpl":                  "/",
+			"about.tmpl":                  "/server/about",
+			"debug_components.tmpl":       "/debug/components",
+			"terms.tmpl":                  "/server/terms",
+			"help.tmpl":                   "/server/help",
+			"help_mcp.tmpl":               "/server/help/mcp",
+			"contact.tmpl":                "/server/contact",
+			"privacy.tmpl":                "/server/privacy",
+			"dpo.tmpl":                    "/server/dpo",
+			"security.tmpl":               "/server/security",
+			"security_policy.tmpl":        "/server/security/policy",
+			"security_thanks.tmpl":        "/server/security/thanks",
+			"security_report_status.tmpl": "/server/security/report/test",
+			"preferences.tmpl":            "/server/preferences",
+			"preferences_sync.tmpl":       "/server/preferences/sync",
+			"preferences_tokens.tmpl":     "/server/preferences/tokens",
+			"healthz.tmpl":                "/server/healthz",
+			"swagger.tmpl":                "/server/docs/swagger",
+			"graphql.tmpl":                "/server/docs/graphql",
+			"404 page":                    "/page-that-does-not-exist",
+			"healthz fallback":            "/server/healthz",
+			"shared submission banners":   "/server/about",
+			"recaptcha contact page":      "/server/contact",
+			"hcaptcha contact page":       "/server/contact",
+		}[page]
+		if basePath == "" {
+			basePath = "/"
+		}
+	}
+	prefix := ""
+	if serverPath := strings.Index(basePath, "/server/"); serverPath >= 0 {
+		prefix = basePath[:serverPath]
+	} else if basePath != "/" {
+		prefix = strings.TrimSuffix(basePath, "/")
+	}
+	origin := "http://ipgaze.invalid"
+	var findCanonical func(*html.Node)
+	findCanonical = func(node *html.Node) {
+		if node.Type == html.ElementNode && node.Data == "link" && strings.EqualFold(elementAttribute(node, "rel"), "canonical") {
+			if canonical, parseErr := url.Parse(elementAttribute(node, "href")); parseErr == nil && canonical.Scheme != "" && canonical.Host != "" {
+				origin = canonical.Scheme + "://" + canonical.Host
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			findCanonical(child)
+		}
+	}
+	findCanonical(doc)
+	base, err := url.Parse(origin + basePath)
+	if err != nil {
+		t.Fatalf("parse %s base URL: %v", page, err)
+	}
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if node.Type == html.ElementNode && node.Data == "a" {
+			href := strings.TrimSpace(elementAttribute(node, "href"))
+			if href != "" {
+				parsed, parseErr := url.Parse(href)
+				if parseErr != nil {
+					t.Errorf("%s: invalid link %q: %v", page, href, parseErr)
+				} else if parsed.Scheme != "" && parsed.Scheme != "http" && parsed.Scheme != "https" {
+					return
+				} else if parsed.Host != "" && !strings.EqualFold(parsed.Host, base.Host) {
+					return
+				} else if parsed.Path == "" && parsed.Host == "" {
+					if parsed.Fragment != "" && !documentHasID(doc, parsed.Fragment) {
+						t.Errorf("%s: fragment link %q does not target an element in this page", page, href)
+					}
+					return
+				} else {
+					target := base.ResolveReference(parsed)
+					routePath := target.Path
+					if prefix != "" && (routePath == prefix || strings.HasPrefix(routePath, prefix+"/")) {
+						routePath = strings.TrimPrefix(routePath, prefix)
+						if routePath == "" {
+							routePath = "/"
+						}
+					}
+					ctx := chi.NewRouteContext()
+					if !server.router.Match(ctx, http.MethodGet, routePath) {
+						t.Errorf("%s: internal link %q does not resolve to a GET route", page, href)
+					} else if target.Fragment != "" {
+						targetDoc := doc
+						baseRoutePath := base.Path
+						if prefix != "" && (baseRoutePath == prefix || strings.HasPrefix(baseRoutePath, prefix+"/")) {
+							baseRoutePath = strings.TrimPrefix(baseRoutePath, prefix)
+							if baseRoutePath == "" {
+								baseRoutePath = "/"
+							}
+						}
+						if routePath != baseRoutePath {
+							requestURL := (&url.URL{Path: routePath, RawQuery: target.RawQuery}).RequestURI()
+							request := httptest.NewRequest(http.MethodGet, requestURL, nil)
+							request.Header.Set("Accept", "text/html")
+							response := httptest.NewRecorder()
+							server.router.ServeHTTP(response, request)
+							if response.Code >= http.StatusOK && response.Code < http.StatusMultipleChoices {
+								parsedDoc, parseErr := html.Parse(strings.NewReader(response.Body.String()))
+								if parseErr != nil {
+									t.Errorf("%s: parse fragment target for %q: %v", page, href, parseErr)
+								} else {
+									targetDoc = parsedDoc
+								}
+							} else {
+								t.Errorf("%s: fragment link %q returned status %d", page, href, response.Code)
+							}
+						}
+						if findElementByID(targetDoc, target.Fragment) == nil {
+							t.Errorf("%s: internal link %q targets missing fragment %q", page, href, target.Fragment)
+						}
+					}
+				}
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+}
+
+func documentHasID(doc *html.Node, id string) bool {
+	found := false
+	var visit func(*html.Node)
+	visit = func(node *html.Node) {
+		if node.Type == html.ElementNode && elementAttribute(node, "id") == id {
+			found = true
+			return
+		}
+		for child := node.FirstChild; child != nil && !found; child = child.NextSibling {
+			visit(child)
+		}
+	}
+	visit(doc)
+	return found
+}
+
+func assertCredentialCopySafety(t *testing.T, page, source, credential string) {
+	t.Helper()
+	doc, err := html.Parse(strings.NewReader(source))
+	if err != nil {
+		t.Fatalf("parse %s credential copy controls: %v", page, err)
+	}
+	copyValues := 0
+	copyButtons := 0
+	pairedButtons := 0
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if node.Type == html.ElementNode {
+			for _, attr := range node.Attr {
+				if strings.Contains(attr.Val, credential) {
+					t.Errorf("%s: credential is exposed in %s attribute", page, attr.Key)
+				}
+			}
+			if hasClass(node, "copy-value") && strings.TrimSpace(nodeText(node)) == credential {
+				copyValues++
+			}
+			if hasClass(node, "copy-btn") {
+				copyButtons++
+				if hasAttribute(node, "data-copy") {
+					t.Errorf("%s: credential copy button must read visible text instead of data-copy", page)
+				}
+				previous := node.PrevSibling
+				for previous != nil && previous.Type != html.ElementNode {
+					previous = previous.PrevSibling
+				}
+				if previous != nil && strings.Contains(nodeText(previous), credential) {
+					pairedButtons++
+				}
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	if copyValues != 1 {
+		t.Errorf("%s: rendered %d visible copies of the credential, want one", page, copyValues)
+	}
+	if copyButtons != 1 || pairedButtons != 1 {
+		t.Errorf("%s: credential has %d copy buttons and %d adjacent visible-value pairs, want one each", page, copyButtons, pairedButtons)
+	}
 }
 
 func assertColumnHeaderScopes(t *testing.T, page string, thead *html.Node) {
@@ -308,8 +510,13 @@ func assertHeaderConformance(t *testing.T, page string, doc *html.Node) {
 		t.Errorf("%s: nav links must be followed by .site-header-actions", page)
 	} else {
 		actions := directElementChildren(children[2])
-		if len(actions) != 2 || actions[0].Data != "a" || actions[1].Data != "form" || !hasClass(actions[1], "theme-toggle-form") {
-			t.Errorf("%s: header actions must contain only preferences link then theme form", page)
+		wantActions := 2
+		preferencesPage := page == "/server/preferences" || page == "preferences.tmpl"
+		if preferencesPage {
+			wantActions = 1
+		}
+		if len(actions) != wantActions || actions[0].Data != "a" || !preferencesPage && (actions[1].Data != "form" || !hasClass(actions[1], "theme-toggle-form")) {
+			t.Errorf("%s: header actions do not match the preferences route rule", page)
 		}
 	}
 	if len(children) == 4 && !hasClass(children[3], "operator-header-fragment") {
@@ -334,7 +541,12 @@ func TestHeaderBrandingFragmentPlacement(t *testing.T) {
 	}
 	plain := page(testPageData())
 	data := testPageData()
-	data.OperatorContents = map[string]htmltemplate.HTML{"header": `<span class="operator-header-fragment">Operator notice</span>`}
+	data.OperatorContentFunc = func(name string) htmltemplate.HTML {
+		if name == "header" {
+			return `<span class="operator-header-fragment">Operator notice</span>`
+		}
+		return ""
+	}
 	branded := page(data)
 	plainDoc, err := html.Parse(strings.NewReader(plain))
 	if err != nil {
@@ -364,6 +576,160 @@ func TestHeaderBrandingFragmentPlacement(t *testing.T) {
 		}
 		if plainHTML.String() != brandedHTML.String() {
 			t.Errorf("branding fragment changed header child %d", index)
+		}
+	}
+}
+
+func TestTextBrowserGetsServerRenderedHTMLWithoutScripts(t *testing.T) {
+	render := NewPageRenderer("0.0.0-testcommit")
+	req := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	req.Header.Set("User-Agent", "Lynx/2.9.0")
+	rec := httptest.NewRecorder()
+	if err := render(rec, req, "about.tmpl", testPageData()); err != nil {
+		t.Fatalf("render about page: %v", err)
+	}
+	doc, err := html.Parse(strings.NewReader(rec.Body.String()))
+	if err != nil {
+		t.Fatalf("parse rendered page: %v", err)
+	}
+	var scripts, noscripts, navigationLinks int
+	var walk func(*html.Node)
+	walk = func(node *html.Node) {
+		if node.Type == html.ElementNode {
+			switch node.Data {
+			case "script":
+				scripts++
+			case "noscript":
+				noscripts++
+			case "a":
+				navigationLinks++
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	if scripts != 0 || noscripts != 0 {
+		t.Errorf("text browser page contains %d script and %d noscript elements", scripts, noscripts)
+	}
+	if navigationLinks == 0 {
+		t.Error("text browser page has no server-rendered navigation links")
+	}
+}
+
+func TestDebugComponentsPageConformance(t *testing.T) {
+	t.Setenv("DEBUG", "1")
+	server := testServer()
+	server.config = config.DefaultConfig()
+	server.config.Server.Debug.RuntimeEndpoints = true
+	server.Handler()
+	data := testPageData()
+	data.RequestPath = "/debug/components"
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/debug/components", nil)
+	if err := NewPageRenderer("0.0.0-testcommit")(response, request, "debug_components.tmpl", data); err != nil {
+		t.Fatalf("render debug component gallery: %v", err)
+	}
+	assertAccessibleDocument(t, "debug_components.tmpl", response.Body.String())
+	assertLayoutStructure(t, "debug_components.tmpl", response.Body.String())
+	assertPageConformanceWithServer(t, "/debug/components", response.Body.String(), server)
+}
+
+func TestContactCaptchaProvidersRenderNoJavaScriptFallback(t *testing.T) {
+	render := NewPageRenderer("0.0.0-testcommit")
+	for _, provider := range []string{"recaptcha", "hcaptcha"} {
+		t.Run(provider, func(t *testing.T) {
+			data := testPageData()
+			data.CSRFToken = "test-csrf-token"
+			data.ContactFormToken = "test-form-token"
+			data.ContactForm.Type = "abuse"
+			data.ContactChooser = false
+			data.CaptchaProvider = provider
+			data.CaptchaSiteKey = "public-site-key"
+			data.CaptchaToken = "simple-challenge-id"
+			data.CaptchaQuestion = "What is 2 + 3?"
+
+			request := httptest.NewRequest(http.MethodGet, "/server/contact?type=abuse", nil)
+			request.Header.Set("User-Agent", "Mozilla/5.0 (compatible browser)")
+			response := httptest.NewRecorder()
+			if err := render(response, request, "contact.tmpl", data); err != nil {
+				t.Fatalf("render %s contact page: %v", provider, err)
+			}
+			body := response.Body.String()
+			marker := `name="captcha_id" value="simple-challenge-id"`
+			markerAt := strings.Index(body, marker)
+			start := -1
+			end := -1
+			if markerAt >= 0 {
+				start = strings.LastIndex(body[:markerAt], "<noscript>")
+				if relativeEnd := strings.Index(body[markerAt:], "</noscript>"); relativeEnd >= 0 {
+					end = markerAt + relativeEnd
+				}
+			}
+			if start < 0 || end <= start {
+				t.Fatal("provider CAPTCHA is missing its no-JavaScript fallback")
+			}
+			fallback := body[start:end]
+			fallbackText := html.UnescapeString(fallback)
+			for _, required := range []string{
+				`name="captcha_id" value="simple-challenge-id"`,
+				"What is 2 + 3?",
+				`name="captcha_answer"`,
+			} {
+				if !strings.Contains(fallbackText, required) {
+					t.Errorf("no-JavaScript fallback is missing %q: %s", required, fallback)
+				}
+			}
+			assertPageConformance(t, provider+" contact page", body)
+
+			textRequest := httptest.NewRequest(http.MethodGet, "/server/contact?type=abuse", nil)
+			textRequest.Header.Set("User-Agent", "Lynx/2.9.0")
+			textResponse := httptest.NewRecorder()
+			if err := render(textResponse, textRequest, "contact.tmpl", data); err != nil {
+				t.Fatalf("render %s text-browser contact page: %v", provider, err)
+			}
+			textBody := textResponse.Body.String()
+			if strings.Contains(textBody, "<noscript>") || strings.Contains(textBody, "site-key") || strings.Contains(textBody, "captcha/api.js") {
+				t.Error("text-browser fallback must not include provider widgets, keys or scripts")
+			}
+			textBrowser := html.UnescapeString(textBody)
+			for _, required := range []string{`name="captcha_id" value="simple-challenge-id"`, "What is 2 + 3?", `name="captcha_answer"`} {
+				if !strings.Contains(textBrowser, required) {
+					t.Errorf("text-browser fallback is missing %q: %s", required, textBody)
+				}
+			}
+		})
+	}
+}
+
+func TestPrivacySignalNoticesRenderOnPrivacyAndPreferencesPages(t *testing.T) {
+	render := NewPageRenderer("0.0.0-testcommit")
+	for _, page := range []string{"privacy.tmpl", "preferences.tmpl"} {
+		for _, test := range []struct {
+			name   string
+			notice string
+		}{
+			{name: "GPC", notice: "Your Global Privacy Control signal was received and honored. We will not sell or share your personal information, and non-essential cookies, personalization, and behavioral analytics are disabled."},
+			{name: "DNT", notice: "Your Do Not Track signal was received and honored for this request. Non-essential cookies and behavioral analytics are disabled. This signal does not change your CCPA sale or sharing opt-out."},
+		} {
+			t.Run(page+"/"+test.name, func(t *testing.T) {
+				data := testPageData()
+				data.PrivacySignalNotice = test.notice
+				data.CSRFToken = "test-csrf-token"
+				data.Privacy = &config.PrivacyConfig{Data: config.DataPolicy{StoredOnServer: true}}
+				var pageData any = data
+				if page == "preferences.tmpl" {
+					pageData = handler.PreferencesPageData{PageData: data, CancelURL: "/"}
+				}
+				response := httptest.NewRecorder()
+				if err := render(response, httptest.NewRequest(http.MethodGet, "/server/"+strings.TrimSuffix(page, ".tmpl"), nil), page, pageData); err != nil {
+					t.Fatalf("render %s privacy-signal notice: %v", page, err)
+				}
+				if !strings.Contains(response.Body.String(), `class="alert alert-info" role="status">`) || !strings.Contains(response.Body.String(), test.notice) {
+					t.Errorf("%s did not render the privacy-signal notice accessibly", page)
+				}
+			})
 		}
 	}
 }
@@ -537,6 +903,13 @@ func TestErrorAndHealthFallbackPagesConform(t *testing.T) {
 		if !strings.Contains(body, "<!doctype html>") || !strings.Contains(body, "<title>500 Internal Server Error</title>") || !strings.Contains(body, "<h1>500 Internal Server Error</h1>") || !strings.Contains(body, `<a href="/">Home</a>`) {
 			t.Fatalf("500 fallback omitted its minimal error document: %s", body)
 		}
+		doc, err := html.Parse(strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("parse 500 fallback: %v", err)
+		}
+		fallbackServer := testServer()
+		fallbackServer.Handler()
+		assertInternalLinksResolve(t, "/broken", doc, fallbackServer)
 		if strings.Contains(body, "Translated server error") || strings.Contains(body, "site-header") || strings.Contains(body, "site-footer") || strings.Contains(body, "/static/") || strings.Contains(body, "theme-") || strings.Count(body, "<main>") != 1 || strings.Count(body, "<h1>") != 1 {
 			t.Fatalf("500 fallback must not depend on translated content or shared chrome: %s", body)
 		}
@@ -780,6 +1153,7 @@ func hasClass(node *html.Node, class string) bool {
 func testPageData() handler.PageData {
 	return handler.PageData{
 		Lang:           "en",
+		APIVersion:     "v1",
 		Dir:            "ltr",
 		Theme:          "dark",
 		CurrentYear:    2024,
@@ -795,6 +1169,42 @@ func testPageData() handler.PageData {
 // AI.md PART 30 Testing Requirements.
 func TestAccessibility(t *testing.T) {
 	log.SetOutput(io.Discard)
+	t.Run("JavaScript strings use the rendered locale", func(t *testing.T) {
+		render := NewPageRenderer("0.0.0-testcommit")
+		for _, test := range []struct {
+			lang    string
+			strings []string
+		}{
+			{lang: "en", strings: []string{
+				`data-i18n-toast-region-label="Notifications"`,
+				`data-i18n-toast-close="Close notification"`,
+				`data-i18n-offline-indicator="You are offline"`,
+				`data-i18n-update-available="A new version is available."`,
+				`data-i18n-update-now="Update Now"`,
+				`data-i18n-update-later="Later"`,
+			}},
+			{lang: "es", strings: []string{
+				`data-i18n-toast-region-label="Notificaciones"`,
+				`data-i18n-toast-close="Cerrar notificación"`,
+				`data-i18n-offline-indicator="Estás sin conexión"`,
+				`data-i18n-update-available="Hay una nueva versión disponible."`,
+				`data-i18n-update-now="Actualizar ahora"`,
+				`data-i18n-update-later="Más tarde"`,
+			}},
+		} {
+			data := testPageData()
+			data.Lang = test.lang
+			response := httptest.NewRecorder()
+			if err := render(response, httptest.NewRequest(http.MethodGet, "/server/about", nil), "about.tmpl", data); err != nil {
+				t.Fatalf("render about page in %s: %v", test.lang, err)
+			}
+			for _, value := range test.strings {
+				if !strings.Contains(response.Body.String(), value) {
+					t.Errorf("%s page is missing localized JavaScript value %q", test.lang, value)
+				}
+			}
+		}
+	})
 	t.Run("shared submission banners", func(t *testing.T) {
 		render := NewPageRenderer("0.0.0-testcommit")
 		data := testPageData()
@@ -867,7 +1277,7 @@ func TestAccessibility(t *testing.T) {
 			t.Fatal("NewPageRenderer returned nil")
 		}
 
-		for _, page := range []string{"about.tmpl", "terms.tmpl", "help.tmpl", "help_mcp.tmpl", "contact.tmpl", "preferences_tokens.tmpl", "privacy.tmpl", "healthz.tmpl", "swagger.tmpl", "graphql.tmpl"} {
+		for _, page := range []string{"about.tmpl", "terms.tmpl", "help.tmpl", "help_mcp.tmpl", "contact.tmpl", "preferences_tokens.tmpl", "privacy.tmpl", "healthz.tmpl", "swagger.tmpl", "graphql.tmpl", "security.tmpl", "security_policy.tmpl", "security_thanks.tmpl", "security_report_status.tmpl", "dpo.tmpl"} {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/server/"+strings.TrimSuffix(page, ".tmpl"), nil)
 			var data any = testPageData()
@@ -885,6 +1295,21 @@ func TestAccessibility(t *testing.T) {
 					handler.MCPHelpResponse
 				}{PageData: testPageData(), MCPHelpResponse: handler.MCPHelpResponse{URL: "https://example.com/api/v1/server/mcp"}}
 			}
+			if page == "security.tmpl" {
+				data = struct {
+					handler.PageData
+					handler.SecurityResponse
+				}{PageData: testPageData(), SecurityResponse: handler.SecurityResponse{
+					SecurityTxt:       "/.well-known/security.txt",
+					ReportingChannels: []handler.SecurityContactChannel{{Type: "GitHub private vulnerability reporting", URL: "https://github.com/apimgr/ipgaze/security/advisories/new"}},
+				}}
+			}
+			if page == "dpo.tmpl" {
+				data = struct {
+					handler.PageData
+					handler.DPOResponse
+				}{PageData: testPageData(), DPOResponse: handler.DPOResponse{Name: "Privacy contact", Email: "privacy@example.test"}}
+			}
 			if page == "contact.tmpl" {
 				contactData := testPageData()
 				contactData.CSRFToken = "test-csrf-token"
@@ -895,8 +1320,9 @@ func TestAccessibility(t *testing.T) {
 			}
 			if page == "preferences_tokens.tmpl" {
 				data = handler.OwnerTokensPageData{
-					PageData:     testPageData(),
-					RestoreError: true,
+					PageData:      testPageData(),
+					HasOwner:      true,
+					PrimaryMasked: "ipgaze_••••••••",
 				}
 			}
 			if page == "privacy.tmpl" {
@@ -904,7 +1330,7 @@ func TestAccessibility(t *testing.T) {
 				pageData.CSRFToken = "test-csrf-token"
 				pageData.Privacy = &config.PrivacyConfig{
 					Data:       config.DataPolicy{StoredOnServer: true, Sold: true},
-					Retention:  config.RetentionPolicy{Period: "30 days", ExportAvailable: true, DeletionAvailable: true},
+					Retention:  config.RetentionPolicy{Period: config.LocalizedText{Text: "30 days"}, ExportAvailable: true, DeletionAvailable: true},
 					Cookies:    config.CookieCategories{PreferencesEnabled: true, AnalyticsEnabled: true},
 					ThirdParty: config.PrivacyThirdPartyConfig{Services: []config.ThirdPartyService{{Name: "Analytics", Purpose: "Measure usage", DataSent: "Aggregated events", PolicyURL: "https://example.com/privacy"}}},
 					Content:    config.PrivacyContent{DataCollection: "Data collection details.", DataUsage: "Data usage details.", DataUsageIfSold: "Data usage details when data is sold.", DataSecurity: "Data security details."},
@@ -918,8 +1344,27 @@ func TestAccessibility(t *testing.T) {
 				pageData := testPageData()
 				pageData.AssetStamp = "1.0.0-testcommit"
 				pageData.SwaggerSpecURL = "https://example.com/api/v1/server/swagger"
+				pageData.SwaggerOperations = []handler.DocumentedOperation{{Method: "GET", Path: "/api/v1/server/swagger", Summary: "OpenAPI document"}}
 				pageData.GraphQLEndpoint = "https://example.com/api/v1/server/graphql"
 				data = pageData
+			}
+			if page == "security_policy.tmpl" {
+				data = struct {
+					handler.PageData
+					handler.SecurityPolicyResponse
+				}{PageData: testPageData(), SecurityPolicyResponse: handler.SecurityPolicyResponse{DisclosureWindow: "90 days", InScope: []string{"Official service"}, OutOfScope: []string{"Third-party services"}, SafeHarbor: "Good-faith research."}}
+			}
+			if page == "security_thanks.tmpl" {
+				data = struct {
+					handler.PageData
+					handler.SecurityThanksResponse
+				}{PageData: testPageData(), SecurityThanksResponse: handler.SecurityThanksResponse{Entries: []handler.SecurityAcknowledgment{{Credit: "Researcher", Date: "2025-01-01", Year: 2025, Severity: "high"}}}}
+			}
+			if page == "security_report_status.tmpl" {
+				data = struct {
+					handler.PageData
+					SecurityReportStatus security.SecurityReportStatus
+				}{PageData: testPageData(), SecurityReportStatus: security.SecurityReportStatus{TrackingID: "report-123", Status: "Received"}}
 			}
 			if err := render(rec, req, page, data); err != nil {
 				t.Fatalf("render %s: %v", page, err)
@@ -929,20 +1374,102 @@ func TestAccessibility(t *testing.T) {
 				assertLayoutStructure(t, page, rec.Body.String())
 			}
 			assertPageConformance(t, page, rec.Body.String())
+			if page == "contact.tmpl" {
+				chooser := testPageData()
+				chooser.ContactChooser = true
+				chooser.ContactTypes = []string{"abuse", "dmca", "privacy"}
+				chooser.AbuseEmail = "abuse@example.test"
+				chooserRec := httptest.NewRecorder()
+				if err := render(chooserRec, httptest.NewRequest(http.MethodGet, "/server/contact", nil), page, chooser); err != nil {
+					t.Fatalf("render contact chooser: %v", err)
+				}
+				for _, marker := range []string{"Security Issues", "Abuse Reports", "abuse@example.test", "type=abuse", "type=dmca"} {
+					if !strings.Contains(chooserRec.Body.String(), marker) {
+						t.Errorf("contact chooser: missing required section content %q", marker)
+					}
+				}
+				if strings.Contains(chooserRec.Body.String(), "admin@example") {
+					t.Error("contact chooser must not disclose the admin contact")
+				}
+			}
+			if page == "privacy.tmpl" {
+				pageData := testPageData()
+				pageData.Privacy = &config.PrivacyConfig{Data: config.DataPolicy{StoredOnServer: true, Sold: false}}
+				privacyRec := httptest.NewRecorder()
+				if err := render(privacyRec, httptest.NewRequest(http.MethodGet, "/server/privacy", nil), page, pageData); err != nil {
+					t.Fatalf("render privacy page without data sales: %v", err)
+				}
+				if !strings.Contains(privacyRec.Body.String(), "We do not sell your personal information.") {
+					t.Error("privacy page must show the CCPA no-sale notice when data is not sold")
+				}
+				if strings.Contains(privacyRec.Body.String(), `id="ccpa-opt-out"`) {
+					t.Error("privacy page must not show the CCPA opt-out control when data is not sold")
+				}
+			}
+			if page == "graphql.tmpl" {
+				for _, marker := range []string{
+					`<div class="form-group">`,
+					`<label class="form-group-label" for="graphql-query">`,
+					`<textarea class="input" id="graphql-query"`,
+					`<div class="form-actions">`,
+					`<button class="btn btn-primary" type="submit"`,
+				} {
+					if !strings.Contains(rec.Body.String(), marker) {
+						t.Errorf("graphql.tmpl: no-JavaScript form is missing shared component %q", marker)
+					}
+				}
+			}
+			if page == "swagger.tmpl" && !strings.Contains(rec.Body.String(), `<h3 id="swagger-operations-heading">`) {
+				t.Error("swagger.tmpl: operations subsection must use h3 inside its section card")
+			}
+			if page == "preferences_tokens.tmpl" {
+				doc, err := html.Parse(strings.NewReader(rec.Body.String()))
+				if err != nil {
+					t.Fatalf("parse preferences_tokens.tmpl: %v", err)
+				}
+				empty := findElementByClass(doc, "empty-state")
+				if empty == nil {
+					t.Error("preferences_tokens.tmpl: empty state must link to the create-token form")
+				} else if action := findElementByClass(empty, "btn-primary"); action == nil || elementAttribute(action, "href") != "#create-linked-token" {
+					t.Error("preferences_tokens.tmpl: empty state must link to the create-token form")
+				}
+			}
+			if page == "security_thanks.tmpl" {
+				emptyResponse := httptest.NewRecorder()
+				emptyData := struct {
+					handler.PageData
+					handler.SecurityThanksResponse
+				}{PageData: testPageData()}
+				if err := render(emptyResponse, httptest.NewRequest(http.MethodGet, "/server/security/thanks", nil), page, emptyData); err != nil {
+					t.Fatalf("render empty security acknowledgments: %v", err)
+				}
+				doc, err := html.Parse(strings.NewReader(emptyResponse.Body.String()))
+				if err != nil {
+					t.Fatalf("parse empty security acknowledgments: %v", err)
+				}
+				empty := findElementByClass(doc, "empty-state")
+				if empty == nil {
+					t.Error("security_thanks.tmpl: empty state must have a title and message")
+				} else if findElementByClass(empty, "empty-state-title") == nil || findElementByClass(empty, "empty-state-message") == nil {
+					t.Error("security_thanks.tmpl: empty state must have a title and message")
+				}
+				if empty != nil {
+					if action := findElementByClass(empty, "btn-primary"); action == nil || elementAttribute(action, "href") != "/server/security" {
+						t.Error("security_thanks.tmpl: empty state must link to the security reporting hub")
+					}
+				}
+			}
 			if page == "healthz.tmpl" {
 				body := rec.Body.String()
 				for _, marker := range []string{
-					`<title>Health Status</title>`,
-					`<h1 class="page-title">Health Status</h1>`,
+					`<title>ipgaze - Health Status</title>`,
+					`<h1 class="page-title">ipgaze</h1>`,
 					`<h2 id="healthz-version-heading">Version and build information</h2>`,
 					`GeoIP is always active`,
 				} {
 					if !strings.Contains(body, marker) {
 						t.Errorf("healthz.tmpl: missing complete translated heading %q", marker)
 					}
-				}
-				if strings.Contains(body, ` — Health Status`) || strings.Contains(body, ` - Health Status`) {
-					t.Error("healthz.tmpl: page title must not concatenate translated fragments")
 				}
 			}
 			if page == "contact.tmpl" {
@@ -990,7 +1517,12 @@ func TestAccessibility(t *testing.T) {
 				}
 			}
 			if page == "preferences_tokens.tmpl" {
-				body := rec.Body.String()
+				restoreData := handler.OwnerTokensPageData{PageData: testPageData(), RestoreError: true}
+				restoreRec := httptest.NewRecorder()
+				if err := render(restoreRec, httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil), page, restoreData); err != nil {
+					t.Fatalf("render %s restore error state: %v", page, err)
+				}
+				body := restoreRec.Body.String()
 				for _, marker := range []string{
 					`id="owner-primary-token" name="token" type="password" autocomplete="off" required aria-invalid="true" aria-describedby="owner-primary-token-error"`,
 					`id="owner-primary-token-error" role="alert" aria-live="assertive"`,
@@ -1019,10 +1551,107 @@ func TestAccessibility(t *testing.T) {
 						t.Errorf("preferences_tokens.tmpl: missing accessible revoke error state marker %q", marker)
 					}
 				}
+				credentialCases := []struct {
+					name       string
+					credential string
+					data       handler.OwnerTokensPageData
+				}{
+					{
+						name:       "new owner",
+						credential: "owner-token-visible-secret",
+						data: handler.OwnerTokensPageData{
+							PageData:    testPageData(),
+							NewToken:    "owner-token-visible-secret",
+							TokenAction: "created",
+						},
+					},
+					{
+						name:       "rotated primary",
+						credential: "primary-token-visible-secret",
+						data: handler.OwnerTokensPageData{
+							PageData:      testPageData(),
+							HasOwner:      true,
+							PrimaryMasked: "own-••••1234",
+							NewToken:      "primary-token-visible-secret",
+							TokenAction:   "rotated",
+						},
+					},
+					{
+						name:       "revealed primary",
+						credential: "revealed-primary-visible-secret",
+						data: handler.OwnerTokensPageData{
+							PageData:      testPageData(),
+							HasOwner:      true,
+							PrimaryMasked: "own-••••1234",
+							RevealToken:   "revealed-primary-visible-secret",
+						},
+					},
+					{
+						name:       "revealed linked token",
+						credential: "revealed-linked-visible-secret",
+						data: handler.OwnerTokensPageData{
+							PageData:      testPageData(),
+							HasOwner:      true,
+							PrimaryMasked: "own-••••1234",
+							RevealToken:   "revealed-linked-visible-secret",
+							RevealTokenID: "linked-1",
+							LinkedTokens: []handler.OwnerLinkedTokenView{{
+								ID: "linked-1", Name: "Linked token", Scope: "read", Masked: "link-••••1234", Status: "active",
+							}},
+						},
+					},
+					{
+						name:       "created linked token",
+						credential: "created-linked-visible-secret",
+						data: handler.OwnerTokensPageData{
+							PageData:      testPageData(),
+							HasOwner:      true,
+							PrimaryMasked: "own-••••1234",
+							NewToken:      "created-linked-visible-secret",
+							NewTokenID:    "linked-1",
+							LinkedTokens: []handler.OwnerLinkedTokenView{{
+								ID: "linked-1", Name: "Linked token", Scope: "read", Masked: "link-••••1234", Status: "active",
+							}},
+						},
+					},
+				}
+				for _, test := range credentialCases {
+					t.Run("token copy safety/"+test.name, func(t *testing.T) {
+						credentialRec := httptest.NewRecorder()
+						if err := render(credentialRec, httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil), page, test.data); err != nil {
+							t.Fatalf("render credential state: %v", err)
+						}
+						assertCredentialCopySafety(t, page, credentialRec.Body.String(), test.credential)
+					})
+				}
 			}
 			switch page {
 			case "help_mcp.tmpl":
 				assertBreadcrumbConformance(t, page, rec.Body.String(), "/server/help")
+				if !strings.Contains(rec.Body.String(), "<td>404</td>") || !strings.Contains(rec.Body.String(), "Unknown JSON-RPC method (-32601)") {
+					t.Error("help_mcp.tmpl: missing the JSON-RPC unknown-method troubleshooting row")
+				}
+			case "swagger.tmpl", "graphql.tmpl":
+				assertBreadcrumbConformance(t, page, rec.Body.String(), "/server/help")
+				body := rec.Body.String()
+				if page == "swagger.tmpl" {
+					for _, marker := range []string{"Available operations", "Method", "GET", "/api/v1/server/swagger"} {
+						if !strings.Contains(body, marker) {
+							t.Errorf("swagger.tmpl: missing fallback content %q", marker)
+						}
+					}
+				} else if !strings.Contains(body, `method="get"`) || !strings.Contains(body, `name="query"`) {
+					t.Error("graphql.tmpl: missing browser GET query form")
+				}
+			case "security_policy.tmpl", "security_thanks.tmpl", "security_report_status.tmpl":
+				assertBreadcrumbConformance(t, page, rec.Body.String(), "/server/security")
+				if page == "security_thanks.tmpl" {
+					for _, marker := range []string{"Security researchers who have contributed", "High"} {
+						if !strings.Contains(rec.Body.String(), marker) {
+							t.Errorf("security_thanks.tmpl: populated acknowledgment is missing %q", marker)
+						}
+					}
+				}
 			case "preferences_tokens.tmpl":
 				assertBreadcrumbConformance(t, page, rec.Body.String(), "/server/preferences")
 			default:
@@ -1040,6 +1669,7 @@ func TestAccessibility(t *testing.T) {
 			CancelURL:             "/",
 		}
 		prefs.RequestPath = "/server/preferences"
+		prefs.PageClass = "page-preferences"
 		if err := render(rec, req, "preferences.tmpl", prefs); err != nil {
 			t.Fatalf("render preferences.tmpl: %v", err)
 		}
@@ -1054,8 +1684,8 @@ func TestAccessibility(t *testing.T) {
 				t.Errorf("preferences page missing %q", required)
 			}
 		}
-		if strings.Count(body, `class="theme-toggle-form"`) != 1 || strings.Contains(body, `id="cookie-preferences-modal"`) {
-			t.Error("preferences page must keep the single header theme form and omit the global consent dialog")
+		if strings.Contains(body, `class="theme-toggle-form"`) || strings.Contains(body, `id="cookie-preferences-modal"`) {
+			t.Error("preferences page must omit the header theme form and global consent dialog")
 		}
 		if strings.Contains(body, `name="code"`) || strings.Contains(body, `preferences-export-url`) {
 			t.Error("preferences page contains sync controls")

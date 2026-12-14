@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 )
 
 // LanguageMiddleware detects the request locale using the priority chain
@@ -29,6 +31,9 @@ func LanguageMiddleware(next http.Handler) http.Handler {
 }
 
 func hasPreferencesConsent(r *http.Request) bool {
+	if privacysignal.OptedOut(r) {
+		return false
+	}
 	cookie, err := r.Cookie("cookie_consent")
 	if err != nil || cookie.Value == "" {
 		return false

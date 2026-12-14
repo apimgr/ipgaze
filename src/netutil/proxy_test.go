@@ -68,11 +68,30 @@ func TestGetProto_XForwardedSSL_On(t *testing.T) {
 	}
 }
 
+func TestGetProto_XForwardedSSL_Off(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
+	r.Header.Set("X-Forwarded-Ssl", "off")
+	if got := getProto(r, true); got != "http" {
+		t.Fatalf("getProto X-Forwarded-Ssl off = %q; want http", got)
+	}
+}
+
 func TestGetProto_XUrlScheme(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.Header.Set("X-Url-Scheme", "HTTPS")
 	if got := getProto(r, true); got != "https" {
 		t.Errorf("getProto X-Url-Scheme = %q; want https", got)
+	}
+}
+
+func TestGetProto_FrontEndHttps(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Front-End-Https", "on")
+	if got := getProto(r, true); got != "https" {
+		t.Fatalf("getProto Front-End-Https = %q; want https", got)
+	}
+	if got := getProto(r, false); got != "http" {
+		t.Fatalf("getProto untrusted Front-End-Https = %q; want http", got)
 	}
 }
 
@@ -132,6 +151,33 @@ func TestGetPort_XForwardedPort_Untrusted_Ignored(t *testing.T) {
 	r.Host = "example.com:8080"
 	if got := getPort(r, false); got != "8080" {
 		t.Errorf("getPort X-Forwarded-Port untrusted = %q; want 8080 from Host", got)
+	}
+}
+
+func TestGetPort_XRealPort_Trusted(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("X-Real-Port", "9090")
+	if got := getPort(r, true); got != "9090" {
+		t.Fatalf("getPort X-Real-Port trusted = %q; want 9090", got)
+	}
+}
+
+func TestGetPort_ForwardedHostPort_Trusted(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("X-Forwarded-Host", "public.example:9443")
+	if got := getPort(r, true); got != "9443" {
+		t.Fatalf("getPort X-Forwarded-Host port = %q; want 9443", got)
+	}
+}
+
+func TestConfiguredRequestPortSelectsHTTPAndHTTPSListeners(t *testing.T) {
+	for _, test := range []struct {
+		proto string
+		want  string
+	}{{proto: "http", want: "8080"}, {proto: "https", want: "8443"}} {
+		if got := configuredRequestPort("8080,8443", test.proto); got != test.want {
+			t.Errorf("configuredRequestPort(%q) = %q; want %q", test.proto, got, test.want)
+		}
 	}
 }
 
@@ -466,7 +512,10 @@ func TestGetURLVars_TorPriority0_ReturnsOnionProtoAndNoPort(t *testing.T) {
 }
 
 func TestGetURLVars_NoOnionAddress_FallsThrough(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	ConfigureURLResolver(config.DefaultConfig())
 	tr := NewTrustResolver(testTrustCfg(), "")
+	tr.SetURLConfig(config.DefaultConfig())
 	// OnionAddress is empty — normal resolution applies.
 
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -486,7 +535,10 @@ func TestGetURLVars_NoOnionAddress_FallsThrough(t *testing.T) {
 // --- BuildURL ---
 
 func TestBuildURL_NoPort_OmittedFromOutput(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	ConfigureURLResolver(config.DefaultConfig())
 	tr := NewTrustResolver(testTrustCfg(), "")
+	tr.SetURLConfig(config.DefaultConfig())
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "127.0.0.1:12345"
 	r.Host = "example.com"
@@ -499,6 +551,7 @@ func TestBuildURL_NoPort_OmittedFromOutput(t *testing.T) {
 }
 
 func TestBuildURL_WithPort_IncludedInOutput(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	tr := NewTrustResolver(testTrustCfg(), "")
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "127.0.0.1:12345"
@@ -515,15 +568,43 @@ func TestBuildURLBracketsIPv6Host(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
-	r.RemoteAddr = "203.0.113.8:12345"
-	r.Host = "[2001:4860:4860::8888]:8080"
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Host = "internal"
+	r.Header.Set("X-Forwarded-Host", "[2001:4860:4860::8888]:8080")
 
 	if got, want := BuildURL(r, tr, "/ip"), "http://[2001:4860:4860::8888]:8080/ip"; got != want {
 		t.Fatalf("BuildURL() = %q, want %q", got, want)
 	}
 }
 
+func TestBuildURLRejectsUnownedHostWhenDomainUnset(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	tr.SetURLConfig(config.DefaultConfig())
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "203.0.113.8:12345"
+	r.Host = "evil.example"
+
+	if got := BuildURL(r, tr, "/ip"); strings.Contains(got, "evil.example") {
+		t.Fatalf("BuildURL() = %q, must not trust an arbitrary request Host", got)
+	}
+}
+
+func TestBuildURLReturnsRelativePathWhenNoHostResolves(t *testing.T) {
+	resolver := &URLResolver{}
+	resolver.settings.Store(&urlResolverSettings{})
+	trust := &TrustResolver{urlResolver: resolver}
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "not-an-ip"
+	request.Host = ""
+
+	if got := BuildURL(request, trust, "/server/healthz"); got != "/server/healthz" {
+		t.Fatalf("BuildURL() = %q, want relative path", got)
+	}
+}
+
 func TestBuildURL_ConfiguredBaseURLPath(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
 	tr := NewTrustResolver(testTrustCfg(), "")
 	tr.SetBaseURLPath("/myproject/")
 	r := httptest.NewRequest(http.MethodGet, "/", nil)

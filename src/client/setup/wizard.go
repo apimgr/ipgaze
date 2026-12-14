@@ -19,6 +19,7 @@ import (
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 	"github.com/apimgr/ipgaze/src/common/theme"
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 )
 
 // ErrSetupCancelled is returned when the user aborts the setup wizard.
@@ -254,7 +255,7 @@ func (m *setupModel) focusInput(idx focusIndex) tea.Cmd {
 // probes the server's health endpoint, per AI.md PART 32 "CONNECTION TEST".
 func testConnection(url, token, lang string) tea.Cmd {
 	return func() tea.Msg {
-		apiClient := api.NewAPIClient(url, "", "ipgaze-cli/setup", lang)
+		apiClient := api.NewAPIClient(url, "", commonversion.UserAgent(), lang)
 		apiClient.SetTimeout(10 * time.Second)
 		discovery, err := apiClient.Autodiscover(context.Background())
 		if err != nil {
@@ -273,6 +274,7 @@ func testConnection(url, token, lang string) tea.Cmd {
 			return testResultMsg{err: err}
 		}
 		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", commonversion.UserAgent())
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -301,6 +303,7 @@ func testConnection(url, token, lang string) tea.Cmd {
 				return testResultMsg{err: reqErr}
 			}
 			checkReq.Header.Set("Authorization", "Bearer "+token)
+			checkReq.Header.Set("User-Agent", commonversion.UserAgent())
 			checkResp, checkErr := client.Do(checkReq)
 			if checkErr != nil {
 				return testResultMsg{err: checkErr}

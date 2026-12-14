@@ -348,7 +348,7 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 	}
 	footerText := string(footer)
 	applicationFooter := strings.Index(footerText, `<footer class="site-footer"`)
-	customFooter := strings.Index(footerText, `{{.FooterCustomHTML}}`)
+	customFooter := strings.Index(footerText, `{{with operatorHTML "footer"}}`)
 	if customFooter < applicationFooter || applicationFooter < 0 {
 		t.Error("custom footer content must render inside the application footer")
 	}

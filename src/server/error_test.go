@@ -113,13 +113,13 @@ func TestAppErrorServeHTTP_LogsClientErrorsWithContext(t *testing.T) {
 		return badRequest(fmt.Errorf("invalid email: private@example.test"))
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/contact", nil)
-	req.Header.Set("X-Request-ID", "request-123")
+	req.Header.Set("X-Request-ID", "550e8400-e29b-41d4-a716-446655440000")
 	rec := httptest.NewRecorder()
 	RequestIDMiddleware(handler).ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
 	}
-	for _, want := range []string{"WARN:", "request_id=request-123", "error_code=BAD_REQUEST", "http_status=400", "method=POST", "path=/api/v1/contact"} {
+	for _, want := range []string{"WARN:", "request_id=550e8400-e29b-41d4-a716-446655440000", "error_code=BAD_REQUEST", "http_status=400", "method=POST", "path=/api/v1/contact"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("warning log %q missing %q", output.String(), want)
 		}

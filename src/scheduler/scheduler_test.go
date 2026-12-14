@@ -707,6 +707,15 @@ func TestRunNow_TaskFails_InvokesOnFailure(t *testing.T) {
 	}
 }
 
+func TestTaskFailureSeverity(t *testing.T) {
+	if got := taskFailureSeverity("backup_daily"); got != "ERROR" {
+		t.Fatalf("backup failure severity = %q, want ERROR", got)
+	}
+	if got := taskFailureSeverity("database_check"); got != "ERROR" {
+		t.Fatalf("database failure severity = %q, want ERROR per PART 17", got)
+	}
+}
+
 func TestRunNow_TaskSucceeds_DoesNotInvokeOnFailure(t *testing.T) {
 	s := newTestScheduler(t)
 

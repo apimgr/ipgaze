@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
@@ -38,6 +39,14 @@ const (
 type DatabaseSourceURL struct {
 	ID  string
 	URL string
+}
+
+// DatabaseInfo contains public-safe metadata for one loaded GeoIP database.
+type DatabaseInfo struct {
+	File         string `json:"file"`
+	DatabaseType string `json:"database_type"`
+	BuildEpoch   uint   `json:"build_epoch"`
+	Size         int64  `json:"size"`
 }
 
 // DefaultDatabaseSourceURLs returns the built-in GeoIP dataset endpoints.
@@ -397,7 +406,12 @@ func (m *GeoIPManager) downloadFile(url, localPath string) (resultErr error) {
 	}()
 	// 5-minute timeout for large GeoIP database downloads (~50 MB each)
 	client := tor.NewHTTPClient(5 * time.Minute)
-	resp, err := client.Get(url)
+	request, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
+	resp, err := client.Do(request)
 	if err != nil {
 		return err
 	}
@@ -560,6 +574,31 @@ func (m *GeoIPManager) GetStatus() GeoIPStatus {
 	}
 }
 
+// GetDatabaseInfo returns metadata for valid database files without exposing
+// database contents or retaining additional readers.
+func (m *GeoIPManager) GetDatabaseInfo() []DatabaseInfo {
+	files := []string{m.asnFile, m.countryFile, m.cityV4File, m.cityV6File}
+	info := make([]DatabaseInfo, 0, len(files))
+	for _, path := range files {
+		reader, err := maxminddb.Open(path)
+		if err != nil {
+			continue
+		}
+		stat, statErr := os.Stat(path)
+		if statErr == nil {
+			metadata := reader.Metadata
+			info = append(info, DatabaseInfo{
+				File: filepath.Base(path), DatabaseType: metadata.DatabaseType,
+				BuildEpoch: metadata.BuildEpoch, Size: stat.Size(),
+			})
+		}
+		if err := reader.Close(); err != nil {
+			log.Printf("geoip: close metadata reader %s: %v", filepath.Base(path), err)
+		}
+	}
+	return info
+}
+
 // HealthChecks reports public-safe GeoIP dataset state keyed by stable names.
 // It only inspects file metadata; database parsing happens during load/update,
 // never while a health request is being served.
@@ -578,14 +617,18 @@ func (m *GeoIPManager) HealthChecks() map[string]string {
 		"geoip_city_ipv6": m.cityV6Loaded.Load(),
 	}
 	for key, file := range files {
+		databaseInfo, databaseErr := os.Stat(file)
+		stale := loaded[key] && databaseErr == nil && databaseInfo.Size() > 0 && !databaseMarkerIsFresh(databaseMarkerPath(file), updateInterval)
+		if stale {
+			sourcehealth.WarnOutdated(key)
+		}
 		if status, ok := sourcehealth.Status(key); ok {
 			results[key] = status
 			continue
 		}
-		databaseInfo, databaseErr := os.Stat(file)
 		if !loaded[key] || databaseErr != nil || databaseInfo.Size() == 0 {
 			results[key] = "degraded"
-		} else if !databaseMarkerIsFresh(databaseMarkerPath(file), updateInterval) {
+		} else if stale {
 			results[key] = "degraded"
 		} else {
 			results[key] = "ok"

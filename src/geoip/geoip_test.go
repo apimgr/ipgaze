@@ -2,11 +2,13 @@ package geoip
 
 import (
 	"bytes"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -341,6 +343,23 @@ func TestGetStatus_NilDBs(t *testing.T) {
 	}
 }
 
+func TestGetDatabaseInfoReportsOnlyValidDatabaseMetadata(t *testing.T) {
+	manager := NewGeoIPManager(t.TempDir())
+	writeFreshTestDatabases(t, manager)
+	if err := os.WriteFile(filepath.Join(manager.dataDir, "ignored.txt"), []byte("not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := manager.GetDatabaseInfo()
+	if len(info) != 4 {
+		t.Fatalf("database metadata count = %d, want 4: %+v", len(info), info)
+	}
+	for _, database := range info {
+		if database.DatabaseType == "" || database.Size <= 0 {
+			t.Errorf("incomplete database metadata: %+v", database)
+		}
+	}
+}
+
 func TestGetStatus_WithDBs(t *testing.T) {
 	m := NewGeoIPManager(t.TempDir())
 	m.cityV4DB = mustMMDBReader(t)
@@ -436,9 +455,18 @@ func TestHealthChecksReportsLoadedStaleAndMissingDatabases(t *testing.T) {
 	if err := os.Remove(m.cityV6File); err != nil {
 		t.Fatal(err)
 	}
+	var warning bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&warning, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
+	sourcehealth.MarkDegraded("geoip_asn")
+	t.Cleanup(func() { sourcehealth.Clear("geoip_asn") })
 	got := m.HealthChecks()
 	if got["geoip_asn"] != "degraded" || got["geoip_city_ipv6"] != "degraded" {
 		t.Fatalf("stale/missing health checks = %#v", got)
+	}
+	if !strings.Contains(warning.String(), "GeoIP database outdated") {
+		t.Fatalf("stale dataset warning missing after update failure: %s", warning.String())
 	}
 }
 

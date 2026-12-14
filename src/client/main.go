@@ -178,6 +178,7 @@ func exitCodeForError(err error) int {
 }
 
 func main() {
+	commonversion.Version = Version
 	// Get actual binary name for display.
 	binaryName := filepath.Base(os.Args[0])
 
@@ -354,7 +355,7 @@ func main() {
 	persistCLIFlags(cfg, flagServerURL, tokenFlag, configPath, lang)
 
 	// Build API client.
-	userAgent := fmt.Sprintf("%s-cli/%s", projectName, Version)
+	userAgent := commonversion.UserAgent()
 	client := api.NewAPIClient(serverURL, token, userAgent, lang)
 	client.SetTimeout(resolveTimeout(cfg))
 	ctx := context.Background()
@@ -555,7 +556,7 @@ func printVersionServerDetails(serverURL, lang string) {
 		return
 	}
 
-	userAgent := fmt.Sprintf("%s-cli/%s", projectName, Version)
+	userAgent := commonversion.UserAgent()
 	client := api.NewAPIClient(serverURL, "", userAgent, lang)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

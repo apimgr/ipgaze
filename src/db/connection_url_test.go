@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -75,6 +76,45 @@ func TestNewDB_SQLiteFileURL(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := os.Stat(filepath.Join(dbDir, "custom.db")); err != nil {
 		t.Errorf("SQLite file URL did not create requested database: %v", err)
+	}
+}
+
+func TestSQLiteFileURLAndAbsolutePathShareDatabase(t *testing.T) {
+	dbDir := t.TempDir()
+	path := filepath.Join(dbDir, "shared.db")
+	fileURL := (&url.URL{Scheme: "file", Path: path}).String()
+
+	fromURL, err := NewDB(&config.DatabaseConfig{Driver: "sqlite", URL: fileURL}, dbDir)
+	if err != nil {
+		t.Fatalf("NewDB(file URL): %v", err)
+	}
+	t.Cleanup(func() {
+		if err := fromURL.Close(); err != nil {
+			t.Errorf("close file URL database: %v", err)
+		}
+	})
+	if err := fromURL.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO owners(id) VALUES(?)`, "path-alias-probe")
+		return err
+	}); err != nil {
+		t.Fatalf("write through file URL: %v", err)
+	}
+
+	fromPath, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatalf("OpenSQLite(absolute path): %v", err)
+	}
+	t.Cleanup(func() {
+		if err := fromPath.Close(); err != nil {
+			t.Errorf("close absolute path database: %v", err)
+		}
+	})
+	var count int
+	if err := fromPath.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM owners WHERE id=?`, "path-alias-probe").Scan(&count); err != nil {
+		t.Fatalf("read through absolute path: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("absolute path saw %d rows from file URL, want 1", count)
 	}
 }
 

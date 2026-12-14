@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/go-chi/chi/v5"
 )
@@ -33,8 +35,11 @@ func TestMapTileProxyFetchesAndCachesConfiguredHostTiles(t *testing.T) {
 		if r.URL.Path != "/3/1/2.png" {
 			t.Errorf("tile path = %q, want /3/1/2.png", r.URL.Path)
 		}
-		if r.Header.Get("User-Agent") != "ipgaze map tile proxy" {
-			t.Errorf("User-Agent = %q, want identifying proxy agent", r.Header.Get("User-Agent"))
+		if want := commonversion.ServerUserAgent(); r.Header.Get("User-Agent") != want {
+			t.Errorf("User-Agent = %q, want %q", r.Header.Get("User-Agent"), want)
+		}
+		if got := r.Header.Get("X-Request-ID"); got != "request-id-123" {
+			t.Errorf("X-Request-ID = %q, want request-id-123", got)
 		}
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write([]byte("tile bytes"))
@@ -48,6 +53,7 @@ func TestMapTileProxyFetchesAndCachesConfiguredHostTiles(t *testing.T) {
 	srv := &Server{config: cfg, mapTileTransport: upstream.Client().Transport}
 	for range 2 {
 		request := httptest.NewRequest(http.MethodGet, "/server/maps/tiles/3/1/2", nil)
+		request.Header.Set("X-Request-ID", "request-id-123")
 		request = withTilePathParams(request, "3", "1", "2")
 		response := httptest.NewRecorder()
 		srv.mapTileHandler(response, request)
@@ -97,5 +103,58 @@ func TestMapTileProxyRequiresEnabledProxyConfig(t *testing.T) {
 	srv.mapTileHandler(response, httptest.NewRequest(http.MethodGet, "/server/maps/tiles/1/0/0", nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("disabled proxy route status = %d, want 404", response.Code)
+	}
+}
+
+func TestMapTileOutboundPolicyBlocksNonPublicDestinations(t *testing.T) {
+	for _, address := range []string{
+		"127.0.0.1",
+		"10.0.0.1",
+		"169.254.169.254",
+		"100.64.0.1",
+		"100.100.100.200",
+		"::1",
+		"fd00::1",
+		"fd00:ec2::254",
+	} {
+		t.Run(address, func(t *testing.T) {
+			if !isBlockedMapTileIP(net.ParseIP(address)) {
+				t.Fatalf("%s was not blocked", address)
+			}
+		})
+	}
+	if isBlockedMapTileIP(net.ParseIP("8.8.8.8")) {
+		t.Fatal("public address 8.8.8.8 was blocked")
+	}
+}
+
+func TestMapTileOutboundPolicyBlocksMetadataHostnames(t *testing.T) {
+	for _, hostname := range []string{
+		"metadata",
+		"metadata.google.internal",
+		"metadata.google",
+		"instance-data.ec2.internal",
+	} {
+		if !isMapTileMetadataHost(hostname) {
+			t.Errorf("metadata hostname %q was not blocked", hostname)
+		}
+	}
+	if isMapTileMetadataHost("tile.openstreetmap.org") {
+		t.Fatal("public tile hostname was blocked")
+	}
+}
+
+func TestMapTileProxyRejectsLoopbackWhenUsingProductionTransport(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ThirdParty.Maps.Enabled = true
+	cfg.ThirdParty.Maps.Proxy = true
+	cfg.ThirdParty.Maps.TileURL = "https://127.0.0.1/{z}/{x}/{y}.png"
+	srv := &Server{config: cfg}
+	request := httptest.NewRequest(http.MethodGet, "/server/maps/tiles/1/0/0", nil)
+	request = withTilePathParams(request, "1", "0", "0")
+	response := httptest.NewRecorder()
+	srv.mapTileHandler(response, request)
+	if response.Code != http.StatusBadGateway {
+		t.Fatalf("loopback tile status = %d, want 502", response.Code)
 	}
 }

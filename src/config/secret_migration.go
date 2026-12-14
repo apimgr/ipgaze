@@ -94,6 +94,18 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		}
 		return primary
 	}
+	migrateLegacyNotifications(combined)
+	migrateLegacyServerSections(combined, true)
+	migrateLegacyLogging(combined)
+	moveLegacyNode(combined, "server.ssl.letsencrypt.dns_credentials", "ssl.letsencrypt.dns_credentials")
+	moveLegacyNode(combined, "server.ssl.dns01.dns_credentials", "ssl.letsencrypt.dns_credentials")
+	for index := range sources {
+		migrateLegacyNotifications(sources[index].root)
+		migrateLegacyServerSections(sources[index].root, true)
+		migrateLegacyLogging(sources[index].root)
+		moveLegacyNode(sources[index].root, "server.ssl.letsencrypt.dns_credentials", "ssl.letsencrypt.dns_credentials")
+		moveLegacyNode(sources[index].root, "server.ssl.dns01.dns_credentials", "ssl.letsencrypt.dns_credentials")
+	}
 	legacyDNS, legacyErr := prepareLegacyDNSCredentials(combined)
 	if legacyErr != nil {
 		configurationMigrationDegraded.Store(true)
@@ -177,7 +189,7 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 			log.Printf("config: secret migration skipped: decode encrypted DNS credentials")
 			return primary
 		}
-		setConfigNode(secretRoot, "server.ssl.letsencrypt.dns_credentials", dnsDoc.Content[0])
+		setConfigNode(secretRoot, "ssl.letsencrypt.dns_credentials", dnsDoc.Content[0])
 	}
 	encodedSecrets, err := syncYAMLNodeBytes(secretBytes, originalSecretRoot, secretRoot, "")
 	if err != nil {
@@ -203,12 +215,19 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	updates := make([]sourceUpdate, 0, len(sources))
 	var newPrimary []byte
 	for _, source := range sources {
-		for _, providerPath := range []string{"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider"} {
-			moveLegacyNode(source.root, providerPath, "server.ssl.letsencrypt.dns_provider")
+		for _, providerPath := range []string{
+			"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider",
+			"ssl.dns01.provider", "ssl.letsencrypt.provider",
+		} {
+			moveLegacyNode(source.root, providerPath, "ssl.letsencrypt.dns_provider")
 		}
 		removeConfigSecrets(source.root, "")
-		removeLegacyNode(source.root, "server.ssl.dns01.credentials_encrypted")
-		removeLegacyNode(source.root, "server.ssl.letsencrypt.credentials_encrypted")
+		for _, credentialsPath := range []string{
+			"server.ssl.dns01.credentials_encrypted", "server.ssl.letsencrypt.credentials_encrypted",
+			"ssl.dns01.credentials_encrypted", "ssl.letsencrypt.credentials_encrypted",
+		} {
+			removeLegacyNode(source.root, credentialsPath)
+		}
 		if yamlNodesEqual(source.original, source.root) {
 			continue
 		}
@@ -276,6 +295,8 @@ func hasLegacyDNSMigrationValue(root *yaml.Node) bool {
 	for _, path := range []string{
 		"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider",
 		"server.ssl.dns01.credentials_encrypted", "server.ssl.letsencrypt.credentials_encrypted",
+		"ssl.dns01.provider", "ssl.letsencrypt.provider",
+		"ssl.dns01.credentials_encrypted", "ssl.letsencrypt.credentials_encrypted",
 	} {
 		if findConfigNode(root, path) != nil {
 			return true
@@ -325,10 +346,14 @@ func preserveLegacyDNSBackup(path string, primary []byte) {
 }
 
 func prepareLegacyDNSCredentials(root *yaml.Node) (bool, error) {
-	for _, providerPath := range []string{"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider"} {
+	moveLegacyNode(root, "server.ssl.letsencrypt.dns_provider", "ssl.letsencrypt.dns_provider")
+	for _, providerPath := range []string{
+		"server.ssl.dns01.provider", "server.ssl.letsencrypt.provider",
+		"ssl.dns01.provider", "ssl.letsencrypt.provider",
+	} {
 		if provider := findConfigNode(root, providerPath); provider != nil {
-			if findConfigNode(root, "server.ssl.letsencrypt.dns_provider") == nil {
-				setConfigNode(root, "server.ssl.letsencrypt.dns_provider", cloneYAMLNode(provider))
+			if findConfigNode(root, "ssl.letsencrypt.dns_provider") == nil {
+				setConfigNode(root, "ssl.letsencrypt.dns_provider", cloneYAMLNode(provider))
 			}
 			removeLegacyNode(root, providerPath)
 		}
@@ -337,6 +362,8 @@ func prepareLegacyDNSCredentials(root *yaml.Node) (bool, error) {
 	for _, credentialsPath := range []string{
 		"server.ssl.dns01.credentials_encrypted",
 		"server.ssl.letsencrypt.credentials_encrypted",
+		"ssl.dns01.credentials_encrypted",
+		"ssl.letsencrypt.credentials_encrypted",
 	} {
 		if value := findConfigNode(root, credentialsPath); value != nil {
 			if encrypted != nil {
@@ -352,10 +379,10 @@ func prepareLegacyDNSCredentials(root *yaml.Node) (bool, error) {
 	if encrypted.Kind != yaml.ScalarNode || encrypted.Tag != "!!str" || encrypted.Value == "" {
 		return false, fmt.Errorf("legacy DNS credential ciphertext is malformed")
 	}
-	if strings.TrimSpace(nodeString(findConfigNode(root, "server.ssl.letsencrypt.dns_provider"))) == "" {
+	if strings.TrimSpace(nodeString(findConfigNode(root, "ssl.letsencrypt.dns_provider"))) == "" {
 		return false, fmt.Errorf("legacy DNS credentials have no provider")
 	}
-	credentialsPath := "server.ssl.letsencrypt.dns_credentials"
+	credentialsPath := "ssl.letsencrypt.dns_credentials"
 	credentials := findConfigNode(root, credentialsPath)
 	if credentials == nil {
 		credentials = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}

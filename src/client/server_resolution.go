@@ -13,6 +13,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/client/api"
 	"github.com/apimgr/ipgaze/src/client/setup"
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 )
 
 type serverCandidate struct {
@@ -138,7 +139,7 @@ func checkServerCandidate(ctx context.Context, candidate serverCandidate, timeou
 	if !validServerCandidateURL(candidate.url) {
 		return fmt.Errorf("invalid server URL")
 	}
-	client := api.NewAPIClient(candidate.url, "", fmt.Sprintf("%s-cli/%s", projectName, Version), "")
+	client := api.NewAPIClient(candidate.url, "", commonversion.UserAgent(), "")
 	if duration, err := time.ParseDuration(timeout); err == nil {
 		client.SetTimeout(duration)
 	}

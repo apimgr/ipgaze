@@ -125,9 +125,24 @@ func (s *Server) torControlRouteDefinitions() []swagger.Route {
 		routes = append(routes, swagger.Route{
 			Method: definition.method, Path: definition.path, OperationID: definition.operationID,
 			Auth: "none", Listed: false, Internal: true, Handler: handler.ServeHTTP,
+			MountedWhen: "tor.enabled && tor binary available",
 		})
 	}
 	return routes
+}
+
+func torControlRouteHandler(route swagger.Route) http.Handler {
+	if route.Method != http.MethodGet {
+		return route.Handler
+	}
+	headHandler := headOnlyHandler(route.Handler)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			headHandler.ServeHTTP(w, r)
+			return
+		}
+		route.Handler.ServeHTTP(w, r)
+	})
 }
 
 // torControlEndpoint applies the loopback gate and the method check shared by

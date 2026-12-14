@@ -149,38 +149,74 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
 - Pass 2: the testable stale-PID helper silently discarded PID-read errors.
   It now returns wrapped errors, and its callers in regression coverage assert
   the result.
-
-## Remaining work
-
-- Finish the remaining PART 12 configuration categories and full key matrix
-  comparison; tracked in `TODO.AI.md`.
-- Finish the line-by-line PARTS 6–15 behavior comparison; tracked in
-  `TODO.AI.md`.
-- PART 10: PostgreSQL, MySQL/MariaDB, and MSSQL support is being implemented
-  across config and secrets, connection/TLS setup, dialect SQL and schema,
-  application queries, local mirror/recovery, and remote backup seeding.
-  Confirmed portability gaps addressed so far include SQL Server identity
-  seeding and filtered indexes, MySQL generated-column index equivalents,
-  portable CAPTCHA expiry and single-use handling, bounded deletes, and
-  mirror/cache backup paths. The complete app-SQL and driver integration pass
-  is still open in `TODO.AI.md`; no validation has been run by this subagent.
+- PART 8: the Windows `--daemon` warning gave a different service command than
+  AI.md. It now directs operators to `--service --install`, which enables and
+  starts the Windows service.
+- PART 10: SQL Server did not support the SQLite `SUBSTR` and `LENGTH` calls in
+  request-stat and owner queries, and interrupted-task recovery used
+  `locked_by IS ?`. The dialect mapper now translates the string functions and
+  recovery selects portable `IS NULL` or equality predicates, with regression
+  coverage.
+- PART 12: contact webhook User-Agent values included the app URL. Dispatch now
+  supplies the canonical `ipgaze/{version}` server User-Agent internally, and
+  its handler regression checks the received header. The Telegram adapter now
+  preserves its configured Bot API URL and POSTs the URL-encoded message as
+  the `text` query parameter.
+- PART 14: consented preference-import HEAD requests could set preference
+  cookies. Both browser and API imports now retain GET response metadata while
+  suppressing cookie writes for HEAD, with route regression coverage.
+- PART 15: the server banner used the shared client's legacy formatter and
+  omitted effective identity, global listener addresses, and required line
+  ordering. A dedicated server banner now renders the resolved startup values,
+  places first-start tokens in the banner and small layout, and keeps the
+  startup timestamp last. The clearnet URL port wording conflict remains in
+  `/root/Projects/github/apimgr/TODO.API.md`.
+- Pass 1: backup directory writability probing used a predictable timestamp
+  path with `os.Create`, allowing a pre-created symlink at that path to redirect
+  the probe. It now uses `os.CreateTemp` and reports probe cleanup failures;
+  regression coverage checks that no probe file remains.
+- PART 13: the health snapshot could stay stale after unregistering a dataset,
+  cache readiness did not exercise SET/GET/value comparison/DELETE, and the
+  frontend omitted required localized health context. The health lifecycle,
+  cache probe, translations, and page tests now cover these cases.
+- PART 14: checked-in OpenAPI and GraphQL snapshots could drift from runtime
+  routes and schema. The API generator, deterministic drift gate, embedded
+  snapshots, and provider CI hooks now enforce parity. Swagger now uses shared
+  theme tokens, and GraphQL errors include the required extensions.
+- PART 14: public version caching compared a hard-coded `v1` path, and internal
+  Tor status GET lacked HEAD. Cache policy now follows the configured API
+  prefix; the internal Tor status route supports metadata-matching, bodyless
+  HEAD while retaining its loopback-only gate.
+- PART 15: debug mode used the wrong banner icon. It now uses the required bug
+  icon with regression coverage.
+- Docker build: the API snapshot check reads project identifiers from
+  `IDEA.md`, but `.dockerignore` excluded it. The builder context now retains
+  `IDEA.md`; the final runtime stage still copies only its required files.
+  Docker health checks use exec form, and the development builder uses
+  `WORKDIR` for the Delve build.
 
 ## Verification
 
-- Full project gate: `make test` passed in the maintained Go container,
-  including vet, staticcheck, govulncheck, shell checks, coverage tests, and
-  Docker smoke tests; coverage was 63.6% (minimum 60%).
-- Multi-platform build: `make build DOCKER_TIMEOUT=1800` passed for local,
-  Linux, macOS, Windows, and FreeBSD server and CLI targets.
-- Focused follow-up: `go test -p 1 ./src/config ./src/netutil ./src/server/...`
-  passed after the final config-validator edit.
-- Final focused follow-up: `go test -p 1 ./src/run ./src/netutil ./src/server/...`
-  passed after cache fallback reporting and `robots.txt` prefix handling.
-- Latest focused follow-up: `go test -p 1 ./src/config ./src/run ./src/netutil ./src/server/...`
-  passed after base URL normalization was added.
-- Latest frontend follow-up: `go test -p 1 ./src/server/... -count=1` passed
-  after the shell, homepage lookup control, and tracking fallback corrections.
-- `golangci-lint run` passed with 0 issues.
-- `git diff --check` passed.
-- Verification results for the current combined changes are recorded after
-  the final primary-session validation passes.
+- `make test DOCKER_TIMEOUT=1800` passed: API snapshot drift, vet, staticcheck,
+  govulncheck, shell checks, all Go tests, coverage (64.6%), and Docker smoke
+  tests through Tor/I2P health checks. Optional remote database URLs were
+  explicitly empty for this standard gate.
+- Focused HEAD tests passed for registered GET routes and for exact
+  Content-Length parity on the `ifconfig.me` JSON route with fixed request
+  metadata. The `/` route remains a valid HTML page and passed route checks.
+- `make build DOCKER_TIMEOUT=1800` passed local, Linux, macOS, Windows, and
+  FreeBSD server and CLI targets.
+- `make docker DOCKER_TIMEOUT=1800` passed, including production image build
+  and image health smoke checks. The development image also built successfully;
+  its task-created image tag was removed afterward.
+- `golangci-lint run` passed with 0 issues; gofmt reported no changes. Hadolint
+  passed with the rolling base/package rules required by AI.md exempted from
+  its warning threshold.
+- All six GitHub workflows passed `act --list`; all 19 GitHub, Gitea, Forgejo,
+  and GitLab YAML CI files parsed successfully. GitLab release builds pass
+  `-buildvcs=false` inline.
+- Separately, `go test ./src/db` passed with disposable PostgreSQL 17, MySQL
+  8.4, and SQL Server 2022 instances, exercising each remote schema and
+  mirrored owner insert/read/delete path.
+- `git diff --check` passed. The unresolved, unbounded HTTP RFC scope in AI.md
+  is recorded in `/root/Projects/github/apimgr/TODO.API.md`.

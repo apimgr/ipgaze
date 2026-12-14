@@ -124,7 +124,12 @@
       "value": "Value",
       "no_results": "No results",
       "no_results_description": "There is nothing to display.",
-      "informational_banner": "Informational site banner."
+      "informational_banner": "Informational site banner.",
+      "lead_matrix": "Every component state appears in dark and light themes, in both left-to-right and right-to-left text.",
+      "variant_dark_ltr": "Dark theme · left to right",
+      "variant_dark_rtl": "Dark theme · right to left",
+      "variant_light_ltr": "Light theme · left to right",
+      "variant_light_rtl": "Light theme · right to left"
     }
   },
   "meta": {
@@ -202,7 +207,9 @@
     "close_notification": "Close notification",
     "running": "Running…",
     "boot_recovery_title": "Page recovery failed",
-    "boot_recovery_message": "The page did not finish loading after browser caches were cleared. Close other tabs for this site, then reload the page."
+    "boot_recovery_message": "The page did not finish loading after browser caches were cleared. Close other tabs for this site, then reload the page.",
+    "method": "Method",
+    "path": "Path"
   },
   "theme": {
     "light": "Light",
@@ -264,6 +271,12 @@
     "title": "System Status",
     "all_operational": "All systems operational",
     "degraded": "Degraded",
+    "degraded_reasons": {
+      "server_token_invalid": "The operator token is invalid.",
+      "secrets_unreadable": "The secrets file cannot be read.",
+      "config_conflict": "Conflicting legacy configuration aliases were preserved for operator review."
+    },
+    "degraded_reasons_title": "Degraded reasons",
     "unhealthy": "Unhealthy",
     "healthy": "Healthy",
     "version": "Version",
@@ -294,6 +307,13 @@
     "remote": "Remote",
     "check": {
       "unknown": "Check: {key}"
+    },
+    "section": {
+      "version": "Version and build information",
+      "runtime": "Runtime",
+      "features": "Features",
+      "checks": "Component Status",
+      "stats": "Server Statistics"
     }
   },
   "status_values": {
@@ -324,7 +344,8 @@
     "github": "GitHub",
     "form_heading": "Report details",
     "report_received": "Security report received",
-    "report_received_body": "We received your report. Check your email for the status link and confirmation.",
+    "report_received_body": "We received your report. Your tracking ID is {tracking_id}.",
+    "report_received_ack_body": "We received your report. Your tracking ID is {tracking_id}. A confirmation email is on its way.",
     "submit_error": "We could not submit the form. Check the required fields and captcha, then try again.",
     "tracking_id": "Tracking ID",
     "security_report_intro": "Submit a security report about the official IPGaze service. Please do not include credentials or data belonging to other people.",
@@ -389,6 +410,11 @@
     "request_opt_out": "Opt out",
     "review_report": "Review report",
     "choose_type": "Choose a report type",
+    "security_issues_title": "Security Issues",
+    "abuse_reports_title": "Abuse Reports",
+    "abuse_notice_pre": "To report abusive content or a terms violation, choose the type",
+    "abuse_notice_dmca": "To send a DMCA notice, choose the type",
+    "abuse_notice_email": "or email",
     "action_abuse": "Report abuse",
     "action_dmca": "Send a DMCA notice",
     "action_privacy": "Make a privacy request",
@@ -433,6 +459,9 @@
     "troubleshooting_route_body": "Check the path and use a supported endpoint such as /ip, /json, /country, or /{ip}."
   },
   "privacy": {
+    "retention": {
+      "period": "Resources you create are kept until they expire or you delete them with your owner token. Preferences are stored only in cookies in your browser. Operational logs are kept for up to 30 days. Anonymized analytics data may be retained for up to 12 months."
+    },
     "consent": {
       "message": "In accordance with EU GDPR law, this message is displayed.",
       "policy_label": "Privacy Policy",
@@ -441,6 +470,8 @@
       "preferences": "Manage preferences"
     },
     "title": "Privacy Policy",
+    "signal_gpc_received": "Your Global Privacy Control signal was received and honored. We will not sell or share your personal information, and non-essential cookies, personalization, and behavioral analytics are disabled.",
+    "signal_dnt_received": "Your Do Not Track signal was received and honored for this request. Non-essential cookies and behavioral analytics are disabled. This signal does not change your CCPA sale or sharing opt-out.",
     "last_updated": "Last updated:",
     "summary": "Summary",
     "data_stored": "Your data is stored on our servers",
@@ -452,6 +483,13 @@
     "preference_cookies": "Preference cookies",
     "analytics_cookies": "Analytics cookies",
     "no_analytics": "We do not use analytics tracking on this site.",
+    "cookies": {
+      "essential": "Required for the site to function. Includes the owner cookie, security tokens (CSRF), and the consent cookie itself.",
+      "preferences": "Remember your settings such as theme, language, and interface preferences.",
+      "analytics": "Help us understand how visitors use the site. Analytics data is anonymized.",
+      "analytics_suffix_not_sold": "They are never sold.",
+      "analytics_suffix_sold": "They may be shared with third parties."
+    },
     "uses_analytics": "We use {provider} for analytics.",
     "manage_cookies": "Manage cookie preferences",
     "data_we_collect": "Data we collect",
@@ -476,6 +514,7 @@
     "contact_us": "Contact us",
     "privacy_inquiries": "For privacy-related inquiries, please contact us.",
     "ccpa_title": "California Privacy Rights (CCPA)",
+    "ccpa_never_sell": "We do not sell your personal information.",
     "ccpa_do_not_sell": "Do not sell my personal information",
     "ccpa_opted_out": "You have opted out of data selling.",
     "ccpa_opt_back_in": "Opt back in",
@@ -546,7 +585,8 @@
     "report_status_help": "This page shows report status only. Use the one-time link from your acknowledgment email to check for updates.",
     "acknowledgments_title": "Security acknowledgments",
     "researchers": "Researchers",
-    "no_researchers": "No researchers have been listed yet. Credits are published only with the researcher’s consent.",
+    "no_researchers": "Credits are published only with the researcher’s consent.",
+    "no_researchers_title": "No researchers listed yet",
     "status_received": "Received",
     "status_triaged": "Triaged",
     "status_confirmed": "Confirmed",
@@ -564,7 +604,8 @@
     "report_email_subject": "Security report received {tracking_id}",
     "report_email_body": "We received your security report. Tracking ID: {tracking_id}\nStatus: {status_url}",
     "report_notification_subject": "Encrypted security report {tracking_id}",
-    "report_notification_body": "The AES-256-GCM encrypted security report is attached. Decrypt it with security.encryption_key."
+    "report_notification_body": "The AES-256-GCM encrypted security report is attached. Decrypt it with security.encryption_key.",
+    "acknowledgments_lead": "Security researchers who have contributed to IPGaze."
   },
   "cookie_consent": {
     "message": "In accordance with EU GDPR law, this message is displayed.",
@@ -677,7 +718,8 @@
     "tokens_forget": "Forget saved token",
     "tokens_created_linked": "Your token:",
     "tokens_created_primary": "Your token:",
-    "tokens_no_linked": "No linked tokens yet. Create one per app, for example your MCP client.",
+    "tokens_no_linked": "Create one per app, for example your MCP client.",
+    "tokens_no_linked_title": "No linked tokens",
     "tokens_created_at": "Created",
     "tokens_last_used": "Last used",
     "tokens_expires": "Expires",
@@ -877,8 +919,8 @@
     "reload": "Reload Config"
   },
   "cli": {
-    "server_help_extra": "Additional server flag:\n  --i2p                            Enable the I2P eepsite (default on in containers)\n\nExit codes (>2): 65 invalid data; 70 software error; 71 system error; 73 cannot create output; 74 I/O error; 75 temporary failure; 77 permission denied; 78 configuration error.",
-    "main_help": "{binary} {version} - IP address lookup service with GeoIP information\n\nUsage:\n  {binary} [flags]\n\nInformation:\n  -h, --help                        Show help (--help for any command shows its help)\n  -v, --version                     Show version\n      --status                      Show server status and health\n\nShell Integration:\n      --shell completions [SHELL]   Print shell completions\n      --shell init [SHELL]          Print shell init command\n      --shell --help                Show shell help\n\nServer Configuration:\n      --mode {production|development|debug}  Application mode (default: production)\n      --config DIR                  Config directory\n      --data DIR                    Data directory\n      --cache DIR                   Cache directory\n      --log DIR                     Log directory\n      --backup DIR                  Backup directory\n      --include-ssl                 Include SSL/TLS keys in backup (default: excluded)\n      --include-data                Include full data dir in backup (default: excluded)\n      --pid FILE                    PID file path\n      --address ADDR                Listen address (default: [::], dual-stack; 0.0.0.0 if the machine has no IPv6)\n      --port PORT                   Listen port (default: random 64xxx, 80 in container)\n      --baseurl PATH                URL path prefix (default: /)\n      --daemon                      Run as daemon (detach from terminal)\n      --debug                       Enable debug mode\n      --color {auto|on|off}         Color output (default: auto)\n      --lang CODE                   Language for output (default: auto; supported: {locales})\n\nService Management:\n      --service CMD                 Service management (--service --help for details)\n      --maintenance CMD             Maintenance operations (--maintenance --help for details)\n      --update [CMD]                Check/perform updates (--update --help for details)\n\nDetailed help:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
+    "server_help_extra": "Exit codes (>2): 65 invalid data; 69 service unavailable; 74 I/O error; 75 temporary failure; 77 permission denied; 78 configuration error.",
+    "main_help": "{binary} {version} - IP address lookup service with GeoIP information\n\nUsage:\n  {binary} [flags]\n\nInformation:\n  -h, --help                        Show help (--help for any command shows its help)\n  -v, --version                     Show version\n      --status                      Show server status and health\n\nShell Integration:\n      --shell completions [SHELL]   Print shell completions\n      --shell init [SHELL]          Print shell init command\n      --shell --help                Show shell help\n\nServer Configuration:\n      --mode {production|development|debug}  Application mode (default: production)\n      --config DIR                  Config directory\n      --data DIR                    Data directory\n      --cache DIR                   Cache directory\n      --log DIR                     Log directory\n      --backup DIR                  Backup directory\n      --pid FILE                    PID file path\n      --address ADDR                Listen address (default: [::], dual-stack; 0.0.0.0 if the machine has no IPv6)\n      --port PORT                   Listen port (default: random 64xxx, 80 in container)\n      --baseurl PATH                URL path prefix (default: /)\n      --daemon                      Run as daemon (detach from terminal)\n      --debug                       Enable debug mode\n      --color {auto|on|off}         Color output (default: auto)\n      --lang CODE                   Language for output (default: auto; supported: {locales})\n\nService Management:\n      --service CMD                 Service management (--service --help for details)\n      --maintenance CMD             Maintenance operations (--maintenance --help for details)\n      --update [CMD]                Check/perform updates (--update --help for details)\n\nDetailed help:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "Usage: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "Unknown scheduler command: {command}",
     "scheduler_auth": "Authorization required: run as root/administrator, or provide a valid operator token.",
@@ -915,13 +957,13 @@
     "requires_privileges": "This operation requires elevated privileges: {action}",
     "escalate_prompt": "Please re-run with sudo or as root.",
     "daemon_started": "Daemon started with PID {pid}",
-    "running_in_mode_label": "Running in mode",
+    "running_in_mode_label": "mode",
     "banner_onion_label": "Tor",
     "banner_i2p_label": "I2P",
-    "banner_smtp_label": "SMTP",
-    "banner_listening_label": "Listening on",
-    "banner_started_label": "Server started on",
-    "banner_admin_token_label": "Admin token (shown once)",
+    "banner_smtp_label": "smtp",
+    "banner_listening_label": "listening on",
+    "banner_started_label": "started on",
+    "banner_admin_token_label": "token",
     "listening_on": "Listening on {proto}://{fqdn}:{port}",
     "version_info": "Version: {version} ({commit}), built {date}",
     "help_flag": "Show this help message",
@@ -965,8 +1007,8 @@
     "scheduler_col_details": "Details",
     "error_invalid_command": "Invalid command line: {error}",
     "usage_hint": "Run {binary} --help for usage.",
-    "error_load_configuration": "Unable to load configuration: {error}",
-    "error_runtime": "ipgaze failed: {error}",
+    "error_load_configuration": "{binary}: unable to load configuration: {error}",
+    "error_runtime": "{binary} failed: {error}",
     "status_port_missing": "No server port is configured for the health check.",
     "status_failed": "Health check failed: {error}",
     "status_ok": "OK",
@@ -1168,7 +1210,7 @@
     "shell_help": "Shell integration commands:\n\n  completions [SHELL]   Print shell completion script\n                        Supported: bash, zsh, fish, powershell, pwsh\n                        sh, dash and ksh have no programmable completion\n\n  init [SHELL]          Print shell init command for eval\n\nUsage:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} has no programmable completion, nothing to load",
     "shell_unknown": "Unknown shell: {shell}. Supported: bash, zsh, fish, powershell, pwsh",
-    "maintenance_help": "Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor\n\nBackup:\n  --maintenance backup [file]     Create a backup archive\n  --maintenance backup test       Verify the archive and backed-up PGP key\n      --include-ssl                Include SSL/TLS private keys (default: excluded)\n      --include-data               Include the full data directory (default: excluded)\n\n  Default contents: server.yml, server.db, template/, and theme/.\n  Examples: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\nRestore:\n  --maintenance restore <file>    Restore from a backup archive\n  Partial archives leave excluded SSL keys and data untouched.\n  The service must be stopped before restore. The CLI does not manage it; after success, run the displayed start command.\n\nSecurity reports:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  Report bodies are never displayed by list or show. Changes require operator authorization.\n\nEmail:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Send a test email or preview and validate configured templates. Authorization required.",
+    "maintenance_help": "Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor\n\nBackup:\n  --maintenance backup [file] [--include-ssl] [--include-data]     Create a backup archive\n  --maintenance backup test       Verify the archive and backed-up PGP key\n      --include-ssl                Include SSL/TLS private keys (default: excluded)\n      --include-data               Include the full data directory (default: excluded)\n\n  Default contents: server.yml, server.db, template/, and theme/.\n  Examples: {binary} --maintenance backup; {binary} --maintenance backup --include-ssl\n\nRestore:\n  --maintenance restore <file>    Restore from a backup archive\n  Partial archives leave excluded SSL keys and data untouched.\n  The service must be stopped before restore. The CLI does not manage it; after success, run the displayed start command.\n\nSecurity reports:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  Report bodies are never displayed by list or show. Changes require operator authorization.\n\nEmail:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  Send a test email or preview and validate configured templates. Authorization required.",
     "maintenance_unknown": "Unknown maintenance command: {command}",
     "maintenance_available": "Available commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor",
     "backup_check_archive_exists": "Archive exists",
@@ -1198,7 +1240,9 @@
     "boolean_true": "true",
     "boolean_false": "false",
     "email_template_validation_failed": "Email template validation failed: {error}",
-    "i2p_provider_missing": "No I2P provider found; cannot {action} the address."
+    "i2p_provider_missing": "No I2P provider found; cannot {action} the address.",
+    "banner_running_as_label": "running as",
+    "banner_shown_once": "shown once"
   },
   "accessibility": {
     "skip_to_content": "Skip to content",
@@ -1291,8 +1335,8 @@
     "mcp_401_fix": "Provide a valid owner, linked, or operator Bearer token. The response includes WWW-Authenticate: Bearer.",
     "mcp_403_cause": "Invalid Origin or insufficient token scope",
     "mcp_403_fix": "Connect from an allowed origin and use a token with the required scope.",
-    "mcp_404_cause": "MCP endpoint route was not found",
-    "mcp_404_fix": "MCP is always available; check that the endpoint path is correct and reachable.",
+    "mcp_404_cause": "Unknown JSON-RPC method (-32601)",
+    "mcp_404_fix": "Call a method listed by the server.",
     "mcp_405_cause": "GET or DELETE used on the MCP endpoint",
     "mcp_405_fix": "Use POST for MCP requests.",
     "mcp_project_tools": "IPGaze tools"
@@ -1350,8 +1394,6 @@
     "version_build_heading": "Version and build information",
     "geoip_always_active": "GeoIP is always active",
     "degraded_performance": "Degraded Performance",
-    "reason_server_token_invalid": "The operator token is invalid.",
-    "reason_secrets_unreadable": "The secrets file cannot be read.",
     "restart_required": "Restart Required",
     "maintenance": "Maintenance in Progress",
     "maintenance_label": "Maintenance",
@@ -2107,7 +2149,9 @@
       "title": "IPGaze API - Swagger UI",
       "lead": "Explore and try the REST API.",
       "javascript_required": "The interactive explorer needs JavaScript. Read the OpenAPI document:",
-      "openapi_json": "OpenAPI JSON"
+      "openapi_json": "OpenAPI JSON",
+      "operations": "Available operations",
+      "no_operations": "No API operations are currently documented."
     }
   },
   "graphql": {
@@ -2339,5 +2383,10 @@
     "yes": "Yes",
     "no": "No",
     "continue": "Continue"
+  },
+  "format": {
+    "date": "01/02/2006",
+    "time": "3:04 PM",
+    "datetime": "January 02, 2006 at 15:04:05 MST"
   }
 }

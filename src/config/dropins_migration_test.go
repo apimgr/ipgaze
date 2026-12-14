@@ -65,7 +65,7 @@ func TestLoadDoesNotSplitServerConfigOrCreateDropInDirectory(t *testing.T) {
 	t.Cleanup(resetGlobals)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	original := []byte("server:\n  port: \"8088\"\n  branding:\n    title: Inline title\n")
+	original := []byte("server:\n  port: \"8088\"\nbranding:\n  title: Inline title\n")
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestLoadMigratesLegacyKeysInDropInsInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"# keep this header", "title: Drop-in title # retain this note", "enabled: true   # retain spacing", "# keep this footer"} {
+	for _, want := range []string{"# keep this header", "title: Drop-in title # retain this note", "enabled: true # retain spacing", "# keep this footer"} {
 		if !strings.Contains(string(migrated), want) {
 			t.Errorf("migrated drop-in missing preserved text %q: %s", want, migrated)
 		}
@@ -269,7 +269,11 @@ func TestParseMergedConfigReadsLegacyEncryptionKeyFromSecrets(t *testing.T) {
 
 func TestParseMergedConfigPreservesConflictingReadOnlyDNSProviderAliases(t *testing.T) {
 	configurationMigrationDegraded.Store(false)
-	t.Cleanup(func() { configurationMigrationDegraded.Store(false) })
+	configurationAliasConflict.Store(false)
+	t.Cleanup(func() {
+		configurationMigrationDegraded.Store(false)
+		configurationAliasConflict.Store(false)
+	})
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
 	base := []byte("server: {}\n")
@@ -326,14 +330,14 @@ func TestSetBooleanConfigValueUpdatesSupplyingFileAndKeepsComments(t *testing.T)
 	if _, err := LoadConfigFromFile(path); err != nil {
 		t.Fatalf("load configuration: %v", err)
 	}
-	if err := SetBooleanConfigValue(dir, "server.i2p.enabled", true); err != nil {
+	if err := SetBooleanConfigValue(dir, "i2p.enabled", true); err != nil {
 		t.Fatalf("update supplying file: %v", err)
 	}
 	gotDropIn, err := os.ReadFile(dropInPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantDropIn := "# keep this header\nserver:\n  i2p:\n    enabled: true   # operator note\n  port: '8080' # retain quote and spacing\n# keep this footer\n"
+	wantDropIn := "# keep this header\nserver:\n  port: '8080' # retain quote and spacing\ni2p:\n  enabled: true # operator note\n# keep this footer\n"
 	if string(gotDropIn) != wantDropIn {
 		t.Fatalf("updated drop-in changed unrelated bytes:\n got: %q\nwant: %q", gotDropIn, wantDropIn)
 	}
@@ -454,7 +458,7 @@ func TestMigrateLegacySecretsPreservesUnchangedYAMLBytes(t *testing.T) {
 func TestMigrateConfiguredSecretsPreservesUnchangedFilesAndBackups(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "server.yml")
-	primary := []byte("# primary header\nserver:\n  port: \"8080\"   # keep spacing\n  token: operator-token # move this value\n# primary footer\n")
+	primary := []byte("# primary header\nserver:\n  port: \"8080\"   # keep spacing\n  token: adm_12345678901234567890123456789012 # move this value\n# primary footer\n")
 	if err := os.WriteFile(configPath, primary, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +473,7 @@ func TestMigrateConfiguredSecretsPreservesUnchangedFilesAndBackups(t *testing.T)
 	}
 	_ = migrateConfiguredSecrets(configPath, primary)
 	wantPrimary := "# primary header\nserver:\n  port: \"8080\"   # keep spacing\n# primary footer\n"
-	wantDropin := "# drop-in header\nserver:\n  branding:\n    title: 'custom title'  # keep quote and spaces\n# drop-in footer\n"
+	wantDropin := "# drop-in header\nbranding:\n  title: 'custom title' # keep quote and spaces\n# drop-in footer\n"
 	for path, want := range map[string]string{configPath: wantPrimary, dropinPath: wantDropin} {
 		got, err := os.ReadFile(path)
 		if err != nil {
@@ -494,7 +498,7 @@ func TestMigrateConfiguredSecretsPreservesUnchangedFilesAndBackups(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"operator-token", "mail-password"} {
+	for _, secret := range []string{"adm_12345678901234567890123456789012", "mail-password"} {
 		if !strings.Contains(string(secrets), secret) {
 			t.Errorf("secrets.yml missing migrated value %q", secret)
 		}

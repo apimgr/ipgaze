@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
@@ -114,14 +116,31 @@ type requestIDContextKey struct{}
 // so that every downstream middleware and the logger can read the same ID.
 func RequestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestID := r.Header.Get("X-Request-ID")
-		if requestID == "" {
-			requestID = uuid.New().String()
+		requestID := ""
+		for _, name := range []string{"X-Request-ID", "X-Correlation-ID", "X-Trace-ID"} {
+			if value := r.Header.Get(name); value != "" {
+				requestID = value
+				break
+			}
+		}
+		if !isUUIDv4(requestID) {
+			if requestID != "" {
+				slog.Warn("invalid request ID; generated a new UUID")
+			}
+			requestID = uuid.NewString()
 		}
 		ctx := context.WithValue(r.Context(), requestIDContextKey{}, requestID)
+		request := r.WithContext(ctx)
+		request.Header = r.Header.Clone()
+		request.Header.Set("X-Request-ID", requestID)
 		w.Header().Set("X-Request-ID", requestID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, request)
 	})
+}
+
+func isUUIDv4(value string) bool {
+	id, err := uuid.Parse(value)
+	return err == nil && id.Version() == 4
 }
 
 // StripI2PHeadersMiddleware removes client-supplied I2P metadata before any
@@ -216,6 +235,27 @@ func respondToRecoveredPanic(lm *applog.Manager, rw *recoverResponseWriter, w ht
 	writeNegotiatedError(w, r, http.StatusInternalServerError, "SERVER_ERROR", i18n.T(r.Context(), "errors.server_error"))
 }
 
+// PrivacySignalMiddleware records honored GPC and DNT opt-outs for every
+// downstream request handler and writes the required compliance audit event.
+func PrivacySignalMiddleware(honorDNT bool, logManager *applog.Manager, trust *netutil.TrustResolver) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			signal := privacysignal.Detect(r, honorDNT)
+			if signal != "" {
+				if logManager != nil {
+					event := "compliance.gpc_honored"
+					if signal == privacysignal.DNT {
+						event = "compliance.dnt_honored"
+					}
+					logManager.WriteAnonymousAuditEvent(event, "compliance", "info", "success", clientIPIdentifier(r, trust), map[string]any{"signal": string(signal)})
+				}
+				r = privacysignal.WithSignal(r, signal)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // LangMiddleware detects the request locale using the priority chain from AI.md PART 30:
 // ?lang= query param → lang cookie → Accept-Language → "en".
 // The resolved locale is stored in the request context for downstream handlers.
@@ -225,7 +265,7 @@ func LangMiddleware(next http.Handler) http.Handler {
 
 		// A query language is per-response unless this device already accepted
 		// the Preferences cookie category (AI.md PART 16 rule 18).
-		if r.Method != http.MethodHead && preferencesCookieConsent(r) {
+		if r.Method != http.MethodHead && !privacysignal.OptedOut(r) && preferencesCookieConsent(r) {
 			if q := r.URL.Query().Get("lang"); q != "" && i18n.IsEnabled(q) {
 				i18n.SetLangCookie(w, r, q)
 			}
@@ -237,6 +277,9 @@ func LangMiddleware(next http.Handler) http.Handler {
 }
 
 func preferencesCookieConsent(r *http.Request) bool {
+	if privacysignal.OptedOut(r) {
+		return false
+	}
 	cookie, err := r.Cookie("cookie_consent")
 	if err != nil || cookie.Value == "" {
 		return false
@@ -266,6 +309,10 @@ func LangFromContext(ctx context.Context) string {
 // This MUST be the first middleware in the chain.
 func URLNormalizeMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if compatibilityPath(r.Method, r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		normalized := paths.NormalizeURLPath(r.URL.Path)
 		if normalized != r.URL.Path {
 			u := *r.URL
@@ -457,6 +504,8 @@ type MiscHeaderConfig struct {
 type SecurityHeaderConfig struct {
 	HSTS              HSTSHeaderConfig
 	CSP               CSPHeaderConfig
+	AppMode           string
+	Trust             *netutil.TrustResolver
 	PermissionsPolicy []PermissionsPolicyFeature
 	Headers           MiscHeaderConfig
 	NEL               NELHeaderConfig
@@ -485,7 +534,7 @@ func DefaultSecurityHeaderConfig() SecurityHeaderConfig {
 				{Name: "script-src", Value: "'self'"},
 				{Name: "style-src", Value: "'self' 'unsafe-inline'"},
 				{Name: "img-src", Value: "'self' data: blob: https:"},
-				{Name: "font-src", Value: "'self' https:"},
+				{Name: "font-src", Value: "'self' data: https:"},
 				{Name: "connect-src", Value: "'self'"},
 				{Name: "media-src", Value: "'self' blob:"},
 				{Name: "worker-src", Value: "'self' blob:"},
@@ -559,14 +608,14 @@ func (c CSPHeaderConfig) cspHeaderValue() string {
 // cspHeaderName resolves enforce vs report-only. An explicit mode always wins;
 // with no explicit mode, development/debug runs report-only so violations are
 // logged without breaking the app (AI.md PART 11 "Report-Only Mode").
-func (c CSPHeaderConfig) cspHeaderName(debug bool) string {
+func (c CSPHeaderConfig) cspHeaderName(appMode string, debug bool) string {
 	switch strings.ToLower(strings.TrimSpace(c.Mode)) {
 	case "enforce":
 		return "Content-Security-Policy"
 	case "report-only", "report_only", "reportonly":
 		return "Content-Security-Policy-Report-Only"
 	}
-	if debug {
+	if debug || strings.EqualFold(strings.TrimSpace(appMode), "development") || strings.EqualFold(strings.TrimSpace(appMode), "debug") {
 		return "Content-Security-Policy-Report-Only"
 	}
 	return "Content-Security-Policy"
@@ -626,7 +675,7 @@ func (n NELHeaderConfig) nelHeaderValue() string {
 // in production it is NEVER emitted, and CSP switches to report-only unless the
 // operator pinned web.csp.mode to enforce.
 func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool) func(http.Handler) http.Handler {
-	cspName := cfg.CSP.cspHeaderName(debug)
+	cspName := cfg.CSP.cspHeaderName(cfg.AppMode, debug)
 	permissionsPolicy := permissionsPolicyValue(cfg.PermissionsPolicy)
 	hsts := cfg.HSTS.hstsHeaderValue()
 	nel := cfg.NEL.nelHeaderValue()
@@ -640,8 +689,17 @@ func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool)
 			setHeaderIfSet(w, "Referrer-Policy", cfg.Headers.ReferrerPolicy)
 			if cfg.CSP.Enabled {
 				csp := cfg.CSP
+				if !netutil.IsHTTPSRequest(r, cfg.Trust) {
+					directives := make([]CSPDirective, 0, len(csp.Directives))
+					for _, directive := range csp.Directives {
+						if directive.Name != "upgrade-insecure-requests" {
+							directives = append(directives, directive)
+						}
+					}
+					csp.Directives = directives
+				}
 				if r.URL.Path == "/" && !overlayHost(r.Host) && cfg.MapsEnabled && !cfg.MapProxy && cfg.MapTileHost != "" {
-					csp.Directives = append([]CSPDirective(nil), cfg.CSP.Directives...)
+					csp.Directives = append([]CSPDirective(nil), csp.Directives...)
 					addCSPSource(&csp.Directives, "img-src", "https://"+cfg.MapTileHost)
 				}
 				if value := csp.cspHeaderValue(); value != "" {

@@ -6,18 +6,39 @@
 {{end}}
 {{define "content"}}
 <header class="page-header">
+  <nav class="breadcrumb" aria-label="{{t .Lang "nav.help"}}"><a href="{{path "/server/help"}}">← {{t .Lang "nav.help"}}</a></nav>
   <h1 class="page-title">{{t .Lang "graphql.ui.title"}}</h1>
   <p class="page-lead">{{t .Lang "graphql.ui.lead"}}</p>
 </header>
 <section class="section-card" aria-labelledby="graphql-explorer-heading">
   <h2 id="graphql-explorer-heading">{{t .Lang "graphql.ui.endpoint_link"}}</h2>
   <p><a href="{{.GraphQLEndpoint}}">{{t .Lang "graphql.ui.endpoint_link"}}</a></p>
+  {{if javascriptEnabled}}
   <div id="graphiql" class="graphiql" dir="ltr" data-endpoint="{{.GraphQLEndpoint}}" data-editor-label="{{t .Lang "graphql.ui.title"}}" data-script-react="{{asset "/static/vendor/graphiql/react-18.3.1.production.min.js"}}" data-script-react-dom="{{asset "/static/vendor/graphiql/react-dom-18.3.1.production.min.js"}}" data-script-graphiql="{{asset "/static/vendor/graphiql/graphiql-3.9.0.min.js"}}" data-script-page="{{asset "/static/js/docs-graphql.js"}}" aria-label="{{t .Lang "graphql.ui.title"}}">
     <p role="status">{{t .Lang "common.loading"}}</p>
   </div>
-</section>
-<noscript><section class="section-card" aria-labelledby="graphql-noscript-heading">
-  <h2 id="graphql-noscript-heading">{{t .Lang "graphql.ui.javascript_required"}}</h2>
+  <section aria-labelledby="graphql-browser-heading">
+  <h3 id="graphql-browser-heading">{{t .Lang "graphql.ui.javascript_required"}}</h3>
+  <form method="get" action="{{path (printf "/api/%s/server/graphql" .APIVersion)}}">
+    <div class="form-group">
+      <label class="form-group-label" for="graphql-query">{{t .Lang "graphql.ui.query"}}</label>
+      <textarea class="input" id="graphql-query" name="query" rows="8"></textarea>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "graphql.ui.run"}}</button>
+    </div>
+  </form>
   <p><a href="{{.GraphQLEndpoint}}">{{t .Lang "graphql.ui.endpoint_link"}}</a></p>
-</section></noscript>
+  </section>
+  {{else}}
+  <form method="get" action="{{.GraphQLEndpoint}}">
+    <div class="form-group">
+      <label class="form-group-label" for="graphql-query">{{t .Lang "graphql.ui.query"}}</label>
+      <textarea class="input" id="graphql-query" name="query" rows="8"></textarea>
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">{{t .Lang "graphql.ui.run"}}</button></div>
+  </form>
+  <p><a href="{{.GraphQLEndpoint}}?query=%7B%20health%20%7B%20status%20version%20%7D%20%7D">{{t .Lang "graphql.ui.endpoint_link"}}</a></p>
+  {{end}}
+</section>
 {{end}}

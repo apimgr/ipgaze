@@ -18,6 +18,7 @@ RUN go mod download
 
 # Copy source and build
 COPY . .
+RUN bash scripts/check-api-snapshots.sh
 RUN go test ./src/common/i18n
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -buildvcs=false -trimpath \
@@ -92,7 +93,7 @@ STOPSIGNAL SIGRTMIN+3
 
 # Health check — long start period for service initialization
 HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
-    CMD /usr/local/bin/ipgaze --status || exit 1
+    CMD ["/usr/local/bin/ipgaze", "--status"]
 
 # tini as init with SIGTERM propagation; entrypoint handles signals
 ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]

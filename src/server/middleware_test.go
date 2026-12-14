@@ -4,11 +4,77 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 	"github.com/apimgr/ipgaze/src/config"
+	applog "github.com/apimgr/ipgaze/src/log"
+	"github.com/apimgr/ipgaze/src/netutil"
 )
+
+func TestPrivacySignalMiddlewareAddsRequestWideOptOut(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		gpc      string
+		dnt      string
+		honorDNT bool
+		want     privacysignal.Signal
+	}{
+		{name: "gpc", gpc: "1", want: privacysignal.GPC},
+		{name: "honored dnt", dnt: "1", honorDNT: true, want: privacysignal.DNT},
+		{name: "default dnt ignored", dnt: "1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tt.gpc != "" {
+				r.Header.Set("Sec-GPC", tt.gpc)
+			}
+			if tt.dnt != "" {
+				r.Header.Set("DNT", tt.dnt)
+			}
+			called := false
+			handler := PrivacySignalMiddleware(tt.honorDNT, nil, nil)(http.HandlerFunc(func(_ http.ResponseWriter, got *http.Request) {
+				called = true
+				if signal := privacysignal.FromRequest(got); signal != tt.want {
+					t.Errorf("request signal = %q, want %q", signal, tt.want)
+				}
+				if privacysignal.OptedOut(got) != (tt.want != "") {
+					t.Errorf("request opt-out = %t, want %t", privacysignal.OptedOut(got), tt.want != "")
+				}
+			}))
+			handler.ServeHTTP(httptest.NewRecorder(), r)
+			if !called {
+				t.Fatal("downstream handler was not called")
+			}
+		})
+	}
+}
+
+func TestPrivacySignalMiddlewareAuditsSignalWithoutHeaderValues(t *testing.T) {
+	dir := t.TempDir()
+	logger, err := applog.NewManager(dir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	r.RemoteAddr = "192.0.2.9:1234"
+	r.Header.Set("Sec-GPC", "1")
+	PrivacySignalMiddleware(false, logger, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), r)
+	logger.Close()
+	content, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	if err != nil {
+		t.Fatalf("ReadFile audit log: %v", err)
+	}
+	if !strings.Contains(string(content), `"event":"compliance.gpc_honored"`) || !strings.Contains(string(content), `"signal":"gpc"`) {
+		t.Fatalf("audit log does not identify the GPC signal: %s", content)
+	}
+	if strings.Contains(string(content), `"header"`) || strings.Contains(string(content), `"value":"1"`) {
+		t.Fatalf("audit log contains raw signal-header data: %s", content)
+	}
+}
 
 func TestWriteUnauthorizedUsesCanonicalJSONErrorShape(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/private", nil)
@@ -54,6 +120,35 @@ func TestContactCaptchaCSPAddsOnlySelectedProviderHosts(t *testing.T) {
 		}
 		if strings.Contains(policy.String(), tt.reject) {
 			t.Errorf("provider %s CSP unexpectedly contains %q", tt.provider, tt.reject)
+		}
+	}
+}
+
+func TestTrackingCSPAddsOnlyConfiguredAnalyticsHosts(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Tracking = config.TrackingConfig{Type: "matomo", ID: "1", URL: "https://analytics.example/matomo"}
+	header := SecurityHeaderConfigFromApp(cfg)
+	var script, connect string
+	for _, directive := range header.CSP.Directives {
+		switch directive.Name {
+		case "script-src":
+			script = directive.resolved()
+		case "connect-src":
+			connect = directive.resolved()
+		}
+	}
+	if !strings.Contains(script, "https://analytics.example") || !strings.Contains(connect, "https://analytics.example") {
+		t.Fatalf("configured Matomo host missing from CSP: script-src=%q connect-src=%q", script, connect)
+	}
+	if strings.Contains(script, "unsafe-inline") || strings.Contains(connect, "unsafe-inline") {
+		t.Fatal("tracking CSP must not add unsafe-inline")
+	}
+
+	cfg.Tracking = config.TrackingConfig{Type: "none"}
+	header = SecurityHeaderConfigFromApp(cfg)
+	for _, directive := range header.CSP.Directives {
+		if strings.Contains(directive.resolved(), "analytics.example") {
+			t.Fatalf("disabled analytics host leaked into %s: %s", directive.Name, directive.resolved())
 		}
 	}
 }
@@ -161,6 +256,37 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
+	t.Run("development mode defaults CSP to report-only", func(t *testing.T) {
+		appConfig := config.DefaultConfig()
+		appConfig.Server.Mode = "development"
+		middleware := SecurityHeadersMiddleware(SecurityHeaderConfigFromApp(appConfig), false, false)
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		middleware(handler).ServeHTTP(recorder, request)
+		if got := recorder.Header().Get("Content-Security-Policy-Report-Only"); got == "" {
+			t.Fatal("development mode did not emit Content-Security-Policy-Report-Only")
+		}
+		if got := recorder.Header().Get("Content-Security-Policy"); got != "" {
+			t.Fatalf("development mode emitted enforcing CSP: %q", got)
+		}
+	})
+
+	t.Run("explicit CSP enforce overrides development default", func(t *testing.T) {
+		appConfig := config.DefaultConfig()
+		appConfig.Server.Mode = "development"
+		appConfig.Web.CSP.Mode = "enforce"
+		middleware := SecurityHeadersMiddleware(SecurityHeaderConfigFromApp(appConfig), false, false)
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		middleware(handler).ServeHTTP(recorder, request)
+		if got := recorder.Header().Get("Content-Security-Policy"); got == "" {
+			t.Fatal("explicit enforce mode did not emit Content-Security-Policy")
+		}
+		if got := recorder.Header().Get("Content-Security-Policy-Report-Only"); got != "" {
+			t.Fatalf("explicit enforce mode also emitted report-only CSP: %q", got)
+		}
+	})
+
 	t.Run("without SSL", func(t *testing.T) {
 		middleware := SecurityHeadersMiddleware(DefaultSecurityHeaderConfig(), false, false)
 		wrapped := middleware(handler)
@@ -240,6 +366,104 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 			t.Error("Server-Timing header must be set in debug mode")
 		}
 	})
+}
+
+func TestCSPUpgradeInsecureRequestsFollowsResolvedScheme(t *testing.T) {
+	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	trust.SetOnionAddress("exampleonion.onion")
+	cases := []struct {
+		name        string
+		request     *http.Request
+		wantUpgrade bool
+	}{
+		{
+			name:        "plain HTTP",
+			request:     httptest.NewRequest(http.MethodGet, "http://example.com/", nil),
+			wantUpgrade: false,
+		},
+		{
+			name:        "direct TLS",
+			request:     httptest.NewRequest(http.MethodGet, "https://example.com/", nil),
+			wantUpgrade: true,
+		},
+		{
+			name: "trusted HTTPS proxy",
+			request: func() *http.Request {
+				request := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+				request.RemoteAddr = "127.0.0.1:4321"
+				request.Header.Set("X-Forwarded-Proto", "https")
+				return request
+			}(),
+			wantUpgrade: true,
+		},
+		{
+			name: "untrusted HTTPS proxy",
+			request: func() *http.Request {
+				request := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+				request.RemoteAddr = "203.0.113.10:4321"
+				request.Header.Set("X-Forwarded-Proto", "https")
+				return request
+			}(),
+			wantUpgrade: false,
+		},
+		{
+			name: "Tor overlay",
+			request: func() *http.Request {
+				request := httptest.NewRequest(http.MethodGet, "http://exampleonion.onion/", nil)
+				request.Header.Set("X-Forwarded-Proto", "https")
+				return request
+			}(),
+			wantUpgrade: false,
+		},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultSecurityHeaderConfig()
+			cfg.Trust = trust
+			wrapped := SecurityHeadersMiddleware(cfg, true, false)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			response := httptest.NewRecorder()
+			wrapped.ServeHTTP(response, test.request)
+			gotUpgrade := strings.Contains(response.Header().Get("Content-Security-Policy"), "upgrade-insecure-requests")
+			if gotUpgrade != test.wantUpgrade {
+				t.Fatalf("upgrade-insecure-requests present = %t, want %t; CSP=%q", gotUpgrade, test.wantUpgrade, response.Header().Get("Content-Security-Policy"))
+			}
+		})
+	}
+}
+
+func TestDefaultCSPAllowsDataURLFonts(t *testing.T) {
+	for _, directive := range DefaultSecurityHeaderConfig().CSP.Directives {
+		if directive.Name == "font-src" {
+			if !strings.Contains(directive.Value, "data:") {
+				t.Fatalf("font-src = %q, want data: for vendored GraphiQL fonts", directive.Value)
+			}
+			return
+		}
+	}
+	t.Fatal("default CSP has no font-src directive")
+}
+
+func TestHomepageMapSourcePreservesSchemeSpecificCSP(t *testing.T) {
+	headerCfg := DefaultSecurityHeaderConfig()
+	headerCfg.MapsEnabled = true
+	headerCfg.MapTileHost = "tiles.example"
+	headerCfg.Trust = netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	request := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
+	response := httptest.NewRecorder()
+	SecurityHeadersMiddleware(headerCfg, false, false)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(response, request)
+
+	policy := response.Header().Get("Content-Security-Policy")
+	if strings.Contains(policy, "upgrade-insecure-requests") {
+		t.Fatalf("plain HTTP homepage CSP includes upgrade-insecure-requests: %q", policy)
+	}
+	if !strings.Contains(policy, "https://tiles.example") {
+		t.Fatalf("homepage CSP omitted configured tile source: %q", policy)
+	}
 }
 
 func TestTimingResponseWriterAllowsHandlerHeaderOverride(t *testing.T) {

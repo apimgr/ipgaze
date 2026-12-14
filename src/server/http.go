@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"log"
 	"mime"
@@ -150,14 +151,15 @@ type Server struct {
 	maintenance maintenanceState
 	// reportLimiter caps the unauthenticated browser-report endpoints per
 	// source IP (AI.md PART 11 "Reports Endpoint"); nil means unlimited.
-	reportLimiter       *ReportRateLimiter
-	rateLimiter         *RateLimiter
-	abuseAlertHandler   func(string)
-	allowlistLookup     *AllowlistLookup
-	blocklistLookup     *blocklist.Lookup
-	threatLookup        *threat.Lookup
-	geoipDenyCountries  []string
-	geoipAllowCountries []string
+	reportLimiter        *ReportRateLimiter
+	rateLimiter          *RateLimiter
+	abuseAlertHandler    func(string)
+	apiAbuseAlertHandler func()
+	allowlistLookup      *AllowlistLookup
+	blocklistLookup      *blocklist.Lookup
+	threatLookup         *threat.Lookup
+	geoipDenyCountries   []string
+	geoipAllowCountries  []string
 	// operatorTokenHash is the SHA-256 hash of server.token, cached at startup.
 	// Per AI.md PART 11: hash is never written to DB; raw token is never stored beyond config file.
 	operatorTokenHash [32]byte
@@ -207,6 +209,9 @@ type Server struct {
 // minimal surface the health handler needs to probe the configured cache backend.
 type cacheBackendPinger interface {
 	Ping(ctx context.Context) error
+	Get(ctx context.Context, key string) ([]byte, error)
+	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	Delete(ctx context.Context, key string) error
 }
 
 type ownerTokenLookupCache interface {
@@ -663,6 +668,10 @@ func (s *Server) SetAbuseAlertHandler(handler func(string)) {
 	s.abuseAlertHandler = handler
 }
 
+func (s *Server) SetAPIAbuseAlertHandler(handler func()) {
+	s.apiAbuseAlertHandler = handler
+}
+
 func (s *Server) setRateLimitIdentitySecret(rl *RateLimiter) {
 	if s == nil || rl == nil || s.database() == nil {
 		return
@@ -710,6 +719,11 @@ func (s *Server) SetScheduler(sched *scheduler.Scheduler) {
 
 // SetDB attaches the SQL database connection for /debug/db stats endpoint.
 func (s *Server) SetDB(db *dbstore.Store) {
+	if db != nil {
+		db.SetAnomalyHandler(func(error) {
+			s.EnterMaintenance(maintenanceCodeDatabase, "database integrity anomaly detected", "Review the database integrity error in the server logs and restore or repair the database before allowing writes.")
+		})
+	}
 	s.handlerMu.Lock()
 	s.dbMu.Lock()
 	s.sqlDB = db
@@ -1020,15 +1034,6 @@ func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appErro
 	if err != nil {
 		return internalServerError(err)
 	}
-	t, err = t.ParseFS(templateFS, "template/index.tmpl")
-	if err != nil {
-		return internalServerError(err)
-	}
-	jsonBytes, err := json.MarshalIndent(response, "", "  ")
-	if err != nil {
-		return internalServerError(err)
-	}
-
 	if s.PagesHandler == nil {
 		return internalServerError(fmt.Errorf("pages handler not initialized"))
 	}
@@ -1038,6 +1043,32 @@ func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appErro
 	// the same source every other page uses is what keeps the landing page in
 	// sync with them instead of re-deriving a narrower subset here.
 	pd := s.PagesHandler.NewPageData(r)
+	textBrowser := httputil.IsTextBrowser(r.UserAgent())
+	basePath := netutil.BaseURLPath(r, s.getTrust())
+	withPrefix := func(path string) string {
+		if basePath == "/" || path == "" || strings.HasPrefix(path, "//") || strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+			return path
+		}
+		return basePath + "/" + strings.TrimLeft(path, "/")
+	}
+	t = t.Funcs(template.FuncMap{
+		"operatorHTML":      func(name string) template.HTML { return pd.OperatorContent(name) },
+		"javascriptEnabled": func() bool { return !textBrowser },
+		"trackingScript": func(tracking config.TrackingConfig, enabled bool, sourceURL string) template.HTML {
+			if textBrowser || !enabled || sourceURL == "" || config.ValidateTracking(&tracking) != nil {
+				return ""
+			}
+			return template.HTML(`<script defer src="` + template.HTMLEscapeString(withPrefix("/server/tracking.js")) + `"></script>`)
+		},
+	})
+	t, err = t.ParseFS(templateFS, "template/index.tmpl")
+	if err != nil {
+		return internalServerError(err)
+	}
+	jsonBytes, err := json.MarshalIndent(response, "", "  ")
+	if err != nil {
+		return internalServerError(err)
+	}
 	homepage, err := buildHomepageData(pd.Lang, pd.ProjectName)
 	if err != nil {
 		return internalServerError(err)
@@ -1374,20 +1405,27 @@ func (s *Server) buildHandler() http.Handler {
 			r.Use(BodyLimitMiddleware(maxBody))
 		}
 	}
-	r.Use(SecurityHeadersMiddleware(SecurityHeaderConfigFromApp(s.config), s.SSLEnabled, s.config != nil && s.config.IsDebug()))
+	headerConfig := SecurityHeaderConfigFromApp(s.config)
+	headerConfig.Trust = s.getTrust()
+	r.Use(SecurityHeadersMiddleware(headerConfig, s.SSLEnabled, s.config != nil && s.config.IsDebug()))
 	r.Use(OnionLocationMiddleware(s.resolveOnionAddress))
 	r.Use(ClientIPMiddleware(s.getTrust()))
+	honorDNT := s.config != nil && s.config.Web.Headers.HonorDNT
+	r.Use(PrivacySignalMiddleware(honorDNT, s.logManager, s.getTrust()))
 	r.Use(AllowlistMiddleware(s.allowlistLookup))
 	limits := DefaultRateLimitConfig()
 	if s.rateLimiter != nil {
 		limits = s.rateLimiter.config
 	}
 	policy := AbusePolicyFromConfig(s.config, limits)
+	if s.rateLimiter != nil {
+		policy.TokenIdentity = s.rateLimiter.tokenAbuseSubject
+	}
 	var abuseBlockedCallback func(string)
 	if policy.AutoBlockIP {
 		abuseBlockedCallback = s.abuseAlertHandler
 	}
-	r.Use(AbuseMiddleware(s.database(), policy, s.getTrust(), s.allowlistLookup, s.logManager, abuseBlockedCallback))
+	r.Use(AbuseMiddleware(s.database(), policy, s.getTrust(), s.allowlistLookup, s.logManager, abuseBlockedCallback, s.apiAbuseAlertHandler))
 	r.Use(BlocklistMiddleware(s.blocklistLookup, s.logManager, maxBody))
 	if s.rateLimiter != nil {
 		r.Use(RateLimitMiddleware(s.rateLimiter))
@@ -1455,6 +1493,8 @@ func (s *Server) buildHandler() http.Handler {
 	if s.config != nil {
 		s.SpecialHandler.TorContactEmail = s.config.Server.Tor.ContactEmail
 		s.SpecialHandler.ContactFormDisabled = !s.config.Server.Pages.Contact.Enabled
+		s.SpecialHandler.AvailableLanguages = append([]string(nil), s.config.Server.I18n.AvailableLanguages...)
+		s.SpecialHandler.DefaultLanguage = s.config.Server.I18n.DefaultLanguage
 	}
 	// Wire the PGP keypair (AI.md PART 11 "GPG Keypair Management") into SpecialHandler
 	// so SecurityTxtHandler and PGPKeyHandler can serve it while the keypair exists.
@@ -1518,11 +1558,28 @@ func (s *Server) buildHandler() http.Handler {
 	s.HealthHandler.DiskPath = s.DataDir
 	s.HealthHandler.DiskUsage = s.diskUsageFunc
 	if s.cacheBackend != nil {
-		s.HealthHandler.CachePing = func(ctx context.Context) error {
+		s.HealthHandler.CachePing = func(ctx context.Context) (probeErr error) {
 			if s.cacheStartupUnavailable.Load() {
 				return errors.New("configured cache backend is unavailable")
 			}
-			return s.cacheBackend.Ping(ctx)
+			const key = "healthz:probe"
+			const value = "ipgaze-healthz-probe"
+			if err := s.cacheBackend.Set(ctx, key, []byte(value), time.Minute); err != nil {
+				return err
+			}
+			defer func() {
+				if err := s.cacheBackend.Delete(ctx, key); err != nil && probeErr == nil {
+					probeErr = err
+				}
+			}()
+			actual, err := s.cacheBackend.Get(ctx, key)
+			if err != nil {
+				return err
+			}
+			if string(actual) != value {
+				return errors.New("cache health probe value mismatch")
+			}
+			return nil
 		}
 	}
 	s.HealthHandler.CacheFallback = s.cacheFallbackActive
@@ -1717,7 +1774,11 @@ func (s *Server) buildHandler() http.Handler {
 			if route.OperationID == "v1Mcp" || route.OperationID == "reportBrowser" {
 				r.Handle(routePath, bindRoutePathParams(route, route.Handler))
 			} else {
-				r.Method(route.Method, routePath, bindRoutePathParams(route, route.Handler))
+				handler := bindRoutePathParams(route, route.Handler)
+				r.Method(route.Method, routePath, handler)
+				if route.Method == http.MethodGet {
+					r.Method(http.MethodHead, routePath, headOnlyHandler(handler))
+				}
 			}
 		}
 		if s.SpecialHandler != nil {
@@ -1728,7 +1789,7 @@ func (s *Server) buildHandler() http.Handler {
 	if apiRootRoute != nil {
 		rootHandler := bindRoutePathParams(*apiRootRoute, apiRootRoute.Handler)
 		r.Method(apiRootRoute.Method, apiRootRoute.Path, rootHandler)
-		r.Method(http.MethodHead, apiRootRoute.Path, rootHandler)
+		r.Method(http.MethodHead, apiRootRoute.Path, headOnlyHandler(rootHandler))
 	}
 	// Mount every handler-bearing root and server route from the same registry
 	// values used by API documentation and discovery.
@@ -1741,11 +1802,15 @@ func (s *Server) buildHandler() http.Handler {
 			routePath = route.Path
 		}
 		if strings.HasPrefix(route.Path, "/server/tor/") && route.Internal {
-			r.Handle(route.Path, route.Handler)
+			r.Handle(route.Path, torControlRouteHandler(route))
 		} else if route.OperationID == "mcpRootAlias" {
 			r.Handle(routePath, route.Handler)
 		} else {
-			r.Method(route.Method, routePath, bindRoutePathParams(route, route.Handler))
+			handler := bindRoutePathParams(route, route.Handler)
+			r.Method(route.Method, routePath, handler)
+			if route.Method == http.MethodGet {
+				r.Method(http.MethodHead, routePath, headOnlyHandler(handler))
+			}
 		}
 	}
 
@@ -2386,7 +2451,7 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 			currentReportType = routePathParam(r, "name")
 		}
 		switch currentReportType {
-		case "csp", "nel", "default":
+		case "csp", "nel", "default", "deprecation", "intervention", "crash", "error":
 		default:
 			handler.WriteAPIError(w, http.StatusNotFound, "NOT_FOUND", i18n.T(r.Context(), "errors.not_found"))
 			return
@@ -2404,7 +2469,7 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 			}
 		}
 		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		supportedMediaType := currentReportType == "csp" && mediaType == "application/csp-report" || currentReportType != "csp" && mediaType == "application/reports+json"
+		supportedMediaType := mediaType == "application/reports+json" || currentReportType == "csp" && mediaType == "application/csp-report" || currentReportType == "error" && mediaType == "application/json"
 		if err != nil || !supportedMediaType {
 			handler.WriteAPIError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Unsupported media type")
 			return
@@ -2419,6 +2484,9 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 			_ = r.Body.Close()
 		}
 		valid, reports := decodeBrowserReports(body, mediaType)
+		if currentReportType == "error" && mediaType == "application/json" {
+			valid, reports = decodeJSONBrowserReport(body)
+		}
 		if !valid {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -2507,6 +2575,35 @@ func decodeBrowserReports(body []byte, mediaType string) (bool, []map[string]any
 	return true, decoded
 }
 
+func decodeJSONBrowserReport(body []byte) (bool, []map[string]any) {
+	if !json.Valid(body) {
+		return false, nil
+	}
+	var value any
+	if err := json.Unmarshal(body, &value); err != nil {
+		return false, nil
+	}
+	switch report := value.(type) {
+	case map[string]any:
+		if len(report) == 0 {
+			return false, nil
+		}
+		return true, []map[string]any{report}
+	case []any:
+		decoded := make([]map[string]any, 0, len(report))
+		for _, item := range report {
+			entry, ok := item.(map[string]any)
+			if !ok || len(entry) == 0 {
+				return false, nil
+			}
+			decoded = append(decoded, entry)
+		}
+		return len(decoded) > 0, decoded
+	default:
+		return false, nil
+	}
+}
+
 func cspReportFields(report map[string]any) (string, string, bool) {
 	var body map[string]any
 	if legacy, ok := report["legacy-csp"].(map[string]any); ok {
@@ -2583,6 +2680,11 @@ func (s *Server) ipLookupOrNotFound() http.HandlerFunc {
 
 		path := strings.TrimPrefix(r.URL.Path, "/")
 		if path == "" {
+			appHandlerToHTTP(appHandler(NotFoundHandler))(w, r)
+			return
+		}
+		trimmedPath := strings.TrimSuffix(path, "/")
+		if strings.HasSuffix(path, "/") && !strings.Contains(trimmedPath, "/") && net.ParseIP(strings.Trim(trimmedPath, "[]")) != nil {
 			appHandlerToHTTP(appHandler(NotFoundHandler))(w, r)
 			return
 		}

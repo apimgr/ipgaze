@@ -5,6 +5,7 @@ package blocklist
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
@@ -40,6 +43,174 @@ var DefaultSources = []Source{
 
 const maxBlocklistAge = 72 * time.Hour
 
+type blocklistLookup func(context.Context, string) ([]net.IP, error)
+type blocklistDial func(context.Context, string, string) (net.Conn, error)
+
+var blockedBlocklistPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("2001:db8::/32"),
+}
+
+func isBlockedBlocklistIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() {
+		return true
+	}
+	for _, prefix := range blockedBlocklistPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func lookupBlocklistIPs(ctx context.Context, host string) ([]net.IP, error) {
+	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+}
+
+func dialBlocklist(ctx context.Context, network, address string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return dialer.DialContext(ctx, network, address)
+}
+
+// newBlocklistHTTPClient resolves every source URL and redirect once, validates
+// every answer, and pins the transport dial to the approved address. The
+// underlying Tor dialer remains in use when server-wide Tor routing is enabled.
+func newBlocklistHTTPClient(rawURL string, timeout time.Duration, lookup blocklistLookup, dial blocklistDial) (*http.Client, error) {
+	pins := make(map[string][]net.IP)
+	var pinsMu sync.RWMutex
+	setPins := func(u *url.URL, ips []net.IP) {
+		pinsMu.Lock()
+		pins[blocklistPinKey(u)] = ips
+		pinsMu.Unlock()
+	}
+	resolveAndPin := func(ctx context.Context, u *url.URL) error {
+		if u == nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return errors.New("blocklist source must be a valid HTTPS URL")
+		}
+		host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || host == "metadata" {
+			return errors.New("blocklist source hostname is local or internal")
+		}
+		var ips []net.IP
+		if ip := net.ParseIP(host); ip != nil {
+			ips = []net.IP{ip}
+		} else {
+			var err error
+			ips, err = lookup(ctx, host)
+			if err != nil {
+				return errors.New("blocklist source DNS lookup failed")
+			}
+		}
+		if len(ips) == 0 {
+			return errors.New("blocklist source DNS lookup returned no addresses")
+		}
+		for _, ip := range ips {
+			if isBlockedBlocklistIP(ip) {
+				return errors.New("blocklist source resolves to a prohibited address")
+			}
+		}
+		setPins(u, ips)
+		return nil
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, errors.New("invalid blocklist source URL")
+	}
+	if lookup == nil {
+		lookup = lookupBlocklistIPs
+	}
+	if dial == nil {
+		dial = dialBlocklist
+	}
+	if err := resolveAndPin(context.Background(), parsed); err != nil {
+		return nil, err
+	}
+	shared := tor.NewHTTPClient(timeout)
+	base, ok := shared.Transport.(*http.Transport)
+	if !ok {
+		base, _ = http.DefaultTransport.(*http.Transport)
+	}
+	transport := base.Clone()
+	transport.Proxy = nil
+	baseDial := transport.DialContext
+	if dial != nil {
+		baseDial = dial
+	}
+	if baseDial == nil {
+		baseDial = dialBlocklist
+	}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, errors.New("invalid blocklist destination")
+		}
+		pinsMu.RLock()
+		ips := pins[blocklistPinKeyHost(host, port)]
+		pinsMu.RUnlock()
+		if len(ips) == 0 {
+			return nil, errors.New("blocklist destination was not validated")
+		}
+		var lastErr error
+		for _, ip := range ips {
+			if isBlockedBlocklistIP(ip) {
+				return nil, errors.New("blocklist destination resolves to a prohibited address")
+			}
+			conn, err := baseDial(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many blocklist redirects")
+			}
+			if err := resolveAndPin(req.Context(), req.URL); err != nil {
+				return errors.New("blocklist redirect destination refused")
+			}
+			return nil
+		},
+	}, nil
+}
+
+func blocklistPinKey(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return blocklistPinKeyHost(u.Hostname(), port)
+}
+
+func blocklistPinKeyHost(host, port string) string {
+	return strings.ToLower(strings.TrimSuffix(host, ".")) + ":" + port
+}
+
 // Source describes one blocklist data source.
 type Source struct {
 	Name   string
@@ -53,6 +224,8 @@ type Source struct {
 type BlocklistManager struct {
 	dataDir string
 	sources []Source
+	// testHTTPClient lets package tests serve fixture lists from loopback.
+	testHTTPClient *http.Client
 }
 
 // NewBlocklistManager creates a new blocklist manager. dataDir should be {data_dir}/security/blocklists/.
@@ -68,7 +241,6 @@ func (m *BlocklistManager) Update(force ...bool) error {
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return fmt.Errorf("blocklist: create dir: %w", err)
 	}
-	client := tor.NewHTTPClient(2 * time.Minute)
 	var lastErr error
 	for _, src := range m.sources {
 		if len(force) == 0 || !force[0] {
@@ -84,6 +256,15 @@ func (m *BlocklistManager) Update(force ...bool) error {
 		if err := m.recordUpdateAttempt(src); err != nil {
 			lastErr = errors.Join(lastErr, fmt.Errorf("blocklist %s: record update attempt: %w", src.Name, err))
 			continue
+		}
+		client := m.testHTTPClient
+		if client == nil {
+			var err error
+			client, err = newBlocklistHTTPClient(src.URL, 2*time.Minute, lookupBlocklistIPs, nil)
+			if err != nil {
+				lastErr = fmt.Errorf("blocklist %s: %w", src.Name, err)
+				continue
+			}
 		}
 		if err := m.download(client, src); err != nil {
 			if _, gone := sourcehealth.Status("blocklist_" + src.Name); !gone {
@@ -114,6 +295,20 @@ type Lookup struct {
 	health        map[string]string
 	healthUpdated map[string]time.Time
 	skipped       map[string]int
+	ruleCounts    map[string]int
+}
+
+// SourceSummary contains public-safe metadata about one loaded blocklist.
+type SourceSummary struct {
+	ID        string    `json:"id"`
+	RuleCount int       `json:"rule_count"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Summary reports loaded blocklist source metadata without exposing rules.
+type Summary struct {
+	Sources    []SourceSummary `json:"sources"`
+	TotalRules int             `json:"total_rules"`
 }
 
 // LoadDir reads all .txt files in dir and parses each non-comment line as an
@@ -143,6 +338,7 @@ func (l *Lookup) LoadDirWithConfig(dir string, sourceTypes, sourceFormats map[st
 	health := make(map[string]string)
 	healthUpdated := make(map[string]time.Time)
 	skipped := make(map[string]int)
+	ruleCounts := make(map[string]int)
 
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
@@ -248,6 +444,7 @@ func (l *Lookup) LoadDirWithConfig(dir string, sourceTypes, sourceFormats map[st
 		if skipped[key] > 0 {
 			log.Printf("blocklist: skipped %d invalid entries from %s", skipped[key], key)
 		}
+		ruleCounts[key] = entries
 	}
 
 	l.mu.Lock()
@@ -258,8 +455,32 @@ func (l *Lookup) LoadDirWithConfig(dir string, sourceTypes, sourceFormats map[st
 	l.health = health
 	l.healthUpdated = healthUpdated
 	l.skipped = skipped
+	l.ruleCounts = ruleCounts
 	l.mu.Unlock()
 	return nil
+}
+
+// Summary returns stable, sorted counts and timestamps for loaded sources.
+func (l *Lookup) Summary() Summary {
+	if l == nil {
+		return Summary{Sources: []SourceSummary{}}
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	ids := make([]string, 0, len(l.ruleCounts))
+	for id := range l.ruleCounts {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	summary := Summary{Sources: make([]SourceSummary, 0, len(ids))}
+	for _, id := range ids {
+		updatedAt := l.healthUpdated[id].UTC()
+		ruleCount := l.ruleCounts[id]
+		summary.Sources = append(summary.Sources, SourceSummary{ID: id, RuleCount: ruleCount, UpdatedAt: updatedAt})
+		summary.TotalRules += ruleCount
+	}
+	return summary
 }
 
 func validBlocklistDomain(domain string) bool {
@@ -441,7 +662,12 @@ func (m *BlocklistManager) recordUpdateAttempt(src Source) error {
 }
 
 func (m *BlocklistManager) download(client *http.Client, src Source) error {
-	resp, err := client.Get(src.URL)
+	request, err := http.NewRequest(http.MethodGet, src.URL, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
+	resp, err := client.Do(request)
 	if err != nil {
 		return err
 	}

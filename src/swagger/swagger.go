@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
 
@@ -60,6 +61,7 @@ type Operation struct {
 	RequestBody *RequestBody           `json:"requestBody,omitempty"`
 	Responses   map[string]APIResponse `json:"responses"`
 	Security    []map[string][]string  `json:"security,omitempty"`
+	MountedWhen string                 `json:"x-mounted-when,omitempty"`
 }
 
 // Parameter holds an API operation parameter definition
@@ -173,7 +175,12 @@ func Handler(cfg SwaggerHandlerConfig) http.HandlerFunc {
 		// deliberately no `.json` path suffix — AI.md PART 14 states the spec is
 		// reachable only at /api/swagger and /api/{api_version}/server/swagger.
 		if r.Header.Get("Accept") == "application/json" {
-			spec := GenerateSpec(cfg, baseURL, i18n.DetectLocale(r))
+			spec, err := ServedSpec(cfg, baseURL, i18n.DetectLocale(r))
+			if err != nil {
+				log.Printf("Embedded OpenAPI snapshot failed: %v", err)
+				writeOpenAPISpecError(w, r)
+				return
+			}
 			writeOpenAPISpec(w, r, spec)
 			return
 		}
@@ -218,8 +225,28 @@ func serveSwaggerThemeCSS(w http.ResponseWriter, r *http.Request, cfg SwaggerHan
 func JSONHandler(cfg SwaggerHandlerConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		baseURL := buildBaseURL(r, cfg.Trust)
-		spec := GenerateSpec(cfg, baseURL, i18n.DetectLocale(r))
+		spec, err := ServedSpec(cfg, baseURL, i18n.DetectLocale(r))
+		if err != nil {
+			log.Printf("Embedded OpenAPI snapshot failed: %v", err)
+			writeOpenAPISpecError(w, r)
+			return
+		}
 		writeOpenAPISpec(w, r, spec)
+	}
+}
+
+func writeOpenAPISpecError(w http.ResponseWriter, r *http.Request) {
+	message := i18n.T(i18n.WithLang(r.Context(), i18n.DetectLocale(r)), "errors.server_error")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusInternalServerError)
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}{false, "SERVER_ERROR", message}); err != nil {
+		log.Printf("OpenAPI error response encoding failed: request_id=%s method=%s path=%s err=%v", r.Header.Get("X-Request-ID"), r.Method, r.URL.Path, err)
 	}
 }
 
@@ -229,15 +256,7 @@ func writeOpenAPISpec(w http.ResponseWriter, r *http.Request, spec *OpenAPISpec)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(spec); err != nil {
 		log.Printf("OpenAPI response encoding failed: request_id=%s method=%s path=%s err=%v", r.Header.Get("X-Request-ID"), r.Method, r.URL.Path, err)
-		message := i18n.T(r.Context(), "errors.server_error")
-		fallback, _ := json.Marshal(struct {
-			OK      bool   `json:"ok"`
-			Error   string `json:"error"`
-			Message string `json:"message"`
-		}{false, "SERVER_ERROR", message})
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write(append(fallback, '\n'))
+		writeOpenAPISpecError(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -282,6 +301,9 @@ func serveSwaggerUI(w http.ResponseWriter, r *http.Request, cfg SwaggerHandlerCo
 }
 
 func getTheme(r *http.Request) string {
+	if privacysignal.OptedOut(r) {
+		return "dark"
+	}
 	if cookie, err := r.Cookie("theme"); err == nil {
 		switch cookie.Value {
 		case "light", "dark", "auto":

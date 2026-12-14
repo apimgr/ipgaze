@@ -124,7 +124,12 @@
       "value": "値",
       "no_results": "結果がありません",
       "no_results_description": "表示する内容はありません。",
-      "informational_banner": "サイトの情報バナーです。"
+      "informational_banner": "サイトの情報バナーです。",
+      "lead_matrix": "すべてのコンポーネント状態を、ダークとライトのテーマ、および左から右と右から左の両方の文字方向で表示します。",
+      "variant_dark_ltr": "ダークテーマ · 左から右",
+      "variant_dark_rtl": "ダークテーマ · 右から左",
+      "variant_light_ltr": "ライトテーマ · 左から右",
+      "variant_light_rtl": "ライトテーマ · 右から左"
     }
   },
   "meta": {
@@ -202,7 +207,9 @@
     "close_notification": "通知を閉じる",
     "running": "実行中…",
     "boot_recovery_title": "ページを復元できませんでした",
-    "boot_recovery_message": "ブラウザーのキャッシュを消去した後もページの読み込みが完了しませんでした。このサイトの他のタブを閉じてから、ページを再読み込みしてください。"
+    "boot_recovery_message": "ブラウザーのキャッシュを消去した後もページの読み込みが完了しませんでした。このサイトの他のタブを閉じてから、ページを再読み込みしてください。",
+    "method": "メソッド",
+    "path": "パス"
   },
   "theme": {
     "light": "ライト",
@@ -264,6 +271,12 @@
     "title": "システム状態",
     "all_operational": "すべてのシステムが正常稼働中",
     "degraded": "パフォーマンス低下",
+    "degraded_reasons": {
+      "server_token_invalid": "オペレータートークンが無効です。",
+      "secrets_unreadable": "シークレットファイルを読み取れません。",
+      "config_conflict": "競合する旧設定エイリアスをオペレーターの確認用に保持しました。"
+    },
+    "degraded_reasons_title": "状態低下の理由",
     "unhealthy": "異常",
     "healthy": "正常",
     "version": "バージョン",
@@ -294,6 +307,13 @@
     "remote": "リモート",
     "check": {
       "unknown": "チェック: {key}"
+    },
+    "section": {
+      "version": "バージョンとビルド情報",
+      "runtime": "ランタイム",
+      "features": "機能",
+      "checks": "コンポーネント状態",
+      "stats": "サーバー統計"
     }
   },
   "status_values": {
@@ -324,7 +344,8 @@
     "github": "GitHub",
     "form_heading": "報告の詳細",
     "report_received": "セキュリティ報告を受け付けました",
-    "report_received_body": "報告を受け付けました。状況確認リンクと確認メールをご確認ください。",
+    "report_received_body": "報告を受け付けました。追跡 ID は {tracking_id} です。",
+    "report_received_ack_body": "報告を受け付けました。追跡 ID は {tracking_id} です。確認メールを送信しました。",
     "submit_error": "フォームを送信できませんでした。必須項目と CAPTCHA を確認して、もう一度お試しください。",
     "tracking_id": "追跡 ID",
     "security_report_intro": "IPGaze 公式サービスのセキュリティ報告を送信してください。他人の認証情報やデータは含めないでください。",
@@ -390,6 +411,11 @@
     "review_report": "報告を確認",
     "choose_type": "報告の種類を選択",
     "action_abuse": "不正行為を報告",
+    "security_issues_title": "セキュリティの問題",
+    "abuse_reports_title": "不正利用の報告",
+    "abuse_notice_pre": "不正なコンテンツまたは利用規約違反を報告するには、種類を選択してください",
+    "abuse_notice_dmca": "DMCA通知を送信するには、種類を選択してください",
+    "abuse_notice_email": "または次の宛先にメールしてください",
     "action_dmca": "DMCA通知を送信",
     "action_privacy": "プライバシー要求を送信",
     "action_security": "セキュリティ脆弱性を報告",
@@ -433,6 +459,9 @@
     "troubleshooting_route_body": "パスを確認し、/ip、/json、/country、/{ip} などの対応エンドポイントを使用してください。"
   },
   "privacy": {
+    "retention": {
+      "period": "作成したリソースは、有効期限が切れるか、所有者トークンで削除するまで保持されます。設定はブラウザーの Cookie にのみ保存されます。運用ログは最長 30 日間保持されます。匿名化された分析データは最長 12 か月保持される場合があります。"
+    },
     "consent": {
       "message": "EU GDPR 法に基づき、このメッセージが表示されています。",
       "policy_label": "プライバシーポリシー",
@@ -441,6 +470,8 @@
       "preferences": "設定を管理"
     },
     "title": "プライバシーポリシー",
+    "signal_gpc_received": "Global Privacy Control の信号を受信し、尊重しました。個人情報を販売・共有せず、必須でない Cookie、パーソナライズ、行動分析を無効にしています。",
+    "signal_dnt_received": "このリクエストの Do Not Track 信号を受信し、尊重しました。必須でない Cookie と行動分析を無効にしています。この信号は CCPA に基づく販売または共有のオプトアウトを変更しません。",
     "last_updated": "最終更新：",
     "summary": "概要",
     "data_stored": "お客様のデータは当社のサーバーに保存されます",
@@ -452,6 +483,13 @@
     "preference_cookies": "設定 Cookie",
     "analytics_cookies": "分析 Cookie",
     "no_analytics": "このサイトでは分析トラッキングを使用していません。",
+    "cookies": {
+      "essential": "サイトの機能に必要です。所有者 Cookie、セキュリティトークン（CSRF）、同意 Cookie が含まれます。",
+      "preferences": "テーマ、言語、インターフェースの設定などを記憶します。",
+      "analytics": "訪問者によるサイトの利用状況の把握に役立ちます。分析データは匿名化されます。",
+      "analytics_suffix_not_sold": "販売されることはありません。",
+      "analytics_suffix_sold": "第三者と共有される場合があります。"
+    },
     "uses_analytics": "分析には{provider}を使用しています。",
     "manage_cookies": "Cookie の設定を管理",
     "data_we_collect": "収集するデータ",
@@ -476,6 +514,7 @@
     "contact_us": "お問い合わせ",
     "privacy_inquiries": "プライバシーに関するお問い合わせは、ご連絡ください。",
     "ccpa_title": "カリフォルニア州プライバシー権（CCPA）",
+    "ccpa_never_sell": "お客様の個人情報を販売することはありません。",
     "ccpa_do_not_sell": "個人情報の販売を拒否する",
     "ccpa_opted_out": "データ販売のオプトアウトを選択しました。",
     "ccpa_opt_back_in": "再オプトイン",
@@ -546,7 +585,8 @@
     "report_status_help": "このページには報告状況のみが表示されます。確認メールに記載された一度限りのリンクから更新を確認してください。",
     "acknowledgments_title": "セキュリティ研究者への謝辞",
     "researchers": "研究者",
-    "no_researchers": "研究者はまだ掲載されていません。謝辞は研究者の同意がある場合にのみ公開されます。",
+    "no_researchers": "謝辞は研究者の同意がある場合にのみ公開されます。",
+    "no_researchers_title": "研究者はまだ掲載されていません",
     "status_received": "受領済み",
     "status_triaged": "トリアージ済み",
     "status_confirmed": "確認済み",
@@ -564,7 +604,8 @@
     "report_email_subject": "セキュリティ報告を受領しました {tracking_id}",
     "report_email_body": "セキュリティ報告を受領しました。追跡 ID: {tracking_id}\n状態: {status_url}",
     "report_notification_subject": "暗号化されたセキュリティ報告 {tracking_id}",
-    "report_notification_body": "AES-256-GCM で暗号化されたセキュリティ報告を添付しました。security.encryption_key で復号してください。"
+    "report_notification_body": "AES-256-GCM で暗号化されたセキュリティ報告を添付しました。security.encryption_key で復号してください。",
+    "acknowledgments_lead": "IPGaze に貢献したセキュリティ研究者です。"
   },
   "cookie_consent": {
     "message": "EU GDPR 法に基づき、このメッセージが表示されています。",
@@ -677,7 +718,8 @@
     "tokens_forget": "保存したトークンを忘れる",
     "tokens_created_linked": "トークン：",
     "tokens_created_primary": "トークン：",
-    "tokens_no_linked": "リンク済みトークンはありません。MCP クライアントなど、アプリごとに作成してください。",
+    "tokens_no_linked": "MCP クライアントなど、アプリごとに作成してください。",
+    "tokens_no_linked_title": "リンク済みトークンはありません",
     "tokens_created_at": "作成日",
     "tokens_last_used": "最終使用",
     "tokens_expires": "有効期限",
@@ -862,8 +904,8 @@
     "reload": "設定を再読み込み"
   },
   "cli": {
-    "server_help_extra": "追加のサーバーオプション:\n  --i2p                            I2P サイトを有効化（コンテナーでは既定で有効）\n\n終了コード（>2）: 65 入力データ不正、70 ソフトウェアエラー、71 システムエラー、73 出力作成失敗、74 I/O エラー、75 一時的な失敗、77 権限拒否、78 設定エラー。",
-    "main_help": "{binary} {version} - GeoIP 情報を提供する IP アドレス検索サービス\n\n使い方:\n  {binary} [オプション]\n\n情報:\n  -h, --help                        ヘルプを表示（各コマンドには専用のヘルプがあります）\n  -v, --version                     バージョンを表示\n      --status                      サーバーの状態と稼働状況を表示\n\nシェル統合:\n      --shell completions [SHELL]   シェル補完を表示\n      --shell init [SHELL]          シェル初期化コマンドを表示\n      --shell --help                シェルのヘルプを表示\n\nサーバー設定:\n      --mode {production|development|debug}  アプリケーションモード（既定: production）\n      --config DIR                  設定ディレクトリ\n      --data DIR                    データディレクトリ\n      --cache DIR                   キャッシュディレクトリ\n      --log DIR                     ログディレクトリ\n      --backup DIR                  バックアップディレクトリ\n      --include-ssl                 バックアップに SSL/TLS キーを含める（既定: 含めない）\n      --include-data                全データをバックアップに含める（既定: 含めない）\n      --pid FILE                    PID ファイルのパス\n      --address ADDR                待受アドレス（既定: [::]）\n      --port PORT                   待受ポート（既定: ランダムな 64xxx、コンテナー内は 80）\n      --baseurl PATH                URL パスのプレフィックス（既定: /）\n      --daemon                      デーモンとして実行\n      --debug                       デバッグモードを有効化\n      --color {auto|on|off}         色付き出力（既定: auto）\n      --lang CODE                   出力言語（既定: auto、対応: {locales}）\n\nサービス管理:\n      --service CMD                 サービス管理（詳細: --service --help）\n      --maintenance CMD             メンテナンス操作（詳細: --maintenance --help）\n      --update [CMD]                更新を確認/実行（詳細: --update --help）\n\n詳細ヘルプ:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
+    "server_help_extra": "終了コード（>2）: 65 入力データ不正、69 サービス利用不可、74 I/O エラー、75 一時的な失敗、77 権限拒否、78 設定エラー。",
+    "main_help": "{binary} {version} - GeoIP 情報を提供する IP アドレス検索サービス\n\n使い方:\n  {binary} [オプション]\n\n情報:\n  -h, --help                        ヘルプを表示（各コマンドには専用のヘルプがあります）\n  -v, --version                     バージョンを表示\n      --status                      サーバーの状態と稼働状況を表示\n\nシェル統合:\n      --shell completions [SHELL]   シェル補完を表示\n      --shell init [SHELL]          シェル初期化コマンドを表示\n      --shell --help                シェルのヘルプを表示\n\nサーバー設定:\n      --mode {production|development|debug}  アプリケーションモード（既定: production）\n      --config DIR                  設定ディレクトリ\n      --data DIR                    データディレクトリ\n      --cache DIR                   キャッシュディレクトリ\n      --log DIR                     ログディレクトリ\n      --backup DIR                  バックアップディレクトリ\n      --pid FILE                    PID ファイルのパス\n      --address ADDR                待受アドレス（既定: [::]）\n      --port PORT                   待受ポート（既定: ランダムな 64xxx、コンテナー内は 80）\n      --baseurl PATH                URL パスのプレフィックス（既定: /）\n      --daemon                      デーモンとして実行\n      --debug                       デバッグモードを有効化\n      --color {auto|on|off}         色付き出力（既定: auto）\n      --lang CODE                   出力言語（既定: auto、対応: {locales}）\n\nサービス管理:\n      --service CMD                 サービス管理（詳細: --service --help）\n      --maintenance CMD             メンテナンス操作（詳細: --maintenance --help）\n      --update [CMD]                更新を確認/実行（詳細: --update --help）\n\n詳細ヘルプ:\n  {binary} --shell --help\n  {binary} --service --help\n  {binary} --maintenance --help\n  {binary} --update --help",
     "scheduler_usage": "使い方: --maintenance scheduler <list|show|history|enable|disable|run> [task-id]",
     "scheduler_unknown": "不明な scheduler コマンド: {command}",
     "scheduler_auth": "認証が必要です: 管理者として実行するか、有効なオペレータートークンを指定してください。",
@@ -903,10 +945,10 @@
     "running_in_mode_label": "実行モード",
     "banner_onion_label": "Tor",
     "banner_i2p_label": "I2P",
-    "banner_smtp_label": "SMTP",
+    "banner_smtp_label": "smtp",
     "banner_listening_label": "待受中",
-    "banner_started_label": "サーバー起動日時",
-    "banner_admin_token_label": "管理者トークン（1回のみ表示）",
+    "banner_started_label": "起動日時",
+    "banner_admin_token_label": "トークン",
     "listening_on": "{proto}://{fqdn}:{port} で待ち受け中",
     "version_info": "バージョン：{version}（{commit}）、ビルド日：{date}",
     "help_flag": "このヘルプメッセージを表示",
@@ -950,8 +992,8 @@
     "scheduler_col_details": "詳細",
     "error_invalid_command": "コマンドラインが無効です: {error}",
     "usage_hint": "使用方法は {binary} --help で確認できます。",
-    "error_load_configuration": "設定を読み込めません: {error}",
-    "error_runtime": "ipgaze が失敗しました: {error}",
+    "error_load_configuration": "{binary}: 設定を読み込めません: {error}",
+    "error_runtime": "{binary} が失敗しました: {error}",
     "status_port_missing": "ヘルスチェック用のサーバーポートが設定されていません。",
     "status_failed": "ヘルスチェックに失敗しました: {error}",
     "status_ok": "OK",
@@ -1153,7 +1195,7 @@
     "shell_help": "Shell 統合コマンド:\n\n  completions [SHELL]   Shell 補完スクリプトを出力\n                        対応: bash、zsh、fish、powershell、pwsh\n                        sh、dash、ksh はプログラム可能な補完に非対応\n\n  init [SHELL]          Shell 初期化コマンドを出力\n\n使用法:\n  {binary} --shell init >> ~/.bashrc\n  {binary} --shell init >> ~/.zshrc\n  {binary} --shell init >> ~/.config/fish/config.fish\n  {binary} --shell completions bash > /etc/bash_completion.d/{binary}",
     "shell_init_no_completion": "{shell} はプログラム可能な補完に非対応のため、読み込む内容はありません",
     "shell_unknown": "不明な shell: {shell}。対応: bash、zsh、fish、powershell、pwsh",
-    "maintenance_help": "メンテナンスコマンド: backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor\n\nバックアップ:\n  --maintenance backup [file]     バックアップアーカイブを作成\n  --maintenance backup test       アーカイブと保存済み PGP キーを検証\n      --include-ssl                SSL/TLS 秘密鍵を含める（既定では除外）\n      --include-data               データディレクトリ全体を含める（既定では除外）\n\n  既定の内容: server.yml、server.db、template/、theme/。\n  例: {binary} --maintenance backup; {binary} --include-ssl --maintenance backup\n\n復元:\n  --maintenance restore <file>    バックアップアーカイブから復元\n復元前にサービスを停止してください。CLI はサービスを操作しません。成功後、表示された起動コマンドを実行してください。\n  部分アーカイブでは除外された SSL 鍵とデータを変更しません。\n\nセキュリティレポート:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list と show はレポート本文を表示しません。変更にはオペレーター認証が必要です。\n\nメール:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  テストメールを送信するか、テンプレートをプレビューして検証します。認証が必要です。",
+    "maintenance_help": "メンテナンスコマンド: backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor\n\nバックアップ:\n  --maintenance backup [file] [--include-ssl] [--include-data]     バックアップアーカイブを作成\n  --maintenance backup test       アーカイブと保存済み PGP キーを検証\n      --include-ssl                SSL/TLS 秘密鍵を含める（既定では除外）\n      --include-data               データディレクトリ全体を含める（既定では除外）\n\n  既定の内容: server.yml、server.db、template/、theme/。\n  例: {binary} --maintenance backup; {binary} --maintenance backup --include-ssl\n\n復元:\n  --maintenance restore <file>    バックアップアーカイブから復元\n復元前にサービスを停止してください。CLI はサービスを操作しません。成功後、表示された起動コマンドを実行してください。\n  部分アーカイブでは除外された SSL 鍵とデータを変更しません。\n\nセキュリティレポート:\n  --maintenance security list [--status STATUS]\n  --maintenance security show <tracking_id>\n  --maintenance security update <tracking_id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]\n  list と show はレポート本文を表示しません。変更にはオペレーター認証が必要です。\n\nメール:\n  --maintenance email test [--to ADDRESS] [--dry-run]\n  テストメールを送信するか、テンプレートをプレビューして検証します。認証が必要です。",
     "maintenance_unknown": "不明なメンテナンスコマンド: {command}",
     "maintenance_available": "使用可能なコマンド: backup、restore、update、mode、setup、pgp、secret、security、token、data、compliance、scheduler、email、tor",
     "backup_check_archive_exists": "アーカイブの存在",
@@ -1183,7 +1225,9 @@
     "boolean_true": "はい",
     "boolean_false": "いいえ",
     "email_template_validation_failed": "メールテンプレートの検証に失敗しました: {error}",
-    "i2p_provider_missing": "I2P プロバイダーが見つからないため、アドレスを{action}できません。"
+    "i2p_provider_missing": "I2P プロバイダーが見つからないため、アドレスを{action}できません。",
+    "banner_running_as_label": "実行ユーザー",
+    "banner_shown_once": "一度だけ表示"
   },
   "accessibility": {
     "skip_to_content": "コンテンツへスキップ",
@@ -1273,8 +1317,8 @@
     "mcp_401_cause": "トークンがない、無効、または期限切れ",
     "mcp_403_cause": "Origin が無効、またはトークンの権限範囲が不足",
     "mcp_403_fix": "許可された Origin から接続し、必要な権限範囲を持つトークンを使用してください。",
-    "mcp_404_cause": "MCP が無効",
-    "mcp_404_fix": "MCP は常に利用できます。エンドポイントのパスが正しく、到達可能か確認してください。",
+    "mcp_404_cause": "不明な JSON-RPC メソッド (-32601)",
+    "mcp_404_fix": "サーバーに表示されているメソッドを呼び出してください。",
     "mcp_405_cause": "MCP エンドポイントで GET または DELETE を使用",
     "mcp_405_fix": "MCP リクエストには POST を使用してください。",
     "mcp_project_tools": "IPGaze ツール",
@@ -1335,8 +1379,6 @@
     "version_build_heading": "バージョンとビルド情報",
     "geoip_always_active": "GeoIP は常に有効です",
     "degraded_performance": "パフォーマンス低下",
-    "reason_server_token_invalid": "オペレータートークンが無効です。",
-    "reason_secrets_unreadable": "シークレットファイルを読み取れません。",
     "restart_required": "再起動が必要です",
     "maintenance": "メンテナンス中",
     "maintenance_label": "メンテナンス",
@@ -2092,7 +2134,9 @@
       "title": "IPGaze API - Swagger UI",
       "lead": "REST API を確認して試せます。",
       "javascript_required": "インタラクティブなエクスプローラーには JavaScript が必要です。OpenAPI ドキュメントをご覧ください:",
-      "openapi_json": "OpenAPI JSON"
+      "openapi_json": "OpenAPI JSON",
+      "operations": "利用可能な操作",
+      "no_operations": "現在、文書化された API 操作はありません。"
     }
   },
   "graphql": {
@@ -2324,5 +2368,10 @@
     "yes": "はい",
     "no": "いいえ",
     "continue": "続行"
+  },
+  "format": {
+    "date": "2006/01/02",
+    "time": "15:04",
+    "datetime": "2006年01月02日 15:04:05 MST"
   }
 }

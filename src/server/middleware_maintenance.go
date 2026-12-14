@@ -274,9 +274,12 @@ func (s *Server) probeCriticalSubsystems() (string, string, string, error) {
 	db := s.database()
 	var databaseErr error
 	if db != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		databaseErr = db.PingContext(ctx)
-		cancel()
+		databaseErr = db.DatabaseAnomaly()
+		if databaseErr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			databaseErr = db.PingContext(ctx)
+			cancel()
+		}
 	} else if s.HealthHandler != nil && s.HealthHandler.DBRequired {
 		databaseErr = errors.New("required database is unavailable")
 	}

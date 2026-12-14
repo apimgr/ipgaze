@@ -585,10 +585,15 @@ addresses are unmapped, IPv6 zones and transport ports are stripped, and all
 consumers use the canonical full address. IPv6 addresses are not grouped by
 prefix for rate limits or bans. Rate-limit state is bounded and expires.
 
-Standard URL-forwarding headers (`X-Forwarded-Proto`, `X-Forwarded-Port`,
-`X-Forwarded-Prefix`) are also accepted from trusted peers. Additional trusted
-proxy CIDRs (beyond the private ranges, which are always trusted) can be added under
-`proxy.trusted`:
+URL-forwarding headers are accepted only from trusted peers: `X-Forwarded-Host`,
+`X-Real-Host`, and `X-Original-Host` resolve the public host;
+`X-Forwarded-Proto`, `X-Forwarded-Ssl`, `X-Url-Scheme`, and `Front-End-Https`
+resolve the scheme; `X-Forwarded-Port`, `X-Real-Port`, and an explicit port in
+the forwarded host resolve the public port; `X-Forwarded-Prefix`,
+`X-Forwarded-Path`, and `X-Script-Name` resolve the mount prefix. When no
+`DOMAIN` is configured, a request `Host` is used only if it matches a known
+server identity. Additional trusted proxy CIDRs (beyond the private ranges,
+which are always trusted) can be added under `proxy.trusted`:
 
 ```yaml
 proxy:

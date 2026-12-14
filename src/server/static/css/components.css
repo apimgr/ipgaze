@@ -851,12 +851,15 @@ dialog.modal::backdrop,
   -webkit-overflow-scrolling: touch;
 }
 
+.onion-address,
+.i2p-address,
 .copy-value {
   display: inline-block;
   max-width: 100%;
   overflow-x: auto;
   user-select: all;
   white-space: nowrap;
+  -webkit-overflow-scrolling: touch;
   font-family: var(--font-mono);
   font-size: var(--font-size-sm);
 }
@@ -987,10 +990,14 @@ dialog.modal::backdrop,
 }
 
 .hub-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: var(--font-weight-semibold);
 }
 
 .hub-desc {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--color-muted);
 }
 
@@ -1003,9 +1010,21 @@ dialog.modal::backdrop,
   text-align: center;
 }
 
+.empty-state-icon {
+  width: 3rem;
+  height: 3rem;
+  color: var(--color-muted);
+}
+
 .empty-state-title {
   margin: var(--space-0);
   color: var(--color-text);
+}
+
+.empty-state-message {
+  max-width: 40ch;
+  margin: var(--space-0);
+  color: var(--color-muted);
 }
 
 .breadcrumb {
@@ -1234,6 +1253,35 @@ dialog.modal::backdrop,
   border-block-end: var(--border-width) solid var(--color-border);
 }
 
+@media (max-width: 767px) {
+  .site-header {
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
+  }
+
+  .nav-links {
+    min-width: 0;
+    flex: 1 1 0;
+    justify-content: flex-start;
+  }
+
+  .nav-link {
+    min-width: 0;
+    padding-inline: var(--space-1);
+    overflow-wrap: anywhere;
+  }
+
+  .site-header-actions {
+    gap: var(--space-0);
+  }
+
+  .site-header-link,
+  .site-header-actions .theme-button {
+    min-width: min(var(--tap-target), 44px);
+    min-height: min(var(--tap-target), 44px);
+  }
+}
+
 .site-brand {
   text-decoration: none;
   display: flex;
@@ -1382,6 +1430,43 @@ html.theme-auto .theme-button .icon:nth-of-type(3) {
 
 .map-preview[data-map-status="loaded"] .map-marker-overlay {
   visibility: visible;
+}
+
+.component-gallery-matrix {
+  display: grid;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.component-gallery-variant {
+  display: grid;
+  align-content: start;
+  gap: var(--space-4);
+  min-width: 0;
+  color: var(--color-text);
+  background-color: var(--color-bg);
+  border-block-start: var(--border-width) solid var(--color-border);
+  padding-block-start: var(--space-4);
+}
+
+.component-gallery-variant > h2 {
+  margin-block: 0;
+}
+
+.component-gallery-states {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.component-gallery-states > * {
+  min-width: 0;
+}
+
+@media (min-width: 768px) {
+  .component-gallery-matrix {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 }

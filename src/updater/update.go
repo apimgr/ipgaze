@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/tor"
 
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
@@ -110,6 +111,7 @@ func CheckForUpdate(ctx context.Context, currentVersion, branch string, buildEpo
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
+	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 
 	client := tor.NewHTTPClient(apiRequestTimeout)
 	resp, err := client.Do(req)
@@ -168,6 +170,7 @@ func CheckForScheduledUpdate(ctx context.Context, currentVersion, branch string,
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
+	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	resp, err := tor.NewHTTPClient(apiRequestTimeout).Do(req)
 	if err != nil {
 		return nil, err
@@ -293,6 +296,7 @@ func doUpdate(ctx context.Context, release *Release, dataDir, currentVersion str
 	if err != nil {
 		return errors.Join(fmt.Errorf("create update download request: %w", err), closeFileWithContext(tmpFile, "close update download file"))
 	}
+	dlReq.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	dlResp, err := client.Do(dlReq)
 	if err != nil {
 		return errors.Join(fmt.Errorf("download update binary: %w", err), closeFileWithContext(tmpFile, "close update download file"))
@@ -406,6 +410,7 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string) (string,
 	if err != nil {
 		return "", err
 	}
+	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	response, err := client.Do(request)
 	if err != nil {
 		return "", fmt.Errorf("download failed: %w", err)
@@ -1394,6 +1399,7 @@ func copyTrustedStagedBinary(dataDir, version, currentVersion string, currentBui
 		return "", errors.New("cannot verify staged update against published release")
 	}
 	request.Header.Set("Accept", "application/vnd.github.v3+json")
+	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	client := tor.NewHTTPClient(apiRequestTimeout)
 	response, err := client.Do(request)
 	if err != nil {
@@ -1598,6 +1604,7 @@ func fetchExpectedChecksum(ctx context.Context, client *http.Client, release *Re
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("checksum fetch failed: %w", err)

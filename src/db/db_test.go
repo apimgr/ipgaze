@@ -339,7 +339,7 @@ func TestNewDB_SQLiteAliases(t *testing.T) {
 func TestNewDB_UnsupportedDriver(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := &config.DatabaseConfig{
-		Driver: "postgres",
+		Driver: "oracle",
 	}
 
 	_, err := NewDB(cfg, tmpDir)

@@ -22,6 +22,15 @@ func TestUsageHintMessagePreservesSpecificProblem(t *testing.T) {
 	}
 }
 
+func TestRuntimeErrorsUseActualBinaryName(t *testing.T) {
+	if got, want := runtimeErrorMessage("en", "renamed-server", "bind failed"), "renamed-server failed: bind failed"; got != want {
+		t.Fatalf("runtimeErrorMessage() = %q, want %q", got, want)
+	}
+	if got, want := configurationErrorMessage("en", "renamed-server", "bad config"), "renamed-server: unable to load configuration: bad config"; got != want {
+		t.Fatalf("configurationErrorMessage() = %q, want %q", got, want)
+	}
+}
+
 func TestCommandFlagSetReturnsUsageErrorsToCaller(t *testing.T) {
 	flags := newCommandFlagSet("ipgaze")
 	err := flags.Parse([]string{"--unknown"})

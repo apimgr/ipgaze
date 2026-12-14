@@ -49,7 +49,11 @@ func (s *Server) debugRouteDefinitions() []swagger.Route {
 	}
 	var routes []swagger.Route
 	add := func(method, path, id string, h http.Handler) {
-		routes = append(routes, swagger.Route{Method: method, Path: "/debug/" + strings.TrimPrefix(path, "/"), OperationID: "debug_" + id, Auth: "operator", Listed: false, Internal: true, Handler: h.ServeHTTP})
+		mountedWhen := "debug flag enabled && server.debug.runtime_endpoints"
+		if path == "pprof" || strings.HasPrefix(path, "pprof/") {
+			mountedWhen = "debug flag enabled && server.debug.pprof"
+		}
+		routes = append(routes, swagger.Route{Method: method, Path: "/debug/" + strings.TrimPrefix(path, "/"), OperationID: "debug_" + id, Auth: "operator", Listed: false, Internal: true, Handler: h.ServeHTTP, MountedWhen: mountedWhen})
 	}
 	if s.config.Server.Debug.Pprof {
 		add(http.MethodGet, "pprof", "pprof_index", http.HandlerFunc(pprof.Index))
@@ -264,7 +268,7 @@ func (s *Server) handleDebugGoroutines(w http.ResponseWriter, r *http.Request) {
 
 // bodyCapturingWriter wraps http.ResponseWriter, tee-ing every write into a
 // bounded buffer (up to limit bytes) so debugBodyLoggingMiddleware can log a
-// preview of the response body per AI.md PART 6 server.debug.log_bodies.
+// preview of the response body per AI.md PART 6 debug.log_bodies.
 type bodyCapturingWriter struct {
 	http.ResponseWriter
 	limit      int64
@@ -290,8 +294,8 @@ func (w *bodyCapturingWriter) Write(b []byte) (int, error) {
 }
 
 // debugBodyLoggingMiddleware logs request and response bodies (truncated to
-// server.debug.max_body_log_size) when both --debug/DEBUG=true and
-// server.debug.log_bodies are active per AI.md PART 6. No-op passthrough
+// debug.max_body_log_size) when both --debug/DEBUG=true and
+// debug.log_bodies are active per AI.md PART 6. No-op passthrough
 // otherwise so normal request handling never pays the buffering cost.
 func (s *Server) debugBodyLoggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

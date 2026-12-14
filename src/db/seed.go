@@ -78,6 +78,23 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 			placeholders[i] = "?"
 		}
 		query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING", quoteIdentifier(table), strings.Join(quotedColumns, ","), strings.Join(placeholders, ","))
+		identityColumn := ""
+		if s.driver == "mssql" {
+			identityColumn, err = sqliteIdentityColumn(ctx, source.readDB, table)
+			if err != nil {
+				return fmt.Errorf("inspect SQLite backup identity for %s: %w", table, err)
+			}
+			if identityColumn != "" {
+				var identityCount int
+				targetName := DatabaseObjectName(s.driver, table)
+				if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sys.identity_columns WHERE object_id=OBJECT_ID(?) AND name=?`, "dbo."+targetName, identityColumn).Scan(&identityCount); err != nil {
+					return fmt.Errorf("inspect SQL Server identity for %s: %w", targetName, err)
+				}
+				if identityCount == 0 {
+					identityColumn = ""
+				}
+			}
+		}
 		for offset := 0; ; offset += 500 {
 			backupRows, err := source.readDB.QueryContext(ctx, `SELECT `+strings.Join(quotedColumns, ",")+` FROM `+quoteIdentifier(table)+` LIMIT 500 OFFSET ?`, offset)
 			if err != nil {
@@ -111,7 +128,18 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 			if len(batch) == 0 {
 				break
 			}
-			if err := s.writeBulk(ctx, func(tx *sql.Tx) error {
+			if err := s.writeBulk(ctx, func(tx *sql.Tx) (retErr error) {
+				identityInsert := identityColumn != ""
+				if identityInsert {
+					if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT dbo.`+DatabaseObjectName(s.driver, table)+` ON`); err != nil {
+						return err
+					}
+					defer func() {
+						if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT dbo.`+DatabaseObjectName(s.driver, table)+` OFF`); retErr == nil {
+							retErr = err
+						}
+					}()
+				}
 				for _, values := range batch {
 					if _, err := tx.ExecContext(ctx, query, values...); err != nil {
 						return err
@@ -134,6 +162,29 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 		s.replica.afterWrite()
 	}
 	return nil
+}
+
+func sqliteIdentityColumn(ctx context.Context, conn *sql.DB, table string) (string, error) {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(`+quoteIdentifier(table)+`)`)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var ordinal, notNull, primary int
+		var name, kind string
+		var defaultValue any
+		if err := rows.Scan(&ordinal, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
+			return "", err
+		}
+		if primary == 1 && strings.EqualFold(strings.TrimSpace(kind), "INTEGER") {
+			return name, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 func sqliteTableColumns(ctx context.Context, conn *sql.DB, table string) ([]string, error) {

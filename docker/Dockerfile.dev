@@ -18,14 +18,15 @@ RUN go mod download
 
 # Copy source and build without stripping debug symbols
 COPY . .
+RUN bash scripts/check-api-snapshots.sh
 RUN go test ./src/common/i18n
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -buildvcs=false \
     -ldflags "-X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
     -o /app/binary/ipgaze ./src
-RUN mkdir /tmp/delve && cd /tmp/delve && \
-    go mod init ipgaze-delve-build && \
+WORKDIR /tmp/delve
+RUN go mod init ipgaze-delve-build && \
     go get github.com/go-delve/delve/cmd/dlv@v1.27.2 && \
-    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
+    CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -buildvcs=false \
     -o /app/binary/dlv github.com/go-delve/delve/cmd/dlv
 
 # =============================================================================
@@ -96,7 +97,7 @@ STOPSIGNAL SIGRTMIN+3
 
 # Health check — long start period for service initialization (matches production)
 HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
-    CMD /usr/local/bin/ipgaze --status || exit 1
+    CMD ["/usr/local/bin/ipgaze", "--status"]
 
 # Use tini as init with signal propagation
 ENTRYPOINT [ "tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh" ]

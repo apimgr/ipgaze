@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -63,13 +64,13 @@ func (resolver *URLResolver) Update(cfg *config.AppConfig) {
 		cfg = config.DefaultConfig()
 	}
 	settings := &urlResolverSettings{
-		domains:     configuredURLDomains(),
 		mode:        strings.TrimSpace(cfg.Server.Mode),
 		detection:   cfg.Server.URLDetection,
 		baseURLPath: cfg.Server.BaseURL,
 		port:        cfg.Server.Port,
 		sslEnabled:  cfg.Server.SSL.Enabled,
 	}
+	settings.domains = configuredURLDomains(settings.mode)
 	resolver.learningMu.Lock()
 	if previous := resolver.settings.Load(); previous != nil {
 		settings.learnedPrimary = previous.learnedPrimary
@@ -330,7 +331,9 @@ func (resolver *URLResolver) BuildStartupURL(path string) (string, bool) {
 		}
 	} else if settings.sslEnabled {
 		proto = "https"
-		port = "443"
+		if port == "" {
+			port = "443"
+		}
 	}
 	if port != "" {
 		validated, valid := validatedPort(port)
@@ -476,6 +479,10 @@ func (resolver *URLResolver) WildcardDomain() string {
 
 func (resolver *URLResolver) HostAllowed(host string) bool {
 	settings := resolver.current()
+	host, ok := validatedRequestHost(host)
+	if !ok || isLoopbackHost(host) {
+		return false
+	}
 	for _, domain := range settings.domains {
 		if host == domain {
 			return true
@@ -486,15 +493,24 @@ func (resolver *URLResolver) HostAllowed(host string) bool {
 			return true
 		}
 	}
-	if len(settings.domains) == 0 {
-		return true
-	}
 	wildcard := resolver.WildcardDomain()
 	if wildcard == "" {
-		return false
+		if len(settings.domains) > 0 {
+			return false
+		}
+		_, allowed := ownOriginHosts(settings, nil)[host]
+		return allowed
 	}
 	base := strings.TrimPrefix(wildcard, "*.")
 	return host != base && strings.HasSuffix(host, "."+base)
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	address, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil && address.IsLoopback()
 }
 
 func (resolver *URLResolver) CanLearnDomains() bool {
@@ -545,13 +561,10 @@ func (resolver *URLResolver) ObserveTrustedRequest(r *http.Request) {
 	}
 }
 
-func configuredURLDomains() []string {
+func configuredURLDomains(mode string) []string {
 	var domains []string
 	for _, value := range domainutil.NormalizeDomainEntries(os.Getenv("DOMAIN")) {
-		if strings.Contains(value, ":") && net.ParseIP(value) == nil {
-			continue
-		}
-		if domain, ok := validatedRequestHost(value); ok {
+		if domain, ok := validatedRequestHost(value); ok && net.ParseIP(domain) == nil && validStartupHostname(domain, mode) && !strings.HasSuffix(domain, ".onion") && !strings.HasSuffix(domain, ".i2p") && !strings.HasSuffix(domain, ".exit") {
 			domains = append(domains, domain)
 		}
 	}

@@ -3,8 +3,10 @@ name: License Check
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', '.claude/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', '.claude/**']
   workflow_dispatch:
 
 permissions:
@@ -14,9 +16,6 @@ env:
   PROJECT_NAME: ipgaze
   PROJECT_ORG: apimgr
   INTERNAL_NAME: ipgaze
-  PROJECT_TMP_DIR: /root/.local/tmp/apimgr/ipgaze
-  GOMODCACHE: /root/.local/tmp/apimgr/ipgaze/go/mod
-  GOCACHE: /root/.local/tmp/apimgr/ipgaze/go/build
 
 concurrency:
   group: ${{ gitea.workflow }}-${{ gitea.ref }}
@@ -33,7 +32,18 @@ jobs:
       CGO_ENABLED: "0"
       GOFLAGS: "-buildvcs=false"
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Set canonical project paths
+        id: paths
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
+            echo "GOCACHE=/usr/local/share/go/cache"
+          } >> "$GITHUB_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify licenses
         run: ./scripts/verify-licenses.sh

@@ -19,12 +19,57 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/email"
 	"github.com/apimgr/ipgaze/src/netutil"
+	"github.com/apimgr/ipgaze/src/notify"
 	"github.com/apimgr/ipgaze/src/security"
 )
+
+func TestPrivacySignalSuppressesGuestPreferences(t *testing.T) {
+	h := newTestPagesHandler()
+	r := newBrowserRequest("/server/preferences")
+	r.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true,"analytics":true}`)})
+	r.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	r.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	r.AddCookie(&http.Cookie{Name: lookupWidgetPreferenceCookie, Value: "city"})
+	r = privacysignal.WithSignal(r, privacysignal.GPC)
+
+	if preferences, analytics := consentCategories(r); preferences || analytics {
+		t.Fatalf("consentCategories() = (%t, %t), want both disabled", preferences, analytics)
+	}
+	if got := h.currentTheme(r); got != "dark" {
+		t.Errorf("currentTheme() = %q, want default dark theme", got)
+	}
+	if got := i18n.DetectLocale(r); got == "fr" {
+		t.Errorf("DetectLocale() = %q, want locale from request/header without preference cookie", got)
+	}
+	if got := currentLookupPreferences(r); len(got) != 0 {
+		t.Errorf("currentLookupPreferences() = %#v, want empty preferences", got)
+	}
+	if got := h.NewPageData(r).PrivacySignalNotice; got == "" {
+		t.Error("NewPageData() did not expose a privacy-signal notice to the template")
+	}
+}
+
+func TestPrivacySignalNoticesAreLocalized(t *testing.T) {
+	for _, lang := range i18n.SupportedLocales {
+		request := newBrowserRequest("/server/privacy").WithContext(i18n.WithLang(context.Background(), lang))
+		gpc := privacySignalNotice(privacysignal.WithSignal(request, privacysignal.GPC))
+		dnt := privacySignalNotice(privacysignal.WithSignal(request, privacysignal.DNT))
+		if gpc == "" || dnt == "" {
+			t.Errorf("privacy signal notices are empty for locale %q", lang)
+		}
+		if gpc == dnt {
+			t.Errorf("GPC and DNT notices are identical for locale %q", lang)
+		}
+		if lang != "en" && (gpc == i18n.T(i18n.WithLang(context.Background(), "en"), "privacy.signal_gpc_received") || dnt == i18n.T(i18n.WithLang(context.Background(), "en"), "privacy.signal_dnt_received")) {
+			t.Errorf("privacy signal notices fell back to English for locale %q", lang)
+		}
+	}
+}
 
 // browserUserAgent is a graphical-browser User-Agent. Frontend page tests that
 // assert on rendered HTML must send one: under AI.md PART 14 a request with no
@@ -68,6 +113,15 @@ func newTestPagesHandler() *PagesHandler {
 		w.Write([]byte("<!-- template: " + page + " -->")) //nolint:errcheck
 		return nil
 	})
+}
+
+func configureTestOrigin(t *testing.T, handler *PagesHandler) {
+	t.Helper()
+	t.Setenv("DOMAIN", "example.com")
+	if handler.Config == nil {
+		handler.Config = config.DefaultConfig()
+	}
+	handler.Trust.SetURLConfig(handler.Config)
 }
 
 func TestNewPagesHandler(t *testing.T) {
@@ -119,10 +173,10 @@ func TestHubRegistriesExposeEveryRegisteredPageInOrder(t *testing.T) {
 }
 
 func TestFormatUserTimestamp(t *testing.T) {
-	if got := formatUserTimestamp("2026-11-06T16:00:00Z"); !strings.HasPrefix(got, "November 06, 2026 at ") {
+	if got := formatUserTimestamp(nil, "2026-11-06T16:00:00Z", "en"); !strings.HasPrefix(got, "November 06, 2026 at ") {
 		t.Errorf("formatUserTimestamp() = %q, want localized human-readable date", got)
 	}
-	if got := formatUserTimestamp("N/A"); got != "N/A" {
+	if got := formatUserTimestamp(nil, "N/A", "en"); got != "N/A" {
 		t.Errorf("formatUserTimestamp(N/A) = %q, want unchanged fallback", got)
 	}
 }
@@ -161,11 +215,40 @@ func TestBuildAboutResponse_Fields(t *testing.T) {
 	if len(resp.Features) == 0 {
 		t.Error("Features is empty, want at least one entry")
 	}
+	for _, section := range []string{"## Description", "## Features", "## Version", "## Links", "## Third-Party Attribution"} {
+		if !strings.Contains(resp.Content, section) {
+			t.Errorf("About content is missing %q", section)
+		}
+	}
 	if resp.Links.Repository == "" {
 		t.Error("Links.Repository is empty")
 	}
 	if resp.Links.Website == "" {
 		t.Error("Links.Website is empty")
+	}
+}
+
+func TestOperatorContentFormatDefaultsAndRestrictions(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		configured string
+		want       string
+		valid      bool
+	}{
+		{name: "about", want: "md", valid: true},
+		{name: "privacy", configured: "TXT", want: "txt", valid: true},
+		{name: "header", want: "html", valid: true},
+		{name: "footer", want: "html", valid: true},
+		{name: "header", configured: "md", want: "md", valid: false},
+		{name: "footer", configured: "txt", want: "txt", valid: false},
+		{name: "terms", configured: "xml", want: "xml", valid: false},
+	} {
+		t.Run(test.name+"/"+test.configured, func(t *testing.T) {
+			got, valid := operatorContentFormat(test.name, test.configured)
+			if got != test.want || valid != test.valid {
+				t.Errorf("operatorContentFormat(%q, %q) = %q, %v; want %q, %v", test.name, test.configured, got, valid, test.want, test.valid)
+			}
+		})
 	}
 }
 
@@ -269,6 +352,10 @@ func TestAPIV1ServerAboutHandler(t *testing.T) {
 	if data["version"] != "1.0.0" {
 		t.Errorf("Version = %v, want 1.0.0", data["version"])
 	}
+	content, ok := data["content"].(string)
+	if !ok || !strings.Contains(content, "## Features") {
+		t.Errorf("Content = %T %v, want generated About markdown", data["content"], data["content"])
+	}
 }
 
 func TestServerHelpHandler(t *testing.T) {
@@ -323,12 +410,13 @@ func TestContactSuccessMessageUsesServerPagesConfig(t *testing.T) {
 
 func TestAPIV1ServerMCPHelpHandler(t *testing.T) {
 	h := newTestPagesHandler()
+	configureTestOrigin(t, h)
 	h.Config = config.DefaultConfig()
 	h.Config.Server.Pages.Help.MCP = "Configured MCP project guidance."
 	h.MCPTools = func(*http.Request) []MCPToolDescription {
 		return []MCPToolDescription{{Name: "lookup_ip", Description: "Look up an IP address"}}
 	}
-	req := httptest.NewRequest(http.MethodGet, "https://example.test/api/v1/server/help/mcp", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/api/v1/server/help/mcp", nil)
 	w := httptest.NewRecorder()
 	h.APIV1ServerMCPHelpHandler(w, req)
 
@@ -340,7 +428,7 @@ func TestAPIV1ServerMCPHelpHandler(t *testing.T) {
 	if !body.OK || !ok {
 		t.Fatalf("response data = %T, want success object", body.Data)
 	}
-	if data["url"] != "https://example.test/api/v1/server/mcp" {
+	if data["url"] != "https://example.com/api/v1/server/mcp" {
 		t.Errorf("url = %v, want request-aware MCP URL", data["url"])
 	}
 	if data["project"] != "Configured MCP project guidance." {
@@ -403,6 +491,33 @@ func TestSecurityPolicyPageAndAPI(t *testing.T) {
 
 func TestSecurityThanksAPI(t *testing.T) {
 	h := newTestPagesHandler()
+	store, err := db.OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close store: %v", err)
+		}
+	})
+	if err := db.EnsureSchema(store); err != nil {
+		t.Fatal(err)
+	}
+	for _, report := range []struct {
+		id, severity string
+		created      int64
+	}{{"older", "low", 1704067200}, {"newer", "critical", 1735689600}} {
+		if _, err := store.Exec(`INSERT INTO security_reports
+			(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, status, credit_pref, credit_name, created_at)
+			VALUES (?, 1, ?, 'test', X'00', 'aes-256-gcm', 'hash', 'patching', 'anon', '', ?)`, report.id, report.severity, report.created); err != nil {
+			t.Fatal(err)
+		}
+		status := "disclosed"
+		if _, _, err := security.UpdateSecurityReportWithCreditKey(store, report.id, &status, nil, nil, time.Unix(report.created, 0).UTC(), nil); err != nil {
+			t.Fatalf("disclose %s: %v", report.id, err)
+		}
+	}
+	h.DB = store
 	w := httptest.NewRecorder()
 	h.APIV1ServerSecurityThanksHandler(w, httptest.NewRequest(http.MethodGet, "/api/v1/server/security/thanks", nil))
 	var envelope APIResponse
@@ -410,8 +525,13 @@ func TestSecurityThanksAPI(t *testing.T) {
 		t.Fatalf("decode acknowledgments response: %v", err)
 	}
 	data, ok := envelope.Data.(map[string]interface{})
-	if !envelope.OK || !ok || len(data["researchers"].([]interface{})) != 0 {
-		t.Fatalf("acknowledgments envelope = %#v, want empty list", envelope)
+	if !envelope.OK || !ok || len(data["entries"].([]interface{})) != 2 {
+		t.Fatalf("acknowledgments envelope = %#v, want two entries", envelope)
+	}
+	entries := data["entries"].([]interface{})
+	newest := entries[0].(map[string]interface{})
+	if newest["date"] != "2025-01-01" || newest["severity"] != "critical" || newest["credit"] != "Anonymous Researcher #2" {
+		t.Fatalf("newest acknowledgment = %#v, want disclosure date, severity, and stable anonymous credit", newest)
 	}
 }
 
@@ -462,6 +582,9 @@ func TestAPIV1ServerPrivacyHandler(t *testing.T) {
 	if !body.OK || !ok {
 		t.Fatalf("response = %#v, want success envelope", body)
 	}
+	if extension, ok := data["extension"].(string); !ok || extension != "" {
+		t.Errorf("extension = %#v, want an empty string when no operator content is configured", data["extension"])
+	}
 	summary, ok := data["summary"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("summary = %#v, want object", data["summary"])
@@ -479,19 +602,20 @@ func TestAPIV1ServerPrivacyHandler(t *testing.T) {
 
 func TestAPIV1ServerSecurityHandler(t *testing.T) {
 	h := newTestPagesHandler()
-	h.PGPFingerprint = func() string { return strings.Repeat("a", 64) }
+	configureTestOrigin(t, h)
+	h.PGPFingerprint = func() string { return strings.Repeat("a", 40) }
 	w := httptest.NewRecorder()
-	h.APIV1ServerSecurityHandler(w, httptest.NewRequest(http.MethodGet, "https://example.test/api/v1/server/security", nil))
+	h.APIV1ServerSecurityHandler(w, httptest.NewRequest(http.MethodGet, "https://example.com/api/v1/server/security", nil))
 	var envelope APIResponse
 	if err := json.NewDecoder(w.Body).Decode(&envelope); err != nil {
 		t.Fatal(err)
 	}
 	data, ok := envelope.Data.(map[string]interface{})
-	if !envelope.OK || !ok || data["security_txt"] != "https://example.test/.well-known/security.txt" {
+	if !envelope.OK || !ok || data["security_txt"] != "https://example.com/.well-known/security.txt" {
 		t.Fatalf("security response = %#v, want request-aware security.txt URL", envelope)
 	}
-	if data["fingerprint"] != strings.Repeat("a", 64) {
-		t.Fatalf("fingerprint = %v, want full SHA-256 fingerprint", data["fingerprint"])
+	if data["fingerprint"] != strings.Repeat("A", 40) {
+		t.Fatalf("fingerprint = %v, want uppercase OpenPGP v4 fingerprint", data["fingerprint"])
 	}
 }
 
@@ -664,7 +788,7 @@ func TestAPIV1ServerContactHandler_POST(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`CREATE TABLE captcha_challenges (id VARCHAR(32) PRIMARY KEY, answer_hash VARCHAR(64) NOT NULL, expires_at INTEGER NOT NULL)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE captcha_challenges (id VARCHAR(32) PRIMARY KEY, answer_hash VARCHAR(64) NOT NULL, expires_at TIMESTAMP NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	h.DB = db
@@ -739,7 +863,7 @@ func TestSimpleCaptcha_ValidWrongExpiredAndTampered(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`CREATE TABLE captcha_challenges (id VARCHAR(32) PRIMARY KEY, answer_hash VARCHAR(64) NOT NULL, expires_at INTEGER NOT NULL)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE captcha_challenges (id VARCHAR(32) PRIMARY KEY, answer_hash VARCHAR(64) NOT NULL, expires_at TIMESTAMP NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, time.November, 6, 12, 0, 0, 0, time.UTC)
@@ -832,12 +956,15 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 		CreditPreference: "real_name", CoordinatedAgreement: true,
 		CaptchaAnswer: strconv.Itoa(answer), CaptchaID: captchaToken,
 	}
-	trackingID, err := h.submitSecurityReport(httptest.NewRequest(http.MethodPost, "https://example.test/api/v1/server/contact", nil), req)
+	trackingID, acknowledgmentSent, err := h.submitSecurityReport(httptest.NewRequest(http.MethodPost, "https://example.test/api/v1/server/contact", nil), req)
 	if err != nil {
 		t.Fatalf("submitSecurityReport: %v", err)
 	}
 	if !strings.HasPrefix(trackingID, "sec_") {
 		t.Fatalf("tracking ID = %q, want sec_ prefix", trackingID)
+	}
+	if !acknowledgmentSent {
+		t.Fatal("successful researcher acknowledgment was not reported as sent")
 	}
 	var ciphertext []byte
 	var encryption string
@@ -872,6 +999,18 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	}
 	if !strings.Contains(secondMessage, "From: <noreply@example.com>") {
 		t.Errorf("maintainer notification did not use the configured sender")
+	}
+}
+
+func TestSecurityReportSuccessMessageReflectsAcknowledgmentDelivery(t *testing.T) {
+	const trackingID = "sec_0123456789abcdef"
+	withoutEmail := securityReportSuccessMessage("en", false, trackingID)
+	if !strings.Contains(withoutEmail, trackingID) || strings.Contains(strings.ToLower(withoutEmail), "email") {
+		t.Fatalf("message without acknowledgment = %q; want tracking ID and no email promise", withoutEmail)
+	}
+	withEmail := securityReportSuccessMessage("en", true, trackingID)
+	if !strings.Contains(withEmail, trackingID) || !strings.Contains(strings.ToLower(withEmail), "email") {
+		t.Fatalf("message with acknowledgment = %q; want tracking ID and email confirmation", withEmail)
 	}
 }
 
@@ -952,15 +1091,16 @@ func TestContactReviewTokenBindsFieldsAndIsSingleUse(t *testing.T) {
 
 func TestValidContactOrigin(t *testing.T) {
 	h := newTestPagesHandler()
-	request := httptest.NewRequest(http.MethodPost, "https://example.test/server/contact", nil)
+	configureTestOrigin(t, h)
+	request := httptest.NewRequest(http.MethodPost, "https://example.com/server/contact", nil)
 	if validContactOrigin(request, h) {
 		t.Fatal("request without origin headers was accepted")
 	}
-	request.Header.Set("Origin", "https://attacker.test")
+	request.Header.Set("Origin", "https://attacker.net")
 	if validContactOrigin(request, h) {
 		t.Fatal("mismatched origin was accepted")
 	}
-	request.Header.Set("Origin", "https://example.test")
+	request.Header.Set("Origin", "https://example.com")
 	if !validContactOrigin(request, h) {
 		t.Fatal("same-origin browser post was rejected")
 	}
@@ -1092,21 +1232,22 @@ func TestContactTypesAndReportedURLRoutes(t *testing.T) {
 		t.Fatal("DMCA report missing required statements or signature was accepted")
 	}
 	h := newTestPagesHandler()
+	configureTestOrigin(t, h)
 	h.RouteMatch = func(method, path string) bool { return method == http.MethodGet && path == "/item/1" }
-	r := httptest.NewRequest(http.MethodPost, "https://example.test/server/contact", nil)
-	if !validReportedURL("https://example.test/item/1", h, r) {
+	r := httptest.NewRequest(http.MethodPost, "https://example.com/server/contact", nil)
+	if !validReportedURL("https://example.com/item/1", h, r) {
 		t.Fatal("reported URL matching an application route was rejected")
 	}
-	if validReportedURL("https://example.test/not-a-route", h, r) {
+	if validReportedURL("https://example.com/not-a-route", h, r) {
 		t.Fatal("reported URL without an application route was accepted")
 	}
-	if validReportedURL("https://example.test/", h, r) {
+	if validReportedURL("https://example.com/", h, r) {
 		t.Fatal("root URL was accepted as a reported resource")
 	}
-	if validReportedURL("https://example.test/server/contact", h, r) {
+	if validReportedURL("https://example.com/server/contact", h, r) {
 		t.Fatal("contact route was accepted as a reported resource")
 	}
-	if validReportedURL("https://example.test/203.0.113.1", h, r) {
+	if validReportedURL("https://example.com/203.0.113.1", h, r) {
 		t.Fatal("IP-shaped path without an active route was accepted")
 	}
 	securityRequest := ContactRequest{Type: "security", Name: "Researcher", Email: "r@example.net", Subject: "CVE at https://external.example", Message: "See https://external.example/advisory"}
@@ -1219,55 +1360,54 @@ func TestDispatchContactSubmissionUsesConfiguredFromAndReplyTo(t *testing.T) {
 }
 
 func TestPrivacyContactSubmissionUsesGeneralWebhooksWithDPOEmail(t *testing.T) {
-	requests := make(chan map[string]any, 1)
-	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			t.Errorf("decode webhook payload: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		requests <- payload
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer webhook.Close()
-
+	type dispatch struct {
+		targets notify.DispatchTargets
+		event   notify.Event
+	}
+	dispatched := make(chan dispatch, 1)
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Title = "Example App"
 	cfg.Server.Contact.DPO.Email = "dpo@example.test"
-	cfg.Server.Contact.General.Webhooks.Generic = webhook.URL
+	cfg.Server.Contact.General.Webhooks.Generic = "https://webhook.example.test/hook"
 	cfg.Server.Contact.General.Webhooks.GenericSecret = "test-secret"
 	h := newTestPagesHandler()
 	h.Config = cfg
+	h.dispatchNotification = func(targets notify.DispatchTargets, event notify.Event) {
+		dispatched <- dispatch{targets: targets, event: event}
+	}
 	h.dispatchContactSubmission(httptest.NewRequest(http.MethodPost, "https://example.test/server/contact", nil), ContactRequest{
 		Type: "privacy", Name: "Reporter", Email: "reporter@example.net", Subject: "Access request", Message: "Export my data",
 	})
 
 	select {
-	case payload := <-requests:
-		if payload["role"] != "general" {
-			t.Errorf("webhook role = %v, want general", payload["role"])
+	case received := <-dispatched:
+		if received.targets.Generic.URL != cfg.Server.Contact.General.Webhooks.Generic || received.targets.Generic.Secret != "test-secret" {
+			t.Errorf("general webhook target = %+v, want configured URL and secret", received.targets.Generic)
 		}
-		if payload["event"] != "contact.privacy_submitted" {
-			t.Errorf("webhook event = %v, want contact.privacy_submitted", payload["event"])
+		event := received.event
+		if event.Role != "general" {
+			t.Errorf("webhook role = %q, want general", event.Role)
 		}
-		if payload["subject"] != "[Example App contact] submission received" {
-			t.Errorf("webhook subject = %v, want fixed summary", payload["subject"])
+		if event.Name != "contact.privacy_submitted" {
+			t.Errorf("webhook event = %q, want contact.privacy_submitted", event.Name)
 		}
-		if payload["body"] != "A contact form submission was received. Full content is omitted from webhook delivery." {
-			t.Errorf("webhook body = %v, want fixed summary", payload["body"])
+		if event.Subject != "[Example App contact] submission received" {
+			t.Errorf("webhook subject = %q, want fixed summary", event.Subject)
 		}
-		encoded, err := json.Marshal(payload)
+		if event.Body != "A contact form submission was received. Full content is omitted from webhook delivery." {
+			t.Errorf("webhook body = %q, want fixed summary", event.Body)
+		}
+		encoded, err := json.Marshal(event)
 		if err != nil {
-			t.Fatalf("encode webhook payload: %v", err)
+			t.Fatalf("encode webhook event: %v", err)
 		}
 		for _, privateValue := range []string{"Reporter", "reporter@example.net", "Access request", "Export my data"} {
 			if strings.Contains(string(encoded), privateValue) {
-				t.Errorf("webhook payload contains private contact content %q: %s", privateValue, encoded)
+				t.Errorf("webhook event contains private contact content %q: %s", privateValue, encoded)
 			}
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("privacy submission did not use the general webhook")
+		t.Fatal("privacy submission did not dispatch through the general webhook")
 	}
 }
 
@@ -1633,6 +1773,7 @@ func TestAPIV1ServerTermsHandler(t *testing.T) {
 
 func TestNewPageData_HTTP(t *testing.T) {
 	h := newTestPagesHandler()
+	configureTestOrigin(t, h)
 	req := httptest.NewRequest(http.MethodGet, "/server/about", nil)
 	req.Host = "example.com"
 	data := h.NewPageData(req)
@@ -1720,6 +1861,7 @@ func TestNewPageData_UsesConfiguredToastSettings(t *testing.T) {
 
 func TestNewPageData_HTTPS(t *testing.T) {
 	h := newTestPagesHandler()
+	configureTestOrigin(t, h)
 	req := httptest.NewRequest(http.MethodGet, "/server/about", nil)
 	req.Host = "example.com"
 	// Use a loopback peer so IsTrustedPeer returns true and X-Forwarded-Proto is honored.
@@ -1860,6 +2002,20 @@ func TestConsentHandler_Accept(t *testing.T) {
 	}
 }
 
+func TestConsentHandler_GPCOverridesAcceptedCategories(t *testing.T) {
+	h := newTestPagesHandler()
+	req := httptest.NewRequest(http.MethodPost, "/consent", strings.NewReader("choice=accept"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req = privacysignal.WithSignal(req, privacysignal.GPC)
+	w := httptest.NewRecorder()
+	h.ConsentHandler(w, req)
+
+	_, preferences, analytics := consentCookieValue(t, w.Result().Cookies())
+	if preferences || analytics {
+		t.Fatalf("consent categories = (%t, %t), want both disabled under GPC", preferences, analytics)
+	}
+}
+
 func TestAnonymizeConsentIP(t *testing.T) {
 	tests := []struct {
 		input string
@@ -1888,6 +2044,53 @@ func TestConsentHandler_Decline(t *testing.T) {
 	res := w.Result()
 	if res.StatusCode != http.StatusNoContent {
 		t.Errorf("StatusCode = %d, want %d", res.StatusCode, http.StatusNoContent)
+	}
+}
+
+func TestConsentWithdrawalClearsPreferenceCookiesAndSiteData(t *testing.T) {
+	h := newTestPagesHandler()
+	req := httptest.NewRequest(http.MethodPost, "/consent", strings.NewReader("choice=decline"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true,"analytics":true}`)})
+	req.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	req.AddCookie(&http.Cookie{Name: lookupWidgetPreferenceCookie, Value: "city"})
+	w := httptest.NewRecorder()
+
+	h.ConsentHandler(w, req)
+
+	if got := w.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
+		t.Fatalf("Clear-Site-Data = %q, want cache and storage", got)
+	}
+	cookies := map[string]*http.Cookie{}
+	for _, cookie := range w.Result().Cookies() {
+		cookies[cookie.Name] = cookie
+	}
+	for _, name := range []string{"theme", lookupWidgetPreferenceCookie} {
+		if cookie := cookies[name]; cookie == nil || cookie.MaxAge != -1 || !cookie.HttpOnly {
+			t.Errorf("withdrawn preference cookie %q = %#v, want expired HttpOnly cookie", name, cookie)
+		}
+	}
+	if consent := cookies["cookie_consent"]; consent == nil || consent.MaxAge <= 0 {
+		t.Errorf("new consent cookie = %#v, want preserved decline choice", consent)
+	}
+}
+
+func TestClearSiteDataHeaderUsesCanonicalConfig(t *testing.T) {
+	h := newTestPagesHandler()
+	if got := h.clearSiteDataHeader(true); got != `"cache", "storage"` {
+		t.Fatalf("default revocation header = %q, want cache and storage", got)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Web.Headers.ClearSiteDataOnTokenRevocation = false
+	cfg.Web.Headers.ClearSiteDataExecutionContexts = true
+	h.Config = cfg
+	if got := h.clearSiteDataHeader(true); got != "" {
+		t.Errorf("disabled revocation header = %q, want empty", got)
+	}
+	cfg.Web.Headers.ClearSiteDataOnTokenRevocation = true
+	h.Config = cfg
+	if got := h.clearSiteDataHeader(true); got != `"cache", "storage", "executionContexts"` {
+		t.Errorf("execution context header = %q, want opt-in directive", got)
 	}
 }
 
@@ -2199,6 +2402,22 @@ func TestNewPageData_HideConsentBanner_WhenCookiePresent(t *testing.T) {
 	}
 }
 
+func TestBuildPrivacyResponseUsesLocalizedRetentionAndSharingDefaults(t *testing.T) {
+	h := newTestPagesHandler()
+	cfg := config.DefaultConfig()
+	h.Config = cfg
+	h.Privacy = &cfg.Privacy
+	req := httptest.NewRequest(http.MethodGet, "/server/privacy", nil)
+	req.AddCookie(&http.Cookie{Name: "lang", Value: "en"})
+	response := h.buildPrivacyResponse(req)
+	if response.Retention.Period != "Resources you create are kept until they expire or you delete them with your owner token. Preferences are stored only in cookies in your browser. Operational logs are kept for up to 30 days. Anonymized analytics data may be retained for up to 12 months." {
+		t.Errorf("localized retention period = %q", response.Retention.Period)
+	}
+	if len(response.Data.Sharing) != 3 {
+		t.Errorf("default privacy sharing entries = %d, want 3", len(response.Data.Sharing))
+	}
+}
+
 // testValidateTheme mirrors src/server/theme.go's ValidateTheme enum
 // (light/dark/auto, default "dark") without importing package server, which
 // would create an import cycle (see PagesHandler.ValidateTheme doc comment).
@@ -2289,11 +2508,18 @@ func TestServerPreferencesSyncPostImportsCodeAndRedirects(t *testing.T) {
 		t.Fatalf("response = %d %q, want 303 to sync page", w.Code, w.Header().Get("Location"))
 	}
 	got := map[string]string{}
+	cookies := map[string]*http.Cookie{}
 	for _, cookie := range w.Result().Cookies() {
 		got[cookie.Name] = cookie.Value
+		cookies[cookie.Name] = cookie
 	}
 	if got["theme"] != "light" || got["lang"] != "fr" || got[lookupWidgetPreferenceCookie] != "city" {
 		t.Fatalf("imported cookies = %#v, want decoded preferences", got)
+	}
+	for _, name := range []string{"theme", "lang", lookupWidgetPreferenceCookie} {
+		if cookie := cookies[name]; cookie == nil || !cookie.HttpOnly {
+			t.Errorf("imported preference cookie %q = %#v, want HttpOnly", name, cookie)
+		}
 	}
 }
 
@@ -2312,6 +2538,7 @@ func TestServerPreferencesSyncPostInvalidOrEmptyInputStillRedirects(t *testing.T
 
 func TestServerPreferencesSyncTextNegotiation(t *testing.T) {
 	h := newTestPagesHandler()
+	configureTestOrigin(t, h)
 	req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync", nil)
 	req.Header.Set("Accept", "text/plain")
 	w := httptest.NewRecorder()
@@ -2399,11 +2626,16 @@ func TestServerPreferencesUpdateHandler_ResetClearsNonCredentialCookies(t *testi
 	if cookies["theme"] == nil || cookies["cookie_consent"] == nil || cookies["ipgaze_pref_token"] == nil {
 		t.Errorf("reset did not expire request-present site cookies: %#v", cookies)
 	}
+	for _, name := range []string{"theme", "ipgaze_pref_token"} {
+		if cookie := cookies[name]; cookie != nil && !cookie.HttpOnly {
+			t.Errorf("reset cookie %q is not HttpOnly like the preference cookie it expires", name)
+		}
+	}
 }
 
-func TestServerPreferencesUpdateHandler_SetsWidgetPreference(t *testing.T) {
+func TestServerPreferencesUpdateHandler_SetsHttpOnlyGuestPreferences(t *testing.T) {
 	h := newTestPagesHandler()
-	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("ipgaze_pref_widget=city"))
+	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("theme=light&lang=fr&ipgaze_pref_widget=city"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
@@ -2413,12 +2645,32 @@ func TestServerPreferencesUpdateHandler_SetsWidgetPreference(t *testing.T) {
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusSeeOther)
 	}
+	cookies := map[string]*http.Cookie{}
 	for _, cookie := range w.Result().Cookies() {
-		if cookie.Name == lookupWidgetPreferenceCookie && cookie.Value == "city" && cookie.MaxAge == 365*24*60*60 && !cookie.HttpOnly {
-			return
+		cookies[cookie.Name] = cookie
+	}
+	for name, value := range map[string]string{"theme": "light", "lang": "fr", lookupWidgetPreferenceCookie: "city"} {
+		cookie := cookies[name]
+		if cookie == nil || cookie.Value != value || cookie.MaxAge != 365*24*60*60 || !cookie.HttpOnly {
+			t.Errorf("%s cookie = %#v, want HttpOnly one-year preference cookie with value %q", name, cookie, value)
 		}
 	}
-	t.Fatal("expected a one-year readable ipgaze_pref_widget cookie")
+}
+
+func TestHeaderThemeToggleRequiresPreferenceConsent(t *testing.T) {
+	h := newTestPagesHandler()
+	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("theme=light"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+
+	h.ServerPreferencesUpdateHandler(w, req)
+
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/?consent_required=1" {
+		t.Fatalf("response = %d, location=%q, want consent-required redirect", w.Code, w.Header().Get("Location"))
+	}
+	if cookies := w.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("theme toggle without consent wrote cookies: %#v", cookies)
+	}
 }
 
 func TestAPIV1ServerPreferencesUpdateHandler_AppliesWidgetPreference(t *testing.T) {
@@ -2854,5 +3106,48 @@ func TestRenderNegotiated_TextBrowserGetsHTML(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "about.tmpl") {
 		t.Errorf("body does not reference about.tmpl: %q", w.Body.String())
+	}
+}
+
+func TestRelevelOperatorHeadings(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{name: "markdown begins at h2", body: "<h2>About</h2><h4>Details</h4>", want: []string{"<h3>About</h3>", "<h4>Details</h4>"}},
+		{name: "html headings are normalized", body: "<h1>About</h1><h4>Details</h4><h2>More</h2>", want: []string{"<h3>About</h3>", "<h4>Details</h4>", "<h4>More</h4>"}},
+		{name: "no headings", body: "<p>About</p>", want: []string{"<p>About</p>"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := relevelOperatorHeadings(test.body)
+			for _, expected := range test.want {
+				if !strings.Contains(got, expected) {
+					t.Errorf("relevelOperatorHeadings() = %q, want %q", got, expected)
+				}
+			}
+			if strings.Contains(got, "<h1>") || strings.Contains(got, "<h2>") {
+				t.Errorf("heading levels were not re-leveled: %q", got)
+			}
+		})
+	}
+}
+
+func TestRenderOperatorContentSanitizesAndKeepsPrivacyExtensionSafe(t *testing.T) {
+	source := `<h1>Policy</h1><script>alert(1)</script><p onclick="run()">Read safely.</p><a href="/server/contact?type=privacy">Contact</a><a href="javascript:run()">unsafe link</a>`
+	got, err := renderOperatorContent("privacy", source, "html")
+	if err != nil {
+		t.Fatalf("renderOperatorContent() error = %v", err)
+	}
+	for _, want := range []string{"<h3>Policy</h3>", "<p>Read safely.</p>", "Contact", "unsafe link"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered operator content %q does not contain %q", got, want)
+		}
+	}
+	for _, unsafe := range []string{"<script", "alert(1)", "onclick=", `href="/server/contact`, "javascript:"} {
+		if strings.Contains(got, unsafe) {
+			t.Errorf("rendered operator content contains unsafe fragment %q: %s", unsafe, got)
+		}
 	}
 }

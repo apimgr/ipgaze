@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 )
 
 func TestParseTelegramURL(t *testing.T) {
@@ -96,9 +98,12 @@ func TestBuildNotifier_Unknown(t *testing.T) {
 }
 
 func TestDispatch_SendsToConfiguredTargets(t *testing.T) {
+	useLocalWebhookClient(t)
 	var hits int32
+	userAgents := make(chan string, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
+		userAgents <- r.Header.Get("User-Agent")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -122,9 +127,20 @@ func TestDispatch_SendsToConfiguredTargets(t *testing.T) {
 	if got := atomic.LoadInt32(&hits); got < 2 {
 		t.Errorf("hits = %d, want >= 2", got)
 	}
+	for index := 0; index < 2; index++ {
+		select {
+		case userAgent := <-userAgents:
+			if userAgent != commonversion.ServerUserAgent() {
+				t.Errorf("webhook User-Agent = %q, want %q", userAgent, commonversion.ServerUserAgent())
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("received %d webhook User-Agent values, want 2", index)
+		}
+	}
 }
 
 func TestDispatchUsesRegisteredCustomTransportAdapter(t *testing.T) {
+	useLocalWebhookClient(t)
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)

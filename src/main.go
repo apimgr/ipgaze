@@ -21,6 +21,11 @@ func main() {
 		return
 	}
 	args = run.RewriteBareUpdateArgs(args)
+	args, err := run.ExtractMaintenanceBackupModifiers(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, usageErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err))
+		os.Exit(2)
+	}
 	if err := flag.CommandLine.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, usageErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err))
 		os.Exit(2)
@@ -38,10 +43,10 @@ func main() {
 	cfg, err := run.BuildConfig()
 	if err != nil {
 		if code := run.ExitCode(err, 78); code != 78 {
-			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_runtime", "error", err.Error()))
+			fmt.Fprintln(os.Stderr, runtimeErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err.Error()))
 			os.Exit(code)
 		}
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_load_configuration", "error", err.Error()))
+		fmt.Fprintln(os.Stderr, configurationErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err.Error()))
 		os.Exit(78)
 	}
 	// Copy linker-provided values into the runtime config before startup.
@@ -53,7 +58,11 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := run.Run(ctx, cfg); err != nil {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(run.OutputLanguage(), "cli.error_runtime", "error", err.Error()))
+		if run.ExitCode(err, 1) == 2 {
+			fmt.Fprintln(os.Stderr, usageErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err))
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stderr, runtimeErrorMessage(run.OutputLanguage(), filepath.Base(os.Args[0]), err.Error()))
 		os.Exit(run.ExitCode(err, 1))
 	}
 }
@@ -70,4 +79,12 @@ func usageErrorMessage(language, binary string, err error) string {
 
 func usageHintMessage(language, binary, message string) string {
 	return message + "\n" + i18n.TranslateFormat(language, "cli.usage_hint", "binary", binary)
+}
+
+func runtimeErrorMessage(language, binary, message string) string {
+	return i18n.TranslateFormat(language, "cli.error_runtime", "binary", binary, "error", message)
+}
+
+func configurationErrorMessage(language, binary, message string) string {
+	return i18n.TranslateFormat(language, "cli.error_load_configuration", "binary", binary, "error", message)
 }

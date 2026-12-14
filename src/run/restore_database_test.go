@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
 )
 
@@ -20,6 +21,22 @@ func TestBackupManifestSourceDriverLegacyFallback(t *testing.T) {
 	}
 	if got := backupManifestSourceDriver(map[string]interface{}{"source_driver": "unknown", "contents": []interface{}{"server.db"}}); got != "" {
 		t.Fatalf("invalid explicit source driver = %q, want unknown", got)
+	}
+}
+
+func TestConfiguredCacheDBPathForRemoteDrivers(t *testing.T) {
+	dbDir := t.TempDir()
+	for _, driver := range []string{"libsql", "postgres", "mysql", "mssql"} {
+		cfg := &config.AppConfig{}
+		cfg.Database.Driver = driver
+		if got, want := configuredCacheDBPath(cfg, dbDir), filepath.Join(dbDir, "cache.db"); got != want {
+			t.Errorf("configuredCacheDBPath(%q) = %q, want %q", driver, got, want)
+		}
+	}
+	cfg := &config.AppConfig{}
+	cfg.Database.Driver = "sqlite"
+	if got := configuredCacheDBPath(cfg, dbDir); got != "" {
+		t.Errorf("configuredCacheDBPath(sqlite) = %q, want empty", got)
 	}
 }
 

@@ -54,6 +54,7 @@ type Store struct {
 	readDB         *sql.DB
 	writeDB        *sql.DB
 	remoteDB       bool
+	driver         string
 	memory         bool
 	path           string
 	tokenIDColumn  string
@@ -65,6 +66,9 @@ type Store struct {
 	closeOnce      sync.Once
 	closeErr       error
 	replica        *databaseReplica
+	anomaly        atomic.Bool
+	anomalyMu      sync.RWMutex
+	anomalyHandler func(error)
 }
 
 // APITokenIDColumn returns the stable public identifier column for token rows.
@@ -82,10 +86,15 @@ func OpenSQLite(dsn string) (*Store, error) {
 	return openSQLiteStore(dsn, config.DefaultDatabasePoolConfig())
 }
 
-func newRemoteStore(handle *sql.DB, pool config.DatabasePoolConfig) *Store {
+func newRemoteStore(handle *sql.DB, pool config.DatabasePoolConfig, driver ...string) *Store {
 	applyPool(handle, pool, false)
+	selectedDriver := "libsql"
+	if len(driver) > 0 && driver[0] != "" {
+		selectedDriver = driver[0]
+	}
 	return &Store{
 		readDB: handle, writeDB: handle, remoteDB: true,
+		driver:         selectedDriver,
 		usageLastToken: make(map[string]time.Time), usageLastOwner: make(map[string]time.Time),
 		usageTokens: make(map[string]int64), usageOwners: make(map[string]int64),
 	}
@@ -116,7 +125,7 @@ func openSQLiteStore(dsn string, pool config.DatabasePoolConfig) (*Store, error)
 	if err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
-	store := &Store{readDB: reader, writeDB: writer, path: sqliteFilePath(dsn), memory: memory, usageLastToken: make(map[string]time.Time), usageLastOwner: make(map[string]time.Time), usageTokens: make(map[string]int64), usageOwners: make(map[string]int64)}
+	store := &Store{readDB: reader, writeDB: writer, driver: "sqlite", path: sqliteFilePath(dsn), memory: memory, usageLastToken: make(map[string]time.Time), usageLastOwner: make(map[string]time.Time), usageTokens: make(map[string]int64), usageOwners: make(map[string]int64)}
 	applySQLitePools(writer, reader, pool)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -311,21 +320,21 @@ func (r *Reader) QueryContext(ctx context.Context, query string, args ...any) (*
 	}
 	rows, err := readDB.QueryContext(queryCtx, query, args...)
 	if err != nil {
-		if r.store.replica != nil {
-			r.store.replica.confirmAvailability()
-			if r.store.replica.useCache(query) {
-				rows, cacheErr := r.store.replica.cache.readDB.QueryContext(queryCtx, mirrorReadQuery(query), args...)
+		if replica := r.store.replica; replica != nil && isConnectionError(err) {
+			replica.setOffline(true, err)
+			if replica.useCache(query) {
+				rows, cacheErr := replica.cache.readDB.QueryContext(queryCtx, mirrorReadQuery(query), args...)
 				if cacheErr == nil {
 					time.AfterFunc(queryTimeout(query), cancel)
 					return rows, nil
 				}
 				err = errors.Join(err, cacheErr)
 			}
-		} else {
-			cancel()
-			return nil, err
 		}
 		cancel()
+		if databaseEngineAnomaly(r.store.databaseDriver(), err) {
+			err = r.store.reportDatabaseAnomaly(err)
+		}
 		return nil, err
 	}
 	// The timer releases the query context if a caller abandons these rows.
@@ -333,18 +342,80 @@ func (r *Reader) QueryContext(ctx context.Context, query string, args ...any) (*
 	return rows, nil
 }
 
-func (r *Reader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+// Row delays fallback decisions until Scan can observe the database result.
+type Row struct {
+	row       *sql.Row
+	store     *Store
+	queryCtx  context.Context
+	cancel    context.CancelFunc
+	timer     *time.Timer
+	query     string
+	args      []any
+	fromCache bool
+}
+
+// Scan reads the row and retries a failed remote connection against the mirror.
+func (r *Row) Scan(dest ...any) error {
+	if r == nil || r.row == nil {
+		return sql.ErrNoRows
+	}
+	err := r.row.Scan(dest...)
+	if err == nil || errors.Is(err, sql.ErrNoRows) {
+		r.finish()
+		return err
+	}
+	if r.store != nil && r.store.replica != nil {
+		replica := r.store.replica
+		if r.fromCache && !replica.offline.Load() {
+			err = r.store.readDB.QueryRowContext(r.queryCtx, r.query, r.args...).Scan(dest...)
+			if err == nil || errors.Is(err, sql.ErrNoRows) {
+				r.finish()
+				return err
+			}
+		}
+		if isConnectionError(err) {
+			replica.setOffline(true, err)
+			if replica.useCache(r.query) {
+				cacheErr := replica.cache.readDB.QueryRowContext(r.queryCtx, mirrorReadQuery(r.query), r.args...).Scan(dest...)
+				r.finish()
+				return cacheErr
+			}
+		}
+	}
+	r.finish()
+	if r.store != nil && databaseEngineAnomaly(r.store.databaseDriver(), err) {
+		return r.store.reportDatabaseAnomaly(err)
+	}
+	return err
+}
+
+func (r *Row) finish() {
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	if r.cancel != nil {
+		r.cancel()
+	}
+}
+
+func (r *Reader) QueryRowContext(ctx context.Context, query string, args ...any) *Row {
+	originalQuery := query
 	queryCtx, cancel := context.WithTimeout(nonNilContext(ctx, r.ctx), queryTimeout(query))
 	readDB := r.store.readDB
+	fromCache := false
 	if r.store.replica != nil && r.store.replica.useCache(query) {
 		readDB = r.store.replica.cache.readDB
 		query = mirrorReadQuery(query)
+		fromCache = true
 	}
 	row := readDB.QueryRowContext(queryCtx, query, args...)
 	// QueryRow has no Close method. Its context is deliberately deadline-bounded
 	// and is canceled by the timer even if Scan is never called.
-	time.AfterFunc(queryTimeout(query), cancel)
-	return row
+	timer := time.AfterFunc(queryTimeout(originalQuery), cancel)
+	return &Row{
+		row: row, store: r.store, queryCtx: queryCtx, cancel: cancel,
+		timer: timer, query: originalQuery, args: append([]any(nil), args...), fromCache: fromCache,
+	}
 }
 
 func nonNilContext(ctx, fallback context.Context) context.Context {
@@ -374,7 +445,7 @@ func (s *Store) QueryContext(ctx context.Context, query string, args ...any) (*s
 }
 
 // QueryRowContext routes through Read so no caller can choose a database handle.
-func (s *Store) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+func (s *Store) QueryRowContext(ctx context.Context, query string, args ...any) *Row {
 	return s.Read(ctx).QueryRowContext(ctx, query, args...)
 }
 
@@ -382,7 +453,7 @@ func (s *Store) Query(query string, args ...any) (*sql.Rows, error) {
 	return s.QueryContext(context.Background(), query, args...)
 }
 
-func (s *Store) QueryRow(query string, args ...any) *sql.Row {
+func (s *Store) QueryRow(query string, args ...any) *Row {
 	return s.QueryRowContext(context.Background(), query, args...)
 }
 
@@ -492,6 +563,9 @@ func (s *Store) writeWithTimeout(ctx context.Context, fn func(*sql.Tx) error, ti
 		if isConnectionError(lastErr) {
 			return s.replica.writeOffline(ctx, fn)
 		}
+	}
+	if databaseEngineAnomaly(s.databaseDriver(), lastErr) {
+		return s.reportDatabaseAnomaly(lastErr)
 	}
 	return lastErr
 }
@@ -628,6 +702,9 @@ func (s *Store) PingContext(ctx context.Context) error {
 func (s *Store) ProbeContext(ctx context.Context) error {
 	if s == nil || s.readDB == nil || s.writeDB == nil {
 		return errors.New("db: database handles are unavailable")
+	}
+	if err := s.DatabaseAnomaly(); err != nil {
+		return err
 	}
 	if ctx == nil {
 		ctx = context.Background()

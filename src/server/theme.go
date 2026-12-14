@@ -1,6 +1,10 @@
 package server
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/apimgr/ipgaze/src/common/privacysignal"
+)
 
 // ThemeCookieName is the first-party cookie that persists the visitor's
 // theme choice (AI.md PART 16 "Themes": light/dark/auto, 1-year expiry).
@@ -25,6 +29,9 @@ const DefaultTheme = "dark"
 // s.PagesHandler is built), so both call sites resolve theme from this one
 // implementation without ever duplicating the cookie-read logic.
 func DetectTheme(r *http.Request) string {
+	if privacysignal.OptedOut(r) {
+		return DefaultTheme
+	}
 	c, err := r.Cookie(ThemeCookieName)
 	if err != nil {
 		return DefaultTheme

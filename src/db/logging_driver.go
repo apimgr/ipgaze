@@ -1,8 +1,8 @@
-// Package db query logging — implements server.debug.log_queries per
-// AI.md PART 6. Wraps the sqlite and libsql drivers so every query/exec
+// Package db query logging — implements debug.log_queries per
+// AI.md PART 6. Wraps SQLite and every remote database driver so each query/exec
 // logs its SQL text, duration, and error via slog.Debug, gated by
 // queryLogEnabled (set once at startup from --debug/DEBUG=true AND
-// server.debug.log_queries — never by mode alone).
+// debug.log_queries — never by mode alone).
 package db
 
 import (
@@ -18,6 +18,9 @@ import (
 	"time"
 
 	smetrics "github.com/apimgr/ipgaze/src/server/metrics"
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/microsoft/go-mssqldb"
 	"github.com/tursodatabase/libsql-client-go/libsql"
 	"modernc.org/sqlite"
 )
@@ -95,7 +98,7 @@ func registerMirrorSecretFunctions() {
 }
 
 // SetQueryLogging enables or disables SQL query logging for all connections
-// opened via OpenSQLite/OpenLibSQL, including ones already open. Callers
+// opened via OpenSQLite/OpenLibSQL or remote SQL helpers, including ones already open. Callers
 // should set this once at startup based on cfg.IsDebug() &&
 // cfg.Server.Debug.LogQueries per AI.md PART 6.
 func SetQueryLogging(enabled bool) {
@@ -125,7 +128,20 @@ func registerLoggingDrivers() {
 		sqliteDriver := defaultSQLite.Driver()
 		_ = defaultSQLite.Close()
 		sql.Register("sqlite+logged", &loggingDriver{inner: sqliteDriver})
-		sql.Register("libsql+logged", &loggingDriver{inner: libsql.Driver{}, remote: true})
+		sql.Register("libsql+logged", &loggingDriver{inner: libsql.Driver{}, remote: true, dialect: "libsql"})
+		for _, entry := range []struct{ name, dialect string }{
+			{"pgx", "postgres"}, {"mysql", "mysql"}, {"sqlserver", "mssql"},
+		} {
+			innerDB, openErr := sql.Open(entry.name, "")
+			if openErr != nil {
+				panic(openErr)
+			}
+			inner := innerDB.Driver()
+			if closeErr := innerDB.Close(); closeErr != nil {
+				panic(closeErr)
+			}
+			sql.Register(entry.name+"+logged", &loggingDriver{inner: inner, remote: true, dialect: entry.dialect})
+		}
 	})
 }
 
@@ -148,12 +164,14 @@ func openLibSQLConnector(url string, options ...libsql.Option) (*sql.DB, error) 
 	if err != nil {
 		return nil, err
 	}
-	return sql.OpenDB(&loggingConnector{inner: connector, driver: &loggingDriver{inner: libsql.Driver{}, remote: true}}), nil
+	driver := &loggingDriver{inner: libsql.Driver{}, remote: true, dialect: "libsql"}
+	return sql.OpenDB(&loggingConnector{inner: connector, driver: driver, dialect: driver.dialect}), nil
 }
 
 type loggingConnector struct {
-	inner  driver.Connector
-	driver driver.Driver
+	inner   driver.Connector
+	driver  driver.Driver
+	dialect string
 }
 
 func (c *loggingConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -161,7 +179,7 @@ func (c *loggingConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &loggingConn{inner: conn, remote: true}, nil
+	return &loggingConn{inner: conn, remote: true, dialect: c.dialect}, nil
 }
 
 func (c *loggingConnector) Driver() driver.Driver { return c.driver }
@@ -214,8 +232,9 @@ func logSlowQuery(query string, duration time.Duration, err error) {
 // loggingDriver wraps a database/sql driver.Driver so every connection it
 // opens logs queries via logQuery.
 type loggingDriver struct {
-	inner  driver.Driver
-	remote bool
+	inner   driver.Driver
+	remote  bool
+	dialect string
 }
 
 // legacyConnBegin names the base driver.Conn fallback without inheriting its
@@ -242,7 +261,7 @@ func (d *loggingDriver) Open(name string) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &loggingConn{inner: conn, remote: d.remote}, nil
+	return &loggingConn{inner: conn, remote: d.remote, dialect: d.dialect}, nil
 }
 
 // loggingConn wraps a driver.Conn, forwarding every method to inner and
@@ -253,12 +272,13 @@ func (d *loggingDriver) Open(name string) (driver.Conn, error) {
 // falling back to the same defaults database/sql applies for drivers that
 // don't implement the optional interface.
 type loggingConn struct {
-	inner  driver.Conn
-	remote bool
+	inner   driver.Conn
+	remote  bool
+	dialect string
 }
 
 func (c *loggingConn) Prepare(query string) (driver.Stmt, error) {
-	query = mapDatabaseSQL(query, c.remote)
+	query = mapDriverDatabaseSQL(query, c.dialect)
 	stmt, err := c.inner.Prepare(query)
 	if err != nil {
 		return nil, err
@@ -276,7 +296,7 @@ func (c *loggingConn) Begin() (driver.Tx, error) {
 }
 
 func (c *loggingConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	query = mapDatabaseSQL(query, c.remote)
+	query = mapDriverDatabaseSQL(query, c.dialect)
 	if p, ok := c.inner.(driver.ConnPrepareContext); ok {
 		stmt, err := p.PrepareContext(ctx, query)
 		if err != nil {
@@ -295,7 +315,7 @@ func (c *loggingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (drive
 }
 
 func (c *loggingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	query = mapDatabaseSQL(query, c.remote)
+	query = mapDriverDatabaseSQL(query, c.dialect)
 	args = mapDatabaseArgs(query, args, c.remote)
 	execer, ok := c.inner.(driver.ExecerContext)
 	if !ok {
@@ -308,7 +328,7 @@ func (c *loggingConn) ExecContext(ctx context.Context, query string, args []driv
 }
 
 func (c *loggingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	query = mapDatabaseSQL(query, c.remote)
+	query = mapDriverDatabaseSQL(query, c.dialect)
 	args = mapDatabaseArgs(query, args, c.remote)
 	queryer, ok := c.inner.(driver.QueryerContext)
 	if !ok {

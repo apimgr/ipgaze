@@ -2,15 +2,21 @@
 {{define "title"}}{{t .Lang "security.acknowledgments_title"}} — {{.ProjectName}}{{end}}
 {{define "content"}}
 <header class="page-header">
+  <nav class="breadcrumb" aria-label="{{t .Lang "security.title"}}"><a href="{{path "/server/security"}}">← {{t .Lang "security.title"}}</a></nav>
   <h1 class="page-title">{{t .Lang "security.acknowledgments_title"}}</h1>
-  <p class="page-lead">{{t .Lang "security.no_researchers"}}</p>
+  <p class="page-lead">{{t .Lang "security.acknowledgments_lead"}}</p>
 </header>
 <section class="section-card" aria-labelledby="researchers">
   <h2 id="researchers">{{t .Lang "security.researchers"}}</h2>
-  {{if .Researchers}}
-  <ul>{{range .Researchers}}<li>{{.Name}} ({{.Year}}) — {{.Credit}}</li>{{end}}</ul>
+  {{if .Entries}}
+  <ul>{{range .Entries}}<li>{{.Credit}} ({{.Year}}) — {{t $.Lang (printf "contact.severity_%s" .Severity)}}</li>{{end}}</ul>
   {{else}}
-  <p>{{t .Lang "security.no_researchers"}}</p>
+  <div class="empty-state">
+    <svg class="empty-state-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 9a7 7 0 0 1 14 0H5Z" fill="currentColor"/></svg>
+    <h3 class="empty-state-title">{{t .Lang "security.no_researchers_title"}}</h3>
+    <p class="empty-state-message">{{t .Lang "security.no_researchers"}}</p>
+    <a class="btn btn-primary" href="{{path "/server/security"}}">{{t .Lang "security.report_vulnerability"}}</a>
+  </div>
   {{end}}
 </section>
 {{end}}

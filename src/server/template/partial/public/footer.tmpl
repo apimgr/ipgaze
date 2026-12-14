@@ -1,6 +1,6 @@
 {{define "footer"}}
 <footer class="site-footer" role="contentinfo">
-  {{if .FooterCustomHTML}}<div>{{.FooterCustomHTML}}</div>{{end}}
+  {{with operatorHTML "footer"}}<div>{{.}}</div>{{end}}
   {{ if and .TorEnabled .TorRunning .OnionAddress }}
   <p class="footer-onion">
     <a class="nav-link" href="{{path "/server/help#tor-access"}}" aria-label="{{t .Lang "help.tor_access"}}">🧅</a>

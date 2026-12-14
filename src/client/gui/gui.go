@@ -16,6 +16,7 @@ import (
 	"github.com/apimgr/ipgaze/src/client/api"
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/gogpu/gg"
 	_ "github.com/gogpu/gg/gpu"
 	"github.com/gogpu/gg/integration/ggcanvas"
@@ -246,7 +247,7 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 					}
 					status.Set(translate(locale, "gui.testing"))
 					go func() {
-						discovery, err := api.NewAPIClient(base, "", "ipgaze-cli/gui", locale).Autodiscover(context.Background())
+						discovery, err := api.NewAPIClient(base, "", commonversion.UserAgent(), locale).Autodiscover(context.Background())
 						apiVersion := "v1"
 						if err == nil && discovery.APIVersion != "" {
 							apiVersion = discovery.APIVersion
@@ -257,6 +258,7 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 						}
 						if err == nil {
 							req.Header.Set("Accept", "application/json")
+							req.Header.Set("User-Agent", commonversion.UserAgent())
 							if tokenSnapshot != "" {
 								req.Header.Set("Authorization", "Bearer "+tokenSnapshot)
 							}
@@ -273,6 +275,7 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 						if err == nil && tokenSnapshot != "" {
 							checkReq, checkErr := http.NewRequest(http.MethodGet, base+api.VersionedAPIPath(apiVersion, "server/auth/check"), nil)
 							if checkErr == nil {
+								checkReq.Header.Set("User-Agent", commonversion.UserAgent())
 								checkReq.Header.Set("Authorization", "Bearer "+tokenSnapshot)
 								checkResponse, requestErr := (&http.Client{Timeout: 10 * time.Second}).Do(checkReq)
 								if requestErr != nil {

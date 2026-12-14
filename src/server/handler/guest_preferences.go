@@ -21,6 +21,11 @@ func validLookupWidget(value string) bool {
 	return ok
 }
 
+func isGuestPreferenceCookie(name string) bool {
+	name = strings.ToLower(name)
+	return name == "theme" || name == "lang" || name == "dismissed_announcements" || strings.HasPrefix(name, "ipgaze_pref_")
+}
+
 func lookupWidgetPreference(r *http.Request) string {
 	if cookie, err := r.Cookie(lookupWidgetPreferenceCookie); err == nil && validLookupWidget(cookie.Value) {
 		return cookie.Value
@@ -37,6 +42,7 @@ func setLookupWidgetPreference(w http.ResponseWriter, r *http.Request, trust *ne
 		Value:    value,
 		Path:     "/",
 		MaxAge:   365 * 24 * 60 * 60,
+		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecurePreferenceRequest(r, trust),
 	})

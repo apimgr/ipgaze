@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,6 +28,7 @@ type capturedRequest struct {
 // responds with the given status code.
 func newTestServer(t *testing.T, status int) (*httptest.Server, *capturedRequest) {
 	t.Helper()
+	useLocalWebhookClient(t)
 	var mu sync.Mutex
 	captured := &capturedRequest{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,6 +44,27 @@ func newTestServer(t *testing.T, status int) (*httptest.Server, *capturedRequest
 	}))
 	t.Cleanup(srv.Close)
 	return srv, captured
+}
+
+func useLocalWebhookClient(t *testing.T) {
+	t.Helper()
+	webhookClientFactoryState.Lock()
+	previous := webhookClientFactoryState.factory
+	webhookClientFactoryState.factory = func(context.Context, string) (*http.Client, error) {
+		return &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: &http.Transport{Proxy: nil},
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}, nil
+	}
+	webhookClientFactoryState.Unlock()
+	t.Cleanup(func() {
+		webhookClientFactoryState.Lock()
+		webhookClientFactoryState.factory = previous
+		webhookClientFactoryState.Unlock()
+	})
 }
 
 // --- NotifyManager ---
@@ -140,57 +164,43 @@ func TestTelegramNotifier_Name(t *testing.T) {
 }
 
 func TestTelegramNotifier_Send_Success(t *testing.T) {
-	srv, cap := newTestServer(t, http.StatusOK)
-	// The real notifier hits api.telegram.org; we test postJSON directly through
-	// a custom notifier that overrides the URL so we don't need network access.
-	// Instead, verify the payload structure by exercising postJSON itself.
-	msg := Message{Title: "Hello", Body: "World", Level: LevelInfo}
-	payload := map[string]interface{}{
-		"chat_id":    "42",
-		"text":       fmt.Sprintf("*%s*\n%s", msg.Title, msg.Body),
-		"parse_mode": "Markdown",
+	useLocalWebhookClient(t)
+	type receivedRequest struct {
+		method, chatID, text, body string
+		headers                    http.Header
 	}
-	err := postJSON(context.Background(), srv.URL, payload)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	received := make(chan receivedRequest, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received <- receivedRequest{
+			method: r.Method, chatID: r.URL.Query().Get("chat_id"),
+			text: r.URL.Query().Get("text"), body: string(body), headers: r.Header.Clone(),
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	message := Message{Title: "Hello", Body: "World & details", Level: LevelInfo, URL: "https://example.com/a?x=1&y=2"}
+	notifier := buildNotifier("telegram", srv.URL+"/bot123:ABC/sendMessage?chat_id=42", Signing{
+		Secret: "secret", WebhookID: "event-id", Event: "contact.general_submitted", UserAgent: "ipgaze/1.0.0",
+	})
+	if err := notifier.Send(context.Background(), message); err != nil {
+		t.Fatalf("TelegramNotifier.Send() error = %v", err)
 	}
-	if cap.body["chat_id"] != "42" {
-		t.Errorf("chat_id = %v, want 42", cap.body["chat_id"])
+	request := <-received
+	wantText := "*Hello*\nWorld & details\nhttps://example.com/a?x=1&y=2"
+	if request.method != http.MethodPost || request.chatID != "42" || request.text != wantText || request.body != "" {
+		t.Errorf("Telegram request = method %q, chat_id %q, text %q, body %q", request.method, request.chatID, request.text, request.body)
 	}
-	if !strings.Contains(cap.body["text"].(string), "Hello") {
-		t.Errorf("text missing title: %v", cap.body["text"])
-	}
-}
-
-func TestTelegramNotifier_Send_WithURL_AppendsToText(t *testing.T) {
-	srv, cap := newTestServer(t, http.StatusOK)
-	msg := Message{Title: "T", Body: "B", Level: LevelInfo, URL: "https://example.com"}
-	text := fmt.Sprintf("*%s*\n%s\n%s", msg.Title, msg.Body, msg.URL)
-	payload := map[string]interface{}{
-		"chat_id":    "1",
-		"text":       text,
-		"parse_mode": "Markdown",
-	}
-	_ = postJSON(context.Background(), srv.URL, payload)
-	if !strings.Contains(cap.body["text"].(string), "https://example.com") {
-		t.Errorf("URL not appended to text: %v", cap.body["text"])
+	if request.headers.Get("X-Webhook-Signature") == "" || request.headers.Get("User-Agent") != "ipgaze/1.0.0" {
+		t.Errorf("Telegram request omitted required signing or User-Agent headers: %v", request.headers)
 	}
 }
 
 func TestTelegramNotifier_Send_Without_URL_NoTrailingNewline(t *testing.T) {
-	// Verify that when URL is empty, the text does NOT end with a bare newline+empty URL.
-	n := &TelegramNotifier{Token: "tok", ChatID: "123"}
-	// We can't hit the real Telegram; assert indirectly by examining what would be sent.
-	msg := Message{Title: "T", Body: "B", Level: LevelInfo, URL: ""}
-	text := fmt.Sprintf("*%s*\n%s", msg.Title, msg.Body)
-	if msg.URL != "" {
-		text += "\n" + msg.URL
-	}
+	text := telegramMessageText(Message{Title: "T", Body: "B", Level: LevelInfo})
 	if strings.HasSuffix(text, "\n") {
 		t.Errorf("text has trailing newline when URL is empty: %q", text)
 	}
-	// silence unused variable warning
-	_ = n.Name()
 }
 
 // --- DiscordNotifier ---
@@ -261,6 +271,7 @@ func TestDiscordNotifier_Send_HTTP4xx_ReturnsError(t *testing.T) {
 }
 
 func TestPostBytesDoesNotFollowRedirects(t *testing.T) {
+	useLocalWebhookClient(t)
 	var targetHits int
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		targetHits++
@@ -279,6 +290,84 @@ func TestPostBytesDoesNotFollowRedirects(t *testing.T) {
 	}
 	if targetHits != 0 {
 		t.Errorf("redirect target received %d requests, want none", targetHits)
+	}
+}
+
+func TestResolveWebhookTargetRejectsUnsafeSchemesAndAddresses(t *testing.T) {
+	for _, rawURL := range []string{
+		"http://webhook.example/hook",
+		"https://user:password@webhook.example/hook",
+		"https://localhost/hook",
+		"https://metadata.google.internal/hook",
+	} {
+		if _, _, err := resolveWebhookTarget(context.Background(), rawURL, nil); err == nil {
+			t.Errorf("resolveWebhookTarget(%q) unexpectedly succeeded", rawURL)
+		}
+	}
+	for _, address := range []string{
+		"10.0.0.1", "127.0.0.1", "169.254.169.254", "100.64.0.1",
+		"100.100.100.200", "168.63.129.16", "192.0.2.1", "198.51.100.1",
+		"203.0.113.1", "fd00:ec2::254", "2001:db8::1", "64:ff9b::7f00:1",
+	} {
+		t.Run(address, func(t *testing.T) {
+			_, _, err := resolveWebhookTarget(context.Background(), "https://webhook.example/hook", func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr(address)}, nil
+			})
+			if err == nil {
+				t.Errorf("destination %s was not rejected", address)
+			}
+		})
+	}
+}
+
+func TestSecureWebhookHTTPClientPinsResolvedAddress(t *testing.T) {
+	var lookups, dials int
+	var dialAddress string
+	left, right := net.Pipe()
+	t.Cleanup(func() {
+		if err := left.Close(); err != nil {
+			t.Errorf("close left pipe: %v", err)
+		}
+	})
+	t.Cleanup(func() {
+		if err := right.Close(); err != nil {
+			t.Errorf("close right pipe: %v", err)
+		}
+	})
+	base := &http.Transport{DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+		dials++
+		dialAddress = address
+		return left, nil
+	}}
+	client, err := newSecureWebhookHTTPClientWithDeps(context.Background(), "https://webhook.example/hook", func(_ context.Context, host string) ([]netip.Addr, error) {
+		lookups++
+		if host != "webhook.example" {
+			t.Fatalf("lookup host = %q, want webhook.example", host)
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}, base)
+	if err != nil {
+		t.Fatalf("create secure webhook client: %v", err)
+	}
+	defer client.CloseIdleConnections()
+	transport := client.Transport.(*http.Transport)
+	if transport.Proxy != nil {
+		t.Fatal("secure webhook transport must not use environment proxies")
+	}
+	conn, err := transport.DialContext(context.Background(), "tcp", "webhook.example:443")
+	if err != nil {
+		t.Fatalf("dial validated webhook destination: %v", err)
+	}
+	if conn != left {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close unexpected connection: %v", err)
+		}
+	}
+	if lookups != 1 || dials != 1 || dialAddress != "93.184.216.34:443" {
+		t.Fatalf("lookup/dial = %d/%d to %q; want one lookup and pinned public IP", lookups, dials, dialAddress)
+	}
+	if _, err := transport.DialContext(context.Background(), "tcp", "other.example:443"); err == nil {
+		t.Fatal("transport allowed a dial to an unvalidated hostname")
 	}
 }
 
@@ -443,6 +532,7 @@ func TestGotifyNotifier_PriorityByLevel(t *testing.T) {
 }
 
 func TestGotifyNotifier_URLTokenAppended(t *testing.T) {
+	useLocalWebhookClient(t)
 	// The token is appended as a query parameter: /message?token=X
 	// Verify by creating a server that checks the path.
 	var receivedPath string
@@ -460,6 +550,7 @@ func TestGotifyNotifier_URLTokenAppended(t *testing.T) {
 }
 
 func TestGotifyNotifier_TrailingSlashStripped(t *testing.T) {
+	useLocalWebhookClient(t)
 	// ServerURL with trailing slash should not produce double slash in the URL.
 	var receivedPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -570,6 +661,29 @@ func TestGenericWebhookNotifier_HTTP4xx_ReturnsError(t *testing.T) {
 	}
 }
 
+func TestGenericWebhookNotifier_DoesNotFollowRedirects(t *testing.T) {
+	useLocalWebhookClient(t)
+	var redirected bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/target" {
+			redirected = true
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.Redirect(w, r, "/target", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	n := &GenericWebhookNotifier{URL: srv.URL}
+	err := n.Send(context.Background(), Message{Title: "T", Body: "B", Level: LevelInfo})
+	var responseErr *WebhookHTTPError
+	if !errors.As(err, &responseErr) || responseErr.StatusCode != http.StatusFound {
+		t.Fatalf("redirect response error = %v, want HTTP %d", err, http.StatusFound)
+	}
+	if redirected {
+		t.Fatal("generic webhook followed a redirect")
+	}
+}
+
 // --- Signing ---
 
 func TestSigning_Params_ZeroValue_ReturnsNil(t *testing.T) {
@@ -592,7 +706,7 @@ func TestSigning_Params_NonZero_ReturnsOne(t *testing.T) {
 
 func TestPostJSON_Signed_SetsWebhookHeaders(t *testing.T) {
 	srv, cap := newTestServer(t, http.StatusOK)
-	sign := Signing{Secret: "topsecret", WebhookID: "wh-1", Event: "test.event", UserAgent: "ipgaze/1.0.0 (+https://example.com)"}
+	sign := Signing{Secret: "topsecret", WebhookID: "wh-1", Event: "test.event", UserAgent: "ipgaze/1.0.0", RequestID: "request-id-123"}
 	err := postJSON(context.Background(), srv.URL, map[string]string{"key": "val"}, sign.params()...)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -609,8 +723,11 @@ func TestPostJSON_Signed_SetsWebhookHeaders(t *testing.T) {
 	if got := cap.headers.Get("X-Webhook-Event"); got != "test.event" {
 		t.Errorf("X-Webhook-Event = %q, want test.event", got)
 	}
-	if got := cap.headers.Get("User-Agent"); got != "ipgaze/1.0.0 (+https://example.com)" {
-		t.Errorf("User-Agent = %q, want ipgaze/1.0.0 (+https://example.com)", got)
+	if got := cap.headers.Get("User-Agent"); got != "ipgaze/1.0.0" {
+		t.Errorf("User-Agent = %q, want ipgaze/1.0.0", got)
+	}
+	if got := cap.headers.Get("X-Request-ID"); got != "request-id-123" {
+		t.Errorf("X-Request-ID = %q, want request-id-123", got)
 	}
 }
 
@@ -661,6 +778,7 @@ func TestPostJSON_InvalidURL_ReturnsError(t *testing.T) {
 }
 
 func TestPostJSON_ContextCancelled_ReturnsError(t *testing.T) {
+	useLocalWebhookClient(t)
 	// Start a slow server that won't respond before the context is cancelled.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(5 * time.Second)
