@@ -65,13 +65,15 @@ Files are updated atomically. `--maintenance config show` prints the merged
 settings and their supplying layer, with secret values masked.
 
 The files `server.yml`, `secrets.yml`, and each drop-in use mode `0600`;
-`server.d/` uses `0700`. The server repairs modes when possible. If a
-read-only file cannot be changed, a file that is not group- or world-writable
-is used with one warning; an unsecurable group- or world-writable drop-in is
-ignored, while an unusable `server.yml` or `secrets.yml` stops startup. Backups
-include `server.d/` and `secrets.yml` when they exist. The archived copy blanks
-`server.token` and `backup.encryption.password`; restore keeps the target host's
-operator token.
+`server.d/` uses `0700`. The server repairs modes when possible. If a mode
+cannot be changed, an already-private file that group and others cannot access
+(for example, a read-only `0400` file) is used with one warning. A file that
+group or others can read or write (for example, a read-only `0644` mount) stops
+startup with configuration exit `78`; this applies equally to `server.yml`,
+`secrets.yml`, and every drop-in. An unfixable `server.d/` directory also
+stops startup. Backups include `server.d/` and `secrets.yml` when they exist.
+The archived copy blanks `server.token` and `backup.encryption.password`;
+restore keeps the target host's operator token.
 
 Older releases used `{config_dir}/yaml.d/`. If `server.d/` is absent, startup
 renames `yaml.d/` to `server.d/` once without changing the files. If both
