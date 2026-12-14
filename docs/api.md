@@ -13,6 +13,10 @@ MCP client. Every MCP request must carry a valid owner, linked, or operator
 Bearer token; cookies are not accepted by MCP. The public lookup API does not
 require authentication.
 
+API responses that depend on the caller, request headers, or credentials use
+`Cache-Control: private, no-store`. The version endpoint is visitor-independent
+and uses `public, max-age=60`.
+
 When deployed behind a trusted proxy, caller identity uses the configured
 `proxy.ip_header` selection and validates forwarded
 chains against trusted proxy ranges. Addresses are normalized before lookup,
@@ -127,10 +131,10 @@ Health endpoints are the exception and return the bare health document.
 | `GET https://ifcfg.us/server/preferences/sync/import` | Apply guest preferences from direct query parameters or a code |
 | `GET https://ifcfg.us/api/v1/server/preferences/sync` | Export guest preferences, including the full URL and code |
 | `GET https://ifcfg.us/api/v1/server/preferences/sync/import` | Import guest preferences and return applied/ignored fields |
-| `POST https://ifcfg.us/api/v1/server/contact` | Submit a report for review, then repeat its fields with the review token and confirmation to deliver it |
+| `POST https://ifcfg.us/api/v1/server/contact` | Submit a report for review, then repeat its fields with the review token and confirmation to deliver it. Security-report success includes its tracking ID and promises an acknowledgment email only when delivery succeeds |
 | `POST https://ifcfg.us/server/contact` | Submit a report for review and confirm delivery; the browser form is CSRF-protected |
 | `POST https://ifcfg.us/announcements/dismiss` | Dismiss a site announcement |
-| `POST https://ifcfg.us/api/v1/server/reports/{name}` | Submit browser reports to `csp`, `nel`, or `default`; deprecation, intervention, crash, and other default-group report types use `default` |
+| `POST https://ifcfg.us/api/v1/server/reports/{name}` | Submit browser reports to `csp`, `nel`, `default`, `deprecation`, `intervention`, `crash`, or `error` |
 | `GET https://ifcfg.us/api/v1/cli/binaries/{filename}` | Download a published CLI binary; optional bearer auth follows `cli.binary_download.require_auth` |
 | `GET https://ifcfg.us/api/v1/server/swagger` | OpenAPI document |
 | `GET` or `POST https://ifcfg.us/api/v1/server/graphql` | GraphQL endpoint; GET accepts queries only, while POST accepts queries and mutations |
@@ -149,14 +153,14 @@ fields return an error.
 The `{id}` path value and `id` fields in token responses are opaque UUIDs. The database integer key stays private.
 
 The auth-check endpoint accepts operator and active owner Bearer tokens and
-returns their kind without echoing the credential. Browser reports use only
-`csp`, `nel`, and `default` route names: legacy CSP uses
-`application/csp-report`, while NEL and default-group reports use
-`application/reports+json`. Deprecation, intervention, crash, and other
-default-group report types are submitted to `default`. Accepted reports return
-an empty `204`; rate-limited reports return an empty `429` with `Retry-After`.
-Security logs retain only report metadata and sanitized CSP origin/directive
-fields, never report URLs or bodies.
+returns their kind without echoing the credential. Browser reports accept the
+`csp`, `nel`, `default`, `deprecation`, `intervention`, `crash`, and `error`
+route names. CSP accepts legacy `application/csp-report` and modern
+`application/reports+json`; `error` accepts `application/json`; the other
+routes accept `application/reports+json`. Accepted reports return an empty
+`204`; rate-limited reports return an empty `429` with `Retry-After`. Security
+logs retain only report metadata and sanitized CSP origin/directive fields,
+never report URLs or bodies.
 
 The owner-token list response contains `data.primary`, `data.linked`, and
 `data.max_linked`. Token objects use `token_masked` and UTC RFC 3339 timestamps;

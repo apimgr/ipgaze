@@ -175,6 +175,10 @@ standards and effective retention settings, owner/token/open-report counts,
 retained compliance events from the last 30 days, the last backup time, and
 the audit-chain integrity result. A standard flag records the operator's
 configured scope; it does not certify that the deployment meets that standard.
+The audit log's minimum retention is enforced from the strictest enabled
+standard: 12 months for GDPR, CCPA, SOC 2, or PCI-DSS; 36 months for ISO 27001;
+and 72 months for HIPAA. A longer time-based value or `forever` remains in
+effect; count-based retention cannot satisfy this age requirement.
 
 ## WebUI Toasts
 
@@ -1189,6 +1193,13 @@ separately in [Migration](#migration), not as current settings.
 | `cache.timeout` | `5s` | Operation timeout |
 | `cache.prefix` | `"{project_name}:"` | Key prefix to avoid collisions (use unique prefix per app) |
 | `cache.ttl` | `1h` | Default TTL |
+
+The server warms two derived metadata entries at startup and after successful
+dataset refreshes: `security:blocklist` contains source IDs, valid rule counts,
+update times, and the total count (never the rules); `geoip:info` contains
+database filenames, type, build epoch, and byte size (never database contents).
+Their fixed TTLs are one hour and seven days respectively; cache expiry does not
+schedule refreshes.
 
 #### `db.*`: Database
 

@@ -83,6 +83,52 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
   updates and notifications. Both lookups now log failures and stop the action.
 - Pass 2: scheduler lock acquisition ignored `RowsAffected` and lock-release
   errors. Both errors are now logged and prevent task startup.
+- PART 11: the homepage map CSP path rebuilt directives after scheme filtering
+  and could restore `upgrade-insecure-requests` on plain HTTP. It now preserves
+  the filtered directives and has a regression case for the map homepage.
+- PART 11: security-report success responses always promised an email even
+  when the researcher acknowledgment was skipped or failed, and omitted the
+  tracking ID from the message. HTML and API messages now include the ID and
+  mention email only after successful delivery; localized copy, regression
+  coverage, and API/security docs were updated.
+- PART 11: browser report handling omitted the direct deprecation, intervention,
+  crash, and error routes, rejected modern reports on the CSP route, and did not
+  accept JSON error reports. The route/media matrix now matches the spec, with
+  regression cases and updated API documentation.
+- PART 11: security pages rejected 40-character OpenPGP v4 fingerprints by
+  requiring 64 characters. Security.txt and the JSON mirror now validate and
+  emit the 40-character fingerprint in uppercase.
+- PART 11: security.txt hardcoded `Preferred-Languages: en`. It now uses the
+  configured available locales with the default first, omits the field when
+  only one locale is available, and omits it on Tor and I2P requests; tests and
+  security documentation cover the behavior.
+- PART 11: API abuse detection lacked the token-scoped 10x endpoint-class
+  counter and alert. It now uses the validated Bearer identity, preserves
+  normal token-scoped throttling, and never creates an IP block for this signal;
+  regression coverage checks a shared IP remains unblocked.
+- PART 11: enabled compliance standards did not enforce their minimum audit-log
+  retention. The strictest defined floor now applies to the audit writer and
+  appears in the compliance report; regression coverage covers floors and
+  preservation of longer time-based/forever retention.
+- PART 11: the compliance report always checked `audit.anchor`, even when the
+  configured audit filename used a different stem. Integrity verification now
+  derives the anchor from the configured filename, with regression coverage.
+- PART 9: the required warmed metadata keys for blocklist and GeoIP data were
+  absent. Metadata-only summaries now use the specified keys and TTLs, refresh
+  at startup and after successful dataset reloads, and have regression coverage.
+- PART 9: API endpoints had no explicit cache policy. Request-dependent API
+  responses now use `private, no-store`; the visitor-independent version
+  endpoint uses `public, max-age=60`, with regression coverage.
+- PART 10: schema index statements could run before additive columns from
+  `schemaUpdates`, and the legacy token ID index was created during an earlier
+  table migration. Schema setup now creates tables, applies additive columns,
+  and only then creates indexes. A regression test checks SQLite `file:///`
+  URLs and absolute paths resolve to the same database; administration docs
+  describe the existing degraded-start and recovery path for failed migrations.
+- PART 11: canonical JSON error paths lacked the optional `_debug` envelope
+  field. The shared error writers now add only safe status/request-ID metadata
+  when debug is enabled, with production-stripping and debug-mode tests; no
+  internal error chain or stack trace is returned.
 
 ## Remaining work
 

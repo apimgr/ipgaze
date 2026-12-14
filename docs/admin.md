@@ -28,6 +28,12 @@ later starts.
 
 See the [Configuration](configuration.md) reference for all available settings.
 
+Database tables and schema updates are applied automatically at startup.
+Updates are idempotent and preserve existing rows. If a schema update cannot
+proceed, ipgaze keeps the database intact, starts in maintenance mode, and
+retries database initialization through its recovery checks. Review the server
+log entry naming the failed migration before restarting.
+
 ## server.token
 
 On first run, ipgaze auto-generates an `adm_` operator token and writes it to

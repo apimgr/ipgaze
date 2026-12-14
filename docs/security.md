@@ -113,7 +113,9 @@ The canonical security contact file is `/.well-known/security.txt` and follows
 supported canonical route. Unknown `/.well-known/*` paths return `404`.
 When a PGP key is active, the file also includes its 40-character OpenPGP v4
 fingerprint as a comment; `GET https://ifcfg.us/api/v1/server/security` returns the same
-fingerprint with the public-key URL.
+fingerprint with the public-key URL. `Preferred-Languages` follows the configured
+available locales with the default first, is omitted when only one locale is
+available, and is omitted for Tor and I2P requests.
 
 ---
 
@@ -142,6 +144,14 @@ ipgaze logs request-level events using Apache Combined Log Format. Logged fields
 
 Logs never contain raw tokens. Operator and API token values are not written to
 log output.
+
+Audit logs use a tamper-evident SHA-256 hash chain. When compliance standards
+that define a minimum are enabled, audit archive retention is enforced
+automatically: GDPR, CCPA, SOC 2, or PCI-DSS require 12 months; ISO 27001
+requires 36 months; HIPAA requires 72 months. The strictest enabled floor
+applies. `forever` or a longer time-based retention remains in effect;
+count-based retention is replaced because it cannot guarantee a minimum age.
+The compliance report displays the effective audit-log minimum.
 
 ## IP Blocks and Request Floods
 
@@ -208,6 +218,8 @@ first. The report form asks separately for a public handle when the researcher
 chooses handle credit. The private acknowledgment
 email provides a one-shot status link; the public status page does not expose
 report contents.
+The success message always includes the tracking ID and mentions an
+acknowledgment email only after the mail transport accepts that message.
 
 Security report contents and researcher names or handles chosen for credit are
 encrypted at rest. Public credit is displayed only after a report is marked
