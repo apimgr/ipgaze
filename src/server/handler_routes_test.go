@@ -875,6 +875,17 @@ func TestDefaultHandler(t *testing.T) {
 		t.Errorf("landing page main must carry the site-main and page classes")
 	}
 	page := string(body)
+	for _, required := range []string{
+		`<a href="#main-content" class="skip-link">`,
+		`<a href="#navigation" class="skip-link">`,
+		`<header class="site-header"`,
+		`<nav id="navigation"`,
+		`<footer class="site-footer"`,
+	} {
+		if !strings.Contains(page, required) {
+			t.Errorf("landing page is missing required shared page chrome %q", required)
+		}
+	}
 	formStart := strings.Index(page, `<form class="search-form search-form--lead"`)
 	if formStart < 0 {
 		t.Fatal("landing page must render its shared lookup form in the lead")

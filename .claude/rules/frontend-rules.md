@@ -7,6 +7,8 @@
 - Never make a page invent its own header, footer, shell, or component styling.
 - Never use an unlabelled form control, inaccessible icon control, or color-only status.
 - Never link to a prohibited contact route, expose raw operator content without sanitizing it, or place credentials in HTML attributes.
+- Never replace `<body>` during client recovery or label a failed response offline when `navigator.onLine` is true.
+- Never cache personalized HTML or keep offline string caches across app build versions.
 
 ## CRITICAL - ALWAYS DO
 - Use server-rendered semantic HTML, the shared shell, theme tokens, shared components, and project facts sourced from IDEA.md.
@@ -17,6 +19,8 @@
 - Let the server own consent and banner-dismissal cookies. Their JavaScript enhancements submit the same forms and update the page only after a successful server response.
 - The theme enhancement must detect the server's consent-required redirect before changing the current page's theme class.
 - Verify both themes, keyboard use, mobile layout, and contrast requirements.
+- Keep boot recovery inside the existing `<main>` so the shared skip links, header, navigation, banner dock, footer, and other shell partials remain intact.
+- Version offline-string caches with the service-worker build and delete older app caches during activation.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

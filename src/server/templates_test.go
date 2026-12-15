@@ -275,12 +275,25 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		"tile.addEventListener('error', setUnavailable",
 		"tile.hidden = true",
 		"function appURL(path)",
+		"const offline = navigator.onLine === false;",
+		"strings.unavailable_heading || 'This page could not be loaded'",
+		"const unavailableMessage = strings.unavailable_message || 'The site did not respond. It may be restarting; this page tries again automatically.';",
+		"const messageText = offline ? strings.message : unavailableMessage;",
+		"document.querySelector('#main-content')",
+		"main.replaceChildren()",
+		"main.appendChild(content)",
+		"var appVersion = appScript ? new URL(appScript.src, window.location.href).searchParams.get('v') : '';",
+		"var offlineStringsCache = 'ipgaze-offline-strings-' + (appVersion || 'current');",
+		"caches.open(offlineStringsCache)",
 		"cache.put(appURL('/offline-strings.json'",
 		"navigator.serviceWorker.register(appURL('/sw.js')",
 	} {
 		if !strings.Contains(string(appJS), required) {
 			t.Errorf("browser asset behavior is missing %q", required)
 		}
+	}
+	if strings.Contains(string(appJS), "document.body.replaceWith(body)") {
+		t.Error("boot recovery must preserve the shared page chrome")
 	}
 	if !strings.Contains(string(homepage), `href="https://db-ip.com/"`) {
 		t.Error("homepage must show the DB-IP attribution required by AI.md PART 19")

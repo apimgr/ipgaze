@@ -277,6 +277,14 @@ are never masked by country-based content restrictions.
 | GeoIP map preview | `.map-preview`, `.map-tile`, `.map-marker-overlay` | Full-width responsive square preview with a location marker; coordinates and view-larger link remain available if the tile fails, while Tor/I2P shows coordinates only | Tile loading, loaded, unavailable; coordinates remain visible when available |
 | Form submission | `.btn` | Actions show visible progress and suppress accidental repeat submissions | Normal, busy, and ready again after an error or restored page |
 
+### JavaScript features
+
+| Feature | User action | Why HTML and CSS cannot do it |
+|---------|-------------|--------------------------------|
+| Homepage lookup command preview | Visitors change the address, output field, or port to update the displayed result and curl command before opening or copying it. | The preview combines multiple live form values and lookup data; HTML and CSS cannot compute and update that output. |
+| GeoIP map tile fallback | Visitors retain the coordinate view when a map tile fails to load. | The browser's resource load/error event identifies tile failure; HTML and CSS cannot react to that event and switch the preview state. |
+| Health refresh countdown | Visitors see the seconds remaining before the health page reloads automatically. | HTML and CSS cannot decrement a displayed value and navigate when its countdown reaches zero. |
+
 ### Page routes
 
 IPGaze defines no additional page views. Its public contact/report form uses the

@@ -399,6 +399,7 @@ func (h *SpecialHandler) ServiceWorkerHandler(w http.ResponseWriter, r *http.Req
 	sw := `// IPGaze Service Worker — per AI.md PART 16
 const CACHE_VERSION = '` + cacheVersion + `';
 const CACHE_NAME = 'ipgaze-cache-' + CACHE_VERSION;
+const STRINGS_CACHE = 'ipgaze-offline-strings-' + CACHE_VERSION;
 
 const PRECACHE_ASSETS = [
   '/theme.css?v=` + cacheVersion + `',
@@ -426,7 +427,10 @@ self.addEventListener('activate', function(event) {
       .then(function(keys) {
         return Promise.all(
           keys
-            .filter(function(key) { return key.startsWith('ipgaze-cache-') && key !== CACHE_NAME; })
+            .filter(function(key) {
+              var appCache = key.startsWith('ipgaze-cache-') || key.startsWith('ipgaze-offline-strings');
+              return appCache && key !== CACHE_NAME && key !== STRINGS_CACHE;
+            })
             .map(function(key) { return caches.delete(key); })
         );
       })
@@ -535,7 +539,6 @@ self.addEventListener('fetch', function(event) {
   );
 });
 
-const STRINGS_CACHE = 'ipgaze-offline-strings';
 const DEFAULT_STRINGS = {
   lang: 'en', dir: 'ltr', title: 'Offline', heading: 'You are offline',
   message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',

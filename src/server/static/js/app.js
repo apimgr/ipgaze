@@ -75,27 +75,39 @@ function showBootRecoveryError() {
     message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
     reload: 'Reload'
   };
-  const titleText = strings.title;
+  const offline = navigator.onLine === false;
+  const titleText = offline ? strings.title : (strings.unavailable_title || 'Site unavailable');
+  const headingText = offline ? strings.heading : (strings.unavailable_heading || 'This page could not be loaded');
+  const unavailableMessage = strings.unavailable_message || 'The site did not respond. It may be restarting; this page tries again automatically.';
+  const messageText = offline ? strings.message : unavailableMessage;
   document.title = titleText;
-  const body = document.createElement('body');
-  const main = document.createElement('main');
-  main.className = 'container';
+  const body = document.body;
+  if (!body) { return; }
+  let main = document.querySelector('#main-content');
+  if (!main) {
+    main = document.createElement('main');
+    main.id = 'main-content';
+    main.className = 'site-main';
+    main.setAttribute('role', 'main');
+    const footer = body.querySelector('.site-footer');
+    body.insertBefore(main, footer || null);
+  }
+  main.replaceChildren();
+  const content = document.createElement('div');
+  content.className = 'container container-sm stack';
   const heading = document.createElement('h1');
+  heading.className = 'page-title';
   const message = document.createElement('p');
   const reload = document.createElement('a');
-  heading.textContent = strings.heading;
-  message.textContent = strings.message;
+  reload.className = 'btn btn-primary';
+  heading.textContent = headingText;
+  message.textContent = messageText;
   reload.href = appURL('/');
   reload.textContent = strings.reload;
-  main.appendChild(heading);
-  main.appendChild(message);
-  main.appendChild(reload);
-  body.appendChild(main);
-  if (document.body) {
-    document.body.replaceWith(body);
-  } else {
-    document.documentElement.appendChild(body);
-  }
+  content.appendChild(heading);
+  content.appendChild(message);
+  content.appendChild(reload);
+  main.appendChild(content);
 }
 
 // ============================================================================
@@ -915,6 +927,9 @@ function applyServiceWorkerUpdate(worker, registration) {
 if ('serviceWorker' in navigator) {
   if ('caches' in window && typeof Response === 'function') {
     var offlineRoot = document.documentElement;
+    var appScript = document.currentScript;
+    var appVersion = appScript ? new URL(appScript.src, window.location.href).searchParams.get('v') : '';
+    var offlineStringsCache = 'ipgaze-offline-strings-' + (appVersion || 'current');
     window.OFFLINE_STRINGS = {
       lang: offlineRoot.lang || 'en',
       dir: offlineRoot.dir || 'ltr',
@@ -926,7 +941,7 @@ if ('serviceWorker' in navigator) {
       unavailable_message: offlineRoot.dataset.offlineUnavailableMessage || 'The site did not respond. It may be restarting; this page tries again automatically.',
       reload: offlineRoot.dataset.offlineTryAgain || 'Reload'
     };
-    caches.open('ipgaze-offline-strings').then(function(cache) {
+    caches.open(offlineStringsCache).then(function(cache) {
       return cache.put(appURL('/offline-strings.json'), new Response(JSON.stringify(window.OFFLINE_STRINGS), {
         headers: { 'Content-Type': 'application/json' }
       }));

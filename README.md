@@ -35,7 +35,7 @@ https://ifcfg.us
 - **Model Context Protocol (MCP)** - Authenticated Streamable HTTP tools for versioned API operations; visitors can issue owner tokens and separate linked tokens for each client
 - **Prometheus Metrics** - Optional authenticated metrics endpoints for operators
 - **Atom and RSS Feeds** - Empty `/feed.xml` and `/rss.xml` endpoints, ready for syndication clients
-- **PWA Support** - Web app manifest and service worker for offline use
+- **PWA Support** - Web app manifest and service worker for offline use; the offline page appears only when the browser reports no connection, while an online request failure reports that the site did not respond
 - **Tor Hidden Service** - Auto-enabled when the `tor` binary is present; optional outbound Tor routing via `tor.use_network`
 - **I2P Eepsite** - Enabled by default in application containers; opt-in on hosts and Incus/LXC system containers via `i2p.enabled`
 - **Privacy & Security Pages** - Consent-gated analytics, DPO contact, coordinated disclosure, and typed abuse, DMCA, privacy, and security reports with two-step review, CAPTCHA, markup/link filtering, duplicate suppression, and temporary strike bans
