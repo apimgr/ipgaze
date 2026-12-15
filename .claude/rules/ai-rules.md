@@ -10,11 +10,14 @@
 
 ## CRITICAL - ALWAYS DO
 - Fingerprint AI.md, IDEA.md, SPEC.md, and task files before each new PART or TODO item; reread only changed sections.
+- On first session, refresh every mapped `.claude/rules/*.md` file when the directory is missing or outdated; use the PART-to-file table in AI.md PART 0.
+- At session start, follow the full initialization sequence in PART 0, including loader, memory, and task-file checks; do not fabricate project memory.
 - Treat SPEC.md as the only project-level override, AI.md as the implementation authority, and IDEA.md as product scope.
 - Read each relevant AI.md PART before implementation and follow its cross-references.
 - Keep IDEA.md focused on product scope and update it when product behavior changes.
 - Preserve existing user work; make complete implementations and verify their observable behavior.
 - Keep generated/runtime artifacts out of the source tree.
+- Follow the relevant PART checkpoints and checklists in order; tests required by the spec are part of implementation, not optional cleanup.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -28,7 +31,8 @@
 | `Specification` | AI.md is the implementation authority; IDEA.md defines project scope. |
 
 ## QUICK REFERENCE
-- Before work: fingerprint the specs and task files, read the complete relevant PART, make a spec-first change, and verify observable behavior.
+- Before work: fingerprint the specs and task files, read the complete relevant PART and its references, make a spec-first change, and verify observable behavior. Run the applicable PART checkpoint before advancing.
+- When AI.md is large, locate PART boundaries and read the complete relevant PART sequentially in bounded slices; resume at the prior position after references.
 
 ---
 For complete details, see AI.md PART 0, 1

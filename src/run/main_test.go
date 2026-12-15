@@ -1296,6 +1296,15 @@ func TestSchedulerCLIStatusUsesRequestedLanguage(t *testing.T) {
 	}
 }
 
+func TestSchedulerCLITaskSkippable(t *testing.T) {
+	if schedulerCLITaskSkippable("health_probe") {
+		t.Fatal("health_probe must not be disableable")
+	}
+	if !schedulerCLITaskSkippable("geoip_update") {
+		t.Fatal("geoip_update must remain disableable")
+	}
+}
+
 func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 	keys := []string{
 		"cli.main_help", "cli.server_help_extra", "cli.scheduler_usage", "cli.scheduler_auth_prompt",
@@ -1635,6 +1644,20 @@ func TestSchedulerConfigFromConfig(t *testing.T) {
 	}
 }
 
+func TestNewApplicationSchedulerRunsWithoutDatabase(t *testing.T) {
+	sched, err := newApplicationScheduler(nil, config.ScheduleConfig{})
+	if err != nil {
+		t.Fatalf("newApplicationScheduler: %v", err)
+	}
+	if err := sched.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(sched.Stop)
+	if !sched.IsRunning() || sched.LastHeartbeat().IsZero() {
+		t.Fatal("scheduler must run and publish a heartbeat without a database connection")
+	}
+}
+
 func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	sched, err := scheduler.NewScheduler(nil, scheduler.DefaultConfig())
 	if err != nil {
@@ -1643,6 +1666,7 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	sslTask := &scheduler.Task{ID: "ssl_renewal", Name: "SSL Renewal", Schedule: "0 3 * * *", Enabled: true, Fn: func() error { return nil }}
 	hourlyTask := &scheduler.Task{ID: "backup_hourly", Name: "Hourly Backup", Schedule: "@hourly", Skippable: true, Fn: func() error { return nil }}
 	geoIPTask := &scheduler.Task{ID: "geoip_update", Name: "GeoIP Update", Schedule: "0 3 * * 0", Enabled: true, Skippable: true, Fn: func() error { return nil }}
+	healthProbeTask := &scheduler.Task{ID: "health_probe", Name: "Health Probe", Schedule: "@every 30s", Enabled: true, Fn: func() error { return nil }}
 	if err := sched.AddTask(sslTask); err != nil {
 		t.Fatalf("AddTask ssl_renewal: %v", err)
 	}
@@ -1651,6 +1675,9 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	}
 	if err := sched.AddTask(geoIPTask); err != nil {
 		t.Fatalf("AddTask geoip_update: %v", err)
+	}
+	if err := sched.AddTask(healthProbeTask); err != nil {
+		t.Fatalf("AddTask health_probe: %v", err)
 	}
 	sslEnabled := false
 	sslRetry := true
@@ -1662,6 +1689,8 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	}
 	cfg.Scheduler.BackupHourly = config.TaskScheduleConfig{Schedule: "@every 2h", Enabled: &hourlyEnabled}
 	cfg.Scheduler.GeoIPUpdate = config.TaskScheduleConfig{Enabled: &geoIPEnabled}
+	healthProbeEnabled := false
+	cfg.Scheduler.HealthProbe = config.TaskScheduleConfig{Schedule: "@every 45s", Enabled: &healthProbeEnabled}
 	if err := configureSchedulerTasks(sched, cfg.Scheduler.ScheduleTasksConfig); err != nil {
 		t.Fatalf("configureSchedulerTasks with overrides: %v", err)
 	}
@@ -1674,6 +1703,9 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	}
 	if state := states["geoip_update"]; state.Enabled {
 		t.Fatalf("GeoIP update state = %+v, want disabled skippable task", state)
+	}
+	if state := states["health_probe"]; state.Schedule != "@every 45s" || !state.Enabled {
+		t.Fatalf("health probe state = %+v, want custom schedule and required enabled state", state)
 	}
 
 	if err := configureSchedulerTasks(sched, config.ScheduleTasksConfig{}); err != nil {
@@ -1688,6 +1720,9 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	}
 	if state := states["geoip_update"]; state.Schedule != "0 3 * * 0" || !state.Enabled {
 		t.Fatalf("GeoIP update after reset = %+v, want built-in enabled default", state)
+	}
+	if state := states["health_probe"]; state.Schedule != "@every 30s" || !state.Enabled {
+		t.Fatalf("health probe after reset = %+v, want built-in required schedule", state)
 	}
 }
 

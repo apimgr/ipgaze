@@ -3,30 +3,50 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never create an undocumented route, response envelope, or compatibility alias.
-- Never expose credentials, internal paths, or private network details in health output.
-- Never return ad-hoc error fields or incorrect HTTP status codes.
-- Never weaken TLS or certificate validation to make a connection succeed.
+- Never retain obsolete project routes, compatibility shims, redirects, or duplicate handler trees. Only third-party compatibility routes explicitly declared in IDEA.md are exempt.
+- Never add an unversioned API path except an exact exception in PART 14; aliases mount the same handler as their canonical route.
+- Never expose credentials, paths, hostnames, private IPs, detailed errors, or internal endpoints in public health output.
+- Never make health probes perform work: handlers read cached health state; probes run in the scheduler.
+- Never return an ad-hoc JSON envelope, error shape, status code, or serialization. Health is the documented bare-object exception; compatibility, GraphQL, MCP, and binary routes use their native contracts.
+- Never use client-side JavaScript for a capability provided by HTML5/CSS, or require JavaScript for core product functionality.
+- Never weaken TLS verification, expose ACME credentials, or silently switch challenge types after failure.
 
 ## CRITICAL - ALWAYS DO
-- Keep registered routes, the explicit route inventory, OpenAPI/Swagger, GraphQL, and generated endpoint listings in sync.
-- Use the canonical API version path, response/error shapes, pagination, and content negotiation.
-- Keep health endpoints available during maintenance and report dependency status accurately.
-- Support configured manual certificates and scheduled ACME renewal with safe TLS defaults.
+- Keep route registration, methoded route inventory, OpenAPI, GraphQL, MCP/llms exclusions, page registry, docs, and tests synchronized; use the route drift/parity tests.
+- Use `/api/{api_version}` for canonical APIs; plural resource collections, lowercase hyphenated paths, no trailing slash, and explicit methods in inventories. GET supports bodyless, state-free HEAD except WebSocket upgrades; test matching status/headers and no state change.
+- Keep REST, OpenAPI, and GraphQL aligned: GraphQL exposes only eligible public reads, never mutations or private/token-gated/internal/binary/personalized/stateful/document/redirect routes; generated snapshots are reviewed and updated only for intentional API changes.
+- Treat compatibility as feature compatibility by default. Add only the IDEA.md-declared target routes when route compatibility is requested; preserve exact target wire formats while reusing canonical services, tokens, authorization, limits, logging, and audit behavior.
+- Apply exact content negotiation: API `.txt`, explicit JSON, explicit text, non-interactive/text-browser detection, then JSON default; frontend explicit JSON/HTML/text, own CLI JSON, text-browser no-JS HTML, HTTP-tool text, then HTML.
+- Keep API responses in the specified success/error envelope, with pagination for lists, two-space JSON and one trailing newline; honor documented bare/native/binary exceptions.
+- Make frontend pages usable without JavaScript, with server-side validation and processing; JS only enhances a named capability impossible with HTML5/CSS.
+- Keep every health representation coherent, ordered, public-safe, and backed by the same cached result. Report dependency and dataset failures with stable public-safe keys; never expose free-form failure detail.
+- Preserve version and health invariants, status precedence, HTTP status mapping, and public maintenance/restart guidance across HTML, text, and JSON.
+- Provide built-in Let's Encrypt support for HTTP-01, TLS-ALPN-01, and DNS-01; bind challenges through the normal listeners, encrypt DNS credentials at rest, validate before requests, and use secure TLS defaults.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Canonical REST prefix? | `/api/{api_version}/`. | PART 14 |
-| Where is maintenance state exposed? | The health endpoint and its canonical maintenance object. | PART 12, 13 |
+| Canonical API prefix? | `/api/{api_version}/`; use `APIBasePath()` rather than hardcoding a version. | PART 14 |
+| Which unversioned API paths are allowed? | Only the exhaustive exception list in PART 14, plus IDEA-declared fixed third-party compatibility paths. | PART 14 |
+| What does `/server/healthz` return? | One shared public-safe health snapshot: browser HTML, frontend text for CLI tools, JSON when explicitly requested; API health defaults to JSON except text selection. | PART 13, 14 |
+| Does a health request run probes? | No. It reads cached results; core probes refresh every 30 seconds and dataset checks at most every 60 seconds and after reload/update. | PART 13 |
+| What is the JSON success/error contract? | `{ "ok": true, "data": ... }` and `{ "ok": false, "error": ..., "message": ..., "details": ... }`, subject to documented route-native exceptions. | PART 14 |
+| What TLS challenge methods are required? | HTTP-01, TLS-ALPN-01, and DNS-01; DNS credentials are encrypted in `secrets.yml`. | PART 15 |
 
 ## TERMINOLOGY
 | Term | Meaning |
-|------|---------|
-| `Route class` | The documented PAGE, API, or INTERNAL classification used by route conformance. |
+|---|---|
+| `PAGE` | Browser-facing route, outside OpenAPI unless specifically documented otherwise. |
+| `API` | Versioned API-class route or a listed API alias/compatibility route. |
+| `INTERNAL` | Operator/internal route excluded from public OpenAPI, GraphQL, MCP, and llms.txt. |
+| `Explicit Accept` | Exact parsed `application/json` or `text/plain` on API routes; quality zero and wildcards do not count. |
+| `Last-good dataset` | Validated prior data retained when a refresh fails; health reports stale/unusable state per PART 13. |
 
 ## QUICK REFERENCE
-- Change route registration, explicit inventory, OpenAPI, GraphQL, and endpoint documentation together.
+- Before adding or changing a route, update its explicit inventory and every generated/documented surface required by its route class; remove superseded routes.
+- Use the health route contract and format-specific serialization exactly; tests cover key order, route parity, HEAD state, negotiation, status, and health invariants.
+- Make TLS and certificate failures explicit and safe; never log or return secret values.
+- Keep metrics INTERNAL, token-protected per service by default, and out of health feature output and public API descriptions; only allow unauthenticated scraping on a firewalled internal network.
 
 ---
 For complete details, see AI.md PART 13, PART 14, and PART 15

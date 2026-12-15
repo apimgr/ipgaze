@@ -1434,11 +1434,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	cveMgr = cve.NewCVEManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "cve")), cfg.Data.CVE.Source)
 	cveMgr.SetAPIKey(cfg.Data.CVE.APIKey)
 	trivyMgr = trivy.NewManager(resolvePrivateDir(filepath.Join(*dataDir, "security", "trivy")), cfg.Data.Trivy.Source, cfg.Data.Trivy.Enabled)
-	if serverDB != nil && serverDB.OfflineReadOnly() {
-		log.Printf("Scheduler paused while the remote database is unavailable; serving fresh cached reads only")
-	} else {
-		sched, schedulerErr = scheduler.NewScheduler(serverDB, schedulerConfigFromConfig(cfg.Scheduler))
-	}
+	sched, schedulerErr = newApplicationScheduler(serverDB, cfg.Scheduler)
 	if schedulerErr != nil {
 		log.Printf("Warning: Failed to initialize scheduler: %v", schedulerErr)
 	} else if sched != nil {
@@ -2706,7 +2702,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if sched != nil {
 		srv.SetScheduler(sched)
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "health_probe", Name: "Health Probe Refresh", Schedule: "@every 30s", Enabled: true,
+			ID: "health_probe", Name: "Health Probe Refresh", Schedule: scheduleFor("@every 30s", cfg.Scheduler.HealthProbe), Enabled: true,
 			Fn: func() error { srv.HealthHandler.RefreshCoreChecks(); return nil },
 		}); err != nil {
 			log.Printf("Warning: Failed to add health_probe task: %v", err)
@@ -6797,6 +6793,7 @@ func schedulerTaskDefinitions() []schedulerTaskDefinition {
 		{id: "disk_check", defaultSchedule: "@every 5m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.DiskCheck }},
 		{id: "database_check", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.DatabaseCheck }},
 		{id: "healthcheck_self", defaultSchedule: "@every 5m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.HealthcheckSelf }},
+		{id: "health_probe", defaultSchedule: "@every 30s", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.HealthProbe }},
 		{id: "tor_health", defaultSchedule: "@every 10m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.TorHealth }},
 		{id: "i2p_health", defaultSchedule: "@every 10m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.I2PHealth }},
 		{id: "public_ip_refresh", defaultSchedule: "@every 12h", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.PublicIPRefresh }},
@@ -6881,6 +6878,10 @@ func schedulerConfigFromConfig(cfg config.ScheduleConfig) scheduler.SchedulerRun
 		}
 	}
 	return runConfig
+}
+
+func newApplicationScheduler(db *db.Store, cfg config.ScheduleConfig) (*scheduler.Scheduler, error) {
+	return scheduler.NewScheduler(db, schedulerConfigFromConfig(cfg))
 }
 
 // Maintenance functions

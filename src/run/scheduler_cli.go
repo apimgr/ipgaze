@@ -216,7 +216,7 @@ func handleSchedulerMaintenanceWithScheduler(args []string, configDir, logsDir, 
 
 func schedulerCLITaskSkippable(id string) bool {
 	switch id {
-	case "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup", "log_rotation", "healthcheck_self", "tor_health", "i2p_health":
+	case "ssl_renewal", "security_cleanup", "keyserver_retry", "token_cleanup", "ip_block_cleanup", "log_rotation", "healthcheck_self", "health_probe", "tor_health", "i2p_health":
 		return false
 	default:
 		return true

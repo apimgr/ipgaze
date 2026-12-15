@@ -2150,6 +2150,7 @@ type ScheduleTasksConfig struct {
 	DiskCheck            TaskScheduleConfig `yaml:"disk_check"`
 	DatabaseCheck        TaskScheduleConfig `yaml:"database_check"`
 	HealthcheckSelf      TaskScheduleConfig `yaml:"healthcheck_self"`
+	HealthProbe          TaskScheduleConfig `yaml:"health_probe"`
 	TorHealth            TaskScheduleConfig `yaml:"tor_health"`
 	I2PHealth            TaskScheduleConfig `yaml:"-"`
 	PublicIPRefresh      TaskScheduleConfig `yaml:"public_ip_refresh"`
@@ -4409,6 +4410,7 @@ func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
 		{key: "disk_check", task: &tasks.DiskCheck},
 		{key: "database_check", task: &tasks.DatabaseCheck},
 		{key: "healthcheck_self", task: &tasks.HealthcheckSelf},
+		{key: "health_probe", task: &tasks.HealthProbe},
 		{key: "tor_health", task: &tasks.TorHealth},
 		{key: "i2p_health", task: &tasks.I2PHealth},
 		{key: "public_ip_refresh", task: &tasks.PublicIPRefresh},
@@ -7605,6 +7607,7 @@ func formatScheduleTasks(t ScheduleTasksConfig) string {
 	b.WriteString(formatTaskOverride("disk_check", t.DiskCheck))
 	b.WriteString(formatTaskOverride("database_check", t.DatabaseCheck))
 	b.WriteString(formatTaskOverride("healthcheck_self", t.HealthcheckSelf))
+	b.WriteString(formatTaskOverride("health_probe", t.HealthProbe))
 	b.WriteString(formatTaskOverride("tor_health", t.TorHealth))
 	b.WriteString(formatTaskOverride("public_ip_refresh", t.PublicIPRefresh))
 	return strings.TrimRight(b.String(), "\n")

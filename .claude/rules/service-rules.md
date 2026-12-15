@@ -3,27 +3,42 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never run service lifecycle or privilege commands outside the explicitly defined path.
-- Never create an untracked host service, firewall, user, or system configuration workaround.
-- Never silently discard service-manager errors or report success before the operation succeeds.
+- Never treat `su` as escalation detection or prompt trigger. It is only the final interactive fallback after user consent and detected methods fail; never capture, pass, or store passwords.
+- Never request Windows elevation in a background process; UAC requires an interactive desktop and `runas` fallback requires explicit choice in an interactive console.
+- Never classify OpenRC as SysVinit, or select init systems based on how the current process was launched; detect the host's running init in the specified order.
+- Never uninstall without confirmation or remove service data during disable. Uninstall deletes config, data, cache, logs, backups, PID, and app-created account/group; binary remains.
+- Never run a Unix service permanently as root after binding unless SPEC.md explicitly authorizes that behavior and IDEA.md explains its product reason. Windows services use the Virtual Service Account, not LocalSystem.
+- Never take over an existing human account, modify an existing account's IDs/shell/home, or reuse root identity/group for privilege dropping.
 
 ## CRITICAL - ALWAYS DO
-- Follow the service manager and privilege-escalation flow for the detected OS.
-- Verify identity, permissions, PID ownership, signal handling, and cleanup as specified.
-- Keep installation and service documentation synchronized with supported platforms; startup refreshes installed service definitions without restarting running processes.
+- Detect escalation per OS and skip the prompt when already root/admin or when no supported method is available. User-mode service installation remains available when escalation is unavailable; unsupported system-service operations return an informative error.
+- Run the idempotent account and directory setup during startup and before `--service --install`; user installs create no system account. Create a dedicated `{internal_name}` system identity by default, with matching UID/GID selected from the specified safe range and well-known IDs excluded.
+- Bind privileged ports before dropping Unix privileges. On macOS, launchd starts as root for privileged startup and the binary drops to the dedicated account; Windows uses `NT SERVICE\\{internal_name}`.
+- Detect the host init in order: systemd, running OpenRC, runit, active s6, SysVinit, then platform-specific rc.d/launchd/Windows. System containers with systemd/OpenRC are normal service hosts.
+- Keep each service manager's supervisor PID separate from the server's own PID. Preserve required writable paths and privilege behavior in generated service definitions.
+- Make `--service --disable` stop and disable while retaining service file, data, and identity; `--service --uninstall` confirms, removes all listed state and identity, and leaves the binary.
+- Document service and maintenance commands as specified, including backup/restore/update/setup/security/token/scheduler/config/email/Tor operations and their authorization/confirmation requirements.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| May service setup bypass the project lifecycle? | No; use the specified managed service flow. | PART 23, 24 |
+| Does `su` make escalation available? | No; only a post-consent interactive fallback after detected methods fail. | PART 23 |
+| What account runs a service? | A dedicated Unix system account after bind-and-drop; Windows uses its VSA. | PART 23, 24 |
+| Does disable remove service files or data? | No; it stops and disables while retaining them. | PART 23 |
+| What does uninstall remove? | Service definition, all app data/config/cache/log/backup/PID state, and app-created account/group, after confirmation; the binary remains. | PART 23 |
+| How is the init system selected? | By host detection in the normative order, with running OpenRC before SysVinit. | PART 23, 24 |
 
 ## TERMINOLOGY
 | Term | Meaning |
 |------|---------|
 | `Service definition` | The installed unit or script used by an operating-system service manager. |
+| `Internal name` | Stable lowercase service/account identity independent of a binary rename. |
+| `Virtual Service Account` | Windows-managed `NT SERVICE\\{internal_name}` identity used by default. |
 
 ## QUICK REFERENCE
-- Apply the OS-specific lifecycle exactly; refresh definitions without interrupting a running process when specified.
+- Account IDs created by the app must match; existing eligible system accounts are reused unchanged, while human accounts cause startup failure.
+- Keep service supervisor PID files distinct from the application's PID file.
+- Service disable preserves data; uninstall is destructive and requires an explicit confirmation.
 
 ---
 For complete details, see AI.md PART 23 and PART 24

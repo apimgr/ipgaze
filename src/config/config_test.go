@@ -510,6 +510,8 @@ func TestValidateScheduleOverridesIgnoresUndocumentedTaskKeys(t *testing.T) {
 	cfg.Scheduler.SSLRenewal.RetryDelay = "5m"
 	cfg.Scheduler.SSLRenewal.Enabled = &disabled
 	cfg.Scheduler.GeoIPUpdate.Enabled = &disabled
+	cfg.Scheduler.HealthProbe.Enabled = &disabled
+	cfg.Scheduler.HealthProbe.Schedule = "@every 45s"
 	validateScheduleOverrides(&cfg.Scheduler.ScheduleTasksConfig)
 	if cfg.Scheduler.DatabaseCheck.Enabled != nil {
 		t.Error("database_check.enabled is not a documented scheduler key")
@@ -522,6 +524,12 @@ func TestValidateScheduleOverridesIgnoresUndocumentedTaskKeys(t *testing.T) {
 	}
 	if cfg.Scheduler.GeoIPUpdate.Enabled == nil || *cfg.Scheduler.GeoIPUpdate.Enabled {
 		t.Error("skippable geoip_update task should retain the disabled override")
+	}
+	if cfg.Scheduler.HealthProbe.Enabled == nil || !*cfg.Scheduler.HealthProbe.Enabled {
+		t.Error("required health_probe task cannot be disabled")
+	}
+	if cfg.Scheduler.HealthProbe.Schedule != "@every 45s" {
+		t.Errorf("health_probe schedule = %q, want @every 45s", cfg.Scheduler.HealthProbe.Schedule)
 	}
 }
 

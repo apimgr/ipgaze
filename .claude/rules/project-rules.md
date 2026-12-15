@@ -4,6 +4,8 @@
 
 ## CRITICAL - NEVER DO
 - Never invent project names, paths, features, or third-party attribution.
+- Never assume attribution alone grants permission to use third-party code or bundled content; never embed content with unknown or unusable terms.
+- Never place product description, variables, business logic, implementation rules, or runtime data in the wrong file or directory.
 - Never add root-level `cmd/`, `internal/`, or `pkg/`; required nested paths remain valid.
 - Never create runtime config, data, cache, log, or volume directories in the repository.
 - Never put product requirements or implementation rules in the wrong spec file.
@@ -12,13 +14,19 @@
 - Use project variables and the frozen internal name for stable on-disk paths.
 - Keep source under `src/`, deployment files under `docker/`, and user docs under `docs/`; runtime config uses `server.d/` drop-ins.
 - Follow OS-specific path and privilege-mode rules; resolve and cache paths once at startup.
+- Keep IDEA.md in its required three-section structure: Project description, Project variables, and Business logic; describe only the product's WHAT there.
 - Preserve the MIT license and include all required embedded-library license notices.
+- Record third-party content provenance, license terms, modifications, retrieval date, and attribution before embedding; record owner-directed original content in IDEA.md and mark its records `source: "original"`.
+- Keep per-OS privileged and user paths distinct; `/config` and `/data` are container-only paths.
+- Keep project identity and canonical path variables consistent; internal names used for paths remain frozen after first release.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
 | Which name controls storage paths? | The stable `internal_name`. | PART 2, 4 |
 | Where do runtime files belong? | OS/project paths, never the source checkout. | PART 3, 4 |
+| What is required for bundled third-party content? | Verify redistribution terms and preserve item-level provenance and attribution. | PART 2 |
+| Where do product requirements belong? | IDEA.md contains description, variables, and business logic; AI.md contains implementation rules. | PART 2 |
 
 ## TERMINOLOGY
 | Term | Meaning |

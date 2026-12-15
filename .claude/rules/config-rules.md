@@ -12,15 +12,23 @@
 - Resolve each setting using its documented precedence; directory variables, init-only seeds, and listener variables have distinct scopes.
 - Keep process identity in `server.yml`, canonical settings in their root sections, ordered drop-ins in `server.d/`, and credentials in `secrets.yml`.
 - Preserve the documented distinction between every-start environment variables and first-run-only seed variables.
+- Preserve config layering and precedence, validate types/ranges, and reject malformed YAML without partially applying configuration.
 - Validate settings; use the documented default and log once for invalid values.
-- Distinguish production, development, and debug; debug-only endpoints require the debug flag.
+- Resolve mode as `--mode` > `MODE` > `server.mode` > production; resolve debug as `--debug` > non-empty `DEBUG` > `debug` mode default > false.
+- Treat `MODE=debug` as explicit mode selection that defaults debug on; explicit `--debug` or non-empty `DEBUG` (including `false`) wins, while empty `DEBUG` counts as unset.
+- Keep debug mode distinct from the debug flag: mode changes verbosity/defaults, while only the flag enables debug endpoints and diagnostics; every `/debug/*` route also requires the operator token.
+- Keep debug settings inert unless the debug flag is on; never let debug mode bypass authentication, authorization, or security checks.
 - Reload only settings declared safe; surface restart-required changes.
+- Keep the server's safe defaults and configuration-file-only operator controls; do not add hidden environment overrides.
+- Apply PART 12's configured proxy, URL, request-limit, privacy, reporting, contact, analytics, consent, cache, and settings semantics exactly; do not infer alternate fallback behavior.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
 | Where is operator configuration stored? | Files only; the database stores application state. | PART 5 |
-| What is the default mode? | Production. | PART 6 |
+| What is the mode priority? | `--mode`, `MODE`, `server.mode`, then production. | PART 6 |
+| Does `MODE=debug` always enable diagnostics? | It defaults debug on; explicit `--debug` or non-empty `DEBUG` wins. | PART 6 |
+| What protects debug endpoints? | The debug flag enables them; operator-token auth remains mandatory. | PART 6 |
 | How are `Clear-Site-Data` controls named? | Use the flat `web.headers.clear_site_data_*` keys; nested `clear_site_data` is a legacy shape. | PART 12 |
 
 ## TERMINOLOGY
