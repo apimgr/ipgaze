@@ -856,10 +856,11 @@ func TestStartAsyncMarksStartingSynchronously(t *testing.T) {
 }
 
 func TestI2PDConfigDisablesUnrelatedServicesAndUsesPrivateSAMPort(t *testing.T) {
-	conf := buildI2PDConfig("/var/log/ipgaze/i2pd.log", 54321)
+	conf := buildI2PDConfig("/var/log/ipgaze/i2pd.log", "/usr/share/i2pd/certificates", 54321)
 	for _, expected := range []string{
 		"daemon = false", "notransit = true", "floodfill = false", "loglevel = warn",
-		"logfile = /var/log/ipgaze/i2pd.log", "[sam]\nenabled = true\naddress = 127.0.0.1\nport = 54321",
+		"certsdir = /usr/share/i2pd/certificates", "logfile = /var/log/ipgaze/i2pd.log",
+		"[sam]\nenabled = true\naddress = 127.0.0.1\nport = 54321",
 		"[http]\nenabled = false", "[httpproxy]\nenabled = false", "[socksproxy]\nenabled = false",
 		"[bob]\nenabled = false", "[i2cp]\nenabled = false", "[i2pcontrol]\nenabled = false", "[upnp]\nenabled = false",
 	} {
@@ -871,6 +872,33 @@ func TestI2PDConfigDisablesUnrelatedServicesAndUsesPrivateSAMPort(t *testing.T) 
 		if strings.Contains(conf, forbiddenPort) {
 			t.Errorf("i2pd.conf unexpectedly references forbidden service port %s", forbiddenPort)
 		}
+	}
+}
+
+func TestFindI2PCertificatesDirUsesFirstExistingDirectory(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	if err := os.Mkdir(second, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(first, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := findI2PCertificatesDir([]string{first, second})
+	if err != nil {
+		t.Fatalf("findI2PCertificatesDir() error = %v", err)
+	}
+	if got != second {
+		t.Fatalf("findI2PCertificatesDir() = %q, want %q", got, second)
+	}
+	if _, err := findI2PCertificatesDir([]string{first}); err == nil {
+		t.Fatal("findI2PCertificatesDir() succeeded without a certificate directory")
+	}
+	invalidPath := string([]byte{0})
+	if _, err := findI2PCertificatesDir([]string{invalidPath}); err == nil || !strings.Contains(err.Error(), "inspect i2pd reseed trust certificates directory") {
+		t.Fatalf("findI2PCertificatesDir() error = %v, want contextual filesystem error", err)
 	}
 }
 

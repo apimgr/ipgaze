@@ -2142,7 +2142,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	httpCache := server.NewCache(0)
 	// Profiling endpoints enabled only in debug mode, not via a separate flag
 	srv = server.NewHTTPServer(r, httpCache)
-	srv.HealthHandler = serverhandler.NewHealthHandler(Version, CommitID, BuildDate, cfg.GetAppModeString(), time.Now())
+	srv.HealthHandler = serverhandler.NewHealthHandler(Version, CommitID, BuildDate, cfg.Server.Mode, time.Now())
 	srv.HealthHandler.DegradedReasons = config.HealthDegradedReasons
 	srv.HealthHandler.DBRequired = true
 	srv.HealthHandler.SchedulerRequired = true
@@ -2218,7 +2218,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// `ipgaze tor ...` drives over loopback (AI.md PART 31.1).
 	srv.SetTorControl(torMgr)
 	srv.SetI2PStatus(i2pMgr)
-	srv.Mode = cfg.GetAppModeString()
+	// Health exposes the application mode enum only. The debug flag is a
+	// separate runtime setting and must not contaminate the public mode value.
+	srv.Mode = cfg.Server.Mode
 	resolvedBaseURL := cfg.Server.BaseURL
 	if baseURLFlagExplicit {
 		resolvedBaseURL = *baseurlFlag

@@ -18,6 +18,7 @@ import (
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/security"
 	"github.com/apimgr/ipgaze/src/server/handler"
+	"github.com/apimgr/ipgaze/src/server/model"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -1338,7 +1339,17 @@ func TestAccessibility(t *testing.T) {
 				data = pageData
 			}
 			if page == "healthz.tmpl" {
-				data = handler.HealthzPageData{PageData: testPageData(), AssetStamp: "1.0.0-testcommit"}
+				data = handler.HealthzPageData{
+					PageData:   testPageData(),
+					AssetStamp: "1.0.0-testcommit",
+					Health: model.HealthResponse{
+						Project: model.ProjectInfo{Name: "IPGaze", Tagline: "Public IP lookup", Description: "IP lookup service."},
+						Status:  "healthy", Version: "1.0.0", Mode: "production",
+					},
+					StatusClass: "status-ok", StatusIcon: "✅", StatusMessageKey: "health.all_operational",
+					ModeText: "Production", ModeClass: "production",
+					CoreChecks: []handler.HealthCheckPageRow{{Label: "Database", Status: "OK", Class: "status-ok"}},
+				}
 			}
 			if page == "swagger.tmpl" || page == "graphql.tmpl" {
 				pageData := testPageData()
@@ -1463,7 +1474,7 @@ func TestAccessibility(t *testing.T) {
 				body := rec.Body.String()
 				for _, marker := range []string{
 					`<title>ipgaze - Health Status</title>`,
-					`<h1 class="page-title">Health Status</h1>`,
+					`<h1 class="page-title">IPGaze</h1>`,
 					`<h2 id="healthz-version-heading">Version and build information</h2>`,
 					`GeoIP is always active`,
 				} {

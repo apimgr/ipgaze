@@ -1071,7 +1071,15 @@ func (m *I2PManager) startI2PD(ctx context.Context, binary, keysPath string, i2p
 		return "", err
 	}
 	confPath := filepath.Join(confDir, "i2pd.conf")
-	conf := buildI2PDConfig(filepath.Join(logDir, "i2pd.log"), samPort)
+	certsDir, err := findI2PCertificatesDir([]string{
+		"/usr/share/i2pd/certificates",
+		"/var/lib/i2pd/certificates",
+		"/usr/local/share/i2pd/certificates",
+	})
+	if err != nil {
+		return "", err
+	}
+	conf := buildI2PDConfig(filepath.Join(logDir, "i2pd.log"), certsDir, samPort)
 	if err := writePrivateFile(confPath, []byte(conf)); err != nil {
 		return "", fmt.Errorf("write i2pd.conf: %w", err)
 	}
@@ -1121,12 +1129,29 @@ func (m *I2PManager) startI2PD(ctx context.Context, binary, keysPath string, i2p
 	return "", fmt.Errorf("i2pd SAM port not ready after %s; see %s", i2pdSAMStartupTimeout, filepath.Join(logDir, "i2pd.log"))
 }
 
-func buildI2PDConfig(logPath string, samPort int) string {
+func findI2PCertificatesDir(candidates []string) (string, error) {
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil {
+			if info.IsDir() {
+				return candidate, nil
+			}
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("inspect i2pd reseed trust certificates directory %s: %w", candidate, err)
+		}
+	}
+	return "", fmt.Errorf("i2pd reseed trust certificates not found in packaged directories")
+}
+
+func buildI2PDConfig(logPath, certsDir string, samPort int) string {
 	return fmt.Sprintf(`daemon = false
 ipv4 = true
 ipv6 = false
 notransit = true
 floodfill = false
+certsdir = %s
 log = file
 logfile = %s
 loglevel = warn
@@ -1149,7 +1174,7 @@ enabled = false
 enabled = false
 [upnp]
 enabled = false
-`, logPath, samPort)
+`, certsDir, logPath, samPort)
 }
 
 func randomUnusedPort() (int, error) {

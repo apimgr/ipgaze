@@ -440,8 +440,8 @@ func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 	if !strings.Contains(html.Body.String(), "operator token") {
 		t.Fatalf("HTML omitted localized degraded reason: %s", html.Body.String())
 	}
-	if !strings.Contains(html.Body.String(), "<title>IPGaze - Health Status</title>") || !strings.Contains(html.Body.String(), `<h1 class="page-title">Health Status</h1>`) {
-		t.Fatalf("HTML health page must use the page title as its heading: %s", html.Body.String())
+	if !strings.Contains(html.Body.String(), "<title>IPGaze - Health Status</title>") || !strings.Contains(html.Body.String(), `<h1 class="page-title">IPGaze</h1>`) {
+		t.Fatalf("HTML health page must identify the configured project in its heading: %s", html.Body.String())
 	}
 	if !strings.Contains(html.Body.String(), "Degraded reasons") {
 		t.Fatalf("HTML omitted the degraded reasons heading: %s", html.Body.String())
@@ -479,13 +479,30 @@ func TestBuildHealthResponse_WithTor(t *testing.T) {
 	}
 }
 
-func TestBuildHealthResponse_HidesOverlayAddressesByDefault(t *testing.T) {
+func TestBuildHealthResponse_HonorsOverlayExposureSettings(t *testing.T) {
 	h := newTestHandler()
 	h.TorStatus = &stubTorStatus{available: true, running: true, status: "healthy", hostname: "abc.onion"}
 	h.I2PStatus = &stubI2PStatus{available: true, running: true, status: "healthy", hostname: "abc.b32.i2p", provider: "sam"}
 	resp := h.buildHealthResponse()
 	if resp.Features.Tor.Hostname != "" || resp.Features.I2P.Hostname != "" {
-		t.Fatalf("overlay hostnames exposed by default: tor=%q i2p=%q", resp.Features.Tor.Hostname, resp.Features.I2P.Hostname)
+		t.Fatalf("health exposed addresses while disabled: tor=%q i2p=%q", resp.Features.Tor.Hostname, resp.Features.I2P.Hostname)
+	}
+	h.TorExpose = true
+	h.I2PExpose = true
+	resp = h.buildHealthResponse()
+	if resp.Features.Tor.Hostname != "abc.onion" || resp.Features.I2P.Hostname != "abc.b32.i2p" {
+		t.Fatalf("health omitted exposed overlay addresses: tor=%q i2p=%q", resp.Features.Tor.Hostname, resp.Features.I2P.Hostname)
+	}
+}
+
+func TestHealthzPageDataNormalizesModeEnumForPresentation(t *testing.T) {
+	page := healthzPageData(PageData{Lang: "en"}, model.HealthResponse{Mode: "development [debugging]"}, nil)
+	if page.ModeClass != "development" || page.ModeText != "Development" {
+		t.Fatalf("mode presentation = class %q, text %q; want development enum and label", page.ModeClass, page.ModeText)
+	}
+	page = healthzPageData(PageData{Lang: "en"}, model.HealthResponse{Mode: "unexpected"}, nil)
+	if page.ModeClass != "production" || page.ModeText != "Production" {
+		t.Fatalf("invalid mode presentation = class %q, text %q; want safe production fallback", page.ModeClass, page.ModeText)
 	}
 }
 
@@ -800,7 +817,7 @@ func TestHealthzHandler_HTMLWithTorRow(t *testing.T) {
 	h.HealthzHandler(w, req)
 
 	body := w.Body.String()
-	if !strings.Contains(body, "Tor</td><td>ok") {
+	if !strings.Contains(body, `Tor</td><td><span class="status status-ok">OK</span>`) {
 		t.Errorf("response body missing Tor component row")
 	}
 	for _, want := range []string{`class="status status-ok">✅ Healthy`, `I2P: <span class="status status-ok">✅ Healthy`} {
