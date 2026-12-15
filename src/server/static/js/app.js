@@ -920,7 +920,10 @@ if ('serviceWorker' in navigator) {
       dir: offlineRoot.dir || 'ltr',
       title: offlineRoot.dataset.offlineTitle || 'Offline',
       heading: offlineRoot.dataset.offlineTitle || 'You are offline',
-      message: offlineRoot.dataset.offlineMessage || 'Check your connection and try again.',
+      message: offlineRoot.dataset.offlineMessage || 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
+      unavailable_title: offlineRoot.dataset.offlineUnavailableTitle || 'Site unavailable',
+      unavailable_heading: offlineRoot.dataset.offlineUnavailableHeading || 'This page could not be loaded',
+      unavailable_message: offlineRoot.dataset.offlineUnavailableMessage || 'The site did not respond. It may be restarting; this page tries again automatically.',
       reload: offlineRoot.dataset.offlineTryAgain || 'Reload'
     };
     caches.open('ipgaze-offline-strings').then(function(cache) {

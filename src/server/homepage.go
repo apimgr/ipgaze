@@ -12,12 +12,9 @@ import (
 
 var homepageSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-func buildHomepageData(locale, projectName string) (model.HomepageData, error) {
-	if strings.TrimSpace(projectName) == "" {
-		projectName = "IPGaze"
-	}
+func buildHomepageData(locale string) (model.HomepageData, error) {
 	data := model.HomepageData{
-		Title:       i18n.TranslateFormat(locale, "homepage.title", "project_name", projectName),
+		Title:       i18n.Translate(locale, "homepage.title"),
 		Description: i18n.Translate(locale, "homepage.description"),
 		Actions:     []model.HomepageAction{},
 		Stats:       []model.HomepageStat{},

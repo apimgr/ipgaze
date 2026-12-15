@@ -1,6 +1,6 @@
 {
   "homepage": {
-    "title": "{project_name} — your public IP",
+    "title": "Your public IP",
     "description": "Check your public IP address and explore the network details available for it.",
     "sections": {
       "lookup-result": {
@@ -768,6 +768,10 @@
     "offline_message": "No internet connection. Showing cached content.",
     "offline_title": "You are offline",
     "offline_description": "IPGaze requires a network connection to look up IP addresses. Please check your connection and try again.",
+    "offline_page_message": "This page could not be loaded and no cached copy is available. Check your connection and try again.",
+    "unavailable_title": "Site unavailable",
+    "unavailable_heading": "This page could not be loaded",
+    "unavailable_message": "The site did not respond. It may be restarting; this page tries again automatically.",
     "offline_try_again": "Try again",
     "update_available": "A new version is available.",
     "update_later": "Later",

@@ -1,6 +1,6 @@
 {
   "homepage": {
-    "title": "{project_name} — Ihre öffentliche IP",
+    "title": "Ihre öffentliche IP",
     "description": "Rufen Sie Ihre öffentliche IP-Adresse ab und entdecken Sie verfügbare Netzwerkinformationen.",
     "sections": {
       "lookup-result": {
@@ -768,6 +768,10 @@
     "offline_message": "Keine Internetverbindung. Zeige zwischengespeicherten Inhalt.",
     "offline_title": "Sie sind offline",
     "offline_description": "IPGaze benötigt eine Netzwerkverbindung, um IP-Adressen nachzuschlagen. Bitte überprüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+    "offline_page_message": "Diese Seite konnte nicht geladen werden und es ist keine zwischengespeicherte Kopie verfügbar. Überprüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+    "unavailable_title": "Website nicht verfügbar",
+    "unavailable_heading": "Diese Seite konnte nicht geladen werden",
+    "unavailable_message": "Die Website hat nicht geantwortet. Möglicherweise wird sie neu gestartet; diese Seite versucht es automatisch erneut.",
     "offline_try_again": "Erneut versuchen",
     "update_available": "Eine neue Version ist verfügbar.",
     "update_later": "Später",

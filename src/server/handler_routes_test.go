@@ -989,11 +989,11 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 		"<title>Example IP Service | Find your address</title>",
 		"<meta name=\"description\" content=\"A branded public IP lookup service.\">",
 		"<p class=\"page-lead\">Check your public IP address and explore the network details available for it.</p>",
-		"<h1 class=\"page-title\">Example IP Service — your public IP</h1>",
+		"<h1 class=\"page-title\">Your public IP</h1>",
 		`<img class="site-brand-logo" src="/branding/logo?size=200" srcset="/branding/logo?size=50 50w, /branding/logo?size=200 200w" sizes="(max-width: 767px) 50px, 200px" width="200" height="48" alt="Example IP Service">`,
 		`<pre class="code-content" tabindex="0"><code id="command">curl -q -LSsf -4 &#39;http://example.com`,
-		`<a class="nav-link" href="/server/terms">Terms of Service</a>`,
-		`<a class="nav-link" href="/server/docs/swagger">API Documentation</a>`,
+		`<a href="/server/terms">Terms of Service</a>`,
+		`<a href="/server/docs/swagger">API Documentation</a>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("homepage missing branded content %q", want)

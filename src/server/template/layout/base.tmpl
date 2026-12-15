@@ -1,5 +1,5 @@
 {{define "base"}}<!DOCTYPE html>
-<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}" data-baseurl-path="{{.BaseURLPath}}" data-offline-title="{{t .Lang "pwa.offline_title"}}" data-offline-message="{{t .Lang "pwa.offline_description"}}" data-offline-try-again="{{t .Lang "pwa.offline_try_again"}}">
+<html lang="{{.Lang}}" dir="{{.Dir}}" class="theme-{{.Theme}}" data-baseurl-path="{{.BaseURLPath}}" data-offline-title="{{t .Lang "pwa.offline_title"}}" data-offline-message="{{t .Lang "pwa.offline_page_message"}}" data-offline-try-again="{{t .Lang "pwa.offline_try_again"}}" data-offline-unavailable-title="{{t .Lang "pwa.unavailable_title"}}" data-offline-unavailable-heading="{{t .Lang "pwa.unavailable_heading"}}" data-offline-unavailable-message="{{t .Lang "pwa.unavailable_message"}}">
 {{template "head" .}}
 <body{{block "body_attrs" .}}{{end}}>
   <a href="#main-content" class="skip-link">{{t .Lang "accessibility.skip_to_content"}}</a>

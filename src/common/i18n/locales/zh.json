@@ -1,6 +1,6 @@
 {
   "homepage": {
-    "title": "{project_name} — 您的公网 IP",
+    "title": "您的公网 IP",
     "description": "查询您的公网 IP 地址，并查看可用的网络信息。",
     "sections": {
       "lookup-result": {
@@ -768,6 +768,10 @@
     "offline_message": "无网络连接。显示缓存内容。",
     "offline_title": "您已离线",
     "offline_description": "IPGaze 需要网络连接才能查询 IP 地址。请检查您的网络连接并重试。",
+    "offline_page_message": "无法加载此页面，且没有可用的缓存副本。请检查网络连接并重试。",
+    "unavailable_title": "网站暂不可用",
+    "unavailable_heading": "无法加载此页面",
+    "unavailable_message": "网站未响应，可能正在重启；此页面会自动重试。",
     "offline_try_again": "重试",
     "update_available": "有新版本可用。",
     "update_later": "稍后",

@@ -1,6 +1,6 @@
 {
   "homepage": {
-    "title": "{project_name} — あなたのパブリック IP",
+    "title": "あなたのパブリック IP",
     "description": "パブリック IP アドレスを確認し、利用可能なネットワーク情報を調べます。",
     "sections": {
       "lookup-result": {
@@ -768,6 +768,10 @@
     "offline_message": "インターネット接続がありません。キャッシュされたコンテンツを表示しています。",
     "offline_title": "オフラインです",
     "offline_description": "IPGazeでIPアドレスを検索するにはネットワーク接続が必要です。接続を確認してもう一度お試しください。",
+    "offline_page_message": "このページを読み込めず、キャッシュされたコピーもありません。接続を確認してもう一度お試しください。",
+    "unavailable_title": "サイトを利用できません",
+    "unavailable_heading": "このページを読み込めませんでした",
+    "unavailable_message": "サイトから応答がありません。再起動中の可能性があります。このページは自動的に再試行します。",
     "offline_try_again": "再試行",
     "update_available": "新しいバージョンが利用可能です。",
     "update_later": "後で",

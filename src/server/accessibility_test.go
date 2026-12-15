@@ -1463,7 +1463,7 @@ func TestAccessibility(t *testing.T) {
 				body := rec.Body.String()
 				for _, marker := range []string{
 					`<title>ipgaze - Health Status</title>`,
-					`<h1 class="page-title">ipgaze</h1>`,
+					`<h1 class="page-title">Health Status</h1>`,
 					`<h2 id="healthz-version-heading">Version and build information</h2>`,
 					`GeoIP is always active`,
 				} {

@@ -176,7 +176,7 @@ address; the GET form submits to `/?ip={address}` and works without JavaScript.
 These source strings are English defaults; the server localizes them for the
 active language.
 
-- Title: `{project_name} — your public IP`
+- Title: `Your public IP`
 - Description: `Check your public IP address and explore the network details available for it.`
 - Actions: none.
 - Section `lookup-result`: component `Public IP lookup`, rendered directly on the page without a title or card.

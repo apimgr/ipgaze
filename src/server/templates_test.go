@@ -364,6 +364,9 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 	if strings.Contains(footerText, `<br`) {
 		t.Error("public footer rows must use paragraph spacing, not br spacers")
 	}
+	if strings.Contains(footerText, `class="nav-link" href="{{path "/server/about"}}`) {
+		t.Error("footer page links must stay inline instead of inheriting the flex navigation layout")
+	}
 	if got := strings.Count(footerText, `data-copied-label="{{t .Lang "common.copied"}}"`); got != 2 {
 		t.Errorf("public footer has %d localized copy feedback labels, want 2", got)
 	}

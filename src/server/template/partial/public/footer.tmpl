@@ -18,29 +18,29 @@
   {{ end }}
 
   <p>
-    <a class="nav-link" href="{{path "/server/about"}}">{{t .Lang "nav.about"}}</a>
+    <a href="{{path "/server/about"}}">{{t .Lang "nav.about"}}</a>
     <span>&bull;</span>
-    <a class="nav-link" href="{{path "/server/privacy"}}">{{t .Lang "nav.privacy"}}</a>
+    <a href="{{path "/server/privacy"}}">{{t .Lang "nav.privacy"}}</a>
     <span>&bull;</span>
-    <a class="nav-link" href="{{path "/server/terms"}}">{{t .Lang "nav.terms"}}</a>
+    <a href="{{path "/server/terms"}}">{{t .Lang "nav.terms"}}</a>
     <span>&bull;</span>
-    <a class="nav-link" href="{{path "/server/help"}}">{{t .Lang "nav.help"}}</a>
+    <a href="{{path "/server/help"}}">{{t .Lang "nav.help"}}</a>
     <span>&bull;</span>
-    <a class="nav-link" href="{{path "/server/docs/swagger"}}">{{t .Lang "nav.api_docs"}}</a>
+    <a href="{{path "/server/docs/swagger"}}">{{t .Lang "nav.api_docs"}}</a>
     <span>&bull;</span>
-    <a class="nav-link" href="{{path "/server/preferences"}}">{{t .Lang "nav.preferences"}}</a>
+    <a href="{{path "/server/preferences"}}">{{t .Lang "nav.preferences"}}</a>
     <span>&bull;</span>
-    <a class="nav-link" href="{{path "/server/preferences#language"}}" lang="{{.Lang}}">{{.LanguageName}}</a>
+    <a href="{{path "/server/preferences#language"}}" lang="{{.Lang}}">{{.LanguageName}}</a>
   </p>
 
   <p>
-    <a class="nav-link" href="{{.RepoURL}}" target="_blank" rel="noopener noreferrer">{{t .Lang "common.made_with"}}</a> &#10084;&#65039;
+    <a href="{{.RepoURL}}" target="_blank" rel="noopener noreferrer">{{t .Lang "common.made_with"}}</a> &#10084;&#65039;
     <span>&bull;</span>
     <span>{{.Version}}</span>
   </p>
 
   <p>
-    <a class="nav-link" href="{{path "/server/healthz"}}">{{tf .Lang "common.last_updated" "datetime" .BuildDate}}</a>
+    <a href="{{path "/server/healthz"}}">{{tf .Lang "common.last_updated" "datetime" .BuildDate}}</a>
   </p>
 </footer>
 {{end}}

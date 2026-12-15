@@ -508,11 +508,11 @@ self.addEventListener('fetch', function(event) {
           // undefined, which the browser renders as net::ERR_FAILED instead
           // of a page (AI.md PART 16 service-worker guaranteed-Response rule).
           return caches.open(CACHE_NAME).then(function(cache) { return cache.match(event.request); }).then(function(cached) {
-            return cached || offlineFallbackResponse();
+            return cached || offlineFallbackResponse(url.href);
           });
         })
         .catch(function() {
-          return offlineFallbackResponse();
+          return offlineFallbackResponse(url.href);
         })
     );
     return;
@@ -539,6 +539,8 @@ const STRINGS_CACHE = 'ipgaze-offline-strings';
 const DEFAULT_STRINGS = {
   lang: 'en', dir: 'ltr', title: 'Offline', heading: 'You are offline',
   message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
+  unavailable_title: 'Site unavailable', unavailable_heading: 'This page could not be loaded',
+  unavailable_message: 'The site did not respond. It may be restarting; this page tries again automatically.',
   reload: 'Reload'
 };
 function escapeHtml(text) {
@@ -546,7 +548,7 @@ function escapeHtml(text) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c];
   });
 }
-function offlineFallbackResponse() {
+function offlineFallbackResponse(rawUrl) {
   return (async function() {
     var strings = DEFAULT_STRINGS;
     try {
@@ -558,11 +560,24 @@ function offlineFallbackResponse() {
     } catch (error) {
       strings = DEFAULT_STRINGS;
     }
+    var target = '/';
+    try {
+      var requestedURL = new URL(rawUrl, self.location.origin);
+      if (requestedURL.origin === self.location.origin) {
+        target = requestedURL.pathname + requestedURL.search;
+      }
+    } catch (error) {
+      target = '/';
+    }
+    var offline = self.navigator.onLine === false;
+    var title = offline ? strings.title : strings.unavailable_title;
+    var heading = offline ? strings.heading : strings.unavailable_heading;
+    var message = offline ? strings.message : strings.unavailable_message;
     return new Response(
       '<!doctype html><html lang="' + escapeHtml(strings.lang) + '" dir="' + escapeHtml(strings.dir) + '"><head><meta charset="utf-8">'
-        + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escapeHtml(strings.title) + '</title>'
+        + '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><meta http-equiv="refresh" content="10"><title>' + escapeHtml(title) + '</title>'
         + '<link rel="stylesheet" href="/static/css/common.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/theme.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/components.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/public.css?v=` + cacheVersion + `">'
-        + '</head><body class="offline-page"><main class="main-content"><div class="container container-sm"><div class="offline-card"><h1>' + escapeHtml(strings.heading) + '</h1><p>' + escapeHtml(strings.message) + '</p><a class="btn btn-primary" href="/">' + escapeHtml(strings.reload) + '</a></div></div></main></body></html>',
+        + '</head><body class="offline-page"><main class="main-content"><div class="container container-sm"><div class="offline-card"><h1>' + escapeHtml(heading) + '</h1><p>' + escapeHtml(message) + '</p><a class="btn btn-primary" href="' + escapeHtml(target) + '">' + escapeHtml(strings.reload) + '</a></div></div></main></body></html>',
       { status: 503, statusText: 'Service Unavailable', headers: { 'Content-Type': 'text/html; charset=utf-8' } }
     );
   })();

@@ -1069,7 +1069,7 @@ func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appErro
 	if err != nil {
 		return internalServerError(err)
 	}
-	homepage, err := buildHomepageData(pd.Lang, pd.ProjectName)
+	homepage, err := buildHomepageData(pd.Lang)
 	if err != nil {
 		return internalServerError(err)
 	}
@@ -1188,7 +1188,7 @@ func (s *Server) APIV1HomepageHandler(w http.ResponseWriter, r *http.Request) *a
 		return internalServerError(fmt.Errorf("pages handler not initialized"))
 	}
 	pageData := s.PagesHandler.NewPageData(r)
-	data, err := buildHomepageData(pageData.Lang, pageData.ProjectName)
+	data, err := buildHomepageData(pageData.Lang)
 	if err != nil {
 		return internalServerError(err)
 	}

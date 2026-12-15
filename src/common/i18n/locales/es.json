@@ -1,6 +1,6 @@
 {
   "homepage": {
-    "title": "{project_name} — tu IP pública",
+    "title": "Tu IP pública",
     "description": "Consulta tu dirección IP pública y explora la información de red disponible.",
     "sections": {
       "lookup-result": {
@@ -768,6 +768,10 @@
     "offline_message": "Sin conexión a internet. Mostrando contenido en caché.",
     "offline_title": "Estás sin conexión",
     "offline_description": "IPGaze requiere una conexión de red para buscar direcciones IP. Por favor, comprueba tu conexión e inténtalo de nuevo.",
+    "offline_page_message": "No se pudo cargar esta página y no hay una copia en caché. Comprueba tu conexión e inténtalo de nuevo.",
+    "unavailable_title": "Sitio no disponible",
+    "unavailable_heading": "No se pudo cargar esta página",
+    "unavailable_message": "El sitio no respondió. Es posible que se esté reiniciando; esta página volverá a intentarlo automáticamente.",
     "offline_try_again": "Intentar de nuevo",
     "update_available": "Hay una nueva versión disponible.",
     "update_later": "Más tarde",

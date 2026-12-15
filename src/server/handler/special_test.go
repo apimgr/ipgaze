@@ -320,9 +320,17 @@ func TestServiceWorkerHandler_SpecContract(t *testing.T) {
 		"if (remaining <= 0) { throw error; }",
 		"fetchNavigation(event.request)",
 		"caches.open(CACHE_NAME).then(function(cache) { return cache.match(event.request); })",
+		"offlineFallbackResponse(url.href)",
 		"const STRINGS_CACHE = 'ipgaze-offline-strings'",
 		"cache.match('/offline-strings.json')",
-		"function offlineFallbackResponse()",
+		"function offlineFallbackResponse(rawUrl)",
+		"self.navigator.onLine === false",
+		"strings.unavailable_heading",
+		"requestedURL.pathname + requestedURL.search",
+		"<meta name=\"color-scheme\" content=\"dark light\">",
+		"<meta http-equiv=\"refresh\" content=\"10\">",
+		"escapeHtml(target)",
+		"The site did not respond. It may be restarting; this page tries again automatically.",
 		"new Response(",
 	}
 	if strings.Contains(body, "caches.match(event.request)") {

@@ -440,8 +440,8 @@ func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 	if !strings.Contains(html.Body.String(), "operator token") {
 		t.Fatalf("HTML omitted localized degraded reason: %s", html.Body.String())
 	}
-	if !strings.Contains(html.Body.String(), "<title>IPGaze - Health Status</title>") || !strings.Contains(html.Body.String(), `<h1 class="page-title">IPGaze</h1>`) {
-		t.Fatalf("HTML health page must use the project name and canonical title: %s", html.Body.String())
+	if !strings.Contains(html.Body.String(), "<title>IPGaze - Health Status</title>") || !strings.Contains(html.Body.String(), `<h1 class="page-title">Health Status</h1>`) {
+		t.Fatalf("HTML health page must use the page title as its heading: %s", html.Body.String())
 	}
 	if !strings.Contains(html.Body.String(), "Degraded reasons") {
 		t.Fatalf("HTML omitted the degraded reasons heading: %s", html.Body.String())
