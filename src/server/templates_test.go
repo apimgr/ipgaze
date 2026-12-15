@@ -380,6 +380,9 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 	if strings.Contains(footerText, `class="nav-link" href="{{path "/server/about"}}`) {
 		t.Error("footer page links must stay inline instead of inheriting the flex navigation layout")
 	}
+	if strings.Contains(footerText, `class="nav-link"`) {
+		t.Error("footer overlay access links must stay inline instead of inheriting the flex navigation layout")
+	}
 	if got := strings.Count(footerText, `data-copied-label="{{t .Lang "common.copied"}}"`); got != 2 {
 		t.Errorf("public footer has %d localized copy feedback labels, want 2", got)
 	}
@@ -395,6 +398,12 @@ func TestPublicChromeTemplateOrder(t *testing.T) {
 	}
 	if !strings.Contains(string(componentStyles), ".site-footer p {\n  margin-block: var(--space-1);\n}") {
 		t.Error("public footer rows must use the compact spacing required by AI.md")
+	}
+	if !strings.Contains(string(componentStyles), ".footer-onion,\n.footer-i2p {\n  display: flex;\n  flex-wrap: nowrap;\n  align-items: center;\n  justify-content: center;") {
+		t.Error("overlay addresses and their icons must stay grouped in one centered footer row")
+	}
+	if !strings.Contains(string(componentStyles), ".footer-onion .onion-address,\n.footer-i2p .i2p-address {\n  flex: 0 1 auto;\n  min-width: 0;\n}") {
+		t.Error("footer overlay addresses must shrink into their scroll boxes on narrow screens")
 	}
 }
 

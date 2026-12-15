@@ -3,7 +3,6 @@
 package i2p
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -24,7 +23,7 @@ func terminateStaleI2PD(pid int, binary, pidPath string) error {
 		return nil
 	}
 	if !strings.Contains(string(out), binary) {
-		return fmt.Errorf("refusing to terminate PID %d from %s because it is not verifiably i2pd", pid, pidPath)
+		return nil
 	}
 	proc, err := os.FindProcess(pid)
 	if err != nil {

@@ -12,6 +12,22 @@
   margin-block: var(--space-1);
 }
 
+.footer-onion,
+.footer-i2p {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.footer-onion .onion-address,
+.footer-i2p .i2p-address {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 /* md */
 @media (min-width: 768px) {
   .site-footer {

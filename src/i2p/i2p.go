@@ -302,7 +302,7 @@ func (m *I2PManager) beginStart() (context.Context, context.CancelFunc, chan str
 	}
 	m.starting = true
 	m.phase = "starting"
-	m.provider = ProviderNone
+	m.startErr = nil
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	m.startCancel = cancel
@@ -449,8 +449,16 @@ func (m *I2PManager) HealthCheck() {
 	m.mu.RLock()
 	svc := m.svc
 	running := m.running
+	enabled := m.cfg.Enabled
+	starting := m.starting
 	m.mu.RUnlock()
+	if !enabled || starting {
+		return
+	}
 	if !running || svc == nil {
+		if m.IsAvailable() {
+			m.StartAsync()
+		}
 		return
 	}
 	var err error
@@ -1215,7 +1223,13 @@ func reapStaleI2PD(pidPath, binary string) error {
 	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 1 {
 		return fmt.Errorf("invalid i2pd pid file %s", pidPath)
 	}
-	return terminateStaleI2PD(pid, filepath.Base(binary), pidPath)
+	if err := terminateStaleI2PD(pid, filepath.Base(binary), pidPath); err != nil {
+		return err
+	}
+	if err := os.Remove(pidPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove stale i2pd pid file: %w", err)
+	}
+	return nil
 }
 
 func stopI2PD(cmd *exec.Cmd, exited <-chan struct{}) error {

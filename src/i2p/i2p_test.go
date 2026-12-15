@@ -855,6 +855,84 @@ func TestStartAsyncMarksStartingSynchronously(t *testing.T) {
 	_ = m.Stop()
 }
 
+func TestReapStaleI2PDDiscardsReusedPIDWithoutSignalingIt(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), "i2pd.pid")
+	if err := os.WriteFile(pidPath, []byte(fmt.Sprintf("%d", os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reapStaleI2PD(pidPath, "i2pd"); err != nil {
+		t.Fatalf("reapStaleI2PD() with a reused PID returned error: %v", err)
+	}
+	if _, err := os.Stat(pidPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale PID file stat error = %v, want file removed", err)
+	}
+}
+
+func TestHealthCheckRetriesFailedStartupWhenProviderReturns(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { checkTestConnClose(t, ln) })
+	recoveryHello := make(chan struct{})
+	allowRecoveryReply := make(chan struct{})
+	serverErr := make(chan error, 1)
+	go func() {
+		helloCount := 0
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			line, readErr := bufio.NewReader(conn).ReadString('\n')
+			if readErr != nil {
+				_ = conn.Close()
+				continue
+			}
+			if !strings.HasPrefix(line, "HELLO VERSION") {
+				serverErr <- fmt.Errorf("unexpected SAM command %q", line)
+				_ = conn.Close()
+				return
+			}
+			helloCount++
+			if helloCount == 2 {
+				close(recoveryHello)
+				<-allowRecoveryReply
+			}
+			_, _ = conn.Write([]byte("HELLO REPLY RESULT=NOVERSION VERSION=1.0\n"))
+			_ = conn.Close()
+		}
+	}()
+	m := NewI2PManager(I2PServiceConfig{
+		Enabled: true, Binary: "/nonexistent/i2pd", SAMAddress: ln.Addr().String(),
+	})
+	if err := m.Start(); err != nil {
+		t.Fatalf("initial Start(): %v", err)
+	}
+	if got := m.Status(); got != "error" {
+		t.Fatalf("Status() after rejected initial SAM handshake = %q, want error", got)
+	}
+	m.HealthCheck()
+	select {
+	case <-recoveryHello:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("health check did not restart the available provider: status=%s", m.Status())
+	}
+	if got := m.Status(); got != "starting" {
+		t.Fatalf("Status() during scheduled retry = %q, want starting", got)
+	}
+	close(allowRecoveryReply)
+	select {
+	case serverErr := <-serverErr:
+		t.Fatalf("SAM mock: %v", serverErr)
+	case <-time.After(5 * time.Second):
+	}
+	if err := m.Stop(); err != nil {
+		t.Errorf("Stop(): %v", err)
+	}
+}
+
 func TestI2PDConfigDisablesUnrelatedServicesAndUsesPrivateSAMPort(t *testing.T) {
 	conf := buildI2PDConfig("/var/log/ipgaze/i2pd.log", "/usr/share/i2pd/certificates", 54321)
 	for _, expected := range []string{
