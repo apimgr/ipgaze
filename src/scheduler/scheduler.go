@@ -746,6 +746,7 @@ func (s *Scheduler) checkMissedTasks() {
 	type missedTask struct {
 		task      *Task
 		scheduled int64
+		nextRun   sql.NullInt64
 	}
 	var missedTasks []missedTask
 	for rows.Next() {
@@ -758,22 +759,39 @@ func (s *Scheduler) checkMissedTasks() {
 		}
 
 		if task, ok := s.tasks[taskID]; ok && task.Enabled {
-			if lastStatus.Valid && lastStatus.String == "interrupted" {
+			interrupted := lastStatus.Valid && lastStatus.String == string(TaskStatusInterrupted)
+			due := nextRun.Valid && nextRun.Int64 <= now && nextRun.Int64 >= cutoff
+			if interrupted {
 				scheduled := cutoff
 				if nextRun.Valid {
 					scheduled = nextRun.Int64
 				}
-				missedTasks = append(missedTasks, missedTask{task: task, scheduled: scheduled})
-			} else if nextRun.Valid && nextRun.Int64 <= now && nextRun.Int64 >= cutoff {
-				missedTasks = append(missedTasks, missedTask{task: task, scheduled: nextRun.Int64})
+				missedTasks = append(missedTasks, missedTask{task: task, scheduled: scheduled, nextRun: nextRun})
+			} else if due {
+				missedTasks = append(missedTasks, missedTask{task: task, scheduled: nextRun.Int64, nextRun: nextRun})
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		log.Printf("Scheduler: failed to read missed tasks: %v", err)
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		log.Printf("Scheduler: failed to read missed tasks: %v", rowsErr)
 		return
 	}
 	sort.Slice(missedTasks, func(i, j int) bool { return missedTasks[i].scheduled < missedTasks[j].scheduled })
+	for _, missed := range missedTasks {
+		if missed.nextRun.Valid && missed.nextRun.Int64 > now {
+			s.nextRuns[missed.task.ID] = time.Unix(missed.nextRun.Int64, 0)
+			continue
+		}
+		next, nextErr := nextScheduled(missed.task.Schedule, time.Now(), taskLocation(missed.task, s.timezone))
+		if nextErr != nil {
+			log.Printf("Scheduler: failed to advance missed task %s: %v", missed.task.ID, nextErr)
+			continue
+		}
+		s.nextRuns[missed.task.ID] = next
+		s.persistNextRun(missed.task.ID, next)
+	}
 
 	// Run missed tasks serially in the order of their original due time.
 	if len(missedTasks) > 0 {

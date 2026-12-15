@@ -489,6 +489,47 @@ func TestCheckMissedTasks_RunsMissedTask(t *testing.T) {
 	}
 }
 
+func TestStartRunsMissedTaskOnceAndAdvancesNextRun(t *testing.T) {
+	s := newDBScheduler(t)
+	ran := make(chan struct{}, 4)
+	task := &Task{
+		ID: "missed-on-start", Name: "Missed On Start", Schedule: "@every 10s", Enabled: true,
+		Fn: func() error { ran <- struct{}{}; return nil },
+	}
+	if err := s.AddTask(task); err != nil {
+		t.Fatalf("AddTask: %v", err)
+	}
+	due := time.Now().Add(-30 * time.Second).Unix()
+	if _, err := s.db.Exec(`UPDATE scheduler_tasks SET next_run = ? WHERE id = ?`, due, task.ID); err != nil {
+		t.Fatalf("set missed next run: %v", err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missed task did not run during catch-up")
+	}
+	time.Sleep(1200 * time.Millisecond)
+	select {
+	case <-ran:
+		t.Fatal("missed task ran again from its stale next_run")
+	default:
+	}
+	var nextRun sql.NullInt64
+	var runCount int64
+	if err := s.db.QueryRow(`SELECT next_run, run_count FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&nextRun, &runCount); err != nil {
+		t.Fatalf("read task state: %v", err)
+	}
+	if !nextRun.Valid || nextRun.Int64 <= time.Now().Unix() {
+		t.Fatalf("next_run = %v, want a future run after catch-up", nextRun)
+	}
+	if runCount != 1 {
+		t.Fatalf("run_count = %d, want exactly one catch-up run", runCount)
+	}
+}
+
 func TestCheckMissedTasks_IgnoresTasksOutsideCatchUpWindow(t *testing.T) {
 	s := newDBScheduler(t)
 	ran := make(chan struct{}, 1)
