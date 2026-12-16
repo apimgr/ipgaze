@@ -9,13 +9,13 @@
         {{end}}
         <h1 class="page-title">{{.Homepage.Title}}</h1>
         <p class="page-lead">{{.Homepage.Description}}</p>
-        <form class="search-form search-form--lead" role="search" aria-label="{{t .Lang "index.widget_check_ip_label"}}" method="get" action="{{path "/"}}">
-          <div class="search-form-row">
-            <label class="visually-hidden" for="homepage-ip-query">{{t .Lang "index.widget_check_ip_label"}}</label>
-            <input class="input input-lg search-form-input" id="homepage-ip-query" name="ip" type="search" value="{{.IP}}" placeholder="{{t .Lang "index.widget_ip_placeholder"}}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
-            <button class="btn btn-primary btn-lg" type="submit" data-loading-text="{{t .Lang "common.search"}}">{{t .Lang "common.search"}}</button>
-          </div>
-        </form>
+        <div class="cluster homepage-current-ip">
+          <code class="copy-value homepage-current-ip-value" id="ip-address">{{.IP}}</code>
+          <button type="button" class="copy-btn" data-js-copy data-copy="{{.IP}}" data-copied-label="{{t .Lang "common.copied"}}" aria-label="{{t .Lang "common.copy_ip_aria"}}">
+            <span aria-hidden="true">⧉</span>
+            <span>{{t .Lang "common.copy"}}</span>
+          </button>
+        </div>
         {{if .Homepage.Actions}}
         <div class="cluster">
           {{range .Homepage.Actions}}
@@ -34,18 +34,11 @@
       {{range $section := .Homepage.Sections}}
         {{if eq $section.Component "Public IP lookup"}}
       <div class="stack" id="homepage-section-{{$section.ID}}">
-        <div class="cluster">
-          <code class="copy-value" id="ip-address">{{ $.IP }}</code>
-          <button type="button" class="copy-btn" data-js-copy data-copy="{{ $.IP }}" data-copied-label="{{ t $.Lang "common.copied" }}" aria-label="{{ t $.Lang "common.copy_ip_aria" }}">
-            <span aria-hidden="true">⧉</span>
-            <span>{{ t $.Lang "common.copy" }}</span>
-          </button>
-        </div>
         {{if $.IsTorHiddenService}}
         <p class="alert alert-info">{{ t $.Lang "index.tor_hidden_service_notice" }}</p>
         {{end}}
 
-        <div class="grid">
+        <div class="grid homepage-lookup-grid">
           <div class="stack">
           <div class="table-wrapper">
             <table class="data-table">
@@ -207,19 +200,26 @@
           <template data-js-widget-json>{{$.JSON}}</template>
           <span data-js-widget-unavailable hidden>{{t $.Lang "index.value_not_available"}}</span>
 
-          <div class="cluster" data-js-controls hidden>
-            <div class="form-group">
+          <form class="search-form" id="widgetLookupForm" role="search" aria-label="{{t $.Lang "index.widget_check_ip_label"}}" method="get" action="{{path "/"}}">
+            <div class="search-form-row">
               <label class="form-group-label" for="ipInput">{{ t $.Lang "index.widget_check_ip_label" }}</label>
-              <input id="ipInput" class="input" type="text" placeholder="{{ t $.Lang "index.widget_ip_placeholder" }}" hidden />
+              <input id="ipInput" class="input search-form-input" name="ip" type="search" placeholder="{{ t $.Lang "index.widget_ip_placeholder" }}" autocomplete="off" autocapitalize="off" spellcheck="false" />
+              <button type="submit" id="widget-open" class="btn btn-primary" data-loading-text="{{t $.Lang "common.search"}}">{{ t $.Lang "common.search" }}</button>
             </div>
-            <button type="button" id="widget-open" class="btn" hidden>{{ t $.Lang "index.widget_open" }}</button>
-          </div>
+          </form>
         </div>
         {{else}}
         <div class="stack">
           <p>{{t $.Lang "index.column2_intro"}}</p>
           <div class="code-block"><pre class="code-content"><code>{{$.Command}}</code></pre></div>
           <div class="code-block"><pre class="code-content"><code>{{$.JSON}}</code></pre></div>
+          <form class="search-form" role="search" aria-label="{{t $.Lang "index.widget_check_ip_label"}}" method="get" action="{{path "/"}}">
+            <div class="search-form-row">
+              <label class="form-group-label" for="ipInput">{{ t $.Lang "index.widget_check_ip_label" }}</label>
+              <input id="ipInput" class="input search-form-input" name="ip" type="search" placeholder="{{ t $.Lang "index.widget_ip_placeholder" }}" autocomplete="off" autocapitalize="off" spellcheck="false" />
+              <button type="submit" class="btn btn-primary">{{ t $.Lang "common.search" }}</button>
+            </div>
+          </form>
           <p><a href="{{path "/json"}}">/json</a></p>
         </div>
         {{end}}

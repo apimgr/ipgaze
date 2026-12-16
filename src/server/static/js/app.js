@@ -555,8 +555,7 @@ function initWidget() {
   s.widgetContainer.hidden = false;
   var ipInput = widget.querySelector('#ipInput');
   if (ipInput) { ipInput.hidden = false; }
-  var openBtn = widget.querySelector('#widget-open');
-  if (openBtn) { openBtn.hidden = false; }
+  var lookupForm = widget.querySelector('#widgetLookupForm');
 
   var host = widget.dataset.baseUrl || '';
   var jsonObj = jsonTemplate.content.textContent || '{}';
@@ -565,8 +564,8 @@ function initWidget() {
 
   s.widgetSelect.addEventListener('change', function() { landingChangeInput(s.widgetSelect.value, host, data, jsonObj, notAvailable); });
   s.portInput.addEventListener('change', function() { landingUpdatePort(s.portInput.value, host, notAvailable); });
-  if (openBtn) { openBtn.addEventListener('click', function() { landingNavigate(host, notAvailable); }); }
-  if (ipInput) { ipInput.addEventListener('keyup', function() { landingUpdateIP(ipInput.value, host, data, jsonObj, notAvailable); }); }
+  if (lookupForm) { lookupForm.addEventListener('submit', function(event) { event.preventDefault(); landingNavigate(host, notAvailable); }); }
+  if (ipInput) { ipInput.addEventListener('input', function() { landingUpdateIP(ipInput.value, host, data, jsonObj, notAvailable); }); }
   landingChangeInput(s.widgetSelect.value, host, data, jsonObj, notAvailable);
 }
 

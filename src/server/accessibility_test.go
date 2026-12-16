@@ -1258,17 +1258,17 @@ func TestAccessibility(t *testing.T) {
 		if navigation == nil || len(directElementChildren(navigation)) != 0 {
 			t.Error("homepage with Home as its only navigation link must render no nav links")
 		}
-		searchInput := findElementByID(doc, "homepage-ip-query")
-		if searchInput == nil || !hasClass(searchInput, "input") || !hasClass(searchInput, "input-lg") {
-			t.Error("homepage search input must use the large input component")
+		currentIP := findElementByID(doc, "ip-address")
+		if currentIP == nil || !hasClass(currentIP, "copy-value") || !hasClass(currentIP, "homepage-current-ip-value") {
+			t.Error("homepage must prominently render the current IP as a copyable value")
 		}
-		searchButton := findElementByClass(doc, "search-form--lead")
-		if searchButton == nil {
-			t.Fatal("homepage search form is missing")
+		searchInput := findElementByID(doc, "ipInput")
+		if searchInput == nil || !hasClass(searchInput, "input") || !hasClass(searchInput, "search-form-input") {
+			t.Error("homepage widget search input must use the shared search input component")
 		}
-		searchButton = findElementByClass(searchButton, "btn-primary")
-		if searchButton == nil || !hasClass(searchButton, "btn-lg") {
-			t.Error("homepage search button must use the large primary button component")
+		searchForm := findElementByID(doc, "widgetLookupForm")
+		if searchForm == nil || !hasClass(searchForm, "search-form") {
+			t.Error("homepage widget search form is missing")
 		}
 	})
 

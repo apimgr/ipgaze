@@ -786,7 +786,7 @@ func TestBrowserLandingPageRendersEnhancedContent(t *testing.T) {
 	); err != nil {
 		t.Fatalf("loading the landing page: %v", err)
 	}
-	if strings.TrimSpace(heading) != "ipgaze — your public IP" {
+	if strings.TrimSpace(heading) != "Your public IP" {
 		t.Errorf("landing heading is %q", heading)
 	}
 	if strings.TrimSpace(ipText) == "" {

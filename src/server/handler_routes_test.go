@@ -886,16 +886,22 @@ func TestDefaultHandler(t *testing.T) {
 			t.Errorf("landing page is missing required shared page chrome %q", required)
 		}
 	}
-	formStart := strings.Index(page, `<form class="search-form search-form--lead"`)
+	if strings.Contains(page, `search-form--lead`) {
+		t.Fatal("landing page must not render a redundant lead search")
+	}
+	if !strings.Contains(page, `<code class="copy-value homepage-current-ip-value" id="ip-address">8.8.8.8</code>`) || !strings.Contains(page, `data-copy="8.8.8.8"`) {
+		t.Fatal("landing page must prominently render the current IP with a copy control")
+	}
+	formStart := strings.Index(page, `<form class="search-form" id="widgetLookupForm"`)
 	if formStart < 0 {
-		t.Fatal("landing page must render its shared lookup form in the lead")
+		t.Fatal("landing page must render its lookup form in the widget")
 	}
 	formEnd := strings.Index(page[formStart:], `</form>`)
 	if formEnd < 0 {
 		t.Fatal("landing page lookup form is not closed")
 	}
 	lookupForm := page[formStart : formStart+formEnd]
-	for _, required := range []string{`role="search"`, `method="get"`, `action="/"`, `type="search"`, `name="ip"`, `value="8.8.8.8"`, `required`} {
+	for _, required := range []string{`role="search"`, `method="get"`, `action="/"`, `type="search"`, `name="ip"`, `Check another IP (optional)`} {
 		if !strings.Contains(lookupForm, required) {
 			t.Errorf("landing page lookup form is missing %q: %s", required, lookupForm)
 		}
@@ -941,7 +947,7 @@ func TestDefaultHandlerTextBrowserGetsNoJavaScriptHTML(t *testing.T) {
 			t.Errorf("text-browser homepage contains %q", forbidden)
 		}
 	}
-	for _, required := range []string{`<form class="search-form search-form--lead"`, `<a href="/json">/json</a>`} {
+	for _, required := range []string{`method="get"`, `name="ip"`, `Check another IP (optional)`, `<a href="/json">/json</a>`} {
 		if !strings.Contains(page, required) {
 			t.Errorf("text-browser homepage is missing server-rendered feature %q", required)
 		}

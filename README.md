@@ -461,8 +461,9 @@ curl -q -LSsf https://YOUR_SERVER/json
 
 #### Lookup Specific IP
 
-The homepage lookup form accepts an IPv4 or IPv6 address and submits it with a
-plain GET request, so it works without JavaScript.
+The homepage shows your current IP prominently and places the “Check another
+IP” form in the format widget. It accepts an IPv4 or IPv6 address and submits
+it with a plain GET request, so it works without JavaScript.
 
 ```bash
 # IPv4

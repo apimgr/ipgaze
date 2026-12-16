@@ -314,12 +314,19 @@ func TestHomepageHeroAndStatsUseCatalogComponents(t *testing.T) {
 	}
 	for _, required := range []string{
 		`<header class="page-header page-header--hero text-center stack">`,
+		`class="cluster homepage-current-ip"`,
+		`class="copy-value homepage-current-ip-value" id="ip-address"`,
+		`class="grid homepage-lookup-grid"`,
+		`class="search-form" id="widgetLookupForm" role="search" aria-label=`,
 		`<dl class="stats-grid grid text-center">`,
 		`<div class="stat"><dt class="stat-label">{{.Label}}</dt><dd class="stat-value">{{.Value}}</dd></div>`,
 	} {
 		if !strings.Contains(string(homepage), required) {
 			t.Errorf("homepage is missing catalog component markup %q", required)
 		}
+	}
+	if strings.Contains(string(homepage), `search-form--lead`) {
+		t.Error("homepage must not render a redundant lead search")
 	}
 
 	components, err := staticFS.ReadFile("static/css/components.css")

@@ -20,6 +20,7 @@ import (
 
 var (
 	markdownCellPath = regexp.MustCompile("`(/[^`]*)`")
+	pathParameter    = regexp.MustCompile(`\{[^{}]+\}`)
 )
 
 func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
@@ -77,7 +78,7 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 	actual := make(map[string]bool, len(routes))
 	byKey := make(map[string]swagger.Route, len(routes))
 	for _, route := range routes {
-		key := routeKey(route.Method, route.Path)
+		key := inventoryRouteKey(route.Method, route.Path)
 		actual[key] = true
 		byKey[key] = route
 		if route.Kind == "page" || route.Kind == "compatibility" || route.Internal || !route.Listed {
@@ -92,7 +93,7 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 		}
 	}
 	for _, path := range handler.RegisteredHubPagePaths() {
-		key := routeKey(http.MethodGet, path)
+		key := inventoryRouteKey(http.MethodGet, path)
 		route, ok := byKey[key]
 		if !ok || route.Kind != "page" {
 			t.Errorf("registered PageRegistry entry %s has no GET page route", path)
@@ -103,7 +104,7 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 		}
 	}
 	for path := range templatePages {
-		key := routeKey(http.MethodGet, path)
+		key := inventoryRouteKey(http.MethodGet, path)
 		route, ok := byKey[key]
 		if !ok {
 			if path == "/healthz" {
@@ -177,8 +178,8 @@ func TestRouteInventoryMatchesRuntimeRouterAndOpenAPI(t *testing.T) {
 				}
 				continue
 			}
-			method, path, _ := strings.Cut(key, " ")
-			item, ok := spec.Paths[path]
+			method, _, _ := strings.Cut(key, " ")
+			item, ok := spec.Paths[route.Path]
 			if !ok || routeOperation(item, method) == nil {
 				t.Errorf("%s inventory route %s is missing from generated OpenAPI", inventory.name, key)
 			}
@@ -538,7 +539,11 @@ func addInventoryRow(routes map[string]bool, cells []string, pathColumn, methodC
 func normalizeInventoryPath(path string) string {
 	path = strings.ReplaceAll(path, "{api_version}", "v1")
 	path = strings.SplitN(path, "?", 2)[0]
-	return path
+	return pathParameter.ReplaceAllString(path, "{param}")
+}
+
+func inventoryRouteKey(method, path string) string {
+	return routeKey(method, normalizeInventoryPath(path))
 }
 
 func parseMethodList(cell string) []string {

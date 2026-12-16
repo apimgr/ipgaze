@@ -125,11 +125,18 @@ pre.version,
   color: var(--swagger-foreground);
 }
 
+.swagger-ui section.models h4,
+.swagger-ui section.models h4 span,
+.swagger-ui section.models .models-control {
+  color: var(--swagger-foreground);
+}
+
 .swagger-ui .scheme-container,
 .swagger-ui input,
 .swagger-ui textarea,
 .swagger-ui select {
   border: 1px solid var(--swagger-border);
+  min-height: 44px;
 }
 
 .swagger-ui .opblock.opblock-get,

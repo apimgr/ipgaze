@@ -12,6 +12,15 @@
   margin-block: var(--space-1);
 }
 
+.site-footer a {
+  display: inline-flex;
+  min-width: var(--tap-target);
+  min-height: var(--tap-target);
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+}
+
 .footer-onion,
 .footer-i2p {
   display: flex;

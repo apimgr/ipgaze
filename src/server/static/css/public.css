@@ -1,4 +1,21 @@
 @layer pages {
+  .homepage-current-ip {
+    justify-content: center;
+    max-width: 100%;
+  }
+
+  .homepage-current-ip-value {
+    font-size: var(--font-size-4xl);
+  }
+
+  .homepage-lookup-grid {
+    --grid-min: var(--container-table-min);
+  }
+
+  .homepage-lookup-grid .search-form-row .form-group-label {
+    flex-basis: 100%;
+  }
+
   .page-docs-graphql {
     width: 100%;
     min-width: 0;
