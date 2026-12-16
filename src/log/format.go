@@ -137,27 +137,47 @@ func cefLine(vendor, product, version, eventClass, name string, severity int, ex
 // apacheAccessLine renders an Apache Combined Log Format line with the
 // request ID appended.
 func apacheAccessLine(now time.Time, e AccessEntry) string {
-	return fmt.Sprintf(`%s - - %s "%s %s %s" %d %d "%s" "%s" %s`,
+	return fmt.Sprintf(`%s - - %s "%s %s %s" %d %d "%s" "%s" "%s"`,
 		e.IP, now.Format("[02/Jan/2006:15:04:05 -0700]"), e.Method, e.Path, e.Proto,
 		e.Status, e.Bytes, e.Referer, e.UserAgent, e.RequestID)
 }
 
 // nginxAccessLine renders an Nginx Common Log Format line (no referer/agent).
 func nginxAccessLine(now time.Time, e AccessEntry) string {
-	return fmt.Sprintf(`%s - - %s "%s %s %s" %d %d`,
+	return fmt.Sprintf(`%s - - %s "%s %s %s" %d %d "%s"`,
 		e.IP, now.Format("[02/Jan/2006:15:04:05 -0700]"), e.Method, e.Path, e.Proto,
-		e.Status, e.Bytes)
+		e.Status, e.Bytes, e.RequestID)
 }
 
 // jsonAccessLine renders the structured JSON access line from AI.md PART 11.
 func jsonAccessLine(now time.Time, e AccessEntry) string {
 	return jsonLine(map[string]any{
-		"ip":     e.IP,
-		"time":   now.UTC().Format(time.RFC3339),
-		"method": e.Method,
-		"path":   e.Path,
-		"status": e.Status,
-		"size":   e.Bytes,
-		"ua":     e.UserAgent,
+		"ip":         e.IP,
+		"time":       now.UTC().Format(time.RFC3339),
+		"method":     e.Method,
+		"path":       e.Path,
+		"status":     e.Status,
+		"size":       e.Bytes,
+		"ua":         e.UserAgent,
+		"request_id": e.RequestID,
 	})
+}
+
+func customAccessLine(now time.Time, format string, e AccessEntry) string {
+	hasRequestID := strings.Contains(format, "{request_id}")
+	format = strings.NewReplacer(
+		"{time}", now.Format("15:04:05"), "{date}", now.Format("2006-01-02"),
+		"{datetime}", now.Format(time.RFC3339), "{remote_ip}", e.IP,
+		"{method}", e.Method, "{path}", e.Path, "{query}", e.Query,
+		"{status}", fmt.Sprint(e.Status), "{bytes}", fmt.Sprint(e.Bytes),
+		"{latency}", e.Latency, "{latency_ms}", e.LatencyMS,
+		"{user_agent}", e.UserAgent, "{referer}", e.Referer,
+		"{request_id}", e.RequestID, "{fqdn}", e.FQDN,
+		"{protocol}", e.Proto, "{tls_version}", e.TLSVersion,
+		"{country}", e.Country, "{asn}", e.ASN,
+	).Replace(format)
+	if !hasRequestID {
+		format += " request_id=" + e.RequestID
+	}
+	return format
 }

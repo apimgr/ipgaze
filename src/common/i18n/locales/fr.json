@@ -274,7 +274,8 @@
     "degraded_reasons": {
       "server_token_invalid": "Le jeton opérateur est invalide.",
       "secrets_unreadable": "Le fichier de secrets est illisible.",
-      "config_conflict": "Des alias de configuration hérités en conflit ont été conservés pour examen par l’opérateur."
+      "config_conflict": "Des alias de configuration hérités en conflit ont été conservés pour examen par l’opérateur.",
+      "config_migration_failed": "Une ancienne valeur de configuration n’a pas pu être migrée et a été conservée."
     },
     "degraded_reasons_title": "Raisons de l’état dégradé",
     "unhealthy": "Défectueux",
@@ -307,6 +308,10 @@
     "remote": "Distant",
     "check": {
       "unknown": "Vérification : {key}"
+    },
+    "check_kind": {
+      "blocklist": "🛡️ Liste de blocage : {id}",
+      "data": "📄 Données : {id}"
     },
     "section": {
       "version": "Version et informations de compilation",

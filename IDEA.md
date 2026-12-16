@@ -73,6 +73,9 @@ repository:        https://github.com/apimgr/ipgaze
 - IP/domain threat intelligence that informs request protection
 - Blocklist health degrades after 72 hours without a successful source update;
   the last good entries remain active, and never-loaded sources report degraded
+- Health reports show localized component labels, using category labels for
+  dynamic blocklist and data-source IDs; preserved legacy credentials that
+  cannot be migrated appear as a degraded reason
 - Current vulnerability information for security reporting
 - Optional Trivy vulnerability database updates for container scanning
 - Installable web app support with offline access to static assets

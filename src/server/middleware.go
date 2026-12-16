@@ -853,6 +853,16 @@ func LoggingMiddleware(tr *netutil.TrustResolver, lm *applog.Manager, debug bool
 
 			requestURI := requestURIForLog(r)
 			requestID := sanitizeLogValue(RequestIDFromContext(r.Context()))
+			parsedRequestURI, _ := url.ParseRequestURI(requestURI)
+			query := ""
+			if parsedRequestURI != nil {
+				query = parsedRequestURI.RawQuery
+			}
+			latency := time.Since(start)
+			tlsVersion := ""
+			if r.TLS != nil {
+				tlsVersion = tlsVersionString(r.TLS.Version)
+			}
 
 			debugLogRequest(lm, debug, r, wrapped.statusCode, time.Since(start), wrapped.bytesWritten, requestHeaders, wrapped.Header().Clone())
 
@@ -860,15 +870,20 @@ func LoggingMiddleware(tr *netutil.TrustResolver, lm *applog.Manager, debug bool
 			if lm != nil && !suppressed {
 				// File-based access log in the configured format per AI.md PART 11.
 				lm.WriteAccessRequest(applog.AccessEntry{
-					IP:        clientIP,
-					Method:    r.Method,
-					Path:      requestURI,
-					Proto:     r.Proto,
-					Status:    wrapped.statusCode,
-					Bytes:     wrapped.bytesWritten,
-					Referer:   referer,
-					UserAgent: userAgent,
-					RequestID: requestID,
+					IP:         clientIP,
+					Method:     r.Method,
+					Path:       requestURI,
+					Proto:      r.Proto,
+					Status:     wrapped.statusCode,
+					Bytes:      wrapped.bytesWritten,
+					Referer:    referer,
+					UserAgent:  userAgent,
+					RequestID:  requestID,
+					Query:      query,
+					Latency:    latency.String(),
+					LatencyMS:  strconv.FormatFloat(float64(latency)/float64(time.Millisecond), 'f', 2, 64),
+					FQDN:       sanitizeLogValue(r.Host),
+					TLSVersion: tlsVersion,
 				})
 			}
 			if suppressed {
@@ -876,9 +891,9 @@ func LoggingMiddleware(tr *netutil.TrustResolver, lm *applog.Manager, debug bool
 			}
 
 			// Apache Combined Log Format with request ID appended — always echo to stdout.
-			// Format: IP - - [timestamp] "METHOD path protocol" status bytes "referer" "user-agent" request-id
+			// Format: IP - - [timestamp] "METHOD path protocol" status bytes "referer" "user-agent" "request-id"
 			timestamp := start.Format("[02/Jan/2006:15:04:05 -0700]")
-			log.Printf("%s - - %s \"%s %s %s\" %d %d \"%s\" \"%s\" %s",
+			log.Printf("%s - - %s \"%s %s %s\" %d %d \"%s\" \"%s\" \"%s\"",
 				clientIP,
 				timestamp,
 				r.Method,
@@ -891,6 +906,21 @@ func LoggingMiddleware(tr *netutil.TrustResolver, lm *applog.Manager, debug bool
 				requestID,
 			)
 		})
+	}
+}
+
+func tlsVersionString(version uint16) string {
+	switch version {
+	case 0x0301:
+		return "TLS 1.0"
+	case 0x0302:
+		return "TLS 1.1"
+	case 0x0303:
+		return "TLS 1.2"
+	case 0x0304:
+		return "TLS 1.3"
+	default:
+		return ""
 	}
 }
 

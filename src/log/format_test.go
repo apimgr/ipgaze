@@ -39,7 +39,7 @@ func TestAccessFormats(t *testing.T) {
 
 	t.Run("apache", func(t *testing.T) {
 		line := writeAndRead(t, "access.log", func(c *LoggerConfig) { c.Access.Format = "apache" }, emit)
-		if !strings.Contains(line, `"GET /api/v1/ip HTTP/1.1" 200 42 "-" "curl/7.0" req-1`) {
+		if !strings.Contains(line, `"GET /api/v1/ip HTTP/1.1" 200 42 "-" "curl/7.0" "req-1"`) {
 			t.Errorf("apache line = %q", line)
 		}
 	})
@@ -52,6 +52,9 @@ func TestAccessFormats(t *testing.T) {
 		if strings.Contains(line, "curl/7.0") {
 			t.Errorf("nginx common format must not carry the user agent: %q", line)
 		}
+		if !strings.HasSuffix(line, `"req-1"`) {
+			t.Errorf("nginx line missing quoted request ID: %q", line)
+		}
 	})
 
 	t.Run("json", func(t *testing.T) {
@@ -60,7 +63,7 @@ func TestAccessFormats(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &got); err != nil {
 			t.Fatalf("not JSON: %v (%q)", err, line)
 		}
-		for _, k := range []string{"ip", "time", "method", "path", "status", "size", "ua"} {
+		for _, k := range []string{"ip", "time", "method", "path", "status", "size", "ua", "request_id"} {
 			if _, ok := got[k]; !ok {
 				t.Errorf("json access line missing key %q", k)
 			}

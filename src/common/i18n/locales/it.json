@@ -274,7 +274,8 @@
     "degraded_reasons": {
       "server_token_invalid": "Il token operatore non è valido.",
       "secrets_unreadable": "Il file dei segreti non è leggibile.",
-      "config_conflict": "Gli alias di configurazione legacy in conflitto sono stati conservati per la verifica dell’operatore."
+      "config_conflict": "Gli alias di configurazione legacy in conflitto sono stati conservati per la verifica dell’operatore.",
+      "config_migration_failed": "Un valore di configurazione precedente non è stato migrato ed è stato conservato."
     },
     "degraded_reasons_title": "Motivi dello stato degradato",
     "unhealthy": "Non funzionante",
@@ -307,6 +308,10 @@
     "remote": "Remoto",
     "check": {
       "unknown": "Controllo: {key}"
+    },
+    "check_kind": {
+      "blocklist": "🛡️ Elenco di blocco: {id}",
+      "data": "📄 Dati: {id}"
     },
     "section": {
       "version": "Versione e informazioni di build",

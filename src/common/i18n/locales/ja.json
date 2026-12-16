@@ -274,7 +274,8 @@
     "degraded_reasons": {
       "server_token_invalid": "オペレータートークンが無効です。",
       "secrets_unreadable": "シークレットファイルを読み取れません。",
-      "config_conflict": "競合する旧設定エイリアスをオペレーターの確認用に保持しました。"
+      "config_conflict": "競合する旧設定エイリアスをオペレーターの確認用に保持しました。",
+      "config_migration_failed": "以前の設定値を移行できなかったため、そのまま保持しました。"
     },
     "degraded_reasons_title": "状態低下の理由",
     "unhealthy": "異常",
@@ -307,6 +308,10 @@
     "remote": "リモート",
     "check": {
       "unknown": "チェック: {key}"
+    },
+    "check_kind": {
+      "blocklist": "🛡️ ブロックリスト: {id}",
+      "data": "📄 データ: {id}"
     },
     "section": {
       "version": "バージョンとビルド情報",

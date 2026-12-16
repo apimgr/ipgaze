@@ -274,7 +274,8 @@
     "degraded_reasons": {
       "server_token_invalid": "The operator token is invalid.",
       "secrets_unreadable": "The secrets file cannot be read.",
-      "config_conflict": "Conflicting legacy configuration aliases were preserved for operator review."
+      "config_conflict": "Conflicting legacy configuration aliases were preserved for operator review.",
+      "config_migration_failed": "A legacy configuration value could not be migrated and was preserved."
     },
     "degraded_reasons_title": "Degraded reasons",
     "unhealthy": "Unhealthy",
@@ -307,6 +308,10 @@
     "remote": "Remote",
     "check": {
       "unknown": "Check: {key}"
+    },
+    "check_kind": {
+      "blocklist": "🛡️ Blocklist: {id}",
+      "data": "📄 Data: {id}"
     },
     "section": {
       "version": "Version and build information",

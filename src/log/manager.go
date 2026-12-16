@@ -85,15 +85,22 @@ type AuditTarget struct {
 // The caller is responsible for sanitizing client-supplied values before
 // handing them over; the writer sanitizes the assembled line as well.
 type AccessEntry struct {
-	IP        string
-	Method    string
-	Path      string
-	Proto     string
-	Status    int
-	Bytes     int
-	Referer   string
-	UserAgent string
-	RequestID string
+	IP         string
+	Method     string
+	Path       string
+	Proto      string
+	Status     int
+	Bytes      int
+	Referer    string
+	UserAgent  string
+	RequestID  string
+	Query      string
+	Latency    string
+	LatencyMS  string
+	FQDN       string
+	TLSVersion string
+	Country    string
+	ASN        string
 }
 
 // writer is a thread-safe, self-rotating log file writer.
@@ -105,6 +112,7 @@ type writer struct {
 	filename string
 	// format is the resolved output format for this file.
 	format string
+	custom string
 	// size tracks the active file's byte count for size-based rotation.
 	size int64
 	// opened anchors the current rotation period.
@@ -220,7 +228,7 @@ type Manager struct {
 // thread-safe, self-rotating writer. Returns a silent no-op writer when the
 // log file is disabled or unnamed.
 func openWriter(logDir string, cfg LogFileConfig, defaultFormat string, compress bool) (*writer, error) {
-	w := &writer{format: resolveFormat(cfg.Format, defaultFormat)}
+	w := &writer{format: resolveFormat(cfg.Format, defaultFormat), custom: cfg.Custom}
 	if !cfg.Enabled || logDir == "" || cfg.Filename == "" {
 		return w, nil
 	}
@@ -534,12 +542,15 @@ func (m *Manager) WriteAccessRequest(e AccessEntry) {
 	remoteLine := jsonLine(map[string]any{
 		"time": now.UTC().Format(time.RFC3339Nano), "ip": e.IP, "method": e.Method,
 		"path": e.Path, "status": e.Status, "size": e.Bytes, "ua": e.UserAgent,
+		"request_id": e.RequestID,
 	})
 	switch m.access.format {
 	case "nginx":
 		m.access.write(nginxAccessLine(now, e))
 	case "json":
 		m.access.write(jsonAccessLine(now, e))
+	case "custom":
+		m.access.write(sanitizeLine(customAccessLine(now, m.access.custom, e)))
 	default:
 		m.access.write(apacheAccessLine(now, e))
 	}

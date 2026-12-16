@@ -2914,13 +2914,14 @@ type CLIConfig struct {
 }
 
 var (
-	current                        *AppConfig
-	mu                             sync.RWMutex
-	configPath                     string
-	configurationMigrationDegraded atomic.Bool
-	configurationAliasConflict     atomic.Bool
-	secretsUnreadable              atomic.Bool
-	secretsParseFailed             atomic.Bool
+	current                                *AppConfig
+	mu                                     sync.RWMutex
+	configPath                             string
+	configurationMigrationDegraded         atomic.Bool
+	configurationCredentialMigrationFailed atomic.Bool
+	configurationAliasConflict             atomic.Bool
+	secretsUnreadable                      atomic.Bool
+	secretsParseFailed                     atomic.Bool
 )
 
 // ConfigurationMigrationDegraded reports whether a recoverable encrypted
@@ -3311,6 +3312,7 @@ func loadInitialConfigFromFile(path string, overrides map[string]struct{}, backu
 	mu.Lock()
 	defer mu.Unlock()
 	configurationMigrationDegraded.Store(false)
+	configurationCredentialMigrationFailed.Store(false)
 	configurationAliasConflict.Store(false)
 	secretsUnreadable.Store(false)
 	secretsParseFailed.Store(false)
@@ -6516,6 +6518,9 @@ func HealthDegradedReasons() []string {
 	}
 	if configurationAliasConflict.Load() {
 		reasons = append(reasons, "config_conflict")
+	}
+	if configurationCredentialMigrationFailed.Load() {
+		reasons = append(reasons, "config_migration_failed")
 	}
 	cfg := getCurrentConfig()
 	if cfg != nil && cfg.Server.Token != "" && !validOperatorToken(cfg.Server.Token) {

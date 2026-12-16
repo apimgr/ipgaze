@@ -924,6 +924,12 @@ func healthCheckLabel(lang, key string) string {
 	if translated != "health.check."+key {
 		return translated
 	}
+	if kind, _, ok := strings.Cut(key, "_"); ok {
+		translated = i18n.TranslateFormat(lang, "health.check_kind."+kind, "id", strings.TrimPrefix(key, kind+"_"))
+		if translated != "health.check_kind."+kind {
+			return translated
+		}
+	}
 	return i18n.TranslateFormat(lang, "health.check.unknown", "key", key)
 }
 

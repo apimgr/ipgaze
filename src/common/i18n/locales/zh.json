@@ -274,7 +274,8 @@
     "degraded_reasons": {
       "server_token_invalid": "管理员令牌无效。",
       "secrets_unreadable": "无法读取密钥文件。",
-      "config_conflict": "已保留相互冲突的旧版配置别名，供操作员检查。"
+      "config_conflict": "已保留相互冲突的旧版配置别名，供操作员检查。",
+      "config_migration_failed": "旧配置值无法迁移，已予以保留。"
     },
     "degraded_reasons_title": "性能下降原因",
     "unhealthy": "不健康",
@@ -307,6 +308,10 @@
     "remote": "远程",
     "check": {
       "unknown": "检查：{key}"
+    },
+    "check_kind": {
+      "blocklist": "🛡️ 阻止列表：{id}",
+      "data": "📄 数据：{id}"
     },
     "section": {
       "version": "版本和构建信息",

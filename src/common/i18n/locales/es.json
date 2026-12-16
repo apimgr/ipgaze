@@ -274,7 +274,8 @@
     "degraded_reasons": {
       "server_token_invalid": "El token del operador no es válido.",
       "secrets_unreadable": "No se puede leer el archivo de secretos.",
-      "config_conflict": "Se conservaron alias de configuración heredados en conflicto para que el operador los revise."
+      "config_conflict": "Se conservaron alias de configuración heredados en conflicto para que el operador los revise.",
+      "config_migration_failed": "No se pudo migrar un valor de configuración antiguo y se conservó."
     },
     "degraded_reasons_title": "Motivos del estado degradado",
     "unhealthy": "No saludable",
@@ -307,6 +308,10 @@
     "remote": "Remoto",
     "check": {
       "unknown": "Comprobación: {key}"
+    },
+    "check_kind": {
+      "blocklist": "🛡️ Lista de bloqueo: {id}",
+      "data": "📄 Datos: {id}"
     },
     "section": {
       "version": "Versión e información de compilación",

@@ -274,7 +274,8 @@
     "degraded_reasons": {
       "server_token_invalid": "رمز المشغّل غير صالح.",
       "secrets_unreadable": "يتعذر قراءة ملف الأسرار.",
-      "config_conflict": "تم الاحتفاظ بأسماء الإعدادات القديمة المتعارضة لمراجعتها من قبل المشغل."
+      "config_conflict": "تم الاحتفاظ بأسماء الإعدادات القديمة المتعارضة لمراجعتها من قبل المشغل.",
+      "config_migration_failed": "تعذّرت ترقية قيمة إعداد قديمة، وتم الاحتفاظ بها."
     },
     "degraded_reasons_title": "أسباب الحالة المتدهورة",
     "unhealthy": "غير سليم",
@@ -307,6 +308,10 @@
     "remote": "بعيد",
     "check": {
       "unknown": "فحص: {key}"
+    },
+    "check_kind": {
+      "blocklist": "🛡️ قائمة الحظر: {id}",
+      "data": "📄 البيانات: {id}"
     },
     "section": {
       "version": "الإصدار ومعلومات البناء",

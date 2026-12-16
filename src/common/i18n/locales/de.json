@@ -274,7 +274,8 @@
     "degraded_reasons": {
       "server_token_invalid": "Das Betreiber-Token ist ungültig.",
       "secrets_unreadable": "Die Geheimnisdatei ist nicht lesbar.",
-      "config_conflict": "Widersprüchliche alte Konfigurationsaliasnamen wurden zur Prüfung durch den Betreiber beibehalten."
+      "config_conflict": "Widersprüchliche alte Konfigurationsaliasnamen wurden zur Prüfung durch den Betreiber beibehalten.",
+      "config_migration_failed": "Ein alter Konfigurationswert konnte nicht migriert werden und wurde beibehalten."
     },
     "degraded_reasons_title": "Gründe für den beeinträchtigten Status",
     "unhealthy": "Nicht gesund",
@@ -307,6 +308,10 @@
     "remote": "Entfernt",
     "check": {
       "unknown": "Prüfung: {key}"
+    },
+    "check_kind": {
+      "blocklist": "🛡️ Sperrliste: {id}",
+      "data": "📄 Daten: {id}"
     },
     "section": {
       "version": "Version und Build-Informationen",

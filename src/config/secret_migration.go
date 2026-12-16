@@ -109,6 +109,7 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	legacyDNS, legacyErr := prepareLegacyDNSCredentials(combined)
 	if legacyErr != nil {
 		configurationMigrationDegraded.Store(true)
+		configurationCredentialMigrationFailed.Store(true)
 		preserveLegacyDNSBackup(path, primary)
 		log.Printf("config: legacy DNS credential migration failed; preserving source values: %v", legacyErr)
 		return primary
@@ -126,6 +127,7 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 	changedDNS, normalizeErr := normalizeDNSCredentials(cfg)
 	if normalizeErr != nil {
 		configurationMigrationDegraded.Store(true)
+		configurationCredentialMigrationFailed.Store(true)
 		preserveLegacyDNSBackup(path, primary)
 		log.Printf("config: DNS credential migration failed; preserving source values: %v", normalizeErr)
 		return primary
