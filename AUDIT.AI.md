@@ -267,6 +267,9 @@ pending the primary agent.
 - [x] Preferences token page: desktop aside used implicit equal-width columns.
   It now uses the required fixed aside-width tokens at `lg` and `xl`. — FIXED
   (pending commit)
+- [x] RTL checked toggles moved the thumb outside its track because the LTR
+  checked transform overrode the RTL direction rule. Added a checked-state RTL
+  selector and browser geometry coverage. — FIXED (pending commit)
 - [x] Homepage: hero title, lead, and action were not centered as one block.
   Added grid centering and centered the lead block. — FIXED (pending commit)
 - [x] Homepage and preferences: technical widget names were visible untranslated
@@ -275,10 +278,28 @@ pending the primary agent.
 - [x] Contact page: provider scripts were emitted inside `<main>`, violating
   the body-chrome rule that permits one final script only. Moved conditional
   provider scripts to the shared `extra_head` block. — FIXED (pending commit)
+- [x] Swagger and GraphQL pages had no visible document/endpoint link when the
+  browser disabled JavaScript. Added localized explanations and endpoint links
+  inside `<noscript>`, moved the GraphQL query fallback into that block, and
+  used the prefix-aware `path` helper for the form action. Browser assertions
+  check the message, query form, and endpoint. — FIXED (pending commit)
 
 ### Pass 6: Code Flow Trace
 - No additional frontend call-flow or asset-loading violations were confirmed.
 
 ### Verification
-- Not run in this subagent session, per task instructions. Primary agent should
-  run the project browser/e2e and applicable CSS/template checks after review.
+- `bash "$HOME/.codex/hooks/test-lint-run.sh" test -- bash tests/e2e.sh -q`
+  passed the complete browser suite, including every registered page and the
+  responsive, theme, RTL, accessibility, no-JavaScript, and SSR checks.
+- Focused browser checks for the layout matrix, toggle geometry, language
+  switching, and landing-page rendering passed. The isolated Swagger and
+  GraphQL no-JavaScript check also passed.
+- `golangci-lint run` passed with 0 issues.
+- Repeated `make test DOCKER_TIMEOUT=1800` attempts passed API snapshot, vet,
+  staticcheck, govulncheck, shell checks, and all Go packages, but the overall
+  target returned non-zero in its Docker smoke phase. An isolated
+  `tests/docker.sh` run first showed the 60-second startup health check timing
+  out while later route/API/CLI/Tor/I2P checks passed; a later isolated run
+  passed all Docker checks. The combined Make gate still needs a passing run
+  before commit.
+- `git diff --check` passed.
