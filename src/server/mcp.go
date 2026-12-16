@@ -378,6 +378,42 @@ func (s *Server) registeredMCPTools(r *http.Request) []handler.MCPToolDescriptio
 	return tools
 }
 
+// registeredMCPHelpTools lists the baseline tools available to a standard
+// owner token. Operator-only operations are omitted from public help.
+func (s *Server) registeredMCPHelpTools() []handler.MCPToolDescription {
+	if s.router == nil {
+		return nil
+	}
+	routes := s.RegisteredAPIRoutes()
+	sort.Slice(routes, func(i, j int) bool {
+		if routes[i].Path == routes[j].Path {
+			return routes[i].Method < routes[j].Method
+		}
+		return routes[i].Path < routes[j].Path
+	})
+	tools := make([]handler.MCPToolDescription, 0, len(routes))
+	for _, route := range routes {
+		if route.Handler == nil || route.Internal || !isVersionedAPIPath(route.Path) || route.OperationID == "v1Mcp" || strings.Contains(route.Path, "/server/preferences/tokens") {
+			continue
+		}
+		switch route.Auth {
+		case "none", "token", "owner":
+		default:
+			continue
+		}
+		if !s.isAPIOperationRegistered(route.OperationID, route.Path, route.Method) {
+			continue
+		}
+		operation := swagger.OperationForRoute(route, "en")
+		if operation == nil {
+			continue
+		}
+		spec := mcpToolSpec(route.Path, route.Method, operation)
+		tools = append(tools, handler.MCPToolDescription{Name: spec.Name, Description: spec.Description, Summary: operation.Summary})
+	}
+	return tools
+}
+
 func (s *Server) hasRegisteredAPIOperation(documentedPath, documentedMethod string) bool {
 	if s.router == nil {
 		return false

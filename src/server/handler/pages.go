@@ -107,6 +107,7 @@ type PagesHandler struct {
 	// PagesHandler directly).
 	CSRFToken              func(*http.Request) string
 	MCPTools               func(*http.Request) []MCPToolDescription
+	MCPHelpTools           func() []MCPToolDescription
 	PGPKeyAvailable        func() bool
 	PGPFingerprint         func() string
 	DB                     *dbstore.Store
@@ -127,6 +128,7 @@ type PagesHandler struct {
 type MCPToolDescription struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Summary     string `json:"-"`
 }
 
 // MCPHelpResponse is the information required to connect an MCP client.
@@ -1055,15 +1057,31 @@ func (h *PagesHandler) APIV1ServerMCPHelpHandler(w http.ResponseWriter, r *http.
 func (h *PagesHandler) buildMCPHelpResponse(r *http.Request) MCPHelpResponse {
 	baseURL := netutil.BuildURL(r, h.Trust, "")
 	tools := []MCPToolDescription{}
-	if h.MCPTools != nil {
+	if h.MCPHelpTools != nil {
+		tools = h.MCPHelpTools()
+	} else if h.MCPTools != nil {
 		tools = h.MCPTools(r)
+	}
+	project := h.helpConfig().MCP
+	if strings.TrimSpace(project) == "" && len(tools) > 0 {
+		var generated strings.Builder
+		for _, tool := range tools {
+			summary := tool.Summary
+			if summary == "" {
+				summary = tool.Description
+			}
+			summary = strings.Join(strings.Fields(summary), " ")
+			fmt.Fprintf(&generated, "- `%s`: %s\n", tool.Name, summary)
+		}
+		generated.WriteString("\nThe project has written no guidance yet.")
+		project = generated.String()
 	}
 	response := MCPHelpResponse{
 		Enabled: true,
 		URL:     baseURL + "/api/" + h.apiVersion() + "/server/mcp",
 		Aliases: []string{baseURL + "/api/mcp", baseURL + "/mcp"},
 		Tools:   tools,
-		Project: h.helpConfig().MCP,
+		Project: project,
 	}
 	response.Auth.Scheme = "Bearer"
 	return response
@@ -1125,11 +1143,7 @@ const builtInHelpMarkdown = "## Getting started\n\nGet your public IP with `curl
 
 func (h *PagesHandler) helpConfig() config.HelpPageConfig {
 	if h != nil && h.Config != nil {
-		help := h.Config.Server.Pages.Help
-		if strings.TrimSpace(help.MCP) == "" {
-			help.MCP = config.DefaultConfig().Server.Pages.Help.MCP
-		}
-		return help
+		return h.Config.Server.Pages.Help
 	}
 	return config.DefaultConfig().Server.Pages.Help
 }

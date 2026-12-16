@@ -4,7 +4,6 @@
 <header class="page-header">
   <nav class="breadcrumb" aria-label="{{t .Lang "nav.help"}}"><a href="{{path "/server/help"}}">← {{t .Lang "nav.help"}}</a></nav>
   <h1 class="page-title">{{t .Lang "api_help.mcp_title"}}</h1>
-  <p class="page-lead">{{t .Lang "api_help.mcp_overview_body"}}</p>
 </header>
 <section class="section-card" aria-labelledby="overview">
   <h2 id="overview">{{t .Lang "api_help.mcp_overview"}}</h2>
@@ -70,7 +69,7 @@
   <div class="table-wrapper">
     <table class="data-table">
       <caption>{{t .Lang "api_help.mcp_tools"}}</caption>
-      <thead><tr><th scope="col">{{t .Lang "preferences.tokens_name"}}</th><th scope="col">{{t .Lang "common.details"}}</th></tr></thead>
+      <thead><tr><th scope="col">{{t .Lang "api_help.mcp_tool_header"}}</th><th scope="col">{{t .Lang "api_help.mcp_description_header"}}</th></tr></thead>
       <tbody>
         {{range .Tools}}
         <tr><td><code>{{.Name}}</code></td><td>{{markdownToHTML .Description}}</td></tr>

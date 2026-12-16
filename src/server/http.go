@@ -1710,6 +1710,7 @@ func (s *Server) buildHandler() http.Handler {
 	s.PagesHandler.MCPTools = func(r *http.Request) []handler.MCPToolDescription {
 		return s.registeredMCPTools(r)
 	}
+	s.PagesHandler.MCPHelpTools = s.registeredMCPHelpTools
 	if s.SpecialHandler != nil {
 		s.PagesHandler.PGPKeyAvailable = s.SpecialHandler.PGPKeyAvailable
 		s.PagesHandler.PGPFingerprint = s.SpecialHandler.PGPFingerprint

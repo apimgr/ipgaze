@@ -440,6 +440,29 @@ func TestAPIV1ServerMCPHelpHandler(t *testing.T) {
 	}
 }
 
+func TestAPIV1ServerMCPHelpHandlerGeneratesProjectFallback(t *testing.T) {
+	h := newTestPagesHandler()
+	h.Config = config.DefaultConfig()
+	h.Config.Server.Pages.Help.MCP = ""
+	h.MCPTools = func(*http.Request) []MCPToolDescription {
+		return []MCPToolDescription{{Name: "lookupIP", Description: "Detailed tool description.", Summary: "Look up an IP address."}}
+	}
+	w := httptest.NewRecorder()
+	h.APIV1ServerMCPHelpHandler(w, httptest.NewRequest(http.MethodGet, "/api/v1/server/help/mcp", nil))
+
+	var body APIResponse
+	if err := json.NewDecoder(w.Body).Decode(&body); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	data, ok := body.Data.(map[string]interface{})
+	if !body.OK || !ok {
+		t.Fatalf("response data = %T, want success object", body.Data)
+	}
+	if got, want := data["project"], "- `lookupIP`: Look up an IP address.\n\nThe project has written no guidance yet."; got != want {
+		t.Errorf("project fallback = %v, want %q", got, want)
+	}
+}
+
 func TestAPIV1ServerMCPHelpHandlerAlwaysAvailable(t *testing.T) {
 	h := newTestPagesHandler()
 	w := httptest.NewRecorder()

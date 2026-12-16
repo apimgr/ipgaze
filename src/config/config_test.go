@@ -4620,8 +4620,7 @@ func TestGenerateConfigYAML_ContainsRequiredKeys(t *testing.T) {
 		"ban_hours: 24",
 		"review_min_seconds: 2",
 		"review_max_seconds: 900",
-		"mcp: \"IPGaze provides public IP and GeoIP lookup tools",
-		"ipLookup looks up a supplied IPv4 or IPv6 address",
+		"mcp: \"\"",
 	}
 	for _, key := range requiredKeys {
 		if !strings.Contains(generatedYAML, key) {

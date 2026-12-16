@@ -2990,21 +2990,7 @@ func DefaultConfig() *AppConfig {
 						ReviewMinSeconds: 2, ReviewMaxSeconds: 900, DuplicateWindowHours: 24,
 					},
 				},
-				Help: HelpPageConfig{MCP: `IPGaze provides public IP and GeoIP lookup tools through its echoip-compatible API.
-
-Tools:
-- root returns the requesting address and available lookup data.
-- json returns the requesting address and available lookup data as JSON.
-- ipLookup looks up a supplied IPv4 or IPv6 address.
-- country, countryIso, city, coordinates, asn, and asnOrg return the corresponding GeoIP field for the requesting address.
-- portCheck checks TCP reachability for a supplied port.
-
-Example prompts:
-- Use root to report my public IP address and available GeoIP details.
-- Use ipLookup to look up 8.8.8.8 and summarize its country, city, and ASN.
-- Use portCheck to check whether port 443 is reachable on my public IP.
-
-GeoIP fields are returned when their local databases are available. Port checks report reachability only. IPGaze exposes no additional MCP resources or prompts.`},
+				Help: HelpPageConfig{},
 			},
 			Port:    "",
 			PIDFile: true,
@@ -4715,9 +4701,6 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 	}
 	if strings.TrimSpace(cfg.Server.Pages.Contact.SuccessMessage) == "" {
 		cfg.Server.Pages.Contact.SuccessMessage = def.Server.Pages.Contact.SuccessMessage
-	}
-	if strings.TrimSpace(cfg.Server.Pages.Help.MCP) == "" {
-		cfg.Server.Pages.Help.MCP = def.Server.Pages.Help.MCP
 	}
 	cfg.Server.Pages.Contact.Captcha = strings.ToLower(strings.TrimSpace(cfg.Server.Pages.Contact.Captcha))
 	if err := ValidateContactCaptcha(cfg.Server.Pages.Contact); err != nil {
