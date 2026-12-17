@@ -295,11 +295,10 @@ pending the primary agent.
   switching, and landing-page rendering passed. The isolated Swagger and
   GraphQL no-JavaScript check also passed.
 - `golangci-lint run` passed with 0 issues.
-- Repeated `make test DOCKER_TIMEOUT=1800` attempts passed API snapshot, vet,
-  staticcheck, govulncheck, shell checks, and all Go packages, but the overall
-  target returned non-zero in its Docker smoke phase. An isolated
-  `tests/docker.sh` run first showed the 60-second startup health check timing
-  out while later route/API/CLI/Tor/I2P checks passed; a later isolated run
-  passed all Docker checks. The combined Make gate still needs a passing run
-  before commit.
+- The first full Make run exposed a stale `TestDefaultHandler` assertion for
+  the widget option markup after adding `translate="no"`. Updated the expected
+  markup; the focused handler test passed.
+- `bash "$HOME/.codex/hooks/test-lint-run.sh" test -- make test
+  DOCKER_TIMEOUT=1800` passed the complete quality, Go test, coverage, and
+  Docker integration gates.
 - `git diff --check` passed.

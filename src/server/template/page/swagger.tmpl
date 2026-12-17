@@ -15,6 +15,7 @@
   <h2 id="swagger-explorer-heading">{{t .Lang "swagger.ui.openapi_json"}}</h2>
   {{if javascriptEnabled}}
   <div id="swagger-ui" data-spec-url="{{.SwaggerSpecURL}}" data-servers-label="{{t .Lang "swagger.ui.title"}}" data-expand-label="{{t .Lang "common.expand"}}" data-collapse-label="{{t .Lang "common.collapse"}}" data-script-swagger="{{asset "/static/vendor/swagger-ui/swagger-ui-bundle.js"}}" data-script-preset="{{asset "/static/vendor/swagger-ui/swagger-ui-standalone-preset.js"}}" data-script-page="{{asset "/static/js/docs-swagger.js"}}"></div>
+  <noscript><p>{{t .Lang "swagger.ui.javascript_required"}} <a href="{{.SwaggerSpecURL}}">{{t .Lang "swagger.ui.openapi_json"}}</a></p></noscript>
   <section aria-labelledby="swagger-operations-heading">
   <h3 id="swagger-operations-heading">{{t .Lang "swagger.ui.operations"}}</h3>
   <div class="table-wrapper">

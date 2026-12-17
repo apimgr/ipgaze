@@ -9,12 +9,14 @@ package e2e
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
 
@@ -35,6 +37,19 @@ func noJSTab(t *testing.T) context.Context {
 	return ctx
 }
 
+func navigateWithoutWaitingForLoad(url string) chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		_, _, errorText, _, err := page.Navigate(url).Do(ctx)
+		if err != nil {
+			return err
+		}
+		if errorText != "" {
+			return fmt.Errorf("navigation failed: %s", errorText)
+		}
+		return nil
+	})
+}
+
 func TestNoJSLandingPageIsFullyUsable(t *testing.T) {
 	ctx := noJSTab(t)
 
@@ -49,7 +64,7 @@ func TestNoJSLandingPageIsFullyUsable(t *testing.T) {
 		t.Fatalf("loading landing page without JavaScript: %v", err)
 	}
 
-	if strings.TrimSpace(heading) != "ipgaze — your public IP" {
+	if strings.TrimSpace(heading) != "Your public IP" {
 		t.Errorf("no-JS landing heading is %q", heading)
 	}
 	if net.ParseIP(strings.TrimSpace(renderedIP)) == nil {
@@ -176,7 +191,7 @@ func TestNoJSPreferencesImportFormAppliesThemeAndLanguage(t *testing.T) {
 	); err != nil {
 		t.Fatalf("reloading the landing page after import: %v", err)
 	}
-	if strings.TrimSpace(heading) != "ipgaze — tu IP pública" {
+	if strings.TrimSpace(heading) != "Tu IP pública" {
 		t.Errorf("landing heading after Spanish import is %q", heading)
 	}
 }
@@ -272,28 +287,35 @@ func TestNoJSPublicOwnerTokenFormsWork(t *testing.T) {
 
 func TestNoJSDocsRemainUsableWithoutScripts(t *testing.T) {
 	ctx := noJSTab(t)
-	var heading, specHref string
+	var heading, fallbackText, specHref string
 	if err := chromedp.Run(ctx,
-		chromedp.Navigate(baseURL+"/server/docs/swagger"),
+		navigateWithoutWaitingForLoad(baseURL+"/server/docs/swagger"),
 		chromedp.WaitVisible("noscript a", chromedp.ByQuery),
 		chromedp.Text("h1", &heading, chromedp.ByQuery),
+		chromedp.Text("noscript", &fallbackText, chromedp.ByQuery),
 		chromedp.AttributeValue("noscript a", "href", &specHref, nil, chromedp.ByQuery),
 	); err != nil {
 		t.Fatalf("opening Swagger docs without JavaScript: %v", err)
 	}
-	if !strings.Contains(heading, "Swagger") || !strings.Contains(specHref, "swagger") {
-		t.Errorf("no-JS Swagger page did not expose its OpenAPI document: heading=%q href=%q", heading, specHref)
+	if !strings.Contains(heading, "Swagger") || !strings.Contains(fallbackText, "needs JavaScript") || !strings.Contains(specHref, "swagger") {
+		t.Errorf("no-JS Swagger page did not explain and expose its OpenAPI document: heading=%q message=%q href=%q", heading, fallbackText, specHref)
 	}
 
-	var endpointHref string
+	var endpointFallbackText, endpointHref, queryAction string
 	if err := chromedp.Run(ctx,
-		chromedp.Navigate(baseURL+"/server/docs/graphql"),
+		navigateWithoutWaitingForLoad(baseURL+"/server/docs/graphql"),
 		chromedp.WaitVisible("noscript a", chromedp.ByQuery),
+		chromedp.Text("noscript", &endpointFallbackText, chromedp.ByQuery),
 		chromedp.AttributeValue("noscript a", "href", &endpointHref, nil, chromedp.ByQuery),
+		chromedp.AttributeValue("noscript form", "action", &queryAction, nil, chromedp.ByQuery),
+		chromedp.WaitVisible("noscript textarea[name=query]", chromedp.ByQuery),
 	); err != nil {
 		t.Fatalf("opening GraphQL docs without JavaScript: %v", err)
 	}
-	if !strings.Contains(endpointHref, "graphql") {
-		t.Errorf("no-JS GraphQL page did not link to its endpoint: %q", endpointHref)
+	if !strings.Contains(endpointFallbackText, "needs JavaScript") ||
+		!strings.Contains(endpointHref, "graphql") ||
+		!strings.HasPrefix(queryAction, "/") || strings.HasPrefix(queryAction, "//") ||
+		!strings.HasSuffix(queryAction, "/api/v1/server/graphql") {
+		t.Errorf("no-JS GraphQL page did not explain and expose its query form and endpoint: message=%q action=%q href=%q", endpointFallbackText, queryAction, endpointHref)
 	}
 }

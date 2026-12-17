@@ -320,7 +320,7 @@ func TestSSRLandingPageRendersRealIPAndContent(t *testing.T) {
 	if !regexp.MustCompile(`<title>[^<]+</title>`).MatchString(body) {
 		t.Error("landing page has no document title")
 	}
-	mustContain(t, "index.html", body, "ipgaze — your public IP</h1>", "landing page h1")
+	mustContain(t, "index.html", body, "Your public IP</h1>", "landing page h1")
 	if strings.Contains(body, "What do we know about this IP address?") {
 		t.Error("landing page adds a heading to the untitled lookup-result component")
 	}
@@ -933,11 +933,11 @@ func TestSSRRendersRequestedLanguage(t *testing.T) {
 		t.Fatalf("GET / with lang=es returned %d, want 200", status)
 	}
 	mustContain(t, "index-es.html", body, `<html lang="es"`, "Spanish lang attribute")
-	if strings.Contains(body, "ipgaze — your public IP</h1>") {
+	if strings.Contains(body, "Your public IP</h1>") {
 		saveArtifact(t, "index-es.html", []byte(body))
 		t.Error("Spanish page still renders the English heading")
 	}
-	mustContain(t, "index-es.html", body, "ipgaze — tu IP pública</h1>", "Spanish localized homepage title")
+	mustContain(t, "index-es.html", body, "Tu IP pública</h1>", "Spanish localized homepage title")
 }
 
 func TestSSRHealthEndpointNegotiatesJSON(t *testing.T) {

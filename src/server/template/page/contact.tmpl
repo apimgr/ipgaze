@@ -1,5 +1,9 @@
 {{template "base" .}}
 {{define "title"}}{{t .Lang "contact.title"}} — {{.ProjectName}}{{end}}
+{{define "extra_head"}}
+{{if and (javascriptEnabled) (eq .CaptchaProvider "recaptcha")}}<script async defer src="https://www.google.com/recaptcha/api.js"></script>{{end}}
+{{if and (javascriptEnabled) (eq .CaptchaProvider "hcaptcha")}}<script async defer src="https://js.hcaptcha.com/1/api.js"></script>{{end}}
+{{end}}
 {{define "contact-hidden-fields"}}
 <input type="hidden" name="name" value="{{.ContactForm.Name}}">
 <input type="hidden" name="email" value="{{.ContactForm.Email}}">
@@ -63,7 +67,6 @@
   <div class="g-recaptcha" data-sitekey="{{.CaptchaSiteKey}}"></div>
 </div>
 <noscript>{{template "contact-captcha-fallback" .}}</noscript>
-<script async defer src="https://www.google.com/recaptcha/api.js"></script>
 {{else}}
 {{template "contact-captcha-fallback" .}}
 {{end}}
@@ -73,7 +76,6 @@
   <div class="h-captcha" data-sitekey="{{.CaptchaSiteKey}}"></div>
 </div>
 <noscript>{{template "contact-captcha-fallback" .}}</noscript>
-<script async defer src="https://js.hcaptcha.com/1/api.js"></script>
 {{else}}
 {{template "contact-captcha-fallback" .}}
 {{end}}

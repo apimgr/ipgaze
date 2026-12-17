@@ -906,7 +906,7 @@ func TestDefaultHandler(t *testing.T) {
 			t.Errorf("landing page lookup form is missing %q: %s", required, lookupForm)
 		}
 	}
-	if !strings.Contains(string(body), `<option value="city" selected>city</option>`) {
+	if !strings.Contains(string(body), `<option value="city" translate="no" selected>city</option>`) {
 		t.Errorf("landing page did not render the preferred widget as selected")
 	}
 	if !strings.Contains(string(body), `<label class="form-group-label" for="widget-select">`) || !strings.Contains(string(body), `<select id="widget-select" class="input" data-js-widget>`) {

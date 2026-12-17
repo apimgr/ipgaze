@@ -489,6 +489,23 @@ func TestBrowserLayoutReviewMatrix(t *testing.T) {
 						  if (!html.classList.contains('theme-' + expectedTheme)) issues.push('theme class is missing theme-' + expectedTheme);
 						  const headings = [...document.querySelectorAll('h1')].filter(element => element.getClientRects().length > 0);
 						  if (headings.length !== 1) issues.push('visible h1 count is ' + headings.length + ', want exactly one');
+						  if (window.location.pathname === '/') {
+						    const title = document.querySelector('.page-header--hero .page-title');
+						    const lead = document.querySelector('.page-header--hero .page-lead');
+						    const action = document.querySelector('.page-header--hero .homepage-current-ip');
+						    if (!title || !lead || !action) {
+						      issues.push('homepage hero is missing its title, lead, or main action');
+						    } else {
+						      const center = element => {
+						        const box = element.getBoundingClientRect();
+						        return (box.left + box.right) / 2;
+						      };
+						      const centers = [center(title), center(lead), center(action)];
+						      if (Math.max(...centers) - Math.min(...centers) > 1) {
+						        issues.push('homepage title, lead, and main action centers differ by more than 1px: ' + centers.map(value => value.toFixed(2)).join(', '));
+						      }
+					    }
+						  }
 						  for (const element of document.querySelectorAll('body *')) {
 						    if (element.matches('.sr-only, .skip-link:not(:focus)') || element.closest('[hidden], [popover]:not(:popover-open), #graphiql') || element.parentElement?.closest('.table-wrapper, .code-block, .onion-address, .i2p-address, .copy-value')) continue;
 						    const style = getComputedStyle(element), box = element.getBoundingClientRect();
@@ -1035,7 +1052,7 @@ func TestBrowserLanguageSwitchingChangesRenderedStrings(t *testing.T) {
 	if langAttr != "es" {
 		t.Errorf("<html lang> is %q after switching to Spanish", langAttr)
 	}
-	if strings.TrimSpace(spanish) != "ipgaze — tu IP pública" {
+	if strings.TrimSpace(spanish) != "Tu IP pública" {
 		t.Errorf("Spanish landing heading is %q", spanish)
 	}
 }

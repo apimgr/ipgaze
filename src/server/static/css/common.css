@@ -32,7 +32,7 @@
     --color-primary-bg: rgba(224, 199, 255, 0.15);
     --color-secondary: #50fa7b;
     --color-accent: #ffb3d9;
-    --color-on-error: #ffffff;
+    --color-on-error: #282a36;
     --color-on-primary: #282a36;
     --color-overlay: rgba(0, 0, 0, 0.6);
 
@@ -114,10 +114,13 @@
     --opacity-disabled: 0.5;
     --tap-target: 2.75rem;
     --measure: 72ch;
+    --container-xs: 28rem;
     --container-sm: 40rem;
     --container-md: 56rem;
     --container-lg: 72rem;
     --container-xl: 87.5rem;
+    --container-aside: 20rem;
+    --container-aside-xl: 24rem;
     --container-grid-min: 16rem;
     --container-table-min: 25rem;
     --container-modal: 37.5rem;
@@ -125,7 +128,11 @@
     --container-toast-max: 23.75rem;
     --container-nav-drawer: 17.5rem;
     --container-nav-drawer-viewport: 85vw;
+    --ipgaze-token-list-max-width: 64rem;
     --ipgaze-map-preview-size: 87.5rem;
+    --site-brand-logo-width: 3.125rem;
+    --site-brand-logo-height: 3rem;
+    --site-brand-logo-width-wide: 12.5rem;
     --size-sm: 2rem;
     --size-md: 2.75rem;
     --size-lg: 3.25rem;
@@ -140,6 +147,10 @@
     --icon-lg: 1.5rem;
     --icon-xl: 2rem;
     --icon-hero: 4rem;
+    --empty-state-icon-size: 3rem;
+    --ipgaze-busy-indicator-duration: 800ms;
+    --toast-progress-duration: 3s;
+    --toast-progress-warning-duration: 5s;
     --color-print-bg: #ffffff;
     --color-print-text: #000000;
   }
