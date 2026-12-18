@@ -3,6 +3,45 @@
 Scope: confirmed implementation gaps found while comparing the current tree
 with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-only.
 
+## Additional full-project findings — 2026-12-18
+
+### Pass 2: Code Quality
+- [x] Client CLI: removed the now-unused `forceInteractive` local after mode
+  detection changed. — FIXED (pending commit)
+
+### Pass 3: Logic
+- [x] Signal handling: `SIGRTMIN+3` (signal 37) was registered on all Unix
+  systems; it is now registered only on Linux. — FIXED (pending commit)
+
+### Pass 4: Documentation
+- [x] Read the Docs: `.readthedocs.yaml` pinned `ubuntu-26.04`; switched to
+  the required `ubuntu-lts-latest` alias. — FIXED (pending commit)
+- [x] License attribution: `LICENSE.md` had stale versions for four Go
+  modules and omitted five shipped dependencies; versions and attributions
+  now match `go.mod` and source imports. — FIXED (pending commit)
+
+### Pass 5: Spec Compliance
+- [x] Client CLI: the canonical output flag and format set differed from
+  PART 32; callers, configuration, docs, and tests now use `--format` with
+  `table`, `json`, and `plain`. — FIXED (pending commit)
+- [x] Client startup display: the CLI printed a shared startup banner and
+  GUI/TUI identity was not part of the interface; removed client banner APIs
+  and placed identity in the GUI/TUI. — FIXED (pending commit)
+- [x] Project structure: OS service-manager code was under `src/service/`
+  instead of `src/svcmgr/`; moved the package and updated its import. — FIXED
+  (pending commit)
+- [x] Signal ownership: server lifecycle duplicated signal handling in
+  `src/run/` and left `src/signal/SignalHandler` unused; lifecycle now uses
+  the signal package, including Windows service-stop requests. — FIXED
+  (pending commit)
+- [x] Client modes: no-command headless startup and explicit GUI/TUI
+  unavailability did not follow PART 32; startup handling and CLI guidance
+  now match the specified modes. — FIXED (pending commit)
+- [x] Server environment overrides: `HOST_IPV4`/`HOST_IPV6` were read and
+  documented in Compose despite being outside PART 5's closed environment
+  list; removed the unused fields, setter, read, test cases, and Compose
+  comments. — FIXED (pending commit)
+
 ## Resolved in this pass
 
 - PART 6: mode-specific logging levels were missing. Effective levels now follow

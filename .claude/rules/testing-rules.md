@@ -10,6 +10,8 @@
 
 ## CRITICAL - ALWAYS DO
 - Use the prescribed Docker/Incus test tiers, shared Go caches, project temp root, and cleanup rules.
+- Keep Phase 1 Go unit tests separate from Phase 2 binary validation; `make test` runs the unit gate and basic Docker tier, while Incus, VM, and E2E scripts remain explicit developer-run checks.
+- Collect CI coverage with `-test.gocoverdir` and `go tool covdata textfmt` in the project temp root; do not share `-coverprofile` output across test processes.
 - Cover SSR, no-JS, and full-JS browser flows as defined; keep E2E separate from the commit gate.
 - Build documentation with the specified MkDocs/ReadTheDocs setup and verify links, configuration keys, routes, and operator behavior against AI.md.
 - Keep locale key sets and interpolation variables identical and test fallback behavior.

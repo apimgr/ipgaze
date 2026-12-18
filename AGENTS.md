@@ -8,3 +8,4 @@ Read [AI.md](AI.md) for implementation requirements and [IDEA.md](IDEA.md) for p
 2. Confirm the change follows the spec exactly and does not rely on guesses.
 3. Check the project task files and preserve existing work.
 4. Verify the result against the relevant behavior and report the actual checks run.
+5. Before changing a topic, inventory its terms, synonyms, paths, limits, and rule wording across code, tests, docs, config, i18n, templates, examples, CI, Makefiles, instructions, IDEA.md, TODO files, and AI.md. Read each hit, update every applicable rule, then search again and account for remaining matches.

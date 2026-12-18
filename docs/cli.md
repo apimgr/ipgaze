@@ -195,7 +195,7 @@ ipgaze-cli [command]
 | `--server URL` | Server URL to query | - |
 | `--token TOKEN` | API token for authenticated operations | - |
 | `--token-file FILE` | Read an API token from a file | - |
-| `--output FORMAT` | Output format: `json`, `plain`, `auto` | `auto` |
+| `--format FORMAT` | Output format: `table`, `json`, `plain` | `table` |
 | `--field NAME` | Output specific field only | - |
 | `--lang CODE` | Language for output | `auto` |
 | `--color MODE` | Color output: `auto` or any truthy/falsey value (`on`/`off` shown in help) | `auto` |
@@ -216,7 +216,7 @@ ipgaze-cli
 ipgaze-cli 8.8.8.8
 
 # Full JSON output
-ipgaze-cli --output json
+ipgaze-cli --format json
 
 # Country only
 ipgaze-cli --field country
@@ -249,17 +249,19 @@ The client reads exactly these environment variables; there is no generic
 Client configuration is stored at `~/.config/apimgr/ipgaze/cli.yml`:
 
 ```yaml
-# Default server
-server: "https://YOUR_SERVER"
+server:
+  primary: "https://YOUR_SERVER"
 
-# Output settings
-output: auto
-color: auto
+output:
+  format: table
+  color: auto
 ```
 
 ### First-Run Wizard
 
-On first run, the client prompts for configuration:
+On first run, the client prompts for configuration in the available GUI or TUI. In a non-interactive session without a command, it prints usage and exits with code 2; set `server.primary` in `cli.yml` or provide a command. Commands continue to work in headless sessions.
+
+In an interactive terminal, the client prompts for configuration:
 
 ```bash
 $ ipgaze-cli
@@ -269,9 +271,9 @@ Enter server URL [/]: https://ip.example.com
 Save configuration? [Y/n]: y
 
 Configuration saved to ~/.config/apimgr/ipgaze/cli.yml
-
-Your IP: 203.0.113.42
 ```
+
+The client then opens its normal interactive mode. In a headless session, no setup wizard runs; the client prints usage and asks you to set `server.primary` in `cli.yml` or provide a command.
 
 ## Client Binary Distribution
 

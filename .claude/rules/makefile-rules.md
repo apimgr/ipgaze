@@ -20,7 +20,7 @@
 - Make `docker` build only the host platform using `docker buildx` and `docker/Dockerfile`, load locally, and never push.
 - Resolve local VERSION from explicit user environment override, non-empty `release.txt`, then short commit ID (or `devel` outside Git); AI agents never set VERSION.
 - Embed Version, CommitID, BuildEpoch, OfficialSite; derive BuildDate in UTC at process start. Keep OfficialSite empty unless supplied by `site.txt` or `OFFICIAL_SITE`.
-- Use stable `v` prefix only for SemVer tags; beta timestamps, `devel`, and other text tags have no `v`.
+- Normalize stable `MAJOR.MINOR.PATCH` and SemVer beta tags with optional leading `v` or `V`; beta timestamp tags, `devel`, and other text tags have no `v`.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -37,6 +37,7 @@
 
 ## QUICK REFERENCE
 - Platform matrix: Linux, Darwin, Windows, FreeBSD × amd64 and arm64; Windows names end in `.exe`; no `-musl` suffix.
+- Stable tags accept `v`, `V`, or no prefix; SemVer beta tags accept the same, while `YYYYMMDDHHMMSS-beta` stays unprefixed.
 - `release.txt` is optional local-build input only; `site.txt` is optional public metadata and must never be guessed.
 - `make test` is local development verification, not a substitute for provider-specific CI security jobs.
 - Never copy/symlink local debug binaries into system paths; run validation inside the specified disposable container/test flow.

@@ -14,7 +14,7 @@
 - At session start, follow the full initialization sequence in PART 0, including loader, memory, and task-file checks; do not fabricate project memory.
 - Treat SPEC.md as the only project-level override, AI.md as the implementation authority, and IDEA.md as product scope.
 - Read each relevant AI.md PART before implementation and follow its cross-references.
-- Inventory the whole topic before the first edit across code, tests, docs, config, examples, checklists and rule files; change every applicable occurrence and grep again.
+- Before editing a topic, list its names, synonyms, files, paths, numbers, limits, and rule words; search code, tests, docs, config, i18n, templates, examples, directory trees, CI, Makefiles, instructions, IDEA.md, TODO.AI.md, and `.claude/rules/`; read and classify every hit, update every applicable statement, then search again and account for each remaining hit.
 - Keep IDEA.md focused on product scope and update it when product behavior changes.
 - Preserve existing user work; make complete implementations and verify their observable behavior.
 - Keep generated/runtime artifacts out of the source tree.

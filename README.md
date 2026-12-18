@@ -272,14 +272,14 @@ sudo mv ipgaze-cli /usr/local/bin/
 ### Usage
 
 ```bash
-# Your public IP (plain text)
-ipgaze-cli
+# Lookup an IP (plain text)
+ipgaze-cli 8.8.8.8
 
 # Lookup a specific IP
 ipgaze-cli 8.8.8.8
 
 # Full JSON output
-ipgaze-cli --output json
+ipgaze-cli --format json
 
 # One field only
 ipgaze-cli --field country
@@ -295,8 +295,8 @@ ipgaze-cli --update check
 ipgaze-cli --update yes
 ```
 
-Running `ipgaze-cli` with no arguments and no piped output launches the interactive TUI unless `TERM=dumb`, which forces CLI output even when `display.mode: tui` is configured.
-The TUI and GUI show the actual client binary name, version, and resolved server URL in their startup banner; one-shot CLI commands print only their result.
+Running `ipgaze-cli` with no command launches the GUI when the GUI build and a local display are available, or the TUI in an interactive terminal. A forced TUI mode requires a usable terminal and reports an error for `TERM=dumb`. In a non-interactive session without a command, it prints usage and exits with code 2; configure `server.primary` in `cli.yml` or provide a command. Commands continue to work in headless sessions.
+The TUI and GUI show the actual client binary name, version, and resolved server URL in their interface title; one-shot CLI commands print only their result.
 
 ### Configuration
 

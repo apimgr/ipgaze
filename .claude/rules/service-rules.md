@@ -16,6 +16,7 @@
 - Bind privileged ports before dropping Unix privileges. On macOS, launchd starts as root for privileged startup and the binary drops to the dedicated account; Windows uses `NT SERVICE\\{internal_name}`.
 - Detect the host init in order: systemd, running OpenRC, runit, active s6, SysVinit, then platform-specific rc.d/launchd/Windows. System containers with systemd/OpenRC are normal service hosts.
 - Keep each service manager's supervisor PID separate from the server's own PID. Preserve required writable paths and privilege behavior in generated service definitions.
+- For runit, install under `/etc/sv/{internal_name}`, enable through the active `runsvdir` scan directory, wait up to 10 seconds for `supervise/ok`, and use `sv` for lifecycle operations; both scripts are mode `0755`.
 - Make `--service --disable` stop and disable while retaining service file, data, and identity; `--service --uninstall` confirms, removes all listed state and identity, and leaves the binary.
 - Document service and maintenance commands as specified, including backup/restore/update/setup/security/token/scheduler/config/email/Tor operations and their authorization/confirmation requirements.
 

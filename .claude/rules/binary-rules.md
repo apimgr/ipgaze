@@ -6,11 +6,15 @@
 - Never require CGO or an undeclared runtime dependency beyond optional overlay daemons.
 - Never run local Go binaries for project validation; use the prescribed container.
 - Never omit a required server or client CLI flag, output mode, or supported platform.
+- Never expose a client `--output` flag or YAML/CSV output; client output formats are exactly `table`, `json`, and `plain`, selected by `--format`.
+- Never silently degrade a forced GUI or TUI mode when its required binary support or display environment is unavailable.
 - Never print color or decorative output in `--help` or `--version`.
 
 ## CRITICAL - ALWAYS DO
 - Build statically with `CGO_ENABLED=0`; embed required assets in the binary.
 - Preserve the exact CLI names, flags, exit codes, NO_COLOR behavior, and output rules.
+- In the client, map GUI auto-detection to TUI only when GUI support is absent and a usable interactive terminal exists; otherwise use headless behavior. A headless run without a command prints usage and exits `2`; a command still runs as CLI.
+- Keep `display.mode: gui` and `display.mode: tui` failures explicit (`gui_unavailable` and `tui_unavailable`); `TERM=dumb` cannot run the TUI.
 - Keep the required client in parity with server API, language, and authentication behavior.
 - Build the eight required Linux, macOS, Windows, and FreeBSD amd64/arm64 targets with the project toolchain.
 

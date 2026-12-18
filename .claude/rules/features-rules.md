@@ -14,6 +14,7 @@
 ## CRITICAL - ALWAYS DO
 - Keep all email templates customizable with embedded defaults and live reload. Include the maintenance recovery template and send it on maintenance exit when configured.
 - Treat SMTP availability as runtime transport state: auto-detect local relays on first run, keep discovered values in memory, and continue when no relay works. Use port-aware `tls: auto`; authenticate only after TLS.
+- Write SMTP configuration keys in full: `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_password`, `notify.email.smtp_tls`, `notify.email.from_name`, and `notify.email.from_email`; only the Email settings API uses nested JSON field names.
 - Use the built-in scheduler as the only scheduler. Keep task registration, schedules, timeout, retries, heartbeat, durable state, and shutdown behavior aligned with PART 18; health reads cached scheduler state.
 - Isolate every scheduled task invocation with panic recovery; a panic marks that run failed and cannot stop the loop or affect other tasks. Persist run state/locks/history, recover stale/interrupted runs, catch up within the configured window, and stop gracefully.
 - Register each runtime dataset/dependency health check and stat once using stable snake_case identifiers; disabled features are omitted, health values are public-safe, and failed refreshes preserve last-good data. Validate GeoIP MMDB metadata and a known public lookup, then replace atomically; do not use stale CDN packages or broken upstream checksum sidecars.

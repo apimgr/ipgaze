@@ -8,6 +8,7 @@
 - Never modify `ENTRYPOINT` or `CMD`; customize through the required minimal `entrypoint.sh`, ending with `exec`.
 - Never omit required final image packages `bash`, `curl`, `tor`, `i2pd`, `tini`, `tzdata`, or `ca-certificates`; missing Tor/I2P packages are image bugs, not runtime fallback cases.
 - Never set `MODE`/`DEBUG` in production Compose or bake development mode into the production image. Only `Dockerfile.dev` bakes `MODE=development`.
+- `MODE=debug` is an explicit debug-mode choice that defaults the debug flag on; explicit `DEBUG` or `--debug` values, including `false`, take precedence.
 - Never run production or development Compose as AI, run Compose from the checkout, or mount runtime volumes into the project. The test Compose is only run through a project-scoped temporary copy.
 - Never create/commit `.env*` files, use `env_file:`, list-style environment variables, or `${VAR}` without a fallback.
 - Never put Docker `LABEL` blocks in Dockerfiles; CI must apply OCI labels and multi-arch manifest annotations.

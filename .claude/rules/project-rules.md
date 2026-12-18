@@ -19,6 +19,8 @@
 - Record third-party content provenance, license terms, modifications, retrieval date, and attribution before embedding; record owner-directed original content in IDEA.md and mark its records `source: "original"`.
 - Keep per-OS privileged and user paths distinct; `/config` and `/data` are container-only paths.
 - Keep project identity and canonical path variables consistent; internal names used for paths remain frozen after first release.
+- Keep root `CLAUDE.md` and `AGENTS.md` byte-identical loaders; each is at most 150 lines and 16 KiB, and each loader carries the whole-topic inventory requirement.
+- Keep all 13 `.claude/rules/` summaries current with AI.md; each stays within 200 lines and includes its mapped PART reference and required NEVER/ALWAYS sections.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

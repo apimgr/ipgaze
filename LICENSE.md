@@ -29,7 +29,7 @@ This software includes the following third-party libraries:
 | Library | Version | License | Copyright |
 |---------|---------|---------|-----------|
 | axe-core (test-only asset, `tests/e2e/vendor/axe.min.js`) | 4.14.1 | MPL-2.0 | 2015-2026 Deque Systems, Inc. |
-| github.com/ProtonMail/go-crypto | v1.4.1 | BSD-3-Clause | 2009 The Go Authors, Proton AG |
+| github.com/ProtonMail/go-crypto | v1.5.2 | BSD-3-Clause | 2009 The Go Authors, Proton AG |
 | github.com/bradfitz/gomemcache | v0.0.0-20260422231931-4d751bb6e37c | Apache-2.0 | 2011 Google Inc |
 | charm.land/bubbles/v2 | v2.2.2 | MIT | 2020-2024 Charmbracelet Inc. |
 | charm.land/bubbletea/v2 | v2.4.1 | MIT | 2020-2024 Charmbracelet Inc. |
@@ -43,9 +43,11 @@ This software includes the following third-party libraries:
 | github.com/gogpu/gg | v0.52.6 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/gogpu | v0.54.1 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/ui | v0.1.55 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
+| github.com/google/go-containerregistry | v0.22.1 | Apache-2.0 | 2018-2025 Google LLC |
 | github.com/google/uuid | v1.6.0 | BSD-3-Clause | 2009 Google Inc |
 | github.com/graphql-go/graphql | v0.8.1 | MIT | 2015 Chris Ramon |
 | github.com/jackc/pgx/v5 | v5.13.0 | MIT | 2013-2024 Jack Christensen |
+| github.com/mattn/go-runewidth | v0.0.31 | MIT | 2016 Yasuhiro Matsumoto |
 | github.com/microcosm-cc/bluemonday | v1.0.27 | BSD-3-Clause | 2014 David Kitchen |
 | github.com/microsoft/go-mssqldb | v1.12.0 | BSD-3-Clause | 2012 The Go Authors; Microsoft Corporation |
 | github.com/modelcontextprotocol/go-sdk | v1.8.0 | Apache-2.0 / MIT | 2024-2025 Model Context Protocol a Series of LF Projects, LLC |
@@ -55,13 +57,16 @@ This software includes the following third-party libraries:
 | github.com/prometheus/client_model | v0.6.2 | Apache-2.0 | 2012-2015 The Prometheus Authors |
 | github.com/redis/go-redis/v9 | v9.21.0 | BSD-2-Clause | 2013 The go-redis Authors |
 | github.com/rs/cors | v1.11.1 | MIT | 2014 Olivier Poitrey |
+| github.com/shirou/gopsutil/v3 | v3.24.1 | BSD-3-Clause | 2014 WAKAYAMA Shirou |
 | github.com/tursodatabase/libsql-client-go | v0.0.0-20260528064733-9d5d30a29a60 | MIT | 2023 libSQL |
 | github.com/yuin/goldmark | v1.8.5 | MIT | 2019 Yusuke Inuzuka |
 | golang.org/x/crypto | v0.60.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/image | v0.45.0 | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/net | v0.64.0 | BSD-3-Clause | 2009 The Go Authors |
-| golang.org/x/sys | v0.49.0 | BSD-3-Clause | 2009 The Go Authors |
-| golang.org/x/term | v0.47.0 | BSD-3-Clause | 2009 The Go Authors |
-| golang.org/x/time | v0.15.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/sys | v0.50.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/term | v0.48.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/text | v0.44.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/time | v0.16.0 | BSD-3-Clause | 2009 The Go Authors |
 | gopkg.in/yaml.v3 | v3.0.1 | Apache-2.0 | 2011-2019 Canonical Ltd |
 | modernc.org/libc | v1.72.3 | BSD-3-Clause | 2017 The Libc Authors |
 | modernc.org/mathutil | v1.7.1 | BSD-3-Clause | 2014 The mathutil Authors |
@@ -82,7 +87,7 @@ the copyright holder nor the names of its contributors may be used to endorse
 or promote products derived from this software without specific prior written
 permission.
 
-**github.com/ProtonMail/go-crypto v1.4.1**
+**github.com/ProtonMail/go-crypto v1.5.2**
 Copyright (c) 2009 The Go Authors. All rights reserved. Fork maintained by Proton AG.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
@@ -98,6 +103,10 @@ used to endorse or promote products derived from this software without
 specific prior written permission.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
+**github.com/shirou/gopsutil/v3 v3.24.1**
+Copyright (c) 2014, WAKAYAMA Shirou. All rights reserved.
+Full license: https://spdx.org/licenses/BSD-3-Clause.html
+
 **github.com/microcosm-cc/bluemonday v1.0.27**
 Copyright (c) 2014, David Kitchen. All rights reserved.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
@@ -106,19 +115,27 @@ Full license: https://spdx.org/licenses/BSD-3-Clause.html
 Copyright (c) 2009 The Go Authors. All rights reserved.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
+**golang.org/x/image v0.45.0**
+Copyright (c) 2009 The Go Authors. All rights reserved.
+Full license: https://spdx.org/licenses/BSD-3-Clause.html
+
 **golang.org/x/net v0.64.0**
 Copyright (c) 2009 The Go Authors. All rights reserved.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
-**golang.org/x/sys v0.49.0**
+**golang.org/x/sys v0.50.0**
 Copyright (c) 2009 The Go Authors. All rights reserved.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
-**golang.org/x/term v0.47.0**
+**golang.org/x/term v0.48.0**
 Copyright (c) 2009 The Go Authors. All rights reserved.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
-**golang.org/x/time v0.15.0**
+**golang.org/x/text v0.44.0**
+Copyright (c) 2009 The Go Authors. All rights reserved.
+Full license: https://spdx.org/licenses/BSD-3-Clause.html
+
+**golang.org/x/time v0.16.0**
 Copyright (c) 2009 The Go Authors. All rights reserved.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 

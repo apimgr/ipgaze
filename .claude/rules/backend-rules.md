@@ -13,6 +13,8 @@
 - Preserve data during migrations; remote libSQL uses its local SQLite mirror and journaled recovery, and recoverable database failures enter maintenance with retries.
 - Apply security headers, CSRF protection, safe content handling, and configured rate limits.
 - Write structured, append-only audit events and keep raw logs free of ANSI styling.
+- Put the request ID in every access-log format: final quoted field for Apache/Nginx, `request_id` in JSON, and `{request_id}` or the server-appended fallback in custom formats.
+- Keep `audit.log` authoritative and `audit_log` a queryable mirror; mirror retention follows `log.audit.keep` and compliance minimums, while file hash-chain failures are reported without stopping service.
 - Follow PART 31 defaults for Tor and I2P and report unavailable overlays without crashing.
 
 ## KEY DECISIONS
