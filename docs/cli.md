@@ -32,6 +32,7 @@ ipgaze [flags]
 | `--maintenance security show <tracking-id>` | Show non-identifying metadata for one report |
 | `--maintenance security export <tracking-id> [--output FILE]` | Export only the stored encrypted notification payload; default file permissions are `0600`, and `--output -` writes the ciphertext to stdout |
 | `--maintenance security update <tracking-id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]` | Update report status, researcher-visible comment, expected disclosure date, severity, or CVE assignment |
+| `--maintenance security adopt-legacy` | One-time manual pre-start rebuild of a pre-template security report table |
 | `--maintenance token list\|revoke` | List or revoke issued API tokens by prefix (operator authorization required) |
 | `--maintenance data export --owner <prefix> [--output FILE]` | Write the owner's JSON data export (`0600` by default; `--output -` writes to stdout) |
 | `--maintenance data delete --owner <prefix> [--yes]` | Delete that owner's tokens and data in one transaction; confirmation requires the owner ID unless `--yes` is supplied |
@@ -45,6 +46,19 @@ ipgaze [flags]
 | `--maintenance email test [--to ADDRESS]` | Send an authenticated SMTP test email; `--dry-run` previews and validates configured templates without sending |
 | `--maintenance tor <status|validate|restart|regenerate|vanity|import-keys>` | Inspect or manage the running Tor hidden service through its loopback-only control channel |
 | `--shell --help` | Show shell integration usage and supported shells |
+
+`security adopt-legacy` requires operator authorization, a verified database
+backup, and a stopped service. Type `BACKUP VERIFIED` when prompted. It maps
+`encrypted_body` → `body_enc`, `encryption` → `body_alg`,
+`affected_component` → `component`, `credit_preference` → `credit_pref`,
+`maintainer_comment` → `researcher_comment`, `access_token_hash` → `token_hash`,
+and `last_access_day` → `token_last_used`. Legacy statuses `Received`,
+`Triaged`, `Confirmed`, `Patching`, `Disclosed`, and `Won't Fix` map to
+`received`, `triaged`, `confirmed`, `patching`, `disclosed`, and `wont_fix`.
+Credit choices `real_name`, `handle`, `anonymous`, and `no` map to `name`,
+`handle`, `anon`, and `no`. The command preserves the encrypted body and never
+tries to reverse legacy security ID HMACs. MySQL/MariaDB retains the old table
+as `srv_security_reports_adopted` for manual review and removal.
 
 Programmable completions are available for bash, zsh, fish, PowerShell, and
 pwsh. Requests for sh, dash, or ksh return exit code 2. The `--shell init`

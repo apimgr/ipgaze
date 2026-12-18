@@ -229,12 +229,25 @@ banner.
 | `--maintenance security show <tracking-id>` | Show non-identifying metadata for one report |
 | `--maintenance security export <tracking-id> [--output FILE]` | Export the encrypted notification payload without decrypting report content |
 | `--maintenance security update <tracking-id> [--status STATUS] [--comment TEXT] [--disclosure-date YYYY-MM-DD] [--severity LEVEL] [--cve CVE-ID]` | Update report status, researcher-visible comment, expected disclosure date, severity, or CVE assignment |
+| `--maintenance security adopt-legacy` | Manually rebuild the pre-template security report table before first startup on this binary |
 | `--maintenance token list\|revoke` | List or revoke issued API tokens (operator authorization required) |
 | `--maintenance data export --owner <prefix> [--output FILE]` | Export one owner's data as JSON (`0600` by default) |
 | `--maintenance data delete --owner <prefix> [--yes]` | Delete one owner's data and tokens; type the owner ID to confirm unless `--yes` is supplied |
 | `--maintenance compliance report` | Show standards/settings, owner/token/report counts, recent compliance events, last backup time, and audit integrity |
 | `--maintenance email test [--to ADDRESS]` | Send an authenticated SMTP test email; `--dry-run` previews and validates configured templates without sending |
 | `--maintenance tor <status|validate|restart|regenerate|vanity|import-keys>` | Inspect or manage Tor through its loopback-only control channel |
+
+The one-time `security adopt-legacy` command requires a verified database backup,
+operator authorization, and a stopped service. Type `BACKUP VERIFIED` when
+prompted. It maps `encrypted_body` → `body_enc`, `encryption` → `body_alg`,
+`affected_component` → `component`, `credit_preference` → `credit_pref`,
+`maintainer_comment` → `researcher_comment`, `access_token_hash` → `token_hash`,
+and `last_access_day` → `token_last_used`. Statuses map `Received`, `Triaged`,
+`Confirmed`, `Patching`, `Disclosed`, and `Won't Fix` to `received`, `triaged`,
+`confirmed`, `patching`, `disclosed`, and `wont_fix`. Credit choices map
+`real_name` to `name`, `handle` to `handle`, `anonymous` to `anon`, and `no` to
+`no`. The command does not reverse legacy security ID HMACs. MySQL/MariaDB keeps
+the old table as `srv_security_reports_adopted` for manual review and removal.
 | `--shell --help` | Show shell integration usage and supported shells |
 | `--shell completions [SHELL]` | Print completions for bash, zsh, fish, PowerShell, and pwsh; sh, dash, and ksh return a usage error because they have no programmable completion |
 | `--shell init [SHELL]` | Print the shell init snippet |
