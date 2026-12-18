@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // resultModel returns a model in the result state with a full row set so
@@ -30,11 +30,11 @@ func resultModel() Model {
 	return m
 }
 
-func runeKey(r rune) tea.KeyMsg {
-	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
+func runeKey(r rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg(tea.Key{Code: r, Text: string(r)})
 }
 
-func press(t *testing.T, m Model, keys ...tea.KeyMsg) Model {
+func press(t *testing.T, m Model, keys ...tea.KeyPressMsg) Model {
 	t.Helper()
 	var next tea.Model = m
 	for _, k := range keys {
@@ -52,8 +52,8 @@ func TestKeyMap_QuestionMarkTogglesHelp(t *testing.T) {
 	if m.state != stateHelp {
 		t.Fatalf("after '?': state = %v, want stateHelp", m.state)
 	}
-	if !strings.Contains(m.View(), "Keyboard Shortcuts") {
-		t.Errorf("help view missing its title: %q", m.View())
+	if !strings.Contains(m.View().Content, "Keyboard Shortcuts") {
+		t.Errorf("help view missing its title: %q", m.View().Content)
 	}
 
 	m = press(t, m, runeKey('?'))
@@ -78,19 +78,19 @@ func TestKeyMap_SlashStartsSearchAndFilters(t *testing.T) {
 		t.Fatalf("filtered rows = %+v, want only the City row", rows)
 	}
 
-	m = press(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	m = press(t, m, tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	if m.searching {
 		t.Error("enter should commit the search and leave search mode")
 	}
 
-	m = press(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	m = press(t, m, tea.KeyPressMsg(tea.Key{Code: tea.KeyEsc}))
 	if m.searchQuery != "" {
 		t.Errorf("esc should clear the committed query, got %q", m.searchQuery)
 	}
 }
 
 func TestKeyMap_SearchEscapeClearsQuery(t *testing.T) {
-	m := press(t, resultModel(), runeKey('/'), runeKey('a'), tea.KeyMsg{Type: tea.KeyEsc})
+	m := press(t, resultModel(), runeKey('/'), runeKey('a'), tea.KeyPressMsg(tea.Key{Code: tea.KeyEsc}))
 	if m.searching {
 		t.Error("esc in search mode should leave search mode")
 	}

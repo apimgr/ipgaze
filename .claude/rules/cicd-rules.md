@@ -14,7 +14,7 @@
 ## CRITICAL - ALWAYS DO
 - Ship equivalent CI/CD for all five providers: GitHub Actions, Gitea Actions, Forgejo Actions, GitLab CI, and Jenkins; their native config paths and trigger behavior must match the spec.
 - Run Go toolchain jobs in `casjaysdev/go:latest`, set `CGO_ENABLED=0` and `GOFLAGS=-buildvcs=false`, and use canonical job-container cache paths; builds must work cold.
-- Set VERSION, COMMIT_ID, and BUILD_EPOCH in artifact/image workflows; derive UTC BUILD_DATE from BUILD_EPOCH for image metadata only. Stable tags are `MAJOR.MINOR.PATCH` with optional `v` or `V`; beta tags are timestamp-beta tags; devel uses the built commit.
+- Set VERSION, COMMIT_ID, and BUILD_EPOCH in artifact/image workflows; derive UTC BUILD_DATE from BUILD_EPOCH for image metadata only. Stable tags are `MAJOR.MINOR.PATCH` with optional `v` or `V`; beta tags are timestamp-beta or semantic-version-beta tags with optional `v` or `V`; devel uses the built commit.
 - Run lint, unit tests with at least 60% coverage, explicit build gates, secret scanning, workflow-policy enforcement, vulnerability scanning, and conditional image scanning. Keep schedule runs focused on security jobs (plus scheduled devel/image jobs in their own workflows).
 - Secret-scan the correct commit range for push/PR and full history for schedule/new-branch/manual runs; block verified and unknown results on range scans, verified on full-history scans, with the documented exclusion list.
 - Pin all third-party actions to full 40-character SHAs. Container jobs on GitHub/Gitea/Forgejo set `options: "--user 0:0"`.
@@ -40,7 +40,7 @@
 ## QUICK REFERENCE
 - GitHub/Gitea/Forgejo: `ci.yml`, `release.yml`, `beta.yml`, `devel.yml`, and `docker.yml`; GitLab: `.gitlab-ci.yml`; Jenkins: root `Jenkinsfile`.
 - GitHub/Gitea/Forgejo CI security jobs include secret-scan, workflow-policy, vulnerability scan, and conditional image scan; weekly scans use full history.
-- Stable release tags are `X.Y.Z`, `vX.Y.Z`, or `VX.Y.Z`; beta tags are `YYYYMMDDHHMMSS-beta` with no prefix; devel release identity is the short built commit ID.
+- Stable release tags are `X.Y.Z`, `vX.Y.Z`, or `VX.Y.Z`; beta tags are `YYYYMMDDHHMMSS-beta`, `X.Y.Z-beta`, `vX.Y.Z-beta`, or `VX.Y.Z-beta`; devel release identity is the short built commit ID.
 - GitLab scheduled binary release jobs require `SCHEDULE_TARGET=binary`; the Docker devel schedule requires `SCHEDULE_TARGET=image`.
 - CI does not run Makefile. Build artifacts directly with explicit Go flags; the CI compile gate uses the toolchain container's own platform.
 - GitLab/Jenkins must preserve the same scan contract, coverage floor, eight-platform matrix, release asset set, and standard/devel image separation.

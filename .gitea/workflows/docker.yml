@@ -5,7 +5,9 @@ on:
     branches: [main]
     paths-ignore: ['**.md', 'docs/**', '.claude/**']
     tags:
+      - '[0-9]*'
       - 'v*'
+      - 'V*'
       - '*-beta'
   schedule:
     - cron: '0 4 * * *'
@@ -50,9 +52,10 @@ jobs:
         run: |
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
           echo "YYMM=$(date +"%y%m")" >> $GITEA_ENV
-          if [[ "${{ gitea.ref }}" == refs/tags/* ]]; then
+          if [[ "${{ gitea.ref }}" == refs/tags/* && "${{ gitea.ref }}" != refs/tags/*-beta ]]; then
             VERSION="${GITEA_REF_NAME}"
-            echo "VERSION=${VERSION#v}" >> $GITEA_ENV
+            VERSION="${VERSION#[vV]}"
+            echo "VERSION=$VERSION" >> $GITEA_ENV
             echo "IS_TAG=true" >> $GITEA_ENV
           else
             echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
@@ -72,7 +75,7 @@ jobs:
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
           else
-            if [[ "${{ gitea.ref }}" == refs/heads/beta ]]; then
+            if [[ "${{ gitea.ref }}" == refs/tags/*-beta ]]; then
               TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
             fi
           fi

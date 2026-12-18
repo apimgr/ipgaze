@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/apimgr/ipgaze/src/client/api"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/apimgr/ipgaze/src/client/gui"
 	"github.com/apimgr/ipgaze/src/client/paths"
@@ -152,16 +153,16 @@ func (f *textField) insert(s string) {
 }
 
 // handleKey applies one keystroke to the field.
-func (f *textField) handleKey(msg tea.KeyMsg) {
-	switch msg.Type {
+func (f *textField) handleKey(msg tea.KeyPressMsg) {
+	switch msg.Code {
 	case tea.KeyBackspace:
 		if r := []rune(f.value); len(r) > 0 {
 			f.value = string(r[:len(r)-1])
 		}
-	case tea.KeySpace:
-		f.insert(" ")
-	case tea.KeyRunes:
-		f.insert(string(msg.Runes))
+	default:
+		if msg.Text != "" {
+			f.insert(msg.Text)
+		}
 	}
 }
 
@@ -339,7 +340,7 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.confirmed = true
 		return m, tea.Quit
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "ctrl+c", "esc":
 			m.cancelled = true
@@ -351,7 +352,7 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "shift+tab", "up":
 			return m, m.focusInput((m.focus + focusCount - 1) % focusCount)
 
-		case " ":
+		case "space":
 			if m.focus == focusSave {
 				m.saveToCfg = !m.saveToCfg
 				return m, nil
@@ -374,7 +375,7 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	key, ok := msg.(tea.KeyMsg)
+	key, ok := msg.(tea.KeyPressMsg)
 	if ok && (m.focus == focusServer || m.focus == focusToken) {
 		m.inputs[m.focus].handleKey(key)
 	}
@@ -389,16 +390,21 @@ func displayVersion(v string) string {
 	return v
 }
 
+func (m setupModel) ansiColor(light, dark string) color.Color {
+	isDark := m.palette.Foreground == theme.TerminalPaletteDark.Foreground
+	return lipgloss.LightDark(isDark)(lipgloss.Color(light), lipgloss.Color(dark))
+}
+
 // View renders the wizard screen drawn in AI.md PART 32
 // "TUI Setup Wizard (Terminal - Bubbletea)".
-func (m setupModel) View() string {
+func (m setupModel) View() tea.View {
 	title := lipgloss.NewStyle().
 		Bold(true).
-		Foreground(lipgloss.Color(m.palette.Primary))
-	label := lipgloss.NewStyle().Foreground(lipgloss.Color(m.palette.Foreground))
-	muted := lipgloss.NewStyle().Foreground(lipgloss.Color(m.palette.Muted))
-	errStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(m.palette.Error))
-	okStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(m.palette.Success))
+		Foreground(m.ansiColor(theme.TerminalPaletteLight.Primary, theme.TerminalPaletteDark.Primary))
+	label := lipgloss.NewStyle().Foreground(m.ansiColor(theme.TerminalPaletteLight.Foreground, theme.TerminalPaletteDark.Foreground))
+	muted := lipgloss.NewStyle().Foreground(m.ansiColor(theme.TerminalPaletteLight.Muted, theme.TerminalPaletteDark.Muted))
+	errStyle := lipgloss.NewStyle().Foreground(m.ansiColor(theme.TerminalPaletteLight.Error, theme.TerminalPaletteDark.Error))
+	okStyle := lipgloss.NewStyle().Foreground(m.ansiColor(theme.TerminalPaletteLight.Success, theme.TerminalPaletteDark.Success))
 
 	var sb strings.Builder
 	sb.WriteString(title.Render(i18n.TranslateFormat(m.lang, "setup.title", "app", appDisplayName)) + "\n\n")
@@ -436,9 +442,9 @@ func (m setupModel) View() string {
 
 	box := lipgloss.NewStyle().
 		Border(lipgloss.DoubleBorder()).
-		BorderForeground(lipgloss.Color(m.palette.Border)).
+		BorderForeground(m.ansiColor(theme.TerminalPaletteLight.Border, theme.TerminalPaletteDark.Border)).
 		Padding(1, 2)
-	return box.Render(strings.TrimRight(sb.String(), "\n")) + "\n"
+	return tea.NewView(box.Render(strings.TrimRight(sb.String(), "\n")) + "\n")
 }
 
 // renderField renders one text input with a focus marker.

@@ -502,13 +502,14 @@ type MiscHeaderConfig struct {
 // emits. DefaultSecurityHeaderConfig returns the spec defaults; the server
 // overlays operator config from server.yml on top of it.
 type SecurityHeaderConfig struct {
-	HSTS              HSTSHeaderConfig
-	CSP               CSPHeaderConfig
-	AppMode           string
-	Trust             *netutil.TrustResolver
-	PermissionsPolicy []PermissionsPolicyFeature
-	Headers           MiscHeaderConfig
-	NEL               NELHeaderConfig
+	HSTS                    HSTSHeaderConfig
+	CSP                     CSPHeaderConfig
+	AppMode                 string
+	ServerTimingInDebugOnly bool
+	Trust                   *netutil.TrustResolver
+	PermissionsPolicy       []PermissionsPolicyFeature
+	Headers                 MiscHeaderConfig
+	NEL                     NELHeaderConfig
 	// ReportsPath is the path prefix of the public reports endpoints.
 	ReportsPath string
 	MapTileHost string
@@ -521,6 +522,7 @@ type SecurityHeaderConfig struct {
 // DefaultSecurityHeaderConfig returns the AI.md PART 11 defaults.
 func DefaultSecurityHeaderConfig() SecurityHeaderConfig {
 	return SecurityHeaderConfig{
+		ServerTimingInDebugOnly: true,
 		HSTS: HSTSHeaderConfig{
 			Enabled:           true,
 			MaxAgeSeconds:     63072000,
@@ -671,9 +673,8 @@ func (n NELHeaderConfig) nelHeaderValue() string {
 // Per AI.md PART 11, all responses MUST include these headers; every value is
 // built from cfg so operator config in server.yml can adjust them without
 // touching this code.
-// When debug is true the Server-Timing header is also emitted (AI.md PART 13 D3);
-// in production it is NEVER emitted, and CSP switches to report-only unless the
-// operator pinned web.csp.mode to enforce.
+// Server-Timing is emitted in debug only when configured; production always
+// omits it. CSP switches to report-only unless web.csp.mode is enforced.
 func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool) func(http.Handler) http.Handler {
 	cspName := cfg.CSP.cspHeaderName(cfg.AppMode, debug)
 	permissionsPolicy := permissionsPolicyValue(cfg.PermissionsPolicy)
@@ -737,7 +738,7 @@ func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool)
 			// Server-Timing header in debug mode only (AI.md D3).
 			// A buffering writer captures the full inner response so the timing
 			// header can be injected before any bytes reach the client.
-			if debug {
+			if debug && cfg.ServerTimingInDebugOnly {
 				tw := newTimingResponseWriter(w)
 				start := time.Now()
 				next.ServeHTTP(tw, r)

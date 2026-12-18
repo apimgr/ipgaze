@@ -1,7 +1,9 @@
 package tui
 
 import (
-	"github.com/charmbracelet/lipgloss"
+	"image/color"
+
+	"charm.land/lipgloss/v2"
 
 	"github.com/apimgr/ipgaze/src/common/theme"
 )
@@ -26,32 +28,37 @@ type TUIStyles struct {
 // StylesFromTerminalPalette builds TUIStyles from an ANSI-mapped
 // TerminalPalette, per AI.md PART 32 "TUI Styles from Palette".
 func StylesFromTerminalPalette(p theme.TerminalPalette) TUIStyles {
+	isDark := p.Foreground == theme.TerminalPaletteDark.Foreground
+	lightDark := lipgloss.LightDark(isDark)
+	colorFor := func(light, dark string) color.Color {
+		return lightDark(lipgloss.Color(light), lipgloss.Color(dark))
+	}
 	return TUIStyles{
 		Base: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(p.Foreground)),
+			Foreground(colorFor(theme.TerminalPaletteLight.Foreground, theme.TerminalPaletteDark.Foreground)),
 		Title: lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color(p.Primary)).
+			Foreground(colorFor(theme.TerminalPaletteLight.Primary, theme.TerminalPaletteDark.Primary)).
 			MarginBottom(1),
 		Highlight: lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color(p.Primary)).
+			Foreground(colorFor(theme.TerminalPaletteLight.Primary, theme.TerminalPaletteDark.Primary)).
 			Padding(0, 1),
 		Label: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(p.Muted)).
+			Foreground(colorFor(theme.TerminalPaletteLight.Muted, theme.TerminalPaletteDark.Muted)).
 			Width(16),
 		Value: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(p.Foreground)),
+			Foreground(colorFor(theme.TerminalPaletteLight.Foreground, theme.TerminalPaletteDark.Foreground)),
 		Selected: lipgloss.NewStyle().Reverse(true),
-		Error:    lipgloss.NewStyle().Foreground(lipgloss.Color(p.Error)),
-		Success:  lipgloss.NewStyle().Foreground(lipgloss.Color(p.Success)),
-		Warning:  lipgloss.NewStyle().Foreground(lipgloss.Color(p.Warning)),
+		Error:    lipgloss.NewStyle().Foreground(colorFor(theme.TerminalPaletteLight.Error, theme.TerminalPaletteDark.Error)),
+		Success:  lipgloss.NewStyle().Foreground(colorFor(theme.TerminalPaletteLight.Success, theme.TerminalPaletteDark.Success)),
+		Warning:  lipgloss.NewStyle().Foreground(colorFor(theme.TerminalPaletteLight.Warning, theme.TerminalPaletteDark.Warning)),
 		Muted: lipgloss.NewStyle().
-			Foreground(lipgloss.Color(p.Muted)).
+			Foreground(colorFor(theme.TerminalPaletteLight.Muted, theme.TerminalPaletteDark.Muted)).
 			Italic(true),
 		Border: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color(p.Border)).
+			BorderForeground(colorFor(theme.TerminalPaletteLight.Border, theme.TerminalPaletteDark.Border)).
 			Padding(1, 2),
 	}
 }

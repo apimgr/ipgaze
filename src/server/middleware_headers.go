@@ -187,6 +187,7 @@ func applyCSPConfig(target *SecurityHeaderConfig, csp config.CSPConfig) {
 // applyMiscHeaderConfig overlays web.headers. Empty string values are honoured
 // as "omit this header" per AI.md PART 11's generation rule.
 func applyMiscHeaderConfig(target *SecurityHeaderConfig, headers config.SecurityHeadersConfig) {
+	target.ServerTimingInDebugOnly = headers.ServerTimingInDebugOnly
 	target.Headers.ContentTypeOptions = headers.ContentTypeOptions
 	target.Headers.FrameOptions = headers.FrameOptions
 	target.Headers.XSSProtection = headers.XSSProtection

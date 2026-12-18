@@ -651,7 +651,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if mayApplyStagedUpdate(paths.StartedElevated(), runtime.GOOS == "windows" && svc.IsRunningAsService()) {
 		stagedVersion := updater.StagedVersion(dataDirPath)
 		startupUpdateVersion = stagedVersion
-		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Update.AutoInstall)
+		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Update.AutoInstall, cfg.Update.Branch)
 		if applyErr != nil {
 			startupUpdateErr = applyErr
 			_ = os.RemoveAll(filepath.Join(dataDirPath, "update"))

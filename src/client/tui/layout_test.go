@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 
 	"github.com/apimgr/ipgaze/src/common/terminal"
 )
@@ -199,7 +199,7 @@ func TestNewModel_InitialState(t *testing.T) {
 
 func TestNewModelWithBanner_RendersIdentityAndServerInView(t *testing.T) {
 	m := NewModelWithBannerAndLang("renamed-cli", "1.2.3", "https://api.example.test", "en")
-	view := m.View()
+	view := m.View().Content
 	for _, expected := range []string{"renamed-cli", "1.2.3", "server:", "https://api.example.test"} {
 		if !strings.Contains(view, expected) {
 			t.Errorf("banner header missing %q: %q", expected, view)
@@ -213,7 +213,7 @@ func TestNewModelWithBanner_RendersIdentityAndServerInView(t *testing.T) {
 func TestModelStartupHeaderSurvivesResponsiveResize(t *testing.T) {
 	m := NewModelWithBannerAndLang("ipgaze-cli", "1.2.3", "https://api.example.test", "en")
 	m.resize(35, 8)
-	if got := m.View(); !strings.Contains(got, "ipgaze-cli") || !strings.Contains(got, "server:") {
+	if got := m.View().Content; !strings.Contains(got, "ipgaze-cli") || !strings.Contains(got, "server:") {
 		t.Errorf("micro TUI omitted its identity header: %q", got)
 	}
 	if m.viewportHeight != 6 {
@@ -248,7 +248,7 @@ func TestStartupHeaderUsesFullWidthOutsideBorders(t *testing.T) {
 
 func TestModelView_Loading(t *testing.T) {
 	m := NewModel()
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "Looking up") {
 		t.Errorf("View() in loading state missing 'Looking up' text: %q", view)
 	}
@@ -258,7 +258,7 @@ func TestModelView_Error(t *testing.T) {
 	m := NewModel()
 	m.state = stateError
 	m.errMsg = "connection timeout"
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "connection timeout") {
 		t.Errorf("View() in error state missing error message: %q", view)
 	}
@@ -268,7 +268,7 @@ func TestModelView_Result_NilData(t *testing.T) {
 	m := NewModel()
 	m.state = stateResult
 	m.data = nil
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "no data") {
 		t.Errorf("View() with nil data should show 'no data': %q", view)
 	}
@@ -278,7 +278,7 @@ func TestModelView_Result_WithData(t *testing.T) {
 	m := NewModel()
 	m.state = stateResult
 	m.data = &IPData{IP: "1.2.3.4", Country: "US"}
-	view := m.View()
+	view := m.View().Content
 	if !strings.Contains(view, "1.2.3.4") {
 		t.Errorf("View() with data missing IP: %q", view)
 	}

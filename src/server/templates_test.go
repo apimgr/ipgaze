@@ -271,9 +271,6 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		t.Fatalf("read embedded app.js: %v", err)
 	}
 	for _, required := range []string{
-		"function initMapTile()",
-		"tile.addEventListener('error', setUnavailable",
-		"tile.hidden = true",
 		"function appURL(path)",
 		"const offline = navigator.onLine === false;",
 		"strings.unavailable_heading || 'This page could not be loaded'",
@@ -291,6 +288,27 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		if !strings.Contains(string(appJS), required) {
 			t.Errorf("browser asset behavior is missing %q", required)
 		}
+	}
+	homeJS, err := staticFS.ReadFile("static/js/pages/home.js")
+	if err != nil {
+		t.Fatalf("read embedded homepage JavaScript: %v", err)
+	}
+	for _, required := range []string{
+		"function mountHomepageWidget()",
+		"function mountHomepageMapFallback()",
+		"tile.addEventListener('error', setUnavailable",
+		"tile.hidden = true",
+	} {
+		if !strings.Contains(string(homeJS), required) {
+			t.Errorf("homepage JavaScript is missing scoped behavior %q", required)
+		}
+	}
+	healthJS, err := staticFS.ReadFile("static/js/pages/healthz.js")
+	if err != nil {
+		t.Fatalf("read embedded health page JavaScript: %v", err)
+	}
+	if !strings.Contains(string(healthJS), "function mountHealthCountdown()") {
+		t.Error("health page JavaScript is missing its scoped countdown")
 	}
 	if strings.Contains(string(appJS), "document.body.replaceWith(body)") {
 		t.Error("boot recovery must preserve the shared page chrome")

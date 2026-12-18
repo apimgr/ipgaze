@@ -46,7 +46,7 @@ devel-version:
     reports:
       dotenv: release.env
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"'
     - if: '$CI_COMMIT_BRANCH == "main"'
 
 build:
@@ -212,8 +212,8 @@ docker:build:
       [ ! -f site.txt ] || OFFICIAL_SITE="$(cat site.txt)"
       TAGS=(--tag "${CI_REGISTRY_IMAGE}:${SHORT_SHA}")
       if [ -n "${CI_COMMIT_TAG:-}" ]; then
-        VERSION="${CI_COMMIT_TAG#v}"
-        if [[ "$CI_COMMIT_TAG" =~ ^[0-9]{14}-beta$ ]]; then
+        VERSION="${CI_COMMIT_TAG#[vV]}"
+        if [[ "$CI_COMMIT_TAG" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]]; then
           TAGS+=(--tag "${CI_REGISTRY_IMAGE}:beta")
         else
           TAGS+=(--tag "${CI_REGISTRY_IMAGE}:${VERSION}" --tag "${CI_REGISTRY_IMAGE}:latest" --tag "${CI_REGISTRY_IMAGE}:$(date -u +%y%m)")
@@ -277,7 +277,9 @@ docker:devel:
       tests/image.sh "$CI_REGISTRY_IMAGE:devel"
       docker logout "$CI_REGISTRY"
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "image"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET != "image"'
+      when: never
     - if: '$CI_COMMIT_BRANCH == "main"'
       when: on_success
     - when: never
@@ -304,7 +306,7 @@ docker:devel:
           echo "ERROR: release tag does not point at the checked-out commit" >&2
           exit 1
         fi
-        VERSION="${CI_COMMIT_TAG#v}"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
         RELEASE_TAG="$CI_COMMIT_TAG"
         PACKAGE_VERSION="$VERSION"
       elif [ "$RELEASE_CHANNEL" = devel ]; then
@@ -312,11 +314,11 @@ docker:devel:
         RELEASE_TAG=devel
         PACKAGE_VERSION="$VERSION"
       elif [ "$RELEASE_CHANNEL" = beta ]; then
-        if [[ ! "${CI_COMMIT_TAG:-}" =~ ^[0-9]{14}-beta$ ]] || [ "$(git rev-parse "refs/tags/${CI_COMMIT_TAG}^{commit}")" != "$(git rev-parse HEAD)" ]; then
-          echo "ERROR: beta release requires an existing timestamp tag at the checked-out commit" >&2
+        if [[ ! "${CI_COMMIT_TAG:-}" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]] || [ "$(git rev-parse "refs/tags/${CI_COMMIT_TAG}^{commit}")" != "$(git rev-parse HEAD)" ]; then
+          echo "ERROR: beta release requires an existing timestamp or semantic version beta tag at the checked-out commit" >&2
           exit 1
         fi
-        VERSION="$CI_COMMIT_TAG"
+        VERSION="${CI_COMMIT_TAG#[vV]}"
         RELEASE_TAG="$CI_COMMIT_TAG"
         PACKAGE_VERSION="$VERSION"
       else
@@ -357,19 +359,17 @@ docker:devel:
       export RELDIR VERSION RELEASE_TAG PACKAGE_VERSION RELEASE_CHANNEL CI_API_V4_URL CI_PROJECT_ID CI_PROJECT_URL CI_JOB_TOKEN CI_COMMIT_SHA
       git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
       if [ "$RELEASE_CHANNEL" = beta ]; then
-        TAG_PATTERN='*-beta'
-        RANGE_BASE="${RELEASE_TAG}^"
-        RANGE_END="$RELEASE_TAG"
-      elif [ "$RELEASE_CHANNEL" = stable ]; then
-        TAG_PATTERN='v[0-9]*'
         RANGE_BASE="${RELEASE_TAG}^"
         RANGE_END="$RELEASE_TAG"
       else
-        TAG_PATTERN='v[0-9]*'
         RANGE_BASE=HEAD
         RANGE_END=HEAD
       fi
-      PREV="$(git describe --tags --abbrev=0 --match "$TAG_PATTERN" "$RANGE_BASE" 2>/dev/null || true)"
+      if [ "$RELEASE_CHANNEL" = beta ]; then
+        PREV="$(git describe --tags --abbrev=0 --match '*-beta' "$RANGE_BASE" 2>/dev/null || true)"
+      else
+        PREV="$(git describe --tags --abbrev=0 --match '[0-9]*' --match 'v[0-9]*' --match 'V[0-9]*' --exclude '*-beta' "$RANGE_BASE" 2>/dev/null || true)"
+      fi
       RANGE="${PREV:+$PREV..}${RANGE_END}"
       {
         echo "## Changes"
@@ -505,7 +505,7 @@ release:devel:
   variables:
     RELEASE_CHANNEL: devel
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"'
       when: on_success
     - if: '$CI_COMMIT_BRANCH == "main"'
       when: manual

@@ -2,6 +2,8 @@
 
 {{define "meta_description"}}{{if .Description}}{{.Description}}{{else}}{{.Homepage.Description}}{{end}}{{end}}
 
+{{define "page_scripts"}}<script src="{{ asset "/static/js/pages/home.js" }}" defer></script>{{end}}
+
 {{define "content"}}
       <header class="page-header page-header--hero text-center stack">
         {{if .Homepage.Badge}}

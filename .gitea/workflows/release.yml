@@ -3,7 +3,10 @@ name: Release
 on:
   push:
     tags:
+      - '[0-9]*'
       - 'v*'
+      - 'V*'
+      - '!*-beta'
 
 concurrency:
   group: release-${{ gitea.ref }}
@@ -84,7 +87,8 @@ jobs:
         run: PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME}" bash scripts/check-api-snapshots.sh
       - name: Set build info
         run: |
-          echo "VERSION=${GITEA_REF_NAME#v}" >> $GITEA_ENV
+          VERSION="${GITEA_REF_NAME#[vV]}"
+          echo "VERSION=$VERSION" >> $GITEA_ENV
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
           BUILD_EPOCH=$(date -u +%s)
           echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $GITEA_ENV
@@ -162,11 +166,12 @@ jobs:
       - name: Set version
         run: |
           TAG="${GITEA_REF_NAME}"
-          if [[ "$TAG" != v* ]]; then
-            echo "ERROR: stable release tags must begin with v" >&2
+          if ! [[ "$TAG" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: stable release tag must be MAJOR.MINOR.PATCH with an optional v or V prefix" >&2
             exit 1
           fi
-          echo "VERSION=${TAG#v}" >> $GITEA_ENV
+          VERSION="${TAG#[vV]}"
+          echo "VERSION=$VERSION" >> $GITEA_ENV
           echo "RELEASE_TAG=$TAG" >> $GITEA_ENV
 
       - name: Create version.txt
@@ -194,7 +199,7 @@ jobs:
       - name: Generate release notes
         run: |
           git fetch --quiet --tags --unshallow 2>/dev/null || git fetch --quiet --tags
-          PREV="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
+          PREV="$(git describe --tags --abbrev=0 --match '[0-9]*' --match 'v[0-9]*' --match 'V[0-9]*' --exclude '*-beta' "${{ env.RELEASE_TAG }}^" 2>/dev/null || true)"
           RANGE="${PREV:+$PREV..}${{ env.RELEASE_TAG }}"
           {
             echo "## Changes"

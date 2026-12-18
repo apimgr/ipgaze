@@ -1076,15 +1076,18 @@ func TestWarnUnknownConfigYAMLKeysForContactEntriesAndDynamicWebhooks(t *testing
 	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	warnUnknownConfigYAMLKeys(document.Content[0], "contact-schema.yml")
-	if got := strings.Count(output.String(), "unknown configuration key ignored"); got != 1 {
-		t.Fatalf("unknown-key warning count = %d, want 1; output: %s", got, output.String())
+	if got := strings.Count(output.String(), "unknown configuration key ignored"); got != 2 {
+		t.Fatalf("unknown-key warning count = %d, want 2; output: %s", got, output.String())
 	}
 	if !strings.Contains(output.String(), "key=contact.admin.unknown_contact_schema_probe") {
 		t.Fatalf("missing warning for unknown contact key: %s", output.String())
 	}
-	for _, key := range []string{"contact.admin.email", "contact.admin.webhooks_telegram", "contact.admin.webhooks_custom_transport"} {
+	if !strings.Contains(output.String(), "key=contact.admin.webhooks_custom_transport") {
+		t.Fatalf("missing warning for undeclared webhook transport: %s", output.String())
+	}
+	for _, key := range []string{"contact.admin.email", "contact.admin.webhooks_telegram"} {
 		if strings.Contains(output.String(), "key="+key) {
-			t.Errorf("canonical or dynamic webhook key %s was incorrectly warned: %s", key, output.String())
+			t.Errorf("canonical webhook key %s was incorrectly warned: %s", key, output.String())
 		}
 	}
 }
@@ -4126,38 +4129,25 @@ func TestSaveGeneratedOperatorTokenPreservesUnrelatedSecretsBytes(t *testing.T) 
 	}
 }
 
-func TestCustomWebhookTransportsDecodeResolveAndMarshal(t *testing.T) {
+func TestUndeclaredWebhookTransportsAreIgnored(t *testing.T) {
 	var cfg AppConfig
 	input := []byte(`contact:
   general:
+    webhooks_generic: https://hooks.example/general
     webhooks_pagerduty: https://events.example/general
     webhooks_pagerduty_secret: general-signing-key
-    webhooks_custom_chat: https://hooks.example/chat
-    webhooks_custom_chat_secret: chat-signing-key
   admin:
-    webhooks_pagerduty: https://events.example/admin
-    webhooks_pagerduty_secret: admin-signing-key
     webhooks_sentry: https://hooks.example/sentry
-    webhooks_sentry_secret: sentry-signing-key
 `)
 	if err := yaml.Unmarshal(input, &cfg); err != nil {
-		t.Fatalf("unmarshal custom webhook config: %v", err)
+		t.Fatalf("unmarshal webhook config: %v", err)
 	}
 	resolved := ResolveContactRole(&cfg, "general")
-	if got := resolved.CustomWebhooks["pagerduty"]; got.URL != "https://events.example/general" || got.Secret != "general-signing-key" {
-		t.Fatalf("resolved custom transport = %#v, want general URL and secret", got)
+	if got := resolved.Generic; got != "https://hooks.example/general" {
+		t.Fatalf("resolved generic webhook = %q, want configured URL", got)
 	}
-	if got := resolved.CustomWebhooks["sentry"]; got.URL != "https://hooks.example/sentry" || got.Secret != "sentry-signing-key" {
-		t.Fatalf("fallback custom transport = %#v, want admin URL and secret", got)
-	}
-	encoded, err := yaml.Marshal(cfg.Server.Contact.General.Webhooks)
-	if err != nil {
-		t.Fatalf("marshal custom webhook config: %v", err)
-	}
-	for _, want := range []string{"pagerduty:", "pagerduty_secret:", "custom_chat:", "custom_chat_secret:"} {
-		if !strings.Contains(string(encoded), want) {
-			t.Errorf("marshaled custom webhook config missing %q: %s", want, encoded)
-		}
+	if len(resolved.CustomWebhooks) != 0 {
+		t.Fatalf("undeclared custom webhooks were accepted: %#v", resolved.CustomWebhooks)
 	}
 	generation := generateConfigYAML(DefaultConfig())
 	if strings.Contains(generation, "webhooks:\n") {
@@ -5990,7 +5980,7 @@ func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
       custom-category: [US]
   contact:
     admin:
-      webhooks_custom_receiver: https://example.test/hook
+      webhooks_generic: https://example.test/hook
       webhooks:
         legacy_receiver: https://legacy.example.test/hook
   ssl:
@@ -6014,8 +6004,8 @@ func TestUnknownConfigKeysWarnOnceAndAllowDynamicEntries(t *testing.T) {
 		if !reflect.DeepEqual(cfg.GeoIP.Presets["operator-list"], []string{"US", "CA"}) {
 			t.Error("dynamic GeoIP preset was not retained")
 		}
-		if cfg.Server.Contact.Admin.Webhooks.Custom["custom_receiver"].URL != "https://example.test/hook" {
-			t.Error("custom webhook transport was not retained")
+		if cfg.Server.Contact.Admin.Webhooks.Generic != "https://example.test/hook" {
+			t.Error("built-in generic webhook was not retained")
 		}
 		if _, ok := cfg.Server.Contact.Admin.Webhooks.Custom["legacy_receiver"]; ok {
 			t.Error("noncanonical nested webhook transport was accepted")

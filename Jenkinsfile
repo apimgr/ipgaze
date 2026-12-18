@@ -34,14 +34,14 @@ pipeline {
             steps {
                 script {
                     // Determine build type and version
-                    if (env.TAG_NAME && env.TAG_NAME ==~ /v\d+\.\d+\.\d+/) {
+                    if (env.TAG_NAME && env.TAG_NAME ==~ /[vV]?\d+\.\d+\.\d+/) {
                         // Release build (tag push) - matches release.yml
                         env.BUILD_TYPE = 'release'
-                        env.VERSION = env.TAG_NAME.replaceFirst('^v', '')
-                    } else if (env.TAG_NAME && env.TAG_NAME ==~ /\d{14}-beta/) {
-                        // Beta build from the immutable timestamp tag - matches beta.yml
+                        env.VERSION = env.TAG_NAME.replaceFirst('^[vV]', '')
+                    } else if (env.TAG_NAME && env.TAG_NAME ==~ /(\d{14}|[vV]?\d+\.\d+\.\d+)-beta/) {
+                        // Beta build from an immutable timestamp or semantic version tag - matches beta.yml
                         env.BUILD_TYPE = 'beta'
-                        env.VERSION = env.TAG_NAME
+                        env.VERSION = env.TAG_NAME.replaceFirst('^[vV]', '')
                     } else if (env.TAG_NAME) {
                         error("Unsupported release tag: ${env.TAG_NAME}")
                     } else if (env.BRANCH_NAME == 'main') {
@@ -611,7 +611,6 @@ pipeline {
             agent { label 'amd64' }
             when {
                 allOf {
-                    tag 'v*'
                     expression { env.BUILD_TYPE == 'release' }
                 }
             }
@@ -631,7 +630,7 @@ pipeline {
                 '''
                 sh '''
                     set -eu
-                    PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${GIT_COMMIT}^" 2>/dev/null || true)"
+                    PREVIOUS_TAG="$(git describe --tags --abbrev=0 --match '[0-9]*' --match 'v[0-9]*' --match 'V[0-9]*' --exclude '*-beta' "${GIT_COMMIT}^" 2>/dev/null || true)"
                     if [ -n "$PREVIOUS_TAG" ]; then
                         REVISION_RANGE="${PREVIOUS_TAG}..${GIT_COMMIT}"
                     else

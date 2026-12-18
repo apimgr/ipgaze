@@ -27,9 +27,9 @@ func TestVerifyStagedUpdate(t *testing.T) {
 	binary := []byte("verified executable")
 	digest := sha256.Sum256(binary)
 	for name, contents := range map[string][]byte{
-		"ipgaze.new":     binary,
-		"ipgaze.version": []byte("2.0.0\n2026-01-01T00:00:00Z\n"),
-		"ipgaze.sha256":  []byte(hex.EncodeToString(digest[:]) + "\n"),
+		"ipgaze.new":         binary,
+		"ipgaze.new.version": []byte("2.0.0\n"),
+		"ipgaze.sha256":      []byte(hex.EncodeToString(digest[:]) + "\n"),
 	} {
 		if err := os.WriteFile(filepath.Join(updateDir, name), contents, 0o600); err != nil {
 			t.Fatal(err)
@@ -48,8 +48,23 @@ func TestVerifyStagedUpdate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(updateDir, "ipgaze.sha256"), []byte("invalid\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := verifyStagedUpdate(dataDir, "1.0.0", 0); err == nil {
-		t.Fatal("verifyStagedUpdate() accepted a checksum mismatch")
+	if _, err := verifyStagedUpdate(dataDir, "1.0.0", 0); err != nil {
+		t.Fatalf("verifyStagedUpdate() rejected an untrusted local checksum file: %v", err)
+	}
+}
+
+func TestStagedVersionRejectsOversizedSelector(t *testing.T) {
+	dataDir := t.TempDir()
+	updateDir := filepath.Join(dataDir, "update")
+	if err := os.Mkdir(updateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	selector := strings.Repeat("1", 1<<20) + "\n"
+	if err := os.WriteFile(filepath.Join(updateDir, "ipgaze.new.version"), []byte(selector), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := StagedVersion(dataDir); got != "" {
+		t.Fatalf("StagedVersion() = %q for oversized selector, want empty", got)
 	}
 }
 
@@ -532,20 +547,20 @@ func TestVerifyTrustedStagedChecksum(t *testing.T) {
 	checksum := hex.EncodeToString(digest[:]) + "  " + getBinaryName() + "\n"
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/releases" {
-			_ = json.NewEncoder(w).Encode([]Release{{
+		if r.URL.Path == "/tags/v2.0.0" {
+			_ = json.NewEncoder(w).Encode(Release{
 				TagName:     "v2.0.0",
 				PublishedAt: "2026-01-01T00:00:00Z",
 				Assets:      []Asset{{Name: "sha256.txt", BrowserDownloadURL: server.URL + "/sha256.txt"}},
-			}})
+			})
 			return
 		}
 		_, _ = io.WriteString(w, checksum)
 	}))
 	defer server.Close()
-	origAll := githubReleasesAll
-	githubReleasesAll = server.URL + "/releases"
-	defer func() { githubReleasesAll = origAll }()
+	origByTag := githubReleaseByTag
+	githubReleaseByTag = server.URL + "/tags/"
+	defer func() { githubReleaseByTag = origByTag }()
 
 	dataDir := t.TempDir()
 	updateDir := filepath.Join(dataDir, "update")
@@ -553,6 +568,9 @@ func TestVerifyTrustedStagedChecksum(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(updateDir, "ipgaze.new"), binary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(updateDir, "ipgaze.new.version"), []byte("v2.0.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	replacementDir := t.TempDir()

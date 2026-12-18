@@ -246,7 +246,9 @@ type PageData struct {
 	// a raw "Internal Server Error" append from the handler's error path).
 	Host string
 	// BaseURL is the request-aware origin used by copyable help examples.
-	BaseURL                  string
+	BaseURL string
+	// OverlayRequest is true for a request served on its Tor or I2P address.
+	OverlayRequest           bool
 	PGPKeyAvailable          bool
 	SecurityReportMode       bool
 	SecurityID               string
@@ -487,6 +489,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		Dir:                  dir,
 		RequestPath:          r.URL.Path,
 		BaseURLPath:          netutil.BaseURLPath(r, h.Trust),
+		OverlayRequest:       netutil.IsTorRequest(r, h.Trust) || netutil.IsI2PRequest(r, h.Trust),
 		MapAllowed:           h.mapAllowed(r),
 		ConsentRequired:      r.URL.Query().Get("consent_required") == "1",
 		PageClass:            pageCSSClass(r.URL.Path),
@@ -686,7 +689,88 @@ func operatorHTML(r *http.Request, name string) template.HTML {
 		warnOperatorContentOnce("branding.content."+name+".body", "has no renderable content; built-in content will be used")
 		return ""
 	}
+	if page, ok := r.Context().Value(operatorPageDataKey{}).(PageData); ok && page.OverlayRequest {
+		content = stripOverlayExternalLinks(content, page.Host)
+	}
 	return template.HTML(content)
+}
+
+func stripOverlayExternalLinks(source, requestHost string) string {
+	context := &xhtml.Node{Type: xhtml.ElementNode, Data: "div", DataAtom: atom.Div}
+	nodes, err := xhtml.ParseFragment(strings.NewReader(source), context)
+	if err != nil {
+		return source
+	}
+	requestURL, err := url.Parse("//" + requestHost)
+	if err != nil {
+		return source
+	}
+	requestOverlay := overlayHostname(requestURL.Hostname())
+	if requestOverlay == "" {
+		return source
+	}
+	var visit func(*xhtml.Node)
+	visit = func(node *xhtml.Node) {
+		for child := node.FirstChild; child != nil; {
+			next := child.NextSibling
+			if child.Type == xhtml.ElementNode && child.Data == "a" {
+				for _, attribute := range child.Attr {
+					if attribute.Key != "href" || overlayLinkAllowed(attribute.Val, requestURL.Hostname(), requestOverlay) {
+						continue
+					}
+					for linkChild := child.FirstChild; linkChild != nil; {
+						linkNext := linkChild.NextSibling
+						child.RemoveChild(linkChild)
+						node.InsertBefore(linkChild, child)
+						linkChild = linkNext
+					}
+					node.RemoveChild(child)
+					break
+				}
+			}
+			if child.Parent == node {
+				visit(child)
+			}
+			child = next
+		}
+	}
+	var output bytes.Buffer
+	for _, node := range nodes {
+		visit(node)
+		if err := xhtml.Render(&output, node); err != nil {
+			return source
+		}
+	}
+	return output.String()
+}
+
+func overlayLinkAllowed(raw, requestHost, requestOverlay string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if parsed.Scheme == "" && parsed.Host == "" {
+		return true
+	}
+	if parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return false
+	}
+	if strings.EqualFold(parsed.Hostname(), requestHost) {
+		return true
+	}
+	return overlayHostname(parsed.Hostname()) == requestOverlay
+}
+
+func overlayHostname(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	switch {
+	case strings.HasSuffix(host, ".onion"):
+		return "onion"
+	case strings.HasSuffix(host, ".i2p"):
+		return "i2p"
+	default:
+		return ""
+	}
 }
 
 func warnOperatorContentOnce(key, message string) {

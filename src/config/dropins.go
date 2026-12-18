@@ -398,6 +398,12 @@ func warnUnknownConfigYAMLFields(node *yaml.Node, valueType reflect.Type, keyPat
 				continue
 			}
 			if valueType == reflect.TypeOf(ContactEntry{}) && strings.HasPrefix(key.Value, "webhooks_") {
+				name := strings.TrimPrefix(key.Value, "webhooks_")
+				name = strings.TrimSuffix(name, "_secret")
+				if knownWebhookTransport(name) {
+					continue
+				}
+				warnConfigKeyOnce(joinConfigPath(keyPath, key.Value), path, key.Line, "unknown configuration key ignored")
 				continue
 			}
 			fullKey := key.Value

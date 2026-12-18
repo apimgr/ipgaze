@@ -23,3 +23,4 @@
        data-i18n-update-later="{{t .Lang "pwa.update_later"}}"></div>
 {{end}}
 {{define "app_script"}}<script src="{{ asset "/static/js/app.js" }}"></script>{{end}}
+{{define "scripts"}}{{template "app_script" .}}{{block "page_scripts" .}}{{end}}{{end}}

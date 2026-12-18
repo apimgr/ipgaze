@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestTestConnection_ValidatesAutodiscoverAndHealth(t *testing.T) {
@@ -99,7 +99,7 @@ func TestSetupModel_ServerURLNormalisation(t *testing.T) {
 func TestSetupModel_InvalidURLIsRejected(t *testing.T) {
 	m := newSetupModel("en", wizardPalette())
 	m.inputs[focusServer].value = "not a url"
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	updated, ok := next.(setupModel)
 	if !ok {
 		t.Fatalf("Update returned %T, want setupModel", next)
@@ -115,7 +115,7 @@ func TestSetupModel_InvalidURLIsRejected(t *testing.T) {
 func TestSetupModel_SpaceTogglesSaveCheckbox(t *testing.T) {
 	m := newSetupModel("en", wizardPalette())
 	m.focus = focusSave
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}})
+	next, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "}))
 	updated, ok := next.(setupModel)
 	if !ok {
 		t.Fatalf("Update returned %T, want setupModel", next)
@@ -127,7 +127,7 @@ func TestSetupModel_SpaceTogglesSaveCheckbox(t *testing.T) {
 
 func TestSetupModel_EscapeCancels(t *testing.T) {
 	m := newSetupModel("en", wizardPalette())
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	next, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEsc}))
 	updated, ok := next.(setupModel)
 	if !ok {
 		t.Fatalf("Update returned %T, want setupModel", next)
@@ -149,7 +149,7 @@ func TestTextField_MaskedViewHidesValue(t *testing.T) {
 
 func TestTextField_BackspaceIsRuneSafe(t *testing.T) {
 	f := textField{value: "héllo"}
-	f.handleKey(tea.KeyMsg{Type: tea.KeyBackspace})
+	f.handleKey(tea.KeyPressMsg(tea.Key{Code: tea.KeyBackspace}))
 	if f.Value() != "héll" {
 		t.Errorf("after backspace: %q, want %q", f.Value(), "héll")
 	}
@@ -157,15 +157,15 @@ func TestTextField_BackspaceIsRuneSafe(t *testing.T) {
 
 func TestTextField_CharLimitEnforced(t *testing.T) {
 	f := textField{charLimit: 3}
-	f.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("abc")})
-	f.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("d")})
+	f.handleKey(tea.KeyPressMsg(tea.Key{Text: "abc"}))
+	f.handleKey(tea.KeyPressMsg(tea.Key{Text: "d"}))
 	if f.Value() != "abc" {
 		t.Errorf("charLimit not enforced: %q", f.Value())
 	}
 }
 
 func TestSetupModel_ViewRendersLabels(t *testing.T) {
-	view := newSetupModel("en", wizardPalette()).View()
+	view := newSetupModel("en", wizardPalette()).View().Content
 	for _, want := range []string{"Server URL", "API Token", "Test Connection"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("wizard view missing %q:\n%s", want, view)

@@ -470,106 +470,6 @@ function fallbackCopy(text, onSuccess) {
 }
 
 // ============================================================================
-// Landing page (index.tmpl) interactive widget
-// Host and JSON payload are read from data attributes on <body> so this
-// stays a static, non-templated part of the one app.js file (AI.md PART 16
-// "ONE file only"). initWidget() no-ops on any other page (elements absent).
-// ============================================================================
-
-var landingWidgetState = { commandBox: null, commandCopy: null, widgetContainer: null, widgetBox: null, widgetSelect: null, portInput: null, portInputGroup: null, path: '', ipQuery: '', portQuery: '' };
-
-function landingDisplayValue(value, notAvailable) {
-  return value === undefined || value === null || value === '' ? notAvailable : value;
-}
-
-function landingSetCommandStr(host, notAvailable) {
-  var s = landingWidgetState;
-  var compositePath = '' + s.path + s.portQuery + s.ipQuery;
-  var url = host + '/' + compositePath;
-  var command = "curl -q -LSsf -4 '" + url.replace(/'/g, "'\\''") + "'";
-  s.commandBox.textContent = command;
-  if (s.commandCopy) { s.commandCopy.dataset.copy = command; }
-  return url;
-}
-
-function landingChangeInput(input, host, data, jsonObj, notAvailable) {
-  var s = landingWidgetState;
-  s.path = input;
-  s.portQuery = '';
-  s.portInputGroup.hidden = true;
-  switch (s.path) {
-  case 'json':
-    s.widgetBox.innerText = jsonObj;
-    break;
-  case 'country-iso':
-    s.widgetBox.innerText = landingDisplayValue(data.country_iso, notAvailable);
-    break;
-  case 'port': {
-    s.portInputGroup.hidden = false;
-    s.widgetBox.innerText = '{}';
-    landingUpdatePort(s.portInput.value, host, notAvailable);
-    break;
-  }
-  case 'ip':
-    s.widgetBox.innerText = landingDisplayValue(data.ip, notAvailable);
-    s.path = '';
-    break;
-  default:
-    s.widgetBox.innerText = landingDisplayValue(data[s.path], notAvailable);
-  }
-  landingSetCommandStr(host, notAvailable);
-
-}
-
-function landingNavigate(host, notAvailable) {
-  window.location = landingSetCommandStr(host, notAvailable);
-}
-
-function landingUpdatePort(value, host, notAvailable) {
-  landingWidgetState.portQuery = '/' + value;
-  landingSetCommandStr(host, notAvailable);
-}
-
-function landingUpdateIP(value, host, data, jsonObj, notAvailable) {
-  landingWidgetState.ipQuery = '?ip=' + encodeURIComponent(value);
-  landingSetCommandStr(host, notAvailable);
-  landingChangeInput(landingWidgetState.widgetSelect.value, host, data, jsonObj, notAvailable);
-}
-
-function initWidget() {
-  var s = landingWidgetState;
-  var widget = document.querySelector('[data-js-landing-widget]');
-  if (!widget) { return; }
-  s.commandBox = document.getElementById('command');
-  s.commandCopy = document.querySelector('[data-copy-command]');
-  s.widgetContainer = document.getElementById('output');
-  s.widgetBox = s.widgetContainer && s.widgetContainer.querySelector('pre > code');
-  s.portInput = widget.querySelector('#portInput');
-  s.portInputGroup = widget.querySelector('#portInputGroup');
-  s.widgetSelect = widget.querySelector('#widget-select');
-  var jsonTemplate = widget.querySelector('[data-js-widget-json]');
-  var unavailableText = widget.querySelector('[data-js-widget-unavailable]');
-  if (!s.commandBox || !s.widgetContainer || !s.widgetBox || !s.portInput || !s.portInputGroup || !s.widgetSelect || !jsonTemplate || !unavailableText) { return; }
-
-  document.querySelectorAll('[data-js-controls]').forEach(function(control) { control.hidden = false; });
-  s.widgetContainer.hidden = false;
-  var ipInput = widget.querySelector('#ipInput');
-  if (ipInput) { ipInput.hidden = false; }
-  var lookupForm = widget.querySelector('#widgetLookupForm');
-
-  var host = widget.dataset.baseUrl || '';
-  var jsonObj = jsonTemplate.content.textContent || '{}';
-  var data = JSON.parse(jsonObj);
-  var notAvailable = unavailableText.textContent;
-
-  s.widgetSelect.addEventListener('change', function() { landingChangeInput(s.widgetSelect.value, host, data, jsonObj, notAvailable); });
-  s.portInput.addEventListener('change', function() { landingUpdatePort(s.portInput.value, host, notAvailable); });
-  if (lookupForm) { lookupForm.addEventListener('submit', function(event) { event.preventDefault(); landingNavigate(host, notAvailable); }); }
-  if (ipInput) { ipInput.addEventListener('input', function() { landingUpdateIP(ipInput.value, host, data, jsonObj, notAvailable); }); }
-  landingChangeInput(s.widgetSelect.value, host, data, jsonObj, notAvailable);
-}
-
-// ============================================================================
 // ============================================================================
 // Announcement site-banner dismissal — JS enhancement; no-JS uses form POST
 // ============================================================================
@@ -732,7 +632,6 @@ document.addEventListener('DOMContentLoaded', function() {
   initThemeToggleForms();
   initSiteBannerDismiss();
   initDocumentationAssets();
-  initMapTile();
 
   document.addEventListener('click', function(e) {
     const btn = e.target.closest('[data-action]');
@@ -759,28 +658,8 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   });
 
-  initHealthzCountdown();
   initIndeterminateCheckboxes();
-  initWidget();
 });
-
-function initMapTile() {
-  const preview = document.querySelector('.map-preview[data-map-status="loading"]');
-  const tile = preview && preview.querySelector('[data-js-map-tile]');
-  if (!preview || !tile) { return; }
-
-  const setLoaded = () => { preview.dataset.mapStatus = 'loaded'; };
-  const setUnavailable = () => {
-    preview.dataset.mapStatus = 'unavailable';
-    tile.hidden = true;
-  };
-
-  tile.addEventListener('load', setLoaded, { once: true });
-  tile.addEventListener('error', setUnavailable, { once: true });
-  if (tile.complete) {
-    if (tile.naturalWidth > 0) { setLoaded(); } else { setUnavailable(); }
-  }
-}
 
 function initDocumentationAssets() {
   const graphiql = document.getElementById('graphiql');
@@ -820,27 +699,6 @@ function initIndeterminateCheckboxes() {
   document.querySelectorAll('input[type="checkbox"][data-indeterminate]').forEach(function(checkbox) {
     checkbox.indeterminate = true;
   });
-}
-
-// initHealthzCountdown enables the optional health page refresh enhancement.
-// The page remains readable and stable when JavaScript is unavailable.
-function initHealthzCountdown() {
-  var el = document.getElementById('healthz-countdown');
-  if (!el) { return; }
-  var indicator = document.getElementById('healthz-auto-refresh');
-  if (indicator) { indicator.hidden = false; }
-  var seconds = parseInt(el.textContent, 10);
-  if (isNaN(seconds)) { seconds = 30; }
-  var timer = setInterval(function() {
-    seconds -= 1;
-    if (seconds <= 0) {
-      clearInterval(timer);
-      el.textContent = '0';
-      window.location.reload();
-      return;
-    }
-    el.textContent = String(seconds);
-  }, 1000);
 }
 
 // ============================================================================

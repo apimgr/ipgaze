@@ -176,8 +176,12 @@
 }
 
 .form-group-label {
+  min-width: min(8rem, 100%);
+  max-width: 100%;
   color: var(--color-text);
   font-weight: var(--font-weight-medium);
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .form-group-help {
@@ -584,9 +588,13 @@ dialog.modal::backdrop,
 }
 
 .info-list dt {
+  min-width: min(8rem, 100%);
+  max-width: 100%;
   margin-block-start: var(--space-3);
   color: var(--color-muted);
   font-weight: var(--font-weight-semibold);
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .info-list dt:first-child { margin-block-start: var(--space-0); }
@@ -604,8 +612,12 @@ dialog.modal::backdrop,
 }
 
 .stat-label {
+  min-width: min(8rem, 100%);
+  max-width: 100%;
   color: var(--color-muted);
   font-size: var(--font-size-sm);
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .stats-grid .stat-value {
@@ -771,7 +783,13 @@ dialog.modal::backdrop,
 }
 .tile:has(input:focus-visible) { outline: var(--focus-ring); outline-offset: var(--space-1); }
 .tile-icon { color: var(--color-primary); }
-.tile-label { text-align: center; }
+.tile-label {
+  min-width: min(8rem, 100%);
+  max-width: 100%;
+  overflow-wrap: normal;
+  text-align: center;
+  word-break: normal;
+}
 .tile-sm { min-width: var(--size-sm); min-height: var(--size-sm); }
 .tile-lg { min-width: var(--size-lg); min-height: var(--size-lg); }
 .tile-xl { min-width: var(--size-xl); min-height: var(--size-xl); }
@@ -928,7 +946,11 @@ dialog.modal::backdrop,
   background: var(--color-bg-hover);
   color: var(--color-muted);
   font-weight: var(--font-weight-medium);
-  min-width: max-content;
+  width: max-content;
+  min-width: min(8rem, 100%);
+  max-width: 14rem;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .data-table thead th {

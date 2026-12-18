@@ -8,11 +8,11 @@ import (
 	"strings"
 	"sync"
 
+	"charm.land/lipgloss/v2"
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 	applog "github.com/apimgr/ipgaze/src/log"
-	"github.com/charmbracelet/lipgloss"
 )
 
 // cacheMu guards CachedSize for concurrent read/write from WatchTerminalSize.

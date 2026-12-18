@@ -38,7 +38,7 @@ jobs:
             exit 1
           fi
           tag="${RELEASE_REF#refs/tags/}"
-          if [[ ! "$tag" =~ ^[0-9]{14}-beta$ ]]; then
+          if [[ ! "$tag" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]]; then
             echo "::error::Invalid beta tag '$tag'."
             exit 1
           fi
@@ -46,7 +46,7 @@ jobs:
             echo "::error::Tag '$tag' does not point at the checked-out commit."
             exit 1
           fi
-          echo "version=$tag" >> "$FORGEJO_OUTPUT"
+          echo "version=${tag#[vV]}" >> "$FORGEJO_OUTPUT"
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}

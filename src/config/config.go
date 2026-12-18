@@ -807,7 +807,7 @@ func (c *ContactEntry) UnmarshalYAML(node *yaml.Node) error {
 		if secret {
 			name = strings.TrimSuffix(name, "_secret")
 		}
-		if name == "" {
+		if name == "" || !knownWebhookTransport(name) {
 			continue
 		}
 		var text string
@@ -817,6 +817,15 @@ func (c *ContactEntry) UnmarshalYAML(node *yaml.Node) error {
 		setWebhook(&c.Webhooks, name, text, secret)
 	}
 	return nil
+}
+
+func knownWebhookTransport(name string) bool {
+	switch strings.ToLower(name) {
+	case "telegram", "discord", "slack", "mattermost", "pushover", "gotify", "generic":
+		return true
+	default:
+		return false
+	}
 }
 
 func setWebhook(webhooks *WebhooksConfig, name, value string, secret bool) {
@@ -8120,7 +8129,7 @@ web:
     honor_dnt: %t
     # reject cross-site state-changing requests
     sec_fetch_validation: %t
-    # never emit Server-Timing in production
+    # true: only in debug mode; false: never emitted; never in production either way
     server_timing_in_debug_only: %t
     clear_site_data_on_token_revocation: %t
     clear_site_data_on_consent_withdrawal: %t

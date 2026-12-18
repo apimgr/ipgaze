@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,8 +44,9 @@ type Asset struct {
 
 // githubReleasesAll is a var so tests can override the API endpoint.
 var (
-	githubReleasesAll = "https://api.github.com/repos/apimgr/ipgaze/releases?per_page=100"
-	ErrUpdatePending  = errors.New("a previous update is still pending")
+	githubReleasesAll  = "https://api.github.com/repos/apimgr/ipgaze/releases?per_page=100"
+	githubReleaseByTag = "https://api.github.com/repos/apimgr/ipgaze/releases/tags/"
+	ErrUpdatePending   = errors.New("a previous update is still pending")
 )
 
 // DefaultReleaseSourceURLs returns the built-in GitHub release API endpoint.
@@ -384,6 +386,12 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string) (string,
 	if err := ensureNoPendingUpdate(currentPath); err != nil {
 		return "", err
 	}
+	if len(release.TagName)+1 > 64 || !validUpdateVersionToken(release.TagName) {
+		return "", errors.New("release tag is not a valid staged update selector")
+	}
+	if err := removeIfExists(filepath.Join(dataDir, "update", "ipgaze.new.version")); err != nil {
+		return "", fmt.Errorf("remove previous update version selector: %w", err)
+	}
 	assetName := getBinaryName()
 	var downloadURL string
 	for _, asset := range release.Assets {
@@ -453,8 +461,7 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string) (string,
 		return "", err
 	}
 	for name, contents := range map[string][]byte{
-		"ipgaze.sha256":  []byte(actualSum + "\n"),
-		"ipgaze.version": []byte(strings.TrimPrefix(release.TagName, "v") + "\n" + release.PublishedAt + "\n"),
+		"ipgaze.sha256": []byte(actualSum + "\n"),
 	} {
 		if err := os.WriteFile(filepath.Join(updateDir, name), contents, 0o600); err != nil {
 			_ = os.RemoveAll(updateDir)
@@ -465,7 +472,12 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string) (string,
 		_ = os.RemoveAll(updateDir)
 		return "", err
 	}
-	return strings.TrimPrefix(release.TagName, "v"), nil
+	version := normalizeReleaseTag(release.TagName)
+	if err := os.WriteFile(filepath.Join(updateDir, "ipgaze.new.version"), []byte(release.TagName+"\n"), 0o600); err != nil {
+		_ = os.RemoveAll(updateDir)
+		return "", err
+	}
+	return version, nil
 }
 
 func ensureNoPendingUpdate(currentPath string) error {
@@ -479,52 +491,59 @@ func ensureNoPendingUpdate(currentPath string) error {
 
 // ApplyStagedUpdate verifies and installs a staged update. It returns false
 // when no staged binary exists. On success it re-executes the new program.
-func ApplyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64) (bool, error) {
-	return ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion, currentBuildEpoch, false)
+func ApplyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64, branch ...string) (bool, error) {
+	return ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion, currentBuildEpoch, false, branch...)
 }
 
 // ApplyStagedUpdateWithAutoInstall verifies and installs a staged update. When
 // autoInstall is true, it persists the version pair for the new process before
 // restarting so that process can send the installed-update notification.
-func ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion string, currentBuildEpoch int64, autoInstall bool) (bool, error) {
+func ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion string, currentBuildEpoch int64, autoInstall bool, branch ...string) (bool, error) {
 	updateDir := filepath.Join(dataDir, "update")
 	if _, err := os.Lstat(filepath.Join(updateDir, "ipgaze.new")); errors.Is(err, os.ErrNotExist) {
+		if cleanupErr := removeIfExists(filepath.Join(updateDir, "ipgaze.new.version")); cleanupErr != nil {
+			return false, fmt.Errorf("remove orphaned update version selector: %w", cleanupErr)
+		}
 		return false, nil
 	} else if err != nil {
 		return false, err
 	}
 	stagedVersion := StagedVersion(dataDir)
+	activeBranch := "stable"
+	if len(branch) > 0 && branch[0] != "" {
+		activeBranch = branch[0]
+	}
 	_, err := verifyStagedUpdate(dataDir, currentVersion, currentBuildEpoch)
 	if err != nil {
-		return false, err
+		return false, errors.Join(err, removeStagedFiles(updateDir))
 	}
 	if stagedVersion == "" || stagedVersion != StagedVersion(dataDir) {
-		return false, errors.New("staged update version changed during verification")
+		return false, errors.Join(errors.New("staged update version changed during verification"), removeStagedFiles(updateDir))
 	}
 	if err := removeIfExists(filepath.Join(updateDir, stagedVersion+".ready")); err != nil {
-		return false, fmt.Errorf("clear stale update readiness marker: %w", err)
+		return false, errors.Join(fmt.Errorf("clear stale update readiness marker: %w", err), removeStagedFiles(updateDir))
 	}
 	currentPath, err := os.Executable()
 	if err != nil {
-		return false, err
+		return false, errors.Join(err, removeStagedFiles(updateDir))
 	}
 	currentPath, err = filepath.EvalSymlinks(currentPath)
 	if err != nil {
-		return false, err
+		return false, errors.Join(err, removeStagedFiles(updateDir))
 	}
 	if err := preparePendingUpdate(currentPath, currentVersion, stagedVersion, autoInstall); err != nil {
-		return false, err
+		return false, errors.Join(err, removeStagedFiles(updateDir))
 	}
 	replacementDir, err := createProtectedReplacementDir(currentPath)
 	if err != nil {
 		_ = clearPendingUpdate(currentPath, stagedVersion)
-		return false, err
+		return false, errors.Join(err, removeStagedFiles(updateDir))
 	}
 	defer func() { _ = os.RemoveAll(replacementDir) }()
-	verifiedBinary, err := copyTrustedStagedBinary(dataDir, stagedVersion, currentVersion, currentBuildEpoch, replacementDir)
+	verifiedBinary, err := copyTrustedStagedBinary(dataDir, stagedVersion, currentVersion, currentBuildEpoch, replacementDir, activeBranch)
 	if err != nil {
 		_ = clearPendingUpdate(currentPath, stagedVersion)
-		return false, err
+		return false, errors.Join(err, removeStagedFiles(updateDir))
 	}
 	if err := removeStagedFiles(updateDir); err != nil {
 		_ = clearPendingUpdate(currentPath, stagedVersion)
@@ -1102,6 +1121,10 @@ func validUpdateVersionToken(version string) bool {
 	return version != "." && version != ".."
 }
 
+func normalizeReleaseTag(tag string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(tag, "v"), "V")
+}
+
 func preparePendingUpdate(currentPath, previousVersion, attemptedVersion string, autoInstall bool) error {
 	if _, err := os.Lstat(currentPath + ".update-pending.json"); err == nil {
 		return errors.New("a previous update is still pending")
@@ -1234,7 +1257,7 @@ func clearPendingUpdate(currentPath, version string) error {
 
 func removeStagedFiles(updateDir string) error {
 	var errs []error
-	for _, name := range []string{"ipgaze.new", "ipgaze.sha256"} {
+	for _, name := range []string{"ipgaze.new", "ipgaze.sha256", "ipgaze.new.version"} {
 		if err := removeIfExists(filepath.Join(updateDir, name)); err != nil {
 			errs = append(errs, err)
 		}
@@ -1391,10 +1414,23 @@ func TakeInstalledUpdate(dataDir string) (*InstalledUpdate, error) {
 
 // copyTrustedStagedBinary copies staged bytes into an owner-only temp directory
 // and validates that exact copy against the checksum published by GitHub.
-func copyTrustedStagedBinary(dataDir, version, currentVersion string, currentBuildEpoch int64, replacementDir string) (string, error) {
+func copyTrustedStagedBinary(dataDir, version, currentVersion string, currentBuildEpoch int64, replacementDir string, branch ...string) (string, error) {
+	activeBranch := "stable"
+	if len(branch) > 0 && branch[0] != "" {
+		activeBranch = branch[0]
+	}
+	selectorPath := filepath.Join(dataDir, "update", "ipgaze.new.version")
+	selector, err := readStagedUpdateFileNoFollow(selectorPath, 65)
+	if err != nil || len(selector) > 64 || len(selector) < 2 || selector[len(selector)-1] != '\n' || strings.Contains(string(selector[:len(selector)-1]), "\n") || normalizeReleaseTag(string(selector[:len(selector)-1])) != normalizeReleaseTag(version) {
+		return "", errors.New("cannot read a valid staged update version selector")
+	}
+	selectedTag := string(selector[:len(selector)-1])
+	if !validUpdateVersionToken(selectedTag) {
+		return "", errors.New("staged update version selector is invalid")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), apiRequestTimeout*2)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, githubReleasesAll, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, githubReleaseByTag+url.PathEscape(selectedTag), nil)
 	if err != nil {
 		return "", errors.New("cannot verify staged update against published release")
 	}
@@ -1409,24 +1445,17 @@ func copyTrustedStagedBinary(dataDir, version, currentVersion string, currentBui
 	if response.StatusCode != http.StatusOK {
 		return "", errors.New("cannot verify staged update against published release")
 	}
-	var releases []Release
-	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&releases); err != nil {
+	var release Release
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&release); err != nil {
 		return "", errors.New("cannot verify staged update against published release")
 	}
-	var release *Release
-	for i := range releases {
-		if strings.TrimPrefix(releases[i].TagName, "v") == strings.TrimPrefix(version, "v") {
-			release = &releases[i]
-			break
-		}
-	}
-	if release == nil {
+	if normalizeReleaseTag(release.TagName) != normalizeReleaseTag(version) || !matchesBranch(release, activeBranch) {
 		return "", errors.New("staged update version is not a published release")
 	}
 	if !isNewerVersion(version, currentVersion, []string{version, release.PublishedAt}, currentBuildEpoch) {
 		return "", errors.New("staged update version is not newer than the running version")
 	}
-	expected, err := fetchExpectedChecksum(ctx, client, release, getBinaryName())
+	expected, err := fetchExpectedChecksum(ctx, client, &release, getBinaryName())
 	if err != nil {
 		return "", errors.New("cannot verify staged update against published release checksum")
 	}
@@ -1458,13 +1487,16 @@ func copyTrustedStagedBinary(dataDir, version, currentVersion string, currentBui
 // StagedVersion returns the staged release version when its metadata is a
 // regular file; an empty string means no trustworthy version is available.
 func StagedVersion(dataDir string) string {
-	path := filepath.Join(dataDir, "update", "ipgaze.version")
-	contents, err := readStagedUpdateFileNoFollow(path)
-	if err != nil {
+	path := filepath.Join(dataDir, "update", "ipgaze.new.version")
+	contents, err := readStagedUpdateFileNoFollow(path, 65)
+	if err != nil || len(contents) > 64 || len(contents) < 2 || contents[len(contents)-1] != '\n' || strings.Contains(string(contents[:len(contents)-1]), "\n") {
 		return ""
 	}
-	lines := strings.SplitN(strings.TrimSpace(string(contents)), "\n", 2)
-	return strings.TrimSpace(lines[0])
+	version := string(contents[:len(contents)-1])
+	if !validUpdateVersionToken(version) {
+		return ""
+	}
+	return normalizeReleaseTag(version)
 }
 
 func verifyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64) (string, error) {
@@ -1477,37 +1509,44 @@ func verifyStagedUpdate(dataDir, currentVersion string, currentBuildEpoch int64)
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return "", errors.New("staged update path is not a directory")
 	}
-	versionBytes, err := readStagedUpdateFileNoFollow(filepath.Join(updateDir, "ipgaze.version"))
-	if err != nil {
-		return "", err
-	}
-	versionLines := strings.SplitN(strings.TrimSpace(string(versionBytes)), "\n", 2)
-	version := strings.TrimSpace(versionLines[0])
-	if version == "" || !isNewerVersion(version, currentVersion, versionLines, currentBuildEpoch) {
+	version := StagedVersion(dataDir)
+	if version == "" {
 		return "", fmt.Errorf("staged version %q is not newer than %q", version, currentVersion)
 	}
-	expectedBytes, err := readStagedUpdateFileNoFollow(filepath.Join(updateDir, "ipgaze.sha256"))
-	if err != nil {
+	if version != "devel" && currentVersion != "devel" && !isNewerVersion(version, currentVersion, []string{version}, currentBuildEpoch) {
+		return "", fmt.Errorf("staged version %q is not newer than %q", version, currentVersion)
+	}
+	if err := validateStagedUpdateFileNoFollow(filepath.Join(updateDir, "ipgaze.sha256")); err != nil {
 		return "", err
 	}
-	expected := strings.TrimSpace(string(expectedBytes))
-	contents, err := readStagedUpdateFileNoFollow(newBinary)
-	if err != nil {
+	if err := validateStagedUpdateFileNoFollow(newBinary); err != nil {
 		return "", err
-	}
-	actual := sha256.Sum256(contents)
-	if !strings.EqualFold(expected, hex.EncodeToString(actual[:])) {
-		return "", errors.New("staged update checksum mismatch")
 	}
 	return newBinary, nil
 }
 
-func readStagedUpdateFileNoFollow(path string) ([]byte, error) {
+func validateStagedUpdateFileNoFollow(path string) error {
+	file, err := openStagedUpdateFileNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("staged update is not a regular file")
+	}
+	return nil
+}
+
+func readStagedUpdateFileNoFollow(path string, limit int64) ([]byte, error) {
 	file, err := openStagedUpdateFileNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
-	contents, readErr := io.ReadAll(file)
+	contents, readErr := io.ReadAll(io.LimitReader(file, limit))
 	closeErr := file.Close()
 	if err := errors.Join(readErr, closeErr); err != nil {
 		return nil, err
@@ -1516,8 +1555,8 @@ func readStagedUpdateFileNoFollow(path string) ([]byte, error) {
 }
 
 func isNewerVersion(candidate, current string, versionLines []string, currentBuildEpoch int64) bool {
-	candidate = strings.TrimPrefix(candidate, "v")
-	current = strings.TrimPrefix(current, "v")
+	candidate = normalizeReleaseTag(candidate)
+	current = normalizeReleaseTag(current)
 	if current == "devel" {
 		if candidate != "devel" || len(versionLines) != 2 || currentBuildEpoch <= 0 {
 			return false

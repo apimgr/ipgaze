@@ -12,7 +12,7 @@
   {{if ne .RequestPath "/server/preferences"}}{{template "consent_dialog" .}}{{end}}
   {{block "page_dialogs" .}}{{end}}
   {{if .AnalyticsNoScript}}<noscript><img src="https://queue.simpleanalyticscdn.com/noscript.gif" alt="" referrerpolicy="no-referrer-when-downgrade"></noscript>{{end}}
-  {{template "app_script" .}}
+  {{template "scripts" .}}
   {{end}}
 </body>
 </html>

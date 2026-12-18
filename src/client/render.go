@@ -10,8 +10,8 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/lipgloss/table"
+	"charm.land/lipgloss/v2"
+	"charm.land/lipgloss/v2/table"
 	"gopkg.in/yaml.v3"
 
 	"github.com/apimgr/ipgaze/src/client/api"

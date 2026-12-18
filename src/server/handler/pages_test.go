@@ -3174,3 +3174,18 @@ func TestRenderOperatorContentSanitizesAndKeepsPrivacyExtensionSafe(t *testing.T
 		}
 	}
 }
+
+func TestStripOverlayExternalLinks(t *testing.T) {
+	source := `<p><a href="https://example.org/policy">Policy</a> <a href="/privacy">Privacy</a> <a href="https://other.onion/about">Onion</a> <a href="http://site.b32.i2p/about">I2P</a> <a href="mailto:privacy@example.org">Email</a></p>`
+	got := stripOverlayExternalLinks(source, "abc123.onion")
+	for _, want := range []string{"Policy", `<a href="/privacy">Privacy</a>`, `<a href="https://other.onion/about">Onion</a>`, "I2P", "Email"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stripOverlayExternalLinks() = %q, want %q", got, want)
+		}
+	}
+	for _, forbidden := range []string{"example.org", "site.b32.i2p", "mailto:"} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("stripOverlayExternalLinks() retained external target %q: %s", forbidden, got)
+		}
+	}
+}

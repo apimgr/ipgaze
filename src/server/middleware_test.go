@@ -366,6 +366,17 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 			t.Error("Server-Timing header must be set in debug mode")
 		}
 	})
+
+	t.Run("disabled Server-Timing stays absent in debug mode", func(t *testing.T) {
+		appConfig := config.DefaultConfig()
+		appConfig.Web.Headers.ServerTimingInDebugOnly = false
+		middleware := SecurityHeadersMiddleware(SecurityHeaderConfigFromApp(appConfig), false, true)
+		recorder := httptest.NewRecorder()
+		middleware(handler).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+		if got := recorder.Header().Get("Server-Timing"); got != "" {
+			t.Fatalf("Server-Timing = %q, want absent when disabled", got)
+		}
+	})
 }
 
 func TestCSPUpgradeInsecureRequestsFollowsResolvedScheme(t *testing.T) {

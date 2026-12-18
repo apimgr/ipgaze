@@ -3,11 +3,11 @@ package main
 import (
 	"context"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/apimgr/ipgaze/src/client/api"
 	cliout "github.com/apimgr/ipgaze/src/client/cli"
 	"github.com/apimgr/ipgaze/src/client/setup"
 	"github.com/apimgr/ipgaze/src/client/tui"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 // runTUI launches the bubbletea TUI, fetching the caller's IP in the background.

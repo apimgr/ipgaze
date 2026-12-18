@@ -6,9 +6,9 @@ package tui
 import (
 	"strings"
 
-	"github.com/charmbracelet/bubbles/spinner"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/apimgr/ipgaze/src/common/banner"
 	"github.com/apimgr/ipgaze/src/common/display"
@@ -237,7 +237,7 @@ func (m *Model) clampCursor() {
 // Update processes incoming messages and updates the model.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 
 	case tea.WindowSizeMsg:
@@ -265,7 +265,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // handleKey implements the phone-friendly vim-style key map from
 // AI.md PART 32 "Phone-Friendly Key Bindings".
-func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
 	if m.searching {
@@ -285,8 +285,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.clampCursor()
 		default:
-			if len(msg.Runes) > 0 {
-				m.searchQuery += string(msg.Runes)
+			if msg.Text != "" {
+				m.searchQuery += msg.Text
 				m.clampCursor()
 			}
 		}
@@ -433,7 +433,7 @@ func (m Model) renderRows() string {
 }
 
 // View renders the current state of the TUI to a string.
-func (m Model) View() string {
+func (m Model) View() tea.View {
 	var content string
 	switch m.state {
 	case stateLoading:
@@ -462,13 +462,15 @@ func (m Model) View() string {
 		content = m.frame(sb.String())
 
 	default:
-		return ""
+		return tea.NewView("")
 	}
 	if m.hasStartupHeader() {
 		content = strings.TrimPrefix(content, "\n")
-		return m.renderStartupHeader() + content
+		content = m.renderStartupHeader() + content
 	}
-	return content
+	view := tea.NewView(content)
+	view.AltScreen = true
+	return view
 }
 
 func (m Model) hasStartupHeader() bool {
@@ -565,7 +567,7 @@ func SizeModeFor(cols, rows int) terminal.SizeMode {
 
 // RunTUIModel launches the bubbletea program with the given model and returns when done.
 func RunTUIModel(m Model) error {
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m)
 	_, err := p.Run()
 	return err
 }
@@ -573,7 +575,7 @@ func RunTUIModel(m Model) error {
 // RunWithCmd launches the TUI with an extra initial command (e.g., API fetch).
 // The fetchCmd is dispatched alongside Init() so the spinner and fetch run concurrently.
 func RunWithCmd(m Model, fetchCmd tea.Cmd) error {
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m)
 	// Send the fetch command as an initial batch alongside Init().
 	go func() {
 		msg := fetchCmd()
