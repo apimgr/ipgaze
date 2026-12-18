@@ -38,9 +38,20 @@ func IsGUIAvailable() bool {
 	return env.HasDisplay && !env.IsSSH && !env.IsMosh
 }
 
+func clientIdentityTitle(binaryName, version, serverURL, locale string) (string, string, string) {
+	identityLine := fmt.Sprintf("%s: %s", strings.TrimSpace(binaryName), version)
+	serverLabel := translate(locale, "client.version_server_label")
+	if serverLabel == "client.version_server_label" {
+		serverLabel = "Server"
+	}
+	serverLine := fmt.Sprintf("%s: %s", strings.ToLower(serverLabel), strings.TrimSpace(serverURL))
+	return identityLine, serverLine, identityLine + " — " + serverLine
+}
+
 // LaunchGUI opens a native IP lookup window backed by the project's API client.
-func LaunchGUI(client *api.APIClient, locale, configuredTheme string) error {
-	window := gogpu.NewApp(gogpu.DefaultConfig().WithTitle(translate(locale, "gui.title")).WithSize(800, 640))
+func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, configuredTheme string) error {
+	identityLine, serverLine, windowTitle := clientIdentityTitle(binaryName, version, serverURL, locale)
+	window := gogpu.NewApp(gogpu.DefaultConfig().WithTitle(windowTitle).WithSize(800, 640))
 	mode := strings.ToLower(configuredTheme)
 	if mode != "light" && mode != "dark" && mode != "auto" && mode != "system" {
 		mode = "dark"
@@ -113,7 +124,8 @@ func LaunchGUI(client *api.APIClient, locale, configuredTheme string) error {
 		red, green, blue, alpha := m3.Colors.Background.RGBA8()
 		background = [4]float64{float64(red) / 255, float64(green) / 255, float64(blue) / 255, float64(alpha) / 255}
 		root := primitives.Box(
-			primitives.Text(translate(locale, "gui.title")).FontSize(28).Bold(),
+			primitives.Text(identityLine).FontSize(20).Bold(),
+			primitives.Text(serverLine).FontSize(14),
 			primitives.Text(translate(locale, "gui.subtitle")).FontSize(15),
 			primitives.Text(translate(locale, "gui.lookup_label")).FontSize(15).Bold(),
 			field,

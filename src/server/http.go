@@ -180,14 +180,6 @@ type Server struct {
 	// emailMgr sends contact-form/notification email once SMTP is configured
 	// (AI.md PART 12); nil means email delivery is disabled.
 	emailMgr *email.EmailManager
-	// HostIPv4 is the host's public IPv4 address, set via HOST_IPV4 env var.
-	// Used in HTML template curl examples when the server is behind NAT (e.g. containers).
-	// Must be a valid IPv4 address; empty means use r.Host.
-	HostIPv4 string
-	// HostIPv6 is the host's public IPv6 address, set via HOST_IPV6 env var.
-	// Used in HTML template curl examples when the server is behind NAT (e.g. containers).
-	// Must be a valid IPv6 address; empty means use r.Host.
-	HostIPv6 string
 	// reqStats tracks always-on request counters for the healthz stats block (PART 13).
 	reqStats *requestStats
 	// cacheBackend is the configured cache.Cache used for the checks.cache probe (PART 9/13).
@@ -698,18 +690,6 @@ func (s *Server) StopRateLimiter() {
 func (s *Server) SetGeoIPCountries(deny, allow []string) {
 	s.geoipDenyCountries = deny
 	s.geoipAllowCountries = allow
-}
-
-// SetHostIPs stores the server's public IPv4 and IPv6 addresses for HTML template curl examples.
-// ipv4 must be a valid IPv4 address; ipv6 must be a valid IPv6 address.
-// Invalid values are silently ignored (empty string kept).
-func (s *Server) SetHostIPs(ipv4, ipv6 string) {
-	if ip := net.ParseIP(ipv4); ip != nil && ip.To4() != nil {
-		s.HostIPv4 = ipv4
-	}
-	if ip := net.ParseIP(ipv6); ip != nil && ip.To4() == nil && len(ip) == net.IPv6len {
-		s.HostIPv6 = ipv6
-	}
 }
 
 // SetScheduler attaches the scheduler for /debug/scheduler status endpoint.

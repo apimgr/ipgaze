@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,10 +24,10 @@ import (
 
 const securityIDWindow = int64(48 * time.Hour / time.Second)
 
-const securityCreditPrefix = "enc:v1:"
+const legacySecurityCreditPrefix = "enc:v1:"
 
 const (
-	securityCreditMigrationTimeout = 5 * time.Minute
+	securityThanksMigrationTimeout = 5 * time.Minute
 	reportReencryptionTimeout      = 30 * time.Second
 )
 
@@ -141,96 +143,88 @@ type SecurityReportMetadata struct {
 	AffectedComponent  string
 	CVERequested       bool
 	CreditPreference   string
-	// CreditName is encrypted with the server data key.
+	// CreditName is plaintext by specification and public after disclosure.
 	CreditName      string
-	ShortCredit     string
 	AccessTokenHash string
 }
 
-// EncryptSecurityCredit protects a consented researcher name or handle while
-// it remains private in the report database. The public acknowledgment page
-// decrypts it only after the report is marked disclosed.
-func EncryptSecurityCredit(secret []byte, name string) (string, error) {
-	if name == "" {
-		return "", nil
+// SecurityReportTimestamp converts canonical timestamps and legacy Unix-second
+// values to UTC without changing the stored column representation.
+func SecurityReportTimestamp(value any) (time.Time, error) {
+	switch typed := value.(type) {
+	case time.Time:
+		return typed.UTC(), nil
+	case int64:
+		return time.Unix(typed, 0).UTC(), nil
+	case int32:
+		return time.Unix(int64(typed), 0).UTC(), nil
+	case int:
+		return time.Unix(int64(typed), 0).UTC(), nil
+	case []byte:
+		return parseSecurityReportTimestamp(string(typed))
+	case string:
+		return parseSecurityReportTimestamp(typed)
+	case nil:
+		return time.Time{}, errors.New("security: report timestamp is NULL")
+	default:
+		return time.Time{}, fmt.Errorf("security: unsupported report timestamp type %T", value)
 	}
-	ciphertext, err := EncryptWithSecret(secret, []byte(name), "security-report-credit")
-	if err != nil {
-		return "", fmt.Errorf("security: encrypt researcher credit: %w", err)
-	}
-	return securityCreditPrefix + base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
-// DecryptSecurityCredit decrypts a researcher credit for a report that is
-// already public. Plaintext legacy values are rejected and never rendered.
-func DecryptSecurityCredit(secret []byte, stored string) (string, error) {
-	if !strings.HasPrefix(stored, securityCreditPrefix) {
-		return "", errors.New("security: researcher credit is not encrypted")
+func parseSecurityReportTimestamp(value string) (time.Time, error) {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05"} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed.UTC(), nil
+		}
 	}
-	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, securityCreditPrefix))
+	if unixSeconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return time.Unix(unixSeconds, 0).UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("security: invalid report timestamp %q", value)
+}
+
+func timestampValueForExistingColumn(now time.Time, previous any) any {
+	switch value := previous.(type) {
+	case int64, int32, int:
+		return now.UTC().Unix()
+	case []byte:
+		if _, err := strconv.ParseInt(string(value), 10, 64); err == nil {
+			return now.UTC().Unix()
+		}
+	case string:
+		if _, err := strconv.ParseInt(value, 10, 64); err == nil {
+			return now.UTC().Unix()
+		}
+	}
+	return now.UTC()
+}
+
+// DecodeLegacySecurityCredit converts values written by the prior encrypted
+// credit format to the plaintext credit_name required by the current spec.
+func DecodeLegacySecurityCredit(secret []byte, stored string) (string, error) {
+	if !strings.HasPrefix(stored, legacySecurityCreditPrefix) {
+		return stored, nil
+	}
+	if len(secret) != 32 {
+		return "", errors.New("security: legacy researcher credit key is unavailable")
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, legacySecurityCreditPrefix))
 	if err != nil {
-		return "", fmt.Errorf("security: decode researcher credit: %w", err)
+		return "", fmt.Errorf("security: decode legacy researcher credit: %w", err)
 	}
 	plaintext, err := DecryptWithSecret(secret, ciphertext, "security-report-credit")
 	if err != nil {
-		return "", fmt.Errorf("security: decrypt researcher credit: %w", err)
+		return "", fmt.Errorf("security: decrypt legacy researcher credit: %w", err)
 	}
-	return string(plaintext), nil
-}
-
-// EncryptLegacySecurityCredits upgrades pre-encryption credit names in place.
-// Startup calls this before serving requests so existing names are not left
-// in plaintext at rest.
-func EncryptLegacySecurityCredits(db *dbstore.Store, secret []byte) error {
-	if db == nil || len(secret) == 0 {
-		return errors.New("security: invalid researcher-credit migration input")
+	if !utf8.Valid(plaintext) {
+		return "", errors.New("security: legacy researcher credit is not valid UTF-8")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), securityCreditMigrationTimeout)
-	defer cancel()
-	return db.Write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT tracking_id, credit_name FROM security_reports WHERE credit_name != ''`)
-		if err != nil {
-			return fmt.Errorf("security: read legacy researcher credits: %w", err)
-		}
-		type legacyCredit struct{ trackingID, name string }
-		var credits []legacyCredit
-		for rows.Next() {
-			var credit legacyCredit
-			if err := rows.Scan(&credit.trackingID, &credit.name); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("security: read legacy researcher credit: %w", err)
-			}
-			credits = append(credits, credit)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("security: iterate legacy researcher credits: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("security: close legacy researcher credits: %w", err)
-		}
-		for _, credit := range credits {
-			if strings.HasPrefix(credit.name, securityCreditPrefix) {
-				if _, err := DecryptSecurityCredit(secret, credit.name); err != nil {
-					return fmt.Errorf("security: existing researcher credit cannot be decrypted: %w", err)
-				}
-				continue
-			}
-			encrypted, err := EncryptSecurityCredit(secret, credit.name)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET credit_name = ? WHERE tracking_id = ?`, encrypted, credit.trackingID); err != nil {
-				return fmt.Errorf("security: encrypt legacy researcher credit: %w", err)
-			}
-		}
-		return nil
-	})
+	return strings.TrimSpace(string(plaintext)), nil
 }
 
 // StoreSecurityReport stores encrypted report content and non-identifying
 // triage metadata. Names, email addresses, URLs, and report details belong in
-// Ciphertext; CreditName is separately encrypted with the server data key.
+// Ciphertext; CreditName is plaintext and published only after disclosure.
 func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error {
 	if db == nil {
 		return errors.New("security: report database unavailable")
@@ -244,16 +238,24 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	if !i18n.IsSupported(report.ResearcherLanguage) {
 		return errors.New("security: invalid researcher language")
 	}
-	if report.CreditName != "" && !strings.HasPrefix(report.CreditName, securityCreditPrefix) {
-		return errors.New("security: researcher credit must be encrypted")
+	report.CreditName = strings.TrimSpace(report.CreditName)
+	if !utf8.ValidString(report.CreditName) {
+		return errors.New("security: researcher credit is not valid UTF-8")
 	}
-	var creditName any
-	if report.CreditName != "" {
-		creditName = report.CreditName
+	if utf8.RuneCountInString(report.CreditName) > 100 {
+		return errors.New("security: researcher credit exceeds 100 Unicode characters")
 	}
 	creditPreference, ok := canonicalSecurityCreditPreference(report.CreditPreference)
 	if !ok {
 		return errors.New("security: invalid researcher credit preference")
+	}
+	var creditName any
+	switch creditPreference {
+	case "name", "handle":
+		if report.CreditName == "" {
+			return errors.New("security: researcher credit is required for the selected preference")
+		}
+		creditName = report.CreditName
 	}
 	component := SanitizeReportComponent(report.Component)
 	if component == "" {
@@ -268,10 +270,10 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	defer cancel()
 	_, err := db.ExecContext(ctx, `INSERT INTO security_reports
 		(tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, researcher_language, cve_requested,
-		 credit_pref, credit_name, short_credit, token_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, report.TrackingID, report.IDWindow,
+		 credit_pref, credit_name, token_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, report.TrackingID, report.IDWindow,
 		report.Severity, component, status, report.Ciphertext, report.Encryption, nullableBytes(report.ContactCiphertext),
-		report.ResearcherLanguage, cveRequested, creditPreference, creditName, report.ShortCredit, report.AccessTokenHash)
+		report.ResearcherLanguage, cveRequested, creditPreference, creditName, report.AccessTokenHash)
 	if err != nil {
 		return fmt.Errorf("security: store report: %w", err)
 	}
@@ -455,44 +457,6 @@ func ReencryptSecurityReportsTx(ctx context.Context, tx *sql.Tx, oldKey, newKey 
 			return fmt.Errorf("security: update contact for report %s during key rotation: %w", contact.trackingID, err)
 		}
 	}
-	creditRows, err := tx.QueryContext(ctx, `SELECT tracking_id, credit_name FROM security_reports
-		WHERE credit_name != '' AND credit_name LIKE ?`, securityCreditPrefix+"%")
-	if err != nil {
-		return fmt.Errorf("security: read credits for key rotation: %w", err)
-	}
-	type encryptedCredit struct{ trackingID, ciphertext string }
-	var credits []encryptedCredit
-	for creditRows.Next() {
-		var credit encryptedCredit
-		if err := creditRows.Scan(&credit.trackingID, &credit.ciphertext); err != nil {
-			_ = creditRows.Close()
-			return fmt.Errorf("security: read credit for key rotation: %w", err)
-		}
-		credits = append(credits, credit)
-	}
-	if err := creditRows.Err(); err != nil {
-		_ = creditRows.Close()
-		return fmt.Errorf("security: iterate credits for key rotation: %w", err)
-	}
-	if err := creditRows.Close(); err != nil {
-		return fmt.Errorf("security: close credits for key rotation: %w", err)
-	}
-	for _, credit := range credits {
-		name, err := DecryptSecurityCredit(oldKey, credit.ciphertext)
-		if err != nil {
-			if _, nextErr := DecryptSecurityCredit(newKey, credit.ciphertext); nextErr != nil {
-				return fmt.Errorf("security: decrypt credit for key rotation: %w", nextErr)
-			}
-			continue
-		}
-		encrypted, err := EncryptSecurityCredit(newKey, name)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET credit_name = ? WHERE tracking_id = ?`, encrypted, credit.trackingID); err != nil {
-			return fmt.Errorf("security: rotate encrypted credit: %w", err)
-		}
-	}
 	return nil
 }
 
@@ -666,16 +630,10 @@ func UpdateSecurityReportTriage(db *dbstore.Store, trackingID, status, comment s
 // returns the old and resulting status for audit logging. Status changes may
 // advance through the workflow or close a report as Won't Fix, never regress.
 func UpdateSecurityReport(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time, cveID ...*string) (string, string, error) {
-	return updateSecurityReport(db, trackingID, status, comment, disclosureDate, now, nil, cveID...)
+	return updateSecurityReport(db, trackingID, status, comment, disclosureDate, now, cveID...)
 }
 
-// UpdateSecurityReportWithCreditKey adds an opted-in acknowledgment atomically
-// when the report first transitions to disclosed.
-func UpdateSecurityReportWithCreditKey(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time, creditKey []byte, cveID ...*string) (string, string, error) {
-	return updateSecurityReport(db, trackingID, status, comment, disclosureDate, now, creditKey, cveID...)
-}
-
-func updateSecurityReport(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time, creditKey []byte, cveID ...*string) (string, string, error) {
+func updateSecurityReport(db *dbstore.Store, trackingID string, status, comment *string, disclosureDate *time.Time, now time.Time, cveID ...*string) (string, string, error) {
 	var cve *string
 	var severity *string
 	if len(cveID) > 0 {
@@ -692,7 +650,7 @@ func updateSecurityReport(db *dbstore.Store, trackingID string, status, comment 
 	var oldStatus, newStatus string
 	err := db.Write(ctx, func(tx *sql.Tx) error {
 		var err error
-		oldStatus, newStatus, err = updateSecurityReportTx(ctx, tx, trackingID, status, comment, disclosureDate, cve, severity, now, creditKey)
+		oldStatus, newStatus, err = updateSecurityReportTx(ctx, tx, trackingID, status, comment, disclosureDate, cve, severity, now)
 		return err
 	})
 	if err != nil {
@@ -701,13 +659,12 @@ func updateSecurityReport(db *dbstore.Store, trackingID string, status, comment 
 	return oldStatus, newStatus, nil
 }
 
-func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, status, comment *string, disclosureDate *time.Time, cveID, severity *string, now time.Time, creditKey []byte) (string, string, error) {
+func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, status, comment *string, disclosureDate *time.Time, cveID, severity *string, now time.Time) (string, string, error) {
 	var oldStatus, oldComment, oldSeverity string
 	var oldCVE sql.NullString
 	var oldDisclosure sql.NullString
-	var oldDisclosedYear sql.NullInt64
-	var closed sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(researcher_comment, ''), strftime('%Y-%m-%d', disclosure_date), disclosed_year, closed_at, cve_id, severity FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &oldComment, &oldDisclosure, &oldDisclosedYear, &closed, &oldCVE, &oldSeverity); err != nil {
+	var closedValue, oldUpdated any
+	if err := tx.QueryRowContext(ctx, `SELECT status, COALESCE(researcher_comment, ''), strftime('%Y-%m-%d', disclosure_date), closed_at, cve_id, severity, updated_at FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&oldStatus, &oldComment, &oldDisclosure, &closedValue, &oldCVE, &oldSeverity, &oldUpdated); err != nil {
 		return "", "", fmt.Errorf("security: load report for update: %w", err)
 	}
 	newStatus := oldStatus
@@ -745,33 +702,20 @@ func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 	} else if oldDisclosure.Valid {
 		disclosure = oldDisclosure.String
 	}
-	var closedAt any
-	if closed.Valid {
-		closedAt = closed.Int64
-	}
-	var disclosedYear any
+	closedAt := closedValue
 	if newStatus == "disclosed" || newStatus == "wont_fix" {
 		if closedAt == nil {
-			closedAt = now.UTC().Unix()
+			closedAt = timestampValueForExistingColumn(now, oldUpdated)
 		}
 	}
-	if newStatus == "disclosed" {
-		if value, ok := disclosure.(string); ok {
-			if parsed, err := time.Parse("2006-01-02", value); err == nil {
-				disclosedYear = parsed.Year()
-			}
-		}
-		if disclosedYear == nil && oldDisclosedYear.Valid {
-			disclosedYear = oldDisclosedYear.Int64
-		}
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, researcher_comment = ?, disclosure_date = ?, closed_at = ?, disclosed_year = ?, cve_id = ?, severity = ?, updated_at = ?
+	updatedAt := timestampValueForExistingColumn(now, oldUpdated)
+	result, err := tx.ExecContext(ctx, `UPDATE security_reports SET status = ?, researcher_comment = ?, disclosure_date = ?, closed_at = ?, cve_id = ?, severity = ?, updated_at = ?
 		WHERE tracking_id = ? AND status = ? AND COALESCE(researcher_comment, '') = ?
 		AND COALESCE(strftime('%Y-%m-%d', disclosure_date), '') = ?
-		AND COALESCE(disclosed_year, 0) = ? AND COALESCE(closed_at, 0) = ?
+		AND ((closed_at = ?) OR (closed_at IS NULL AND ? IS NULL))
 		AND COALESCE(cve_id, '') = ? AND severity = ?`,
-		newStatus, newComment, disclosure, closedAt, disclosedYear, newCVE, newSeverity, now.UTC().Unix(), trackingID,
-		oldStatus, oldComment, oldDisclosure.String, oldDisclosedYear.Int64, closed.Int64, oldCVE.String, oldSeverity)
+		newStatus, newComment, disclosure, closedAt, newCVE, newSeverity, updatedAt, trackingID,
+		oldStatus, oldComment, oldDisclosure.String, closedValue, closedValue, oldCVE.String, oldSeverity)
 	if err != nil {
 		return oldStatus, oldStatus, fmt.Errorf("security: update report: %w", err)
 	}
@@ -783,18 +727,21 @@ func updateSecurityReportTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 		return oldStatus, oldStatus, errors.New("security: report changed during update; reload and retry")
 	}
 	if oldStatus != "disclosed" && newStatus == "disclosed" {
-		if err := insertSecurityThanksTx(ctx, tx, trackingID, now, creditKey); err != nil {
+		if err := insertSecurityThanksTx(ctx, tx, trackingID, now); err != nil {
 			return oldStatus, oldStatus, err
 		}
 	}
 	return oldStatus, newStatus, nil
 }
 
-func insertSecurityThanksTx(ctx context.Context, tx *sql.Tx, trackingID string, now time.Time, creditKey []byte) error {
+func insertSecurityThanksTx(ctx context.Context, tx *sql.Tx, trackingID string, now time.Time) error {
 	var preference, severity string
-	var encryptedCredit sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT credit_pref, credit_name, severity FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&preference, &encryptedCredit, &severity); err != nil {
+	var creditName sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT credit_pref, credit_name, severity FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&preference, &creditName, &severity); err != nil {
 		return fmt.Errorf("security: load disclosed report credit: %w", err)
+	}
+	if creditName.Valid && creditName.String == "" {
+		creditName.Valid = false
 	}
 	if preference == "no" {
 		return nil
@@ -802,14 +749,10 @@ func insertSecurityThanksTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 	credit := ""
 	switch preference {
 	case "name", "handle":
-		if !encryptedCredit.Valid || encryptedCredit.String == "" || len(creditKey) != 32 {
+		if !creditName.Valid || creditName.String == "" {
 			return errors.New("security: disclosed researcher credit is unavailable")
 		}
-		var err error
-		credit, err = DecryptSecurityCredit(creditKey, encryptedCredit.String)
-		if err != nil {
-			return fmt.Errorf("security: decrypt disclosed researcher credit: %w", err)
-		}
+		credit = creditName.String
 	case "anon":
 		var count int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM security_thanks WHERE credit LIKE 'Anonymous Researcher #%'
@@ -832,30 +775,35 @@ func insertSecurityThanksTx(ctx context.Context, tx *sql.Tx, trackingID string, 
 
 // MigrateSecurityThanks copies existing disclosed opt-in credits into the
 // retention-independent public acknowledgment table.
-func MigrateSecurityThanks(db *dbstore.Store, creditKey []byte) error {
-	if db == nil || len(creditKey) != 32 {
-		return errors.New("security: invalid acknowledgment migration input")
+func MigrateSecurityThanks(db *dbstore.Store) error {
+	if db == nil {
+		return errors.New("security: acknowledgment database unavailable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), securityCreditMigrationTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), securityThanksMigrationTimeout)
 	defer cancel()
 	return db.Write(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, "SELECT r.tracking_id, COALESCE(r.closed_at, r.created_at) "+
 			"FROM security_reports r LEFT JOIN security_thanks t ON t.tracking_id = r.tracking_id "+
-			"WHERE r.status = 'disclosed' AND r.credit_pref <> 'no' AND t.tracking_id IS NULL "+
-			"ORDER BY COALESCE(r.closed_at, r.created_at), r.tracking_id")
+			"WHERE r.status = 'disclosed' AND r.credit_pref <> 'no' AND t.tracking_id IS NULL")
 		if err != nil {
 			return fmt.Errorf("security: find legacy acknowledgments: %w", err)
 		}
 		type legacyEntry struct {
 			trackingID string
-			disclosed  int64
+			disclosed  time.Time
 		}
 		var entries []legacyEntry
 		for rows.Next() {
 			var entry legacyEntry
-			if err := rows.Scan(&entry.trackingID, &entry.disclosed); err != nil {
+			var timestamp any
+			if err := rows.Scan(&entry.trackingID, &timestamp); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("security: read legacy acknowledgment: %w", err)
+			}
+			entry.disclosed, err = SecurityReportTimestamp(timestamp)
+			if err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("security: parse legacy acknowledgment time for %s: %w", entry.trackingID, err)
 			}
 			entries = append(entries, entry)
 		}
@@ -866,8 +814,14 @@ func MigrateSecurityThanks(db *dbstore.Store, creditKey []byte) error {
 		if err := rows.Close(); err != nil {
 			return fmt.Errorf("security: close legacy acknowledgments: %w", err)
 		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].disclosed.Equal(entries[j].disclosed) {
+				return entries[i].trackingID < entries[j].trackingID
+			}
+			return entries[i].disclosed.Before(entries[j].disclosed)
+		})
 		for _, entry := range entries {
-			if err := insertSecurityThanksTx(ctx, tx, entry.trackingID, time.Unix(entry.disclosed, 0).UTC(), creditKey); err != nil {
+			if err := insertSecurityThanksTx(ctx, tx, entry.trackingID, entry.disclosed.UTC()); err != nil {
 				return fmt.Errorf("security: migrate acknowledgment %s: %w", entry.trackingID, err)
 			}
 		}
@@ -967,7 +921,7 @@ func ValidateSecurityAccessToken(db *dbstore.Store, trackingID, token string, no
 	var status SecurityReportStatus
 	var rawStatus, hash string
 	var lastAccessDay, disclosure sql.NullString
-	var closed sql.NullInt64
+	var closed sql.NullTime
 	var comment sql.NullString
 	err := db.QueryRowContext(ctx, `SELECT tracking_id, status, researcher_comment, strftime('%Y-%m-%d', disclosure_date),
 		closed_at, token_hash, strftime('%Y-%m-%d', token_last_used) FROM security_reports WHERE tracking_id = ?`, trackingID).
@@ -989,7 +943,7 @@ func ValidateSecurityAccessToken(db *dbstore.Store, trackingID, token string, no
 			return SecurityReportStatus{}, errors.New("security: report token already used today")
 		}
 	}
-	if closed.Valid && now.Unix() > closed.Int64+int64(30*24*time.Hour/time.Second) {
+	if closed.Valid && now.UTC().After(closed.Time.UTC().Add(30*24*time.Hour)) {
 		return SecurityReportStatus{}, errors.New("security: report access expired")
 	}
 	status.Status = securityReportStatusTitle(rawStatus)
@@ -1004,7 +958,7 @@ func ValidateSecurityAccessToken(db *dbstore.Store, trackingID, token string, no
 		status.DisclosureDate = &t
 	}
 	if closed.Valid {
-		t := time.Unix(closed.Int64, 0).UTC()
+		t := closed.Time.UTC()
 		status.ClosedAt = &t
 	}
 	return status, nil
@@ -1014,7 +968,7 @@ func consumeSecurityAccessTokenTx(ctx context.Context, tx *sql.Tx, trackingID, t
 	var hash string
 	var lastAccessDay sql.NullString
 	var disclosure sql.NullString
-	var closed sql.NullInt64
+	var closed sql.NullTime
 	var comment sql.NullString
 	var rawStatus string
 	err := tx.QueryRowContext(ctx, `SELECT tracking_id, status, researcher_comment, strftime('%Y-%m-%d', disclosure_date),
@@ -1037,7 +991,7 @@ func consumeSecurityAccessTokenTx(ctx context.Context, tx *sql.Tx, trackingID, t
 			return errors.New("security: report token already used today")
 		}
 	}
-	if closed.Valid && now.Unix() > closed.Int64+int64(30*24*time.Hour/time.Second) {
+	if closed.Valid && now.UTC().After(closed.Time.UTC().Add(30*24*time.Hour)) {
 		return errors.New("security: report access expired")
 	}
 	dayText := time.Unix(day*86400, 0).UTC().Format("2006-01-02")
@@ -1065,7 +1019,7 @@ func consumeSecurityAccessTokenTx(ctx context.Context, tx *sql.Tx, trackingID, t
 		status.DisclosureDate = &t
 	}
 	if closed.Valid {
-		t := time.Unix(closed.Int64, 0).UTC()
+		t := closed.Time.UTC()
 		status.ClosedAt = &t
 	}
 	return nil

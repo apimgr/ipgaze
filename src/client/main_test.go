@@ -16,6 +16,7 @@ import (
 	"github.com/apimgr/ipgaze/src/client/api"
 	"github.com/apimgr/ipgaze/src/client/paths"
 	"github.com/apimgr/ipgaze/src/client/setup"
+	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 )
 
@@ -308,11 +309,11 @@ func TestDetectMode_ValueFlagWithSpaceSyntax(t *testing.T) {
 	}
 }
 
-func TestDetectMode_TermDumbOverridesConfiguredTUI(t *testing.T) {
+func TestDetectMode_ForcedTUILeavesUnavailableCheckToCaller(t *testing.T) {
 	t.Setenv("TERM", "dumb")
 
-	if got := detectMode([]string{"ipgaze-cli"}, "tui"); got != "cli" {
-		t.Errorf("TERM=dumb with configured TUI mode = %q, want cli", got)
+	if got := detectMode([]string{"ipgaze-cli"}, "tui"); got != "tui" {
+		t.Errorf("TERM=dumb with configured TUI mode = %q, want tui error path", got)
 	}
 }
 
@@ -327,6 +328,30 @@ func TestDetectMode_ActionFlagForcesCLI(t *testing.T) {
 	args := []string{"ipgaze-cli", "--field", "country"}
 	if got := detectMode(args, "tui"); got != "cli" {
 		t.Errorf("action flag must force CLI mode, got %q", got)
+	}
+}
+
+func TestDetectModeFor_HeadlessAndGUIUnavailable(t *testing.T) {
+	headless := display.DisplayEnv{Mode: display.DisplayModeHeadless}
+	if got := detectModeFor([]string{"ipgaze-cli"}, "auto", headless, false); got != "headless" {
+		t.Errorf("no command in headless mode = %q, want headless", got)
+	}
+	if got := detectModeFor([]string{"ipgaze-cli", "8.8.8.8"}, "auto", headless, false); got != "cli" {
+		t.Errorf("command in headless mode = %q, want cli", got)
+	}
+	localDisplay := display.DisplayEnv{Mode: display.DisplayModeGUI}
+	if got := detectModeFor([]string{"ipgaze-cli"}, "auto", localDisplay, false); got != "headless" {
+		t.Errorf("GUI environment without GUI support or terminal = %q, want headless", got)
+	}
+	localDisplay.IsTerminal = true
+	if got := detectModeFor([]string{"ipgaze-cli"}, "auto", localDisplay, false); got != "tui" {
+		t.Errorf("GUI environment without GUI support and with a terminal = %q, want tui", got)
+	}
+	if got := detectModeFor([]string{"ipgaze-cli"}, "gui", localDisplay, false); got != "gui" {
+		t.Errorf("forced GUI mode = %q, want gui for unavailable-mode error", got)
+	}
+	if got := detectModeFor([]string{"ipgaze-cli"}, "tui", headless, false); got != "tui" {
+		t.Errorf("forced TUI mode without a terminal = %q, want tui for unavailable-mode error", got)
 	}
 }
 
@@ -509,12 +534,54 @@ func captureClientVersionOutput(t *testing.T, run func()) string {
 
 func TestClientTranslationsExistForEveryLocale(t *testing.T) {
 	for _, locale := range i18n.SupportedLocales {
-		for _, key := range []string{"client.err_invalid_color", "client.warn_create_dirs", "client.warn_file_permissions", "client.warn_save_config", "client.shell_init_no_completion",
+		for _, key := range []string{"client.format_flag", "client.err_headless", "client.err_invalid_color", "client.warn_create_dirs", "client.warn_file_permissions", "client.warn_save_config", "client.shell_init_no_completion",
 			"client.warn_version_major_mismatch", "client.prefix_ok", "client.prefix_error", "client.prefix_warning", "client.prefix_info"} {
 			if got := i18n.Translate(locale, key); got == key {
 				t.Errorf("locale %q has no translation for %s", locale, key)
 			}
 		}
+	}
+}
+
+func TestClientHelpUsesCanonicalFormatFlag(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "client-help-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := printUsage(file, "ipgaze-cli", "en"); err != nil {
+		t.Fatalf("printUsage() error = %v", err)
+	}
+	if _, err := file.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "--format FORMAT") || strings.Contains(string(contents), "--output") {
+		t.Fatalf("client help does not use the canonical --format flag:\n%s", contents)
+	}
+}
+
+func TestClientCompletionsUseCanonicalFormatFlag(t *testing.T) {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
+		t.Run(shell, func(t *testing.T) {
+			contents := captureClientVersionOutput(t, func() {
+				if code := printClientCompletions(shell, "ipgaze-cli", "en"); code != exitSuccess {
+					t.Fatalf("printClientCompletions(%q) exit code = %d", shell, code)
+				}
+			})
+			formatFlag := "--format"
+			if shell == "fish" {
+				formatFlag = "-l format"
+			}
+			if !strings.Contains(contents, formatFlag) || strings.Contains(contents, "--output") || strings.Contains(contents, "yaml") || strings.Contains(contents, "csv") {
+				t.Fatalf("%s completions do not follow the client format contract:\n%s", shell, contents)
+			}
+		})
 	}
 }
 

@@ -1,9 +1,8 @@
-// Package main output renderers for the five formats AI.md PART 32 defines:
-// table, json, yaml, plain and csv.
+// Package main output renderers for the formats AI.md PART 32 defines: table,
+// json and plain.
 package main
 
 import (
-	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,8 +11,6 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
-	"gopkg.in/yaml.v3"
-
 	"github.com/apimgr/ipgaze/src/client/api"
 )
 
@@ -83,10 +80,6 @@ func renderRecord(w io.Writer, format string, r *api.IPResponse) error {
 	switch format {
 	case "json":
 		return renderJSON(w, r)
-	case "yaml":
-		return renderYAML(w, r)
-	case "csv":
-		return renderCSV(w, r)
 	case "plain":
 		return renderPlain(w, r)
 	case "table":
@@ -100,42 +93,6 @@ func renderJSON(w io.Writer, r *api.IPResponse) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(r)
-}
-
-// renderYAML writes the record as YAML keyed by the same names JSON uses.
-func renderYAML(w io.Writer, r *api.IPResponse) error {
-	doc := make(map[string]string, len(recordFields(r)))
-	for _, f := range recordFields(r) {
-		doc[f.Key] = f.Value
-	}
-	data, err := yaml.Marshal(doc)
-	if err != nil {
-		return err
-	}
-	_, err = w.Write(data)
-	return err
-}
-
-// renderCSV writes a two-line CSV: a header row of field names and one row of
-// values, which is what a single-record lookup maps to.
-func renderCSV(w io.Writer, r *api.IPResponse) error {
-	fields := recordFields(r)
-	header := make([]string, 0, len(fields))
-	values := make([]string, 0, len(fields))
-	for _, f := range fields {
-		header = append(header, f.Key)
-		values = append(values, f.Value)
-	}
-
-	writer := csv.NewWriter(w)
-	if err := writer.Write(header); err != nil {
-		return err
-	}
-	if err := writer.Write(values); err != nil {
-		return err
-	}
-	writer.Flush()
-	return writer.Error()
 }
 
 // renderPlain writes aligned "Label: value" lines with no decoration, the
@@ -162,7 +119,7 @@ func printFormatted(r *api.IPResponse) {
 	_ = renderPlain(os.Stdout, r)
 }
 
-// renderTable writes the box-drawn table AI.md PART 32 shows for --output table.
+// renderTable writes the box-drawn table AI.md PART 32 shows for --format table.
 func renderTable(w io.Writer, r *api.IPResponse) error {
 	t := table.New().
 		Border(lipgloss.NormalBorder()).

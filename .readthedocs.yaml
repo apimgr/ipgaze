@@ -1,12 +1,12 @@
 # ReadTheDocs configuration
 # https://docs.readthedocs.io/en/stable/config-file/v2.html
-# NOTE: Update os/python to latest LTS versions periodically
+# Keep the Ubuntu LTS alias and supported Python version aligned with AI.md PART 29.
 
 version: 2
 
 build:
-  # Use latest Ubuntu LTS
-  os: ubuntu-26.04
+  # Use the newest Ubuntu LTS offered by Read the Docs.
+  os: ubuntu-lts-latest
   tools:
     # Use latest stable Python
     python: "3.14"

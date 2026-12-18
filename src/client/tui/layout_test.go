@@ -197,21 +197,21 @@ func TestNewModel_InitialState(t *testing.T) {
 	}
 }
 
-func TestNewModelWithBanner_RendersIdentityAndServerInView(t *testing.T) {
-	m := NewModelWithBannerAndLang("renamed-cli", "1.2.3", "https://api.example.test", "en")
+func TestNewModelWithIdentityHeader_RendersIdentityAndServerInView(t *testing.T) {
+	m := NewModelWithIdentityHeaderAndLang("renamed-cli", "1.2.3", "https://api.example.test", "en")
 	view := m.View().Content
 	for _, expected := range []string{"renamed-cli", "1.2.3", "server:", "https://api.example.test"} {
 		if !strings.Contains(view, expected) {
-			t.Errorf("banner header missing %q: %q", expected, view)
+			t.Errorf("identity header missing %q: %q", expected, view)
 		}
 	}
 	if strings.Contains(view, "╭") || strings.Contains(view, "╰") {
-		t.Errorf("banner header must not draw ASCII art: %q", view)
+		t.Errorf("identity header must not draw ASCII art: %q", view)
 	}
 }
 
 func TestModelStartupHeaderSurvivesResponsiveResize(t *testing.T) {
-	m := NewModelWithBannerAndLang("ipgaze-cli", "1.2.3", "https://api.example.test", "en")
+	m := NewModelWithIdentityHeaderAndLang("ipgaze-cli", "1.2.3", "https://api.example.test", "en")
 	m.resize(35, 8)
 	if got := m.View().Content; !strings.Contains(got, "ipgaze-cli") || !strings.Contains(got, "server:") {
 		t.Errorf("micro TUI omitted its identity header: %q", got)
@@ -235,7 +235,7 @@ func TestStartupHeaderWrapsServerURLWithoutCuttingIt(t *testing.T) {
 }
 
 func TestStartupHeaderUsesFullWidthOutsideBorders(t *testing.T) {
-	m := NewModelWithBannerAndLang("ipgaze-cli", "1.2.3", strings.Repeat("a", 50), "en")
+	m := NewModelWithIdentityHeaderAndLang("ipgaze-cli", "1.2.3", strings.Repeat("a", 50), "en")
 	m.resize(60, 20)
 	if got := m.startupHeaderHeight(); got != 2 {
 		t.Errorf("header height = %d, want 2 lines at the full 60-column width", got)

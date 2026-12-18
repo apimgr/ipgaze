@@ -2642,19 +2642,6 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	case "handle":
 		creditName = req.Handle
 	}
-	if creditName != "" {
-		if h.Config == nil {
-			return "", false, fmt.Errorf("researcher credit encryption key is unavailable")
-		}
-		creditKey, decodeErr := base64.StdEncoding.DecodeString(h.Config.Security.EncryptionKey)
-		if decodeErr != nil || len(creditKey) != 32 {
-			return "", false, fmt.Errorf("researcher credit encryption key is unavailable")
-		}
-		creditName, err = security.EncryptSecurityCredit(creditKey, creditName)
-		if err != nil {
-			return "", false, err
-		}
-	}
 	contactPlain, err := json.Marshal(security.SecurityReportContact{Email: req.Email, ResearcherGPG: string(researcherKey)})
 	if err != nil {
 		return "", false, fmt.Errorf("encode security report contact: %w", err)
@@ -2678,7 +2665,7 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		Severity: req.Severity, Component: req.AffectedComponent, AffectedComponent: req.AffectedComponent,
 		CVERequested:     req.CVERequested,
 		CreditPreference: req.CreditPreference, CreditName: creditName,
-		ShortCredit: "Security vulnerability report", AccessTokenHash: accessTokenHash,
+		AccessTokenHash: accessTokenHash,
 	}); err != nil {
 		return "", false, err
 	}

@@ -223,9 +223,9 @@ report contents.
 The success message always includes the tracking ID and mentions an
 acknowledgment email only after the mail transport accepts that message.
 
-Security report contents and researcher names or handles chosen for credit are
-encrypted at rest. Public credit is displayed only after a report is marked
-disclosed and the researcher opted in.
+Security report contents and contact details are encrypted at rest. A researcher
+name or handle chosen for credit is stored in plaintext as specified, and is
+displayed only after a report is marked disclosed and the researcher opted in.
 
 The disclosure policy can be customized in `web.security.policy` using
 Markdown in `server.yml` or a `server.d/` drop-in. Security report records are stored

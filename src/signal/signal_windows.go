@@ -19,6 +19,11 @@ func (h *SignalHandler) setupPlatform(ctx context.Context) func() {
 			case h.shutdownCh <- struct{}{}:
 			default:
 			}
+		case <-serviceStopRequests:
+			select {
+			case h.shutdownCh <- struct{}{}:
+			default:
+			}
 		case <-ctx.Done():
 			signal.Stop(sigCh)
 		}

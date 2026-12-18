@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 )
 
@@ -17,9 +18,10 @@ func (h *SignalHandler) setupPlatform(ctx context.Context) func() {
 		syscall.SIGQUIT,
 		syscall.SIGUSR1,
 		syscall.SIGUSR2,
-		// SIGRTMIN+3: sent by Docker on graceful stop
-		syscall.Signal(37),
 	)
+	if runtime.GOOS == "linux" {
+		signal.Notify(sigCh, syscall.Signal(37))
+	}
 	// Ignore SIGHUP — config auto-reloads via file watcher
 	signal.Ignore(syscall.SIGHUP)
 
@@ -46,6 +48,12 @@ func (h *SignalHandler) setupPlatform(ctx context.Context) func() {
 					}
 					return
 				}
+			case <-serviceStopRequests:
+				select {
+				case h.shutdownCh <- struct{}{}:
+				default:
+				}
+				return
 			case <-ctx.Done():
 				signal.Stop(sigCh)
 				return

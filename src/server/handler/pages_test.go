@@ -536,7 +536,7 @@ func TestSecurityThanksAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		status := "disclosed"
-		if _, _, err := security.UpdateSecurityReportWithCreditKey(store, report.id, &status, nil, nil, time.Unix(report.created, 0).UTC(), nil); err != nil {
+		if _, _, err := security.UpdateSecurityReport(store, report.id, &status, nil, nil, time.Unix(report.created, 0).UTC()); err != nil {
 			t.Fatalf("disclose %s: %v", report.id, err)
 		}
 	}
@@ -1002,12 +1002,8 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	if err != nil || !strings.Contains(string(plain), "Private vulnerability details") || !strings.Contains(string(plain), "reporter@example.net") {
 		t.Fatalf("stored encrypted payload did not decrypt to the private report: err=%v", err)
 	}
-	if strings.Contains(creditName, "Reporter Name") {
-		t.Fatalf("stored researcher credit contains plaintext: %q", creditName)
-	}
-	decryptedCredit, err := security.DecryptSecurityCredit(encryptionKey, creditName)
-	if err != nil || decryptedCredit != "Reporter Name" {
-		t.Fatalf("stored researcher credit decrypt = %q, %v", decryptedCredit, err)
+	if creditName != "Reporter Name" {
+		t.Fatalf("stored researcher credit = %q, want plaintext name", creditName)
 	}
 	firstMessage, secondMessage := <-messages, <-messages
 	firstMessage = strings.ReplaceAll(firstMessage, "=\r\n", "")
@@ -1718,6 +1714,14 @@ func TestContactFieldLengthViolationSecurityFields(t *testing.T) {
 	request = ContactRequest{Handle: strings.Repeat("h", 101)}
 	if violation := contactFieldLengthViolation(request, true); violation == nil || violation.Field != "credit_handle" || violation.MaxLength != 100 {
 		t.Errorf("oversized handle violation = %#v, want max 100", violation)
+	}
+	request = ContactRequest{Name: strings.Repeat("界", 100)}
+	if violation := contactFieldLengthViolation(request, true); violation != nil {
+		t.Errorf("100 Unicode-character name was rejected: %#v", violation)
+	}
+	request.Name += "界"
+	if violation := contactFieldLengthViolation(request, true); violation == nil || violation.Field != "name" || violation.MaxLength != 100 {
+		t.Errorf("oversized Unicode name violation = %#v, want max 100", violation)
 	}
 }
 

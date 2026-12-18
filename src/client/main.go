@@ -19,7 +19,6 @@ import (
 	"github.com/apimgr/ipgaze/src/client/paths"
 	"github.com/apimgr/ipgaze/src/client/setup"
 	"github.com/apimgr/ipgaze/src/client/updater"
-	"github.com/apimgr/ipgaze/src/common/banner"
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
@@ -191,7 +190,7 @@ func main() {
 		showVersion   truthyFlag
 		debugFlag     truthyFlag
 		serverURL     string
-		outputFlag    string
+		formatFlag    string
 		field         string
 		langFlag      string
 		colorFlag     string
@@ -208,7 +207,7 @@ func main() {
 	flag.Var(&showVersion, "version", tr(&lang, "client.version_flag"))
 	flag.Var(&debugFlag, "debug", tr(&lang, "client.debug_flag"))
 	flag.StringVar(&serverURL, "server", "", tr(&lang, "client.server_flag"))
-	flag.StringVar(&outputFlag, "output", "", tr(&lang, "client.output_flag"))
+	flag.StringVar(&formatFlag, "format", "", tr(&lang, "client.format_flag"))
 	flag.StringVar(&field, "field", "", tr(&lang, "client.field_flag"))
 	flag.StringVar(&langFlag, "lang", "", tr(&lang, "client.lang_flag"))
 	flag.StringVar(&colorFlag, "color", "", tr(&lang, "client.color_flag"))
@@ -297,8 +296,8 @@ func main() {
 	}
 	display.SetOutputPreferences(colorPreference, emojiPreference)
 
-	// Output format: --output flag > IPGAZE_OUTPUT_FORMAT env > output.format.
-	outputFormat := envOr(outputFlag, "IPGAZE_OUTPUT_FORMAT")
+	// Output format: --format flag > IPGAZE_OUTPUT_FORMAT env > output.format.
+	outputFormat := envOr(formatFlag, "IPGAZE_OUTPUT_FORMAT")
 	outputFormat = stringOrDefault(outputFormat, cfg.OutputFormat())
 	if !setup.IsValidOutputFormat(outputFormat) {
 		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.err_invalid_output",
@@ -326,6 +325,25 @@ func main() {
 	}
 
 	args := flag.Args()
+	mode := detectMode(os.Args, cfg.Display.Mode)
+	if mode == "headless" {
+		fmt.Fprintf(os.Stderr, "%s\n", tr(&lang, "client.err_headless"))
+		if err := printUsage(os.Stderr, binaryName, lang); err != nil {
+			os.Exit(exitGeneral)
+		}
+		os.Exit(exitConfig)
+	}
+	if mode == "gui" && !gui.IsGUIAvailable() {
+		fmt.Fprintf(os.Stderr, "%s\n", tr(&lang, "gui.err_unavailable"))
+		os.Exit(exitConfig)
+	}
+	if mode == "tui" && cfg.Display.Mode == "tui" {
+		env := display.DetectDisplayEnv()
+		if !env.IsTerminal || env.IsDumbTerminal() {
+			fmt.Fprintf(os.Stderr, "%s\n", tr(&lang, "client.err_tui_unavailable"))
+			os.Exit(exitConfig)
+		}
+	}
 	serverURL, _, resolveErr := resolveServerAddress(context.Background(), flagServerURL, cfg, OfficialSite, clientServerEnvironment())
 	if resolveErr != nil {
 		if isExplicitServerResolutionError(resolveErr) {
@@ -373,28 +391,12 @@ func main() {
 
 	// Determine display mode per AI.md PART 32 auto-detection rules,
 	// honoring the cli.yml display.mode override when set.
-	mode := detectMode(os.Args, cfg.Display.Mode)
 	if mode == "gui" {
-		if !gui.IsGUIAvailable() {
-			fmt.Fprintf(os.Stderr, "%s\n", tr(&lang, "gui.err_unavailable"))
-			os.Exit(exitConfig)
-		}
-		banner.PrintClientStartupBanner(banner.ClientBannerPrintConfig{
-			BinaryName: binaryName,
-			Version:    Version,
-			ServerURL:  serverURL,
-			ColorFlag:  colorFlag,
-			Lang:       lang,
-		})
-		if err := gui.LaunchGUI(client, lang, "auto"); err != nil {
+		if err := gui.LaunchGUI(client, binaryName, Version, serverURL, lang, "auto"); err != nil {
 			fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "gui.err_launch", "error", err.Error()))
 			os.Exit(exitGeneral)
 		}
 		return
-	}
-	if mode == "tui" && cfg.Display.Mode == "tui" && !display.DetectDisplayEnv().IsTerminal {
-		fmt.Fprintf(os.Stderr, "%s\n", tr(&lang, "client.err_tui_unavailable"))
-		os.Exit(exitConfig)
 	}
 	if !cfg.TUIEnabled() && mode == "tui" {
 		mode = "cli"
@@ -478,7 +480,7 @@ func printUsage(w *os.File, binaryName, lang string) error {
 		{"--server URL", "client.server_flag"},
 		{"--token TOKEN", "client.token_flag"},
 		{"--token-file FILE", "client.token_file_flag"},
-		{"--output FORMAT", "client.output_flag"},
+		{"--format FORMAT", "client.format_flag"},
 		{"--field NAME", "client.field_flag"},
 		{"--lang CODE", "client.lang_flag"},
 		{"--color MODE", "client.color_flag"},
@@ -504,7 +506,7 @@ func printUsage(w *os.File, binaryName, lang string) error {
 	examples := [][2]string{
 		{binaryName, "client.example_own_ip"},
 		{binaryName + " 8.8.8.8", "client.example_lookup_ip"},
-		{binaryName + " --output json", "client.example_json"},
+		{binaryName + " --format json", "client.example_json"},
 		{binaryName + " --field country 8.8.8.8", "client.example_field"},
 		{binaryName + " --server https://ifcfg.us", "client.example_server"},
 		{binaryName + " --config work", "client.example_config"},
@@ -720,12 +722,15 @@ func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args
 	return exitSuccess
 }
 
-// detectMode returns "gui", "tui", "cli", or "plain" based on environment and args (AI.md PART 32).
+// detectMode returns "gui", "tui", "cli", or "headless" based on environment and args (AI.md PART 32).
 // TUI auto-detection uses display.DetectDisplayEnv() per AI.md PART 32.
-// override is the cli.yml display.mode value ("auto"/"gui"/"tui"); a non-auto
-// value forces the requested interactive display mode except that TERM=dumb
-// prevents the TUI from launching.
+// override is the cli.yml display.mode value ("auto"/"gui"/"tui"); explicit
+// modes are returned so the caller can report unavailable modes before setup.
 func detectMode(args []string, override string) string {
+	return detectModeFor(args, override, display.DetectDisplayEnv(), gui.IsGUIAvailable())
+}
+
+func detectModeFor(args []string, override string, denv display.DisplayEnv, guiAvailable bool) string {
 	// Exit-immediately flags — never TUI.
 	for _, arg := range args[1:] {
 		switch arg {
@@ -734,20 +739,7 @@ func detectMode(args []string, override string) string {
 		}
 	}
 
-	forceInteractive := override == "gui" || override == "tui"
-
 	// Use display.DetectDisplayEnv() for TUI auto-detection per AI.md PART 32.
-	denv := display.DetectDisplayEnv()
-	if override == "tui" && denv.IsDumbTerminal() {
-		return "cli"
-	}
-
-	// Headless or plain CLI environment → plain output, unless the operator
-	// explicitly forced an interactive mode via cli.yml display.mode.
-	if !forceInteractive && denv.IsAutoDetectDisplayModeHeadless() {
-		return "plain"
-	}
-
 	// Config-only flags do not prevent TUI.
 	configFlags := map[string]bool{
 		"--config": true, "--server": true, "--token": true, "--debug": true,
@@ -787,19 +779,23 @@ func detectMode(args []string, override string) string {
 
 	// Local display takes precedence; remote sessions always use the terminal.
 	if denv.IsAutoDetectDisplayModeGUI() {
-		if gui.IsGUIAvailable() {
+		if guiAvailable {
 			return "gui"
 		}
 		if denv.IsTerminal {
 			return "tui"
 		}
-		return "plain"
+		return "headless"
 	}
-	// No args or config-only flags → TUI when terminal supports it, else plain.
+	// No args or config-only flags use the auto-detected interactive mode;
+	// headless environments without a command return the usage-error mode below.
 	if denv.IsAutoDetectDisplayModeTUI() {
 		return "tui"
 	}
-	return "plain"
+	if denv.IsAutoDetectDisplayModeHeadless() || denv.IsAutoDetectDisplayModeGUI() {
+		return "headless"
+	}
+	return "cli"
 }
 
 // readTokenFile reads a token from a file after verifying its permissions.
@@ -928,7 +924,7 @@ func handleClientShellCommand(cmd, binaryName, lang string, args []string) int {
 
 // completionFlags is the flag list every completion generator offers.
 const completionFlags = "--help --version --config --server --token --token-file " +
-	"--output --field --lang --color --debug --shell --update"
+	"--format --field --lang --color --debug --shell --update"
 
 // printClientCompletions outputs the completion script for the requested shell
 // and returns the process exit code.
@@ -955,7 +951,7 @@ _arguments \
     '--server:URL:' \
     '--token:token:' \
     '--token-file:file:_files' \
-    '--output:format:(%s)' \
+    '--format:format:(%s)' \
     '--field:field:(%s)' \
     '--lang:lang:(%s)' \
     '--color:mode:(auto on off)' \
@@ -970,7 +966,7 @@ complete -c %s -l config -r
 complete -c %s -l server -r
 complete -c %s -l token -r
 complete -c %s -l token-file -r -F
-complete -c %s -l output -r -a '%s'
+complete -c %s -l format -r -a '%s'
 complete -c %s -l field -r -a '%s'
 complete -c %s -l lang -r -a '%s'
 complete -c %s -l color -r -a 'auto on off'

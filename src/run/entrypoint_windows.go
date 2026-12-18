@@ -5,8 +5,8 @@ package run
 import (
 	"context"
 	"fmt"
-	"os"
 
+	serversignal "github.com/apimgr/ipgaze/src/signal"
 	"golang.org/x/sys/windows/svc"
 )
 
@@ -58,7 +58,7 @@ func (s *windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				statuses <- status
 			case svc.Stop, svc.Shutdown:
 				statuses <- svc.Status{State: svc.StopPending}
-				WindowsServiceStopSignal <- os.Interrupt
+				serversignal.RequestServiceStop()
 				<-done
 				statuses <- svc.Status{State: svc.Stopped}
 				if err := <-result; err != nil {

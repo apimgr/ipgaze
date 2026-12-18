@@ -476,7 +476,7 @@ fi
 echo '=== Client functionality ==='
 if [ -x "$DOCKER_TEST_CLIENT" ]; then
 	if [ -n "$DOCKER_TEST_LINKED_TOKEN" ]; then
-		__check 'client performs an authenticated lookup' "$DOCKER_TEST_CLIENT" --server "$DOCKER_TEST_URL" --token "$DOCKER_TEST_LINKED_TOKEN" --output json
+		__check 'client performs an authenticated lookup' "$DOCKER_TEST_CLIENT" --server "$DOCKER_TEST_URL" --token "$DOCKER_TEST_LINKED_TOKEN" --format json
 		__check 'client performs a specific-IP lookup' "$DOCKER_TEST_CLIENT" --server "$DOCKER_TEST_URL" --token "$DOCKER_TEST_LINKED_TOKEN" --field ip 8.8.8.8
 		__check 'owner API rejects an invalid token' __expect_status 401 -H 'Authorization: Bearer invalid-test-token' "$DOCKER_TEST_URL/api/v1/server/preferences/tokens"
 	else

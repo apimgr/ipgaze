@@ -254,9 +254,9 @@ if [ -f /usr/local/bin/${PROJECT_NAME}-cli ]; then
 
     echo '--- CLI Full Functionality Tests ---'
     if [ -n "${API_TOKEN:-}" ]; then
-        ${PROJECT_NAME}-cli --server "http://localhost:$(__port)" --token "$API_TOKEN" --output json || __fail "CLI self lookup with token"
+        ${PROJECT_NAME}-cli --server "http://localhost:$(__port)" --token "$API_TOKEN" --format json || __fail "CLI self lookup with token"
     else
-        ${PROJECT_NAME}-cli --server "http://localhost:$(__port)" --output json || __fail "CLI self lookup without token"
+        ${PROJECT_NAME}-cli --server "http://localhost:$(__port)" --format json || __fail "CLI self lookup without token"
     fi
     ${PROJECT_NAME}-cli --server "http://localhost:$(__port)" --field ip 8.8.8.8 || __fail "CLI single-field IP lookup"
 else

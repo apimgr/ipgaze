@@ -1121,30 +1121,11 @@ func TestAPIV1AuthCheckEndpoint(t *testing.T) {
 	}
 }
 
-func TestServerSetThreatLookupAndSetHostIPs(t *testing.T) {
+func TestServerSetThreatLookupNilDoesNotPanic(t *testing.T) {
 	s := testServer()
 
 	// SetThreatLookup with a nil ipService must not panic.
 	s.SetThreatLookup(nil)
-
-	// SetHostIPs accepts valid IPv4/IPv6 and ignores invalid values.
-	s.SetHostIPs("198.51.100.7", "2001:db8::1")
-	if s.HostIPv4 != "198.51.100.7" {
-		t.Errorf("HostIPv4 = %q, want %q", s.HostIPv4, "198.51.100.7")
-	}
-	if s.HostIPv6 != "2001:db8::1" {
-		t.Errorf("HostIPv6 = %q, want %q", s.HostIPv6, "2001:db8::1")
-	}
-
-	s2 := testServer()
-	// Invalid IPv4 (an IPv6 address) and invalid IPv6 (an IPv4 address) are both ignored.
-	s2.SetHostIPs("2001:db8::1", "198.51.100.7")
-	if s2.HostIPv4 != "" {
-		t.Errorf("HostIPv4 with invalid input = %q, want empty", s2.HostIPv4)
-	}
-	if s2.HostIPv6 != "" {
-		t.Errorf("HostIPv6 with invalid input = %q, want empty", s2.HostIPv6)
-	}
 }
 
 func TestServerSetTrust(t *testing.T) {

@@ -88,6 +88,23 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
 - PART 11: security acknowledgments now use an independent retention-safe
   `security_thanks` archive. Disclosure writes are transactional, and the page
   and API render the archived credit, date, and severity consistently.
+- PART 10/11: added the required one-time pre-start adoption for legacy
+  `security_reports`, with row-count and foreign-key checks and driver-specific
+  swaps. Startup now refuses to mutate a legacy required `credit_name` table
+  before that adoption runs. Adoption converts prior `enc:v1:` credits using
+  the configured key.
+- PART 11: researcher credits were encrypted despite the specification's
+  plaintext rule. Submission, storage, disclosure, retention-safe
+  acknowledgments, and key rotation now keep `credit_name` plaintext, validate
+  100 Unicode characters after trimming, and encrypt report/contact data only.
+- PART 10/11: existing report rows may retain Unix-second timestamp values
+  because the additive schema rules preserve their column types. Listing,
+  updates, acknowledgment migration, and retention cleanup now parse both
+  legacy Unix seconds and canonical timestamps without changing stored types.
+- PART 10: adoption now distinguishes a missing temporary table from catalog
+  lookup failures and only cleans up a table created by its own run. The
+  MySQL/MariaDB notice and docs describe the retained table's `_adopted` suffix
+  instead of assuming a physical prefix.
 - PART 16: Swagger and GraphQL operation content now appears inside its tool
   card, security subpages link to their hub, and MCP help documents the JSON-RPC
   404 response.

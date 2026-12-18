@@ -182,13 +182,14 @@ func TestCleanupSecurityDataRetentionAndRetiredKeys(t *testing.T) {
 			t.Errorf("close database: %v", err)
 		}
 	})
-	if _, err := conn.Exec(`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, id_window INTEGER NOT NULL, closed_at INTEGER)`); err != nil {
+	if _, err := conn.Exec(`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, id_window INTEGER NOT NULL, closed_at TIMESTAMP)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, report := range []struct {
 		id       string
 		closedAt any
-	}{{"expired", now.Add(-48 * time.Hour).Unix()}, {"recent", now.Add(-12 * time.Hour).Unix()}, {"open", nil}} {
+	}{{"expired", now.Add(-48 * time.Hour)}, {"recent", now.Add(-12 * time.Hour)}, {"open", nil},
+		{"unix-expired", now.Add(-48 * time.Hour).Unix()}, {"unix-recent", now.Add(-12 * time.Hour).Unix()}} {
 		if _, err := conn.Exec(`INSERT INTO security_reports (tracking_id, id_window, closed_at) VALUES (?, 0, ?)`, report.id, report.closedAt); err != nil {
 			t.Fatal(err)
 		}
@@ -240,8 +241,8 @@ func TestCleanupSecurityDataRetentionAndRetiredKeys(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(ids, ","); got != "open,recent" {
-		t.Fatalf("remaining reports = %q, want open,recent", got)
+	if got := strings.Join(ids, ","); got != "open,recent,unix-recent" {
+		t.Fatalf("remaining reports = %q, want open,recent,unix-recent", got)
 	}
 	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
 		t.Fatalf("expired retired key stat error = %v, want not-exist", err)
@@ -1312,7 +1313,7 @@ func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 		"cli.scheduler_status_interrupted", "cli.error_invalid_command",
 		"cli.error_load_configuration", "cli.error_runtime", "cli.status_ok",
 		"cli.status_failed", "cli.status_unhealthy", "cli.setup_denied", "cli.setup_recovery",
-		"cli.color_invalid", "cli.security_help", "cli.security_updated", "cli.token_kind_primary", "cli.security_invalid_filter", "cli.security_invalid_update", "cli.compliance_report",
+		"cli.color_invalid", "cli.security_help", "cli.security_updated", "cli.security_adopt_done", "cli.security_adopt_cancelled", "cli.security_adopt_mysql_retained", "cli.token_kind_primary", "cli.security_invalid_filter", "cli.security_invalid_update", "cli.compliance_report",
 		"cli.compliance_usage", "cli.token_usage", "cli.data_usage", "cli.mode_current", "cli.token_status_active",
 		"cli.backup_done", "cli.backup_check_archive_exists", "cli.backup_status_pass", "cli.backup_test_error",
 		"cli.restore_warning", "cli.restore_done", "cli.shell_help", "cli.shell_unknown", "cli.maintenance_help", "cli.maintenance_unknown", "cli.setup_failed", "cli.data_owner_resolution_failed",

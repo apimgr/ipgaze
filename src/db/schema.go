@@ -217,26 +217,24 @@ var createStatements = []string{
 	`CREATE TABLE IF NOT EXISTS security_reports (
     tracking_id        TEXT PRIMARY KEY,
     id_window          BIGINT NOT NULL,
-    severity           TEXT NOT NULL,
-    component          TEXT NOT NULL,
-    status             TEXT NOT NULL DEFAULT 'received',
+    severity           VARCHAR(16) NOT NULL,
+    component          VARCHAR(255) NOT NULL,
+    status             VARCHAR(16) NOT NULL DEFAULT 'received',
     body_enc           BLOB NOT NULL,
-    body_alg           TEXT NOT NULL CHECK (body_alg IN ('pgp', 'aes-256-gcm')),
+    body_alg           VARCHAR(16) NOT NULL,
     contact_enc        BLOB,
     researcher_language TEXT NOT NULL DEFAULT 'en',
+    credit_pref        VARCHAR(8) NOT NULL DEFAULT 'no',
+    credit_name        VARCHAR(100),
     researcher_comment TEXT NOT NULL DEFAULT '',
     disclosure_date    DATE,
     cve_requested      BOOLEAN NOT NULL DEFAULT FALSE,
-    cve_id             TEXT,
-    token_hash         TEXT NOT NULL,
+    cve_id             VARCHAR(32),
+    token_hash         VARCHAR(64) NOT NULL,
     token_last_used    DATE,
-    created_at         INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    updated_at         INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-    closed_at          INTEGER,
-    credit_pref        TEXT NOT NULL DEFAULT 'no',
-    credit_name        TEXT,
-    disclosed_year     INTEGER,
-    short_credit       TEXT NOT NULL DEFAULT ''
+    created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    closed_at          TIMESTAMP
 )`,
 	`CREATE TABLE IF NOT EXISTS security_thanks (
     tracking_id  VARCHAR(32) PRIMARY KEY,
@@ -251,7 +249,7 @@ var createStatements = []string{
     expires_at  TIMESTAMP NOT NULL
 )`,
 	`CREATE INDEX IF NOT EXISTS idx_captcha_challenges_expires ON captcha_challenges(expires_at)`,
-	`CREATE INDEX IF NOT EXISTS idx_security_reports_public ON security_reports(status, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at)`,
 }
 
 // schemaUpdates are idempotent ALTER TABLE / CREATE INDEX statements applied
@@ -263,7 +261,7 @@ var schemaUpdates = []string{
 	`CREATE INDEX IF NOT EXISTS idx_rate_limits_window ON rate_limits(window_start)`,
 	// v1.2.0 — audit category index
 	`CREATE INDEX IF NOT EXISTS idx_audit_category ON audit_log(category)`,
-	`CREATE INDEX IF NOT EXISTS idx_security_reports_public ON security_reports(status, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_security_reports_status ON security_reports(status, created_at)`,
 	`ALTER TABLE rate_limits ADD COLUMN prev_count INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE api_tokens ADD COLUMN token_last4 TEXT NOT NULL DEFAULT ''`,
 }
@@ -770,27 +768,19 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		return nil
 	}
 	if creditNameNotNull {
-		if columns["credit_name_legacy"] {
-			return fmt.Errorf("db: security_reports contains both a required credit_name and credit_name_legacy")
-		}
-		if _, err := db.ExecContext(ctx, `ALTER TABLE security_reports RENAME COLUMN credit_name TO credit_name_legacy`); err != nil {
-			return fmt.Errorf("db: migrate required security report credit_name column: %w", err)
-		}
-		columns["credit_name_legacy"] = true
-		delete(columns, "credit_name")
+		return errors.New("pre-template security_reports requires one-time adoption before startup; run --maintenance security adopt-legacy with the old binary stopped")
 	}
 	additions := []struct{ name, definition string }{
-		{"id_window", `BIGINT`}, {"security_id", `TEXT NOT NULL DEFAULT ''`}, {"severity", `TEXT NOT NULL DEFAULT 'low'`},
-		{"component", `TEXT NOT NULL DEFAULT ''`}, {"status", `TEXT NOT NULL DEFAULT 'received'`},
-		{"body_enc", `BLOB NOT NULL DEFAULT X''`}, {"body_alg", `TEXT NOT NULL DEFAULT 'aes-256-gcm'`},
+		{"id_window", `BIGINT`}, {"security_id", `TEXT NOT NULL DEFAULT ''`}, {"severity", `VARCHAR(16) NOT NULL DEFAULT 'low'`},
+		{"component", `VARCHAR(255) NOT NULL DEFAULT ''`}, {"status", `VARCHAR(16) NOT NULL DEFAULT 'received'`},
+		{"body_enc", `BLOB NOT NULL DEFAULT X''`}, {"body_alg", `VARCHAR(16) NOT NULL DEFAULT 'aes-256-gcm'`},
 		{"contact_enc", `BLOB`}, {"researcher_language", `TEXT NOT NULL DEFAULT 'en'`}, {"researcher_comment", `TEXT NOT NULL DEFAULT ''`},
 		{"disclosure_date", `DATE`}, {"cve_requested", `BOOLEAN NOT NULL DEFAULT FALSE`},
-		{"cve_id", `TEXT`},
-		{"token_hash", `TEXT NOT NULL DEFAULT ''`}, {"token_last_used", `DATE`},
-		{"created_at", `INTEGER NOT NULL DEFAULT 0`}, {"updated_at", `INTEGER NOT NULL DEFAULT 0`},
-		{"closed_at", `INTEGER`}, {"credit_pref", `TEXT NOT NULL DEFAULT 'no'`},
-		{"credit_name", `TEXT`}, {"disclosed_year", `INTEGER`},
-		{"short_credit", `TEXT NOT NULL DEFAULT ''`},
+		{"cve_id", `VARCHAR(32)`},
+		{"token_hash", `VARCHAR(64) NOT NULL DEFAULT ''`}, {"token_last_used", `DATE`},
+		{"created_at", `TIMESTAMP`}, {"updated_at", `TIMESTAMP NOT NULL DEFAULT '1970-01-01 00:00:00'`},
+		{"closed_at", `TIMESTAMP`}, {"credit_pref", `VARCHAR(8) NOT NULL DEFAULT 'no'`},
+		{"credit_name", `VARCHAR(100)`},
 	}
 	for _, addition := range additions {
 		if columns[addition.name] {
@@ -801,9 +791,9 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 			return err
 		}
 	}
-	if columns["credit_name_legacy"] {
-		if _, err := db.ExecContext(ctx, `UPDATE security_reports SET credit_name = NULLIF(credit_name_legacy, '') WHERE credit_name IS NULL`); err != nil {
-			return fmt.Errorf("db: migrate legacy security report credit names: %w", err)
+	if !columns["updated_at"] && columns["created_at"] {
+		if _, err := db.ExecContext(ctx, `UPDATE security_reports SET updated_at = created_at`); err != nil {
+			return fmt.Errorf("db: backfill legacy security report updated_at: %w", err)
 		}
 	}
 	if columns["credit_preference"] {
@@ -874,6 +864,8 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 
 func legacyReportCreatedAtUnix(value any) (int64, bool) {
 	switch v := value.(type) {
+	case time.Time:
+		return v.UTC().Unix(), true
 	case int64:
 		return v, true
 	case int:

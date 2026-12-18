@@ -10,8 +10,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/apimgr/ipgaze/src/common/banner"
-	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 )
@@ -105,13 +103,13 @@ func NewModelWithLang(lang string) Model {
 	return newModel("", "", "", lang)
 }
 
-// NewModelWithBanner creates a TUI model with the CLI identity header.
-func NewModelWithBanner(binaryName, version, serverURL string) Model {
-	return NewModelWithBannerAndLang(binaryName, version, serverURL, "en")
+// NewModelWithIdentityHeader creates a TUI model with the CLI identity header.
+func NewModelWithIdentityHeader(binaryName, version, serverURL string) Model {
+	return NewModelWithIdentityHeaderAndLang(binaryName, version, serverURL, "en")
 }
 
-// NewModelWithBannerAndLang creates a TUI model with a localized identity header.
-func NewModelWithBannerAndLang(binaryName, version, serverURL, lang string) Model {
+// NewModelWithIdentityHeaderAndLang creates a TUI model with a localized identity header.
+func NewModelWithIdentityHeaderAndLang(binaryName, version, serverURL, lang string) Model {
 	return newModel(binaryName, version, serverURL, lang)
 }
 
@@ -502,12 +500,11 @@ func (m Model) startupHeaderHeight() int {
 }
 
 func (m Model) startupHeaderLines() (string, string) {
-	return banner.ClientIdentityLines(banner.ClientBannerPrintConfig{
-		BinaryName: m.binaryName,
-		Version:    m.version,
-		ServerURL:  m.serverURL,
-		Lang:       m.lang,
-	}, display.EmojiEnabled())
+	serverLabel := i18n.Translate(m.lang, "client.version_server_label")
+	if serverLabel == "client.version_server_label" {
+		serverLabel = "Server"
+	}
+	return m.binaryName + ": " + m.version, strings.ToLower(serverLabel) + ": " + m.serverURL
 }
 
 func wrapStartupHeaderLine(value string, width int) []string {

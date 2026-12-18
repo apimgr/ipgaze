@@ -13,7 +13,7 @@ import (
 // runTUI launches the bubbletea TUI, fetching the caller's IP in the background.
 // Falls back to formatted CLI output if the TUI fails to start.
 func runTUI(ctx context.Context, client *api.APIClient, out *cliout.Output, cfg *setup.CLIConfig, binaryName, version, serverURL, lang string) {
-	m := tui.NewModelWithBannerAndLang(binaryName, version, serverURL, lang)
+	m := tui.NewModelWithIdentityHeaderAndLang(binaryName, version, serverURL, lang)
 
 	// Fetch IP asynchronously and send result into the TUI.
 	fetchCmd := func() tea.Msg {

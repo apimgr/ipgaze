@@ -236,7 +236,7 @@ func TestComplianceCountsAreOwnerScopedAndExcludeClosedReports(t *testing.T) {
 	if _, err := conn.Exec(`INSERT INTO api_tokens(id,owner_id, kind, token_hash, token_prefix, token_last4, token_enc) VALUES ('00000000-0000-7000-8000-000000000002','owner-a','primary','h-a','prefix-a','last','enc')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO security_reports(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, closed_at) VALUES ('open',0,'low','api',X'00','aes-256-gcm','h1',NULL), ('closed',0,'low','api',X'00','aes-256-gcm','h2',1)`); err != nil {
+	if _, err := conn.Exec(`INSERT INTO security_reports(tracking_id, id_window, severity, component, body_enc, body_alg, token_hash, closed_at) VALUES ('open',0,'low','api',X'00','aes-256-gcm','h1',NULL), ('closed',0,'low','api',X'00','aes-256-gcm','h2',?)`, time.Date(1970, 1, 1, 0, 0, 1, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
 	owners, tokens, reports, err := complianceCounts(conn)
@@ -824,6 +824,10 @@ func TestSecurityReportMaintenanceHelpers(t *testing.T) {
 		TrackingID: "sec_list", Ciphertext: []byte("encrypted private report"), Encryption: "aes-256-gcm",
 		Severity: "high", AffectedComponent: "api", AccessTokenHash: "hash",
 	}); err != nil {
+		t.Fatal(err)
+	}
+	legacyCreated := time.Date(2023, time.November, 14, 22, 13, 20, 0, time.UTC).Unix()
+	if _, err := conn.Exec(`UPDATE security_reports SET created_at = ?, updated_at = ? WHERE tracking_id = ?`, legacyCreated, legacyCreated+10, "sec_list"); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer

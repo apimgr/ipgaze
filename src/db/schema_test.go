@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -114,7 +115,7 @@ func TestEnsureSchemaMigratesLegacySecurityCreditPreference(t *testing.T) {
 	}
 }
 
-func TestEnsureSchemaMakesSecurityCreditNameNullable(t *testing.T) {
+func TestEnsureSchemaRequiresPrestartSecurityReportAdoption(t *testing.T) {
 	db := openMemDB(t)
 	if _, err := db.Exec(`CREATE TABLE security_reports (
 		tracking_id TEXT PRIMARY KEY,
@@ -129,14 +130,15 @@ func TestEnsureSchemaMakesSecurityCreditNameNullable(t *testing.T) {
 		VALUES ('legacy-anon', 'anonymous', '')`); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureSchema(db); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
+	if err := EnsureSchema(db); err == nil || !strings.Contains(err.Error(), "requires one-time adoption before startup") {
+		t.Fatalf("EnsureSchema error = %v, want pre-start adoption requirement", err)
 	}
 	rows, err := db.Query(`PRAGMA table_info(security_reports)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var nullable bool
+	columns := 0
+	var required bool
 	for rows.Next() {
 		var cid, notNull, primary int
 		var name, kind string
@@ -145,22 +147,23 @@ func TestEnsureSchemaMakesSecurityCreditNameNullable(t *testing.T) {
 			_ = rows.Close()
 			t.Fatal(err)
 		}
+		columns++
 		if name == "credit_name" {
-			nullable = notNull == 0
+			required = notNull != 0
 		}
 	}
 	if err := rows.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !nullable {
-		t.Fatal("credit_name remains NOT NULL after migration")
+	if !required || columns != 5 {
+		t.Fatalf("startup changed legacy schema: columns=%d credit_name_required=%t", columns, required)
 	}
 	var stored sql.NullString
 	if err := db.QueryRow(`SELECT credit_name FROM security_reports WHERE tracking_id = 'legacy-anon'`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored.Valid {
-		t.Fatalf("anonymous report credit_name = %q, want NULL", stored.String)
+	if !stored.Valid || stored.String != "" {
+		t.Fatalf("legacy anonymous report credit_name = %q (valid %v), want unchanged empty string", stored.String, stored.Valid)
 	}
 }
 
@@ -206,6 +209,343 @@ func TestEnsureSchemaRefusesToGuessSecurityReportWindow(t *testing.T) {
 	}
 	if err := EnsureSchema(db); err == nil || !strings.Contains(err.Error(), "unparseable created_at") {
 		t.Fatalf("EnsureSchema error = %v, want an explicit unparseable created_at migration error", err)
+	}
+}
+
+const historicalSecurityReportsSchema = `CREATE TABLE security_reports (
+		tracking_id TEXT PRIMARY KEY,
+		encrypted_body BLOB NOT NULL,
+		encryption TEXT NOT NULL,
+		severity TEXT NOT NULL,
+		affected_component TEXT NOT NULL,
+		credit_preference TEXT NOT NULL DEFAULT 'No',
+		credit_name TEXT NOT NULL DEFAULT '',
+		disclosed_year INTEGER,
+		short_credit TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'Received',
+		maintainer_comment TEXT,
+		disclosure_date INTEGER,
+		closed_at INTEGER,
+		access_token_hash TEXT NOT NULL,
+		last_access_day INTEGER,
+		created_at INTEGER NOT NULL DEFAULT 345600
+	)`
+
+func TestAdoptLegacySecurityReportsRebuildsHistoricalTable(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`CREATE INDEX idx_security_reports_public ON security_reports(status, created_at)`); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("ciphertext-preserved")
+	if _, err := store.Exec(`INSERT INTO security_reports
+		(tracking_id, encrypted_body, encryption, severity, affected_component, credit_preference, credit_name, status, maintainer_comment, disclosure_date, access_token_hash, last_access_day, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"sec_name", body, "pgp", "high", "api", "real_name", "Researcher", "Triaged", "triage note", int64(345600), "hash-name", int64(20000), int64(345600),
+		"sec_anon", []byte("anonymous-cipher"), "aes-256-gcm", "low", "web", "anonymous", "", "Received", "", nil, "hash-anon", nil, int64(518400)); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, nil); err != nil {
+		t.Fatalf("AdoptLegacySecurityReports: %v", err)
+	}
+	var count int
+	if err := store.QueryRow(`SELECT COUNT(*) FROM security_reports`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("adopted row count = %d, %v; want 2", count, err)
+	}
+	var gotBody []byte
+	var idWindow int64
+	var status, preference, name, comment string
+	var createdAt, updatedAt time.Time
+	var disclosureDate string
+	if err := store.QueryRow(`SELECT body_enc, id_window, status, credit_pref, credit_name, researcher_comment, strftime('%Y-%m-%d', disclosure_date), created_at, updated_at FROM security_reports WHERE tracking_id = 'sec_name'`).Scan(&gotBody, &idWindow, &status, &preference, &name, &comment, &disclosureDate, &createdAt, &updatedAt); err != nil {
+		t.Fatal(err)
+	}
+	wantCreated := time.Unix(345600, 0).UTC()
+	if string(gotBody) != string(body) || idWindow != 2 || status != "triaged" || preference != "name" || name != "Researcher" || comment != "triage note" || disclosureDate != "1970-01-05" || !createdAt.Equal(wantCreated) || !updatedAt.Equal(wantCreated) {
+		t.Fatalf("adopted values = body %q, window %d, status %q, pref %q, name %q, comment %q, disclosure %q, created %v, updated %v", gotBody, idWindow, status, preference, name, comment, disclosureDate, createdAt, updatedAt)
+	}
+	var anonymousName sql.NullString
+	if err := store.QueryRow(`SELECT credit_name FROM security_reports WHERE tracking_id = 'sec_anon'`).Scan(&anonymousName); err != nil {
+		t.Fatal(err)
+	}
+	if anonymousName.Valid {
+		t.Fatalf("anonymous credit_name = %q, want NULL", anonymousName.String)
+	}
+	var nullable bool
+	rows, err := store.Query(`PRAGMA table_info(security_reports)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var cid, notNull, primary int
+		var column, kind string
+		var defaultValue any
+		if err := rows.Scan(&cid, &column, &kind, &notNull, &defaultValue, &primary); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		if column == "credit_name" {
+			nullable = notNull == 0
+		}
+		if column == "credit_name_legacy" || column == "encrypted_body" || column == "credit_preference" || column == "disclosed_year" || column == "short_credit" {
+			t.Fatalf("legacy column %q remains after adoption", column)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !nullable {
+		t.Fatal("adopted credit_name is not nullable")
+	}
+}
+
+func TestAdoptLegacySecurityReportsPreservesSQLiteForeignKeys(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`INSERT INTO security_reports
+		(tracking_id, encrypted_body, encryption, severity, affected_component, access_token_hash)
+		VALUES ('sec_fk', ?, 'pgp', 'low', 'api', 'hash')`, []byte("ciphertext")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`CREATE TABLE report_notes (report_id TEXT NOT NULL REFERENCES security_reports(tracking_id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`INSERT INTO report_notes(report_id) VALUES ('sec_fk')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, nil); err != nil {
+		t.Fatalf("AdoptLegacySecurityReports with a valid incoming FK: %v", err)
+	}
+	var reportID string
+	if err := store.QueryRow(`SELECT report_id FROM report_notes`).Scan(&reportID); err != nil || reportID != "sec_fk" {
+		t.Fatalf("incoming reference = %q, %v; want sec_fk", reportID, err)
+	}
+}
+
+func TestAdoptLegacySecurityReportsRejectsAmbiguousSchema(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, credit_name TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, nil); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("AdoptLegacySecurityReports error = %v, want ambiguous schema refusal", err)
+	}
+	var exists int
+	if err := store.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'security_reports'`).Scan(&exists); err != nil || exists != 1 {
+		t.Fatalf("legacy table existence = %d, %v; want preserved", exists, err)
+	}
+}
+
+func TestAdoptionRejectsUnexpectedRemoteIncomingForeignKeys(t *testing.T) {
+	keys := []adoptionForeignKey{{table: "report_notes", column: "report_id"}}
+	for _, driver := range []string{"postgres", "mysql", "mssql"} {
+		t.Run(driver, func(t *testing.T) {
+			if err := rejectUnsupportedAdoptionForeignKeys(driver, keys); err == nil || !strings.Contains(err.Error(), "before mutation") {
+				t.Fatalf("rejectUnsupportedAdoptionForeignKeys(%s) = %v, want fail-closed refusal", driver, err)
+			}
+		})
+	}
+	for _, driver := range []string{"sqlite", "libsql"} {
+		t.Run(driver+"_known_fk_path", func(t *testing.T) {
+			if err := rejectUnsupportedAdoptionForeignKeys(driver, keys); err != nil {
+				t.Fatalf("rejectUnsupportedAdoptionForeignKeys(%s) = %v, want SQLite-compatible FK checks", driver, err)
+			}
+		})
+	}
+}
+
+func TestCanonicalSecurityReportTableUsesBackendName(t *testing.T) {
+	for _, test := range []struct{ driver, want string }{
+		{"sqlite", "security_reports"},
+		{"libsql", "srv_security_reports"},
+		{"postgres", "srv_security_reports"},
+		{"mysql", "srv_security_reports"},
+		{"mssql", "dbo.srv_security_reports"},
+	} {
+		t.Run(test.driver, func(t *testing.T) {
+			if got := canonicalSecurityReportTable(test.driver); got != test.want {
+				t.Fatalf("canonicalSecurityReportTable(%s) = %q, want %q", test.driver, got, test.want)
+			}
+		})
+	}
+}
+
+func TestAdoptLegacySecurityReportsLeavesSourceIntactOnCopyFailure(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`INSERT INTO security_reports
+		(tracking_id, encrypted_body, encryption, severity, affected_component, credit_preference, credit_name, status, access_token_hash, created_at)
+		VALUES ('sec_invalid', ?, 'pgp', 'low', 'api', 'No', '', 'Received', 'hash', 'not-a-time')`, []byte("ciphertext")); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, nil); err == nil || !strings.Contains(err.Error(), "unparseable created_at") {
+		t.Fatalf("AdoptLegacySecurityReports error = %v, want unparseable timestamp refusal", err)
+	}
+	var oldCount, tempCount int
+	if err := store.QueryRow(`SELECT COUNT(*) FROM security_reports WHERE tracking_id = 'sec_invalid'`).Scan(&oldCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'security_reports_adoption'`).Scan(&tempCount); err != nil {
+		t.Fatal(err)
+	}
+	if oldCount != 1 || tempCount != 0 {
+		t.Fatalf("after failed adoption: source rows=%d temporary tables=%d; want source preserved and temp removed", oldCount, tempCount)
+	}
+}
+
+func TestAdoptLegacySecurityReportsPreservesPreexistingTemporaryTable(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`CREATE TABLE security_reports_adoption (sentinel TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`INSERT INTO security_reports_adoption(sentinel) VALUES ('keep')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, nil); err == nil || !strings.Contains(err.Error(), "previous adoption table exists") {
+		t.Fatalf("AdoptLegacySecurityReports error = %v, want preexisting temporary table refusal", err)
+	}
+	var sentinel string
+	if err := store.QueryRow(`SELECT sentinel FROM security_reports_adoption`).Scan(&sentinel); err != nil || sentinel != "keep" {
+		t.Fatalf("preexisting adoption table value = %q, %v; want preserved value", sentinel, err)
+	}
+}
+
+func TestAdoptLegacySecurityReportsRejectsEncryptedCreditWithoutDecoder(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`INSERT INTO security_reports
+		(tracking_id, encrypted_body, encryption, severity, affected_component, credit_preference, credit_name, status, access_token_hash, created_at)
+		VALUES ('sec_encrypted_credit', ?, 'pgp', 'low', 'api', 'real_name', ?, 'Received', 'hash', 345600)`, []byte("ciphertext"), "enc:v1:opaque"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, nil); err == nil || !strings.Contains(err.Error(), "no decoder was supplied") {
+		t.Fatalf("AdoptLegacySecurityReports error = %v, want missing decoder refusal", err)
+	}
+	var sourceCount, tempCount int
+	if err := store.QueryRow(`SELECT COUNT(*) FROM security_reports WHERE tracking_id = 'sec_encrypted_credit'`).Scan(&sourceCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'security_reports_adoption'`).Scan(&tempCount); err != nil {
+		t.Fatal(err)
+	}
+	if sourceCount != 1 || tempCount != 0 {
+		t.Fatalf("after missing decoder refusal: source rows=%d temporary tables=%d; want source preserved and temp removed", sourceCount, tempCount)
+	}
+}
+
+func TestAdoptLegacySecurityReportsDecodesEncryptedCredit(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`INSERT INTO security_reports
+		(tracking_id, encrypted_body, encryption, severity, affected_component, credit_preference, credit_name, status, access_token_hash, created_at)
+		VALUES ('sec_encrypted_credit', ?, 'pgp', 'low', 'api', 'handle', ?, 'Received', 'hash', 345600)`, []byte("ciphertext"), "enc:v1:opaque"); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	decode := func(value string) (string, error) {
+		called = true
+		if value != "enc:v1:opaque" {
+			t.Fatalf("decoder input = %q; want original encrypted value", value)
+		}
+		return "  Researcher Handle  ", nil
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, decode); err != nil {
+		t.Fatalf("AdoptLegacySecurityReports: %v", err)
+	}
+	var got string
+	if err := store.QueryRow(`SELECT credit_name FROM security_reports WHERE tracking_id = 'sec_encrypted_credit'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !called || got != "Researcher Handle" {
+		t.Fatalf("decoder called=%t adopted credit=%q; want trimmed decoded plaintext", called, got)
+	}
+}
+
+func TestAdoptLegacySecurityReportsLeavesSourceOnCreditDecodeFailure(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Exec(`INSERT INTO security_reports
+		(tracking_id, encrypted_body, encryption, severity, affected_component, credit_preference, credit_name, status, access_token_hash, created_at)
+		VALUES ('sec_bad_credit', ?, 'pgp', 'low', 'api', 'handle', ?, 'Received', 'hash', 345600)`, []byte("ciphertext"), "enc:v1:opaque"); err != nil {
+		t.Fatal(err)
+	}
+	decode := func(string) (string, error) { return "", errors.New("invalid encryption key") }
+	if err := AdoptLegacySecurityReports(context.Background(), store, decode); err == nil || !strings.Contains(err.Error(), "cannot be decrypted") {
+		t.Fatalf("AdoptLegacySecurityReports error = %v, want decryption refusal", err)
+	}
+	var sourceCount, tempCount int
+	if err := store.QueryRow(`SELECT COUNT(*) FROM security_reports WHERE tracking_id = 'sec_bad_credit'`).Scan(&sourceCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'security_reports_adoption'`).Scan(&tempCount); err != nil {
+		t.Fatal(err)
+	}
+	if sourceCount != 1 || tempCount != 0 {
+		t.Fatalf("after decode failure: source rows=%d temporary tables=%d; want source preserved and temp removed", sourceCount, tempCount)
+	}
+}
+
+func TestAdoptLegacySecurityReportsAccepts100UnicodeCreditCharacters(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	credit := strings.Repeat("界", 100)
+	if _, err := store.Exec(`INSERT INTO security_reports
+		(tracking_id, encrypted_body, encryption, severity, affected_component, credit_preference, credit_name, status, access_token_hash, created_at)
+		VALUES ('sec_credit_unicode', ?, 'pgp', 'low', 'api', 'real_name', ?, 'Received', 'hash', 345600)`, []byte("ciphertext"), "  "+credit+"  "); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, nil); err != nil {
+		t.Fatalf("AdoptLegacySecurityReports rejected a 100-character credit: %v", err)
+	}
+	var got string
+	if err := store.QueryRow(`SELECT credit_name FROM security_reports WHERE tracking_id = 'sec_credit_unicode'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != credit {
+		t.Fatalf("adopted credit = %q; want trimmed plaintext %q", got, credit)
+	}
+}
+
+func TestAdoptLegacySecurityReportsRejectsCreditOver100UnicodeCharacters(t *testing.T) {
+	store := openMemDB(t)
+	if _, err := store.Exec(historicalSecurityReportsSchema); err != nil {
+		t.Fatal(err)
+	}
+	credit := strings.Repeat("界", 101)
+	if _, err := store.Exec(`INSERT INTO security_reports
+		(tracking_id, encrypted_body, encryption, severity, affected_component, credit_preference, credit_name, status, access_token_hash, created_at)
+		VALUES ('sec_credit_size', ?, 'pgp', 'low', 'api', 'real_name', ?, 'Received', 'hash', 345600)`, []byte("ciphertext"), credit); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdoptLegacySecurityReports(context.Background(), store, nil); err == nil || !strings.Contains(err.Error(), "100-character Unicode limit") {
+		t.Fatalf("AdoptLegacySecurityReports error = %v, want Unicode character limit refusal", err)
+	}
+	var sourceCount, tempCount int
+	if err := store.QueryRow(`SELECT COUNT(*) FROM security_reports WHERE tracking_id = 'sec_credit_size'`).Scan(&sourceCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'security_reports_adoption'`).Scan(&tempCount); err != nil {
+		t.Fatal(err)
+	}
+	if sourceCount != 1 || tempCount != 0 {
+		t.Fatalf("after oversize credit refusal: source rows=%d temporary tables=%d; want source preserved and temp removed", sourceCount, tempCount)
 	}
 }
 

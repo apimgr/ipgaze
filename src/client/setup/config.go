@@ -35,9 +35,9 @@ const (
 	DefaultUpdateChannel = "stable"
 )
 
-// OutputFormats lists every value accepted by --output and output.format
+// OutputFormats lists every value accepted by --format and output.format
 // (AI.md PART 32 "Output preferences").
-var OutputFormats = []string{"table", "json", "yaml", "plain", "csv"}
+var OutputFormats = []string{"table", "json", "plain"}
 
 // IsValidOutputFormat reports whether format is one of OutputFormats.
 func IsValidOutputFormat(format string) bool {
@@ -115,7 +115,7 @@ type AuthConfig struct {
 
 // OutputConfig holds output preferences (AI.md PART 32).
 type OutputConfig struct {
-	// Format is the default --output value: table, json, yaml, plain, csv.
+	// Format is the default --format value: table, json or plain.
 	Format string `yaml:"format,omitempty"`
 	// Color is the default --color value: auto or a truthy/falsey value.
 	Color string `yaml:"color,omitempty"`
@@ -237,7 +237,7 @@ func (c *CLIConfig) RetryDelay() time.Duration {
 	return d
 }
 
-// OutputFormat returns the configured default --output value.
+// OutputFormat returns the configured default --format value.
 func (c *CLIConfig) OutputFormat() string {
 	return stringOr(c.Output.Format, DefaultOutputFormat)
 }
@@ -427,7 +427,7 @@ auth:
 
 # Output preferences
 output:
-  # table, json, yaml, plain, csv
+  # table, json or plain
   format: table
   # auto, on, off (or any truthy/falsey value)
   color: auto

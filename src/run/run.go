@@ -62,8 +62,8 @@ import (
 	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
 	smetrics "github.com/apimgr/ipgaze/src/server/metrics"
 	"github.com/apimgr/ipgaze/src/server/model"
-	svc "github.com/apimgr/ipgaze/src/service"
 	"github.com/apimgr/ipgaze/src/ssl"
+	svc "github.com/apimgr/ipgaze/src/svcmgr"
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/apimgr/ipgaze/src/threat"
 	"github.com/apimgr/ipgaze/src/tor"
@@ -148,8 +148,8 @@ func cleanupSecurityData(ctx context.Context, conn *db.Store, configDir string, 
 	}
 	var cleanupErr error
 	if conn != nil {
-		cutoff := now.Add(-time.Duration(retentionDays) * 24 * time.Hour).Unix()
-		if err := deleteInBatches(ctx, conn, `DELETE FROM security_reports WHERE tracking_id IN (SELECT tracking_id FROM security_reports WHERE closed_at IS NOT NULL AND closed_at <= ? LIMIT 500)`, cutoff); err != nil {
+		cutoff := now.UTC().Add(-time.Duration(retentionDays) * 24 * time.Hour)
+		if err := deleteExpiredSecurityReports(ctx, conn, cutoff); err != nil {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("delete expired security reports: %w", err))
 		}
 	}
@@ -167,6 +167,63 @@ func cleanupSecurityData(ctx context.Context, conn *db.Store, configDir string, 
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("inspect retired PGP key: %w", err))
 	}
 	return cleanupErr
+}
+
+func deleteExpiredSecurityReports(ctx context.Context, conn *db.Store, cutoff time.Time) error {
+	lastTrackingID := ""
+	for {
+		rows, err := conn.QueryContext(ctx, `SELECT tracking_id, closed_at FROM security_reports
+			WHERE closed_at IS NOT NULL AND tracking_id > ? ORDER BY tracking_id LIMIT 500`, lastTrackingID)
+		if err != nil {
+			return err
+		}
+		var expired []string
+		pageSize := 0
+		for rows.Next() {
+			var trackingID string
+			var value any
+			if err := rows.Scan(&trackingID, &value); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			pageSize++
+			lastTrackingID = trackingID
+			closedAt, err := security.SecurityReportTimestamp(value)
+			if err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("parse closed_at for report %s: %w", trackingID, err)
+			}
+			if !closedAt.After(cutoff) {
+				expired = append(expired, trackingID)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(expired) > 0 {
+			var statement strings.Builder
+			statement.WriteString("DELETE FROM security_reports WHERE tracking_id IN (")
+			args := make([]any, len(expired))
+			for i, trackingID := range expired {
+				if i > 0 {
+					statement.WriteByte(',')
+				}
+				statement.WriteByte('?')
+				args[i] = trackingID
+			}
+			statement.WriteByte(')')
+			if _, err := conn.ExecContext(ctx, statement.String(), args...); err != nil {
+				return err
+			}
+		}
+		if pageSize < 500 {
+			return nil
+		}
+	}
 }
 
 func deleteInBatches(ctx context.Context, store *db.Store, statement string, args ...any) error {
@@ -1117,36 +1174,27 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if serverDB != nil && !serverDB.OfflineReadOnly() {
 		if err := config.ImportLegacyDatabaseSecrets(serverDB, configPath); err != nil {
 			markStartupDatabaseFailure(fmt.Errorf("import legacy database secrets: %w", err))
+		} else if err := security.MigrateSecurityThanks(serverDB); err != nil {
+			markStartupDatabaseFailure(fmt.Errorf("migrate security acknowledgments: %w", err))
 		} else {
-			creditKey, keyErr := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
-			if keyErr != nil || len(creditKey) != 32 {
-				markStartupDatabaseFailure(errors.New("initialize researcher-credit encryption key: invalid configured key"))
-			} else if err := security.EncryptLegacySecurityCredits(serverDB, creditKey); err != nil {
-				markStartupDatabaseFailure(fmt.Errorf("encrypt stored researcher credits: %w", err))
-			} else if err := security.MigrateSecurityThanks(serverDB, creditKey); err != nil {
-				markStartupDatabaseFailure(fmt.Errorf("migrate security acknowledgments: %w", err))
-			} else {
-				for _, secretName := range []security.SecretName{security.SecretInstallationSecret, security.SecretCookieSigningKey, security.SecretCSRFTokenSecret} {
-					if _, secretErr := security.GetOrCreateSecret(serverDB, secretName); secretErr != nil {
-						markStartupDatabaseFailure(fmt.Errorf("initialize %s: %w", secretName, secretErr))
-						break
-					}
+			for _, secretName := range []security.SecretName{security.SecretInstallationSecret, security.SecretCookieSigningKey, security.SecretCSRFTokenSecret} {
+				if _, secretErr := security.GetOrCreateSecret(serverDB, secretName); secretErr != nil {
+					markStartupDatabaseFailure(fmt.Errorf("initialize %s: %w", secretName, secretErr))
+					break
 				}
 			}
 		}
-		if serverDB != nil {
-			for _, rotation := range []struct {
-				name     security.SecretName
-				lifetime time.Duration
-			}{{security.SecretCookieSigningKey, 90 * 24 * time.Hour}, {security.SecretCSRFTokenSecret, 180 * 24 * time.Hour}} {
-				rotated, rotationErr := security.RotateSecretIfDue(serverDB, rotation.name, rotation.lifetime, time.Now())
-				if rotationErr != nil {
-					markStartupDatabaseFailure(fmt.Errorf("check automatic secret rotation for %s: %w", rotation.name, rotationErr))
-					break
-				}
-				if rotated {
-					log.Printf("Automatically rotated %s", rotation.name)
-				}
+		for _, rotation := range []struct {
+			name     security.SecretName
+			lifetime time.Duration
+		}{{security.SecretCookieSigningKey, 90 * 24 * time.Hour}, {security.SecretCSRFTokenSecret, 180 * 24 * time.Hour}} {
+			rotated, rotationErr := security.RotateSecretIfDue(serverDB, rotation.name, rotation.lifetime, time.Now())
+			if rotationErr != nil {
+				markStartupDatabaseFailure(fmt.Errorf("check automatic secret rotation for %s: %w", rotation.name, rotationErr))
+				break
+			}
+			if rotated {
+				log.Printf("Automatically rotated %s", rotation.name)
 			}
 		}
 	}
@@ -2233,10 +2281,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.BaseURL = resolvedBaseURL
 	// Per AI.md PART 13: /healthz root alias is optional, gated by config.
 	srv.HealthzRootEnabled = cfg.Healthz.Root.Enabled
-	// HOST_IPV4 / HOST_IPV6: host's public IPs for container deployments.
-	// Invalid values are silently ignored per spec.
-	srv.SetHostIPs(os.Getenv("HOST_IPV4"), os.Getenv("HOST_IPV6"))
-
 	// Initialize metrics per AI.md PART 20
 	// ctx is declared below for graceful shutdown; use a local stop channel here.
 	metricsStop := make(chan struct{})
@@ -2766,14 +2810,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err := config.ImportLegacyDatabaseSecrets(recovered, configPath); err != nil {
 			return nil, fmt.Errorf("import legacy database secrets: %w", err)
 		}
-		creditKey, err := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
-		if err != nil || len(creditKey) != 32 {
-			return nil, errors.New("initialize researcher-credit encryption key: invalid configured key")
-		}
-		if err := security.EncryptLegacySecurityCredits(recovered, creditKey); err != nil {
-			return nil, fmt.Errorf("encrypt stored researcher credits: %w", err)
-		}
-		if err := security.MigrateSecurityThanks(recovered, creditKey); err != nil {
+		if err := security.MigrateSecurityThanks(recovered); err != nil {
 			return nil, fmt.Errorf("migrate security acknowledgments: %w", err)
 		}
 		for _, secretName := range []security.SecretName{security.SecretInstallationSecret, security.SecretCookieSigningKey, security.SecretCSRFTokenSecret} {
@@ -5333,7 +5370,29 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.scheduler_auth"))
 		os.Exit(exNoPerm)
 	}
-	conn, err := openMaintenanceDB(cfg, paths.GetDirectories())
+	dirs := paths.GetDirectories()
+	if args[0] == "adopt-legacy" {
+		if len(args) != 1 {
+			printMaintenanceUsageError(i18n.Translate(activeOutputLanguage, "cli.security_usage"))
+			os.Exit(exUsage)
+		}
+		running, runningErr := restoreServiceIsRunning(dirs.PID, cfg, "")
+		if runningErr != nil {
+			log.Printf("security adoption: cannot verify that the service is stopped: %v", runningErr)
+			os.Exit(exIoErr)
+		}
+		if running {
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.restore_service_running"))
+			os.Exit(exConfig)
+		}
+		if !requireTypedConfirmation("BACKUP VERIFIED", "") {
+			fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.security_adopt_cancelled"))
+			os.Exit(exConfig)
+		}
+		adoptSecurityReports(cfg, dirs.DB)
+		return
+	}
+	conn, err := openMaintenanceDB(cfg, dirs)
 	if err != nil {
 		log.Printf("security: failed to open database: %v", err)
 		os.Exit(exIoErr)
@@ -5436,12 +5495,7 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		log.Printf("security: load report before update failed: %v", err)
 		os.Exit(exSoftware)
 	}
-	creditKey, keyErr := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
-	if keyErr != nil || len(creditKey) != 32 {
-		log.Printf("security: update failed: researcher-credit encryption key is unavailable")
-		os.Exit(exSoftware)
-	}
-	oldStatus, newStatus, err := security.UpdateSecurityReportWithCreditKey(conn, trackingID, status, comment, disclosureDate, time.Now(), creditKey, cveID, severity)
+	oldStatus, newStatus, err := security.UpdateSecurityReport(conn, trackingID, status, comment, disclosureDate, time.Now(), cveID, severity)
 	if err != nil {
 		log.Printf("security: update failed: %v", err)
 		os.Exit(exSoftware)
@@ -5462,6 +5516,27 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		logMgr.Close()
 	}
 	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.security_updated", "tracking_id", trackingID, "old_status", localizedSecurityReportStatus(oldStatus), "new_status", localizedSecurityReportStatus(newStatus)))
+}
+
+func adoptSecurityReports(cfg *config.AppConfig, dbDir string) {
+	store, err := db.OpenExistingForAdoption(&cfg.Database, dbDir)
+	if err != nil {
+		log.Printf("security adoption: open existing database: %v", err)
+		os.Exit(exIoErr)
+	}
+	defer func() { _ = store.Close() }()
+	creditKey, _ := base64.StdEncoding.DecodeString(cfg.Security.EncryptionKey)
+	decodeCredit := func(value string) (string, error) {
+		return security.DecodeLegacySecurityCredit(creditKey, value)
+	}
+	if err := db.AdoptLegacySecurityReports(context.Background(), store, decodeCredit); err != nil {
+		log.Printf("security adoption failed: %v", err)
+		os.Exit(exIoErr)
+	}
+	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_adopt_done"))
+	if cfg.Database.NormalizedDriver() == "mysql" {
+		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.security_adopt_mysql_retained"))
+	}
 }
 
 func safeSecurityLogField(value string) string {
@@ -5546,28 +5621,59 @@ func listSecurityReports(conn *db.Store, out io.Writer, statusFilter string) err
 	var rows *sql.Rows
 	var err error
 	if statusFilter == "" {
-		rows, err = conn.QueryContext(ctx, query+` ORDER BY created_at DESC`)
+		rows, err = conn.QueryContext(ctx, query)
 	} else {
-		rows, err = conn.QueryContext(ctx, query+` WHERE status = ? ORDER BY created_at DESC`, statusFilter)
+		rows, err = conn.QueryContext(ctx, query+` WHERE status = ?`, statusFilter)
 	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = rows.Close() }()
+	type securityReportRow struct {
+		trackingID, status, severity, component string
+		created, updated                        time.Time
+	}
+	var reports []securityReportRow
+	for rows.Next() {
+		var report securityReportRow
+		var createdValue, updatedValue any
+		if err := rows.Scan(&report.trackingID, &report.status, &report.severity, &report.component, &createdValue, &updatedValue); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		report.created, err = security.SecurityReportTimestamp(createdValue)
+		if err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("parse created_at for report %s: %w", report.trackingID, err)
+		}
+		report.updated, err = security.SecurityReportTimestamp(updatedValue)
+		if err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("parse updated_at for report %s: %w", report.trackingID, err)
+		}
+		reports = append(reports, report)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	sort.Slice(reports, func(i, j int) bool {
+		if reports[i].created.Equal(reports[j].created) {
+			return reports[i].trackingID > reports[j].trackingID
+		}
+		return reports[i].created.After(reports[j].created)
+	})
 	if _, err := fmt.Fprintln(out, i18n.Translate(activeOutputLanguage, "cli.security_list_header")); err != nil {
 		return err
 	}
-	for rows.Next() {
-		var trackingID, status, severity, component string
-		var created, updated int64
-		if err := rows.Scan(&trackingID, &status, &severity, &component, &created, &updated); err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintf(out, "%-22s %-12s %-14s %-24s %-32s %s\n", trackingID, localizedSecurityReportStatus(status), localizedSecurityReportSeverity(severity), component, i18n.FormatClientTime(time.Unix(created, 0), activeOutputLanguage), i18n.FormatClientTime(time.Unix(updated, 0), activeOutputLanguage)); err != nil {
+	for _, report := range reports {
+		if _, err := fmt.Fprintf(out, "%-22s %-12s %-14s %-24s %-32s %s\n", report.trackingID, localizedSecurityReportStatus(report.status), localizedSecurityReportSeverity(report.severity), report.component, i18n.FormatClientTime(report.created.UTC(), activeOutputLanguage), i18n.FormatClientTime(report.updated.UTC(), activeOutputLanguage)); err != nil {
 			return err
 		}
 	}
-	return rows.Err()
+	return nil
 }
 
 func parseSecurityListArgs(args []string) (string, error) {
@@ -5665,16 +5771,24 @@ func showSecurityReport(conn *db.Store, out io.Writer, trackingID string) error 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var status, severity, component, comment string
-	var created, updated int64
+	var createdValue, updatedValue any
 	var disclosure sql.NullString
 	err := conn.QueryRowContext(ctx, `SELECT status, severity, component, researcher_comment, strftime('%Y-%m-%d', disclosure_date), created_at, updated_at FROM security_reports WHERE tracking_id = ?`, trackingID).
-		Scan(&status, &severity, &component, &comment, &disclosure, &created, &updated)
+		Scan(&status, &severity, &component, &comment, &disclosure, &createdValue, &updatedValue)
 	if err != nil {
 		return err
 	}
+	created, err := security.SecurityReportTimestamp(createdValue)
+	if err != nil {
+		return fmt.Errorf("parse created_at for report %s: %w", trackingID, err)
+	}
+	updated, err := security.SecurityReportTimestamp(updatedValue)
+	if err != nil {
+		return fmt.Errorf("parse updated_at for report %s: %w", trackingID, err)
+	}
 	if _, err := fmt.Fprintln(out, i18n.TranslateFormat(activeOutputLanguage, "cli.security_report_details",
 		"tracking_id", trackingID, "status", localizedSecurityReportStatus(status), "severity", localizedSecurityReportSeverity(severity), "component", component,
-		"created", i18n.FormatClientTime(time.Unix(created, 0), activeOutputLanguage), "updated", i18n.FormatClientTime(time.Unix(updated, 0), activeOutputLanguage), "comment", comment)); err != nil {
+		"created", i18n.FormatClientTime(created.UTC(), activeOutputLanguage), "updated", i18n.FormatClientTime(updated.UTC(), activeOutputLanguage), "comment", comment)); err != nil {
 		return err
 	}
 	if disclosure.Valid {

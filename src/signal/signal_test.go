@@ -136,6 +136,22 @@ func TestSIGTERMCausesShutdown(t *testing.T) {
 	}
 }
 
+func TestServiceStopRequestCausesShutdown(t *testing.T) {
+	h := NewSignalHandler()
+	ctx, ctxCancel := context.WithCancel(context.Background())
+	defer ctxCancel()
+
+	cancel := h.Setup(ctx)
+	defer cancel()
+
+	RequestServiceStop()
+	select {
+	case <-h.ShutdownCh():
+	case <-time.After(2 * time.Second):
+		t.Fatal("ShutdownCh did not fire after service stop request")
+	}
+}
+
 // TestSIGINTCausesShutdown verifies that SIGINT sends to ShutdownCh.
 func TestSIGINTCausesShutdown(t *testing.T) {
 	h := NewSignalHandler()

@@ -9,6 +9,9 @@ import (
 
 var legacyTableRenamePattern = regexp.MustCompile(`(?i)^\s*ALTER\s+TABLE\s+([a-z_][a-z0-9_]*)\s+RENAME\s+TO\s+(srv_[a-z_][a-z0-9_]*)\s*;?\s*$`)
 var legacyIndexDropPattern = regexp.MustCompile(`(?i)^\s*DROP\s+INDEX\s+([a-z_][a-z0-9_]*)\s*;?\s*$`)
+
+const preserveDatabaseObjectNamesMarker = "/*ipgaze:preserve-identifiers*/"
+
 var tableInfoPattern = regexp.MustCompile(`(?i)^\s*PRAGMA\s+table_info\s*\(\s*["` + "`" + `\[]?([a-z_][a-z0-9_]*)["` + "`" + `\]]?\s*\)\s*;?\s*$`)
 var createTablePattern = regexp.MustCompile(`(?is)^\s*CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s*(\(.*\))\s*;?\s*$`)
 var createIndexPattern = regexp.MustCompile(`(?is)^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s+ON\s+([a-z_][a-z0-9_]*)\s*(\(.*\))(.*)$`)
@@ -20,6 +23,7 @@ var insertPrefixPattern = regexp.MustCompile(`(?i)^\s*INSERT\s+INTO\s+`)
 var insertOrIgnorePattern = regexp.MustCompile(`(?i)^\s*INSERT\s+OR\s+IGNORE\s+INTO\s+`)
 var mssqlTableReferencePattern = regexp.MustCompile(`(?i)(\b(?:FROM|JOIN|UPDATE|INTO|TABLE|ON|REFERENCES)\s+)["` + "`" + `\[]?(srv_[a-z_][a-z0-9_]*)["` + "`" + `\]]?`)
 var strftimeDatePattern = regexp.MustCompile(`(?i)strftime\('%Y-%m-%d',\s*([a-z_][a-z0-9_.]*)\)`)
+var strftimeTimestampValuePattern = regexp.MustCompile(`(?i)strftime\('%Y-%m-%dT%H:%M:%fZ',\s*([a-z_][a-z0-9_.]*)\)`)
 var strftimeTimestampPattern = regexp.MustCompile(`(?i)strftime\('%Y-%m-%dT%H:%M:%fZ'\s*,\s*'now'\)`)
 var strftimeUnixPattern = regexp.MustCompile(`(?i)strftime\('%s'\s*,\s*'now'\)`)
 var boundedDeletePattern = regexp.MustCompile(`(?is)^\s*DELETE\s+FROM\s+([a-z_][a-z0-9_]*)\s+WHERE\s+([a-z_][a-z0-9_]*)\s+IN\s*\(\s*SELECT\s+([a-z_][a-z0-9_]*)\s+FROM\s+([a-z_][a-z0-9_]*)\s+WHERE\s+(.+?)\s+LIMIT\s+([0-9]+)\s*\)\s*;?\s*$`)
@@ -32,12 +36,12 @@ var databaseObjectNames = func() map[string]struct{} {
 	names := []string{
 		"rate_limits", "audit_log", "server_state", "scheduler_tasks", "scheduler_history", "backups",
 		"owners", "api_tokens", "app_secrets", "app_secrets_legacy", "pgp_keypairs", "ip_blocks",
-		"security_reports", "security_thanks", "captcha_challenges", "token_view_nonces",
+		"security_reports", "security_reports_adoption", "security_reports_adopted", "security_thanks", "captcha_challenges", "token_view_nonces",
 		"idx_rate_limits_window", "idx_audit_timestamp", "idx_audit_category", "idx_audit_actor_ip", "idx_audit_target",
 		"idx_scheduler_next_run", "idx_scheduler_enabled", "idx_scheduler_history_task", "idx_scheduler_history_started",
 		"idx_backups_created", "idx_api_tokens_primary", "idx_api_tokens_linked_name", "idx_api_tokens_hash",
 		"idx_api_tokens_prefix", "idx_api_tokens_public_id", "idx_api_tokens_owner", "idx_api_tokens_active", "idx_pgp_keypairs_revoked",
-		"idx_ip_blocks_expiry", "idx_security_reports_public", "idx_captcha_challenges_expires",
+		"idx_ip_blocks_expiry", "idx_security_reports_public", "idx_security_reports_status", "idx_captcha_challenges_expires",
 	}
 	result := make(map[string]struct{}, len(names))
 	for _, name := range names {
@@ -70,7 +74,11 @@ func mapDriverDatabaseSQL(query, dialect string) string {
 	if dialect == "" {
 		return query
 	}
-	query = mapDatabaseSQL(query, dialect != "sqlite")
+	preserveNames := strings.Contains(query, preserveDatabaseObjectNamesMarker)
+	query = strings.ReplaceAll(query, preserveDatabaseObjectNamesMarker, "")
+	if !preserveNames {
+		query = mapDatabaseSQL(query, dialect != "sqlite")
+	}
 	if dialect != "libsql" {
 		query = mapSQLiteMetadataQuery(query, dialect)
 		query = mapDialectDDL(query, dialect)
@@ -595,6 +603,22 @@ func mapSQLiteDateFunctions(query, dialect string) string {
 			return "DATE_FORMAT(" + parts[1] + ", '%Y-%m-%d')"
 		case "mssql":
 			return "CONVERT(VARCHAR(10), " + parts[1] + ", 23)"
+		default:
+			return match
+		}
+	})
+	query = strftimeTimestampValuePattern.ReplaceAllStringFunc(query, func(match string) string {
+		parts := strftimeTimestampValuePattern.FindStringSubmatch(match)
+		if len(parts) != 2 {
+			return match
+		}
+		switch dialect {
+		case "postgres":
+			return `TO_CHAR(` + parts[1] + ` AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+		case "mysql":
+			return `DATE_FORMAT(` + parts[1] + `, '%Y-%m-%dT%H:%i:%s.%fZ')`
+		case "mssql":
+			return `CONVERT(VARCHAR(23), ` + parts[1] + `, 126) + 'Z'`
 		default:
 			return match
 		}

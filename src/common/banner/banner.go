@@ -1,4 +1,4 @@
-// Package banner renders the responsive startup banner for all ipgaze binaries.
+// Package banner renders the server's responsive startup banner.
 // The banner adapts to terminal width using the breakpoints defined in
 // src/common/terminal/size.go and respects NO_COLOR / TERM=dumb.
 package banner
@@ -10,7 +10,6 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/apimgr/ipgaze/src/common/display"
-	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 	applog "github.com/apimgr/ipgaze/src/log"
 )
@@ -23,15 +22,6 @@ var cacheMu sync.RWMutex
 // read at any time without calling the OS. The zero value is safe: callers
 // should fall back to terminal.GetTerminalSize() when Cols == 0.
 var CachedSize terminal.TerminalSize
-
-// ClientBannerPrintConfig holds the identity shown when an interactive client starts.
-type ClientBannerPrintConfig struct {
-	BinaryName string
-	Version    string
-	ServerURL  string
-	ColorFlag  string
-	Lang       string
-}
 
 // Line describes one plain and decorated banner line.
 type Line struct {
@@ -161,56 +151,6 @@ func renderBox(groups [][]Line, width int, color bool) (string, bool) {
 	}
 	writeBorder("╰" + bar + "╯")
 	return out.String(), true
-}
-
-// PrintClientStartupBanner prints the interactive client's identity through
-// the shared responsive banner renderer.
-func PrintClientStartupBanner(cfg ClientBannerPrintConfig) {
-	output := RenderClientStartupBanner(cfg)
-	applog.ConsoleMu.Lock()
-	defer applog.ConsoleMu.Unlock()
-	_, _ = os.Stdout.Write([]byte(output))
-}
-
-// RenderClientStartupBanner returns the responsive client startup banner.
-func RenderClientStartupBanner(cfg ClientBannerPrintConfig) string {
-	return Render(clientBanner(cfg))
-}
-
-// ClientIdentityLines returns the client banner's identity and server lines.
-func ClientIdentityLines(cfg ClientBannerPrintConfig, icons bool) (string, string) {
-	name := strings.TrimSpace(cfg.BinaryName)
-	if name == "" {
-		name = "ipgaze-cli"
-	}
-	serverLabel := i18n.Translate(cfg.Lang, "client.version_server_label")
-	if serverLabel == "client.version_server_label" {
-		serverLabel = "Server"
-	}
-	identity := name + ": " + cfg.Version
-	server := strings.ToLower(serverLabel) + ": " + cfg.ServerURL
-	if icons {
-		identity = "🚀 " + name + ": 📦 " + cfg.Version
-		server = "📡 " + server
-	}
-	return identity, server
-}
-
-func clientBanner(cfg ClientBannerPrintConfig) Banner {
-	name := strings.TrimSpace(cfg.BinaryName)
-	if name == "" {
-		name = "ipgaze-cli"
-	}
-	identity, server := ClientIdentityLines(cfg, false)
-	fancyIdentity, fancyServer := ClientIdentityLines(cfg, true)
-	return Banner{
-		Groups: [][]Line{
-			{{Plain: identity, Fancy: fancyIdentity}},
-			{{Plain: server, Fancy: fancyServer}},
-		},
-		Micro:     name + " " + cfg.ServerURL,
-		ColorFlag: cfg.ColorFlag,
-	}
 }
 
 func wrapBannerLine(value string, width int) string {

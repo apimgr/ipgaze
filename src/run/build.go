@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -23,6 +22,7 @@ import (
 	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
+	serversignal "github.com/apimgr/ipgaze/src/signal"
 	"gopkg.in/yaml.v3"
 )
 
@@ -450,9 +450,9 @@ func run(ctx context.Context, cfg *Config) error {
 	if runtime.httpServer != nil && httpListener == nil {
 		return fmt.Errorf("missing HTTP listener")
 	}
-	signals := make(chan os.Signal, 1)
-	notifyServerSignals(signals)
-	defer signal.Stop(signals)
+	signalHandler := serversignal.NewSignalHandler()
+	stopListening := signalHandler.Setup(ctx)
+	defer stopListening()
 	serveErrors := make(chan error, 2)
 	if runtime.httpServer != nil {
 		go serveHTTP(runtime.httpServer, httpListener, serveErrors, false)
@@ -522,19 +522,15 @@ func run(ctx context.Context, cfg *Config) error {
 			return shutdown(nil)
 		case <-runtime.restartRequested:
 			return shutdown(nil)
-		case sig := <-signals:
-			if isLogReopenSignal(sig) {
-				if runtime.onLogReopen != nil {
-					runtime.onLogReopen()
-				}
-				continue
+		case <-signalHandler.LogRotateCh():
+			if runtime.onLogReopen != nil {
+				runtime.onLogReopen()
 			}
-			if isStatusDumpSignal(sig) {
-				if runtime.onStatusDump != nil {
-					runtime.onStatusDump()
-				}
-				continue
+		case <-signalHandler.StatusDumpCh():
+			if runtime.onStatusDump != nil {
+				runtime.onStatusDump()
 			}
+		case <-signalHandler.ShutdownCh():
 			return shutdown(nil)
 		}
 	}

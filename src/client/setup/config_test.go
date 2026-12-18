@@ -401,12 +401,12 @@ func TestLogFilePath_EmptyUsesPathsLogFile(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestIsValidOutputFormat(t *testing.T) {
-	for _, ok := range []string{"table", "json", "yaml", "plain", "csv"} {
+	for _, ok := range []string{"table", "json", "plain"} {
 		if !IsValidOutputFormat(ok) {
 			t.Errorf("IsValidOutputFormat(%q) = false, want true", ok)
 		}
 	}
-	for _, bad := range []string{"", "auto", "xml", "TABLE"} {
+	for _, bad := range []string{"", "auto", "xml", "yaml", "csv", "TABLE"} {
 		if IsValidOutputFormat(bad) {
 			t.Errorf("IsValidOutputFormat(%q) = true, want false", bad)
 		}

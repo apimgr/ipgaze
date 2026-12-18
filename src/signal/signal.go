@@ -11,6 +11,16 @@ type SignalHandler struct {
 	statusDumpCh chan struct{}
 }
 
+var serviceStopRequests = make(chan struct{}, 1)
+
+// RequestServiceStop requests graceful shutdown from a platform service manager.
+func RequestServiceStop() {
+	select {
+	case serviceStopRequests <- struct{}{}:
+	default:
+	}
+}
+
 // NewSignalHandler creates a new signal Handler.
 func NewSignalHandler() *SignalHandler {
 	return &SignalHandler{

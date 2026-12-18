@@ -247,7 +247,14 @@ and `last_access_day` → `token_last_used`. Statuses map `Received`, `Triaged`,
 `confirmed`, `patching`, `disclosed`, and `wont_fix`. Credit choices map
 `real_name` to `name`, `handle` to `handle`, `anonymous` to `anon`, and `no` to
 `no`. The command does not reverse legacy security ID HMACs. MySQL/MariaDB keeps
-the old table as `srv_security_reports_adopted` for manual review and removal.
+the original table with an `_adopted` suffix for manual review and removal.
+Adoption refuses ambiguous legacy/canonical table pairs, unexpected incoming
+foreign keys, unexpected or incomplete legacy schemas, invalid status/credit
+values, unparseable creation dates, and credit names over 100 Unicode
+characters. Prior `enc:v1:` credit values are decoded with the configured
+encryption key; if one cannot be decrypted, adoption stops before the swap.
+Report body ciphertext is copied unchanged. Adoption validates and counts copied rows
+before swapping; a failed pre-swap check leaves the legacy table in place.
 | `--shell --help` | Show shell integration usage and supported shells |
 | `--shell completions [SHELL]` | Print completions for bash, zsh, fish, PowerShell, and pwsh; sh, dash, and ksh return a usage error because they have no programmable completion |
 | `--shell init [SHELL]` | Print the shell init snippet |
