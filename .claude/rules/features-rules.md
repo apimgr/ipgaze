@@ -21,6 +21,7 @@
 - Keep Prometheus, Grafana, and Loki status endpoints on the documented internal routes; use separate generated bearer tokens per service, Authorization headers only, constant-time comparison, and the firewalled-only unauthenticated exception. Normalize path labels and cap cardinality.
 - Verify every backup immediately before retention pruning. Encrypt with AES-256-GCM/Argon2id when configured or required by compliance; protect full bases of cumulative daily/hourly incrementals, preserve rolling restore sets, and enforce restore/import limits before touching live files.
 - Stage updates in untrusted data storage, independently verify the official checksum from verified HTTPS, promote only a protected copy, and require readiness before finalizing. Preserve `.previous` and pending state until success; roll back an unhealthy candidate and never install automatically from a non-elevated service.
+- Store the selected release tag in `{project_name}.new.version` (at most 64 bytes); it selects the official release checksum and never supplies a trusted digest. Delete it before new staging, on failure, at swap, and when it is orphaned.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

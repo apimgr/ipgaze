@@ -31,9 +31,9 @@ This software includes the following third-party libraries:
 | axe-core (test-only asset, `tests/e2e/vendor/axe.min.js`) | 4.14.1 | MPL-2.0 | 2015-2026 Deque Systems, Inc. |
 | github.com/ProtonMail/go-crypto | v1.4.1 | BSD-3-Clause | 2009 The Go Authors, Proton AG |
 | github.com/bradfitz/gomemcache | v0.0.0-20260422231931-4d751bb6e37c | Apache-2.0 | 2011 Google Inc |
-| github.com/charmbracelet/bubbles | v1.0.0 | MIT | 2020 Charmbracelet Inc |
-| github.com/charmbracelet/bubbletea | v1.3.10 | MIT | 2020 Charmbracelet Inc |
-| github.com/charmbracelet/lipgloss | v1.1.0 | MIT | 2021 Charmbracelet Inc |
+| charm.land/bubbles/v2 | v2.2.2 | MIT | 2020-2024 Charmbracelet Inc. |
+| charm.land/bubbletea/v2 | v2.4.1 | MIT | 2020-2024 Charmbracelet Inc. |
+| charm.land/lipgloss/v2 | v2.1.1 | MIT | 2020-2024 Charmbracelet Inc. |
 | github.com/chromedp/cdproto | v0.0.0-20260714215040-dc233986426f | MIT | 2017 Kenneth Shaw |
 | github.com/chromedp/chromedp | v0.16.0 | MIT | 2016-2025 Kenneth Shaw |
 | github.com/cretz/bine | v0.2.0 | MIT | 2018 cretz |

@@ -22,6 +22,10 @@
 - Keep public pages network-first and show a distinct “site unavailable” recovery when the request fails while the browser remains online; show the offline page only when browser connectivity is actually unavailable. Recovery remains inside the existing `<main>`.
 - The service worker must always return a `Response`, use network-first navigation for HTML, and limit caching to explicitly public same-origin GET resources with the required cache key variants.
 - Keep pages server-rendered and useful without JavaScript; progressive enhancements must handle redirects, errors, and failed server responses without falsely reporting success.
+- Keep project JavaScript in `static/js/app.js` only for the closed-list behaviors or in a declared `static/js/pages/{page}.js` / `static/js/components/{component}.js` file, at most 300 nonblank and noncomment lines per scoped file; load it after `app.js`, and declare every scoped feature in IDEA.md.
+- Scoped JavaScript is progressive enhancement: no polling, client business logic, inline script, or `innerHTML`; the service worker caches only `app.js` among project JavaScript.
+- Operator-authored external links on Tor and I2P pages are rendered as plain text.
+- Labels and captions use `min(8rem, 100%)` sizing and wrap only at spaces.
 - Keep theme, language, and app preference cookies HttpOnly and server-written only after Preferences consent; JavaScript never reads or writes them.
 - Let the server own consent and banner-dismissal cookies. Their JavaScript enhancements submit the same forms and update the page only after a successful server response.
 - The theme enhancement must detect the server's consent-required redirect before changing the current page's theme class.

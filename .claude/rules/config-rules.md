@@ -21,6 +21,8 @@
 - Reload only settings declared safe; surface restart-required changes.
 - Keep the server's safe defaults and configuration-file-only operator controls; do not add hidden environment overrides.
 - Apply PART 12's configured proxy, URL, request-limit, privacy, reporting, contact, analytics, consent, cache, and settings semantics exactly; do not infer alternate fallback behavior.
+- Accept only the seven IDEA.md built-in webhook transports; undeclared transport names are ignored and reported as unknown configuration keys.
+- Enforce the Loki push endpoint path `/loki/api/v1/push`; Server-Timing is emitted only when debug is enabled and `server_timing_in_debug_only` is true, and never in production.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

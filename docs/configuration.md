@@ -1285,7 +1285,7 @@ schedule refreshes.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `metrics.loki.url` | `""` | Loki push URL; empty = no Loki forwarding |
+| `metrics.loki.url` | `""` | Full Loki push URL ending in `/loki/api/v1/push`; empty = no Loki forwarding |
 | `metrics.loki.token.push` | `""` | Bearer token sent to Loki on every push (secret, set by the operator, never generated) |
 | `metrics.loki.token.pull` | `""` | Token that protects `/server/metrics/loki` (secret, generated into `secrets.yml` when unset) |
 | `metrics.loki.enabled` | `false` | Forward logs to Loki; requires a valid `metrics.loki.url` |
@@ -1376,7 +1376,7 @@ schedule refreshes.
 | `web.headers.honor_sec_gpc` | `true` | Treat a `Sec-GPC: 1` request as an opt-out of sale and sharing |
 | `web.headers.honor_dnt` | `false` | DNT is dead in modern browsers — off by default |
 | `web.headers.sec_fetch_validation` | `true` | Reject cross-site state-changing requests on frontend routes only (a CSRF defense layer) |
-| `web.headers.server_timing_in_debug_only` | `true` | never emit Server-Timing in production |
+| `web.headers.server_timing_in_debug_only` | `true` | `true`: emit only in debug mode; `false`: never emit; production always omits it |
 | `web.headers.clear_site_data_on_token_revocation` | `true` | Send cache and storage clearing on token revocation |
 | `web.headers.clear_site_data_on_consent_withdrawal` | `true` | Send `Clear-Site-Data` when consent is withdrawn |
 | `web.headers.clear_site_data_execution_contexts` | `false` | Also reload open SPA tabs on token revocation |
@@ -1509,7 +1509,6 @@ schedule refreshes.
 | `contact.admin.webhooks_pushover` | `""` | Pushover API URL and credentials for admin contact messages |
 | `contact.admin.webhooks_gotify` | `""` | Gotify endpoint for admin contact messages |
 | `contact.admin.webhooks_generic` | `""` | Generic webhook URL for admin contact messages |
-| `contact.admin.webhooks_{name}` | `""` | URL for a registered custom webhook transport; its secret is `contact.admin.webhooks_{name}_secret` |
 | `contact.security.email` | `"security@{fqdn}"` | RFC 2142 standard role mailbox |
 | `contact.security.webhooks_telegram` | `""` | Telegram webhook URL for security contact messages |
 | `contact.security.webhooks_discord` | `""` | Discord webhook URL for security contact messages |
@@ -1518,7 +1517,6 @@ schedule refreshes.
 | `contact.security.webhooks_pushover` | `""` | Pushover API URL and credentials for security contact messages |
 | `contact.security.webhooks_gotify` | `""` | Gotify endpoint for security contact messages |
 | `contact.security.webhooks_generic` | `""` | Generic webhook URL for security contact messages |
-| `contact.security.webhooks_{name}` | `""` | URL for a registered custom webhook transport; its secret is `contact.security.webhooks_{name}_secret` |
 | `contact.abuse.email` | `""` | RFC 2142 standard role mailbox is abuse@{fqdn} — opt in explicitly |
 | `contact.abuse.webhooks_telegram` | `""` | Telegram webhook URL for abuse contact messages |
 | `contact.abuse.webhooks_discord` | `""` | Discord webhook URL for abuse contact messages |
@@ -1527,7 +1525,6 @@ schedule refreshes.
 | `contact.abuse.webhooks_pushover` | `""` | Pushover API URL and credentials for abuse contact messages |
 | `contact.abuse.webhooks_gotify` | `""` | Gotify endpoint for abuse contact messages |
 | `contact.abuse.webhooks_generic` | `""` | Generic webhook URL for abuse contact messages |
-| `contact.abuse.webhooks_{name}` | `""` | URL for a registered custom webhook transport; its secret is `contact.abuse.webhooks_{name}_secret` |
 | `contact.dpo.name` | `""` | Data protection officer name |
 | `contact.dpo.email` | `""` | Data protection officer e-mail |
 | `contact.general.email` | `""` | General contact e-mail; empty = none |
@@ -1538,7 +1535,6 @@ schedule refreshes.
 | `contact.general.webhooks_pushover` | `""` | Pushover API URL and credentials for general contact messages |
 | `contact.general.webhooks_gotify` | `""` | Gotify endpoint for general contact messages |
 | `contact.general.webhooks_generic` | `""` | Generic webhook URL for general contact messages |
-| `contact.general.webhooks_{name}` | `""` | URL for a registered custom webhook transport; its secret is `contact.general.webhooks_{name}_secret` |
 
 #### `scheduler.*`: Scheduler
 
@@ -1847,7 +1843,7 @@ empty an explicit meaning. These are the current keys whose definitions do so:
 | `log.level` | `""` | `debug`, `info`, `warn` or `error`; empty follows the mode |
 | `log.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
 | `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
-| `metrics.loki.url` | `""` | Loki push URL; empty = no Loki forwarding |
+| `metrics.loki.url` | `""` | Full Loki push URL ending in `/loki/api/v1/push`; empty = no Loki forwarding |
 | `ssl.key` | `""` | Manual private-key path (PEM); empty means the key is in the `ssl.cert` file; a key without `ssl.cert` is ignored with ONE warning; a pair that cannot be loaded is ONE warning and auto-detection applies ("Startup Never Fails") |
 | `ssl.letsencrypt.email` | `""` | ACME account e-mail; empty uses `contact.admin.email` |
 | `web.cors` | `"*"` | `*` (default: origin resolution continues), `fqdn`, `remote`, an origin list or a mix; empty = no CORS |

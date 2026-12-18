@@ -69,6 +69,7 @@ repository:        https://github.com/apimgr/ipgaze
 - During maintenance, the JSON health API retains operator guidance; public text and HTML health views show a localized summary, reason, and recovery state without internal paths
 - Integrity-checked self-updates retain the prior binary until the replacement passes local readiness; Windows service installs use an elevated updater to coordinate SCM restarts, while per-user installs stay unelevated and finalize after readiness; a failed startup restores the prior version and alerts the operator
 - Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available; the internal recipient defaults to `webmaster@{fqdn}` when a public FQDN resolves, remains private, and is skipped when no FQDN resolves
+- Contact and operator webhook delivery through the built-in Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic HTTPS transports; IPGaze defines no additional custom webhook transports
 - IPv4/IPv6 allowlists and permanent blocks, with temporary protections against request floods and optional security alerts
 - IP/domain threat intelligence that informs request protection
 - Blocklist health degrades after 72 hours without a successful source update;
@@ -283,11 +284,11 @@ are never masked by country-based content restrictions.
 
 ### JavaScript features
 
-| Feature | User action | Why HTML and CSS cannot do it |
-|---------|-------------|--------------------------------|
-| Homepage lookup command preview | Visitors change the address, output field, or port to update the displayed result and curl command before opening or copying it. | The preview combines multiple live form values and lookup data; HTML and CSS cannot compute and update that output. |
-| GeoIP map tile fallback | Visitors retain the coordinate view when a map tile fails to load. | The browser's resource load/error event identifies tile failure; HTML and CSS cannot react to that event and switch the preview state. |
-| Health refresh countdown | Visitors see the seconds remaining before the health page reloads automatically. | HTML and CSS cannot decrement a displayed value and navigate when its countdown reaches zero. |
+| File | Page or component | Feature | User action | Why HTML and CSS cannot do it |
+|------|------------------|---------|-------------|--------------------------------|
+| `static/js/pages/home.js` | Homepage | Lookup command preview | Visitors change the address, output field, or port to update the displayed result and curl command before opening or copying it. | The preview combines multiple live form values and lookup data; HTML and CSS cannot compute and update that output. |
+| `static/js/pages/home.js` | Homepage | GeoIP map tile fallback | Visitors retain the coordinate view when a map tile fails to load. | The browser's resource load/error event identifies tile failure; HTML and CSS cannot react to that event and switch the preview state. |
+| `static/js/pages/healthz.js` | Health page | Refresh countdown | Visitors see the seconds remaining before the health page reloads automatically. | HTML and CSS cannot decrement a displayed value and navigate when its countdown reaches zero. |
 
 ### Page routes
 
