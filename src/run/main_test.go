@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1188,6 +1189,59 @@ func TestCriticalTaskNotificationSuppressesSchedulerEmailOnlyAfterDelivery(t *te
 				t.Fatalf("consumeCriticalTaskEmail() = %v, want %v", got, test.sent)
 			}
 		})
+	}
+}
+
+func TestScheduledTaskEmailCooldownResetsOnSuccess(t *testing.T) {
+	taskID := "cooldown-test"
+	resetScheduledTaskEmail(taskID)
+	t.Cleanup(func() { resetScheduledTaskEmail(taskID) })
+	calls := 0
+	send := func() bool {
+		calls++
+		return true
+	}
+	if !notifyScheduledTaskEmail(taskID, send) {
+		t.Fatal("first scheduled failure email was suppressed")
+	}
+	if notifyScheduledTaskEmail(taskID, send) {
+		t.Fatal("repeated scheduled failure email bypassed the cooldown")
+	}
+	if calls != 1 {
+		t.Fatalf("send called %d times before reset, want 1", calls)
+	}
+	resetScheduledTaskEmail(taskID)
+	if !notifyScheduledTaskEmail(taskID, send) {
+		t.Fatal("scheduled failure email was suppressed after successful-run reset")
+	}
+	if calls != 2 {
+		t.Fatalf("send called %d times after reset, want 2", calls)
+	}
+}
+
+func TestScheduledTaskEmailCooldownSerializesConcurrentFailures(t *testing.T) {
+	taskID := "concurrent-cooldown-test"
+	resetScheduledTaskEmail(taskID)
+	t.Cleanup(func() { resetScheduledTaskEmail(taskID) })
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	accepted := 0
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			notifyScheduledTaskEmail(taskID, func() bool {
+				mu.Lock()
+				accepted++
+				mu.Unlock()
+				time.Sleep(10 * time.Millisecond)
+				return true
+			})
+		}()
+	}
+	wg.Wait()
+	if accepted != 1 {
+		t.Fatalf("concurrent email sends = %d, want 1", accepted)
 	}
 }
 

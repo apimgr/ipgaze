@@ -211,7 +211,7 @@ func TestBrowserEveryPageLoadsCleanly(t *testing.T) {
 
 func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
 	ctx := newBrowserContext(t)
-	pages := browserPagePathsForTest(t)
+	pages := append(browserPagePathsForTest(t), "/?ip=2001:0db8:85a3:0000:0000:8a2e:0370:7334")
 	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
 		t.Fatalf("setting the isolated debug bearer token: %v", err)
 	}

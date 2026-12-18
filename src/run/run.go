@@ -1487,6 +1487,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		log.Printf("Warning: Failed to initialize scheduler: %v", schedulerErr)
 	} else if sched != nil {
 		// AI.md PART 17/18: notify on any scheduled task failure.
+		sched.OnSuccess = func(task *scheduler.Task) {
+			resetScheduledTaskEmail(task.ID)
+		}
 		sched.OnFailure = func(task *scheduler.Task, taskErr error) {
 			// AI.md PART 17: scheduler_error is suppressed when backup_failed
 			// or ssl_renewal_failed already emailed for this same execution.
@@ -1504,15 +1507,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			if state, ok := sched.Status()[task.ID]; ok && state.NextRun != nil {
 				nextRun = state.NextRun.Format(time.RFC3339)
 			}
-			sendOperatorEmail(cfg, emailMgr, "scheduler_error", map[string]string{
-				"app_name":  projectName,
-				"app_url":   applicationURL(cfg),
-				"fqdn":      applicationFQDN(cfg),
-				"task":      task.Name,
-				"task_name": task.Name,
-				"error":     taskErr.Error(),
-				"next_run":  nextRun,
-				"time":      time.Now().Format(time.RFC3339),
+			notifyScheduledTaskEmail(task.ID, func() bool {
+				return sendOperatorEmail(cfg, emailMgr, "scheduler_error", map[string]string{
+					"app_name":  projectName,
+					"app_url":   applicationURL(cfg),
+					"fqdn":      applicationFQDN(cfg),
+					"task":      task.Name,
+					"task_name": task.Name,
+					"error":     taskErr.Error(),
+					"next_run":  nextRun,
+					"time":      time.Now().Format(time.RFC3339),
+				})
 			})
 		}
 
@@ -1540,6 +1545,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}); err != nil {
 			log.Printf("Warning: Failed to add geoip_update task: %v", err)
 		}
+		sslFailureVars := map[string]string{
+			"app_name":   projectName,
+			"app_url":    applicationURL(cfg),
+			"next_retry": "24h",
+		}
 		if err := sched.AddTask(&scheduler.Task{
 			ID:          "ssl_renewal",
 			Name:        "SSL Certificate Renewal",
@@ -1548,6 +1558,21 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("ssl_renewal", cfg.Scheduler.SSLRenewal),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.SSLRenewal),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.SSLRenewal),
+			OnFailure: func(taskErr error) {
+				if emailMgr == nil || !emailMgr.IsEnabled() || !cfg.Notify.Email.Events.SSLRenewalFailed {
+					return
+				}
+				vars := make(map[string]string, len(sslFailureVars)+1)
+				for key, value := range sslFailureVars {
+					vars[key] = value
+				}
+				vars["error"] = taskErr.Error()
+				notifyCriticalTaskEmail("ssl_renewal", func() bool {
+					return notifyScheduledTaskEmail("ssl_renewal", func() bool {
+						return sendOperatorEmail(cfg, emailMgr, "ssl_renewal_failed", vars)
+					})
+				})
+			},
 			Fn: func() error {
 				domains := getSSLDomains()
 				if len(domains) == 0 {
@@ -1574,24 +1599,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				} else {
 					renewErr = sslMgr.RenewIfExpiring(domains, 30)
 				}
-				if renewErr != nil && emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.SSLRenewalFailed {
+				if renewErr != nil {
 					certificateDomain := domains[0]
 					expiresIn, expiryDate := "unknown", "unknown"
 					if preOK {
 						expiresIn = fmt.Sprintf("%d", int(time.Until(preNotAfter).Hours()/24))
 						expiryDate = preNotAfter.Format("2006-01-02")
 					}
-					notifyCriticalTaskEmail("ssl_renewal", func() bool {
-						return sendOperatorEmail(cfg, emailMgr, "ssl_renewal_failed", map[string]string{
-							"app_name":           projectName,
-							"app_url":            applicationURL(cfg),
-							"certificate_domain": certificateDomain,
-							"error":              renewErr.Error(),
-							"expires_in":         expiresIn,
-							"expiry_date":        expiryDate,
-							"next_retry":         "24h",
-						})
-					})
+					sslFailureVars["certificate_domain"] = certificateDomain
+					sslFailureVars["expires_in"] = expiresIn
+					sslFailureVars["expiry_date"] = expiryDate
 				}
 				// AI.md PART 17: only report an expiry-state notification when the
 				// cert was actually within the renewal threshold this run —
@@ -1881,6 +1898,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("backup_daily", cfg.Scheduler.BackupDaily),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.BackupDaily),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.BackupDaily),
+			OnFailure: func(taskErr error) {
+				currentCfg := config.Get()
+				if currentCfg == nil {
+					currentCfg = cfg
+				}
+				notifyCriticalTaskEmail("backup_daily", func() bool {
+					return notifyScheduledTaskEmail("backup_daily", func() bool {
+						return notifyBackupFailed(currentCfg, emailMgr, projectName, taskErr)
+					})
+				})
+			},
 			Fn: func() error {
 				log.Println("INFO backup started: task=backup_daily")
 				currentCfg := config.Get()
@@ -1914,9 +1942,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						logMgr.WriteAuditEvent("", "backup.failed", "backup", "error", "failure", "", map[string]any{
 							"error": err.Error(),
 						})
-					}
-					if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
-						markCriticalTaskEmail("backup_daily")
 					}
 				}
 				if err := os.MkdirAll(backupDir, backupDirectoryMode(paths.StartedElevated())); err != nil {
@@ -1967,9 +1992,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
 				if len(fulls) > 0 && backupBaseSupportsIncremental(fulls[0].path, currentCfg, dailyLayout) {
 					if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr); err != nil {
-						if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
-							markCriticalTaskEmail("backup_daily")
-						}
 						return fmt.Errorf("backup_daily incremental: %w", err)
 					}
 					if logMgr != nil {
@@ -1987,9 +2009,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, t0, "", snapshotFiles, logMgr); err != nil {
 					if restoreErr := restoreBackupFile(dailyFinalFile, previousDaily, previousDailyExists); restoreErr != nil {
 						log.Printf("scheduler: restore previous daily incremental after full failure: %v", restoreErr)
-					}
-					if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
-						markCriticalTaskEmail("backup_daily")
 					}
 					return fmt.Errorf("backup_daily: %w", err)
 				}
@@ -2013,6 +2032,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("backup_hourly", cfg.Scheduler.BackupHourly),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.BackupHourly),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.BackupHourly),
+			OnFailure: func(taskErr error) {
+				currentCfg := config.Get()
+				if currentCfg == nil {
+					currentCfg = cfg
+				}
+				notifyCriticalTaskEmail("backup_hourly", func() bool {
+					return notifyScheduledTaskEmail("backup_hourly", func() bool {
+						return notifyBackupFailed(currentCfg, emailMgr, projectName, taskErr)
+					})
+				})
+			},
 			Fn: func() error {
 				log.Println("INFO backup started: task=backup_hourly")
 				currentCfg := config.Get()
@@ -2056,9 +2086,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				}
 				backupFile := filepath.Join(backupDir, "ipgaze-hourly.tar.gz")
 				if err := maintenanceBackupAt(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, time.Now().UTC(), fulls[0].path, logMgr); err != nil {
-					if notifyBackupFailed(currentCfg, emailMgr, projectName, err) {
-						markCriticalTaskEmail("backup_hourly")
-					}
 					return fmt.Errorf("backup_hourly: %w", err)
 				}
 				applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
@@ -9450,6 +9477,48 @@ func writeUpdateNotifiedVersion(path, version string) {
 // fires for the same execution, so the OnFailure hook consumes the marker
 // instead of sending a second email.
 var criticalTaskEmails sync.Map
+
+type scheduledTaskEmailState struct {
+	mu       sync.Mutex
+	lastSent time.Time
+}
+
+var scheduledTaskEmailStates = struct {
+	sync.Mutex
+	tasks map[string]*scheduledTaskEmailState
+}{tasks: make(map[string]*scheduledTaskEmailState)}
+
+func scheduledTaskEmailStateFor(taskID string) *scheduledTaskEmailState {
+	scheduledTaskEmailStates.Lock()
+	defer scheduledTaskEmailStates.Unlock()
+	state := scheduledTaskEmailStates.tasks[taskID]
+	if state == nil {
+		state = &scheduledTaskEmailState{}
+		scheduledTaskEmailStates.tasks[taskID] = state
+	}
+	return state
+}
+
+func notifyScheduledTaskEmail(taskID string, send func() bool) bool {
+	state := scheduledTaskEmailStateFor(taskID)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if !state.lastSent.IsZero() && time.Since(state.lastSent) < 24*time.Hour {
+		return false
+	}
+	if !send() {
+		return false
+	}
+	state.lastSent = time.Now()
+	return true
+}
+
+func resetScheduledTaskEmail(taskID string) {
+	state := scheduledTaskEmailStateFor(taskID)
+	state.mu.Lock()
+	state.lastSent = time.Time{}
+	state.mu.Unlock()
+}
 
 // markCriticalTaskEmail flags taskID as having already notified the operator.
 func markCriticalTaskEmail(taskID string) {

@@ -52,6 +52,8 @@ type Task struct {
 	Timezone    string
 	Fn          func() error
 	ManualFn    func() error
+	OnSuccess   func()
+	OnFailure   func(error)
 	Enabled     bool
 	Skippable   bool
 	Timeout     time.Duration
@@ -82,6 +84,7 @@ type Scheduler struct {
 	// direct dependency so the scheduler package stays decoupled from the
 	// notification subsystem (AI.md PART 17/18).
 	OnFailure func(task *Task, err error)
+	OnSuccess func(task *Task)
 }
 
 // SchedulerRunConfig holds scheduler configuration
@@ -935,8 +938,21 @@ func (s *Scheduler) runTask(task *Task) {
 		s.persistNextRun(task.ID, nextRun)
 	}
 
-	if status == TaskStatusFailed && s.OnFailure != nil {
-		s.OnFailure(task, err)
+	switch status {
+	case TaskStatusFailed:
+		if task.OnFailure != nil {
+			task.OnFailure(err)
+		}
+		if s.OnFailure != nil {
+			s.OnFailure(task, err)
+		}
+	case TaskStatusSuccess:
+		if task.OnSuccess != nil {
+			task.OnSuccess()
+		}
+		if s.OnSuccess != nil {
+			s.OnSuccess(task)
+		}
 	}
 }
 
