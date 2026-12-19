@@ -249,6 +249,19 @@ func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
 					  }
 					  const theme = document.documentElement.className.match(/theme-(dark|light|auto)/)?.[1];
 					  if (theme !== '`+theme+`') issues.push('rendered theme is ' + theme + ', want `+theme+`');
+					  const ipRow = document.querySelector('.homepage-current-ip');
+					  const ipValue = ipRow?.querySelector('.homepage-current-ip-value');
+					  const copyButton = ipRow?.querySelector('.copy-btn');
+					  if (window.location.pathname === '/' && window.location.search.startsWith('?ip=') && (!ipRow || !ipValue || !copyButton)) issues.push('homepage IP row, value, or copy control is missing');
+					  if (ipRow && ipValue && copyButton) {
+					    const valueStyle = getComputedStyle(ipValue);
+					    const valueBox = ipValue.getBoundingClientRect();
+					    const buttonBox = copyButton.getBoundingClientRect();
+					    if (getComputedStyle(ipRow).flexWrap !== 'nowrap') issues.push('homepage IP and copy control must stay in one row');
+					    if (valueStyle.whiteSpace !== 'nowrap' || !['auto', 'scroll'].includes(valueStyle.overflowX)) issues.push('homepage IP must use a single-line horizontal scroll box');
+					    if (Math.abs((valueBox.top + valueBox.bottom) / 2 - (buttonBox.top + buttonBox.bottom) / 2) > 1) issues.push('homepage IP and copy control are not aligned on one row');
+					    if (valueBox.left < ipRow.getBoundingClientRect().left - 1 || valueBox.right > ipRow.getBoundingClientRect().right + 1) issues.push('homepage IP scroll box extends beyond its row');
+					  }
 					  for (const element of document.querySelectorAll('body *')) {
 					    if (element.matches('.sr-only, .skip-link:not(:focus)') || element.closest('[hidden], [popover]:not(:popover-open), #graphiql') || element.parentElement?.closest('.table-wrapper, .code-block, .onion-address, .i2p-address, .copy-value')) continue;
 					    const style = getComputedStyle(element);

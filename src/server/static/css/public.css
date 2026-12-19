@@ -1,6 +1,7 @@
 @layer pages {
   .homepage-current-ip {
     justify-content: center;
+    flex-wrap: nowrap;
     max-width: 100%;
     min-width: 0;
   }
@@ -8,6 +9,10 @@
   .homepage-current-ip-value {
     font-size: var(--font-size-4xl);
     min-width: 0;
+  }
+
+  .homepage-current-ip > .copy-btn {
+    flex-shrink: 0;
   }
 
   .homepage-lookup-grid {
