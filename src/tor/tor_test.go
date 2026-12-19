@@ -85,6 +85,30 @@ func TestNewManager_InitialState(t *testing.T) {
 	}
 }
 
+func TestServiceGetInfoTimesOutWhenControlPortStopsResponding(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() { _ = clientConn.Close(); _ = serverConn.Close() })
+
+	serverRead := make(chan struct{})
+	go func() {
+		defer close(serverRead)
+		_, _ = bufio.NewReader(serverConn).ReadString('\n')
+		<-time.After(100 * time.Millisecond)
+	}()
+
+	svc := &service{ctrl: control.NewConn(textproto.NewConn(clientConn)), controlConn: clientConn}
+	started := time.Now()
+	_, err := svc.getInfo(20*time.Millisecond, "version")
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("getInfo error = %v, want a network timeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("getInfo took %s after the deadline", elapsed)
+	}
+	<-serverRead
+}
+
 // ---------------------------------------------------------------------------
 // IsAvailable
 // ---------------------------------------------------------------------------

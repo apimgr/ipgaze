@@ -122,7 +122,8 @@ func (m *EmailManager) PreviewTemplates(vars map[string]string, lang string) ([]
 		for _, validationErr := range ValidateTemplate(template) {
 			errs = append(errs, fmt.Errorf("%s: %w", name, validationErr))
 		}
-		subject, body := template.Render(localizedTemplateVars(name, lang, vars))
+		renderVars := localizedTemplateVars(name, lang, vars)
+		subject, body := template.Render(completeTemplateVars(template, renderVars))
 		previews = append(previews, TemplatePreview{
 			Name: name, Subject: subject, Body: body, Warnings: TemplateWarnings(template),
 		})

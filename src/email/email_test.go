@@ -539,6 +539,9 @@ func TestPreviewTemplatesIncludesAllLocalizedDefaults(t *testing.T) {
 	seen := make(map[string]bool, len(previews))
 	for _, preview := range previews {
 		seen[preview.Name] = true
+		if strings.Contains(preview.Subject+preview.Body, "{") {
+			t.Errorf("template %q rendered an unresolved placeholder: %q", preview.Name, preview.Subject+preview.Body)
+		}
 		if strings.Contains(preview.Subject, "Test Email") && preview.Name != "test" {
 			t.Errorf("template %q got test subject %q", preview.Name, preview.Subject)
 		}
@@ -565,6 +568,24 @@ func TestPreviewTemplatesUsesRequestedLocale(t *testing.T) {
 		}
 	}
 	t.Fatal("startup template preview missing")
+}
+
+func TestSchedulerErrorTemplateRendersNextRunLabel(t *testing.T) {
+	manager := NewEmailManager(SMTPConfig{}, "")
+	_, body, err := manager.RenderLocalizedTemplate("scheduler_error", "en", map[string]string{
+		"app_name": "Example", "app_url": "https://example.test", "fqdn": "example.test",
+		"task": "Tor Health Check", "task_name": "tor_health", "error": "probe timed out",
+		"next_run": "December 19, 2026 at 16:54:12 EST", "time": "December 19, 2026 at 16:44:12 EST",
+	})
+	if err != nil {
+		t.Fatalf("RenderLocalizedTemplate(scheduler_error): %v", err)
+	}
+	if strings.Contains(body, "{label_next_run}") {
+		t.Fatalf("scheduler error email contains an unresolved next-run label: %q", body)
+	}
+	if !strings.Contains(body, "Next run: December 19, 2026 at 16:54:12 EST") {
+		t.Fatalf("scheduler error email omitted its localized next-run label: %q", body)
+	}
 }
 
 // --- Round-trip: LoadTemplate -> Render -> buildMultipartBody ---
@@ -944,7 +965,7 @@ func TestPreviewTemplatesUsesEmbeddedDefaultAfterInvalidOverride(t *testing.T) {
 	}
 	for _, preview := range previews {
 		if preview.Name == "test" {
-			if preview.Subject != "Test email - {app_name}" || !strings.Contains(preview.Body, "This is a test message") {
+			if preview.Subject != "Test email - n/a" || !strings.Contains(preview.Body, "This is a test message") {
 				t.Fatalf("invalid override was not replaced by embedded default: %#v", preview)
 			}
 			return

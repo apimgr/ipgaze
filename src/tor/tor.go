@@ -167,6 +167,8 @@ func ApplyOutboundTransport(client *http.Client) error {
 type service struct {
 	cmd            *managedTorProcess
 	ctrl           *control.Conn
+	controlConn    net.Conn
+	controlMu      sync.Mutex
 	onionAddress   string
 	torBackendPort int
 	// backendLn is the dedicated PROXY-protocol loopback listener the
@@ -176,6 +178,27 @@ type service struct {
 	// via TorManager.ServeBackend.
 	backendSrv *http.Server
 	dialer     proxy.ContextDialer
+}
+
+const torControlRequestTimeout = 5 * time.Second
+
+func (s *service) getInfo(timeout time.Duration, keys ...string) ([]*control.KeyVal, error) {
+	if s == nil || s.ctrl == nil || s.controlConn == nil {
+		return nil, errors.New("tor control connection unavailable")
+	}
+	if timeout <= 0 {
+		timeout = torControlRequestTimeout
+	}
+	s.controlMu.Lock()
+	defer s.controlMu.Unlock()
+	if err := s.controlConn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, fmt.Errorf("set tor control deadline: %w", err)
+	}
+	values, requestErr := s.ctrl.GetInfo(keys...)
+	if err := s.controlConn.SetDeadline(time.Time{}); err != nil && requestErr == nil {
+		requestErr = fmt.Errorf("clear tor control deadline: %w", err)
+	}
+	return values, requestErr
 }
 
 // TorManager manages the Tor hidden service via github.com/cretz/bine,
@@ -597,7 +620,14 @@ func (m *TorManager) Stop() error {
 		if m.outboundTransport != nil {
 			m.outboundTransport.CloseIdleConnections()
 		}
+		m.svc.controlMu.Lock()
+		if m.svc.controlConn != nil {
+			if deadlineErr := m.svc.controlConn.SetDeadline(time.Now().Add(torControlRequestTimeout)); deadlineErr != nil {
+				log.Printf("WARN: failed to bound Tor control shutdown: %v", deadlineErr)
+			}
+		}
 		err = stopTor(m.svc.cmd, m.svc.ctrl)
+		m.svc.controlMu.Unlock()
 		m.svc = nil
 		m.running = false
 		metrics.TorRunning.Set(0)
@@ -649,7 +679,7 @@ func (m *TorManager) HealthCheck() error {
 	if err := svc.cmd.exitError(); err != nil {
 		return m.recordHealthFailure(svc, fmt.Errorf("tor process exited: %w", err))
 	}
-	if _, err := svc.ctrl.GetInfo("version"); err != nil {
+	if _, err := svc.getInfo(torControlRequestTimeout, "version"); err != nil {
 		return m.recordHealthFailure(svc, fmt.Errorf("tor control probe failed: %w", err))
 	}
 	m.mu.Lock()
@@ -854,7 +884,7 @@ func (m *TorManager) GetControlStatus() ControlStatus {
 		status.PID = svc.cmd.cmd.Process.Pid
 	}
 	if svc.ctrl != nil {
-		if values, err := svc.ctrl.GetInfo("version"); err == nil {
+		if values, err := svc.getInfo(torControlRequestTimeout, "version"); err == nil {
 			for _, value := range values {
 				if value.Key == "version" {
 					status.Version = value.Val
@@ -1233,6 +1263,7 @@ func (m *TorManager) startDedicatedAttempt(ctx context.Context, cookieRetryUsed 
 	svc := &service{
 		cmd:            child,
 		ctrl:           ctrl,
+		controlConn:    controlConn,
 		onionAddress:   onionAddress,
 		torBackendPort: torBackendPort,
 		backendLn:      backendLn,

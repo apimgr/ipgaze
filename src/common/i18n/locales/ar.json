@@ -1730,6 +1730,7 @@
       "label_new_expiry": "تاريخ الانتهاء الجديد:",
       "label_days_until_expiry": "الأيام حتى الانتهاء:",
       "label_next_retry": "المحاولة التالية:",
+      "label_next_run": "التشغيل التالي:",
       "label_current_version": "الإصدار الحالي:",
       "label_new_version": "الإصدار الجديد:",
       "label_channel": "القناة:",

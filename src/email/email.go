@@ -652,7 +652,7 @@ func (m *EmailManager) SendTemplate(templateName string, to []string, vars map[s
 		return fmt.Errorf("email: %w", err)
 	}
 
-	subject, body := tmpl.Render(m.templateVars(vars))
+	subject, body := tmpl.Render(completeTemplateVars(tmpl, m.templateVars(vars)))
 	return m.SendDirect(&Message{
 		To:      to,
 		Subject: subject,
@@ -675,7 +675,8 @@ func (m *EmailManager) RenderLocalizedTemplate(templateName, lang string, vars m
 		return "", "", errors.Join(validationErrs...)
 	}
 	prepared := m.templateVars(vars)
-	subject, body := template.Render(localizedTemplateVars(templateName, lang, prepared))
+	renderVars := localizedTemplateVars(templateName, lang, prepared)
+	subject, body := template.Render(completeTemplateVars(template, renderVars))
 	return subject, body, nil
 }
 
@@ -726,10 +727,13 @@ func expandLocalizedVars(s string, vars map[string]string) string {
 	if !strings.Contains(s, "{") {
 		return s
 	}
-	for k, v := range vars {
-		s = strings.ReplaceAll(s, "{"+k+"}", v)
-	}
-	return s
+	return emailVariablePattern.ReplaceAllStringFunc(s, func(placeholder string) string {
+		name := strings.TrimSuffix(strings.TrimPrefix(placeholder, "{"), "}")
+		if value, ok := vars[name]; ok && value != "" {
+			return value
+		}
+		return "n/a"
+	})
 }
 
 // SendLocalizedTemplate renders templateName in lang, resolving every
@@ -737,6 +741,24 @@ func expandLocalizedVars(s string, vars map[string]string) string {
 // namespaces before falling through to the caller's data vars.
 func (m *EmailManager) SendLocalizedTemplate(templateName, lang string, to []string, vars map[string]string) error {
 	return m.SendTemplate(templateName, to, localizedTemplateVars(templateName, lang, m.templateVars(vars)))
+}
+
+func completeTemplateVars(template *Template, vars map[string]string) map[string]string {
+	complete := make(map[string]string, len(vars))
+	for key, value := range vars {
+		complete[key] = value
+	}
+	if template == nil {
+		return complete
+	}
+	for _, part := range []string{template.Subject, template.Body} {
+		for _, match := range emailVariablePattern.FindAllStringSubmatch(part, -1) {
+			if value, ok := complete[match[1]]; !ok || value == "" {
+				complete[match[1]] = "n/a"
+			}
+		}
+	}
+	return complete
 }
 
 func localizedTemplateVars(templateName, lang string, vars map[string]string) map[string]string {

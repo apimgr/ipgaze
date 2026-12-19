@@ -1688,6 +1688,7 @@
       "label_new_expiry": "Nuova scadenza:",
       "label_days_until_expiry": "Giorni alla scadenza:",
       "label_next_retry": "Prossimo tentativo:",
+      "label_next_run": "Prossima esecuzione:",
       "label_current_version": "Versione attuale:",
       "label_new_version": "Nuova versione:",
       "label_channel": "Canale:",

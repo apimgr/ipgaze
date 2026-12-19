@@ -2116,8 +2116,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if schedulerServerAlreadyRunning {
 					return checkSchedulerFeatureHealth(*port, cfg, "tor")
 				}
-				_ = torMgr.HealthCheck()
-				return nil
+				return torMgr.HealthCheck()
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add tor_health task: %v", err)

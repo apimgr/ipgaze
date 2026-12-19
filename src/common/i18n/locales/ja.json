@@ -1658,6 +1658,7 @@
       "label_new_expiry": "新しい有効期限:",
       "label_days_until_expiry": "期限までの日数:",
       "label_next_retry": "次回の再試行:",
+      "label_next_run": "次回実行:",
       "label_current_version": "現在のバージョン:",
       "label_new_version": "新しいバージョン:",
       "label_channel": "チャンネル:",

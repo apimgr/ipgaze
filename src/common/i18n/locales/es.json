@@ -1673,6 +1673,7 @@
       "label_new_expiry": "Nueva fecha de caducidad:",
       "label_days_until_expiry": "Días hasta la caducidad:",
       "label_next_retry": "Próximo intento:",
+      "label_next_run": "Próxima ejecución:",
       "label_current_version": "Versión actual:",
       "label_new_version": "Versión nueva:",
       "label_channel": "Canal:",

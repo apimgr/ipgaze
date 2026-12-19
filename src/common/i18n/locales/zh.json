@@ -1658,6 +1658,7 @@
       "label_new_expiry": "新的过期时间：",
       "label_days_until_expiry": "距过期天数：",
       "label_next_retry": "下次重试：",
+      "label_next_run": "下次运行：",
       "label_current_version": "当前版本：",
       "label_new_version": "新版本：",
       "label_channel": "渠道：",
