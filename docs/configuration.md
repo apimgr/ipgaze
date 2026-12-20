@@ -782,7 +782,7 @@ open for the full 24-hour hold while continuing to receive staggered health
 requests at intervals shorter than half that timeout. Both modes run in a
 dedicated Docker toolchain container
 with a 32 GiB memory limit, 16 CPUs, a one-million file-descriptor limit, and a
-bounded command timeout. The host must permit at least 1,000,000 open file
+bounded command timeout. The local machine must permit at least 1,000,000 open file
 descriptors and have enough memory for the process and its socket buffers.
 `IPGAZE_PERF_CONNECTIONS`, `IPGAZE_PERF_IDLE_TIMEOUT`, `IPGAZE_PERF_HOLD`,
 `IPGAZE_PERF_SOAK_HOLD`, `IPGAZE_PERF_SOAK_IDLE_TIMEOUT`,
