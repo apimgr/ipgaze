@@ -14,21 +14,14 @@ variables:
   PROJECT_NAME: ipgaze
   PROJECT_ORG: apimgr
   INTERNAL_NAME: ipgaze
-  TMPDIR: .ci-tmp
-  PROJECT_TMP_DIR: .ci-tmp/apimgr/ipgaze
-  GO_CACHE: .ci-tmp/apimgr/ipgaze/go/mod
-  GO_BUILD: .ci-tmp/apimgr/ipgaze/go/build
   SCAN_IMAGE: local/ipgaze-ci:$CI_COMMIT_SHA
 
 default:
   tags:
     - docker-shell
-
-cache:
-  key: "$CI_PROJECT_NAME-go"
-  paths:
-    - .ci-tmp/apimgr/ipgaze/go/mod/
-    - .ci-tmp/apimgr/ipgaze/go/build/
+  before_script:
+    - export PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/apimgr/ipgaze"
+    - export GO_CACHE="$PROJECT_TMP_DIR/go/mod" GO_BUILD="$PROJECT_TMP_DIR/go/build"
 
 workflow:
   rules:
@@ -62,7 +55,7 @@ build:
         fi
       }
       trap cleanup EXIT
-      export GOMODCACHE="$CI_PROJECT_DIR/$GO_CACHE" GOCACHE="$CI_PROJECT_DIR/$GO_BUILD"
+      export GOMODCACHE="$GO_CACHE" GOCACHE="$GO_BUILD"
       bash scripts/check-api-snapshots.sh
       go build -buildvcs=false -trimpath -o "$PROJECT_TMP_DIR/go/bin/ipgaze" ./src
       if [ -d src/client ]; then
@@ -73,7 +66,7 @@ lint:
   image: casjaysdev/go:latest
   script:
     - mkdir -p "$GO_CACHE" "$GO_BUILD"
-    - export GOMODCACHE="$CI_PROJECT_DIR/$GO_CACHE" GOCACHE="$CI_PROJECT_DIR/$GO_BUILD"
+    - export GOMODCACHE="$GO_CACHE" GOCACHE="$GO_BUILD"
     - shellcheck tests/*.sh
     - shfmt -d -i 2 -ci tests/*.sh
     - go vet ./...
@@ -92,7 +85,7 @@ test:
         fi
       }
       trap cleanup EXIT
-    - export GOMODCACHE="$CI_PROJECT_DIR/$GO_CACHE" GOCACHE="$CI_PROJECT_DIR/$GO_BUILD" TMPDIR="$CI_PROJECT_DIR/$COVDIR"
+    - export GOMODCACHE="$GO_CACHE" GOCACHE="$GO_BUILD" TMPDIR="$COVDIR"
     - mkdir -p "$TMPDIR/data"
     - bash scripts/check-api-snapshots.sh
     - go test -cover ./... -args -test.gocoverdir="$TMPDIR/data"
@@ -108,7 +101,7 @@ license-check:
   image: casjaysdev/go:latest
   script:
     - mkdir -p "$GO_CACHE" "$GO_BUILD"
-    - export GOMODCACHE="$CI_PROJECT_DIR/$GO_CACHE" GOCACHE="$CI_PROJECT_DIR/$GO_BUILD"
+    - export GOMODCACHE="$GO_CACHE" GOCACHE="$GO_BUILD"
     - ./scripts/verify-licenses.sh
 secret-scan:
   stage: security
@@ -161,34 +154,16 @@ vuln-scan:
   image: casjaysdev/go:latest
   script:
     - mkdir -p "$GO_CACHE" "$GO_BUILD"
-    - export GOMEMLIMIT=4GiB GOMODCACHE="$CI_PROJECT_DIR/$GO_CACHE" GOCACHE="$CI_PROJECT_DIR/$GO_BUILD"
+    - export GOMEMLIMIT=4GiB GOMODCACHE="$GO_CACHE" GOCACHE="$GO_BUILD"
     - govulncheck ./...
   rules:
     - exists:
         - go.sum
 
-image-build:
+image-scan:
   stage: security
   script:
     - docker build --pull -t "$SCAN_IMAGE" -f docker/Dockerfile .
-    - mkdir -p "$PROJECT_TMP_DIR/runs"
-    - docker save --output "$PROJECT_TMP_DIR/runs/scan-image.tar" "$SCAN_IMAGE"
-  artifacts:
-    paths:
-      - .ci-tmp/apimgr/ipgaze/runs/scan-image.tar
-    expire_in: 1 hour
-  after_script:
-    - docker image rm "$SCAN_IMAGE" >/dev/null 2>&1 || true
-  rules:
-    - exists:
-        - docker/Dockerfile
-    - when: never
-
-image-scan:
-  stage: security
-  needs: [image-build]
-  script:
-    - docker load --input "$PROJECT_TMP_DIR/runs/scan-image.tar"
     - tests/image.sh "$SCAN_IMAGE"
     - docker run --rm --name "ipgaze-trivy-${CI_PIPELINE_ID}" -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e image --exit-code 1 --severity CRITICAL,HIGH "$SCAN_IMAGE"
   after_script:

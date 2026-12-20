@@ -591,8 +591,106 @@ func TestEnsureSchemaMigratesLegacyAppSecretRotationRows(t *testing.T) {
 	if err := rows.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(columns) != 3 || !columns["name"] || !columns["value"] || !columns["updated_at"] {
-		t.Errorf("canonical app_secrets columns = %#v", columns)
+	for _, name := range []string{"name", "value", "updated_at", "previous_value", "previous_until", "rotated_at"} {
+		if !columns[name] {
+			t.Errorf("legacy app_secrets column %q was not preserved: %#v", name, columns)
+		}
+	}
+}
+
+func TestEnsureSchemaMigratesPreviousReleaseShapeInFourPhases(t *testing.T) {
+	store := openMemDB(t)
+	legacy := []string{
+		`CREATE TABLE rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 1, window_start INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE scheduler_tasks (task_id TEXT PRIMARY KEY, task_name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, schedule TEXT NOT NULL)`,
+		`CREATE TABLE scheduler_history (id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, ran_at INTEGER NOT NULL, status TEXT NOT NULL)`,
+		`CREATE TABLE api_tokens (id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, token_prefix TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+		`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, credit_preference TEXT NOT NULL DEFAULT 'no', created_at TEXT)`,
+		`CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, previous_value TEXT, previous_until INTEGER, created_at INTEGER, rotated_at INTEGER)`,
+	}
+	for _, statement := range legacy {
+		if _, err := store.Exec(statement); err != nil {
+			t.Fatalf("create previous-release shape: %v", err)
+		}
+	}
+	if _, err := store.Exec(`INSERT INTO scheduler_tasks(task_id,task_name,schedule) VALUES('legacy-task','Legacy task','@every 1h'); INSERT INTO scheduler_history(task_id,ran_at,status) VALUES('legacy-task',123,'success'); INSERT INTO app_secrets(name,value,previous_value,previous_until,rotated_at) VALUES('installation_secret','current','previous',1790000000,1780000000)`); err != nil {
+		t.Fatalf("seed previous-release rows: %v", err)
+	}
+	for run := 1; run <= 2; run++ {
+		if err := EnsureSchema(store); err != nil {
+			t.Fatalf("EnsureSchema run %d: %v", run, err)
+		}
+	}
+	canonical := map[string][]string{
+		"rate_limits":       {"key", "count", "prev_count", "window_start", "updated_at"},
+		"scheduler_tasks":   {"id", "name", "enabled", "schedule", "last_run", "next_run", "last_status", "last_error", "run_count", "fail_count", "locked_by", "locked_at"},
+		"scheduler_history": {"id", "task_id", "started_at", "finished_at", "status", "error", "duration_ms"},
+		"api_tokens":        {"id", "owner_id", "kind", "name", "scope", "token_hash", "token_prefix", "token_last4", "token_enc", "created_at", "rotated_at", "expires_at", "last_used_at", "revoked_at", "revoked_reason", "public_id"},
+		"security_reports":  {"tracking_id", "id_window", "security_id", "severity", "component", "status", "body_enc", "body_alg", "contact_enc", "researcher_language", "credit_pref", "credit_name", "researcher_comment", "disclosure_date", "cve_requested", "cve_id", "token_hash", "token_last_used", "created_at", "updated_at", "closed_at"},
+		"app_secrets":       {"name", "value", "updated_at"},
+	}
+	for table, want := range canonical {
+		rows, err := store.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)
+		if err != nil {
+			t.Fatalf("inspect %s: %v", table, err)
+		}
+		columns := make(map[string]bool)
+		for rows.Next() {
+			var cid, notNull, primary int
+			var name, kind string
+			var defaultValue any
+			if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
+				_ = rows.Close()
+				t.Fatalf("scan %s columns: %v", table, err)
+			}
+			columns[name] = true
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatalf("close %s columns: %v", table, err)
+		}
+		for _, name := range want {
+			if !columns[name] {
+				t.Errorf("canonical column %s.%s missing after two runs", table, name)
+			}
+		}
+	}
+	for _, statement := range append(append([]string{}, createStatements...), schemaUpdates...) {
+		if !isCreateIndexStatement(statement) {
+			continue
+		}
+		fields := strings.Fields(statement)
+		indexName := ""
+		for _, field := range fields {
+			if strings.HasPrefix(field, "idx_") {
+				indexName = field
+				break
+			}
+		}
+		if indexName == "" {
+			t.Fatalf("could not find canonical index name in %q", statement)
+		}
+		var count int
+		if err := store.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, indexName).Scan(&count); err != nil {
+			t.Fatalf("check index %s: %v", indexName, err)
+		}
+		if count != 1 {
+			t.Errorf("canonical index %q missing after two runs", indexName)
+		}
+	}
+	var publicIDIndex int
+	if err := store.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_api_tokens_public_id'`).Scan(&publicIDIndex); err != nil {
+		t.Fatalf("check legacy token public ID index: %v", err)
+	}
+	if publicIDIndex != 1 {
+		t.Fatal("legacy token public ID index missing after two runs")
+	}
+	var taskName string
+	if err := store.QueryRow(`SELECT name FROM scheduler_tasks WHERE id='legacy-task'`).Scan(&taskName); err != nil || taskName != "Legacy task" {
+		t.Fatalf("scheduler row after migration = %q, %v", taskName, err)
+	}
+	var previous string
+	if err := store.QueryRow(`SELECT value FROM app_secrets WHERE name='installation_secret_previous'`).Scan(&previous); err != nil || previous != "previous" {
+		t.Fatalf("rotated secret after migration = %q, %v", previous, err)
 	}
 }
 

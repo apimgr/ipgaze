@@ -66,6 +66,15 @@ Environment overrides:
   IPGAZE_E2E_BROWSER_IMAGE  Chromium image (default ${IPGAZE_E2E_BROWSER_IMAGE})
   IPGAZE_E2E_TIMEOUT        go test timeout (default ${IPGAZE_E2E_TIMEOUT})
   IPGAZE_E2E_CONTAINER_TIMEOUT  Docker run ceiling in seconds (default ${IPGAZE_E2E_CONTAINER_TIMEOUT})
+  IPGAZE_E2E_BINARY         Server binary path (default temporary build)
+  IPGAZE_E2E_SKIP_BUILD     Reuse the binary when true (default false)
+  IPGAZE_E2E_VERBOSE        Pass -v to go test (default true)
+  IPGAZE_E2E_RUN            Go test name regex (default all tests)
+  IPGAZE_E2E_MEMORY         Memory limit (default 4g)
+  IPGAZE_E2E_CPUS           CPU limit (default 2)
+  IPGAZE_E2E_CPU_SHARES     CPU shares (default 256)
+  IPGAZE_E2E_GO_CACHE       Go module cache path (default project temp)
+  IPGAZE_E2E_GO_BUILD       Go build cache path (default project temp)
 EOF
 }
 
@@ -94,7 +103,7 @@ __cleanup() {
   exit "$status"
 }
 
-# __wait_for_port polls a TCP port on the host until it accepts a connection.
+# __wait_for_port polls a local TCP port until it accepts a connection.
 __wait_for_port() {
   local port="$1" attempt=0
   while [ "$attempt" -lt 60 ]; do
@@ -134,7 +143,7 @@ __build() {
 
 # __start_browser launches the Chromium sidecar and waits for its DevTools
 # endpoint to answer before any test opens a tab. The port is published on
-# loopback purely so this script can probe readiness from the host. The image
+# loopback purely so this script can probe readiness from the local machine. The image
 # is started with its own default command on purpose: its entrypoint runs
 # Chromium on 9223 behind a socat proxy on 9222, and overriding the port flags
 # breaks that proxy.
@@ -152,7 +161,7 @@ __start_browser() {
   [ -n "$IPGAZE_E2E_BROWSER_HOST_PORT" ] || __die "Chromium sidecar published no DevTools port"
 
   if __wait_for_port "$IPGAZE_E2E_BROWSER_HOST_PORT"; then
-    __log "Chromium DevTools endpoint is up on host port ${IPGAZE_E2E_BROWSER_HOST_PORT}"
+    __log "Chromium DevTools endpoint is up on local port ${IPGAZE_E2E_BROWSER_HOST_PORT}"
     return 0
   fi
   __die "Chromium sidecar never opened its DevTools port"

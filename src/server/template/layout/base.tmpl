@@ -5,7 +5,7 @@
   <a href="#main-content" class="skip-link">{{t .Lang "accessibility.skip_to_content"}}</a>
   <a href="#navigation" class="skip-link">{{t .Lang "nav.skip_to_navigation"}}</a>
   {{template "announcement_banner" .}}
-  <div class="banner-dock">{{if ne .RequestPath "/server/preferences"}}{{template "consent_banner" .}}{{end}}</div>
+  <div id="banner-dock" class="banner-dock" data-update-available="{{t .Lang "pwa.update_available"}}" data-update-now="{{t .Lang "pwa.update_now"}}" data-update-later="{{t .Lang "pwa.update_later"}}">{{if ne .RequestPath "/server/preferences"}}{{template "consent_banner" .}}{{end}}</div>
   {{template "layout" .}}
   {{if javascriptEnabled}}
   {{template "toast_region" .}}

@@ -720,61 +720,78 @@ function formatCoordinates(lat, lon) {
 // PWA: SW update notification with dedicated banner (not just a toast)
 // ============================================================================
 
-function showUpdateNotification(worker, registration) {
-  let banner = document.getElementById('sw-update-banner');
-  if (banner) { return; }
-  banner = document.createElement('div');
-  banner.id = 'sw-update-banner';
-  banner.className = 'site-banner site-banner-info';
-  banner.setAttribute('role', 'status');
-  const bIcon = document.createElement('span');
-  bIcon.className = 'site-banner-icon';
-  bIcon.setAttribute('aria-hidden', 'true');
-  bIcon.textContent = '🔄';
-  const bText = document.createElement('span');
-  bText.className = 'site-banner-text';
-  bText.textContent = i18nStr('i18nUpdateAvailable', 'A new version is available.');
-  const bNow = document.createElement('button');
-  bNow.className = 'btn btn-primary site-banner-action';
-  bNow.id = 'sw-update-now';
-  bNow.textContent = i18nStr('i18nUpdateNow', 'Update Now');
-  const bLater = document.createElement('button');
-  bLater.className = 'btn site-banner-action';
-  bLater.id = 'sw-update-later';
-  bLater.textContent = i18nStr('i18nUpdateLater', 'Later');
-  banner.appendChild(bIcon);
-  banner.appendChild(bText);
-  banner.appendChild(bNow);
-  banner.appendChild(bLater);
-  const dock = document.querySelector('.banner-dock');
-  if (!dock) { return; }
-  dock.appendChild(banner);
-  bNow.addEventListener('click', function() {
-    applyServiceWorkerUpdate(worker, registration);
-  });
-  bLater.addEventListener('click', function() {
-    banner.remove();
-  });
+function isInstalledApp() {
+  return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 }
 
-let serviceWorkerUpdateAccepted = false;
-let serviceWorkerReloadStarted = false;
+function showUpdateNotification(registration) {
+  if (!isInstalledApp()) {
+    if (registration.waiting) { registration.waiting.postMessage({ type: 'SKIP_WAITING' }); }
+    return;
+  }
+  const dock = document.getElementById('banner-dock');
+  if (!dock || dock.querySelector('[data-update-banner]')) { return; }
+  const banner = document.createElement('div');
+  banner.className = 'site-banner site-banner-info';
+  banner.setAttribute('data-update-banner', '');
+  const label = document.createElement('span');
+  label.className = 'site-banner-text';
+  label.textContent = dock.dataset.updateAvailable;
+  const updateButton = document.createElement('button');
+  updateButton.type = 'button';
+  updateButton.className = 'btn btn-primary btn-sm';
+  updateButton.textContent = dock.dataset.updateNow;
+  updateButton.addEventListener('click', updateApp);
+  const laterButton = document.createElement('button');
+  laterButton.type = 'button';
+  laterButton.className = 'btn btn-secondary btn-sm';
+  laterButton.textContent = dock.dataset.updateLater;
+  laterButton.addEventListener('click', function() { banner.remove(); });
+  banner.append(label, updateButton, laterButton);
+  dock.appendChild(banner);
+}
 
-function reloadForServiceWorkerUpdate() {
-  if (serviceWorkerReloadStarted) { return; }
-  serviceWorkerReloadStarted = true;
+let updateAccepted = false;
+let reloading = false;
+
+function reloadOnce() {
+  if (reloading) { return; }
+  reloading = true;
   window.location.reload();
 }
 
-function applyServiceWorkerUpdate(worker, registration) {
-  serviceWorkerUpdateAccepted = true;
-  const waitingWorker = registration.waiting || worker;
-  if (!waitingWorker || waitingWorker.state === 'activated') {
-    reloadForServiceWorkerUpdate();
+function updateApp() {
+  updateAccepted = true;
+  navigator.serviceWorker.ready.then(function(registration) {
+    if (registration.waiting) {
+      registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      window.setTimeout(reloadOnce, 5000);
+    } else {
+      reloadOnce();
+    }
+  });
+}
+
+async function removeServiceWorkers() {
+  try {
+    const basePath = document.documentElement.dataset.baseurlPath || '';
+    const scope = !basePath || basePath === '/' ? '/' : basePath + '/';
+    const scopeURL = new URL(scope, window.location.origin).href;
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(registrations.filter(function(registration) {
+      return registration.scope === scopeURL;
+    }).map(function(registration) {
+      return registration.unregister();
+    }));
+    const names = await caches.keys();
+    await Promise.all(names.filter(function(name) {
+      return name.startsWith('ipgaze-');
+    }).map(function(name) {
+      return caches.delete(name);
+    }));
+  } catch (error) {
     return;
   }
-  waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-  window.setTimeout(reloadForServiceWorkerUpdate, 5000);
 }
 
 // ============================================================================
@@ -808,28 +825,44 @@ if ('serviceWorker' in navigator) {
   // Register once, before update acceptance can occur. A controller change
   // reloads only after the user accepts the update and only once.
   navigator.serviceWorker.addEventListener('controllerchange', function() {
-    if (serviceWorkerUpdateAccepted) {
-      reloadForServiceWorkerUpdate();
+    if (updateAccepted) {
+      reloadOnce();
     }
   });
 
   window.addEventListener('load', function() {
     const basePath = document.documentElement.dataset.baseurlPath || '';
     const scope = !basePath || basePath === '/' ? '/' : basePath + '/';
-    navigator.serviceWorker.register(appURL('/sw.js'), { scope: scope }).then(function(reg) {
+    const workerRequired = document.querySelector('meta[name="service-worker"][content="required"]') !== null;
+    if (!isInstalledApp() && !workerRequired) {
+      removeServiceWorkers();
+      return;
+    }
+    navigator.serviceWorker.register(appURL('/sw.js'), {
+      scope: scope,
+      updateViaCache: 'none'
+    }).then(function(reg) {
       if (reg.waiting && navigator.serviceWorker.controller) {
-        showUpdateNotification(reg.waiting, reg);
+        updateApp();
       }
+      var checkForUpdate = function() {
+        reg.update().catch(function() {});
+      };
+      checkForUpdate();
+      document.addEventListener('visibilitychange', function() {
+        if (document.visibilityState === 'visible') { checkForUpdate(); }
+      });
+      window.addEventListener('online', checkForUpdate);
       reg.addEventListener('updatefound', function() {
         const w = reg.installing;
         if (!w) { return; }
         w.addEventListener('statechange', function() {
           if (w.state === 'installed' && navigator.serviceWorker.controller) {
-            showUpdateNotification(w, reg);
+            showUpdateNotification(reg);
           }
         });
       });
-      setInterval(function() { reg.update(); }, 3600000);
+      setInterval(checkForUpdate, 60 * 60 * 1000);
     }).catch(function(err) {
       console.warn('Service worker registration failed:', err);
     });

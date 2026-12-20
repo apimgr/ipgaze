@@ -79,7 +79,7 @@ BIN_DIR="$TEST_TEMP/bin"
 GO_CACHE="${GO_CACHE:-$PROJECT_TMP_DIR/go/mod}"
 GO_BUILD="${GO_BUILD:-$PROJECT_TMP_DIR/go/build}"
 
-echo "Building host-platform server and client in casjaysdev/go:latest..."
+echo "Building local-platform server and client in casjaysdev/go:latest..."
 mkdir -p "$BIN_DIR" "$GO_CACHE" "$GO_BUILD"
 DOCKER_BUILD_CONTAINER="${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 # shellcheck disable=SC2016

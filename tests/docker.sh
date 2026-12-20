@@ -73,7 +73,7 @@ DOCKER_TEST_BIN_ABS="$DOCKER_TEST_BIN_DIR"
 DOCKER_TEST_CONTAINER="${DOCKER_TEST_PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
 mkdir -p "$DOCKER_TEST_GO_CACHE" "$DOCKER_TEST_GO_BUILD" "$DOCKER_TEST_BIN_DIR"
-echo "Building host-platform server and client in casjaysdev/go:latest..."
+echo "Building local-platform server and client in casjaysdev/go:latest..."
 # The single-quoted script runs inside the toolchain container.
 # shellcheck disable=SC2016
 timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm --no-healthcheck \

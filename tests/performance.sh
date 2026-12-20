@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611302220-git
+##@Version           :  202612191900-git
 # @@Author           :  apimgr
 # @@Contact          :  apimgr@casjay.pro
 # @@License          :  WTFPL
@@ -10,117 +10,97 @@
 # @@Created          :  Monday, November 30, 2026 21:45 EST
 # @@File             :  tests/performance.sh
 # @@Description      :  Run an explicitly selected connection-capacity acceptance check.
-# @@Changelog        :  Add explicit performance script in place of extra Makefile targets.
+# @@Changelog        :  Use a separate external production server and generator.
 # @@TODO             :  none
-# @@Other            :  Capacity and 24-hour soak runs are never routine gates.
+# @@Other            :  Acceptance and 24-hour soak runs are never routine gates.
 # @@Resource         :  AI.md PART 1, PART 25, PART 28
 # @@Terminal App     :  no
 # @@sudo/root        :  no
 # @@Template         :  shell/bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
-# - - - - - - - - - - - - - - - - - - - - - - - - -
 set -eo pipefail
 
-VERSION="202611302220-git"
-
+VERSION="202612191900-git"
 IPGAZE_PERF_ROOT="$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd)"
 IPGAZE_PERF_NAME="$(sed -n 's/^project_name:[[:space:]]*//p' "$IPGAZE_PERF_ROOT/IDEA.md" | head -n1)"
 IPGAZE_PERF_ORG="$(sed -n 's/^project_org:[[:space:]]*//p' "$IPGAZE_PERF_ROOT/IDEA.md" | head -n1)"
 IPGAZE_PERF_INTERNAL="$(sed -n 's/^internal_name:[[:space:]]*//p' "$IPGAZE_PERF_ROOT/IDEA.md" | head -n1)"
-IPGAZE_PERF_TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
-IPGAZE_PERF_PROJECT_TMP="${PROJECT_TMP_DIR:-$IPGAZE_PERF_TMP_ROOT/$IPGAZE_PERF_ORG/$IPGAZE_PERF_INTERNAL}"
-IPGAZE_PERF_GO_CACHE="${GO_CACHE:-$IPGAZE_PERF_PROJECT_TMP/go/mod}"
-IPGAZE_PERF_GO_BUILD="${GO_BUILD:-$IPGAZE_PERF_PROJECT_TMP/go/build}"
+IPGAZE_PERF_PROJECT_TMP="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/$IPGAZE_PERF_ORG/$IPGAZE_PERF_INTERNAL}"
 IPGAZE_PERF_CONNECTIONS="${IPGAZE_PERF_CONNECTIONS:-500000}"
-IPGAZE_PERF_MEMORY="${IPGAZE_PERF_MEMORY:-32g}"
-IPGAZE_PERF_CPUS="${IPGAZE_PERF_CPUS:-16}"
-IPGAZE_PERF_CPU_SHARES="${IPGAZE_PERF_CPU_SHARES:-512}"
-IPGAZE_PERF_CONTAINER=""
-IPGAZE_PERF_RUN_ID=""
+IPGAZE_PERF_SERVER_ADDRESS="${IPGAZE_PERF_SERVER_ADDRESS:-}"
+IPGAZE_PERF_SERVER_SSH="${IPGAZE_PERF_SERVER_SSH:-}"
+IPGAZE_PERF_SOURCE_IPS="${IPGAZE_PERF_SOURCE_IPS:-}"
+IPGAZE_PERF_NETWORK="${IPGAZE_PERF_NETWORK:-bridge}"
+IPGAZE_PERF_TIMEOUT="${IPGAZE_PERF_TIMEOUT:-3600}"
 IPGAZE_PERF_RUN_DIR=""
+IPGAZE_PERF_CONTAINER=""
 
 __usage() {
   cat <<'EOF'
 Usage: tests/performance.sh capacity|soak
 
-Runs one explicitly selected HTTP/1.1 connection-capacity check in Docker.
-The soak mode holds 500,000 connections for 24 hours and is opt-in.
+Runs a generator container against a separately running production server.
+The source addresses must be routable on the selected Docker network and
+allowlisted by the server. Server metrics use a read-only SSH command as the
+configured ipgaze process owner.
 
-Modes:
-  capacity  One-minute acceptance check (override with IPGAZE_PERF_HOLD)
-  soak      Separate 24-hour soak (run only when explicitly requested)
+Required environment:
+  IPGAZE_PERF_SERVER_ADDRESS  Server host:port
+  IPGAZE_PERF_SERVER_SSH      SSH user@host for read-only metrics
+  IPGAZE_PERF_SOURCE_IPS      Comma-separated generator source IPv4 addresses
 
-Environment overrides:
-  IPGAZE_PERF_CONNECTIONS       Connection count (default 500000)
-  IPGAZE_PERF_HOLD              Capacity hold duration (default 1m)
-  IPGAZE_PERF_IDLE_TIMEOUT      Capacity idle timeout (default 120s)
-  IPGAZE_PERF_SOAK_HOLD         Soak hold duration (default 24h)
-  IPGAZE_PERF_SOAK_IDLE_TIMEOUT Soak idle timeout (default 25h)
-  IPGAZE_PERF_TIMEOUT           Capacity container timeout in seconds (default 3600)
-  IPGAZE_PERF_SOAK_TIMEOUT      Soak container timeout in seconds (default 90000)
-  IPGAZE_PERF_MEMORY            Docker memory limit (default 32g)
-  IPGAZE_PERF_CPUS              Docker CPU limit (default 16)
-  IPGAZE_PERF_CPU_SHARES        Docker CPU shares (default 512)
+Optional environment:
+  IPGAZE_PERF_NETWORK         Docker network (default bridge)
+  IPGAZE_PERF_MEMORY          Generator memory limit (default 32g)
+  IPGAZE_PERF_CPUS            Generator CPU limit (default 16)
+  IPGAZE_PERF_CONNECTIONS     Target connection count (default 500000)
+  IPGAZE_PERF_HOLD            Full-target hold (default 3m)
+  IPGAZE_PERF_ACCEPTANCE_SOAK Soak duration (default 2m)
+  IPGAZE_PERF_IDLE_TIMEOUT    Server idle timeout (default 120s)
+  IPGAZE_PERF_TIMEOUT         Generator timeout seconds (default 3600)
+  IPGAZE_PERF_SOAK_TIMEOUT    Long-soak timeout seconds (default 90000)
+  IPGAZE_PERF_SOAK_HOLD       Long-soak duration (default 24h)
+
+SSH_AUTH_SOCK must point to an active agent socket. The script mounts that
+socket and ~/.ssh/known_hosts read-only into the generator; private keys are
+never copied into the project or report. The remote host needs ssh, pgrep,
+getconf, awk, find, wc and sysctl, and the ipgaze process must be named ipgaze.
 EOF
 }
 
 __cleanup() {
   local status=$?
-  local IPGAZE_PERF_CONTAINER_INFO
-  local IPGAZE_PERF_CONTAINER_ID
-  local IPGAZE_PERF_CONTAINER_RUN_ID
-  set +e
-  if [ -n "$IPGAZE_PERF_CONTAINER" ] && [ -n "$IPGAZE_PERF_RUN_ID" ]; then
-    IPGAZE_PERF_CONTAINER_INFO="$(docker inspect --format '{{.Id}}|{{ index .Config.Labels "com.apimgr.ipgaze.perf-run" }}' "$IPGAZE_PERF_CONTAINER" 2>/dev/null)"
-    IFS='|' read -r IPGAZE_PERF_CONTAINER_ID IPGAZE_PERF_CONTAINER_RUN_ID <<<"$IPGAZE_PERF_CONTAINER_INFO"
-    if [ -n "$IPGAZE_PERF_CONTAINER_ID" ] && [ "$IPGAZE_PERF_CONTAINER_RUN_ID" = "$IPGAZE_PERF_RUN_ID" ]; then
-      docker stop --time 10 "$IPGAZE_PERF_CONTAINER_ID" >/dev/null 2>&1
-      docker rm -v "$IPGAZE_PERF_CONTAINER_ID" >/dev/null 2>&1
-    fi
-  fi
-  if [ -n "$IPGAZE_PERF_RUN_DIR" ] && [ -d "$IPGAZE_PERF_RUN_DIR" ] && [ ! -L "$IPGAZE_PERF_RUN_DIR" ]; then
-    case "$IPGAZE_PERF_RUN_DIR" in
-      "$IPGAZE_PERF_PROJECT_TMP/runs/$IPGAZE_PERF_INTERNAL-"*) rm -r -- "$IPGAZE_PERF_RUN_DIR" ;;
-    esac
+  if [ -n "$IPGAZE_PERF_CONTAINER" ] && docker container inspect "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1; then
+    docker stop --time 10 "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1
+    docker rm -v "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1
   fi
   exit "$status"
 }
-
 trap __cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if [ "$#" -ne 1 ]; then
-  __usage >&2
-  exit 2
-fi
-if [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
+if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ]; }; then
   __usage
   printf 'Runner version: %s\n' "$VERSION"
   exit 0
 fi
-
-case "$1" in
-  capacity)
-    IPGAZE_PERF_IDLE_TIMEOUT="${IPGAZE_PERF_IDLE_TIMEOUT:-120s}"
-    IPGAZE_PERF_HOLD="${IPGAZE_PERF_HOLD:-1m}"
-    IPGAZE_PERF_TIMEOUT="${IPGAZE_PERF_TIMEOUT:-3600}"
-    ;;
-  soak)
-    IPGAZE_PERF_IDLE_TIMEOUT="${IPGAZE_PERF_SOAK_IDLE_TIMEOUT:-25h}"
-    IPGAZE_PERF_HOLD="${IPGAZE_PERF_SOAK_HOLD:-24h}"
-    IPGAZE_PERF_TIMEOUT="${IPGAZE_PERF_SOAK_TIMEOUT:-90000}"
-    ;;
-  *)
-    __usage >&2
-    exit 2
-    ;;
-esac
-
-if [ -z "$IPGAZE_PERF_NAME" ] || [ -z "$IPGAZE_PERF_ORG" ] || [ -z "$IPGAZE_PERF_INTERNAL" ]; then
-  printf 'ERROR: IDEA.md must define project_name, project_org, and internal_name\n' >&2
-  exit 78
+if [ "$#" -ne 1 ] || { [ "$1" != capacity ] && [ "$1" != soak ]; }; then
+  __usage >&2
+  exit 2
+fi
+if [ -z "$IPGAZE_PERF_SERVER_ADDRESS" ] || [ -z "$IPGAZE_PERF_SERVER_SSH" ] || [ -z "$IPGAZE_PERF_SOURCE_IPS" ]; then
+  printf 'ERROR: IPGAZE_PERF_SERVER_ADDRESS, IPGAZE_PERF_SERVER_SSH, and IPGAZE_PERF_SOURCE_IPS are required.\n' >&2
+  exit 2
+fi
+if [ -z "${SSH_AUTH_SOCK:-}" ] || [ ! -S "$SSH_AUTH_SOCK" ]; then
+  printf 'ERROR: SSH_AUTH_SOCK must name an active SSH agent socket.\n' >&2
+  exit 2
+fi
+if [ ! -r "$HOME/.ssh/known_hosts" ]; then
+  printf 'ERROR: $HOME/.ssh/known_hosts is required for strict host-key verification.\n' >&2
+  exit 2
 fi
 for IPGAZE_PERF_TOOL in docker timeout mktemp; do
   if ! command -v "$IPGAZE_PERF_TOOL" >/dev/null 2>&1; then
@@ -128,39 +108,54 @@ for IPGAZE_PERF_TOOL in docker timeout mktemp; do
     exit 69
   fi
 done
-
 IPGAZE_PERF_PROJECT_TMP="$(mkdir -p "$IPGAZE_PERF_PROJECT_TMP/runs" && cd -- "$IPGAZE_PERF_PROJECT_TMP" && pwd)"
 IPGAZE_PERF_RUN_DIR="$(mktemp -d "$IPGAZE_PERF_PROJECT_TMP/runs/$IPGAZE_PERF_INTERNAL-XXXXXX")"
 chmod 0700 "$IPGAZE_PERF_RUN_DIR"
-mkdir -p "$IPGAZE_PERF_GO_CACHE" "$IPGAZE_PERF_GO_BUILD"
-IPGAZE_PERF_CONTAINER="$IPGAZE_PERF_NAME-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-IPGAZE_PERF_RUN_ID="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-
-if [ "$1" = "soak" ]; then
-  printf 'Starting explicitly requested 24-hour soak for %s connections.\n' "$IPGAZE_PERF_CONNECTIONS"
-else
-  printf 'Starting connection-capacity check for %s connections.\n' "$IPGAZE_PERF_CONNECTIONS"
+if [ -z "$IPGAZE_PERF_NAME" ]; then
+  printf 'ERROR: IDEA.md must define project_name.\n' >&2
+  exit 78
 fi
-
-timeout -k 30 "$IPGAZE_PERF_TIMEOUT" docker run --rm --no-healthcheck \
-  --name "$IPGAZE_PERF_CONTAINER" \
-  --label "com.apimgr.ipgaze.perf-run=$IPGAZE_PERF_RUN_ID" \
-  --memory="$IPGAZE_PERF_MEMORY" --cpus="$IPGAZE_PERF_CPUS" --cpu-shares="$IPGAZE_PERF_CPU_SHARES" \
+IPGAZE_PERF_CONTAINER="$IPGAZE_PERF_NAME-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+if [ "$1" = soak ]; then
+  IPGAZE_PERF_TIMEOUT="${IPGAZE_PERF_SOAK_TIMEOUT:-90000}"
+  IPGAZE_PERF_HOLD="${IPGAZE_PERF_SOAK_HOLD:-24h}"
+  IPGAZE_PERF_ACCEPTANCE_SOAK=""
+  printf 'Starting explicitly requested 24-hour 10%% long soak.\n'
+else
+  IPGAZE_PERF_HOLD="${IPGAZE_PERF_HOLD:-3m}"
+  IPGAZE_PERF_ACCEPTANCE_SOAK="${IPGAZE_PERF_ACCEPTANCE_SOAK:-2m}"
+  printf 'Starting external production-server capacity run for %s connections.\n' "$IPGAZE_PERF_CONNECTIONS"
+fi
+printf 'Acceptance report: %s/report.txt\n' "$IPGAZE_PERF_RUN_DIR"
+timeout -k 30 "$IPGAZE_PERF_TIMEOUT" docker run --rm --name "$IPGAZE_PERF_CONTAINER" --network "$IPGAZE_PERF_NETWORK" --cap-add NET_ADMIN \
+  --memory="${IPGAZE_PERF_MEMORY:-32g}" --cpus="${IPGAZE_PERF_CPUS:-16}" \
   --ulimit nofile=1048576:1048576 \
-  -v "$IPGAZE_PERF_ROOT:/app" \
-  -v "$IPGAZE_PERF_PROJECT_TMP:$IPGAZE_PERF_PROJECT_TMP" \
-  -v "$IPGAZE_PERF_RUN_DIR:$IPGAZE_PERF_RUN_DIR" \
-  -v "$IPGAZE_PERF_GO_CACHE:/usr/local/share/go/pkg/mod" \
-  -v "$IPGAZE_PERF_GO_BUILD:/usr/local/share/go/cache" \
-  -w /app \
-  -e CGO_ENABLED=0 \
-  -e PROJECT_TMP_DIR="$IPGAZE_PERF_PROJECT_TMP" \
-  -e TMPDIR="$IPGAZE_PERF_RUN_DIR" \
-  -e GOMODCACHE=/usr/local/share/go/pkg/mod \
-  -e GOCACHE=/usr/local/share/go/cache \
-  -e GOFLAGS=-buildvcs=false \
+  -v "$IPGAZE_PERF_ROOT:/app" -v "$IPGAZE_PERF_RUN_DIR:/run-report" \
+  -v "$SSH_AUTH_SOCK:/run/ssh-agent:ro" -v "$HOME/.ssh/known_hosts:/root/.ssh/known_hosts:ro" -w /app \
+  -e SSH_AUTH_SOCK=/run/ssh-agent \
   -e IPGAZE_PERF_CONNECTIONS="$IPGAZE_PERF_CONNECTIONS" \
-  -e IPGAZE_PERF_IDLE_TIMEOUT="$IPGAZE_PERF_IDLE_TIMEOUT" \
+  -e IPGAZE_PERF_IDLE_TIMEOUT="${IPGAZE_PERF_IDLE_TIMEOUT:-120s}" \
   -e IPGAZE_PERF_HOLD="$IPGAZE_PERF_HOLD" \
-  casjaysdev/go:latest \
-  go test -timeout "${IPGAZE_PERF_TIMEOUT}s" ./src/server -run '^TestProductionHTTPServerIdleConnectionCapacity$' -count=1 -v
+  -e IPGAZE_PERF_SOAK_HOLD="${IPGAZE_PERF_SOAK_HOLD:-24h}" \
+  -e IPGAZE_PERF_ACCEPTANCE_SOAK="$IPGAZE_PERF_ACCEPTANCE_SOAK" \
+  -e IPGAZE_PERF_MODE="$1" \
+  -e IPGAZE_PERF_SERVER_ADDRESS="$IPGAZE_PERF_SERVER_ADDRESS" \
+  -e IPGAZE_PERF_SERVER_SSH="$IPGAZE_PERF_SERVER_SSH" \
+  -e IPGAZE_PERF_SOURCE_IPS="$IPGAZE_PERF_SOURCE_IPS" \
+  -e IPGAZE_PERF_TEST_TIMEOUT="${IPGAZE_PERF_TIMEOUT}s" \
+  casjaysdev/go:latest bash -c '
+    IFS=, read -r -a addresses <<< "$IPGAZE_PERF_SOURCE_IPS"
+    for address in "${addresses[@]}"; do
+      ip addr replace "$address/32" dev eth0
+    done
+    if IPGAZE_PERF_REPORT=/run-report/report.txt go test \
+      -timeout "$IPGAZE_PERF_TEST_TIMEOUT" ./src/server \
+      -run "^TestExternalHTTPConnectionCapacity$" -count=1 -v \
+      > /run-report/report.txt 2>&1; then
+      cat /run-report/report.txt
+    else
+      status=$?
+      cat /run-report/report.txt
+      exit "$status"
+    fi
+  '

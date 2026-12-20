@@ -14,14 +14,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
@@ -207,6 +212,254 @@ func TestBrowserEveryPageLoadsCleanly(t *testing.T) {
 		}
 		watcher.report(t, page)
 	}
+}
+
+func TestBrowserServiceWorkerReplacesPreviousBuildAndRecoversOnline(t *testing.T) {
+	workerClient := &http.Client{Timeout: 10 * time.Second}
+	workerResponse, err := workerClient.Get(baseURL + "/sw.js")
+	if err != nil {
+		t.Fatalf("fetching current service worker: %v", err)
+	}
+	currentWorker, err := io.ReadAll(workerResponse.Body)
+	closeErr := workerResponse.Body.Close()
+	if err != nil {
+		t.Fatalf("reading current service worker: %v", err)
+	}
+	if closeErr != nil {
+		t.Fatalf("closing current service worker response: %v", closeErr)
+	}
+
+	const versionMarker = "const CACHE_VERSION = '"
+	versionStart := strings.Index(string(currentWorker), versionMarker)
+	if versionStart < 0 {
+		t.Fatal("current service worker has no CACHE_VERSION")
+	}
+	versionStart += len(versionMarker)
+	versionEnd := strings.IndexByte(string(currentWorker[versionStart:]), '\'')
+	if versionEnd < 0 {
+		t.Fatal("current service worker has an unterminated CACHE_VERSION")
+	}
+	currentStamp := string(currentWorker[versionStart : versionStart+versionEnd])
+	previousStamp := "previous-" + currentStamp
+	previousWorker := strings.Replace(string(currentWorker), versionMarker+currentStamp+"';", versionMarker+previousStamp+"';", 1)
+	if previousWorker == string(currentWorker) {
+		t.Fatal("could not construct the previous service worker")
+	}
+
+	upstream, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parsing current server URL: %v", err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	servingPreviousWorker := atomic.Bool{}
+	servingPreviousWorker.Store(true)
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.Request.URL.Path != "/sw.js" || !servingPreviousWorker.Load() {
+			return nil
+		}
+		if err := response.Body.Close(); err != nil {
+			return err
+		}
+		response.Body = io.NopCloser(strings.NewReader(previousWorker))
+		response.ContentLength = int64(len(previousWorker))
+		response.Header.Set("Content-Length", fmt.Sprintf("%d", len(previousWorker)))
+		response.Header.Del("Content-Encoding")
+		return nil
+	}
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sw.js" {
+			r.Header.Del("If-None-Match")
+			r.Header.Del("If-Modified-Since")
+			r.Header.Del("Accept-Encoding")
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer proxyServer.Close()
+
+	ctx := newBrowserContext(t)
+	watcher := watchPage(t, ctx)
+	emulateInstalledApp(t, ctx, proxyServer.URL, true)
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(proxyServer.URL+"/"),
+		chromedp.WaitVisible("main", chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading the site with the previous worker: %v", err)
+	}
+	previousCache := "ipgaze-cache-" + previousStamp
+	waitForBrowserCondition(t, ctx, "previous service worker installation", fmt.Sprintf(`(async () => {
+	  const keys = await caches.keys();
+	  return Boolean(navigator.serviceWorker.controller) && keys.includes(%q);
+	})()`, previousCache))
+
+	servingPreviousWorker.Store(false)
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`(async () => {
+	  const registration = await navigator.serviceWorker.getRegistration('/');
+	  if (!registration) { throw new Error('service worker registration missing'); }
+	  await registration.update();
+	  return true;
+	})()`, nil)); err != nil {
+		t.Fatalf("requesting the current service worker: %v", err)
+	}
+
+	currentCache := "ipgaze-cache-" + currentStamp
+	currentStringsCache := "ipgaze-offline-strings-" + currentStamp
+	waitForBrowserCondition(t, ctx, "installed app update prompt", `document.querySelector('[data-update-banner]') !== null`)
+	if err := chromedp.Run(ctx, chromedp.Click("[data-update-banner] .btn-primary", chromedp.ByQuery)); err != nil {
+		t.Fatalf("accepting the installed-app worker update: %v", err)
+	}
+	waitForBrowserCondition(t, ctx, "current worker activation and previous cache cleanup", fmt.Sprintf(`(async () => {
+	  const keys = await caches.keys();
+	  return Boolean(navigator.serviceWorker.controller)
+	    && keys.includes(%q)
+	    && keys.includes(%q)
+	    && !keys.includes(%q)
+	    && !keys.includes(%q);
+	})()`, currentCache, currentStringsCache, previousCache, "ipgaze-offline-strings-"+previousStamp))
+
+	watcher.reset()
+	var appStamp string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(proxyServer.URL+"/"),
+		chromedp.WaitVisible("main", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+	  const script = document.querySelector('script[src*="/static/js/app.js"]');
+	  return script ? new URL(script.src).searchParams.get('v') || '' : '';
+	})()`, &appStamp),
+	); err != nil {
+		t.Fatalf("loading the site after worker activation: %v", err)
+	}
+	if appStamp != currentStamp {
+		t.Errorf("HTML app.js stamp = %q, want current worker stamp %q", appStamp, currentStamp)
+	}
+	watcher.report(t, "service worker update")
+
+	servingPreviousWorker.Store(true)
+	ordinaryCtx := newBrowserContext(t)
+	ordinaryWatcher := watchPage(t, ordinaryCtx)
+	emulateInstalledApp(t, ordinaryCtx, proxyServer.URL, true)
+	if err := chromedp.Run(ordinaryCtx,
+		chromedp.Navigate(proxyServer.URL+"/"),
+		chromedp.WaitVisible("main", chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("installing the previous worker before ordinary-tab cleanup: %v", err)
+	}
+	waitForBrowserCondition(t, ordinaryCtx, "previous worker before ordinary-tab cleanup", fmt.Sprintf(`(async () => {
+	  const keys = await caches.keys();
+	  return Boolean(navigator.serviceWorker.controller) && keys.includes(%q);
+	})()`, previousCache))
+	emulateInstalledApp(t, ordinaryCtx, proxyServer.URL, false)
+	if err := chromedp.Run(ordinaryCtx,
+		chromedp.Navigate(proxyServer.URL+"/"),
+		chromedp.WaitVisible("main", chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading the site in an ordinary browser tab: %v", err)
+	}
+	waitForBrowserCondition(t, ordinaryCtx, "ordinary-tab worker removal and cache cleanup", `(async () => {
+	  const registration = await navigator.serviceWorker.getRegistration('/');
+	  const keys = await caches.keys();
+	  return !registration && !keys.some(key => key.startsWith('ipgaze-'));
+	})()`)
+	ordinaryWatcher.report(t, "ordinary tab service worker cleanup")
+	servingPreviousWorker.Store(false)
+
+	offlineCtx := newBrowserContext(t)
+	if err := chromedp.Run(offlineCtx, network.Enable()); err != nil {
+		t.Fatalf("enabling browser network controls: %v", err)
+	}
+	emulateInstalledApp(t, offlineCtx, proxyServer.URL, true)
+	if err := chromedp.Run(offlineCtx,
+		chromedp.Navigate(proxyServer.URL+"/"),
+		chromedp.WaitVisible("main", chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading the site before offline recovery: %v", err)
+	}
+	if err := chromedp.Run(offlineCtx, network.OverrideNetworkState(true, 0, 0, 0)); err != nil {
+		t.Fatalf("disconnecting browser network: %v", err)
+	}
+	if err := chromedp.Run(offlineCtx, chromedp.Navigate(proxyServer.URL+"/ip")); err != nil {
+		t.Fatalf("navigating while offline: %v", err)
+	}
+	if err := chromedp.Run(offlineCtx, chromedp.Sleep(10*time.Second)); err != nil {
+		t.Fatalf("holding browser offline for 10 seconds: %v", err)
+	}
+	if err := chromedp.Run(offlineCtx, network.OverrideNetworkState(false, 0, 0, 0)); err != nil {
+		t.Fatalf("restoring browser network: %v", err)
+	}
+	waitForBrowserCondition(t, offlineCtx, "automatic recovery after network restoration", `(async () => {
+	  return navigator.onLine && location.pathname === '/ip'
+	    && !document.body.innerText.includes('This page could not be loaded');
+	})()`)
+}
+
+func emulateInstalledApp(t *testing.T, ctx context.Context, origin string, installed bool) {
+	t.Helper()
+	var cookieAction chromedp.Action
+	if installed {
+		cookieAction = network.SetCookie("ipgaze_e2e_installed", "1").WithURL(origin)
+	} else {
+		cookieAction = network.DeleteCookies("ipgaze_e2e_installed").WithURL(origin)
+	}
+	if err := chromedp.Run(ctx, cookieAction); err != nil {
+		t.Fatalf("setting installed-app mode: %v", err)
+	}
+	script := `(() => {
+	  const nativeMatchMedia = window.matchMedia.bind(window);
+	  const installed = document.cookie.split(';').some(cookie => cookie.trim() === 'ipgaze_e2e_installed=1');
+	  window.matchMedia = query => query === '(display-mode: standalone)'
+	    ? { matches: installed }
+	    : nativeMatchMedia(query);
+	})()`
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		_, err := page.AddScriptToEvaluateOnNewDocument(script).Do(ctx)
+		return err
+	})); err != nil {
+		t.Fatalf("emulating installed-app display mode: %v", err)
+	}
+}
+
+func waitForBrowserCondition(t *testing.T, ctx context.Context, description, expression string) {
+	t.Helper()
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+	  window.__ipgazeE2ECondition = false;
+	  Promise.resolve(`+expression+`).then(value => {
+	    window.__ipgazeE2ECondition = Boolean(value);
+	  }).catch(() => {});
+	  return true;
+	})()`, nil)); err != nil {
+			t.Fatalf("checking %s: %v", description, err)
+		}
+		if err := chromedp.Run(ctx, chromedp.Sleep(250*time.Millisecond)); err != nil {
+			t.Fatalf("waiting for %s: %v", description, err)
+		}
+		var ready bool
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`window.__ipgazeE2ECondition === true`, &ready)); err != nil {
+			t.Fatalf("checking %s: %v", description, err)
+		}
+		if ready {
+			return
+		}
+	}
+	var state map[string]any
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`
+	  caches.keys().then(keys => { window.__ipgazeE2ECaches = keys; });
+	  navigator.serviceWorker.getRegistration('/').then(registration => {
+	    window.__ipgazeE2ERegistration = registration && {
+	      active: registration.active && registration.active.state,
+	      waiting: registration.waiting && registration.waiting.state,
+	      installing: registration.installing && registration.installing.state
+	    };
+	  });
+	  true;
+	`, nil), chromedp.Sleep(250*time.Millisecond), chromedp.Evaluate(`({
+	  controller: navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL,
+	  registration: window.__ipgazeE2ERegistration || null,
+	  caches: window.__ipgazeE2ECaches || []
+	})`, &state)); err != nil {
+		state = map[string]any{"diagnostic_error": err.Error()}
+	}
+	t.Fatalf("timed out waiting for %s; browser state: %s", description, state)
 }
 
 func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {

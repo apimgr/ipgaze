@@ -307,22 +307,8 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 				return fmt.Errorf("db: remote naming migration: %w", err)
 			}
 		}
-		if err := upgradeAppSecretsSchema(ctx, tx); err != nil {
-			return fmt.Errorf("db: app_secrets migration: %w", err)
-		}
-		if err := renameCanonicalSchedulerColumns(ctx, tx); err != nil {
-			return fmt.Errorf("db: scheduler_tasks/scheduler_history migration: %w", err)
-		}
-		createTokenPublicIDIndex, err := upgradeAPITokensSchema(ctx, tx)
-		if err != nil {
-			return fmt.Errorf("db: api_tokens migration: %w", err)
-		}
-		if createTokenPublicIDIndex {
-			indexes = append(indexes, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id)`)
-		}
-		if err := upgradeSecurityReportsSchema(ctx, tx); err != nil {
-			return fmt.Errorf("db: security_reports migration: %w", err)
-		}
+
+		// Phase 1 creates every missing table before any column or data migration.
 		for _, stmt := range createStatements {
 			if isCreateIndexStatement(stmt) {
 				indexes = append(indexes, stmt)
@@ -332,6 +318,8 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 				return fmt.Errorf("db: migration statement %q failed: %w", stmt, err)
 			}
 		}
+
+		// Phase 2 adds every canonical column before migrations can read it.
 		for _, stmt := range schemaUpdates {
 			if isCreateIndexStatement(stmt) {
 				indexes = append(indexes, stmt)
@@ -350,11 +338,43 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 				return fmt.Errorf("db: migration statement %q failed: %w", stmt, err)
 			}
 		}
+		if err := ensureAppSecretsColumns(ctx, tx); err != nil {
+			return fmt.Errorf("db: app_secrets columns: %w", err)
+		}
+		if err := renameCanonicalSchedulerColumns(ctx, tx); err != nil {
+			return fmt.Errorf("db: scheduler_tasks/scheduler_history columns: %w", err)
+		}
+		createTokenPublicIDIndex, err := upgradeAPITokensSchema(ctx, tx, false)
+		if err != nil {
+			return fmt.Errorf("db: api_tokens columns: %w", err)
+		}
+		if createTokenPublicIDIndex {
+			indexes = append(indexes, `CREATE UNIQUE INDEX IF NOT EXISTS idx_api_tokens_public_id ON api_tokens(public_id)`)
+		}
+		if err := upgradeSecurityReportsSchema(ctx, tx, false); err != nil {
+			return fmt.Errorf("db: security_reports columns: %w", err)
+		}
 		if store.driver == "mysql" {
 			if err := ensureMySQLGeneratedIndexColumns(ctx, tx); err != nil {
 				return err
 			}
 		}
+
+		// Phase 3 rewrites data after all required columns exist.
+		if err := migrateAppSecretsData(ctx, tx); err != nil {
+			return fmt.Errorf("db: app_secrets data migration: %w", err)
+		}
+		if _, err := upgradeAPITokensSchema(ctx, tx, true); err != nil {
+			return fmt.Errorf("db: api_tokens data migration: %w", err)
+		}
+		if err := upgradeSecurityReportsSchema(ctx, tx, true); err != nil {
+			return fmt.Errorf("db: security_reports data migration: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO owners(id) VALUES('system') ON CONFLICT(id) DO NOTHING`); err != nil {
+			return fmt.Errorf("db: ensure system owner: %w", err)
+		}
+
+		// Phase 4 creates indexes only after all of their referenced columns exist.
 		for _, stmt := range indexes {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				if isAlreadyExistsError(err) {
@@ -365,9 +385,6 @@ func EnsureSchemaContext(ctx context.Context, store *Store) (retErr error) {
 				}
 				return fmt.Errorf("db: migration statement %q failed: %w", stmt, err)
 			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO owners(id) VALUES('system') ON CONFLICT(id) DO NOTHING`); err != nil {
-			return fmt.Errorf("db: ensure system owner: %w", err)
 		}
 		return nil
 	}); err != nil {
@@ -479,22 +496,34 @@ func adoptLegacyRemoteNames(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// upgradeAppSecretsSchema moves legacy inline rotation fields into the
-// canonical app_secrets key/value rows without discarding any stored secret.
-func upgradeAppSecretsSchema(ctx context.Context, tx *sql.Tx) error {
+// ensureAppSecretsColumns adds the canonical timestamp before data migration.
+func ensureAppSecretsColumns(ctx context.Context, tx *sql.Tx) error {
 	columns, exists, err := schemaTableColumns(ctx, tx, "app_secrets")
 	if err != nil || !exists || columns["updated_at"] {
 		return err
 	}
-	if !columns["previous_value"] || !columns["previous_until"] || !columns["rotated_at"] {
-		statement := `ALTER TABLE app_secrets ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`
-		if err := addSchemaColumn(ctx, tx, statement); err != nil {
-			return err
-		}
+	return addSchemaColumn(ctx, tx, `ALTER TABLE app_secrets ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''`)
+}
+
+// migrateAppSecretsData moves legacy inline rotation fields into key/value rows.
+func migrateAppSecretsData(ctx context.Context, tx *sql.Tx) error {
+	columns, exists, err := schemaTableColumns(ctx, tx, "app_secrets")
+	if err != nil || !exists {
+		return err
+	}
+	if _, hasPrevious := columns["previous_value"]; !hasPrevious {
 		_, err = tx.ExecContext(ctx, `UPDATE app_secrets SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE updated_at = ''`)
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT name, value, previous_value, previous_until, rotated_at FROM app_secrets`)
+	previousUntilColumn := `NULL`
+	if columns["previous_until"] {
+		previousUntilColumn = `previous_until`
+	}
+	rotatedAtColumn := `NULL`
+	if columns["rotated_at"] {
+		rotatedAtColumn = `rotated_at`
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT name, value, previous_value, `+previousUntilColumn+`, `+rotatedAtColumn+` FROM app_secrets`)
 	if err != nil {
 		return err
 	}
@@ -519,29 +548,22 @@ func upgradeAppSecretsSchema(ctx context.Context, tx *sql.Tx) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `ALTER TABLE app_secrets RENAME TO app_secrets_legacy`); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
-		return err
-	}
-	insert := `INSERT INTO app_secrets(name, value, updated_at) VALUES(?, ?, ?)`
 	for _, row := range secrets {
 		updated := time.Now().UTC().Format(time.RFC3339Nano)
 		if row.rotatedAt.Valid {
 			updated = time.Unix(row.rotatedAt.Int64, 0).UTC().Format(time.RFC3339Nano)
 		}
-		if _, err := tx.ExecContext(ctx, insert, row.name, row.value, updated); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE app_secrets SET updated_at = ? WHERE name = ? AND updated_at = ''`, updated, row.name); err != nil {
 			return err
 		}
 		if row.previous.Valid {
-			if _, err := tx.ExecContext(ctx, insert, row.name+"_previous", row.previous.String, updated); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,updated_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM app_secrets WHERE name=?)`, row.name+"_previous", row.previous.String, updated, row.name+"_previous"); err != nil {
 				return err
 			}
 		}
 		if row.previousUntil.Valid {
 			until := time.Unix(row.previousUntil.Int64, 0).UTC().Format(time.RFC3339Nano)
-			if _, err := tx.ExecContext(ctx, insert, row.name+"_previous_until", until, updated); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secrets(name,value,updated_at) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM app_secrets WHERE name=?)`, row.name+"_previous_until", until, updated, row.name+"_previous_until"); err != nil {
 				return err
 			}
 		}
@@ -640,7 +662,7 @@ func schemaTableColumns(ctx context.Context, tx *sql.Tx, table string) (map[stri
 // upgradeAPITokensSchema adds the canonical token columns in place while
 // retaining legacy columns and rows, as required by PART 10's additive schema
 // contract.
-func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) (bool, error) {
+func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx, migrateData bool) (bool, error) {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(api_tokens)`)
 	if err != nil {
 		return false, err
@@ -682,22 +704,26 @@ func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) (bool, error) {
 		{"revoked_at", `INTEGER`},
 		{"revoked_reason", `TEXT`},
 	}
-	for _, addition := range additions {
-		if columns[addition.name] {
-			continue
-		}
-		statement := `ALTER TABLE api_tokens ADD COLUMN ` + addition.name + ` ` + addition.definition
-		if err := addSchemaColumn(ctx, db, statement); err != nil {
-			return false, err
-		}
-	}
-	if legacyID {
-		if !columns["public_id"] {
-			statement := `ALTER TABLE api_tokens ADD COLUMN public_id TEXT`
+	if !migrateData {
+		for _, addition := range additions {
+			if columns[addition.name] {
+				continue
+			}
+			statement := `ALTER TABLE api_tokens ADD COLUMN ` + addition.name + ` ` + addition.definition
 			if err := addSchemaColumn(ctx, db, statement); err != nil {
 				return false, err
 			}
 		}
+	}
+	if !migrateData {
+		if legacyID && !columns["public_id"] {
+			if err := addSchemaColumn(ctx, db, `ALTER TABLE api_tokens ADD COLUMN public_id TEXT`); err != nil {
+				return false, err
+			}
+		}
+		return legacyID, nil
+	}
+	if legacyID {
 		rows, err := db.QueryContext(ctx, `SELECT id FROM api_tokens WHERE public_id IS NULL OR public_id = ''`)
 		if err != nil {
 			return false, err
@@ -737,7 +763,7 @@ func upgradeAPITokensSchema(ctx context.Context, db *sql.Tx) (bool, error) {
 
 // upgradeSecurityReportsSchema adds canonical columns in place and copies
 // values from legacy aliases while retaining all legacy columns and rows.
-func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
+func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx, migrateData bool) error {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(security_reports)`)
 	if err != nil {
 		return err
@@ -782,17 +808,22 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		{"closed_at", `TIMESTAMP`}, {"credit_pref", `VARCHAR(8) NOT NULL DEFAULT 'no'`},
 		{"credit_name", `VARCHAR(100)`},
 	}
-	for _, addition := range additions {
-		if columns[addition.name] {
-			continue
-		}
-		statement := `ALTER TABLE security_reports ADD COLUMN ` + addition.name + ` ` + addition.definition
-		if err := addSchemaColumn(ctx, db, statement); err != nil {
-			return err
+	if !migrateData {
+		for _, addition := range additions {
+			if columns[addition.name] {
+				continue
+			}
+			statement := `ALTER TABLE security_reports ADD COLUMN ` + addition.name + ` ` + addition.definition
+			if err := addSchemaColumn(ctx, db, statement); err != nil {
+				return err
+			}
 		}
 	}
-	if !columns["updated_at"] && columns["created_at"] {
-		if _, err := db.ExecContext(ctx, `UPDATE security_reports SET updated_at = created_at`); err != nil {
+	if !migrateData {
+		return nil
+	}
+	if columns["created_at"] {
+		if _, err := db.ExecContext(ctx, `UPDATE security_reports SET updated_at = created_at WHERE updated_at = '1970-01-01 00:00:00'`); err != nil {
 			return fmt.Errorf("db: backfill legacy security report updated_at: %w", err)
 		}
 	}
@@ -846,15 +877,22 @@ func upgradeSecurityReportsSchema(ctx context.Context, db *sql.Tx) error {
 		}
 	}
 	for target, source := range map[string]string{"body_enc": "encrypted_body", "component": "affected_component", "researcher_comment": "maintainer_comment", "token_hash": "access_token_hash", "token_last_used": "last_access_day"} {
-		if !columns[target] && columns[source] {
-			statement := `UPDATE security_reports SET ` + target + ` = ` + source + ` WHERE ` + source + ` IS NOT NULL`
+		if columns[source] {
+			condition := source + ` IS NOT NULL`
+			switch target {
+			case "body_enc":
+				condition += ` AND (` + target + ` IS NULL OR length(` + target + `) = 0)`
+			case "component", "researcher_comment", "token_hash":
+				condition += ` AND (` + target + ` IS NULL OR ` + target + ` = '' OR length(` + target + `) = 0)`
+			}
+			statement := `UPDATE security_reports SET ` + target + ` = ` + source + ` WHERE ` + condition
 			if _, err := db.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("db: migration statement %q failed: %w", statement, err)
 			}
 		}
 	}
-	if !columns["body_alg"] && columns["encryption"] {
-		statement := `UPDATE security_reports SET body_alg = encryption WHERE encryption IS NOT NULL`
+	if columns["encryption"] {
+		statement := `UPDATE security_reports SET body_alg = encryption WHERE encryption IS NOT NULL AND body_alg = 'aes-256-gcm'`
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("db: migration statement %q failed: %w", statement, err)
 		}

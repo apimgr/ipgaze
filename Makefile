@@ -152,7 +152,7 @@ release:
 	@echo "Production artifacts complete: $(RELDIR)/"
 
 # =============================================================================
-# DOCKER - Build the host-platform container locally
+# DOCKER - Build the container for the local platform
 # =============================================================================
 # Uses multi-stage Dockerfile - Go compilation happens inside Docker
 # No pre-built binaries needed
@@ -166,7 +166,7 @@ docker:
 	@docker buildx create --name multiarch-builder --use 2>/dev/null || \
 		docker buildx use multiarch-builder
 
-	# Build the host platform locally; CI publishes multi-architecture images.
+	# Build for the local platform; CI publishes multi-architecture images.
 	@docker buildx build \
 		-f docker/Dockerfile \
 		--load \

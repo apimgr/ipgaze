@@ -274,10 +274,12 @@ ipgaze ships PWA assets for installation as a home-screen app on mobile and desk
 | `GET /sw.js` | Service worker (offline support) |
 
 These endpoints are public and do not require authentication. The service
-worker and manifest are served with revalidation headers so browsers can
-detect deployed asset updates. New worker versions wait for user approval,
-then activate and reload the page once. Navigation requests fall back after
-an eight-second network timeout. Only responses explicitly marked public can
+worker and manifest are served with revalidation headers so installed apps can
+detect deployed asset updates. Ordinary browser tabs do not register a service
+worker and remove any existing registration and IPGaze caches. In an installed
+app, a new worker prompts for acceptance before activation and reloads the page
+once after activation. Navigation requests fall back after an eight-second
+network timeout. Only responses explicitly marked public can
 be cached for offline navigation; private pages and forms are removed from the
 cache. When there is no cached public page, the worker synthesizes a translated
 offline response from the strings stored by the last loaded page. There is no
