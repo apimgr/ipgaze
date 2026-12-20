@@ -185,8 +185,8 @@ access-control requirements.
 | `ipgaze_ratelimit_requests_total` | Counter | Rate-limiter requests by limit type and outcome |
 | `ipgaze_ratelimit_blocked_total` | Counter | Requests blocked by the rate limiter |
 
-Cache, scheduler, Tor, Go runtime, and host system metrics are also available
-when their related features are enabled. Host CPU, memory, and data-directory
+Cache, scheduler, Tor, Go runtime, and local system metrics are also available
+when their related features are enabled. System CPU, memory, and data-directory
 disk metrics require `metrics.include_system: true`; Go runtime metrics
 require `metrics.include_runtime: true`. The system metrics use the
 `ipgaze_system_*` prefix and runtime metrics use `ipgaze_go_*`.

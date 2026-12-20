@@ -74,7 +74,7 @@ startup with configuration exit `78`; this applies equally to `server.yml`,
 `secrets.yml`, and every drop-in. An unfixable `server.d/` directory also
 stops startup. Backups include `server.d/` and `secrets.yml` when they exist.
 The archived copy blanks `server.token` and `backup.encryption.password`;
-restore keeps the target host's operator token.
+restore keeps the target machine's operator token.
 
 Older releases used `{config_dir}/yaml.d/`. If `server.d/` is absent, startup
 renames `yaml.d/` to `server.d/` once without changing the files. If both
@@ -362,7 +362,7 @@ environment:
 
 When no `--port`, `PORT`, or configured `server.port` is supplied, the server
 uses port `80` in an application container, or chooses a random unused port in
-the `64000`-`64999` range on a host or system container, and saves the choice to
+the `64000`-`64999` range on a local machine or system container, and saves the choice to
 `server.yml`. A `PORT` value is re-read on every startup and overrides the
 persisted port; otherwise, the configured port is used.
 

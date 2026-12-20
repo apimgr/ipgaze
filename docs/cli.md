@@ -2,7 +2,7 @@
 
 Command-line interface reference for **ipgaze** server and client binaries.
 
-Examples show commands for operators using installed binaries. Run on the host yourself — not by AI.
+Examples show commands for operators using installed binaries. Run them yourself on the target machine — not by AI.
 
 ## Server Binary
 

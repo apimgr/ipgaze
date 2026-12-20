@@ -42,7 +42,7 @@ docker run -d \
 
 ## Binary Installation
 
-These are end-user deployment instructions for the target machine. Run on the host yourself — not by AI.
+These are end-user deployment instructions for the target machine. Run them yourself on that machine — not by AI.
 
 ### Linux (AMD64)
 
@@ -116,10 +116,10 @@ install a service for the current user:
 
 !!! warning "Operator action"
 
-    Service installation changes the target machine. Run on the host yourself — not by AI.
+    Service installation changes the target machine. Run it yourself on that machine — not by AI.
 
 Incus/LXC system containers that run systemd or OpenRC use the same system
-service flow as a host. The server performs its privileged setup and then runs
+service flow as a local machine. The server performs its privileged setup and then runs
 as its dedicated service account.
 
 ```bash
@@ -172,7 +172,7 @@ cd ipgaze
 make build
 ```
 
-Debug binaries for the host and all eight supported platforms are output to `$PROJECT_TMP_DIR/go/bin/`.
+Debug binaries for the local platform and all eight supported platforms are output to `$PROJECT_TMP_DIR/go/bin/`.
 
 ### Build All Platforms
 

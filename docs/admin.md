@@ -4,7 +4,7 @@ Server configuration for **ipgaze** remains file-only; there is no admin panel
 or runtime configuration API. Backup restore is an offline CLI operation and
 must run with the server stopped.
 
-The CLI commands below are operator actions on the deployed service. Run on the host yourself — not by AI.
+The CLI commands below are operator actions on the deployed service. Run them yourself on the target machine — not by AI.
 
 ## Overview
 
@@ -113,7 +113,7 @@ dedicated service account.
 
 !!! warning "Operator action"
 
-    Service lifecycle commands affect the target machine. Run on the host yourself — not by AI.
+    Service lifecycle commands affect the target machine. Run them yourself on that machine — not by AI.
 
 ```bash
 # Install and start a system service

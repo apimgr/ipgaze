@@ -23,7 +23,7 @@ cd ipgaze
 ### Build
 
 ```bash
-# Build debug binaries for the host and all supported platforms
+# Build debug binaries for the local platform and all supported platforms
 make build
 ```
 
@@ -33,8 +33,9 @@ make build
 make build
 ```
 
-This creates debug binaries for the host and all supported platforms in
-`$PROJECT_TMP_DIR/go/bin/`. Run the service in Docker; do not execute the Go binary on the host.
+This creates debug binaries for the local platform and all supported platforms
+in `$PROJECT_TMP_DIR/go/bin/`. Run the service in Docker; do not execute the Go
+binary on the local machine.
 
 ### Run Tests
 
@@ -114,7 +115,7 @@ if err != nil {
 make build
 ```
 
-`make build` creates the host binary and binaries for all eight supported
+`make build` creates the local-platform binary and binaries for all eight supported
 platforms in `$PROJECT_TMP_DIR/go/bin/`, with debug symbols and version metadata.
 
 Builds for eight platforms:
@@ -303,10 +304,10 @@ release and tag. Go commands run in `casjaysdev/go:latest` containers.
 
 | Target | Description |
 |--------|-------------|
-| `make build` | Build debug binaries for the host and all eight supported platforms |
+| `make build` | Build debug binaries for the local platform and all eight supported platforms |
 | `make test` | Run lint, vulnerability, unit, coverage, and basic binary checks |
 | `make release` | Build stripped production binaries and local release archives |
-| `make docker` | Build the host-platform Docker image |
+| `make docker` | Build the Docker image for the local platform |
 | `make clean` | Remove `$PROJECT_TMP_DIR/go/bin/` and `$PROJECT_TMP_DIR/go/release/` |
 | `make help` | List the supported targets; this is the default goal |
 
