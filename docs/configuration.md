@@ -758,14 +758,33 @@ HTTP server reload.
 
 ### Manual Connection Capacity and Soak
 
-The server package has separate, manually started performance checks. They are
-not part of `make test`. `./tests/performance.sh capacity` opens 500,000 HTTP/1.1
-keep-alive connections to the production router and confirms each with a
-`/server/healthz` request. Every connection continues to send that same health
-request at staggered intervals shorter than half the configured idle timeout
-throughout the hold. The check counts only connections that remain established
-and return valid responses, and records connection count, heap use, goroutine
-count, successful health responses, and request latency:
+The server package has a separate, manually started external acceptance run. It
+is not part of `make test`. The generator runs in a separate Docker container,
+opens up to 500,000 HTTP/1.1 keep-alive connections to the production router,
+and confirms each with `/server/healthz`. It opens at most 5,000 connections
+per second and probes each connection at staggered intervals shorter than half
+the configured idle timeout. The hold lasts three minutes. The run samples a
+1% target latency baseline, requires hold p99 to stay within twice that value,
+then closes all but 10% of connections in steps of at most 5,000 per second
+and runs a separate two-minute soak with its own resource baseline. Bounded
+dial and probe worker pools are used throughout.
+
+The report includes server and generator CPU count, total memory, FD limits,
+kernel connection settings, process RSS, open FDs and threads, plus generator
+goroutines, connection counts, successful health responses, and latency
+samples. RSS, FDs, threads and goroutines must remain within 10% of each
+phase's baseline, and the server process ID must not change. Reports remain in
+the project-scoped OS temp directory under `runs/`; the runner prints the
+report path on completion or failure.
+
+The generator requires a dedicated source address per fewer than 64,000
+connections. Each address must be routable on the selected Docker network and
+allowlisted by the server. `IPGAZE_PERF_SERVER_SSH` must identify an SSH
+`user@host` or `host` target with access to the server's `/proc` metrics. An
+active SSH agent and a readable `$HOME/.ssh/known_hosts` are required. The
+runner mounts the agent socket and known-hosts file read-only; it never copies
+private keys into the project or report. The server must expose its process as
+`ipgaze` to `pgrep`.
 
 ```sh
 ./tests/performance.sh capacity
@@ -777,18 +796,14 @@ The 24-hour soak is opt-in. Run it only when explicitly requested:
 ./tests/performance.sh soak
 ```
 
-The soak uses a 25-hour idle timeout so each of the 500,000 sockets can remain
-open for the full 24-hour hold while continuing to receive staggered health
-requests at intervals shorter than half that timeout. Both modes run in a
-dedicated Docker toolchain container
-with a 32 GiB memory limit, 16 CPUs, a one-million file-descriptor limit, and a
-bounded command timeout. The local machine must permit at least 1,000,000 open file
-descriptors and have enough memory for the process and its socket buffers.
-`IPGAZE_PERF_CONNECTIONS`, `IPGAZE_PERF_IDLE_TIMEOUT`, `IPGAZE_PERF_HOLD`,
-`IPGAZE_PERF_SOAK_HOLD`, `IPGAZE_PERF_SOAK_IDLE_TIMEOUT`,
-`IPGAZE_PERF_MEMORY`, `IPGAZE_PERF_CPUS`, `IPGAZE_PERF_CPU_SHARES`,
-`IPGAZE_PERF_TIMEOUT`, and `IPGAZE_PERF_SOAK_TIMEOUT` can adjust a manually
-started run. The script is never called by `make test` or CI.
+The separately requested 24-hour soak keeps 10% of the configured target open.
+The generator container defaults to 32 GiB memory, 16 CPUs, a one-million FD
+limit and a bounded timeout. These limits constrain only the generator; the
+server's limits are never changed by the runner. `IPGAZE_PERF_CONNECTIONS`,
+`IPGAZE_PERF_IDLE_TIMEOUT`, `IPGAZE_PERF_HOLD`, `IPGAZE_PERF_SOAK_HOLD`,
+`IPGAZE_PERF_MEMORY`, `IPGAZE_PERF_CPUS`, `IPGAZE_PERF_TIMEOUT`, and
+`IPGAZE_PERF_SOAK_TIMEOUT` tune a manually started run. The script is never
+called by `make test` or CI.
 
 ## Owner and Linked Token Settings
 
