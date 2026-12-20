@@ -575,7 +575,7 @@ make build
 # Run tests
 make test
 
-# Manually check 500,000 keep-alive connections (one-minute hold)
+# Manually check 500,000 keep-alive connections (3-minute hold, then 2-minute 10% soak)
 ./tests/performance.sh capacity
 
 # Opt in to the 24-hour soak only when explicitly requested

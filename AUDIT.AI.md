@@ -5,6 +5,18 @@ with AI.md PARTS 6–17, 22, 27, and 30. AI.md remains authoritative and read-on
 
 ## Additional full-project findings — 2026-12-18
 
+### Spec updates — 2026-12-19
+
+- [x] GitLab CI still cached Go data and passed an image archive through the
+  checkout's `.ci-tmp` directory. Current PART 27 forbids GitLab caches and
+  checkout-local temporary data; GitLab now builds cold with caches under the
+  project-scoped OS temp root, and image build and scanning run in one job. —
+  FIXED
+- [x] CLI documentation said `SIGHUP` reloads configuration and omitted
+  `SIGQUIT`. Current PART 8 requires `SIGHUP` to be ignored while the file
+  watcher reloads configuration, and `SIGQUIT` to shut down gracefully; the
+  signal reference now matches runtime behavior. — FIXED
+
 ### Pass 2: Code Quality
 - [x] Client CLI: removed the now-unused `forceInteractive` local after mode
   detection changed. — FIXED (pending commit)

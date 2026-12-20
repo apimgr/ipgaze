@@ -337,5 +337,6 @@ The server handles these signals:
 |--------|--------|
 | `SIGTERM` | Graceful shutdown |
 | `SIGINT` | Graceful shutdown (Ctrl+C) |
-| `SIGHUP` | Reload configuration |
+| `SIGQUIT` | Graceful shutdown (Ctrl+\) |
+| `SIGHUP` | Ignored; configuration reloads when watched files change |
 | `SIGUSR1` | Reload GeoIP databases |
