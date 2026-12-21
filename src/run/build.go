@@ -289,7 +289,16 @@ func HandleCommandHelp(args []string, binaryName string) bool {
 	case "update":
 		fmt.Println(i18n.Translate(lang, "cli.update_help"))
 	}
+	printExitCodeHelp()
 	return true
+}
+
+func printExitCodeHelp() {
+	fmt.Println("\nExit Codes (0 success, 1 error, 2 usage):")
+	fmt.Println("65  invalid input data              66  input not found")
+	fmt.Println("69  service unavailable             74  I/O error")
+	fmt.Println("75  temporary failure, retry        77  permission denied")
+	fmt.Println("78  configuration cannot be used")
 }
 
 func readConfiguredServerLanguage() string {

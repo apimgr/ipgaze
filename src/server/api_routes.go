@@ -243,8 +243,8 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 			continue
 		}
 		cacheControl := "private, no-store"
-		if route.Path == apiPrefix+"/version" {
-			cacheControl = "public, max-age=60"
+		if route.Path == apiPrefix+"/version" || route.Path == apiPrefix+"/server/graphql" || route.Path == "/api/graphql" {
+			cacheControl = "public, max-age=30"
 		}
 		handler := route.Handler
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {

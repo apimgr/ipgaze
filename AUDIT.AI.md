@@ -370,3 +370,25 @@ pending the primary agent.
   DOCKER_TIMEOUT=1800` passed the complete quality, Go test, coverage, and
   Docker integration gates.
 - `git diff --check` passed.
+
+### Focused audit — 2026-12-20
+
+- [x] PART 32: client exit statuses did not match the shared exit-code table,
+  and client help omitted its nonstandard codes. Aligned the values and added
+  the documented exit-code block. — FIXED (pending commit)
+- [x] PART 32: top-level server help and server subcommand help omitted their
+  exit-code blocks. Added the shared documented codes. — FIXED (pending commit)
+- [x] PART 11/12: public GraphQL responses and the version route did not
+  consistently use the 30-second public cache policy. Added both GraphQL
+  routes and updated API documentation and tests. — FIXED (pending commit)
+- [x] PART 11: successful operator token checks and MCP bearer checks returned
+  before the response-time floor. Both success and failure paths now use the
+  common 100 ms floor; an alternating 200-sample auth-check median test covers
+  parity. — FIXED (pending commit)
+- [x] PART 15: TLS tests did not confirm hybrid X25519MLKEM768 negotiation and
+  classical X25519 fallback. Added local handshake coverage for both. — FIXED
+  (pending commit)
+- [ ] PART 11 and the auth-check route contract conflict on persistence: the
+  general response-time rule requires one outcome row per check, while the
+  route explicitly requires a side-effect-free token check. Tracked in
+  TODO.AI.md pending resolution of the authoritative behavior.

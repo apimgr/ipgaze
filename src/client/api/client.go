@@ -56,7 +56,7 @@ func ParseAPIResponse(body []byte) (*APIResponse, error) {
 }
 
 // ConnectionError reports a transport-level failure: the server could not be
-// reached at all (DNS, TCP, TLS or timeout). Callers map it to exit code 3.
+// reached at all (DNS, TCP, TLS or timeout). Callers map it to exit code 69.
 type ConnectionError struct {
 	URL string
 	Err error
@@ -102,6 +102,15 @@ func IsNotFound(err error) bool {
 		return false
 	}
 	return apiErr.StatusCode == http.StatusNotFound
+}
+
+// IsInvalidData reports whether err is an APIError for invalid request data.
+func IsInvalidData(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity
 }
 
 // IsConnectionError reports whether err is a transport-level failure.

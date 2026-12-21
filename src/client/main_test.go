@@ -119,6 +119,8 @@ func TestExitCodeForError(t *testing.T) {
 		{"unauthorized", &api.APIError{StatusCode: http.StatusUnauthorized}, exitAuth},
 		{"forbidden", &api.APIError{StatusCode: http.StatusForbidden}, exitAuth},
 		{"not found", &api.APIError{StatusCode: http.StatusNotFound}, exitNotFound},
+		{"invalid data", &api.APIError{StatusCode: http.StatusBadRequest}, exitData},
+		{"unprocessable data", &api.APIError{StatusCode: http.StatusUnprocessableEntity}, exitData},
 		{"server error", &api.APIError{StatusCode: http.StatusInternalServerError}, exitGeneral},
 		{"plain", errors.New("boom"), exitGeneral},
 	}
@@ -133,11 +135,11 @@ func TestExitCodeForError(t *testing.T) {
 
 func TestExitCodeValues(t *testing.T) {
 	want := map[string]int{
-		"success": 0, "general": 1, "config": 2,
-		"connection": 3, "auth": 4, "notfound": 5, "usage": 64,
+		"success": 0, "general": 1, "data": 65, "config": 78,
+		"connection": 69, "auth": 77, "notfound": 66, "usage": 2,
 	}
 	got := map[string]int{
-		"success": exitSuccess, "general": exitGeneral, "config": exitConfig,
+		"success": exitSuccess, "general": exitGeneral, "data": exitData, "config": exitConfig,
 		"connection": exitConnection, "auth": exitAuth,
 		"notfound": exitNotFound, "usage": exitUsage,
 	}
@@ -563,6 +565,11 @@ func TestClientHelpUsesCanonicalFormatFlag(t *testing.T) {
 	}
 	if !strings.Contains(string(contents), "--format FORMAT") || strings.Contains(string(contents), "--output") {
 		t.Fatalf("client help does not use the canonical --format flag:\n%s", contents)
+	}
+	if !strings.Contains(string(contents), "Exit Codes (0 success, 1 error, 2 usage):") ||
+		!strings.Contains(string(contents), "65  invalid input data") ||
+		!strings.Contains(string(contents), "78  configuration cannot be used") {
+		t.Fatalf("client help does not document its exit codes:\n%s", contents)
 	}
 }
 

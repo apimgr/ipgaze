@@ -679,11 +679,14 @@ func TestAPIError_Classification(t *testing.T) {
 		status       int
 		unauthorized bool
 		notFound     bool
+		invalidData  bool
 	}{
-		{http.StatusUnauthorized, true, false},
-		{http.StatusForbidden, true, false},
-		{http.StatusNotFound, false, true},
-		{http.StatusInternalServerError, false, false},
+		{http.StatusUnauthorized, true, false, false},
+		{http.StatusForbidden, true, false, false},
+		{http.StatusNotFound, false, true, false},
+		{http.StatusBadRequest, false, false, true},
+		{http.StatusUnprocessableEntity, false, false, true},
+		{http.StatusInternalServerError, false, false, false},
 	}
 	for _, c := range cases {
 		err := error(&APIError{StatusCode: c.status})
@@ -692,6 +695,9 @@ func TestAPIError_Classification(t *testing.T) {
 		}
 		if got := IsNotFound(err); got != c.notFound {
 			t.Errorf("IsNotFound(%d) = %v, want %v", c.status, got, c.notFound)
+		}
+		if got := IsInvalidData(err); got != c.invalidData {
+			t.Errorf("IsInvalidData(%d) = %v, want %v", c.status, got, c.invalidData)
 		}
 		if IsConnectionError(err) {
 			t.Errorf("IsConnectionError(%d) = true, want false", c.status)

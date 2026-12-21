@@ -13,8 +13,8 @@ Bearer token; cookies are not accepted by MCP. The public lookup API does not
 require authentication.
 
 API responses that depend on the caller, request headers, or credentials use
-`Cache-Control: private, no-store`. The version endpoint is visitor-independent
-and uses `public, max-age=60`.
+`Cache-Control: private, no-store`. Visitor-independent version and public
+GraphQL responses use `public, max-age=30`.
 
 When deployed behind a trusted proxy, caller identity uses the configured
 `proxy.ip_header` selection and validates forwarded

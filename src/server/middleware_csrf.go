@@ -398,7 +398,7 @@ func csrfError(w http.ResponseWriter, r *http.Request, lm *applog.Manager, reaso
 	// Fail2ban-consumable record of the rejection (AI.md PART 11).
 	lm.WriteSecurity("CSRF validation failed", sanitizeLogValue(clientIP))
 
-	padFailedAuth(start)
+	padAuthResponse(start)
 
 	msg := i18n.T(i18n.WithLang(r.Context(), lang), "errors.csrf_failed")
 	if msg == "" || msg == "errors.csrf_failed" {

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -1118,6 +1119,50 @@ func TestAPIV1AuthCheckEndpoint(t *testing.T) {
 	ownerData, ok := ownerBody["data"].(map[string]interface{})
 	if !ok || ownerData["kind"] != "owner" {
 		t.Errorf("valid owner token data = %#v, want kind owner", ownerBody["data"])
+	}
+}
+
+func TestAuthCheckTokenOutcomeMedianTiming(t *testing.T) {
+	srv := testServer()
+	srv.SetOperatorToken("timing-test-valid-token")
+	handler := http.HandlerFunc(srv.authCheckHandler)
+	valid := make([]time.Duration, 0, 200)
+	invalid := make([]time.Duration, 0, 200)
+	for i := 0; i < 200; i++ {
+		for _, outcome := range []struct {
+			token string
+			want  int
+			dest  *[]time.Duration
+		}{
+			{"timing-test-valid-token", http.StatusOK, &valid},
+			{"timing-test-invalid-token", http.StatusUnauthorized, &invalid},
+		} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/server/auth/check", nil)
+			req.RemoteAddr = "192.0.2.20:1234"
+			req.Header.Set("Authorization", "Bearer "+outcome.token)
+			rec := httptest.NewRecorder()
+			start := time.Now()
+			handler.ServeHTTP(rec, req)
+			*outcome.dest = append(*outcome.dest, time.Since(start))
+			if rec.Code != outcome.want {
+				t.Fatalf("auth-check status for valid=%t = %d, want %d", outcome.want == http.StatusOK, rec.Code, outcome.want)
+			}
+		}
+	}
+	median := func(samples []time.Duration) time.Duration {
+		sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+		return samples[len(samples)/2]
+	}
+	validMedian, invalidMedian := median(valid), median(invalid)
+	if validMedian < authResponseFloor || invalidMedian < authResponseFloor {
+		t.Fatalf("auth-check medians below floor: valid=%v invalid=%v floor=%v", validMedian, invalidMedian, authResponseFloor)
+	}
+	delta := validMedian - invalidMedian
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > 25*time.Millisecond {
+		t.Fatalf("auth-check outcome medians differ by %v: valid=%v invalid=%v (maximum 25ms)", delta, validMedian, invalidMedian)
 	}
 }
 

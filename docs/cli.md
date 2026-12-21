@@ -325,9 +325,11 @@ atomically, and re-exec the original command.
 | 0 | Success |
 | 1 | General error |
 | 2 | Invalid arguments |
-| 3 | Configuration error |
-| 4 | Network error |
-| 5 | Server error |
+| 65 | Invalid input data |
+| 66 | Requested resource not found |
+| 69 | Server connection unavailable |
+| 77 | Authentication or permission error |
+| 78 | Configuration error |
 
 ## Signals
 

@@ -3754,7 +3754,7 @@ func parseDurationOrDefault(s string, fallback time.Duration) time.Duration {
 func printHelp(binaryName, lang string) {
 	locales := i18n.DefaultLocales()
 	fmt.Println(i18n.TranslateFormat(lang, "cli.main_help", "binary", binaryName, "version", Version, "locales", strings.Join(locales, ", ")))
-	fmt.Println(i18n.Translate(lang, "cli.server_help_extra"))
+	printExitCodeHelp()
 }
 
 // applyModeString parses a mode string (from the MODE env var or the --mode

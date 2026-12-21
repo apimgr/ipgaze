@@ -2399,13 +2399,14 @@ func (s *Server) authCheckHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		smetrics.RecordAuthAttempt("api_token", "failure")
 		s.logManager.WriteAuthFailure(sanitizeLogValue(clientIP), sanitizeLogValue(r.URL.Path), "invalid_token")
-		padFailedAuth(start)
 		s.auditRejectedCLIToken(r, rawToken)
+		padAuthResponse(start)
 		writeUnauthorized(w, r)
 		return
 	}
 
 	smetrics.RecordAuthAttempt("api_token", "success")
+	padAuthResponse(start)
 	handler.SendAPIResponseOK(w, struct {
 		Kind string `json:"kind"`
 	}{Kind: kind}, nil)

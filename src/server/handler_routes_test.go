@@ -365,7 +365,9 @@ func TestAPICachePoliciesSeparateRequestStateFromPublicVersion(t *testing.T) {
 		want string
 	}{
 		{path: "/api/v2/ip", want: "private, no-store"},
-		{path: "/api/v2/version", want: "public, max-age=60"},
+		{path: "/api/v2/version", want: "public, max-age=30"},
+		{path: "/api/v2/server/graphql", want: "public, max-age=30"},
+		{path: "/api/graphql", want: "public, max-age=30"},
 	}
 	for _, test := range tests {
 		t.Run(test.path, func(t *testing.T) {

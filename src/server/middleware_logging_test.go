@@ -267,8 +267,8 @@ func TestFailedAuthTimingFloor(t *testing.T) {
 			if rec.Code != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want 401", rec.Code)
 			}
-			if elapsed < failedAuthFloor {
-				t.Errorf("rejection took %v, below the %v floor", elapsed, failedAuthFloor)
+			if elapsed < authResponseFloor {
+				t.Errorf("rejection took %v, below the %v floor", elapsed, authResponseFloor)
 			}
 		})
 	}

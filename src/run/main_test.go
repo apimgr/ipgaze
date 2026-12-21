@@ -1319,7 +1319,8 @@ func TestHandleCommandHelpDoesNotLoadOrCreateConfig(t *testing.T) {
 			t.Fatal("HandleCommandHelp did not handle service help")
 		}
 	})
-	if !strings.Contains(out, "Service management commands") || strings.Contains(out, "Current status:") {
+	if !strings.Contains(out, "Service management commands") || strings.Contains(out, "Current status:") ||
+		!strings.Contains(out, "Exit Codes (0 success, 1 error, 2 usage):") {
 		t.Fatalf("unexpected service help output: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "server.yml")); !os.IsNotExist(err) {
@@ -1392,7 +1393,7 @@ func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 
 func TestPrintHelp_ContainsFlags(t *testing.T) {
 	out := captureStdout(func() { printHelp("ipgaze", "en") })
-	flags := []string{"--port", "--address", "--config", "--debug", "--service", "--version", "--shell --help", "--service --help", "--maintenance --help", "--update --help", "65 invalid data", "78 configuration error"}
+	flags := []string{"--port", "--address", "--config", "--debug", "--service", "--version", "--shell --help", "--service --help", "--maintenance --help", "--update --help", "65  invalid input data", "78  configuration cannot be used"}
 	for _, f := range flags {
 		if !strings.Contains(out, f) {
 			t.Errorf("printHelp() missing flag %q", f)

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
@@ -39,6 +40,7 @@ func (s *Server) MCPHandler() http.Handler {
 			handler.WriteAPIError(w, http.StatusForbidden, "FORBIDDEN", handler.ErrorMessageForStatus(r, http.StatusForbidden))
 			return
 		}
+		authStart := time.Now()
 		token := mcpBearerToken(r)
 		if token == "" || !s.ValidateAPIToken(token) {
 			s.auditRejectedCLIToken(r, token)
@@ -50,9 +52,11 @@ func (s *Server) MCPHandler() http.Handler {
 				}
 				s.rateLimiter.RecordAuthFailure(s.authClientIP(r), prefix)
 			}
+			padAuthResponse(authStart)
 			s.writeMCPUnauthorized(w, r, token != "")
 			return
 		}
+		padAuthResponse(authStart)
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", handler.ErrorMessageForStatus(r, http.StatusMethodNotAllowed))

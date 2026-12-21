@@ -65,16 +65,18 @@ const (
 	exitSuccess = 0
 	// exitGeneral is any failure with no more specific code.
 	exitGeneral = 1
+	// exitData is invalid request data returned by the API.
+	exitData = 65
 	// exitConfig is a configuration error (missing or invalid settings).
-	exitConfig = 2
+	exitConfig = 78
 	// exitConnection is a transport failure reaching the server.
-	exitConnection = 3
+	exitConnection = 69
 	// exitAuth is an authentication or authorization failure.
-	exitAuth = 4
+	exitAuth = 77
 	// exitNotFound is a missing resource.
-	exitNotFound = 5
+	exitNotFound = 66
 	// exitUsage is a bad command line (sysexits EX_USAGE).
-	exitUsage = 64
+	exitUsage = 2
 )
 
 // supportedShells lists shells with programmable completion support.
@@ -172,6 +174,8 @@ func exitCodeForError(err error) int {
 		return exitAuth
 	case api.IsNotFound(err):
 		return exitNotFound
+	case api.IsInvalidData(err):
+		return exitData
 	}
 	return exitGeneral
 }
@@ -516,6 +520,11 @@ func printUsage(w *os.File, binaryName, lang string) error {
 	for _, ex := range examples {
 		write("  %-34s # %s\n", ex[0], trf(lang, ex[1]))
 	}
+	write("\nExit Codes (0 success, 1 error, 2 usage):\n")
+	write("65  invalid input data             66  requested resource not found\n")
+	write("69  server unreachable\n")
+	write("77  permission denied or invalid token\n")
+	write("78  configuration cannot be used\n")
 	return resultErr
 }
 

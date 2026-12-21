@@ -948,17 +948,14 @@ func SanitizeInput(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// failedAuthFloor is the minimum wall-clock time a rejected authentication
-// attempt takes. AI.md PART 11 requires failed-auth responses to be padded to a
-// fixed floor so that latency alone never reveals which check rejected the
-// request: a malformed header returns early, a wrong token runs the whole
-// hash-and-compare path, and both must look identical from outside.
-const failedAuthFloor = 100 * time.Millisecond
+// authResponseFloor is the minimum wall-clock time a covered authentication
+// response takes so latency does not reveal whether a credential was valid.
+const authResponseFloor = 100 * time.Millisecond
 
-// padFailedAuth sleeps until failedAuthFloor has elapsed since start.
-// Already-slow failures are not delayed further.
-func padFailedAuth(start time.Time) {
-	if remaining := failedAuthFloor - time.Since(start); remaining > 0 {
+// padAuthResponse sleeps until authResponseFloor has elapsed since start.
+// Responses that already exceed the floor are not delayed further.
+func padAuthResponse(start time.Time) {
+	if remaining := authResponseFloor - time.Since(start); remaining > 0 {
 		time.Sleep(remaining)
 	}
 }
@@ -986,7 +983,7 @@ func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 // Per AI.md PART 11: the inbound Bearer token is SHA-256-hashed and compared against the
 // cached hash with crypto/subtle.ConstantTimeCompare to prevent timing oracles.
 // Identical error message regardless of failure reason (PART 11: no enumeration),
-// and every rejection is padded to failedAuthFloor so the reason cannot be
+// and every rejection is padded to authResponseFloor so the reason cannot be
 // inferred from response latency either.
 func (s *Server) RequireOperatorToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1026,12 +1023,13 @@ func (s *Server) RequireOperatorToken(next http.Handler) http.Handler {
 			smetrics.RecordAuthAttempt("operator_token", "failure")
 			s.logManager.WriteAuthFailure(sanitizeLogValue(s.authClientIP(r)),
 				sanitizeLogValue(r.URL.Path), reason)
-			padFailedAuth(start)
 			s.auditRejectedCLIToken(r, rawToken)
+			padAuthResponse(start)
 			writeUnauthorized(w, r)
 			return
 		}
 		smetrics.RecordAuthAttempt("operator_token", "success")
+		padAuthResponse(start)
 		next.ServeHTTP(w, r)
 	})
 }

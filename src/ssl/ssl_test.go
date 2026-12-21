@@ -255,6 +255,90 @@ func TestGetTLSConfig_ExplicitCertificateRequiresPair(t *testing.T) {
 	}
 }
 
+func TestTLSListenerNegotiatesHybridAndClassicalGroups(t *testing.T) {
+	serverConfig, err := GenerateSelfSignedTLSConfig([]string{"localhost"})
+	if err != nil {
+		t.Fatalf("create server TLS config: %v", err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		groups []tls.CurveID
+		want   tls.CurveID
+	}{
+		{
+			name:   "hybrid",
+			groups: []tls.CurveID{tls.X25519MLKEM768},
+			want:   tls.X25519MLKEM768,
+		},
+		{
+			name:   "classical fallback",
+			groups: []tls.CurveID{tls.X25519},
+			want:   tls.X25519,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen for TLS handshake: %v", err)
+			}
+			defer func() {
+				if err := listener.Close(); err != nil {
+					t.Errorf("close TLS listener: %v", err)
+				}
+			}()
+
+			serverResult := make(chan tls.ConnectionState, 1)
+			serverErr := make(chan error, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					serverErr <- err
+					return
+				}
+				tlsConn := tls.Server(conn, serverConfig.Clone())
+				if err := tlsConn.Handshake(); err != nil {
+					serverErr <- err
+					_ = tlsConn.Close()
+					return
+				}
+				serverResult <- tlsConn.ConnectionState()
+				_ = tlsConn.Close()
+			}()
+
+			clientConfig := &tls.Config{
+				ServerName:         "localhost",
+				InsecureSkipVerify: true, //nolint:gosec
+				MinVersion:         tls.VersionTLS13,
+				CurvePreferences:   test.groups,
+			}
+			clientConn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", listener.Addr().String(), clientConfig)
+			if err != nil {
+				t.Fatalf("complete TLS handshake: %v", err)
+			}
+			clientState := clientConn.ConnectionState()
+			if err := clientConn.Close(); err != nil {
+				t.Errorf("close TLS client: %v", err)
+			}
+
+			select {
+			case err := <-serverErr:
+				t.Fatalf("server TLS handshake: %v", err)
+			case serverState := <-serverResult:
+				if serverState.Version != tls.VersionTLS13 {
+					t.Errorf("server negotiated TLS version = %x, want TLS 1.3", serverState.Version)
+				}
+				if serverState.CurveID != test.want {
+					t.Errorf("server negotiated group = %v, want %v", serverState.CurveID, test.want)
+				}
+			}
+			if clientState.CurveID != test.want {
+				t.Errorf("client negotiated group = %v, want %v", clientState.CurveID, test.want)
+			}
+		})
+	}
+}
+
 func TestGetTLSConfig_AppManagedLECert(t *testing.T) {
 	dir := tempDir(t)
 
