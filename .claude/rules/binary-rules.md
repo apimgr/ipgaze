@@ -13,6 +13,7 @@
 ## CRITICAL - ALWAYS DO
 - Build statically with `CGO_ENABLED=0`; embed required assets in the binary.
 - Preserve the exact CLI names, flags, exit codes, NO_COLOR behavior, and output rules.
+- Keep `--debug` available on every binary; startup banners follow the current responsive row contract, including effective identity, one HTTP `listening on` row, and the first-start token placement.
 - In the client, map GUI auto-detection to TUI only when GUI support is absent and a usable interactive terminal exists; otherwise use headless behavior. A headless run without a command prints usage and exits `2`; a command still runs as CLI.
 - Keep `display.mode: gui` and `display.mode: tui` failures explicit (`gui_unavailable` and `tui_unavailable`); `TERM=dumb` cannot run the TUI.
 - Keep the required client in parity with server API, language, and authentication behavior.

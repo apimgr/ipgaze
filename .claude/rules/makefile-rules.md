@@ -14,6 +14,7 @@
 ## CRITICAL - ALWAYS DO
 - Keep exactly six targets: `build`, `test`, `release`, `docker`, `clean`, `help`; `clean` removes only project temp `go/bin/` and `go/release/` and `help` builds nothing.
 - Build and test Go inside `casjaysdev/go:latest`; explicitly set `CGO_ENABLED=0` and `GOFLAGS=-buildvcs=false`, with persistent project-scoped module/build caches.
+- Use the one canonical project Go module/build cache location in every local container; test runs, CI jobs, and E2E runs must not create per-run cache copies.
 - Put debug outputs in `$PROJECT_TMP_DIR/go/bin/` and fresh production outputs, version metadata, source archive, and checksums in `$PROJECT_TMP_DIR/go/release/`.
 - Make `build` produce debug binaries with symbols, DWARF, and optimization/inlining disabled; make `release` produce stripped, optimized binaries for all 8 OS/architecture targets and optional CLI/agent binaries.
 - Make `test` run vet, staticcheck, govulncheck, shell checks for test scripts, unit tests with at least 60% coverage (higher IDEA.md override only), then the basic binary checks.

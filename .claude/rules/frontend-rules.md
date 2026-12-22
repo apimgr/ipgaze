@@ -21,6 +21,7 @@
 - Follow the exact shared page-shell and partial order in PART 16; keep header, navigation, banner dock, main content, and footer in the shared shell.
 - Keep public pages network-first and show a distinct “site unavailable” recovery when the request fails while the browser remains online; show the offline page only when browser connectivity is actually unavailable. Recovery remains inside the existing `<main>`.
 - The service worker must always return a `Response`, use network-first navigation for HTML, and limit caching to explicitly public same-origin GET resources with the required cache key variants.
+- Register the service worker only for the installed app, unless a declared push/sync feature renders the required service-worker marker; an ordinary browser tab must remove an old registration and register none.
 - Keep pages server-rendered and useful without JavaScript; progressive enhancements must handle redirects, errors, and failed server responses without falsely reporting success.
 - Keep project JavaScript in `static/js/app.js` only for the closed-list behaviors or in a declared `static/js/pages/{page}.js` / `static/js/components/{component}.js` file, at most 300 nonblank and noncomment lines per scoped file; load it after `app.js`, and declare every scoped feature in IDEA.md.
 - Scoped JavaScript is progressive enhancement: no polling, client business logic, inline script, or `innerHTML`; the service worker caches only `app.js` among project JavaScript.

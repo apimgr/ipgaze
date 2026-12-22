@@ -21,6 +21,7 @@
 - Keep project identity and canonical path variables consistent; internal names used for paths remain frozen after first release.
 - Keep root `CLAUDE.md` and `AGENTS.md` byte-identical loaders; each is at most 150 lines and 16 KiB, and each loader carries the whole-topic inventory requirement.
 - Keep all 13 `.claude/rules/` summaries current with AI.md; each stays within 200 lines and includes its mapped PART reference and required NEVER/ALWAYS sections.
+- Keep the project's fixed directory and package ownership aligned with PART 3, including `src/svcmgr/`; required nested client command paths remain valid while root `cmd/`, `internal/`, and `pkg/` remain prohibited.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

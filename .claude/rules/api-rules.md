@@ -20,6 +20,7 @@
 - Treat compatibility as feature compatibility by default. Add only the IDEA.md-declared target routes when route compatibility is requested; preserve exact target wire formats while reusing canonical services, tokens, authorization, limits, logging, and audit behavior.
 - Apply exact content negotiation: API `.txt`, explicit JSON, explicit text, non-interactive/text-browser detection, then JSON default; frontend explicit JSON/HTML/text, own CLI JSON, text-browser no-JS HTML, HTTP-tool text, then HTML.
 - Keep API responses in the specified success/error envelope, with pagination for lists, two-space JSON and one trailing newline; honor documented bare/native/binary exceptions.
+- Every list route uses `page` (starting at 1) and `limit`, and returns only `pagination: {page, limit, total, pages}`. The default limit is 250 unless a route documents a lower default or maximum; `per_page` and `total_pages` are not valid names.
 - Make frontend pages usable without JavaScript, with server-side validation and processing; JS only enhances a named capability impossible with HTML5/CSS.
 - Keep every health representation coherent, ordered, public-safe, and backed by the same cached result. Report dependency and dataset failures with stable public-safe keys; never expose free-form failure detail.
 - Preserve version and health invariants, status precedence, HTTP status mapping, and public maintenance/restart guidance across HTML, text, and JSON.

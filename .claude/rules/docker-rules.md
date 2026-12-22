@@ -21,6 +21,7 @@
 - Mount only `./volumes/config:/config:z` and `./volumes/data:/data:z` in production (dev/test omit `:z`); runtime volumes are deployment/temp artifacts and never committed.
 - Use hardcoded sane defaults; use `${VAR:-default}` only for operator-tunable values. Internal container port is always 80; production/test bind host port on `172.17.0.1`, dev binds all interfaces.
 - Apply the complete OCI label set both to image builds and multi-arch manifest annotations; keep Dockerfiles free of LABEL blocks.
+- Keep `.ci-tmp/` out of image contexts and CI temp data; build and scan image candidates from the specified project-scoped temp paths, not checkout-local staging.
 - After each local image build and in CI, check required executables and Tor health within the specified 180-second bootstrap window; when outbound networking is absent accept `starting`/`unavailable` and print the specified skip unless `REQUIRE_OVERLAY=1`.
 - Default Tor to enabled and let the binary manage Tor; keep Tor paths under the application config/data tree.
 

@@ -13,6 +13,7 @@
 - Keep Phase 1 Go unit tests separate from Phase 2 binary validation; `make test` runs the unit gate and basic Docker tier, while Incus, VM, and E2E scripts remain explicit developer-run checks.
 - Collect CI coverage with `-test.gocoverdir` and `go tool covdata textfmt` in the project temp root; do not share `-coverprofile` output across test processes.
 - Cover SSR, no-JS, and full-JS browser flows as defined; keep E2E separate from the commit gate.
+- Map each IDEA.md user-facing feature to a named SSR, no-JS, and full-JS E2E scenario; cover its create/read/update/delete/error paths where applicable and stub every external dependency locally.
 - Build documentation with the specified MkDocs/ReadTheDocs setup and verify links, configuration keys, routes, and operator behavior against AI.md.
 - Keep locale key sets and interpolation variables identical and test fallback behavior.
 - Require `format.date`, `format.time`, and `format.datetime` in every locale; test localized digits, day periods, explicit zones, and UTC timestamps for Tor requests.

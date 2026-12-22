@@ -13,6 +13,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Ship equivalent CI/CD for all five providers: GitHub Actions, Gitea Actions, Forgejo Actions, GitLab CI, and Jenkins; their native config paths and trigger behavior must match the spec.
+- The `docs.yml` GitHub Pages workflow is the documented provider exception: only GitHub has it, its MkDocs build always runs for docs changes/manual dispatch, and upload/deploy require `DOCS_PAGES == 'true'`.
 - Run Go toolchain jobs in `casjaysdev/go:latest`, set `CGO_ENABLED=0` and `GOFLAGS=-buildvcs=false`, and use canonical job-container cache paths; builds must work cold.
 - Set VERSION, COMMIT_ID, and BUILD_EPOCH in artifact/image workflows; derive UTC BUILD_DATE from BUILD_EPOCH for image metadata only. Stable tags are `MAJOR.MINOR.PATCH` with optional `v` or `V`; beta tags are timestamp-beta or semantic-version-beta tags with optional `v` or `V`; devel uses the built commit.
 - Run lint, unit tests with at least 60% coverage, explicit build gates, secret scanning, workflow-policy enforcement, vulnerability scanning, and conditional image scanning. Keep schedule runs focused on security jobs (plus scheduled devel/image jobs in their own workflows).

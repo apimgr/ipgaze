@@ -12,6 +12,7 @@
 - Use parameterized database queries, bounded timeouts, pooling, and automatic additive migrations.
 - Preserve data during migrations; remote libSQL uses its local SQLite mirror and journaled recovery, and recoverable database failures enter maintenance with retries.
 - Apply security headers, CSRF protection, safe content handling, and configured rate limits.
+- Keep 256-bit symmetric keys and hash outputs, negotiate hybrid X25519MLKEM768 TLS, name each signing/encryption algorithm, and retain security-report data encrypted at rest.
 - Write structured, append-only audit events and keep raw logs free of ANSI styling.
 - Put the request ID in every access-log format: final quoted field for Apache/Nginx, `request_id` in JSON, and `{request_id}` or the server-appended fallback in custom formats.
 - Keep `audit.log` authoritative and `audit_log` a queryable mirror; mirror retention follows `log.audit.keep` and compliance minimums, while file hash-chain failures are reported without stopping service.

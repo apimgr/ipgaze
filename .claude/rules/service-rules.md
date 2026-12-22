@@ -19,6 +19,7 @@
 - For runit, install under `/etc/sv/{internal_name}`, enable through the active `runsvdir` scan directory, wait up to 10 seconds for `supervise/ok`, and use `sv` for lifecycle operations; both scripts are mode `0755`.
 - Make `--service --disable` stop and disable while retaining service file, data, and identity; `--service --uninstall` confirms, removes all listed state and identity, and leaves the binary.
 - Document service and maintenance commands as specified, including backup/restore/update/setup/security/token/scheduler/config/email/Tor operations and their authorization/confirmation requirements.
+- Keep server help's service and maintenance command syntax, exit codes, authorization, and confirmation behavior in sync with PART 8 and PART 23; include only the documented long-form flags plus `-h` and `-v`.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

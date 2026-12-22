@@ -10,6 +10,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Resolve each setting using its documented precedence; directory variables, init-only seeds, and listener variables have distinct scopes.
+- Apply only the exact server environment names in PART 5; keep the variable set closed, and distinguish every-start overrides from first-run-only seeds.
 - Keep process identity in `server.yml`, canonical settings in their root sections, ordered drop-ins in `server.d/`, and credentials in `secrets.yml`.
 - Preserve the documented distinction between every-start environment variables and first-run-only seed variables.
 - Preserve config layering and precedence, validate types/ranges, and reject malformed YAML without partially applying configuration.
@@ -21,6 +22,7 @@
 - Reload only settings declared safe; surface restart-required changes.
 - Keep the server's safe defaults and configuration-file-only operator controls; do not add hidden environment overrides.
 - Apply PART 12's configured proxy, URL, request-limit, privacy, reporting, contact, analytics, consent, cache, and settings semantics exactly; do not infer alternate fallback behavior.
+- Preserve the exact configured origins and fields in CORS and listener profiles; never treat a wildcard hostname as an origin or substitute an undocumented environment value.
 - Accept only the seven IDEA.md built-in webhook transports; undeclared transport names are ignored and reported as unknown configuration keys.
 - Enforce the Loki push endpoint path `/loki/api/v1/push`; Server-Timing is emitted only when debug is enabled and `server_timing_in_debug_only` is true, and never in production.
 
