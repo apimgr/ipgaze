@@ -14,7 +14,9 @@ import (
 // (AI.md PART 24 "Sitemap Generation Rules").
 func TestSitemapXML(t *testing.T) {
 	log.SetOutput(io.Discard)
-	ts := httptest.NewServer(testServer().Handler())
+	srv := testServer()
+	srv.BuildDate = "2026-12-22T12:00:00Z"
+	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
 	out, status, err := httpGet(ts.URL+"/sitemap.xml", "", "")
@@ -40,6 +42,9 @@ func TestSitemapXML(t *testing.T) {
 	}
 	if strings.Contains(out, "/server/contact") {
 		t.Errorf("sitemap must never list the private report form: %s", out)
+	}
+	if strings.Contains(out, "<lastmod>") {
+		t.Errorf("sitemap must omit lastmod when no authoritative page modification date exists: %s", out)
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
@@ -15,7 +14,7 @@ import (
 // sitemapURL is one <url> entry of the sitemaps.org 0.9 schema.
 type sitemapURL struct {
 	Loc        string `xml:"loc"`
-	LastMod    string `xml:"lastmod"`
+	LastMod    string `xml:"lastmod,omitempty"`
 	ChangeFreq string `xml:"changefreq"`
 	Priority   string `xml:"priority"`
 }
@@ -57,21 +56,6 @@ var sitemapEntries = []sitemapEntry{
 	{path: "/server/docs/graphql", changeFreq: "weekly", priority: "0.7"},
 }
 
-// sitemapLastMod returns the W3C date used for every <lastmod>. The build
-// timestamp is the moment the served content last changed; the process start
-// time is the fallback for a binary built without the ldflag.
-func (s *Server) sitemapLastMod() string {
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05Z", "2006-01-02"} {
-		if t, err := time.Parse(layout, s.BuildDate); err == nil {
-			return t.UTC().Format("2006-01-02")
-		}
-	}
-	if !s.StartTime.IsZero() {
-		return s.StartTime.UTC().Format("2006-01-02")
-	}
-	return time.Now().UTC().Format("2006-01-02")
-}
-
 // sitemapHandler serves the dynamically generated /sitemap.xml required of
 // every project by AI.md PART 24 and caps it at server.seo.sitemap.max_urls.
 func (s *Server) sitemapHandler() http.HandlerFunc {
@@ -84,7 +68,6 @@ func (s *Server) sitemapHandler() http.HandlerFunc {
 		for _, path := range handler.RegisteredHubPagePaths() {
 			excluded[path] = true
 		}
-		lastMod := s.sitemapLastMod()
 		set := sitemapURLSet{Xmlns: sitemapNamespace}
 		added := 0
 		robots := config.DefaultConfig().Web.Robots
@@ -97,7 +80,6 @@ func (s *Server) sitemapHandler() http.HandlerFunc {
 			}
 			set.URLs = append(set.URLs, sitemapURL{
 				Loc:        netutil.BuildURL(r, s.getTrust(), entry.path),
-				LastMod:    lastMod,
 				ChangeFreq: entry.changeFreq,
 				Priority:   entry.priority,
 			})
