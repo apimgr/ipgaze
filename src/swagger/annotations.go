@@ -592,6 +592,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 
 		{path: "/robots.txt", method: "get", id: "robots_txt", tagSlug: "well_known", okSlug: "text_value", content: textPlain("User-agent: *"), Handler: h.Robots},
 		{path: "/sitemap.xml", method: "get", id: "sitemap", tagSlug: "well_known", okSlug: "sitemap", content: xmlDocument(), Handler: h.Sitemap},
+		{path: "/sitemap-{n}.xml", runtimePath: "/sitemap-*", method: "get", id: "sitemap_file", tagSlug: "well_known", params: []Parameter{param("en", "n", "path", "sitemap_file_number", true, intSchema())}, okSlug: "sitemap", content: xmlDocument(), errs: []apiErr{{"404", "not_found"}}, Handler: h.SitemapFile},
 		{path: "/feed.xml", method: "get", id: "atom_feed", tagSlug: "well_known", okSlug: "feed", content: xmlDocument(), Handler: h.AtomFeed},
 		{path: "/rss.xml", method: "get", id: "rss_feed", tagSlug: "well_known", okSlug: "feed", content: xmlDocument(), Handler: h.RSSFeed},
 		{path: "/favicon.ico", method: "get", id: "favicon", tagSlug: "well_known", okSlug: "asset", content: assetContent(), Handler: h.Favicon},

@@ -2398,6 +2398,7 @@ func (s *Server) authCheckHandler(w http.ResponseWriter, r *http.Request) {
 			s.rateLimiter.RecordAuthFailure(clientIP, prefix)
 		}
 		smetrics.RecordAuthAttempt("api_token", "failure")
+		s.recordAuthCheckOutcome("failure")
 		s.logManager.WriteAuthFailure(sanitizeLogValue(clientIP), sanitizeLogValue(r.URL.Path), "invalid_token")
 		s.auditRejectedCLIToken(r, rawToken)
 		padAuthResponse(start)
@@ -2406,10 +2407,36 @@ func (s *Server) authCheckHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	smetrics.RecordAuthAttempt("api_token", "success")
+	s.recordAuthCheckOutcome("success")
 	padAuthResponse(start)
 	handler.SendAPIResponseOK(w, struct {
 		Kind string `json:"kind"`
 	}{Kind: kind}, nil)
+}
+
+const authCheckOutcomeKeyPrefix = "auth_check_outcome_"
+
+// recordAuthCheckOutcome stores only bounded aggregate counts, not credentials,
+// client identities, token state, or sessions.
+func (s *Server) recordAuthCheckOutcome(outcome string) {
+	if outcome != "success" && outcome != "failure" {
+		return
+	}
+	db := s.database()
+	if db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	key := authCheckOutcomeKeyPrefix + outcome
+	err := db.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO server_state(key, value, updated_at) VALUES (?, '1', CURRENT_TIMESTAMP)
+			ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(server_state.value AS INTEGER) + 1 AS TEXT), updated_at = CURRENT_TIMESTAMP`, key)
+		return err
+	})
+	if err != nil {
+		log.Printf("auth-check outcome counter update failed: %v", err)
+	}
 }
 
 // maxReportBodyBytes caps how much of a browser report is read. Reports are

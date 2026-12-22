@@ -46,6 +46,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		CLIBinary:        cliBinaryHandler.ServeHTTP,
 		Robots:           s.SpecialHandler.RobotsTxtHandler,
 		Sitemap:          s.sitemapHandler(),
+		SitemapFile:      s.sitemapFileHandler(),
 		AtomFeed:         s.feedHandler(true),
 		RSSFeed:          s.feedHandler(false),
 		Favicon:          s.faviconHandler(),

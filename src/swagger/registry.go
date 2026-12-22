@@ -61,7 +61,7 @@ type Route struct {
 // that carry OpenAPI, GraphQL, MCP, discovery, and serializer metadata.
 type APIHandlers struct {
 	Static, ThemeCSS, BrandingLogo, CLIBinary                                                                         http.HandlerFunc
-	Robots, Sitemap, AtomFeed, RSSFeed, Favicon                                                                       http.HandlerFunc
+	Robots, Sitemap, SitemapFile, AtomFeed, RSSFeed, Favicon                                                          http.HandlerFunc
 	SecurityTxt, PGPKey, LLMsTxt, WellKnownLLMsTxt                                                                    http.HandlerFunc
 	Manifest, ServiceWorker, Locales                                                                                  http.HandlerFunc
 	Root, JSONRoot, IPRoot, IPTxtRoot, IPLookupRoot                                                                   http.HandlerFunc

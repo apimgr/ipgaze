@@ -43,6 +43,23 @@ func TestSitemapXML(t *testing.T) {
 	}
 }
 
+func TestSplitSitemapRouteReturnsNotFoundWhenUnsplit(t *testing.T) {
+	srv := testServer()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	for _, path := range []string{"/sitemap-1.xml", "/sitemap-0.xml", "/sitemap-invalid.xml"} {
+		response, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want %d", path, response.StatusCode, http.StatusNotFound)
+		}
+	}
+}
+
 func TestPathAllowedByRobots(t *testing.T) {
 	tests := []struct {
 		path  string

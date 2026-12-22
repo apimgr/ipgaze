@@ -1120,11 +1120,35 @@ func TestAPIV1AuthCheckEndpoint(t *testing.T) {
 	if !ok || ownerData["kind"] != "owner" {
 		t.Errorf("valid owner token data = %#v, want kind owner", ownerBody["data"])
 	}
+	for _, outcome := range []struct {
+		name string
+		want string
+	}{
+		{name: "success", want: "2"},
+		{name: "failure", want: "2"},
+	} {
+		var count string
+		if err := db.QueryRow(`SELECT value FROM server_state WHERE key = ?`, authCheckOutcomeKeyPrefix+outcome.name).Scan(&count); err != nil {
+			t.Fatalf("read %s auth-check outcome count: %v", outcome.name, err)
+		}
+		if count != outcome.want {
+			t.Errorf("%s auth-check outcome count = %q, want %q", outcome.name, count, outcome.want)
+		}
+	}
 }
 
 func TestAuthCheckTokenOutcomeMedianTiming(t *testing.T) {
 	srv := testServer()
 	srv.SetOperatorToken("timing-test-valid-token")
+	db := newAbuseTestDB(t)
+	srv.SetDB(db)
+	rateConfig := DefaultRateLimitConfig()
+	rateConfig.AuthFailures.Limit = 1000
+	rateConfig.AuthFailurePrefixRequests = 1000
+	rateConfig.AuthFailureGlobalRequests = 1000
+	limiter := NewRateLimiter(rateConfig, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	srv.SetRateLimiter(limiter)
+	t.Cleanup(limiter.Stop)
 	handler := http.HandlerFunc(srv.authCheckHandler)
 	valid := make([]time.Duration, 0, 200)
 	invalid := make([]time.Duration, 0, 200)
@@ -1163,6 +1187,21 @@ func TestAuthCheckTokenOutcomeMedianTiming(t *testing.T) {
 	}
 	if delta > 25*time.Millisecond {
 		t.Fatalf("auth-check outcome medians differ by %v: valid=%v invalid=%v (maximum 25ms)", delta, validMedian, invalidMedian)
+	}
+	for _, outcome := range []struct {
+		name string
+		want string
+	}{
+		{name: "success", want: "200"},
+		{name: "failure", want: "200"},
+	} {
+		var count string
+		if err := db.QueryRow(`SELECT value FROM server_state WHERE key = ?`, authCheckOutcomeKeyPrefix+outcome.name).Scan(&count); err != nil {
+			t.Fatalf("read %s auth-check outcome count: %v", outcome.name, err)
+		}
+		if count != outcome.want {
+			t.Errorf("%s auth-check outcome count = %q, want %q", outcome.name, count, outcome.want)
+		}
 	}
 }
 

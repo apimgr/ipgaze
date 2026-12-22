@@ -122,6 +122,12 @@ func (s *Server) sitemapHandler() http.HandlerFunc {
 	}
 }
 
+// sitemapFileHandler keeps the split-sitemap route mounted even when this
+// project has too few public URLs to create child sitemap files.
+func (s *Server) sitemapFileHandler() http.HandlerFunc {
+	return http.NotFound
+}
+
 func pathAllowedByRobots(path string, allow, deny []string) bool {
 	allowed := false
 	for _, rule := range allow {

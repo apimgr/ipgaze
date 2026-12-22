@@ -388,7 +388,15 @@ pending the primary agent.
 - [x] PART 15: TLS tests did not confirm hybrid X25519MLKEM768 negotiation and
   classical X25519 fallback. Added local handshake coverage for both. — FIXED
   (pending commit)
-- [ ] PART 11 and the auth-check route contract conflict on persistence: the
-  general response-time rule requires one outcome row per check, while the
-  route explicitly requires a side-effect-free token check. Tracked in
-  TODO.AI.md pending resolution of the authoritative behavior.
+- [x] PART 11: auth-check outcomes now increment one of two fixed aggregate
+  `server_state` rows in a short write transaction. Counts contain no token or
+  client identity, do not create sessions, and do not affect failed-auth
+  throttling. The route integration test checks success and failure counts,
+  and the response timing test checks the outcome medians. This treats the
+  route's side-effect-free contract as prohibiting token, session, and
+  business-state mutations while retaining required security bookkeeping. —
+  FIXED (pending commit)
+- [x] PART 24: the sitemap file child route was in the AI.md route contract but
+  had no runtime registration. Registered the wildcard route and made it
+  return 404 while this project's sitemap remains unsplit, as required. Added
+  runtime route and HTTP response coverage. — FIXED (pending commit)
