@@ -38,6 +38,7 @@
 
 ## QUICK REFERENCE
 - Use stable project variables and keep source, deployment, documentation, and runtime data in their prescribed locations.
+- Use uppercase Markdown names for project-level files; use lowercase snake_case names for `docs/` pages and files under `.claude/`.
 
 ---
 For complete details, see AI.md PART 2, PART 3, and PART 4

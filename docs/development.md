@@ -150,13 +150,13 @@ make test
 
 ### Integration Tests
 
-The basic integration runner is Docker-only. Incus systemd and OpenRC lifecycle
-coverage is an opt-in extension of the full gate. Set `INCUS_TESTS=1` to run
-both service tiers after the unit and Docker checks; `tests/incus.sh` also
-accepts `systemd` or `openrc` when a single tier is needed.
+The basic integration runner is Docker-only and runs as part of `make test`.
+Incus systemd and OpenRC lifecycle coverage is a separate, developer-started
+full-app check. `tests/incus.sh` accepts `systemd` or `openrc` when a single
+service tier is needed.
 
 ```bash
-make test INCUS_TESTS=1
+./tests/incus.sh all
 ```
 
 `make test` already runs the basic Docker integration tier. Use the standalone

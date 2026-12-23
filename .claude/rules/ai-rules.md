@@ -16,6 +16,7 @@
 - Read each relevant AI.md PART before implementation and follow its cross-references.
 - Before editing a topic, list its names, synonyms, files, paths, numbers, limits, and rule words; search code, tests, docs, config, i18n, templates, examples, directory trees, CI, Makefiles, instructions, IDEA.md, TODO.AI.md, and `.claude/rules/`; read and classify every hit, update every applicable statement, then search again and account for each remaining hit. Verify each claim against its owner, including type, ownership, ordering, transaction boundaries, and crash behavior between dependent steps.
 - Keep IDEA.md focused on product scope and update it when product behavior changes.
+- Remove each completed TODO.AI.md item in the same change that completes it; never mark it complete in place.
 - Preserve existing user work; make complete implementations and verify their observable behavior.
 - Keep generated/runtime artifacts out of the source tree.
 - Follow the relevant PART checkpoints and checklists in order; tests required by the spec are part of implementation, not optional cleanup.
