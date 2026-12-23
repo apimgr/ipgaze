@@ -634,11 +634,7 @@ func validContactOrigin(r *http.Request, h *PagesHandler) bool {
 	if origin != "" && (providedURL.Path != "" || providedURL.RawQuery != "" || providedURL.Fragment != "") {
 		return false
 	}
-	canonical, err := url.Parse(netutil.BuildURL(r, h.Trust, "/"))
-	if err != nil {
-		return false
-	}
-	return strings.EqualFold(providedURL.Scheme, canonical.Scheme) && strings.EqualFold(providedURL.Host, canonical.Host)
+	return netutil.IsOwnOrigin(providedURL, h.Trust)
 }
 
 func validContactTextFields(fields []string, rejectControls ...int) bool {

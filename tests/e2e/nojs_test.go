@@ -255,6 +255,32 @@ func TestNoJSSecurityReportStatusPageRenders(t *testing.T) {
 	}
 }
 
+func TestNoJSSecurityReportFormRenders(t *testing.T) {
+	ctx := noJSTab(t)
+	assertSecurityReportFormBrowser(t, ctx)
+}
+
+func TestNoJSGeoIPMapKeepsCoordinateFallbackWhenTileFails(t *testing.T) {
+	appURL := newMapFixtureServer(t)
+	ctx := noJSTab(t)
+	var coordinates, tileSource string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(appURL+"/?ip=8.8.8.8"),
+		chromedp.WaitVisible(".map-preview", chromedp.ByQuery),
+		chromedp.ScrollIntoView(".map-preview", chromedp.ByQuery),
+		chromedp.Text("main", &coordinates, chromedp.ByQuery),
+		chromedp.AttributeValue(".map-tile", "src", &tileSource, nil, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("rendering GeoIP map without JavaScript: %v", err)
+	}
+	if !strings.Contains(coordinates, "37.7749") || !strings.Contains(coordinates, "-122.4194") {
+		t.Errorf("no-JS map page lost fixture coordinates: %q", coordinates)
+	}
+	if !strings.Contains(tileSource, "/6/") {
+		t.Errorf("no-JS map tile URL is %q, want configured zoom 6", tileSource)
+	}
+}
+
 func TestNoJSPublicOwnerTokenFormsWork(t *testing.T) {
 	ctx := noJSTab(t)
 	var hasOwnerControls bool

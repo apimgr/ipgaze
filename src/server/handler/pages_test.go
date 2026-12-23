@@ -756,6 +756,7 @@ func TestValidContactFieldsForType(t *testing.T) {
 		{name: "reject fields from another form", typeID: "privacy", step: "submit", values: url.Values{"reported_url": {"https://example.test"}}, want: false},
 		{name: "confirm does not require captcha", typeID: "dmca", step: "confirm", values: url.Values{"review_token": {"token"}, "confirmed": {"true"}, "reported_url": {"https://example.test"}}, want: true},
 		{name: "security fields", typeID: "security", step: "submit", values: url.Values{"security_id": {"sec_123"}, "severity": {"high"}}, want: true},
+		{name: "security form omits type", typeID: "security", step: "submit", values: url.Values{"security_id": {"sec_123"}, "type": {"security"}}, want: false},
 		{name: "unknown type", typeID: "support", step: "submit", values: url.Values{}, want: false},
 	}
 	for _, tt := range tests {
@@ -1111,6 +1112,9 @@ func TestContactReviewTokenBindsFieldsAndIsSingleUse(t *testing.T) {
 func TestValidContactOrigin(t *testing.T) {
 	h := newTestPagesHandler()
 	configureTestOrigin(t, h)
+	h.Config.Server.Port = "443"
+	h.Config.Server.SSL.Enabled = true
+	h.Trust.SetURLConfig(h.Config)
 	request := httptest.NewRequest(http.MethodPost, "https://example.com/server/contact", nil)
 	if validContactOrigin(request, h) {
 		t.Fatal("request without origin headers was accepted")
@@ -1122,6 +1126,20 @@ func TestValidContactOrigin(t *testing.T) {
 	request.Header.Set("Origin", "https://example.com")
 	if !validContactOrigin(request, h) {
 		t.Fatal("same-origin browser post was rejected")
+	}
+
+	t.Setenv("DOMAIN", "")
+	h.Config = config.DefaultConfig()
+	h.Config.Server.Port = "64580"
+	h.Trust.SetURLConfig(h.Config)
+	loopbackRequest := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:64580/server/contact", nil)
+	loopbackRequest.Header.Set("Origin", "http://127.0.0.1:64580")
+	if !validContactOrigin(loopbackRequest, h) {
+		t.Fatal("loopback self-origin was rejected without a configured DOMAIN")
+	}
+	loopbackRequest.Header.Set("Origin", "http://evil.example:64580")
+	if validContactOrigin(loopbackRequest, h) {
+		t.Fatal("arbitrary request Host origin was accepted without a configured DOMAIN")
 	}
 }
 

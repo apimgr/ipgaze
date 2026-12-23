@@ -24,8 +24,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
+	"github.com/apimgr/ipgaze/src/iputil/geo"
 	"github.com/apimgr/ipgaze/src/security"
+	"github.com/apimgr/ipgaze/src/server"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
@@ -61,6 +64,62 @@ var (
 //
 //go:embed testdata/minimal.mmdb
 var e2eGeoIPDatabase []byte
+
+type e2eMapGeoReader struct{}
+
+func (e2eMapGeoReader) Country(net.IP) (geo.Country, error) {
+	return geo.Country{Name: "Example", ISO: "EX"}, nil
+}
+
+func (e2eMapGeoReader) City(net.IP) (geo.City, error) {
+	return geo.City{Name: "Fixture City", CoordinatesAvailable: true, Latitude: 37.7749, Longitude: -122.4194, Timezone: "America/Los_Angeles"}, nil
+}
+
+func (e2eMapGeoReader) ASN(net.IP) (geo.ASN, error) {
+	return geo.ASN{}, nil
+}
+
+func (e2eMapGeoReader) IsEmpty() bool { return false }
+
+func (e2eMapGeoReader) HasCountryDatabase() bool { return true }
+
+func newMapFixtureServer(t *testing.T) string {
+	t.Helper()
+	tileServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(tileServer.Close)
+
+	cfg := config.DefaultConfig()
+	cfg.ThirdParty.Maps.Enabled = true
+	cfg.ThirdParty.Maps.Provider = "custom"
+	cfg.ThirdParty.Maps.TileURL = tileServer.URL + "/{z}/{x}/{y}.png"
+	cfg.ThirdParty.Maps.Attribution = "Deterministic E2E tile fixture"
+	svc := server.NewHTTPServer(e2eMapGeoReader{}, server.NewCache(16))
+	svc.SetConfig(cfg)
+	appServer := httptest.NewServer(svc.Handler())
+	t.Cleanup(appServer.Close)
+	return appServer.URL
+}
+
+func getMapFixturePage(t *testing.T, appURL string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, appURL+"/?ip=8.8.8.8", nil)
+	if err != nil {
+		t.Fatalf("building deterministic map request: %v", err)
+	}
+	req.Header.Set("User-Agent", browserUserAgent)
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("requesting deterministic map page: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("reading deterministic map page: %v", err)
+	}
+	return response.StatusCode, string(body)
+}
 
 // axeCore is pinned to axe-core v4.14.1 for repeatable WCAG checks.
 // Its MPL-2.0 license is preserved beside the vendored script.
@@ -213,7 +272,7 @@ func startServer(binary, root string, port int, outboundStubURL string) (func(),
 	)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.Env = append(os.Environ(), "NO_COLOR=1", "MODE=production", "DATA_DIR="+dirs["data"], "DATABASE_DIR="+filepath.Join(dirs["data"], "db", "sqlite"),
+	cmd.Env = append(os.Environ(), "NO_COLOR=1", "MODE=production", "DOMAIN=e2e.example.com", "DATA_DIR="+dirs["data"], "DATABASE_DIR="+filepath.Join(dirs["data"], "db", "sqlite"),
 		"HTTP_PROXY="+outboundStubURL, "HTTPS_PROXY="+outboundStubURL,
 		"http_proxy="+outboundStubURL, "https_proxy="+outboundStubURL,
 		"NO_PROXY=localhost,127.0.0.1,::1", "no_proxy=localhost,127.0.0.1,::1")
@@ -287,6 +346,26 @@ func seedSecurityReportStatusRoute() (route string, err error) {
 }
 
 func seedE2ESecurityData(dataDir string) error {
+	databaseDir := filepath.Join(dataDir, "db", "sqlite")
+	if err := os.MkdirAll(databaseDir, 0o700); err != nil {
+		return fmt.Errorf("create E2E security database directory: %w", err)
+	}
+	store, err := db.OpenSQLite(filepath.Join(databaseDir, "server.db"))
+	if err != nil {
+		return fmt.Errorf("open E2E security database: %w", err)
+	}
+	if err := db.EnsureSchema(store); err != nil {
+		store.Close()
+		return fmt.Errorf("ensure E2E security schema: %w", err)
+	}
+	if _, err := security.CurrentSecurityID(store, time.Now()); err != nil {
+		store.Close()
+		return fmt.Errorf("seed E2E security id: %w", err)
+	}
+	if err := store.Close(); err != nil {
+		return fmt.Errorf("close E2E security database: %w", err)
+	}
+
 	geoIPDir := filepath.Join(dataDir, "security", "geoip")
 	if err := os.MkdirAll(geoIPDir, 0o700); err != nil {
 		return fmt.Errorf("create E2E GeoIP fixture directory: %w", err)

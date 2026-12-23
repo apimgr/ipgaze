@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"sort"
@@ -37,6 +38,31 @@ var ipInElementPattern = regexp.MustCompile(`(?s)<code[^>]*id="ip-address"[^>]*>
 
 // csrfFieldPattern pulls the hidden CSRF token out of a rendered form.
 var csrfFieldPattern = regexp.MustCompile(`name="csrf_token"\s+value="([^"]+)"`)
+var securityIDPattern = regexp.MustCompile(`security_id=([A-Za-z0-9_-]+)`)
+var simpleCaptchaQuestionPattern = regexp.MustCompile(`(?s)id="captcha-question"[^>]*>(.*?)</p>`)
+
+func canonicalE2EOrigin() string {
+	return strings.Replace(baseURL, "127.0.0.1", "e2e.example.com", 1)
+}
+
+func securityReportFormPath(t *testing.T) string {
+	t.Helper()
+	status, body, _ := getBody(t, "/.well-known/security.txt", nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /.well-known/security.txt returned %d, want 200", status)
+	}
+	match := securityIDPattern.FindStringSubmatch(body)
+	if len(match) != 2 {
+		contactLines := make([]string, 0, 2)
+		for _, line := range strings.Split(body, "\n") {
+			if strings.HasPrefix(line, "Contact:") {
+				contactLines = append(contactLines, regexp.MustCompile(`security_id=[^&[:space:]]+`).ReplaceAllString(line, "security_id=[redacted]"))
+			}
+		}
+		t.Fatalf("security.txt did not publish a usable security_id; Contact lines: %q", contactLines)
+	}
+	return "/server/contact?security_id=" + url.QueryEscape(match[1]) + "&type=security"
+}
 
 func ownerTokenAPICall(t *testing.T, method, path, bearer string, payload any) (int, []byte) {
 	t.Helper()
@@ -590,6 +616,134 @@ func TestSSRValidSecurityReportStatusPageRenders(t *testing.T) {
 	mustContain(t, "security-report-status.html", body, `class="page-title"`, "status page title")
 	mustContain(t, "security-report-status.html", body, `class="section-card"`, "status page content card")
 	mustContain(t, "security-report-status.html", body, "Received", "initial report status")
+}
+
+func TestSSRGeoIPMapPreviewRendersFixtureCoordinates(t *testing.T) {
+	appURL := newMapFixtureServer(t)
+	status, body := getMapFixturePage(t, appURL)
+	if status != http.StatusOK {
+		t.Fatalf("GET deterministic map page returned %d, want 200", status)
+	}
+	mustContain(t, "map-preview.html", body, `class="map-preview" data-map-status="loading"`, "server-rendered map preview")
+	mustContain(t, "map-preview.html", body, `data-js-map-tile`, "lazy map tile")
+	mustContain(t, "map-preview.html", body, "37.7749", "fixture latitude")
+	mustContain(t, "map-preview.html", body, "-122.4194", "fixture longitude")
+	mustContain(t, "map-preview.html", body, "Deterministic E2E tile fixture", "map attribution")
+}
+
+func TestSSRSecurityReportSubmissionReviewAndConfirm(t *testing.T) {
+	path := securityReportFormPath(t)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	getRequest, err := http.NewRequest(http.MethodGet, baseURL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getRequest.Header.Set("User-Agent", browserUserAgent)
+	getResponse, err := client.Do(getRequest)
+	if err != nil {
+		t.Fatalf("GET security report form: %v", err)
+	}
+	formBody, err := io.ReadAll(getResponse.Body)
+	getResponse.Body.Close()
+	if err != nil {
+		t.Fatalf("reading security report form: %v", err)
+	}
+	if getResponse.StatusCode != http.StatusOK {
+		t.Fatalf("GET security report form returned %d, want 200", getResponse.StatusCode)
+	}
+	for _, field := range []string{"security_id", "affected_component", "steps_to_reproduce", "coordinated_disclosure_agreement", "captcha_answer"} {
+		if !strings.Contains(string(formBody), `name="`+field+`"`) {
+			t.Errorf("SSR security report form is missing %q", field)
+		}
+	}
+	if strings.Contains(string(formBody), `name="type"`) {
+		t.Fatal("SSR security report form includes a type field that the security contract forbids")
+	}
+	csrf := formFieldValue(t, formBody, "csrf_token")
+	formToken := formFieldValue(t, formBody, "form_token")
+	captchaID := formFieldValue(t, formBody, "captcha_id")
+	questionMatch := simpleCaptchaQuestionPattern.FindSubmatch(formBody)
+	if len(questionMatch) != 2 {
+		t.Fatal("SSR security report form has no simple CAPTCHA question")
+	}
+	answer, err := solveSimpleCaptcha(html.UnescapeString(string(questionMatch[1])))
+	if err != nil {
+		t.Fatalf("solving SSR security report CAPTCHA: %v", err)
+	}
+	reportURL := baseURL + "/server/contact"
+	formURL, err := url.Parse(path)
+	if err != nil {
+		t.Fatalf("parsing security report form URL: %v", err)
+	}
+	securityID := formURL.Query().Get("security_id")
+	values := url.Values{
+		"csrf_token": {csrf}, "form_token": {formToken}, "step": {"submit"}, "website": {""},
+		"security_id": {securityID}, "name": {"E2E Researcher"}, "email": {"researcher@example.test"},
+		"affected_component": {"frontend"}, "severity": {"high"}, "summary": {"Deterministic E2E security report"},
+		"steps_to_reproduce": {"Open the report page and submit this fixture."}, "impact": {"The report follows the review and confirmation flow."},
+		"credit_preference": {"anonymous"}, "coordinated_disclosure_agreement": {"true"}, "captcha_id": {captchaID}, "captcha_answer": {answer},
+	}
+	time.Sleep(5 * time.Second)
+	reviewBody := postContactForm(t, client, reportURL, values)
+	if !bytes.Contains(reviewBody, []byte(`id="contact-review-heading"`)) {
+		t.Fatalf("security report submit did not render the review step")
+	}
+	confirmValues := url.Values{
+		"csrf_token": {formFieldValue(t, reviewBody, "csrf_token")}, "form_token": {formFieldValue(t, reviewBody, "form_token")},
+		"step": {"confirm"}, "website": {""}, "review_token": {formFieldValue(t, reviewBody, "review_token")},
+		"security_id": {securityID}, "name": {"E2E Researcher"}, "email": {"researcher@example.test"},
+		"affected_component": {"frontend"}, "severity": {"high"}, "summary": {"Deterministic E2E security report"},
+		"steps_to_reproduce": {"Open the report page and submit this fixture."}, "impact": {"The report follows the review and confirmation flow."},
+		"credit_preference": {"anonymous"}, "coordinated_disclosure_agreement": {"true"}, "confirmed": {"true"},
+	}
+	time.Sleep(5 * time.Second)
+	receipt := postContactForm(t, client, reportURL, confirmValues)
+	if !bytes.Contains(receipt, []byte(`id="contact-section-2"`)) || !bytes.Contains(receipt, []byte("sec_")) {
+		text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(string(receipt), " ")
+		text = strings.Join(strings.Fields(html.UnescapeString(text)), " ")
+		t.Fatalf("confirmed security report response has no tracking receipt: %s", text)
+	}
+}
+
+func formFieldValue(t *testing.T, body []byte, name string) string {
+	t.Helper()
+	pattern := regexp.MustCompile(`name="` + regexp.QuoteMeta(name) + `"\s+value="([^"]*)"`)
+	match := pattern.FindSubmatch(body)
+	if len(match) != 2 {
+		t.Fatalf("form response has no %q value", name)
+	}
+	return html.UnescapeString(string(match[1]))
+}
+
+func postContactForm(t *testing.T, client *http.Client, target string, values url.Values) []byte {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(values.Encode()))
+	if err != nil {
+		t.Fatalf("building contact form request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", browserUserAgent)
+	req.Header.Set("Origin", canonicalE2EOrigin())
+	req.Header.Set("Referer", canonicalE2EOrigin()+"/server/contact")
+	response, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("posting contact form: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("reading contact form response: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(string(body), " ")
+		text = strings.Join(strings.Fields(html.UnescapeString(text)), " ")
+		t.Fatalf("contact form POST returned %d, want 200: %s", response.StatusCode, text)
+	}
+	return body
 }
 
 func TestSSRUnknownPathRendersThemedErrorPage(t *testing.T) {

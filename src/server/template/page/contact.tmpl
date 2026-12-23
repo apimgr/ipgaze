@@ -11,7 +11,7 @@
 <input type="hidden" name="subject" value="{{.ContactForm.Subject}}">
 <input type="hidden" name="message" value="{{.ContactForm.Message}}">
 {{end}}
-<input type="hidden" name="type" value="{{.ContactForm.Type}}">
+{{if ne .ContactForm.Type "security"}}<input type="hidden" name="type" value="{{.ContactForm.Type}}">{{end}}
 {{if or (eq .ContactForm.Type "abuse") (eq .ContactForm.Type "dmca")}}
 <input type="hidden" name="reported_url" value="{{.ContactForm.ReportedURL}}">
 {{end}}
@@ -135,7 +135,7 @@
       <label class="form-group-label" for="website">{{t .Lang "contact.honeypot"}}</label>
       <input class="input" type="text" id="website" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
     </div>
-    <input type="hidden" name="type" value="{{.ContactForm.Type}}">
+    {{if ne .ContactForm.Type "security"}}<input type="hidden" name="type" value="{{.ContactForm.Type}}">{{end}}
     {{if eq .ContactForm.Type "security"}}
     <input type="hidden" name="security_id" value="{{.SecurityID}}">
     <p>{{t .Lang "contact.security_report_intro"}}</p>

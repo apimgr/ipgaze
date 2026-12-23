@@ -18,6 +18,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,6 +76,81 @@ func resolveBrowserPagePath(t *testing.T, page string) string {
 		t.Fatalf("seeding valid security report status page: %v", err)
 	}
 	return statusPath
+}
+
+func TestFullJSSecurityReportFormRenders(t *testing.T) {
+	ctx := newBrowserContext(t)
+	assertSecurityReportFormBrowser(t, ctx)
+}
+
+func TestFullJSGeoIPMapMarksFailedTileUnavailable(t *testing.T) {
+	appURL := newMapFixtureServer(t)
+	ctx := newBrowserContext(t)
+	var coordinates string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(appURL+"/?ip=8.8.8.8"),
+		chromedp.WaitVisible(".map-preview", chromedp.ByQuery),
+		chromedp.ScrollIntoView(".map-preview", chromedp.ByQuery),
+		chromedp.WaitVisible(`.map-preview[data-map-status="unavailable"]`, chromedp.ByQuery),
+		chromedp.Text("main", &coordinates, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("handling failed GeoIP map tile in browser: %v", err)
+	}
+	var tileHidden bool
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('.map-tile').hidden`, &tileHidden)); err != nil {
+		t.Fatalf("checking failed tile visibility: %v", err)
+	}
+	if !tileHidden {
+		t.Error("failed map tile remains visible after the unavailable fallback")
+	}
+	if !strings.Contains(coordinates, "37.7749") || !strings.Contains(coordinates, "-122.4194") {
+		t.Errorf("failed map tile hid the coordinate fallback: %q", coordinates)
+	}
+}
+
+func assertSecurityReportFormBrowser(t *testing.T, ctx context.Context) {
+	t.Helper()
+	path := securityReportFormPath(t)
+	var heading, securityID string
+	var hasTypeField bool
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+path),
+		chromedp.WaitVisible("#contact-form-heading", chromedp.ByQuery),
+		chromedp.Text("#contact-form-heading", &heading, chromedp.ByQuery),
+		chromedp.AttributeValue(`[name="security_id"]`, "value", &securityID, nil, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('[name="type"]') !== null`, &hasTypeField),
+	); err != nil {
+		t.Fatalf("rendering the security report form: %v", err)
+	}
+	if strings.TrimSpace(heading) == "" || strings.TrimSpace(securityID) == "" {
+		t.Fatalf("security report form lacks its heading or security id: heading=%q id_present=%t", heading, strings.TrimSpace(securityID) != "")
+	}
+	if hasTypeField {
+		t.Error("security report form includes the forbidden type field")
+	}
+}
+
+var simpleCaptchaPattern = regexp.MustCompile(`(\d+)\s*([+-])\s*(\d+)`)
+
+func solveSimpleCaptcha(question string) (string, error) {
+	parts := simpleCaptchaPattern.FindStringSubmatch(question)
+	if len(parts) != 4 {
+		return "", fmt.Errorf("question %q does not contain the expected arithmetic challenge", question)
+	}
+	left, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return "", err
+	}
+	right, err := strconv.Atoi(parts[3])
+	if err != nil {
+		return "", err
+	}
+	if parts[2] == "-" {
+		left -= right
+	} else {
+		left += right
+	}
+	return strconv.Itoa(left), nil
 }
 
 // pageWatcher collects the console errors and failed network requests a page
