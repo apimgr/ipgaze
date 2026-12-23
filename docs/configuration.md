@@ -1463,7 +1463,7 @@ schedule refreshes.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `url_detection.learning` | `true` | Enable smart domain learning |
-| `url_detection.min_samples` | `3` | Trusted-proxy requests before a learned host counts |
+| `url_detection.min_samples` | `3` | Trusted-proxy requests from that host before it counts toward wildcard inference |
 | `url_detection.sample_window` | `5m` | Time window for pattern analysis (duration) |
 | `url_detection.log_changes` | `true` | Log domain changes to application log |
 | `url_detection.live_reload` | `true` | Allow live reload without restart |
