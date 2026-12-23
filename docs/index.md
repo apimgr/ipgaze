@@ -67,7 +67,6 @@ Streamable HTTP endpoint.
 - [Releases](https://github.com/apimgr/ipgaze/releases)
 - Swagger UI (`/server/docs/swagger`)
 - GraphQL UI (`/server/docs/graphql`)
-- [ReadTheDocs](https://apimgr-ipgaze.readthedocs.io)
 
 ## License
 

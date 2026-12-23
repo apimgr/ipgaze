@@ -79,7 +79,7 @@ func TestBaseURLPrefixMiddlewareLearnsTrustedProxyDomains(t *testing.T) {
 	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
 	trust.SetURLConfig(config.DefaultConfig())
 	handler := baseURLPrefixMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), trust)
-	for _, host := range []string{"example.com", "www.example.com", "api.example.com"} {
+	for _, host := range []string{"www.example.com", "www.example.com", "www.example.com"} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RemoteAddr = "192.168.1.8:1234"
 		r.Header.Set("X-Forwarded-Host", host)

@@ -15,7 +15,7 @@ import (
 	"github.com/apimgr/ipgaze/src/server/handler"
 )
 
-// errorPageExecute renders "error_page.tmpl" (layout+partials applied) into
+// errorPageExecute renders "error.tmpl" (layout+partials applied) into
 // an io.Writer for the current build's asset stamp. Injected at server
 // startup (http.go, once PagesHandler/AssetStamp are available) so
 // appHandler.ServeHTTP — a package-level function type with no access to a
@@ -165,7 +165,7 @@ func (fn appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pd.Message = msg
 			pd.RequestID = RequestIDFromContext(r.Context())
 			var buf bytes.Buffer
-			err := errorPageExecute(&buf, r, "error_page.tmpl", pd)
+			err := errorPageExecute(&buf, r, "error.tmpl", pd)
 			if err == nil {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-store")

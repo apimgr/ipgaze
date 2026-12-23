@@ -174,7 +174,7 @@ func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, ms
 }
 
 // WriteErrorHTML serves the minimal last-resort page after a themed error
-// template cannot be rendered. Normal browser errors use error_page.tmpl.
+// template cannot be rendered. Normal browser errors use error.tmpl.
 func WriteErrorHTML(w http.ResponseWriter, _ *http.Request, status int, _ string, assetStamp string) {
 	w.Header().Set("Cache-Control", "no-store")
 	if assetStamp != "" {
@@ -306,7 +306,7 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 		data.Title = http.StatusText(code)
 		data.Message = msg
 		buf := newBufferedResponseWriter()
-		if err := h.Render(buf, r, "error_page.tmpl", data); err == nil {
+		if err := h.Render(buf, r, "error.tmpl", data); err == nil {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			if assetStamp := h.assetStamp(); assetStamp != "" {

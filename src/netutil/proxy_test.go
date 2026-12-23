@@ -631,7 +631,7 @@ func TestBuildURLAllowsInferredDomainSubdomain(t *testing.T) {
 	t.Setenv("DOMAIN", "example.com")
 	tr := NewTrustResolver(config.TrustedProxiesConfig{}, "")
 	observedAt := time.Now()
-	for index, host := range []string{"example.com", "www.example.com", "api.example.com"} {
+	for index, host := range []string{"www.example.com", "www.example.com", "www.example.com"} {
 		tr.urlResolver.ObserveProxyRequest(host, "http", observedAt.Add(time.Duration(index)*time.Second))
 	}
 	r := httptest.NewRequest(http.MethodGet, "/", nil)

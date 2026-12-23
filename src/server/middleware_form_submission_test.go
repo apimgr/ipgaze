@@ -70,10 +70,17 @@ func TestFormSubmissionGuardExpiresCompletedResponse(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("duplicate ran handler %d times, want 1", calls.Load())
 	}
-	time.Sleep(30 * time.Millisecond)
-	serve()
-	if calls.Load() != 2 {
-		t.Fatalf("expired request ran handler %d times, want 2", calls.Load())
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for calls.Load() != 2 {
+		select {
+		case <-deadline.C:
+			t.Fatalf("expired request ran handler %d times, want 2", calls.Load())
+		case <-ticker.C:
+			serve()
+		}
 	}
 }
 

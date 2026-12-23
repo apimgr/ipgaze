@@ -2560,7 +2560,7 @@ type TrustedProxiesConfig struct {
 type URLDetectionConfig struct {
 	// Learning enables automatic domain learning from reverse proxy headers.
 	Learning bool `yaml:"learning"`
-	// MinSamples is the minimum number of requests before inferring a wildcard domain.
+	// MinSamples is the per-host request threshold before a learned host counts toward wildcard inference.
 	MinSamples int `yaml:"min_samples"`
 	// SampleWindow is the time window for pattern analysis (e.g. "5m").
 	SampleWindow string `yaml:"sample_window"`

@@ -226,6 +226,16 @@ func TestBuildAboutResponse_Fields(t *testing.T) {
 	if resp.Links.Website == "" {
 		t.Error("Links.Website is empty")
 	}
+	if resp.Links.Docs != "" || strings.Contains(resp.Content, "- Documentation:") {
+		t.Errorf("unavailable documentation link is present: %#v", resp.Links)
+	}
+	linksJSON, err := json.Marshal(resp.Links)
+	if err != nil {
+		t.Fatalf("marshal about links: %v", err)
+	}
+	if strings.Contains(string(linksJSON), `"docs"`) {
+		t.Errorf("unavailable documentation link is present in JSON: %s", linksJSON)
+	}
 }
 
 func TestOperatorContentFormatDefaultsAndRestrictions(t *testing.T) {
@@ -275,7 +285,7 @@ func TestServerAboutHandlerProvidesVersionAndProjectLinks(t *testing.T) {
 		if data.About.Tagline != "Project tagline" || data.About.Description != "Project description" {
 			t.Errorf("about branding = %#v, want configured tagline and description", data.About)
 		}
-		if data.About.Links.Repository == "" || data.About.Links.Docs == "" || data.About.Links.Website == "" {
+		if data.About.Links.Repository == "" || data.About.Links.Website == "" || data.About.Links.Docs != "" {
 			t.Errorf("about links are incomplete: %#v", data.About.Links)
 		}
 		return nil

@@ -183,8 +183,10 @@ docker:build:
       SHORT_SHA="${CI_COMMIT_SHA:0:7}"
       BUILD_EPOCH="$(date -u +%s)"
       BUILD_DATE="$(date -u -d "@$BUILD_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
-      OFFICIAL_SITE="${OFFICIAL_SITE:-}"
-      [ ! -f site.txt ] || OFFICIAL_SITE="$(cat site.txt)"
+      if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${OFFICIAL_SITE:-}"; fi
+      case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
+      if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
+      OFFICIAL_SITE="$SITE"
       TAGS=(--tag "${CI_REGISTRY_IMAGE}:${SHORT_SHA}")
       if [ -n "${CI_COMMIT_TAG:-}" ]; then
         VERSION="${CI_COMMIT_TAG#[vV]}"
@@ -233,8 +235,10 @@ docker:devel:
       docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
       BUILD_EPOCH="$(date -u +%s)"
       BUILD_DATE="$(date -u -d "@$BUILD_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
-      OFFICIAL_SITE="${OFFICIAL_SITE:-}"
-      [ ! -f site.txt ] || OFFICIAL_SITE="$(cat site.txt)"
+      if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${OFFICIAL_SITE:-}"; fi
+      case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
+      if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
+      OFFICIAL_SITE="$SITE"
       docker buildx build --file docker/Dockerfile.dev --platform linux/amd64,linux/arm64 \
         --build-arg COMMIT_ID="${CI_COMMIT_SHA:0:7}" --build-arg BUILD_DATE="$BUILD_DATE" \
         --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" \
@@ -303,8 +307,10 @@ docker:devel:
       fi
       BUILD_EPOCH="$(date -u +%s)"
       COMMIT_ID="${CI_COMMIT_SHA:0:7}"
-      OFFICIAL_SITE="${OFFICIAL_SITE:-}"
-      [ ! -f site.txt ] || OFFICIAL_SITE="$(cat site.txt)"
+      if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${OFFICIAL_SITE:-}"; fi
+      case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
+      if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
+      OFFICIAL_SITE="$SITE"
       mkdir -p "$GO_CACHE" "$GO_BUILD"
       export GOMODCACHE="$CI_PROJECT_DIR/$GO_CACHE" GOCACHE="$CI_PROJECT_DIR/$GO_BUILD" CGO_ENABLED=0 GOFLAGS=-buildvcs=false
       bash scripts/check-api-snapshots.sh
@@ -383,6 +389,8 @@ docker:devel:
           payload["ref"] = os.environ["CI_COMMIT_SHA"]
       (root / "release.json").write_text(json.dumps(payload), encoding="utf-8")
       PY
+      mkdir -p "$CI_PROJECT_DIR/binaries"
+      cp -- "$RELDIR"/ipgaze-* "$RELDIR/version.txt" "$RELDIR/sha256.txt" "$RELDIR/sha512.txt" "$CI_PROJECT_DIR/binaries/"
       if grep -nE '\$\{|\{\{|\{(project_name|project_org|version)\}' "$RELDIR/release.json"; then
         echo "ERROR: release.json contains an unexpanded variable or spec placeholder"
         exit 1
@@ -428,7 +436,7 @@ docker:devel:
         echo "ERROR: GitLab release lookup returned HTTP ${RELEASE_STATUS}"
         exit 1
       fi
-      for file in "$RELDIR"/*; do
+      for file in "$CI_PROJECT_DIR"/binaries/*; do
         name="${file##*/}"
         case "$name" in
           release.json|release-notes.md|existing-*) continue ;;

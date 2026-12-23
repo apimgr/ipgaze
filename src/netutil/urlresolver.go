@@ -157,16 +157,29 @@ func (resolver *URLResolver) pruneObservations(cutoff time.Time) {
 }
 
 func inferObservedDomains(observations []urlDomainObservation, settings *urlResolverSettings) (string, string, string, []string) {
+	minimum := settings.detection.MinSamples
+	if minimum < 1 {
+		minimum = 3
+	}
 	counts := make(map[string]int)
 	latest := make(map[string]time.Time)
 	for _, observation := range observations {
 		counts[observation.host]++
 		latest[observation.host] = observation.at
 	}
+	qualified := make(map[string]int)
+	for host, count := range counts {
+		if count >= minimum {
+			qualified[host] = count
+		}
+	}
 	primary := ""
 	domainsByBase := make(map[string]struct{})
 	mostRecent := ""
 	for _, observation := range observations {
+		if _, ok := qualified[observation.host]; !ok {
+			continue
+		}
 		if net.ParseIP(observation.host) == nil {
 			domainsByBase[urlDomainBase(observation.host)] = struct{}{}
 		}
@@ -175,7 +188,7 @@ func inferObservedDomains(observations []urlDomainObservation, settings *urlReso
 		}
 	}
 	preferDomain := len(domainsByBase) > 0
-	for host := range counts {
+	for host := range qualified {
 		if preferDomain && net.ParseIP(host) != nil {
 			continue
 		}
@@ -196,20 +209,21 @@ func inferObservedDomains(observations []urlDomainObservation, settings *urlReso
 	if base == "" && len(settings.domains) == 1 {
 		base = urlDomainBase(settings.domains[0])
 	}
-	learned := make([]string, 0, len(counts))
+	learned := make([]string, 0, len(qualified))
 	distinct := make(map[string]struct{})
-	for host := range counts {
+	for host := range qualified {
 		learned = append(learned, host)
 		if urlDomainBase(host) == base && base != "" {
 			distinct[host] = struct{}{}
 		}
 	}
-	wildcard := ""
-	minimum := settings.detection.MinSamples
-	if minimum < 1 {
-		minimum = 3
+	for _, host := range settings.domains {
+		if urlDomainBase(host) == base && base != "" {
+			distinct[host] = struct{}{}
+		}
 	}
-	if len(observations) >= minimum && len(distinct) >= 2 {
+	wildcard := ""
+	if len(distinct) >= 2 {
 		wildcard = "*." + base
 	}
 	if settings.detection.LogChanges && primary != "" && primary != settings.learnedPrimary {

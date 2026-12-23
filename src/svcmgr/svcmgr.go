@@ -1455,7 +1455,6 @@ func installSystemd() error {
 func systemdSystemUnitContent(binaryPath string) string {
 	return fmt.Sprintf(`[Unit]
 Description=%s service
-Documentation=https://%s.github.io/%s
 After=network-online.target
 Wants=network-online.target
 
@@ -1483,7 +1482,7 @@ ReadWritePaths=-/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target
-`, appName, orgName, appName,
+`, appName,
 		binaryPath,
 		orgName, appName,
 		orgName, appName,

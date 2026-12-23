@@ -129,7 +129,7 @@ func TestURLResolverLearnsWildcardWithinConfiguredWindow(t *testing.T) {
 	cfg.Server.URLDetection.SampleWindow = "1m"
 	resolver := NewURLResolver(cfg)
 	start := time.Now()
-	for index, host := range []string{"example.com", "example.com", "www.example.com", "api.example.com"} {
+	for index, host := range []string{"example.com", "example.com", "example.com", "www.example.com", "www.example.com", "www.example.com", "api.example.com"} {
 		resolver.ObserveProxyRequest(host, "https", start.Add(time.Duration(index)*time.Second))
 	}
 	if got := resolver.WildcardDomain(); got != "*.example.com" {
@@ -168,15 +168,40 @@ func TestURLResolverLearningHonorsSampleWindow(t *testing.T) {
 	cfg.Server.URLDetection.SampleWindow = "1m"
 	resolver := NewURLResolver(cfg)
 	start := time.Now()
-	resolver.ObserveProxyRequest("example.com", "http", start)
-	resolver.ObserveProxyRequest("www.example.com", "http", start.Add(time.Second))
-	resolver.ObserveProxyRequest("api.example.com", "http", start.Add(2*time.Second))
+	for index, host := range []string{"example.com", "example.com", "example.com", "www.example.com", "www.example.com", "www.example.com"} {
+		resolver.ObserveProxyRequest(host, "http", start.Add(time.Duration(index)*time.Second))
+	}
 	if got := resolver.WildcardDomain(); got != "*.example.com" {
 		t.Fatalf("WildcardDomain() = %q, want *.example.com", got)
 	}
 	resolver.ObserveProxyRequest("new.example.com", "https", start.Add(2*time.Minute))
 	if got := resolver.WildcardDomain(); got != "" {
 		t.Fatalf("WildcardDomain() after sample expiry = %q, want empty", got)
+	}
+}
+
+func TestURLResolverWildcardThresholdIsPerHost(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	cfg := config.DefaultConfig()
+	cfg.Server.URLDetection.MinSamples = 3
+	resolver := NewURLResolver(cfg)
+	start := time.Now()
+	for index, host := range []string{"example.com", "www.example.com", "example.com", "www.example.com"} {
+		resolver.ObserveProxyRequest(host, "http", start.Add(time.Duration(index)*time.Second))
+	}
+	if got := resolver.WildcardDomain(); got != "" {
+		t.Fatalf("WildcardDomain() below per-host threshold = %q, want empty", got)
+	}
+	if got := resolver.current().learnedDomains; len(got) != 0 {
+		t.Fatalf("learned domains below per-host threshold = %v, want none", got)
+	}
+	resolver.ObserveProxyRequest("example.com", "http", start.Add(4*time.Second))
+	if got := resolver.WildcardDomain(); got != "" {
+		t.Fatalf("WildcardDomain() with only apex qualified = %q, want empty", got)
+	}
+	resolver.ObserveProxyRequest("www.example.com", "http", start.Add(5*time.Second))
+	if got := resolver.WildcardDomain(); got != "*.example.com" {
+		t.Fatalf("WildcardDomain() after both hosts qualify = %q, want *.example.com", got)
 	}
 }
 

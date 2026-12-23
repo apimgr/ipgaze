@@ -187,10 +187,6 @@ docker:
 # =============================================================================
 # Coverage gate: >= 60% required. Never skip with -short or -count=0.
 # Test output goes to a disposable child of the stable project temp root.
-ifeq ($(INCUS_TESTS),1)
-test:
-	@bash "$(CURDIR)/tests/incus.sh" all
-else
 test:
 	@mkdir -p $(GO_CACHE) $(GO_BUILD)
 	@echo "Running lint, vulnerability, CSS, and Go checks..."
@@ -214,7 +210,7 @@ test:
 		shellcheck tests/*.sh && \
 		shfmt -d -i 2 -ci tests/*.sh && \
 		mkdir -p \$$TEST_ROOT/data && \
-		go test -timeout $(GO_TEST_TIMEOUT) -v -cover ./src/... -args -test.gocoverdir=\$$TEST_ROOT/data && \
+		go test -timeout $(GO_TEST_TIMEOUT) -v -cover ./... -args -test.gocoverdir=\$$TEST_ROOT/data && \
 		go tool covdata textfmt -i=\$$TEST_ROOT/data -o=\$$TEST_ROOT/coverage.out && \
 		COVERAGE=\$$(go tool cover -func=\$$TEST_ROOT/coverage.out | grep total | awk '{print \$$3}' | sed 's/%//') && \
 		echo \"Coverage: \$$COVERAGE%\" && \
@@ -223,7 +219,6 @@ test:
 		fi && \
 		echo \"Tests complete - Coverage: \$$COVERAGE% (>= 60% required) ✓\""
 	@./tests/run_tests.sh
-endif
 
 # =============================================================================
 # CLEAN - Remove build artifacts

@@ -1008,7 +1008,7 @@ type AboutResponse struct {
 	Links       struct {
 		Website    string `json:"website"`
 		Repository string `json:"repository"`
-		Docs       string `json:"docs"`
+		Docs       string `json:"docs,omitempty"`
 	} `json:"links"`
 }
 
@@ -1055,11 +1055,10 @@ func (h *PagesHandler) buildAboutResponse() AboutResponse {
 		Links: struct {
 			Website    string `json:"website"`
 			Repository string `json:"repository"`
-			Docs       string `json:"docs"`
+			Docs       string `json:"docs,omitempty"`
 		}{
 			Website:    "https://ifcfg.us",
 			Repository: "https://github.com/apimgr/ipgaze",
-			Docs:       "https://ipgaze.readthedocs.io",
 		},
 	}
 	response.Content = buildAboutMarkdown(response)
@@ -1083,7 +1082,9 @@ func buildAboutMarkdown(about AboutResponse) string {
 	content.WriteString("\n## Links\n\n")
 	fmt.Fprintf(&content, "- Website: %s\n", about.Links.Website)
 	fmt.Fprintf(&content, "- Repository: %s\n", about.Links.Repository)
-	fmt.Fprintf(&content, "- Documentation: %s\n", about.Links.Docs)
+	if about.Links.Docs != "" {
+		fmt.Fprintf(&content, "- Documentation: %s\n", about.Links.Docs)
+	}
 	content.WriteString("\n## Third-Party Attribution\n\n")
 	content.WriteString("- [IP Geolocation by DB-IP](https://db-ip.com/)\n")
 	return content.String()

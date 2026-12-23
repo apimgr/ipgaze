@@ -183,6 +183,9 @@ func TestSystemdUnitGenerators(t *testing.T) {
 	if !strings.Contains(systemUnit, "ExecStart=/usr/local/bin/ipgaze") || strings.Contains(systemUnit, "User=") {
 		t.Fatalf("systemd system unit does not match the service contract: %s", systemUnit)
 	}
+	if strings.Contains(systemUnit, "Documentation=") {
+		t.Fatalf("systemd system unit contains an unavailable documentation URL: %s", systemUnit)
+	}
 	for _, expected := range []string{
 		"ReadWritePaths=-/etc/apimgr/ipgaze", "ReadWritePaths=-/var/lib/apimgr/ipgaze",
 		"ReadWritePaths=-/var/cache/apimgr/ipgaze", "ReadWritePaths=-/var/log/apimgr/ipgaze",
