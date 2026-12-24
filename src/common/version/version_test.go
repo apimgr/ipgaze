@@ -67,9 +67,9 @@ func TestUserAgent_ContainsVersion(t *testing.T) {
 	}
 }
 
-// ─────────────────────── IsRelease ───────────────────────────────────────────
+// ─────────────────────── isRelease ───────────────────────────────────────────
 
-// With the default ("dev" / "unknown") values IsRelease must return false.
+// With the default ("dev" / "unknown") values isRelease must return false.
 func TestIsRelease_DefaultValuesReturnFalse(t *testing.T) {
 	saved := Version
 	savedCommit := Commit
@@ -80,12 +80,12 @@ func TestIsRelease_DefaultValuesReturnFalse(t *testing.T) {
 		Commit = savedCommit
 	}()
 
-	if IsRelease() {
-		t.Error("IsRelease() with Version='dev', Commit='unknown': got true, want false")
+	if isRelease() {
+		t.Error("isRelease() with Version='dev', Commit='unknown': got true, want false")
 	}
 }
 
-// When both Version and Commit look like release values, IsRelease must return true.
+// When both Version and Commit look like release values, isRelease must return true.
 func TestIsRelease_ReleaseValues(t *testing.T) {
 	saved := Version
 	savedCommit := Commit
@@ -96,8 +96,8 @@ func TestIsRelease_ReleaseValues(t *testing.T) {
 		Commit = savedCommit
 	}()
 
-	if !IsRelease() {
-		t.Error("IsRelease() with Version='1.2.3', Commit='a1b2c3d': got false, want true")
+	if !isRelease() {
+		t.Error("isRelease() with Version='1.2.3', Commit='a1b2c3d': got false, want true")
 	}
 }
 
@@ -112,8 +112,8 @@ func TestIsRelease_DevVersionIsNotRelease(t *testing.T) {
 		Commit = savedCommit
 	}()
 
-	if IsRelease() {
-		t.Error("IsRelease() with Version='dev': got true, want false")
+	if isRelease() {
+		t.Error("isRelease() with Version='dev': got true, want false")
 	}
 }
 
@@ -128,8 +128,8 @@ func TestIsRelease_UnknownCommitIsNotRelease(t *testing.T) {
 		Commit = savedCommit
 	}()
 
-	if IsRelease() {
-		t.Error("IsRelease() with Commit='unknown': got true, want false")
+	if isRelease() {
+		t.Error("isRelease() with Commit='unknown': got true, want false")
 	}
 }
 

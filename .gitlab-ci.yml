@@ -200,7 +200,11 @@ docker:build:
         --build-arg VERSION="${VERSION:-$SHORT_SHA}" \
         --build-arg COMMIT_ID="$SHORT_SHA" --build-arg BUILD_DATE="$BUILD_DATE" \
         --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" \
-        --label "org.opencontainers.image.title=IPGaze" \
+        --label "maintainer=apimgr <apimgr@casjay.pro>" \
+        --label "org.opencontainers.image.vendor=apimgr" \
+        --label "org.opencontainers.image.authors=apimgr" \
+        --label "org.opencontainers.image.title=ipgaze" \
+        --label "org.opencontainers.image.base.name=ipgaze" \
         --label "org.opencontainers.image.description=IPGaze - standard image (alpine)" \
         --label "org.opencontainers.image.licenses=MIT" \
         --label "org.opencontainers.image.version=${VERSION:-$SHORT_SHA}" \
@@ -208,15 +212,26 @@ docker:build:
         --label "org.opencontainers.image.revision=$SHORT_SHA" \
         --label "org.opencontainers.image.url=$CI_PROJECT_URL" \
         --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
-        --label "org.opencontainers.image.documentation=$CI_PROJECT_URL" \
-        --annotation "manifest:org.opencontainers.image.title=IPGaze" \
+        --label "org.opencontainers.image.documentation=${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}" \
+        --label "org.opencontainers.image.schema-version=${VERSION:-$SHORT_SHA}" \
+        --label "org.opencontainers.image.vcs-type=Git" \
+        --label "com.github.containers.toolbox=false" \
+        --annotation "manifest:maintainer=apimgr <apimgr@casjay.pro>" \
+        --annotation "manifest:org.opencontainers.image.vendor=apimgr" \
+        --annotation "manifest:org.opencontainers.image.authors=apimgr" \
+        --annotation "manifest:org.opencontainers.image.title=ipgaze" \
+        --annotation "manifest:org.opencontainers.image.base.name=ipgaze" \
+        --annotation "manifest:org.opencontainers.image.description=IPGaze - standard image (alpine)" \
         --annotation "manifest:org.opencontainers.image.licenses=MIT" \
         --annotation "manifest:org.opencontainers.image.version=${VERSION:-$SHORT_SHA}" \
         --annotation "manifest:org.opencontainers.image.created=$BUILD_DATE" \
         --annotation "manifest:org.opencontainers.image.revision=$SHORT_SHA" \
         --annotation "manifest:org.opencontainers.image.url=$CI_PROJECT_URL" \
         --annotation "manifest:org.opencontainers.image.source=$CI_PROJECT_URL" \
-        --annotation "manifest:org.opencontainers.image.documentation=$CI_PROJECT_URL" \
+        --annotation "manifest:org.opencontainers.image.documentation=${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}" \
+        --annotation "manifest:org.opencontainers.image.schema-version=${VERSION:-$SHORT_SHA}" \
+        --annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+        --annotation "manifest:com.github.containers.toolbox=false" \
         "${TAGS[@]}" --push .
       docker buildx rm multiarch-builder
       tests/image.sh "${CI_REGISTRY_IMAGE}:${SHORT_SHA}"
@@ -235,21 +250,47 @@ docker:devel:
       docker buildx create --name multiarch-builder --use 2>/dev/null || docker buildx use multiarch-builder
       BUILD_EPOCH="$(date -u +%s)"
       BUILD_DATE="$(date -u -d "@$BUILD_EPOCH" +%Y-%m-%dT%H:%M:%SZ)"
+      SHORT_SHA="${CI_COMMIT_SHA:0:7}"
+      VERSION="$SHORT_SHA"
       if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${OFFICIAL_SITE:-}"; fi
       case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
       if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
       OFFICIAL_SITE="$SITE"
       docker buildx build --file docker/Dockerfile.dev --platform linux/amd64,linux/arm64 \
-        --build-arg COMMIT_ID="${CI_COMMIT_SHA:0:7}" --build-arg BUILD_DATE="$BUILD_DATE" \
+        --build-arg VERSION="$VERSION" --build-arg COMMIT_ID="$SHORT_SHA" --build-arg BUILD_DATE="$BUILD_DATE" \
         --build-arg BUILD_EPOCH="$BUILD_EPOCH" --build-arg OFFICIAL_SITE="$OFFICIAL_SITE" \
-        --label "org.opencontainers.image.title=IPGaze" \
+        --label "maintainer=apimgr <apimgr@casjay.pro>" \
+        --label "org.opencontainers.image.vendor=apimgr" \
+        --label "org.opencontainers.image.authors=apimgr" \
+        --label "org.opencontainers.image.title=ipgaze" \
+        --label "org.opencontainers.image.base.name=ipgaze" \
         --label "org.opencontainers.image.description=IPGaze - development image (alpine, debug mode)" \
         --label "org.opencontainers.image.licenses=MIT" \
+        --label "org.opencontainers.image.version=$VERSION" \
         --label "org.opencontainers.image.created=$BUILD_DATE" \
-        --label "org.opencontainers.image.revision=${CI_COMMIT_SHA:0:7}" \
+        --label "org.opencontainers.image.revision=$SHORT_SHA" \
         --label "org.opencontainers.image.url=$CI_PROJECT_URL" \
         --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
-        --label "org.opencontainers.image.documentation=$CI_PROJECT_URL" \
+        --label "org.opencontainers.image.documentation=${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}" \
+        --label "org.opencontainers.image.schema-version=$VERSION" \
+        --label "org.opencontainers.image.vcs-type=Git" \
+        --label "com.github.containers.toolbox=false" \
+        --annotation "manifest:maintainer=apimgr <apimgr@casjay.pro>" \
+        --annotation "manifest:org.opencontainers.image.vendor=apimgr" \
+        --annotation "manifest:org.opencontainers.image.authors=apimgr" \
+        --annotation "manifest:org.opencontainers.image.title=ipgaze" \
+        --annotation "manifest:org.opencontainers.image.base.name=ipgaze" \
+        --annotation "manifest:org.opencontainers.image.description=IPGaze - development image (alpine, debug mode)" \
+        --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+        --annotation "manifest:org.opencontainers.image.version=$VERSION" \
+        --annotation "manifest:org.opencontainers.image.created=$BUILD_DATE" \
+        --annotation "manifest:org.opencontainers.image.revision=$SHORT_SHA" \
+        --annotation "manifest:org.opencontainers.image.url=$CI_PROJECT_URL" \
+        --annotation "manifest:org.opencontainers.image.source=$CI_PROJECT_URL" \
+        --annotation "manifest:org.opencontainers.image.documentation=${DOCS_URL:-${CI_PROJECT_URL}/-/tree/main/docs}" \
+        --annotation "manifest:org.opencontainers.image.schema-version=$VERSION" \
+        --annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+        --annotation "manifest:com.github.containers.toolbox=false" \
         --tag "$CI_REGISTRY_IMAGE:devel" \
         --tag "$CI_REGISTRY_IMAGE:devel-${CI_COMMIT_SHA:0:7}" --push .
       docker buildx rm multiarch-builder

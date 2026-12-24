@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +70,9 @@ func (s *Server) notifyMaintenanceRecovered() {
 }
 
 func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {
+	if s.config != nil && !s.config.Server.Maintenance.Notify.OnExit {
+		return true
+	}
 	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || s.config == nil {
 		return true
 	}
@@ -102,8 +104,8 @@ func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {
 	return true
 }
 
-func (s *Server) notifyMaintenanceEvent(event, message string) {
-	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || !maintenanceSecurityAlertsEnabled(s.config) {
+func (s *Server) notifyMaintenanceTemplate(templateName string, vars map[string]string) {
+	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || s.config == nil {
 		return
 	}
 	recipient := config.ResolveContactRoleForFQDN(s.config, "admin", netutil.GetFQDN()).Email
@@ -115,25 +117,11 @@ func (s *Server) notifyMaintenanceEvent(event, message string) {
 		appName = "IPGaze"
 	}
 	resolvedURL, _ := netutil.BuildStartupURL("")
-	fqdn := ""
-	if parsed, err := url.Parse(resolvedURL); err == nil && parsed != nil {
-		fqdn = parsed.Hostname()
+	vars["app_name"] = appName
+	vars["app_url"] = resolvedURL
+	if err := s.emailMgr.SendLocalizedTemplate(templateName, operatorEmailLanguage(s.config), []string{recipient}, vars); err != nil {
+		log.Printf("maintenance: notification %s failed: %v", templateName, err)
 	}
-	if err := s.emailMgr.SendLocalizedTemplate("security_alert", operatorEmailLanguage(s.config), []string{recipient}, map[string]string{
-		"app_name": appName,
-		"app_url":  resolvedURL,
-		"fqdn":     fqdn,
-		"event":    event,
-		"ip":       "",
-		"details":  message,
-		"time":     i18n.FormatTimeInZone(time.Now(), operatorEmailLanguage(s.config), i18n.ServerTimeZone()),
-	}); err != nil {
-		log.Printf("maintenance: notification %s failed: %v", event, err)
-	}
-}
-
-func maintenanceSecurityAlertsEnabled(cfg *config.AppConfig) bool {
-	return cfg != nil && cfg.Notify.Email.Events.SecurityAlert
 }
 
 func operatorEmailLanguage(cfg *config.AppConfig) string {

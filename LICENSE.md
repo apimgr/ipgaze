@@ -50,6 +50,7 @@ This software includes the following third-party libraries:
 | github.com/mattn/go-runewidth | v0.0.31 | MIT | 2016 Yasuhiro Matsumoto |
 | github.com/microcosm-cc/bluemonday | v1.0.27 | BSD-3-Clause | 2014 David Kitchen |
 | github.com/microsoft/go-mssqldb | v1.12.0 | BSD-3-Clause | 2012 The Go Authors; Microsoft Corporation |
+| github.com/miekg/dns | v1.1.73 | BSD-3-Clause | 2009 The Go Authors; 2011 Miek Gieben |
 | github.com/modelcontextprotocol/go-sdk | v1.8.0 | Apache-2.0 / MIT | 2024-2025 Model Context Protocol a Series of LF Projects, LLC |
 | github.com/oschwald/maxminddb-golang | v1.8.0 | ISC | 2015 Gregory Oschwald |
 | github.com/pires/go-proxyproto | v0.15.0 | Apache-2.0 | 2016 Paulo Pires |
@@ -58,6 +59,7 @@ This software includes the following third-party libraries:
 | github.com/redis/go-redis/v9 | v9.21.0 | BSD-2-Clause | 2013 The go-redis Authors |
 | github.com/rs/cors | v1.11.1 | MIT | 2014 Olivier Poitrey |
 | github.com/shirou/gopsutil/v3 | v3.24.1 | BSD-3-Clause | 2014 WAKAYAMA Shirou |
+| github.com/tdewolff/parse/v2 | v2.25.0 | MIT | 2015 Taco de Wolff |
 | github.com/tursodatabase/libsql-client-go | v0.0.0-20260528064733-9d5d30a29a60 | MIT | 2023 libSQL |
 | github.com/yuin/goldmark | v1.8.5 | MIT | 2019 Yusuke Inuzuka |
 | golang.org/x/crypto | v0.60.0 | BSD-3-Clause | 2009 The Go Authors |
@@ -101,6 +103,10 @@ Copyright (c) Microsoft Corporation.
 Neither the name of Google Inc. nor the names of its contributors may be
 used to endorse or promote products derived from this software without
 specific prior written permission.
+Full license: https://spdx.org/licenses/BSD-3-Clause.html
+
+**github.com/miekg/dns v1.1.73**
+Copyright (c) 2009 The Go Authors. Extensions copyright (c) 2011, Miek Gieben.
 Full license: https://spdx.org/licenses/BSD-3-Clause.html
 
 **github.com/shirou/gopsutil/v3 v3.24.1**

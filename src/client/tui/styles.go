@@ -26,7 +26,7 @@ type TUIStyles struct {
 }
 
 // StylesFromTerminalPalette builds TUIStyles from an ANSI-mapped
-// TerminalPalette, per AI.md PART 32 "TUI Styles from Palette".
+// TerminalPalette, per AI.md PART 32 "TUI styles from Palette".
 func StylesFromTerminalPalette(p theme.TerminalPalette) TUIStyles {
 	isDark := p.Foreground == theme.TerminalPaletteDark.Foreground
 	lightDark := lipgloss.LightDark(isDark)
@@ -63,33 +63,33 @@ func StylesFromTerminalPalette(p theme.TerminalPalette) TUIStyles {
 	}
 }
 
-// Styles are the TUIStyles built from ActivePalette (detected once at
+// styles are the TUIStyles built from activePalette (detected once at
 // package init — see theme.go's detectMode()).
-var Styles = StylesFromTerminalPalette(ActivePalette)
+var styles = CurrentTUIStyles(string(detectMode()))
 
-// TitleStyle is used for section headers.
-var TitleStyle = Styles.Title
+// titleStyle is used for section headers.
+var titleStyle = styles.Title
 
-// IPStyle is used for the main IP address display.
-var IPStyle = Styles.Highlight
+// ipStyle is used for the main IP address display.
+var ipStyle = styles.Highlight
 
-// LabelStyle is for field labels in the info table.
-var LabelStyle = Styles.Label
+// labelStyle is for field labels in the info table.
+var labelStyle = styles.Label
 
-// ValueStyle is for field values in the info table.
-var ValueStyle = Styles.Value
+// valueStyle is for field values in the info table.
+var valueStyle = styles.Value
 
-// SuccessStyle is for success indicators.
-var SuccessStyle = Styles.Success
+// successStyle is for success indicators.
+var successStyle = styles.Success
 
-// ErrorStyle is for error indicators.
-var ErrorStyle = Styles.Error
+// errorStyle is for error indicators.
+var errorStyle = styles.Error
 
-// BorderStyle is for bordered containers.
-var BorderStyle = Styles.Border
+// borderStyle is for bordered containers.
+var borderStyle = styles.Border
 
-// MutedStyle is for secondary/muted text.
-var MutedStyle = Styles.Muted
+// mutedStyle is for secondary/muted text.
+var mutedStyle = styles.Muted
 
-// SelectedStyle highlights the row under the navigation cursor.
-var SelectedStyle = Styles.Selected
+// selectedStyle highlights the row under the navigation cursor.
+var selectedStyle = styles.Selected

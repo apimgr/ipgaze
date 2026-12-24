@@ -84,52 +84,58 @@ func TestFormatCoords_NegativeLatZeroLon(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// RenderError / RenderSuccess / RenderMuted
+// renderError / renderSuccess / renderMuted
 // ---------------------------------------------------------------------------
 
 func TestRenderError_ContainsMessage(t *testing.T) {
-	got := RenderError("something went wrong")
+	got := renderError("something went wrong")
 	if !strings.Contains(got, "something went wrong") {
-		t.Errorf("RenderError: missing message in %q", got)
+		t.Errorf("renderError: missing message in %q", got)
+	}
+	if !strings.Contains(got, symbols.Error) {
+		t.Errorf("renderError: missing selected error symbol in %q", got)
 	}
 }
 
 func TestRenderSuccess_ContainsMessage(t *testing.T) {
-	got := RenderSuccess("all good")
+	got := renderSuccess("all good")
 	if !strings.Contains(got, "all good") {
-		t.Errorf("RenderSuccess: missing message in %q", got)
+		t.Errorf("renderSuccess: missing message in %q", got)
+	}
+	if !strings.Contains(got, symbols.Success) {
+		t.Errorf("renderSuccess: missing selected success symbol in %q", got)
 	}
 }
 
 func TestRenderMuted_ContainsMessage(t *testing.T) {
-	got := RenderMuted("secondary info")
+	got := renderMuted("secondary info")
 	if !strings.Contains(got, "secondary info") {
-		t.Errorf("RenderMuted: missing message in %q", got)
+		t.Errorf("renderMuted: missing message in %q", got)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// HorizontalRule
+// horizontalRule
 // ---------------------------------------------------------------------------
 
 func TestHorizontalRule_Length(t *testing.T) {
-	got := HorizontalRule(10)
+	got := horizontalRule(10)
 	// The rule contains width repetitions of the dash rune — count runes,
 	// not bytes, since lipgloss may add ANSI escapes (strip them first).
 	plain := strings.TrimFunc(got, func(r rune) bool { return r < 0x20 })
 	if plain == "" {
-		t.Error("HorizontalRule(10): got empty string")
+		t.Error("horizontalRule(10): got empty string")
 	}
 }
 
 func TestHorizontalRule_ZeroWidth(t *testing.T) {
-	got := HorizontalRule(0)
+	got := horizontalRule(0)
 	// Must not panic; empty or near-empty output is fine.
 	_ = got
 }
 
 // ---------------------------------------------------------------------------
-// RenderIPInfo — smoke test (should not panic)
+// renderIPInfo — smoke test (should not panic)
 // ---------------------------------------------------------------------------
 
 func TestRenderIPInfo_NonemptyOutput(t *testing.T) {
@@ -147,53 +153,53 @@ func TestRenderIPInfo_NonemptyOutput(t *testing.T) {
 		Timezone:   "America/Los_Angeles",
 		PostalCode: "94107",
 	}
-	got := RenderIPInfo("en", GetLayoutConfig(terminal.SizeModeStandard), d)
+	got := renderIPInfo("en", GetLayoutConfig(terminal.SizeModeStandard), d)
 	if got == "" {
-		t.Error("RenderIPInfo: returned empty string")
+		t.Error("renderIPInfo: returned empty string")
 	}
 	if !strings.Contains(got, "1.2.3.4") {
-		t.Errorf("RenderIPInfo: missing IP in output: %q", got)
+		t.Errorf("renderIPInfo: missing IP in output: %q", got)
 	}
 	if !strings.Contains(got, "San Francisco") {
-		t.Errorf("RenderIPInfo: missing city in output: %q", got)
+		t.Errorf("renderIPInfo: missing city in output: %q", got)
 	}
 }
 
 func TestRenderIPInfo_EmptyFields_NoPanic(t *testing.T) {
-	got := RenderIPInfo("en", GetLayoutConfig(terminal.SizeModeStandard), IPData{IP: "8.8.8.8"})
+	got := renderIPInfo("en", GetLayoutConfig(terminal.SizeModeStandard), IPData{IP: "8.8.8.8"})
 	if !strings.Contains(got, "8.8.8.8") {
-		t.Errorf("RenderIPInfo empty fields: missing IP in output: %q", got)
+		t.Errorf("renderIPInfo empty fields: missing IP in output: %q", got)
 	}
 }
 
 func TestRenderIPInfo_MicroHidesHeaderAndAbbreviates(t *testing.T) {
 	d := IPData{IP: "1.2.3.4", City: "San Francisco", Timezone: "America/Los_Angeles"}
-	got := RenderIPInfo("en", GetLayoutConfig(terminal.SizeModeMicro), d)
+	got := renderIPInfo("en", GetLayoutConfig(terminal.SizeModeMicro), d)
 	if strings.Contains(got, "IP Address Information") {
-		t.Errorf("RenderIPInfo micro: header must be hidden: %q", got)
+		t.Errorf("renderIPInfo micro: header must be hidden: %q", got)
 	}
 	if !strings.Contains(got, "TZ:") {
-		t.Errorf("RenderIPInfo micro: expected abbreviated timezone label: %q", got)
+		t.Errorf("renderIPInfo micro: expected abbreviated timezone label: %q", got)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// NewModel
+// newModel
 // ---------------------------------------------------------------------------
 
 func TestNewModel_InitialState(t *testing.T) {
-	m := NewModel()
+	m := newModel()
 	if m.state != stateLoading {
-		t.Errorf("NewModel().state = %v, want stateLoading", m.state)
+		t.Errorf("newModel().state = %v, want stateLoading", m.state)
 	}
 	if m.width != 80 {
-		t.Errorf("NewModel().width = %d, want 80", m.width)
+		t.Errorf("newModel().width = %d, want 80", m.width)
 	}
 	if m.data != nil {
-		t.Error("NewModel().data should be nil")
+		t.Error("newModel().data should be nil")
 	}
 	if m.errMsg != "" {
-		t.Errorf("NewModel().errMsg = %q, want empty", m.errMsg)
+		t.Errorf("newModel().errMsg = %q, want empty", m.errMsg)
 	}
 }
 
@@ -247,7 +253,7 @@ func TestStartupHeaderUsesFullWidthOutsideBorders(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestModelView_Loading(t *testing.T) {
-	m := NewModel()
+	m := newModel()
 	view := m.View().Content
 	if !strings.Contains(view, "Looking up") {
 		t.Errorf("View() in loading state missing 'Looking up' text: %q", view)
@@ -255,7 +261,7 @@ func TestModelView_Loading(t *testing.T) {
 }
 
 func TestModelView_Error(t *testing.T) {
-	m := NewModel()
+	m := newModel()
 	m.state = stateError
 	m.errMsg = "connection timeout"
 	view := m.View().Content
@@ -265,7 +271,7 @@ func TestModelView_Error(t *testing.T) {
 }
 
 func TestModelView_Result_NilData(t *testing.T) {
-	m := NewModel()
+	m := newModel()
 	m.state = stateResult
 	m.data = nil
 	view := m.View().Content
@@ -275,7 +281,7 @@ func TestModelView_Result_NilData(t *testing.T) {
 }
 
 func TestModelView_Result_WithData(t *testing.T) {
-	m := NewModel()
+	m := newModel()
 	m.state = stateResult
 	m.data = &IPData{IP: "1.2.3.4", Country: "US"}
 	view := m.View().Content
@@ -285,27 +291,27 @@ func TestModelView_Result_WithData(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// HorizontalDivider
+// horizontalDivider
 // ---------------------------------------------------------------------------
 
 func TestHorizontalDivider_PositiveWidth(t *testing.T) {
-	got := HorizontalDivider(40)
+	got := horizontalDivider(40)
 	if got == "" {
-		t.Error("HorizontalDivider(40) returned empty string")
+		t.Error("horizontalDivider(40) returned empty string")
 	}
 }
 
 func TestHorizontalDivider_ZeroWidth_DefaultsTo80(t *testing.T) {
-	got := HorizontalDivider(0)
+	got := horizontalDivider(0)
 	if got == "" {
-		t.Error("HorizontalDivider(0) returned empty string, expected 80-width default")
+		t.Error("horizontalDivider(0) returned empty string, expected 80-width default")
 	}
 }
 
 func TestHorizontalDivider_NegativeWidth_DefaultsTo80(t *testing.T) {
-	got := HorizontalDivider(-5)
+	got := horizontalDivider(-5)
 	if got == "" {
-		t.Error("HorizontalDivider(-5) returned empty string, expected 80-width default")
+		t.Error("horizontalDivider(-5) returned empty string, expected 80-width default")
 	}
 }
 
@@ -338,33 +344,33 @@ func TestIPData_AllFieldsAccessible(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Styles — verify they render without panic
+// styles — verify they render without panic
 // ---------------------------------------------------------------------------
 
 func TestStyles_RenderWithoutPanic(t *testing.T) {
 	// Each style should render text without panicking
-	if got := TitleStyle.Render("title"); got == "" {
-		t.Error("TitleStyle.Render() returned empty")
+	if got := titleStyle.Render("title"); got == "" {
+		t.Error("titleStyle.Render() returned empty")
 	}
-	if got := IPStyle.Render("1.2.3.4"); got == "" {
-		t.Error("IPStyle.Render() returned empty")
+	if got := ipStyle.Render("1.2.3.4"); got == "" {
+		t.Error("ipStyle.Render() returned empty")
 	}
-	if got := LabelStyle.Render("label"); got == "" {
-		t.Error("LabelStyle.Render() returned empty")
+	if got := labelStyle.Render("label"); got == "" {
+		t.Error("labelStyle.Render() returned empty")
 	}
-	if got := ValueStyle.Render("value"); got == "" {
-		t.Error("ValueStyle.Render() returned empty")
+	if got := valueStyle.Render("value"); got == "" {
+		t.Error("valueStyle.Render() returned empty")
 	}
-	if got := SuccessStyle.Render("ok"); got == "" {
-		t.Error("SuccessStyle.Render() returned empty")
+	if got := successStyle.Render("ok"); got == "" {
+		t.Error("successStyle.Render() returned empty")
 	}
-	if got := ErrorStyle.Render("err"); got == "" {
-		t.Error("ErrorStyle.Render() returned empty")
+	if got := errorStyle.Render("err"); got == "" {
+		t.Error("errorStyle.Render() returned empty")
 	}
-	if got := BorderStyle.Render("box"); got == "" {
-		t.Error("BorderStyle.Render() returned empty")
+	if got := borderStyle.Render("box"); got == "" {
+		t.Error("borderStyle.Render() returned empty")
 	}
-	if got := MutedStyle.Render("muted"); got == "" {
-		t.Error("MutedStyle.Render() returned empty")
+	if got := mutedStyle.Render("muted"); got == "" {
+		t.Error("mutedStyle.Render() returned empty")
 	}
 }

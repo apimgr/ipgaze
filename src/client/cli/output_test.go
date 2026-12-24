@@ -48,6 +48,26 @@ func TestNewOutput_DefaultIsAuto(t *testing.T) {
 	}
 }
 
+func TestWriteLongUsesDirectOutputForCapturedAutoMode(t *testing.T) {
+	var out bytes.Buffer
+	o := newOutputTo(&out, &bytes.Buffer{}, false)
+	o.SetPager("auto")
+	if err := o.WriteLong([]byte("line one\nline two\n")); err != nil {
+		t.Fatalf("WriteLong: %v", err)
+	}
+	if got, want := out.String(), "line one\nline two\n"; got != want {
+		t.Fatalf("output = %q, want %q", got, want)
+	}
+}
+
+func TestSetPagerRejectsUnknownModeToAuto(t *testing.T) {
+	o := newOutputTo(&bytes.Buffer{}, &bytes.Buffer{}, false)
+	o.SetPager("invalid")
+	if o.pager != "auto" {
+		t.Fatalf("pager = %q, want auto", o.pager)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // PrintSuccess
 // ---------------------------------------------------------------------------
@@ -112,46 +132,46 @@ func TestPrintError_Color_ContainsANSI(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// PrintWarning
+// printWarning
 // ---------------------------------------------------------------------------
 
 func TestPrintWarning_NoColor_WritesToStderr(t *testing.T) {
 	var errBuf bytes.Buffer
 	o := newOutputTo(&bytes.Buffer{}, &errBuf, false)
-	o.PrintWarning("careful")
+	o.printWarning("careful")
 	if !strings.HasPrefix(errBuf.String(), "WARN:") {
-		t.Errorf("PrintWarning no-color: want 'WARN:' prefix, got %q", errBuf.String())
+		t.Errorf("printWarning no-color: want 'WARN:' prefix, got %q", errBuf.String())
 	}
 }
 
 func TestPrintWarning_Color_ContainsANSI(t *testing.T) {
 	var errBuf bytes.Buffer
 	o := newOutputTo(&bytes.Buffer{}, &errBuf, true)
-	o.PrintWarning("careful")
+	o.printWarning("careful")
 	if !strings.Contains(errBuf.String(), "\033[") {
-		t.Errorf("PrintWarning color: expected ANSI escape, got %q", errBuf.String())
+		t.Errorf("printWarning color: expected ANSI escape, got %q", errBuf.String())
 	}
 }
 
 // ---------------------------------------------------------------------------
-// PrintInfo
+// printInfo
 // ---------------------------------------------------------------------------
 
 func TestPrintInfo_NoColor_ContainsINFOPrefix(t *testing.T) {
 	var out bytes.Buffer
 	o := newOutputTo(&out, &bytes.Buffer{}, false)
-	o.PrintInfo("hello")
+	o.printInfo("hello")
 	if !strings.HasPrefix(out.String(), "INFO:") {
-		t.Errorf("PrintInfo no-color: want 'INFO:' prefix, got %q", out.String())
+		t.Errorf("printInfo no-color: want 'INFO:' prefix, got %q", out.String())
 	}
 }
 
 func TestPrintInfo_Color_ContainsANSI(t *testing.T) {
 	var out bytes.Buffer
 	o := newOutputTo(&out, &bytes.Buffer{}, true)
-	o.PrintInfo("hello")
+	o.printInfo("hello")
 	if !strings.Contains(out.String(), "\033[") {
-		t.Errorf("PrintInfo color: expected ANSI escape, got %q", out.String())
+		t.Errorf("printInfo color: expected ANSI escape, got %q", out.String())
 	}
 }
 

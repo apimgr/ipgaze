@@ -6,12 +6,9 @@ import (
 	"strings"
 )
 
-// ReadableTextOn returns "#000000" or "#ffffff", whichever gives the higher
-// WCAG contrast ratio against bg, so button/badge text stays >= 4.5:1
-// readable regardless of how a palette's accent color is tuned. Exported for
-// reuse by non-CSS consumers (e.g. src/graphql's inline-styled explorer)
-// that render solid-color buttons against palette accent colors.
-func ReadableTextOn(bg string) string {
+// readableTextOn returns "#000000" or "#ffffff", whichever gives the higher
+// WCAG contrast ratio against bg, so text stays at least 4.5:1 readable.
+func readableTextOn(bg string) string {
 	r, g, bl, ok := hexToRGB(bg)
 	if !ok {
 		return "#ffffff"

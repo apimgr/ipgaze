@@ -34,7 +34,7 @@ COMMIT_ID := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 
 # Official site URL (OPTIONAL - never guess or assume)
 # Sources in order of precedence: site.txt > OFFICIAL_SITE env var > empty
-OFFICIAL_SITE := $(shell [ -f site.txt ] && cat site.txt || echo "${OFFICIAL_SITE:-}")
+OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "${OFFICIAL_SITE:-}")
 
 # Linker flags to embed build info and strip debug symbols.
 # -trimpath is a go build flag (not an ldflag) and is passed directly on each go build invocation below.

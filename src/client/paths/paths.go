@@ -128,17 +128,17 @@ func ResolveConfigPath(configFlag string) (string, error) {
 	}
 
 	if filepath.IsAbs(configFlag) {
-		return ResolveYamlExtension(configFlag), nil
+		return resolveYamlExtension(configFlag), nil
 	}
 
-	return ResolveYamlExtension(filepath.Join(ConfigDir(), configFlag)), nil
+	return resolveYamlExtension(filepath.Join(ConfigDir(), configFlag)), nil
 }
 
-// ResolveYamlExtension auto-detects the .yml or .yaml extension for a config
+// resolveYamlExtension auto-detects the .yml or .yaml extension for a config
 // path. An existing yaml extension is kept, a missing extension resolves to an
 // existing .yml then .yaml file and otherwise defaults to .yml for new configs,
 // and any other extension is left untouched.
-func ResolveYamlExtension(p string) string {
+func resolveYamlExtension(p string) string {
 	ext := filepath.Ext(p)
 
 	if ext == ".yml" || ext == ".yaml" {

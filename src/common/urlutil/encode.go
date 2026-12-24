@@ -2,18 +2,36 @@
 package urlutil
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 )
 
-// BuildAPIURL builds a versioned API URL from a base URL, version, and path.
-// Example: BuildAPIURL("https://ifcfg.us", "v1", "/server/healthz")
-// Returns: "https://ifcfg.us/api/v1/server/healthz"
-func BuildAPIURL(baseURL, version, path string) string {
-	base := strings.TrimRight(baseURL, "/")
-	path = "/" + strings.TrimLeft(path, "/")
-	return fmt.Sprintf("%s/api/%s%s", base, version, path)
+// BuildAPIURL constructs an API URL with encoded path and query parameters.
+func BuildAPIURL(baseURL, path string, pathParams, queryParams map[string]string) string {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+
+	encodedPath := path
+	for key, value := range pathParams {
+		encodedPath = strings.ReplaceAll(encodedPath, "{"+key+"}", url.PathEscape(value))
+	}
+	rawPath := strings.TrimSuffix(u.EscapedPath(), "/") + encodedPath
+	decodedPath, err := url.PathUnescape(rawPath)
+	if err != nil {
+		return ""
+	}
+	u.Path = decodedPath
+	u.RawPath = rawPath
+	if len(queryParams) > 0 {
+		query := u.Query()
+		for key, value := range queryParams {
+			query.Set(key, value)
+		}
+		u.RawQuery = query.Encode()
+	}
+	return u.String()
 }
 
 // EncodePathSegment URL-encodes a single path segment (encodes slashes too).
@@ -26,15 +44,11 @@ func EncodeQueryValue(s string) string {
 	return url.QueryEscape(s)
 }
 
-// BuildQueryString builds a URL query string from a map of key-value pairs.
-// Keys are sorted for determinism.
+// BuildQueryString returns deterministically encoded query values from a map.
 func BuildQueryString(params map[string]string) string {
-	if len(params) == 0 {
-		return ""
-	}
 	vals := url.Values{}
 	for k, v := range params {
 		vals.Set(k, v)
 	}
-	return "?" + vals.Encode()
+	return vals.Encode()
 }

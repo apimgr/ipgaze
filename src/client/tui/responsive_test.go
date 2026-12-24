@@ -121,6 +121,26 @@ func TestGetLayoutConfig_UnknownModeFallsBackToStandard(t *testing.T) {
 	}
 }
 
+func TestGetSpacingForMode(t *testing.T) {
+	cases := []struct {
+		mode terminal.SizeMode
+		want int
+	}{
+		{terminal.SizeModeMicro, SpaceXS},
+		{terminal.SizeModeMinimal, SpaceXS},
+		{terminal.SizeModeCompact, SpaceS},
+		{terminal.SizeModeStandard, SpaceM},
+		{terminal.SizeModeWide, SpaceL},
+		{terminal.SizeModeUltrawide, SpaceXL},
+		{terminal.SizeModeMassive, SpaceXL},
+	}
+	for _, tc := range cases {
+		if got := GetSpacingForMode(tc.mode); got != tc.want {
+			t.Errorf("GetSpacingForMode(%v) = %d, want %d", tc.mode, got, tc.want)
+		}
+	}
+}
+
 func TestSizeModeFor_Boundaries(t *testing.T) {
 	cases := []struct {
 		cols, rows int
@@ -135,8 +155,8 @@ func TestSizeModeFor_Boundaries(t *testing.T) {
 		{400, 100, terminal.SizeModeMassive},
 	}
 	for _, tc := range cases {
-		if got := SizeModeFor(tc.cols, tc.rows); got != tc.want {
-			t.Errorf("SizeModeFor(%d,%d) = %v, want %v", tc.cols, tc.rows, got, tc.want)
+		if got := sizeModeFor(tc.cols, tc.rows); got != tc.want {
+			t.Errorf("sizeModeFor(%d,%d) = %v, want %v", tc.cols, tc.rows, got, tc.want)
 		}
 	}
 }
@@ -144,7 +164,7 @@ func TestSizeModeFor_Boundaries(t *testing.T) {
 // TestModelResize_UpdatesSizeModeAndLayout verifies a tea.WindowSizeMsg-driven
 // resize re-derives both the size mode and the matching layout.
 func TestModelResize_UpdatesSizeModeAndLayout(t *testing.T) {
-	m := NewModelWithLang("en")
+	m := newModelWithLang("en")
 	m.resize(30, 8)
 	if m.sizeMode != terminal.SizeModeMicro {
 		t.Errorf("resize(30,8): sizeMode = %v, want micro", m.sizeMode)
@@ -163,10 +183,10 @@ func TestModelResize_UpdatesSizeModeAndLayout(t *testing.T) {
 }
 
 func TestTruncate_RuneSafe(t *testing.T) {
-	if got := Truncate("héllo wörld", 5); len([]rune(got)) > 5 {
-		t.Errorf("Truncate to 5 produced %d runes: %q", len([]rune(got)), got)
+	if got := truncate("héllo wörld", 5); len([]rune(got)) > 5 {
+		t.Errorf("truncate to 5 produced %d runes: %q", len([]rune(got)), got)
 	}
-	if got := Truncate("keep everything", 0); got != "keep everything" {
-		t.Errorf("Truncate with maxWidth 0 = %q, want the input unchanged", got)
+	if got := truncate("keep everything", 0); got != "keep everything" {
+		t.Errorf("truncate with maxWidth 0 = %q, want the input unchanged", got)
 	}
 }

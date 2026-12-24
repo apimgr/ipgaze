@@ -808,7 +808,8 @@
     "server_error": "Errore interno del server",
     "maintenance_mode": "Servizio non disponibile",
     "request_id_label": "ID richiesta",
-    "details": "Dettagli dell’errore"
+    "details": "Dettagli dell’errore",
+    "map_tile_unavailable": "Tessera della mappa non disponibile"
   },
   "plurals": {
     "items": {
@@ -1641,7 +1642,9 @@
       "update_staged": "Aggiornamento preparato - {app_name}",
       "security_report_ack": "Segnalazione di sicurezza ricevuta - {app_name}",
       "security_report_status": "Stato della segnalazione di sicurezza - {app_name}",
-      "maintenance_recovered": "Servizio ripristinato dopo la manutenzione - {app_name}"
+      "maintenance_recovered": "Servizio ripristinato dopo la manutenzione - {app_name}",
+      "maintenance_entered": "Manutenzione avviata - {app_name}",
+      "self_healing_exhausted": "Intervento dell’operatore richiesto - {app_name}"
     },
     "body": {
       "from": "Da: {app_name} ({fqdn})",
@@ -1737,7 +1740,12 @@
       "shutdown_action": "Controlla i log se l’arresto è inatteso.",
       "disk_low_action": "Libera spazio o aumenta la capacità del volume.",
       "database_error_action": "Verifica la disponibilità del database e la connessione.",
-      "update_staged_action": "Riavvia il server per applicare l’aggiornamento."
+      "update_staged_action": "Riavvia il server per applicare l’aggiornamento.",
+      "maintenance_entered_heading": "MANUTENZIONE AVVIATA",
+      "maintenance_entered_intro": "Il server è entrato in modalità di manutenzione in sola lettura. Consultare l’endpoint di salute per le istruzioni operative.",
+      "self_healing_exhausted_heading": "INTERVENTO DELL’OPERATORE RICHIESTO",
+      "self_healing_exhausted_intro": "Il ripristino automatico ha raggiunto il limite configurato. È necessario un riavvio da parte dell’operatore.",
+      "label_attempts": "Tentativi:"
     }
   },
   "swagger": {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/privacysignal"
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/email"
@@ -51,6 +52,9 @@ func TestPrivacySignalSuppressesGuestPreferences(t *testing.T) {
 	}
 	if got := h.NewPageData(r).PrivacySignalNotice; got == "" {
 		t.Error("NewPageData() did not expose a privacy-signal notice to the template")
+	}
+	if got := h.NewPageData(r).DocsURL; got != "https://github.com/apimgr/ipgaze/tree/main/docs" {
+		t.Errorf("NewPageData().DocsURL = %q, want canonical repository documentation URL", got)
 	}
 }
 
@@ -226,15 +230,15 @@ func TestBuildAboutResponse_Fields(t *testing.T) {
 	if resp.Links.Website == "" {
 		t.Error("Links.Website is empty")
 	}
-	if resp.Links.Docs != "" || strings.Contains(resp.Content, "- Documentation:") {
-		t.Errorf("unavailable documentation link is present: %#v", resp.Links)
+	if resp.Links.Docs != commonversion.DocsURL || !strings.Contains(resp.Content, "- Documentation: "+commonversion.DocsURL) {
+		t.Errorf("canonical documentation link is missing: %#v", resp.Links)
 	}
 	linksJSON, err := json.Marshal(resp.Links)
 	if err != nil {
 		t.Fatalf("marshal about links: %v", err)
 	}
-	if strings.Contains(string(linksJSON), `"docs"`) {
-		t.Errorf("unavailable documentation link is present in JSON: %s", linksJSON)
+	if !strings.Contains(string(linksJSON), `"docs":"`+commonversion.DocsURL+`"`) {
+		t.Errorf("canonical documentation link is missing from JSON: %s", linksJSON)
 	}
 }
 
@@ -285,7 +289,7 @@ func TestServerAboutHandlerProvidesVersionAndProjectLinks(t *testing.T) {
 		if data.About.Tagline != "Project tagline" || data.About.Description != "Project description" {
 			t.Errorf("about branding = %#v, want configured tagline and description", data.About)
 		}
-		if data.About.Links.Repository == "" || data.About.Links.Website == "" || data.About.Links.Docs != "" {
+		if data.About.Links.Repository == "" || data.About.Links.Website == "" || data.About.Links.Docs != commonversion.DocsURL {
 			t.Errorf("about links are incomplete: %#v", data.About.Links)
 		}
 		return nil
@@ -2761,6 +2765,34 @@ func TestAPIV1ServerPreferencesUpdateHandler_RejectsNoValidValues(t *testing.T) 
 
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "VALIDATION_FAILED") {
 		t.Errorf("status/body = %d %q, want 400 VALIDATION_FAILED", w.Code, w.Body.String())
+	}
+}
+
+func TestAPIV1ServerPreferencesUpdateHandler_ReportsMalformedFields(t *testing.T) {
+	h := newTestPagesHandler()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"theme":"dark","lang":7,"prefs":{"widget":false},"unexpected":"value"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
+	w := httptest.NewRecorder()
+
+	h.APIV1ServerPreferencesUpdateHandler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", w.Code, http.StatusOK, w.Body.String())
+	}
+	var response struct {
+		Data PreferencesResponse `json:"data"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"lang", "ipgaze_pref_widget", "unexpected"} {
+		if !containsPreference(response.Data.Ignored, name) {
+			t.Errorf("ignored = %#v, want %q", response.Data.Ignored, name)
+		}
+	}
+	if !containsPreference(response.Data.Applied, "theme") {
+		t.Errorf("applied = %#v, want theme", response.Data.Applied)
 	}
 }
 

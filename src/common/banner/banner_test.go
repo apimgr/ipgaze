@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/apimgr/ipgaze/src/common/terminal"
 )
 
 func TestMicroBannerPrintsFirstStartTokenWithoutLabel(t *testing.T) {
@@ -20,9 +22,25 @@ func TestMicroBannerPrintsFirstStartTokenWithoutLabel(t *testing.T) {
 	}
 }
 
-// ─────────────────────── CachedSize race safety ──────────────────────────────
+func TestCurrentTerminalSizeUsesCachedDimensions(t *testing.T) {
+	cacheMu.Lock()
+	previous := cachedSize
+	cachedSize = terminal.TerminalSize{Cols: 120, Rows: 40, Mode: terminal.SizeModeWide}
+	cacheMu.Unlock()
+	t.Cleanup(func() {
+		cacheMu.Lock()
+		cachedSize = previous
+		cacheMu.Unlock()
+	})
 
-// Concurrent reads and writes to CachedSize through cacheMu must not data-race.
+	if got := currentTerminalSize(); got != (terminal.TerminalSize{Cols: 120, Rows: 40, Mode: terminal.SizeModeWide}) {
+		t.Errorf("currentTerminalSize() = %+v, want cached 120x40 dimensions", got)
+	}
+}
+
+// ─────────────────────── cachedSize race safety ──────────────────────────────
+
+// Concurrent reads and writes to cachedSize through cacheMu must not data-race.
 // Run the test suite with -race to verify.
 func TestCachedSize_ConcurrentAccess(t *testing.T) {
 	var wg sync.WaitGroup
@@ -31,11 +49,11 @@ func TestCachedSize_ConcurrentAccess(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			cacheMu.Lock()
-			CachedSize.Cols = i * 10
+			cachedSize.Cols = i * 10
 			cacheMu.Unlock()
 
 			cacheMu.RLock()
-			_ = CachedSize.Cols
+			_ = cachedSize.Cols
 			cacheMu.RUnlock()
 		}(i)
 	}

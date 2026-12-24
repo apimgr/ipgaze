@@ -19,13 +19,13 @@ import (
 	projectpaths "github.com/apimgr/ipgaze/src/paths"
 )
 
-// PlatformKey returns the os-arch key used in the cli_versions map (e.g. "linux-amd64").
-func PlatformKey() string {
+// platformKey returns the os-arch key used in the cli_versions map (e.g. "linux-amd64").
+func platformKey() string {
 	return runtime.GOOS + "-" + runtime.GOARCH
 }
 
-// BinaryFilename returns the expected CLI binary filename for this platform.
-func BinaryFilename(projectName string) string {
+// binaryFilename returns the expected CLI binary filename for this platform.
+func binaryFilename(projectName string) string {
 	name := projectName + "-cli-" + runtime.GOOS + "-" + runtime.GOARCH
 	if runtime.GOOS == "windows" {
 		name += ".exe"
@@ -86,7 +86,7 @@ func CheckForUpdates(ctx context.Context, client *api.APIClient, currentVersion 
 		MinVersion: disc.CLIMinVersion,
 	}
 
-	entry, ok := disc.CLIVersions[PlatformKey()]
+	entry, ok := disc.CLIVersions[platformKey()]
 	if ok {
 		result.Available = entry.Version
 		result.SHA256 = entry.SHA256
@@ -141,7 +141,7 @@ func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, ser
 
 	tmpPath := filepath.Join(tmpDir, "cli.update.tmp")
 
-	filename := BinaryFilename(projectName)
+	filename := binaryFilename(projectName)
 	_, err = client.DownloadBinary(ctx, filename, tmpPath)
 	if err != nil {
 		return errors.Join(fmt.Errorf("download: %w", err), removeTemp(tmpPath))
@@ -152,13 +152,13 @@ func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, ser
 	// the hard-abort in the server-side updater (src/updater/update.go).
 	if result.SHA256 == "" {
 		fmt.Fprintln(os.Stderr, "audit: cli.update_checksum_invalid expected=(none)")
-		recordAudit(audit, "cli.update_checksum_invalid", map[string]string{"current_version": result.Current, "available_version": result.Available, "os_arch": PlatformKey()})
+		recordAudit(audit, "cli.update_checksum_invalid", map[string]string{"current_version": result.Current, "available_version": result.Available, "os_arch": platformKey()})
 		return errors.Join(errors.New(i18n.Translate(lang, "client.updater_checksum_missing")), removeTemp(tmpPath))
 	}
 	if err := verifyChecksum(tmpPath, result.SHA256); err != nil {
 		// Audit event: cli.update_checksum_invalid
 		fmt.Fprintf(os.Stderr, "audit: cli.update_checksum_invalid expected=%s\n", result.SHA256)
-		recordAudit(audit, "cli.update_checksum_invalid", map[string]string{"current_version": result.Current, "available_version": result.Available, "os_arch": PlatformKey()})
+		recordAudit(audit, "cli.update_checksum_invalid", map[string]string{"current_version": result.Current, "available_version": result.Available, "os_arch": platformKey()})
 		return errors.Join(fmt.Errorf("checksum mismatch: %w", err), removeTemp(tmpPath))
 	}
 
@@ -194,7 +194,7 @@ func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, ser
 
 	// Audit event: cli.update_completed
 	fmt.Fprintf(os.Stderr, "audit: cli.update_completed version=%s\n", result.Available)
-	recordAudit(audit, "cli.update_completed", map[string]string{"old_version": result.Current, "new_version": result.Available, "os_arch": PlatformKey()})
+	recordAudit(audit, "cli.update_completed", map[string]string{"old_version": result.Current, "new_version": result.Available, "os_arch": platformKey()})
 	fmt.Println(i18n.Translate(lang, "client.updater_complete"))
 
 	// Re-exec with original argv to continue the in-progress command

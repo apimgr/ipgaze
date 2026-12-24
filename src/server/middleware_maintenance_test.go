@@ -19,14 +19,18 @@ import (
 	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
 )
 
-func TestMaintenanceRecoveryEmailIgnoresOnExitToggle(t *testing.T) {
+func TestMaintenanceRecoveryEmailHonorsOnExitToggle(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		cause  string
-		marker bool
+		name      string
+		cause     string
+		marker    bool
+		onExit    bool
+		wantEmail bool
 	}{
-		{name: "self healing", cause: "self_healing"},
-		{name: "operator restart", cause: "operator_restart", marker: true},
+		{name: "self healing enabled", cause: "self_healing", onExit: true, wantEmail: true},
+		{name: "operator restart enabled", cause: "operator_restart", marker: true, onExit: true, wantEmail: true},
+		{name: "self healing disabled", cause: "self_healing"},
+		{name: "operator restart disabled", cause: "operator_restart", marker: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -47,7 +51,7 @@ func TestMaintenanceRecoveryEmailIgnoresOnExitToggle(t *testing.T) {
 			}
 			dataDir := t.TempDir()
 			cfg := config.DefaultConfig()
-			cfg.Server.Maintenance.Notify.OnExit = false
+			cfg.Server.Maintenance.Notify.OnExit = test.onExit
 			cfg.Server.Contact.Admin.Email = "admin@example.test"
 			srv := &Server{
 				DataDir:       dataDir,
@@ -66,19 +70,93 @@ func TestMaintenanceRecoveryEmailIgnoresOnExitToggle(t *testing.T) {
 			}
 			srv.ExitMaintenance()
 
-			select {
-			case message := <-messages:
-				if !strings.Contains(message, test.cause) {
-					t.Fatalf("recovery email missing cause %q: %s", test.cause, message)
+			if test.wantEmail {
+				select {
+				case message := <-messages:
+					if !strings.Contains(message, test.cause) {
+						t.Fatalf("recovery email missing cause %q: %s", test.cause, message)
+					}
+					if !strings.Contains(message, "healthy") || !strings.Contains(message, "Recovery time:") {
+						t.Fatalf("recovery email has incorrect health status or missing recovered_at value: %s", message)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("recovery email was not sent while notify.on_exit was true")
 				}
-				if !strings.Contains(message, "healthy") || !strings.Contains(message, "Recovery time:") {
-					t.Fatalf("recovery email has incorrect health status or missing recovered_at value: %s", message)
+			} else {
+				select {
+				case message := <-messages:
+					t.Fatalf("recovery email sent while notify.on_exit was false: %s", message)
+				case <-time.After(100 * time.Millisecond):
 				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("recovery email was not sent while notify.on_exit was false")
 			}
 			if test.marker && srv.hasMaintenanceExhaustionMarker() {
 				t.Fatal("operator-restart marker remains after successful recovery email")
+			}
+		})
+	}
+}
+
+func TestMaintenanceNotificationsUseDedicatedTemplates(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		template    string
+		vars        map[string]string
+		wantSubject string
+		wantBody    []string
+	}{
+		{
+			name:        "entered",
+			template:    "maintenance_entered",
+			vars:        map[string]string{"reason": "database_unavailable", "since": "December 23, 2026"},
+			wantSubject: "Maintenance Started - IPGaze",
+			wantBody:    []string{"MAINTENANCE STARTED", "database_unavailable", "December 23, 2026"},
+		},
+		{
+			name:        "self healing exhausted",
+			template:    "self_healing_exhausted",
+			vars:        map[string]string{"reason": "database_unavailable", "attempts": "3", "since": "December 23, 2026"},
+			wantSubject: "Operator Action Needed - IPGaze",
+			wantBody:    []string{"OPERATOR ACTION NEEDED", "database_unavailable", "Attempts: 3", "December 23, 2026"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen for SMTP: %v", err)
+			}
+			defer func() { _ = listener.Close() }()
+			messages := make(chan string, 1)
+			go serveMaintenanceTestSMTP(listener, messages)
+			host, portText, err := net.SplitHostPort(listener.Addr().String())
+			if err != nil {
+				t.Fatalf("split SMTP address: %v", err)
+			}
+			port, err := strconv.Atoi(portText)
+			if err != nil {
+				t.Fatalf("parse SMTP port: %v", err)
+			}
+			cfg := config.DefaultConfig()
+			cfg.Server.Branding.Title = "IPGaze"
+			cfg.Server.Contact.Admin.Email = "admin@example.test"
+			srv := &Server{
+				config: cfg,
+				emailMgr: email.NewEmailManager(email.SMTPConfig{
+					Enabled: true, Host: host, Port: port, From: "no-reply@example.test", TLS: "none",
+				}, ""),
+			}
+			srv.notifyMaintenanceTemplate(test.template, test.vars)
+			select {
+			case message := <-messages:
+				if !strings.Contains(message, "To: admin@example.test") || !strings.Contains(message, "Subject: "+test.wantSubject) {
+					t.Fatalf("maintenance message has wrong recipient or subject: %s", message)
+				}
+				for _, want := range test.wantBody {
+					if !strings.Contains(message, want) {
+						t.Errorf("maintenance message lacks %q: %s", want, message)
+					}
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("maintenance email was not sent")
 			}
 		})
 	}
@@ -145,17 +223,9 @@ func TestProbeCriticalSubsystemsTreatsMissingRequiredDatabaseAsFailure(t *testin
 	}
 }
 
-func TestMaintenanceSecurityAlertsHonorEventSettingAndDefaultLanguage(t *testing.T) {
+func TestOperatorEmailLanguageUsesConfiguredDefault(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Notify.Email.Events.SecurityAlert = false
-	if maintenanceSecurityAlertsEnabled(cfg) {
-		t.Fatal("maintenance security alert is enabled when events.security_alert is false")
-	}
-	cfg.Notify.Email.Events.SecurityAlert = true
 	cfg.Server.I18n.DefaultLanguage = "fr"
-	if !maintenanceSecurityAlertsEnabled(cfg) {
-		t.Fatal("maintenance security alert is disabled when events.security_alert is true")
-	}
 	if got := operatorEmailLanguage(cfg); got != "fr" {
 		t.Fatalf("operator email language = %q, want configured default fr", got)
 	}

@@ -148,7 +148,7 @@ func TestBlocklistMiddlewareUsesSubmittedDomainTargetsAndRestoresBody(t *testing
 		t.Fatal(err)
 	}
 	lookup := &blocklist.Lookup{}
-	if err := lookup.LoadDirWithTypes(dir, map[string]string{"domains": "domain"}); err != nil {
+	if err := lookup.LoadDirWithConfig(dir, map[string]string{"domains": "domain"}, nil); err != nil {
 		t.Fatal(err)
 	}
 

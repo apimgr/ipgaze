@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Determine registry host
-        run: echo "REGISTRY=$(echo '${{ forgejo.server_url }}' | sed -E 's#^https?://##')" >> $FORGEJO_ENV
+        run: echo "REGISTRY=$(echo '${{ forgejo.server_url }}' | sed -E 's#^https?://##')" >> "$FORGEJO_ENV"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -51,21 +51,23 @@ jobs:
       - name: Set build info
         env:
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
+          BUILD_REF: ${{ forgejo.ref }}
         run: |
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $FORGEJO_ENV
-          echo "YYMM=$(date +"%y%m")" >> $FORGEJO_ENV
-          if [[ "${{ forgejo.ref }}" == refs/tags/* && "${{ forgejo.ref }}" != refs/tags/*-beta ]]; then
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$FORGEJO_ENV"
+          echo "YYMM=$(date +"%y%m")" >> "$FORGEJO_ENV"
+          if [[ "$BUILD_REF" == refs/tags/* && "$BUILD_REF" != refs/tags/*-beta ]]; then
             VERSION="${FORGEJO_REF_NAME}"
             VERSION="${VERSION#[vV]}"
-            echo "VERSION=$VERSION" >> $FORGEJO_ENV
-            echo "IS_TAG=true" >> $FORGEJO_ENV
+            echo "VERSION=$VERSION" >> "$FORGEJO_ENV"
+            echo "IS_TAG=true" >> "$FORGEJO_ENV"
           else
-            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $FORGEJO_ENV
-            echo "IS_TAG=false" >> $FORGEJO_ENV
+            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> "$FORGEJO_ENV"
+            echo "IS_TAG=false" >> "$FORGEJO_ENV"
           fi
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $FORGEJO_ENV
-          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> $FORGEJO_ENV
+          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> "$FORGEJO_ENV"
+          BUILD_DATE=$(date -u -d "@${BUILD_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)
+          echo "BUILD_DATE=${BUILD_DATE}" >> "$FORGEJO_ENV"
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
           case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
           if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
@@ -73,20 +75,22 @@ jobs:
 
       - name: Determine tags (standard)
         id: tags
+        env:
+          BUILD_REF: ${{ forgejo.ref }}
         run: |
           TAGS="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}"
 
-          if [[ "${{ env.IS_TAG }}" == "true" ]]; then
+          if [[ "$IS_TAG" == "true" ]]; then
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.VERSION }}"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest"
             TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.YYMM }}"
           else
-            if [[ "${{ forgejo.ref }}" == refs/tags/*-beta ]]; then
+            if [[ "$BUILD_REF" == refs/tags/*-beta ]]; then
               TAGS="$TAGS,${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta"
             fi
           fi
 
-          echo "tags=$TAGS" >> $FORGEJO_OUTPUT
+          echo "tags=$TAGS" >> "$FORGEJO_OUTPUT"
 
       - name: Build and push (standard)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -114,7 +118,7 @@ jobs:
             org.opencontainers.image.revision=${{ env.COMMIT_ID }}
             org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
             org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', forgejo.server_url, forgejo.repository) }}
             org.opencontainers.image.licenses=MIT
           annotations: |
             manifest:org.opencontainers.image.vendor=apimgr
@@ -127,7 +131,7 @@ jobs:
             manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
             manifest:org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
             manifest:org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', forgejo.server_url, forgejo.repository) }}
             manifest:org.opencontainers.image.licenses=MIT
 
       - name: Validate standard image
@@ -144,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Determine registry host
-        run: echo "REGISTRY=$(echo '${{ forgejo.server_url }}' | sed -E 's#^https?://##')" >> $FORGEJO_ENV
+        run: echo "REGISTRY=$(echo '${{ forgejo.server_url }}' | sed -E 's#^https?://##')" >> "$FORGEJO_ENV"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -162,12 +166,14 @@ jobs:
       - name: Set build info
         env:
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
+          BUILD_REF: ${{ forgejo.ref }}
         run: |
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $FORGEJO_ENV
-          echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $FORGEJO_ENV
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$FORGEJO_ENV"
+          echo "VERSION=$(git rev-parse --short=7 HEAD)" >> "$FORGEJO_ENV"
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $FORGEJO_ENV
-          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> $FORGEJO_ENV
+          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> "$FORGEJO_ENV"
+          BUILD_DATE=$(date -u -d "@${BUILD_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)
+          echo "BUILD_DATE=${BUILD_DATE}" >> "$FORGEJO_ENV"
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
           case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
           if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
@@ -198,7 +204,7 @@ jobs:
             org.opencontainers.image.revision=${{ env.COMMIT_ID }}
             org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
             org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', forgejo.server_url, forgejo.repository) }}
             org.opencontainers.image.licenses=MIT
           annotations: |
             manifest:org.opencontainers.image.vendor=apimgr
@@ -210,7 +216,7 @@ jobs:
             manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
             manifest:org.opencontainers.image.url=${{ forgejo.server_url }}/${{ forgejo.repository }}
             manifest:org.opencontainers.image.source=${{ forgejo.server_url }}/${{ forgejo.repository }}
-            manifest:org.opencontainers.image.documentation=${{ forgejo.server_url }}/${{ forgejo.repository }}
+            manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', forgejo.server_url, forgejo.repository) }}
             manifest:org.opencontainers.image.licenses=MIT
 
       - name: Validate development image

@@ -2,13 +2,17 @@
 package cli
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/apimgr/ipgaze/src/common/display"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/terminal"
 	"github.com/apimgr/ipgaze/src/common/theme"
 )
 
@@ -23,6 +27,7 @@ type Output struct {
 	colorsErr bool
 	lang      string
 	palette   theme.TerminalPalette
+	pager     string
 }
 
 // NewOutput creates an Output writer.
@@ -41,7 +46,60 @@ func NewOutput(colorMode string, language ...string) *Output {
 		colorsErr: display.ColorEnabledFor(colorMode, os.Stderr),
 		lang:      lang,
 		palette:   theme.TerminalPaletteFor(detectMode()),
+		pager:     "auto",
 	}
+}
+
+// SetPager configures long output paging to auto, always or never.
+func (o *Output) SetPager(mode string) {
+	switch mode {
+	case "always", "never":
+		o.pager = mode
+	default:
+		o.pager = "auto"
+	}
+}
+
+// WriteLong writes output through less or more when paging is enabled.
+func (o *Output) WriteLong(data []byte) error {
+	if o.pager != "always" && (o.pager == "never" || !o.shouldPage(data)) {
+		_, err := o.out.Write(data)
+		return err
+	}
+	name, args, err := findPager()
+	if err != nil {
+		_, writeErr := o.out.Write(data)
+		if o.pager == "auto" {
+			return writeErr
+		}
+		return errors.Join(err, writeErr)
+	}
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout = o.out
+	cmd.Stderr = o.err
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("run output pager: %w", err)
+	}
+	return nil
+}
+
+func (o *Output) shouldPage(data []byte) bool {
+	if o.out != os.Stdout || !display.DetectDisplayEnv().IsTerminal {
+		return false
+	}
+	lines := strings.Count(string(data), "\n")
+	return lines > terminal.GetTerminalSize().Rows
+}
+
+func findPager() (string, []string, error) {
+	if path, err := exec.LookPath("less"); err == nil {
+		return path, []string{"-FRX"}, nil
+	}
+	if path, err := exec.LookPath("more"); err == nil {
+		return path, nil, nil
+	}
+	return "", nil, errors.New("no less or more pager is available")
 }
 
 // detectMode resolves dark vs. light for CLI ANSI output. Per AI.md PART 16
@@ -88,10 +146,10 @@ func (o *Output) PrintError(format string, args ...interface{}) {
 	}
 }
 
-// PrintWarning prints a warning message (palette-colored warning glyph when
+// printWarning prints a warning message (palette-colored warning glyph when
 // color enabled). Plain "WARN:" prefix when NO_COLOR is set or color is
 // disabled.
-func (o *Output) PrintWarning(format string, args ...interface{}) {
+func (o *Output) printWarning(format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
 	if o.colorsErr {
 		_, _ = fmt.Fprintf(o.err, "\033[38;5;%sm⚠\033[0m %s\n", o.palette.Warning, msg)
@@ -100,10 +158,10 @@ func (o *Output) PrintWarning(format string, args ...interface{}) {
 	}
 }
 
-// PrintInfo prints an informational message (palette-colored info glyph
+// printInfo prints an informational message (palette-colored info glyph
 // when color enabled). Plain "INFO:" prefix when NO_COLOR is set or color
 // is disabled.
-func (o *Output) PrintInfo(format string, args ...interface{}) {
+func (o *Output) printInfo(format string, args ...interface{}) {
 	msg := fmt.Sprintf(format, args...)
 	if o.colorsOut {
 		_, _ = fmt.Fprintf(o.out, "\033[38;5;%smℹ\033[0m %s\n", o.palette.Info, msg)

@@ -275,6 +275,8 @@ type PageData struct {
 	BuildDate string
 	// RepoURL is the upstream repository link (footer branding row).
 	RepoURL string
+	// DocsURL is the canonical documentation host or repository documentation path.
+	DocsURL string
 	// TorEnabled is true when a Tor binary/manager is configured.
 	TorEnabled bool
 	// TorRunning is true when the Tor hidden service is currently running.
@@ -509,7 +511,8 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		BrandingLogoURL:      "/branding/logo",
 		ResourceLabelPlural:  "items",
 		ContainerWidthClass:  pageContainerWidthClass(r.URL.Path),
-		RepoURL:              "https://github.com/apimgr/ipgaze",
+		RepoURL:              commonversion.RepositoryURL,
+		DocsURL:              commonversion.DocsURL,
 		Host:                 r.Host,
 		BaseURL:              strings.TrimSuffix(netutil.BuildURL(r, h.Trust, ""), "/"),
 	}
@@ -1059,6 +1062,7 @@ func (h *PagesHandler) buildAboutResponse() AboutResponse {
 		}{
 			Website:    "https://ifcfg.us",
 			Repository: "https://github.com/apimgr/ipgaze",
+			Docs:       commonversion.DocsURL,
 		},
 	}
 	response.Content = buildAboutMarkdown(response)
@@ -3897,20 +3901,45 @@ func (h *PagesHandler) APIV1ServerPreferencesUpdateHandler(w http.ResponseWriter
 		Lang  string            `json:"lang"`
 		Prefs map[string]string `json:"prefs"`
 	}
+	ignored := []string{}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		var fields map[string]json.RawMessage
-		if err := json.NewDecoder(r.Body).Decode(&fields); err == nil {
-			encoded, _ := json.Marshal(fields)
-			_ = json.Unmarshal(encoded, &submitted)
-			if raw, ok := fields[lookupWidgetPreferenceCookie]; ok {
-				var value string
-				if json.Unmarshal(raw, &value) == nil {
-					if submitted.Prefs == nil {
-						submitted.Prefs = map[string]string{}
+		if err := json.NewDecoder(r.Body).Decode(&fields); err == nil && fields != nil {
+			for key, raw := range fields {
+				switch key {
+				case "theme", "lang":
+					var value string
+					if err := json.Unmarshal(raw, &value); err != nil {
+						ignored = append(ignored, key)
+						continue
 					}
-					submitted.Prefs["widget"] = value
+					if key == "theme" {
+						submitted.Theme = value
+					} else {
+						submitted.Lang = value
+					}
+				case "prefs":
+					var values map[string]json.RawMessage
+					if err := json.Unmarshal(raw, &values); err != nil || values == nil {
+						ignored = append(ignored, key)
+						continue
+					}
+					submitted.Prefs = make(map[string]string, len(values))
+					for prefKey, prefRaw := range values {
+						var value string
+						if err := json.Unmarshal(prefRaw, &value); err != nil {
+							ignored = append(ignored, "ipgaze_pref_"+prefKey)
+							continue
+						}
+						submitted.Prefs[prefKey] = value
+					}
+				default:
+					ignored = append(ignored, key)
 				}
 			}
+		} else {
+			SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+			return
 		}
 	} else {
 		submitted.Theme = r.FormValue("theme")
@@ -3922,7 +3951,6 @@ func (h *PagesHandler) APIV1ServerPreferencesUpdateHandler(w http.ResponseWriter
 	theme, lang := h.currentTheme(r), i18n.DetectLocale(r)
 	prefs := currentLookupPreferences(r)
 	appliedNames := []string{}
-	ignored := []string{}
 	consentPreferences, _ := consentCategories(r)
 	consentRequired := false
 	if submitted.Theme != "" {

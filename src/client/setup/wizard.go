@@ -26,14 +26,14 @@ import (
 // ErrSetupCancelled is returned when the user aborts the setup wizard.
 var ErrSetupCancelled = errors.New("setup cancelled")
 
-// ErrGUIUnavailable means GUI mode was requested but this binary or session
+// errGUIUnavailable means GUI mode was requested but this binary or session
 // cannot open a native graphical interface.
-var ErrGUIUnavailable = errors.New("GUI support is unavailable for this platform or session")
+var errGUIUnavailable = errors.New("GUI support is unavailable for this platform or session")
 
-// ErrNoInteractiveSetup is returned when neither a terminal nor a display is
+// errNoInteractiveSetup is returned when neither a terminal nor a display is
 // available, so the wizard cannot be shown (AI.md PART 32: headless CLI is an
 // error and must be configured with flags or environment variables).
-var ErrNoInteractiveSetup = errors.New("no terminal or display available for interactive setup")
+var errNoInteractiveSetup = errors.New("no terminal or display available for interactive setup")
 
 // SetupMode is the interface the setup wizard should be presented in.
 type SetupMode int
@@ -59,12 +59,12 @@ func selectSetupModeFor(override string, env display.DisplayEnv, guiAvailable bo
 	switch override {
 	case "gui":
 		if !guiAvailable {
-			return SetupModeError, ErrGUIUnavailable
+			return SetupModeError, errGUIUnavailable
 		}
 		return SetupModeGUI, nil
 	case "tui":
 		if !env.IsTerminal {
-			return SetupModeError, ErrNoInteractiveSetup
+			return SetupModeError, errNoInteractiveSetup
 		}
 		return SetupModeTUI, nil
 	}
@@ -73,7 +73,7 @@ func selectSetupModeFor(override string, env display.DisplayEnv, guiAvailable bo
 		if env.IsTerminal {
 			return SetupModeTUI, nil
 		}
-		return SetupModeError, ErrNoInteractiveSetup
+		return SetupModeError, errNoInteractiveSetup
 	}
 	if env.HasDisplay && guiAvailable {
 		return SetupModeGUI, nil
@@ -81,7 +81,7 @@ func selectSetupModeFor(override string, env display.DisplayEnv, guiAvailable bo
 	if env.IsTerminal {
 		return SetupModeTUI, nil
 	}
-	return SetupModeError, ErrNoInteractiveSetup
+	return SetupModeError, errNoInteractiveSetup
 }
 
 // wizardLang resolves the wizard's locale from the environment using the
@@ -129,13 +129,13 @@ type textField struct {
 	charLimit   int
 }
 
-// Focus marks the field as receiving keystrokes.
-func (f *textField) Focus() {
+// focus marks the field as receiving keystrokes.
+func (f *textField) focus() {
 	f.focused = true
 }
 
-// Blur stops the field from receiving keystrokes.
-func (f *textField) Blur() {
+// blur stops the field from receiving keystrokes.
+func (f *textField) blur() {
 	f.focused = false
 }
 
@@ -183,23 +183,35 @@ func (f textField) View() string {
 
 // setupModel is the bubbletea model backing the TUI setup wizard.
 type setupModel struct {
-	lang      string
-	inputs    []textField
-	focus     focusIndex
-	saveToCfg bool
-	testing   bool
-	tested    bool
-	testErr   string
-	serverMsg string
-	validErr  string
-	cancelled bool
-	confirmed bool
-	width     int
-	palette   theme.TerminalPalette
+	lang          string
+	inputs        []textField
+	focus         focusIndex
+	saveToCfg     bool
+	testing       bool
+	tested        bool
+	testErr       string
+	serverMsg     string
+	validErr      string
+	cancelled     bool
+	confirmed     bool
+	width         int
+	palette       theme.TerminalPalette
+	errorSymbol   string
+	successSymbol string
 }
 
 // newSetupModel builds the wizard form with the server URL and token inputs.
 func newSetupModel(lang string, palette theme.TerminalPalette) setupModel {
+	return newSetupModelWithUnicode(lang, palette, ConfiguredTUIUnicode())
+}
+
+func newSetupModelWithUnicode(lang string, palette theme.TerminalPalette, unicodeEnabled bool) setupModel {
+	env := display.DetectDisplayEnv()
+	env.UnicodeEnabled = unicodeEnabled
+	errorSymbol, successSymbol := "[ERR]", "[OK]"
+	if env.SupportsUnicode() {
+		errorSymbol, successSymbol = "✗", "✓"
+	}
 	server := textField{placeholder: "https://", charLimit: 512, focused: true}
 	token := textField{
 		placeholder: i18n.Translate(lang, "setup.token_placeholder"),
@@ -208,11 +220,13 @@ func newSetupModel(lang string, palette theme.TerminalPalette) setupModel {
 	}
 
 	return setupModel{
-		lang:      lang,
-		inputs:    []textField{server, token},
-		saveToCfg: true,
-		width:     72,
-		palette:   palette,
+		lang:          lang,
+		inputs:        []textField{server, token},
+		saveToCfg:     true,
+		width:         72,
+		palette:       palette,
+		errorSymbol:   errorSymbol,
+		successSymbol: successSymbol,
 	}
 }
 
@@ -244,10 +258,10 @@ func (m *setupModel) focusInput(idx focusIndex) tea.Cmd {
 	m.focus = idx
 	for i := range m.inputs {
 		if focusIndex(i) == idx {
-			m.inputs[i].Focus()
+			m.inputs[i].focus()
 			continue
 		}
-		m.inputs[i].Blur()
+		m.inputs[i].blur()
 	}
 	return nil
 }
@@ -429,11 +443,11 @@ func (m setupModel) View() tea.View {
 	case m.testing:
 		sb.WriteString(muted.Render(i18n.TranslateFormat(m.lang, "setup.testing", "server", m.serverURL())) + "\n")
 	case m.validErr != "":
-		sb.WriteString(errStyle.Render("✗ "+m.validErr) + "\n")
+		sb.WriteString(errStyle.Render(m.errorSymbol+" "+m.validErr) + "\n")
 	case m.testErr != "":
-		sb.WriteString(errStyle.Render("✗ "+i18n.TranslateFormat(m.lang, "setup.failed", "error", m.testErr)) + "\n")
+		sb.WriteString(errStyle.Render(m.errorSymbol+" "+i18n.TranslateFormat(m.lang, "setup.failed", "error", m.testErr)) + "\n")
 	case m.serverMsg != "":
-		sb.WriteString(okStyle.Render("✓ "+m.serverMsg) + "\n")
+		sb.WriteString(okStyle.Render(m.successSymbol+" "+m.serverMsg) + "\n")
 	default:
 		sb.WriteString("\n")
 	}
@@ -471,14 +485,21 @@ const appDisplayName = "IPGaze"
 // ConfiguredTUITheme returns the raw `tui.theme` value from cli.yml, or an
 // empty string when the file is missing or the key is unset (AI.md PART 32
 // "Theme is set in cli.yml"). The raw field is read rather than the
-// TUITheme() accessor because the accessor substitutes DefaultTUITheme,
+// tuiTheme() accessor because the accessor substitutes DefaultTUITheme,
 // which would suppress COLORFGBG autodetection for an unset key.
 func ConfiguredTUITheme() string {
-	cfg, err := LoadCLIConfigFromFile()
+	cfg, err := loadCLIConfigFromFile()
 	if err != nil || cfg == nil {
 		return ""
 	}
 	return cfg.TUI.Theme
+}
+
+// ConfiguredTUIUnicode reports whether cli.yml permits Unicode TUI symbols.
+// Unicode is enabled by default and falls back to ASCII when explicitly false.
+func ConfiguredTUIUnicode() bool {
+	cfg, err := loadCLIConfigFromFile()
+	return err != nil || cfg == nil || cfg.tuiUnicode()
 }
 
 // wizardPalette returns the ANSI palette for the wizard, honouring the
@@ -490,7 +511,7 @@ func wizardPalette() theme.TerminalPalette {
 // RunSetupWizard launches the interactive wizard and persists the result.
 // It returns nil immediately when a server is already configured.
 func RunSetupWizard() error {
-	cfg, err := LoadCLIConfigFromFile()
+	cfg, err := loadCLIConfigFromFile()
 	if err != nil {
 		cfg = nil
 	}
@@ -511,7 +532,7 @@ func RunSetupWizardFor(cfg *CLIConfig, configPath, lang string) error {
 		return modeErr
 	}
 	if mode == SetupModeError {
-		return ErrNoInteractiveSetup
+		return errNoInteractiveSetup
 	}
 	if mode == SetupModeGUI {
 		server, token, saveConfig, confirmed, guiErr := gui.LaunchSetupWizard(lang, "auto", cfg.Server.Primary)
@@ -535,7 +556,7 @@ func RunSetupWizardFor(cfg *CLIConfig, configPath, lang string) error {
 		return nil
 	}
 
-	p := tea.NewProgram(newSetupModel(lang, wizardPalette()))
+	p := tea.NewProgram(newSetupModelWithUnicode(lang, wizardPalette(), cfg.tuiUnicode()))
 	result, err := p.Run()
 	if err != nil {
 		return err
@@ -563,7 +584,7 @@ func RunSetupWizardFor(cfg *CLIConfig, configPath, lang string) error {
 // EnsureConfigured runs the setup wizard when no server is configured yet.
 // Called once at CLI startup, before the server URL is required.
 func EnsureConfigured() error {
-	cfg, _ := LoadCLIConfigFromFile()
+	cfg, _ := loadCLIConfigFromFile()
 	if cfg == nil || cfg.Server.Primary == "" {
 		return RunSetupWizard()
 	}

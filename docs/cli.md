@@ -276,7 +276,19 @@ server:
 output:
   format: table
   color: auto
+  pager: auto
+
+cache:
+  enabled: true
+  ttl: 5m
+  max_size: 100MB
 ```
+
+Long CLI results use `less` or `more` when `output.pager` is `always`. The
+default `auto` mode pages only long output in an interactive terminal; `never`
+always writes directly. Successful API responses are cached under the user's
+client cache directory for `cache.ttl`, up to `cache.max_size`. Set
+`cache.enabled: false` to disable response caching.
 
 ### First-Run Wizard
 

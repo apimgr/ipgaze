@@ -808,7 +808,8 @@
     "server_error": "خطأ داخلي في الخادم",
     "maintenance_mode": "الخدمة غير متاحة",
     "request_id_label": "معرّف الطلب",
-    "details": "تفاصيل الخطأ"
+    "details": "تفاصيل الخطأ",
+    "map_tile_unavailable": "بلاطة الخريطة غير متاحة"
   },
   "plurals": {
     "items": {
@@ -1683,7 +1684,9 @@
       "update_staged": "تم تجهيز التحديث - {app_name}",
       "security_report_ack": "إشعار استلام تقرير أمني - {app_name}",
       "security_report_status": "تحديث حالة تقرير أمني - {app_name}",
-      "maintenance_recovered": "تم استرداد الخدمة بعد الصيانة - {app_name}"
+      "maintenance_recovered": "تم استرداد الخدمة بعد الصيانة - {app_name}",
+      "maintenance_entered": "بدأت الصيانة - {app_name}",
+      "self_healing_exhausted": "يلزم تدخل المشغّل - {app_name}"
     },
     "body": {
       "from": "من: {app_name} ({fqdn})",
@@ -1779,7 +1782,12 @@
       "shutdown_action": "راجع سجلات الخادم إذا كان هذا التوقف غير متوقع.",
       "disk_low_action": "حرر مساحة على القرص أو زد سعته.",
       "database_error_action": "تحقق من توفر قاعدة البيانات واتصال الخادم.",
-      "update_staged_action": "أعد تشغيل الخادم لتطبيق التحديث."
+      "update_staged_action": "أعد تشغيل الخادم لتطبيق التحديث.",
+      "maintenance_entered_heading": "بدأت الصيانة",
+      "maintenance_entered_intro": "دخل الخادم وضع الصيانة للقراءة فقط. راجع نقطة فحص الصحة للحصول على إرشادات المشغّل.",
+      "self_healing_exhausted_heading": "يلزم تدخل المشغّل",
+      "self_healing_exhausted_intro": "وصل الاسترداد التلقائي إلى الحد المُعدّ. يلزم أن يعيد المشغّل تشغيل الخادم.",
+      "label_attempts": "المحاولات:"
     }
   },
   "swagger": {

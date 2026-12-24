@@ -92,31 +92,26 @@ type IPErrorMsg struct {
 	Err error
 }
 
-// NewModel creates a new TUI Model in the loading state, using the detected
+// newModel creates a new TUI Model in the loading state, using the detected
 // terminal size for its initial responsive layout.
-func NewModel() Model {
-	return NewModelWithLang("en")
+func newModel() Model {
+	return newModelWithLang("en")
 }
 
-// NewModelWithLang creates a Model that renders all text in the given locale.
-func NewModelWithLang(lang string) Model {
-	return newModel("", "", "", lang)
-}
-
-// NewModelWithIdentityHeader creates a TUI model with the CLI identity header.
-func NewModelWithIdentityHeader(binaryName, version, serverURL string) Model {
-	return NewModelWithIdentityHeaderAndLang(binaryName, version, serverURL, "en")
+// newModelWithLang creates a Model that renders all text in the given locale.
+func newModelWithLang(lang string) Model {
+	return newModelWithIdentityHeaderAndLang("", "", "", lang)
 }
 
 // NewModelWithIdentityHeaderAndLang creates a TUI model with a localized identity header.
 func NewModelWithIdentityHeaderAndLang(binaryName, version, serverURL, lang string) Model {
-	return newModel(binaryName, version, serverURL, lang)
+	return newModelWithIdentityHeaderAndLang(binaryName, version, serverURL, lang)
 }
 
-func newModel(binaryName, version, serverURL, lang string) Model {
+func newModelWithIdentityHeaderAndLang(binaryName, version, serverURL, lang string) Model {
 	s := spinner.New()
-	s.Spinner = spinner.Dot
-	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color(ActivePalette.Primary))
+	s.Spinner = spinner.Spinner{Frames: symbols.Spinner, FPS: spinner.Dot.FPS}
+	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color(activePalette.Primary))
 
 	size := terminal.GetTerminalSize()
 	m := Model{
@@ -148,7 +143,7 @@ func (m *Model) resize(width, height int) {
 	if height > 0 {
 		m.height = height
 	}
-	m.sizeMode = SizeModeFor(m.width, m.height)
+	m.sizeMode = sizeModeFor(m.width, m.height)
 	m.layout = GetLayoutConfig(m.sizeMode)
 	m.calculateLayout()
 	m.ensureVisible(m.cursor)
@@ -201,19 +196,19 @@ func (m *Model) ensureVisible(index int) {
 }
 
 // visibleRows returns the rows matching the current search query.
-func (m Model) visibleRows() []InfoRow {
+func (m Model) visibleRows() []infoRow {
 	if m.data == nil {
 		return nil
 	}
-	rows := BuildInfoRows(m.lang, m.layout, *m.data)
+	rows := buildInfoRows(m.lang, m.layout, *m.data)
 	if m.searchQuery == "" {
 		return rows
 	}
 	q := strings.ToLower(m.searchQuery)
-	filtered := make([]InfoRow, 0, len(rows))
+	filtered := make([]infoRow, 0, len(rows))
 	for _, row := range rows {
-		if strings.Contains(strings.ToLower(row.Label), q) ||
-			strings.Contains(strings.ToLower(row.Value), q) {
+		if strings.Contains(strings.ToLower(row.label), q) ||
+			strings.Contains(strings.ToLower(row.value), q) {
 			filtered = append(filtered, row)
 		}
 	}
@@ -366,13 +361,13 @@ func (m Model) renderHelpHint() string {
 // renderFooter renders the search prompt while searching, otherwise the hint.
 func (m Model) renderFooter() string {
 	if m.searching {
-		return RenderMuted(i18n.TranslateFormat(m.lang, "tui.search_prompt", "query", m.searchQuery))
+		return renderMuted(i18n.TranslateFormat(m.lang, "tui.search_prompt", "query", m.searchQuery))
 	}
 	if m.searchQuery != "" {
-		return RenderMuted(i18n.TranslateFormat(m.lang, "tui.search_active", "query", m.searchQuery) +
+		return renderMuted(i18n.TranslateFormat(m.lang, "tui.search_active", "query", m.searchQuery) +
 			"  " + m.renderHelpHint())
 	}
-	return RenderMuted(m.renderHelpHint())
+	return renderMuted(m.renderHelpHint())
 }
 
 // renderHelpScreen lists every key binding, translated.
@@ -392,12 +387,12 @@ func (m Model) renderHelpScreen() string {
 
 	var sb strings.Builder
 	if m.layout.ShowHeader {
-		sb.WriteString(TitleStyle.Render(i18n.Translate(m.lang, "tui.help_title")) + "\n\n")
+		sb.WriteString(titleStyle.Render(i18n.Translate(m.lang, "tui.help_title")) + "\n\n")
 	}
 	for _, b := range bindings {
-		label := LabelStyle.Render(b.keys)
+		label := labelStyle.Render(b.keys)
 		sb.WriteString("  " + label + " " +
-			ValueStyle.Render(Truncate(i18n.Translate(m.lang, b.key), m.layout.TruncateAt)) + "\n")
+			valueStyle.Render(truncate(i18n.Translate(m.lang, b.key), m.layout.TruncateAt)) + "\n")
 	}
 	return sb.String()
 }
@@ -406,7 +401,7 @@ func (m Model) renderHelpScreen() string {
 func (m Model) renderRows() string {
 	rows := m.visibleRows()
 	if len(rows) == 0 {
-		return RenderMuted(i18n.TranslateFormat(m.lang, "tui.search_no_match", "query", m.searchQuery)) + "\n"
+		return renderMuted(i18n.TranslateFormat(m.lang, "tui.search_no_match", "query", m.searchQuery)) + "\n"
 	}
 
 	end := m.scrollOffset + m.viewportHeight
@@ -421,10 +416,10 @@ func (m Model) renderRows() string {
 	var sb strings.Builder
 	for i := start; i < end; i++ {
 		selected := i == m.cursor
-		sb.WriteString(RenderInfoRow(rows[i], m.layout, selected))
+		sb.WriteString(renderInfoRow(rows[i], m.layout, selected))
 		sb.WriteString("\n")
 		if selected && m.expanded {
-			sb.WriteString("    " + ValueStyle.Render(rows[i].Value) + "\n")
+			sb.WriteString("    " + valueStyle.Render(rows[i].value) + "\n")
 		}
 	}
 	return sb.String()
@@ -440,7 +435,7 @@ func (m Model) View() tea.View {
 			m.renderHelpHint() + "\n"
 
 	case stateError:
-		content = "\n  " + RenderError(Truncate(m.errMsg, m.layout.TruncateAt)) +
+		content = "\n  " + renderError(truncate(m.errMsg, m.layout.TruncateAt)) +
 			"\n\n  " + m.renderHelpHint() + "\n"
 
 	case stateHelp:
@@ -448,14 +443,14 @@ func (m Model) View() tea.View {
 
 	case stateResult:
 		if m.data == nil {
-			content = RenderError(i18n.Translate(m.lang, "tui.no_data")) + "\n"
+			content = renderError(i18n.Translate(m.lang, "tui.no_data")) + "\n"
 			break
 		}
 		var sb strings.Builder
 		if m.layout.ShowHeader && !m.hasStartupHeader() {
-			sb.WriteString(TitleStyle.Render(i18n.Translate(m.lang, "tui.title")) + "\n\n")
+			sb.WriteString(titleStyle.Render(i18n.Translate(m.lang, "tui.title")) + "\n\n")
 		}
-		sb.WriteString(IPStyle.Render(Truncate(m.data.IP, m.layout.TruncateAt)) + "\n\n")
+		sb.WriteString(ipStyle.Render(truncate(m.data.IP, m.layout.TruncateAt)) + "\n\n")
 		sb.WriteString(m.renderRows())
 		content = m.frame(sb.String())
 
@@ -486,8 +481,8 @@ func (m Model) renderStartupHeader() string {
 	}
 	identityLines := wrapStartupHeaderLine(identity, width)
 	serverLines := wrapStartupHeaderLine(server, width)
-	headerStyle := TitleStyle.MarginBottom(0)
-	return headerStyle.Render(strings.Join(identityLines, "\n")) + "\n" + ValueStyle.Render(strings.Join(serverLines, "\n")) + "\n"
+	headerStyle := titleStyle.MarginBottom(0)
+	return headerStyle.Render(strings.Join(identityLines, "\n")) + "\n" + valueStyle.Render(strings.Join(serverLines, "\n")) + "\n"
 }
 
 func (m Model) startupHeaderHeight() int {
@@ -504,7 +499,7 @@ func (m Model) startupHeaderLines() (string, string) {
 	if serverLabel == "client.version_server_label" {
 		serverLabel = "Server"
 	}
-	return m.binaryName + ": " + m.version, strings.ToLower(serverLabel) + ": " + m.serverURL
+	return m.binaryName + ": " + m.version, strings.ToLower(serverLabel) + ": " + truncateMiddle(m.serverURL, m.layout.TruncateAt)
 }
 
 func wrapStartupHeaderLine(value string, width int) []string {
@@ -532,7 +527,7 @@ func wrapStartupHeaderLine(value string, width int) []string {
 func (m Model) frame(body string) string {
 	out := body
 	if m.layout.ShowBorders {
-		out = BorderStyle.Render(strings.TrimRight(body, "\n"))
+		out = borderStyle.Render(strings.TrimRight(body, "\n"))
 	}
 	if m.layout.ShowFooter {
 		out += "\n" + m.renderFooter()
@@ -540,10 +535,10 @@ func (m Model) frame(body string) string {
 	return "\n" + out + "\n"
 }
 
-// SizeModeFor classifies explicit dimensions into a responsive tier using the
+// sizeModeFor classifies explicit dimensions into a responsive tier using the
 // same breakpoints as terminal.GetTerminalSize(), for resize events where the
 // dimensions arrive from bubbletea rather than from the TTY.
-func SizeModeFor(cols, rows int) terminal.SizeMode {
+func sizeModeFor(cols, rows int) terminal.SizeMode {
 	switch {
 	case cols < 40 || rows < 10:
 		return terminal.SizeModeMicro
@@ -562,13 +557,6 @@ func SizeModeFor(cols, rows int) terminal.SizeMode {
 	}
 }
 
-// RunTUIModel launches the bubbletea program with the given model and returns when done.
-func RunTUIModel(m Model) error {
-	p := tea.NewProgram(m)
-	_, err := p.Run()
-	return err
-}
-
 // RunWithCmd launches the TUI with an extra initial command (e.g., API fetch).
 // The fetchCmd is dispatched alongside Init() so the spinner and fetch run concurrently.
 func RunWithCmd(m Model, fetchCmd tea.Cmd) error {
@@ -582,13 +570,13 @@ func RunWithCmd(m Model, fetchCmd tea.Cmd) error {
 	return err
 }
 
-// HorizontalDivider renders a horizontal divider scaled to width.
+// horizontalDivider renders a horizontal divider scaled to width.
 // Re-exported here so callers in tui don't need to import layout.go functions.
-func HorizontalDivider(width int) string {
+func horizontalDivider(width int) string {
 	if width <= 0 {
 		width = 80
 	}
 	return lipgloss.NewStyle().
-		Foreground(lipgloss.Color(ActivePalette.Border)).
+		Foreground(lipgloss.Color(activePalette.Border)).
 		Render(strings.Repeat("─", width))
 }

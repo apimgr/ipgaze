@@ -808,7 +808,8 @@
     "server_error": "Internal server error",
     "maintenance_mode": "Service unavailable",
     "request_id_label": "Request ID",
-    "details": "Error details"
+    "details": "Error details",
+    "map_tile_unavailable": "Map tile unavailable"
   },
   "plurals": {
     "items": {
@@ -1626,7 +1627,9 @@
       "security_report_ack": "Security Report Received - {app_name}",
       "security_report_status": "Security Report Status - {app_name}",
       "maintenance_recovered": "Maintenance Recovered - {app_name}",
-      "test_email": "Test email - {app_name}"
+      "test_email": "Test email - {app_name}",
+      "maintenance_entered": "Maintenance Started - {app_name}",
+      "self_healing_exhausted": "Operator Action Needed - {app_name}"
     },
     "body": {
       "from": "From: {app_name} ({fqdn})",
@@ -1722,7 +1725,12 @@
       "disk_low_action": "Free space on the affected volume or increase its capacity.",
       "database_error_action": "Check database availability and server connectivity.",
       "update_staged_action": "Restart the server to apply the staged update.",
-      "test_action": "Receiving this message confirms that the outgoing mail settings are correct."
+      "test_action": "Receiving this message confirms that the outgoing mail settings are correct.",
+      "maintenance_entered_heading": "MAINTENANCE STARTED",
+      "maintenance_entered_intro": "The server entered read-only maintenance mode. Check the health endpoint for operator guidance.",
+      "self_healing_exhausted_heading": "OPERATOR ACTION NEEDED",
+      "self_healing_exhausted_intro": "Automatic recovery reached its configured limit. An operator restart is required.",
+      "label_attempts": "Attempts:"
     }
   },
   "swagger": {

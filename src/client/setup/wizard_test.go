@@ -173,6 +173,21 @@ func TestSetupModel_ViewRendersLabels(t *testing.T) {
 	}
 }
 
+func TestSetupModel_UsesASCIIStatusSymbolsWhenUnicodeDisabled(t *testing.T) {
+	m := newSetupModelWithUnicode("en", wizardPalette(), false)
+	m.validErr = "invalid server"
+	view := m.View().Content
+	if !strings.Contains(view, "[ERR] invalid server") {
+		t.Errorf("wizard did not render ASCII error symbol:\n%s", view)
+	}
+	m.validErr = ""
+	m.serverMsg = "connected"
+	view = m.View().Content
+	if !strings.Contains(view, "[OK] connected") {
+		t.Errorf("wizard did not render ASCII success symbol:\n%s", view)
+	}
+}
+
 func TestSelectSetupModeHonorsOverridesAndRemoteSessions(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -184,10 +199,10 @@ func TestSelectSetupModeHonorsOverridesAndRemoteSessions(t *testing.T) {
 	}{
 		{name: "local display prefers GUI", env: display.DisplayEnv{HasDisplay: true, IsTerminal: true}, gui: true, want: SetupModeGUI},
 		{name: "remote display uses TUI", env: display.DisplayEnv{HasDisplay: true, IsTerminal: true, IsSSH: true}, gui: true, want: SetupModeTUI},
-		{name: "GUI override requires support", override: "gui", env: display.DisplayEnv{HasDisplay: true}, want: SetupModeError, wantErr: ErrGUIUnavailable},
-		{name: "TUI override requires terminal", override: "tui", want: SetupModeError, wantErr: ErrNoInteractiveSetup},
+		{name: "GUI override requires support", override: "gui", env: display.DisplayEnv{HasDisplay: true}, want: SetupModeError, wantErr: errGUIUnavailable},
+		{name: "TUI override requires terminal", override: "tui", want: SetupModeError, wantErr: errNoInteractiveSetup},
 		{name: "terminal without display uses TUI", env: display.DisplayEnv{IsTerminal: true}, want: SetupModeTUI},
-		{name: "headless cannot run setup", want: SetupModeError, wantErr: ErrNoInteractiveSetup},
+		{name: "headless cannot run setup", want: SetupModeError, wantErr: errNoInteractiveSetup},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

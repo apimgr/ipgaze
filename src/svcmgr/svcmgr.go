@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/paths"
 )
 
@@ -968,6 +969,7 @@ func installSystemdUser() error {
 func systemdUserUnitContent(binaryPath string, dirs paths.Directories) string {
 	return fmt.Sprintf(`[Unit]
 Description=%s user service
+Documentation=%s
 After=network-online.target
 Wants=network-online.target
 
@@ -985,7 +987,7 @@ ReadWritePaths=%s %s %s %s %s
 
 [Install]
 WantedBy=default.target
-`, appName, systemdEscape(binaryPath),
+`, appName, commonversion.DocsURL, systemdEscape(binaryPath),
 		systemdEscape(dirs.Config), systemdEscape(dirs.Data), systemdEscape(dirs.Cache), systemdEscape(dirs.Logs), systemdEscape(dirs.Backup))
 }
 
@@ -1455,6 +1457,7 @@ func installSystemd() error {
 func systemdSystemUnitContent(binaryPath string) string {
 	return fmt.Sprintf(`[Unit]
 Description=%s service
+Documentation=%s
 After=network-online.target
 Wants=network-online.target
 
@@ -1482,7 +1485,8 @@ ReadWritePaths=-/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target
-`, appName,
+	`, appName,
+		commonversion.DocsURL,
 		binaryPath,
 		orgName, appName,
 		orgName, appName,

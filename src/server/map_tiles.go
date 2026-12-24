@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/tor"
@@ -54,7 +55,7 @@ func (s *Server) mapTileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, tileURL, nil)
 	if err != nil {
-		http.Error(w, "map tile unavailable", http.StatusBadGateway)
+		http.Error(w, i18n.T(r.Context(), "errors.map_tile_unavailable"), http.StatusBadGateway)
 		return
 	}
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
@@ -80,7 +81,7 @@ func (s *Server) mapTileHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		http.Error(w, "map tile unavailable", http.StatusBadGateway)
+		http.Error(w, i18n.T(r.Context(), "errors.map_tile_unavailable"), http.StatusBadGateway)
 		return
 	}
 	defer func() { _ = response.Body.Close() }()
@@ -88,18 +89,18 @@ func (s *Server) mapTileHandler(w http.ResponseWriter, r *http.Request) {
 		if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone {
 			http.NotFound(w, r)
 		} else {
-			http.Error(w, "map tile unavailable", http.StatusBadGateway)
+			http.Error(w, i18n.T(r.Context(), "errors.map_tile_unavailable"), http.StatusBadGateway)
 		}
 		return
 	}
 	contentType := strings.ToLower(strings.TrimSpace(strings.Split(response.Header.Get("Content-Type"), ";")[0]))
 	if contentType != "image/png" && contentType != "image/jpeg" && contentType != "image/webp" {
-		http.Error(w, "map tile unavailable", http.StatusBadGateway)
+		http.Error(w, i18n.T(r.Context(), "errors.map_tile_unavailable"), http.StatusBadGateway)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxMapTileBytes+1))
 	if err != nil || len(body) == 0 || len(body) > maxMapTileBytes {
-		http.Error(w, "map tile unavailable", http.StatusBadGateway)
+		http.Error(w, i18n.T(r.Context(), "errors.map_tile_unavailable"), http.StatusBadGateway)
 		return
 	}
 	tile := cachedMapTile{contentType: contentType, body: body, storedAt: time.Now()}

@@ -808,7 +808,8 @@
     "server_error": "Error interno del servidor",
     "maintenance_mode": "Servicio no disponible",
     "request_id_label": "ID de solicitud",
-    "details": "Detalles del error"
+    "details": "Detalles del error",
+    "map_tile_unavailable": "Mosaico de mapa no disponible"
   },
   "plurals": {
     "items": {
@@ -1626,7 +1627,9 @@
       "update_staged": "Actualización preparada - {app_name}",
       "security_report_ack": "Informe de seguridad recibido - {app_name}",
       "security_report_status": "Estado del informe de seguridad - {app_name}",
-      "maintenance_recovered": "Servicio recuperado tras mantenimiento - {app_name}"
+      "maintenance_recovered": "Servicio recuperado tras mantenimiento - {app_name}",
+      "maintenance_entered": "Mantenimiento iniciado - {app_name}",
+      "self_healing_exhausted": "Se requiere intervención - {app_name}"
     },
     "body": {
       "from": "De: {app_name} ({fqdn})",
@@ -1722,7 +1725,12 @@
       "shutdown_action": "Revise los registros si la detención fue inesperada.",
       "disk_low_action": "Libere espacio o amplíe el volumen afectado.",
       "database_error_action": "Compruebe la disponibilidad de la base de datos y la conexión.",
-      "update_staged_action": "Reinicie el servidor para aplicar la actualización."
+      "update_staged_action": "Reinicie el servidor para aplicar la actualización.",
+      "maintenance_entered_heading": "MANTENIMIENTO INICIADO",
+      "maintenance_entered_intro": "El servidor entró en modo de mantenimiento de solo lectura. Consulte el punto de salud para obtener instrucciones.",
+      "self_healing_exhausted_heading": "SE REQUIERE INTERVENCIÓN",
+      "self_healing_exhausted_intro": "La recuperación automática alcanzó el límite configurado. Se requiere reiniciar el servidor como operador.",
+      "label_attempts": "Intentos:"
     }
   },
   "swagger": {

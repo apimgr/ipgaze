@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/server/model"
 )
@@ -135,14 +136,17 @@ func (s *Server) EnterMaintenance(code, reason, guidance string) {
 	if s.maintenance.active.Swap(true) {
 		return
 	}
-	exhausted := s.recordMaintenanceFailure()
 	if s.logManager != nil {
 		s.logManager.WriteError("error", "entering maintenance mode: "+sanitizeLogValue(reason)+
 			" - "+sanitizeLogValue(guidance))
 	}
-	if !exhausted && (s.config == nil || s.config.Server.Maintenance.Notify.OnEnter) {
-		s.notifyMaintenanceEvent("server.maintenance_entered", "The server entered read-only maintenance mode: "+code+". "+guidance)
+	if s.config == nil || s.config.Server.Maintenance.Notify.OnEnter {
+		s.notifyMaintenanceTemplate("maintenance_entered", map[string]string{
+			"reason": code,
+			"since":  i18n.FormatTimeInZone(s.maintenanceSince(), operatorEmailLanguage(s.config), i18n.ServerTimeZone()),
+		})
 	}
+	s.recordMaintenanceFailure()
 	s.StartMaintenanceMonitor()
 }
 
@@ -167,6 +171,10 @@ func (s *Server) ExitMaintenance() {
 
 	if s.logManager != nil {
 		s.logManager.WriteServer("info", "issue resolved, exiting maintenance mode: "+sanitizeLogValue(code)+" after "+duration)
+		s.logManager.WriteAuditEvent("server.maintenance_exited", "server.maintenance_exited", "server", "info", "success", "", map[string]any{
+			"reason":   code,
+			"duration": duration,
+		})
 	}
 	if s.hasMaintenanceExhaustionMarker() {
 		s.notifyMaintenanceRecovered()
@@ -209,7 +217,7 @@ func (s *Server) probeAndUpdateMaintenance() {
 		// repeat the startup error every 30 seconds.
 		s.EnterMaintenance(code, reason, guidance)
 		if wasActive {
-			_ = s.recordMaintenanceFailure()
+			s.recordMaintenanceFailure()
 		}
 		return
 	}
@@ -217,11 +225,11 @@ func (s *Server) probeAndUpdateMaintenance() {
 	s.notifyMaintenanceRecovered()
 }
 
-func (s *Server) recordMaintenanceFailure() bool {
+func (s *Server) recordMaintenanceFailure() {
 	s.maintenance.mu.Lock()
 	if s.maintenance.exhausted {
 		s.maintenance.mu.Unlock()
-		return true
+		return
 	}
 	s.maintenance.attempts++
 	s.maintenance.lastAttempt = time.Now().UTC()
@@ -238,16 +246,26 @@ func (s *Server) recordMaintenanceFailure() bool {
 	newlyExhausted := s.maintenance.exhausted
 	exhaustionReason := s.maintenance.code
 	attempts := s.maintenance.attempts
+	maintenanceSince := s.maintenance.since
 	s.maintenance.mu.Unlock()
 	if !newlyExhausted {
-		return false
+		return
 	}
 	if s.logManager != nil {
 		s.logManager.WriteAuditEvent("server.self_healing_exhausted", "server.self_healing_exhausted", "server", "error", "failed", "", map[string]any{"reason": exhaustionReason, "attempts": attempts})
 	}
 	s.markMaintenanceExhausted(attempts)
-	s.notifyMaintenanceEvent("server.self_healing_exhausted", fmt.Sprintf("Self-healing stopped after %d failed attempts (%s). Operator action and a service restart are required.", attempts, exhaustionReason))
-	return true
+	s.notifyMaintenanceTemplate("self_healing_exhausted", map[string]string{
+		"reason":   exhaustionReason,
+		"attempts": fmt.Sprintf("%d", attempts),
+		"since":    i18n.FormatTimeInZone(maintenanceSince, operatorEmailLanguage(s.config), i18n.ServerTimeZone()),
+	})
+}
+
+func (s *Server) maintenanceSince() time.Time {
+	s.maintenance.mu.Lock()
+	defer s.maintenance.mu.Unlock()
+	return s.maintenance.since
 }
 
 func (s *Server) maintenanceInterval() time.Duration {

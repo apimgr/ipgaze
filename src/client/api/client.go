@@ -11,9 +11,11 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/urlutil"
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 )
 
 const defaultTimeout = 10 * time.Second
@@ -141,13 +143,21 @@ type APIClient struct {
 	userAgent  string
 	lang       string
 	httpClient *http.Client
+	cacheMu    sync.RWMutex
+	cache      *responseCache
 }
 
-// NewAPIClient creates a new APIClient for the given base URL. lang is the
-// client's resolved output language (AI.md PART 30 priority chain) and is
-// sent as the Accept-Language header so server-rendered (JSON/HTML) error
-// and response text comes back in the user's chosen locale.
-func NewAPIClient(baseURL, token, userAgent, lang string) *APIClient {
+// NewAPIClient creates a new APIClient for the given base URL. Optional
+// identity values override the default user agent and set the output language.
+func NewAPIClient(baseURL, token string, identity ...string) *APIClient {
+	userAgent := commonversion.GetUserAgent()
+	lang := ""
+	if len(identity) > 0 {
+		userAgent = identity[0]
+	}
+	if len(identity) > 1 {
+		lang = identity[1]
+	}
 	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
 		baseURL = "https://" + baseURL
 	}
@@ -170,6 +180,19 @@ func (c *APIClient) SetTimeout(d time.Duration) {
 		return
 	}
 	c.httpClient.Timeout = d
+}
+
+// ConfigureCache enables the user-private disk cache for successful GET responses.
+func (c *APIClient) ConfigureCache(enabled bool, dir string, ttl time.Duration, maxSize int64) {
+	if !enabled || dir == "" || ttl <= 0 || maxSize <= 0 {
+		c.cacheMu.Lock()
+		c.cache = nil
+		c.cacheMu.Unlock()
+		return
+	}
+	c.cacheMu.Lock()
+	c.cache = &responseCache{dir: dir, ttl: ttl, maxSize: maxSize}
+	c.cacheMu.Unlock()
 }
 
 // IPResponse represents the server's IP lookup response.
@@ -195,8 +218,8 @@ type IPResponse struct {
 	IsTorHiddenService *bool   `json:"is_tor_hidden_service,omitempty"`
 }
 
-// GetMyIP returns the caller's IP address as a plain string.
-func (c *APIClient) GetMyIP(ctx context.Context) (string, error) {
+// getMyIP returns the caller's IP address as a plain string.
+func (c *APIClient) getMyIP(ctx context.Context) (string, error) {
 	body, err := c.doAPIRequest(ctx, "/ip", "text/plain")
 	if err != nil {
 		return "", err
@@ -399,6 +422,9 @@ func (c *APIClient) DownloadBinary(ctx context.Context, filename, dst string) (w
 // doAPIRequest performs an HTTP GET request and returns the response body.
 func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body []byte, retErr error) {
 	requestURL := c.baseURL + path
+	if cached, ok := c.cachedResponse(requestURL, accept); ok {
+		return cached, nil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -433,5 +459,6 @@ func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body
 			Body:       strings.TrimSpace(string(body)),
 		}
 	}
+	c.storeResponse(requestURL, accept, body)
 	return body, nil
 }

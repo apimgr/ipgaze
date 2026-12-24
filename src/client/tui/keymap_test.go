@@ -10,7 +10,7 @@ import (
 // resultModel returns a model in the result state with a full row set so
 // cursor movement and filtering have something to act on.
 func resultModel() Model {
-	m := NewModelWithLang("en")
+	m := newModelWithLang("en")
 	m.state = stateResult
 	m.data = &IPData{
 		IP:         "1.2.3.4",
@@ -74,7 +74,7 @@ func TestKeyMap_SlashStartsSearchAndFilters(t *testing.T) {
 	}
 
 	rows := m.visibleRows()
-	if len(rows) != 1 || rows[0].Label != "City" {
+	if len(rows) != 1 || rows[0].label != "City" {
 		t.Fatalf("filtered rows = %+v, want only the City row", rows)
 	}
 

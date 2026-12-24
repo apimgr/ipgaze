@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/paths"
 )
 
@@ -183,8 +184,8 @@ func TestSystemdUnitGenerators(t *testing.T) {
 	if !strings.Contains(systemUnit, "ExecStart=/usr/local/bin/ipgaze") || strings.Contains(systemUnit, "User=") {
 		t.Fatalf("systemd system unit does not match the service contract: %s", systemUnit)
 	}
-	if strings.Contains(systemUnit, "Documentation=") {
-		t.Fatalf("systemd system unit contains an unavailable documentation URL: %s", systemUnit)
+	if !strings.Contains(systemUnit, "Documentation="+commonversion.DocsURL) {
+		t.Fatalf("systemd system unit is missing the canonical documentation URL: %s", systemUnit)
 	}
 	for _, expected := range []string{
 		"ReadWritePaths=-/etc/apimgr/ipgaze", "ReadWritePaths=-/var/lib/apimgr/ipgaze",
@@ -200,6 +201,9 @@ func TestSystemdUnitGenerators(t *testing.T) {
 	}
 	dirs := paths.Directories{Config: "/etc/apimgr/ipgaze", Data: "/var/lib/apimgr/ipgaze"}
 	userUnit := systemdUserUnitContent("/home/test/ipgaze", dirs)
+	if !strings.Contains(userUnit, "Documentation="+commonversion.DocsURL) {
+		t.Fatalf("systemd user unit is missing the canonical documentation URL: %s", userUnit)
+	}
 	for _, expected := range []string{"ExecStart=\"/home/test/ipgaze\"", "ReadWritePaths=\"/etc/apimgr/ipgaze\" \"/var/lib/apimgr/ipgaze\""} {
 		if !strings.Contains(userUnit, expected) {
 			t.Errorf("user unit missing %q: %s", expected, userUnit)

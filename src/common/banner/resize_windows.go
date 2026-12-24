@@ -14,10 +14,13 @@ import (
 )
 
 // WatchTerminalSize polls the terminal size every 500ms and refreshes
-// CachedSize when it changes. Call it in a goroutine at startup if the
+// cachedSize when it changes. Call it in a goroutine at startup if the
 // process needs to react to terminal resize (server banner re-print,
 // TUI reflow, etc.).
 func WatchTerminalSize(ctx context.Context) {
+	cacheMu.Lock()
+	cachedSize = terminal.GetTerminalSize()
+	cacheMu.Unlock()
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -43,7 +46,7 @@ func WatchTerminalSize(ctx context.Context) {
 			}
 			lastCols, lastRows = cols, rows
 			cacheMu.Lock()
-			CachedSize = terminal.TerminalSize{
+			cachedSize = terminal.TerminalSize{
 				Cols: cols,
 				Rows: rows,
 				Mode: terminal.GetTerminalSize().Mode,

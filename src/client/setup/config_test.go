@@ -31,13 +31,13 @@ func redirectConfigDir(t *testing.T) string {
 }
 
 // ---------------------------------------------------------------------------
-// LoadCLIConfigFromFile — missing file returns empty struct (not error)
+// loadCLIConfigFromFile — missing file returns empty struct (not error)
 // ---------------------------------------------------------------------------
 
 func TestLoadCLIConfigFromFile_MissingFile_ReturnsEmpty(t *testing.T) {
 	redirectConfigDir(t)
 
-	cfg, err := LoadCLIConfigFromFile()
+	cfg, err := loadCLIConfigFromFile()
 	if err != nil {
 		t.Fatalf("expected nil error for missing file, got %v", err)
 	}
@@ -53,7 +53,7 @@ func TestLoadCLIConfigFromFile_MissingFile_ReturnsEmpty(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// SaveCLIConfigToFile + LoadCLIConfigFromFile — round-trip
+// SaveCLIConfigToFile + loadCLIConfigFromFile — round-trip
 // ---------------------------------------------------------------------------
 
 func TestSaveAndLoad_RoundTrip(t *testing.T) {
@@ -76,9 +76,9 @@ func TestSaveAndLoad_RoundTrip(t *testing.T) {
 		t.Fatalf("SaveCLIConfigToFile: %v", err)
 	}
 
-	out, err := LoadCLIConfigFromFile()
+	out, err := loadCLIConfigFromFile()
 	if err != nil {
-		t.Fatalf("LoadCLIConfigFromFile: %v", err)
+		t.Fatalf("loadCLIConfigFromFile: %v", err)
 	}
 
 	if out.Server.Primary != in.Server.Primary {
@@ -157,7 +157,7 @@ func TestSave_FileMode0600(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// LoadCLIConfigFromFile — corrupted YAML returns error
+// loadCLIConfigFromFile — corrupted YAML returns error
 // ---------------------------------------------------------------------------
 
 func TestLoad_CorruptYAML_ReturnsError(t *testing.T) {
@@ -174,7 +174,7 @@ func TestLoad_CorruptYAML_ReturnsError(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	_, err := LoadCLIConfigFromFile()
+	_, err := loadCLIConfigFromFile()
 	if err == nil {
 		t.Fatal("expected error from corrupt YAML, got nil")
 	}
@@ -197,7 +197,7 @@ func TestSave_Idempotent(t *testing.T) {
 		t.Fatalf("second save: %v", err)
 	}
 
-	got, err := LoadCLIConfigFromFile()
+	got, err := loadCLIConfigFromFile()
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -220,9 +220,9 @@ func TestSave_ZeroValue(t *testing.T) {
 		t.Fatalf("SaveCLIConfigToFile (zero): %v", err)
 	}
 
-	got, err := LoadCLIConfigFromFile()
+	got, err := loadCLIConfigFromFile()
 	if err != nil {
-		t.Fatalf("LoadCLIConfigFromFile (zero): %v", err)
+		t.Fatalf("loadCLIConfigFromFile (zero): %v", err)
 	}
 	if got.Server.Primary != "" || got.Auth.Token != "" {
 		t.Errorf("zero-value round-trip: Server=%q Token=%q, want both empty", got.Server.Primary, got.Auth.Token)
@@ -273,11 +273,11 @@ func TestTruthyAccessors_LocaleForms(t *testing.T) {
 			if got := cfg.TUIEnabled(); got != c.want {
 				t.Errorf("TUIEnabled(%q) = %v, want %v", c.in, got, c.want)
 			}
-			if got := cfg.CacheEnabled(); got != c.want {
-				t.Errorf("CacheEnabled(%q) = %v, want %v", c.in, got, c.want)
+			if got := cfg.cacheEnabled(); got != c.want {
+				t.Errorf("cacheEnabled(%q) = %v, want %v", c.in, got, c.want)
 			}
-			if got := cfg.OutputQuiet(); got != c.want {
-				t.Errorf("OutputQuiet(%q) = %v, want %v", c.in, got, c.want)
+			if got := cfg.outputQuiet(); got != c.want {
+				t.Errorf("outputQuiet(%q) = %v, want %v", c.in, got, c.want)
 			}
 			if got := cfg.DebugEnabled(); got != c.want {
 				t.Errorf("DebugEnabled(%q) = %v, want %v", c.in, got, c.want)
@@ -295,16 +295,16 @@ func TestTruthyAccessors_UnsetUsesCompiledDefault(t *testing.T) {
 	if !cfg.TUIEnabled() {
 		t.Error("TUIEnabled() default = false, want true")
 	}
-	if !cfg.TUIMouse() {
-		t.Error("TUIMouse() default = false, want true")
+	if !cfg.tuiMouse() {
+		t.Error("tuiMouse() default = false, want true")
 	}
-	if !cfg.TUIUnicode() {
-		t.Error("TUIUnicode() default = false, want true")
+	if !cfg.tuiUnicode() {
+		t.Error("tuiUnicode() default = false, want true")
 	}
-	if !cfg.CacheEnabled() {
-		t.Error("CacheEnabled() default = false, want true")
+	if !cfg.cacheEnabled() {
+		t.Error("cacheEnabled() default = false, want true")
 	}
-	if cfg.OutputQuiet() || cfg.OutputVerbose() || cfg.DebugEnabled() {
+	if cfg.outputQuiet() || cfg.outputVerbose() || cfg.DebugEnabled() {
 		t.Error("quiet/verbose/debug defaults should all be false")
 	}
 }
@@ -321,8 +321,8 @@ func TestAccessorDefaults(t *testing.T) {
 	if got := cfg.RequestTimeout().String(); got != "30s" {
 		t.Errorf("RequestTimeout() = %s, want 30s", got)
 	}
-	if got := cfg.RetryAttempts(); got != DefaultRetry {
-		t.Errorf("RetryAttempts() = %d, want %d", got, DefaultRetry)
+	if got := cfg.retryAttempts(); got != DefaultRetry {
+		t.Errorf("retryAttempts() = %d, want %d", got, DefaultRetry)
 	}
 	if got := cfg.RetryDelay().String(); got != "1s" {
 		t.Errorf("RetryDelay() = %s, want 1s", got)
@@ -333,8 +333,8 @@ func TestAccessorDefaults(t *testing.T) {
 	if got := cfg.OutputColor(); got != DefaultColor {
 		t.Errorf("OutputColor() = %q, want %q", got, DefaultColor)
 	}
-	if got := cfg.TUITheme(); got != DefaultTUITheme {
-		t.Errorf("TUITheme() = %q, want %q", got, DefaultTUITheme)
+	if got := cfg.tuiTheme(); got != DefaultTUITheme {
+		t.Errorf("tuiTheme() = %q, want %q", got, DefaultTUITheme)
 	}
 	if got := cfg.LogLevel(); got != DefaultLogLevel {
 		t.Errorf("LogLevel() = %q, want %q", got, DefaultLogLevel)
@@ -342,14 +342,20 @@ func TestAccessorDefaults(t *testing.T) {
 	if got := cfg.LogMaxFiles(); got != DefaultLogMaxFiles {
 		t.Errorf("LogMaxFiles() = %d, want %d", got, DefaultLogMaxFiles)
 	}
-	if got := cfg.CacheTTL().String(); got != "5m0s" {
-		t.Errorf("CacheTTL() = %s, want 5m0s", got)
+	if got := cfg.cacheTTL().String(); got != "5m0s" {
+		t.Errorf("cacheTTL() = %s, want 5m0s", got)
+	}
+	if got := cfg.OutputPager(); got != "auto" {
+		t.Errorf("OutputPager() = %q, want auto", got)
+	}
+	if got := cfg.CacheMaxSizeBytes(); got != 100*1024*1024 {
+		t.Errorf("CacheMaxSizeBytes() = %d, want %d", got, 100*1024*1024)
 	}
 	if got := cfg.DefaultLang(); got != DefaultDefaultsLang {
 		t.Errorf("DefaultLang() = %q, want %q", got, DefaultDefaultsLang)
 	}
-	if got := cfg.UpdateChannel(); got != DefaultUpdateChannel {
-		t.Errorf("UpdateChannel() = %q, want %q", got, DefaultUpdateChannel)
+	if got := cfg.updateChannel(); got != DefaultUpdateChannel {
+		t.Errorf("updateChannel() = %q, want %q", got, DefaultUpdateChannel)
 	}
 }
 
@@ -369,8 +375,8 @@ func TestUpdateChannelAliasesNormalizeOnLoadAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCLIConfigFrom: %v", err)
 	}
-	if cfg.Update.Channel != "devel" || cfg.UpdateChannel() != "devel" {
-		t.Fatalf("loaded update channel = %q (%q), want canonical devel", cfg.Update.Channel, cfg.UpdateChannel())
+	if cfg.Update.Channel != "devel" || cfg.updateChannel() != "devel" {
+		t.Fatalf("loaded update channel = %q (%q), want canonical devel", cfg.Update.Channel, cfg.updateChannel())
 	}
 	cfg.Update.Channel = "daily"
 	if err := SaveCLIConfigToFile(cfg, path); err != nil {
@@ -483,7 +489,7 @@ func TestEnsureConfigFile_ExistingFileUntouched(t *testing.T) {
 func TestDefaultConfigYAML_ParsesToDefaults(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "cli.yml")
-	if err := os.WriteFile(file, DefaultConfigYAML(), 0600); err != nil {
+	if err := os.WriteFile(file, defaultConfigYAML(), 0600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	cfg, err := LoadCLIConfigFrom(file)

@@ -166,8 +166,8 @@ func TestReadableTextOnChoosesHigherContrast(t *testing.T) {
 		{"#000000", "#ffffff"},
 		{"invalid", "#ffffff"},
 	} {
-		if got := ReadableTextOn(tc.background); got != tc.want {
-			t.Errorf("ReadableTextOn(%q) = %q, want %q", tc.background, got, tc.want)
+		if got := readableTextOn(tc.background); got != tc.want {
+			t.Errorf("readableTextOn(%q) = %q, want %q", tc.background, got, tc.want)
 		}
 	}
 }

@@ -18,55 +18,55 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// PlatformKey
+// platformKey
 // ---------------------------------------------------------------------------
 
 func TestPlatformKey_Format(t *testing.T) {
-	got := PlatformKey()
+	got := platformKey()
 	// Must be "goos-goarch"
 	if !strings.Contains(got, "-") {
-		t.Errorf("PlatformKey() = %q, want format 'goos-goarch'", got)
+		t.Errorf("platformKey() = %q, want format 'goos-goarch'", got)
 	}
 	parts := strings.SplitN(got, "-", 2)
 	if parts[0] == "" || parts[1] == "" {
-		t.Errorf("PlatformKey() = %q has empty component", got)
+		t.Errorf("platformKey() = %q has empty component", got)
 	}
 }
 
 func TestPlatformKey_MatchesRuntimeValues(t *testing.T) {
-	got := PlatformKey()
+	got := platformKey()
 	want := runtime.GOOS + "-" + runtime.GOARCH
 	if got != want {
-		t.Errorf("PlatformKey() = %q, want %q", got, want)
+		t.Errorf("platformKey() = %q, want %q", got, want)
 	}
 }
 
 func TestPlatformKey_Idempotent(t *testing.T) {
-	a := PlatformKey()
-	b := PlatformKey()
+	a := platformKey()
+	b := platformKey()
 	if a != b {
-		t.Errorf("PlatformKey() not idempotent: %q vs %q", a, b)
+		t.Errorf("platformKey() not idempotent: %q vs %q", a, b)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// BinaryFilename
+// binaryFilename
 // ---------------------------------------------------------------------------
 
 func TestBinaryFilename_ContainsProjectName(t *testing.T) {
-	got := BinaryFilename("ipgaze")
+	got := binaryFilename("ipgaze")
 	if !strings.HasPrefix(got, "ipgaze-cli-") {
-		t.Errorf("BinaryFilename = %q, want prefix ipgaze-cli-", got)
+		t.Errorf("binaryFilename = %q, want prefix ipgaze-cli-", got)
 	}
 }
 
 func TestBinaryFilename_ContainsOSAndArch(t *testing.T) {
-	got := BinaryFilename("ipgaze")
+	got := binaryFilename("ipgaze")
 	if !strings.Contains(got, runtime.GOOS) {
-		t.Errorf("BinaryFilename = %q does not contain GOOS %q", got, runtime.GOOS)
+		t.Errorf("binaryFilename = %q does not contain GOOS %q", got, runtime.GOOS)
 	}
 	if !strings.Contains(got, runtime.GOARCH) {
-		t.Errorf("BinaryFilename = %q does not contain GOARCH %q", got, runtime.GOARCH)
+		t.Errorf("binaryFilename = %q does not contain GOARCH %q", got, runtime.GOARCH)
 	}
 }
 
@@ -74,9 +74,9 @@ func TestBinaryFilename_WindowsHasExeSuffix(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("windows-only test")
 	}
-	got := BinaryFilename("ipgaze")
+	got := binaryFilename("ipgaze")
 	if !strings.HasSuffix(got, ".exe") {
-		t.Errorf("BinaryFilename on Windows = %q, want .exe suffix", got)
+		t.Errorf("binaryFilename on Windows = %q, want .exe suffix", got)
 	}
 }
 
@@ -84,9 +84,9 @@ func TestBinaryFilename_NonWindowsNoExeSuffix(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix-only test")
 	}
-	got := BinaryFilename("ipgaze")
+	got := binaryFilename("ipgaze")
 	if strings.HasSuffix(got, ".exe") {
-		t.Errorf("BinaryFilename on non-Windows = %q should not have .exe", got)
+		t.Errorf("binaryFilename on non-Windows = %q should not have .exe", got)
 	}
 }
 
@@ -319,7 +319,7 @@ func autodiscoverServer(t *testing.T, payload interface{}) *httptest.Server {
 }
 
 func TestCheckForUpdates_NeedsUpdate(t *testing.T) {
-	platform := PlatformKey()
+	platform := platformKey()
 	payload := map[string]interface{}{
 		"server_name": "ipgaze",
 		"version":     "1.2.0",
@@ -356,7 +356,7 @@ func TestCheckForUpdates_NeedsUpdate(t *testing.T) {
 }
 
 func TestCheckForUpdates_AlreadyUpToDate(t *testing.T) {
-	platform := PlatformKey()
+	platform := platformKey()
 	payload := map[string]interface{}{
 		"server_name": "ipgaze",
 		"version":     "1.0.0",
@@ -403,7 +403,7 @@ func TestCheckForUpdates_PlatformMissing(t *testing.T) {
 }
 
 func TestCheckForUpdates_BelowMinVersion(t *testing.T) {
-	platform := PlatformKey()
+	platform := platformKey()
 	payload := map[string]interface{}{
 		"server_name": "ipgaze",
 		"version":     "2.0.0",
@@ -463,7 +463,7 @@ func TestCheckForUpdates_ContextCancelled(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestDo_AlreadyUpToDate_NoDownload(t *testing.T) {
-	platform := PlatformKey()
+	platform := platformKey()
 	payload := map[string]interface{}{
 		"server_name": "ipgaze",
 		"version":     "1.0.0",
@@ -503,7 +503,7 @@ func TestDo_AlreadyUpToDate_NoDownload(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestDo_ChecksumMismatch_Aborts(t *testing.T) {
-	platform := PlatformKey()
+	platform := platformKey()
 	binaryContent := []byte("fake binary v1.1.0")
 	correctHash := sha256Hex(binaryContent)
 	wrongHash := strings.Repeat("a", 64)

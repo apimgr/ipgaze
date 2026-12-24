@@ -220,8 +220,8 @@ func (c *CLIConfig) RequestTimeout() time.Duration {
 	return d
 }
 
-// RetryAttempts returns the number of retry attempts on a failed request.
-func (c *CLIConfig) RetryAttempts() int {
+// retryAttempts returns the number of retry attempts on a failed request.
+func (c *CLIConfig) retryAttempts() int {
 	if c.Server.Retry <= 0 {
 		return DefaultRetry
 	}
@@ -247,18 +247,29 @@ func (c *CLIConfig) OutputColor() string {
 	return stringOr(c.Output.Color, DefaultColor)
 }
 
-// OutputPager returns the configured pager mode.
-func (c *CLIConfig) OutputPager() string {
-	return stringOr(c.Output.Pager, DefaultPager)
+// outputPager returns the configured pager mode.
+func (c *CLIConfig) outputPager() string {
+	value := stringOr(c.Output.Pager, DefaultPager)
+	switch value {
+	case "auto", "always", "never":
+		return value
+	default:
+		return DefaultPager
+	}
 }
 
-// OutputQuiet reports whether non-essential output is suppressed.
-func (c *CLIConfig) OutputQuiet() bool {
+// OutputPager returns the validated pager mode.
+func (c *CLIConfig) OutputPager() string {
+	return c.outputPager()
+}
+
+// outputQuiet reports whether non-essential output is suppressed.
+func (c *CLIConfig) outputQuiet() bool {
 	return truthyOr(c.Output.Quiet, false)
 }
 
-// OutputVerbose reports whether extra output is enabled.
-func (c *CLIConfig) OutputVerbose() bool {
+// outputVerbose reports whether extra output is enabled.
+func (c *CLIConfig) outputVerbose() bool {
 	return truthyOr(c.Output.Verbose, false)
 }
 
@@ -268,19 +279,19 @@ func (c *CLIConfig) TUIEnabled() bool {
 	return truthyOr(c.TUI.Enabled, true)
 }
 
-// TUITheme returns the configured TUI colour theme (dark, light, system).
+// tuiTheme returns the configured TUI colour theme (dark, light, system).
 // This is the accessor the TUI layer reads to pick its palette.
-func (c *CLIConfig) TUITheme() string {
+func (c *CLIConfig) tuiTheme() string {
 	return stringOr(c.TUI.Theme, DefaultTUITheme)
 }
 
-// TUIMouse reports whether the TUI enables mouse support.
-func (c *CLIConfig) TUIMouse() bool {
+// tuiMouse reports whether the TUI enables mouse support.
+func (c *CLIConfig) tuiMouse() bool {
 	return truthyOr(c.TUI.Mouse, true)
 }
 
-// TUIUnicode reports whether the TUI draws with unicode characters.
-func (c *CLIConfig) TUIUnicode() bool {
+// tuiUnicode reports whether the TUI draws with unicode characters.
+func (c *CLIConfig) tuiUnicode() bool {
 	return truthyOr(c.TUI.Unicode, true)
 }
 
@@ -311,13 +322,13 @@ func (c *CLIConfig) LogMaxFiles() int {
 	return c.Logging.MaxFiles
 }
 
-// CacheEnabled reports whether response caching is on.
-func (c *CLIConfig) CacheEnabled() bool {
+// cacheEnabled reports whether response caching is on.
+func (c *CLIConfig) cacheEnabled() bool {
 	return truthyOr(c.Cache.Enabled, true)
 }
 
-// CacheTTL returns the cache entry lifetime.
-func (c *CLIConfig) CacheTTL() time.Duration {
+// cacheTTL returns the cache entry lifetime.
+func (c *CLIConfig) cacheTTL() time.Duration {
 	d, err := time.ParseDuration(stringOr(c.Cache.TTL, DefaultCacheTTL))
 	if err != nil || d <= 0 {
 		d = 5 * time.Minute
@@ -325,9 +336,28 @@ func (c *CLIConfig) CacheTTL() time.Duration {
 	return d
 }
 
-// CacheMaxSize returns the maximum on-disk cache size.
-func (c *CLIConfig) CacheMaxSize() string {
+// cacheMaxSize returns the maximum on-disk cache size.
+func (c *CLIConfig) cacheMaxSize() string {
 	return stringOr(c.Cache.MaxSize, DefaultCacheMaxSize)
+}
+
+// CacheEnabled reports whether response caching is enabled.
+func (c *CLIConfig) CacheEnabled() bool {
+	return c.cacheEnabled()
+}
+
+// CacheTTLDuration returns the configured response cache lifetime.
+func (c *CLIConfig) CacheTTLDuration() time.Duration {
+	return c.cacheTTL()
+}
+
+// CacheMaxSizeBytes returns the configured cache size cap.
+func (c *CLIConfig) CacheMaxSizeBytes() int64 {
+	size, err := config.ParseByteSize(c.cacheMaxSize())
+	if err != nil || size <= 0 {
+		size, _ = config.ParseByteSize(DefaultCacheMaxSize)
+	}
+	return size
 }
 
 // DebugEnabled reports whether debug mode is enabled in the config file.
@@ -345,8 +375,8 @@ func (c *CLIConfig) UpdateAuto() bool {
 	return truthyOr(c.Update.Auto, false)
 }
 
-// UpdateChannel returns the configured update channel.
-func (c *CLIConfig) UpdateChannel() string {
+// updateChannel returns the configured update channel.
+func (c *CLIConfig) updateChannel() string {
 	value := stringOr(c.Update.Channel, DefaultUpdateChannel)
 	if canonical, ok := updatechannel.Normalize(value); ok {
 		return canonical
@@ -354,55 +384,9 @@ func (c *CLIConfig) UpdateChannel() string {
 	return DefaultUpdateChannel
 }
 
-// DefaultCLIConfig returns a CLIConfig populated with every compiled default.
-// Used to seed the auto-created cli.yml on first run.
-func DefaultCLIConfig() *CLIConfig {
-	return &CLIConfig{
-		Server: ServerConfig{
-			APIVersion: DefaultAPIVersion,
-			Timeout:    DefaultTimeout,
-			Retry:      DefaultRetry,
-			RetryDelay: DefaultRetryDelay,
-		},
-		Output: OutputConfig{
-			Format:  DefaultOutputFormat,
-			Color:   DefaultColor,
-			Pager:   DefaultPager,
-			Quiet:   "false",
-			Verbose: "false",
-		},
-		TUI: TUIConfig{
-			Enabled: "true",
-			Theme:   DefaultTUITheme,
-			Mouse:   "true",
-			Unicode: "true",
-		},
-		Logging: LoggingConfig{
-			Level:    DefaultLogLevel,
-			MaxSize:  DefaultLogMaxSize,
-			MaxFiles: DefaultLogMaxFiles,
-		},
-		Cache: CacheConfig{
-			Enabled: "true",
-			TTL:     DefaultCacheTTL,
-			MaxSize: DefaultCacheMaxSize,
-		},
-		Debug: "false",
-		Defaults: DefaultsConfig{
-			Lang: DefaultDefaultsLang,
-		},
-		Update: UpdateConfig{
-			Auto:          "false",
-			CheckInterval: "per_invocation",
-			Channel:       DefaultUpdateChannel,
-		},
-		Display: DisplayConfig{Mode: "auto"},
-	}
-}
-
 // defaultConfigTemplate is the commented cli.yml written on first run. It
-// mirrors DefaultCLIConfig() exactly and follows the AI.md PART 32 canonical
-// layout, with every comment on the line above its setting.
+// follows the AI.md PART 32 canonical layout, with every comment on the line
+// above its setting.
 const defaultConfigTemplate = `# ipgaze-cli configuration - ALL options with defaults
 
 # Server connection
@@ -496,8 +480,8 @@ display:
   mode: auto
 `
 
-// DefaultConfigYAML returns the commented default cli.yml contents.
-func DefaultConfigYAML() []byte {
+// defaultConfigYAML returns the commented default cli.yml contents.
+func defaultConfigYAML() []byte {
 	return []byte(defaultConfigTemplate)
 }
 
@@ -514,15 +498,15 @@ func EnsureConfigFile(path string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, err
 	}
-	if err := os.WriteFile(path, DefaultConfigYAML(), 0o600); err != nil {
+	if err := os.WriteFile(path, defaultConfigYAML(), 0o600); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-// LoadCLIConfigFromFile reads cli.yml from the standard config path.
+// loadCLIConfigFromFile reads cli.yml from the standard config path.
 // Returns an empty CLIConfig (not nil) if the file does not exist.
-func LoadCLIConfigFromFile() (*CLIConfig, error) {
+func loadCLIConfigFromFile() (*CLIConfig, error) {
 	return LoadCLIConfigFrom(paths.ConfigFile())
 }
 
@@ -540,7 +524,7 @@ func LoadCLIConfigFrom(path string) (*CLIConfig, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, err
 	}
-	cfg.Update.Channel = cfg.UpdateChannel()
+	cfg.Update.Channel = cfg.updateChannel()
 	return &cfg, nil
 }
 
@@ -590,7 +574,7 @@ func ValidateToken(s string) bool {
 // directory when missing. path is the resolved --config target so a profile
 // loaded with --config is written back to that same file.
 func SaveCLIConfigToFile(cfg *CLIConfig, path string) error {
-	cfg.Update.Channel = cfg.UpdateChannel()
+	cfg.Update.Channel = cfg.updateChannel()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

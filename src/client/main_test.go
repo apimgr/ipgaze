@@ -28,6 +28,15 @@ func TestClientShellCompletionRejectsPOSIXShells(t *testing.T) {
 	}
 }
 
+func TestGetBinaryNameUsesExecutableBaseName(t *testing.T) {
+	previous := os.Args
+	os.Args = []string{"/usr/local/bin/renamed-cli"}
+	defer func() { os.Args = previous }()
+	if got := GetBinaryName(); got != "renamed-cli" {
+		t.Errorf("GetBinaryName() = %q, want renamed-cli", got)
+	}
+}
+
 func TestClientShellInitIsHarmlessForPOSIXShells(t *testing.T) {
 	for _, shell := range []string{"sh", "dash", "ksh"} {
 		if code := printClientInit(shell, "ipgaze-cli", "en"); code != exitSuccess {

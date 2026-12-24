@@ -85,6 +85,18 @@ func TestIsDumbTerminal(t *testing.T) {
 	}
 }
 
+func TestSupportsUnicodeRequiresTUIPreferenceAndTerminal(t *testing.T) {
+	if (DisplayEnv{IsTerminal: true, TerminalType: "xterm"}).SupportsUnicode() {
+		t.Fatal("Unicode was enabled without the TUI preference")
+	}
+	if (DisplayEnv{UnicodeEnabled: true, TerminalType: "xterm"}).SupportsUnicode() {
+		t.Fatal("Unicode was enabled without a terminal")
+	}
+	if (DisplayEnv{UnicodeEnabled: true, IsTerminal: true, TerminalType: "dumb"}).SupportsUnicode() {
+		t.Fatal("Unicode was enabled for a dumb terminal")
+	}
+}
+
 func TestCanUseANSI(t *testing.T) {
 	tests := []struct {
 		name    string

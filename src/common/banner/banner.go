@@ -14,14 +14,14 @@ import (
 	applog "github.com/apimgr/ipgaze/src/log"
 )
 
-// cacheMu guards CachedSize for concurrent read/write from WatchTerminalSize.
+// cacheMu guards cachedSize for concurrent read/write from WatchTerminalSize.
 var cacheMu sync.RWMutex
 
-// CachedSize holds the most recently detected terminal dimensions.
+// cachedSize holds the most recently detected terminal dimensions.
 // It is updated by WatchTerminalSize (running in a goroutine) and can be
 // read at any time without calling the OS. The zero value is safe: callers
 // should fall back to terminal.GetTerminalSize() when Cols == 0.
-var CachedSize terminal.TerminalSize
+var cachedSize terminal.TerminalSize
 
 // Line describes one plain and decorated banner line.
 type Line struct {
@@ -50,11 +50,21 @@ type Banner struct {
 
 // Render builds a banner as a single string using the current terminal width.
 func Render(b Banner) string {
-	size := terminal.GetTerminalSize()
+	size := currentTerminalSize()
 	env := display.DetectDisplayEnv()
 	emoji := display.EmojiEnabled()
 	plain := !env.IsTerminal || os.Getenv("NO_COLOR") != "" || env.TerminalType == "dumb" || !emoji
 	return render(b, size.Cols, plain, display.ColorEnabled(b.ColorFlag))
+}
+
+func currentTerminalSize() terminal.TerminalSize {
+	cacheMu.RLock()
+	size := cachedSize
+	cacheMu.RUnlock()
+	if size.Cols > 0 && size.Rows > 0 {
+		return size
+	}
+	return terminal.GetTerminalSize()
 }
 
 // Print writes a complete banner once while holding the shared console lock.

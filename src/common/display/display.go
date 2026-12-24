@@ -49,11 +49,14 @@ type DisplayEnv struct {
 	Cols int
 	// Rows is the terminal row count (0 when there is no terminal)
 	Rows int
+	// UnicodeEnabled reflects the TUI's configured unicode preference.
+	UnicodeEnabled bool
 }
 
 // DetectDisplayEnv - auto-detect display environment
 func DetectDisplayEnv() DisplayEnv {
 	env := DisplayEnv{}
+	env.UnicodeEnabled = true
 
 	// Detect terminal
 	env.IsTerminal = term.IsTerminal(int(os.Stdout.Fd()))
@@ -82,6 +85,15 @@ func DetectDisplayEnv() DisplayEnv {
 	env.Mode = env.autoDetectDisplayMode()
 
 	return env
+}
+
+// SupportsUnicode reports whether Unicode TUI symbols are safe for this
+// configured terminal session.
+func (e DisplayEnv) SupportsUnicode() bool {
+	if !e.UnicodeEnabled || !e.IsTerminal || strings.EqualFold(e.TerminalType, "dumb") {
+		return false
+	}
+	return unicodeEncodingAvailable()
 }
 
 // autoDetectDisplayMode - determine display mode from environment

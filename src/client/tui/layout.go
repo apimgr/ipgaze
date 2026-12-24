@@ -26,6 +26,31 @@ type LayoutConfig struct {
 	TileLayout     bool
 }
 
+// Spacing units used by the responsive TUI layout.
+const (
+	SpaceXS = 1
+	SpaceS  = 2
+	SpaceM  = 4
+	SpaceL  = 6
+	SpaceXL = 8
+)
+
+// GetSpacingForMode returns the horizontal spacing unit for a terminal tier.
+func GetSpacingForMode(mode terminal.SizeMode) int {
+	switch mode {
+	case terminal.SizeModeMicro, terminal.SizeModeMinimal:
+		return SpaceXS
+	case terminal.SizeModeCompact:
+		return SpaceS
+	case terminal.SizeModeStandard:
+		return SpaceM
+	case terminal.SizeModeWide:
+		return SpaceL
+	default:
+		return SpaceXL
+	}
+}
+
 // layoutConfigs holds the exact per-SizeMode values given in AI.md PART 32.
 var layoutConfigs = map[terminal.SizeMode]LayoutConfig{
 	terminal.SizeModeMicro: {
@@ -117,15 +142,15 @@ func GetLayoutConfig(mode terminal.SizeMode) LayoutConfig {
 	return layoutConfigs[terminal.SizeModeStandard]
 }
 
-// InfoRow is a single label/value pair rendered in the IP information view.
-type InfoRow struct {
-	Label string
-	Value string
+// infoRow is a single label/value pair rendered in the IP information view.
+type infoRow struct {
+	label string
+	value string
 }
 
-// BuildInfoRows returns the translated, non-empty label/value rows for an IP
+// buildInfoRows returns the translated, non-empty label/value rows for an IP
 // lookup result. Labels are abbreviated when the layout requests it.
-func BuildInfoRows(lang string, layout LayoutConfig, d IPData) []InfoRow {
+func buildInfoRows(lang string, layout LayoutConfig, d IPData) []infoRow {
 	fields := []struct {
 		key   string
 		value string
@@ -145,7 +170,7 @@ func BuildInfoRows(lang string, layout LayoutConfig, d IPData) []InfoRow {
 		{"tor_hidden_service", formatOptionalBool(lang, d.IsTorHiddenService)},
 	}
 
-	rows := make([]InfoRow, 0, len(fields))
+	rows := make([]infoRow, 0, len(fields))
 	for _, f := range fields {
 		if f.value == "" {
 			continue
@@ -154,7 +179,7 @@ func BuildInfoRows(lang string, layout LayoutConfig, d IPData) []InfoRow {
 		if layout.UseAbbrev {
 			key = "tui.abbrev_" + f.key
 		}
-		rows = append(rows, InfoRow{Label: i18n.Translate(lang, key), Value: f.value})
+		rows = append(rows, infoRow{label: i18n.Translate(lang, key), value: f.value})
 	}
 	return rows
 }
@@ -170,71 +195,71 @@ func formatOptionalBool(lang string, value *bool) string {
 	return i18n.Translate(lang, key)
 }
 
-// RenderIPInfo renders an IP lookup result, honouring the layout's header,
+// renderIPInfo renders an IP lookup result, honouring the layout's header,
 // border, and truncation settings.
-func RenderIPInfo(lang string, layout LayoutConfig, d IPData) string {
+func renderIPInfo(lang string, layout LayoutConfig, d IPData) string {
 	var sb strings.Builder
 
 	if layout.ShowHeader {
-		sb.WriteString(TitleStyle.Render(i18n.Translate(lang, "tui.title")) + "\n\n")
+		sb.WriteString(titleStyle.Render(i18n.Translate(lang, "tui.title")) + "\n\n")
 	}
 
-	ip := Truncate(d.IP, layout.TruncateAt)
+	ip := truncate(d.IP, layout.TruncateAt)
 	if layout.ShowBorders {
-		sb.WriteString(BorderStyle.Render(IPStyle.Render(ip)) + "\n\n")
+		sb.WriteString(borderStyle.Render(ipStyle.Render(ip)) + "\n\n")
 	} else {
-		sb.WriteString(IPStyle.Render(ip) + "\n\n")
+		sb.WriteString(ipStyle.Render(ip) + "\n\n")
 	}
 
-	for _, row := range BuildInfoRows(lang, layout, d) {
-		sb.WriteString(RenderInfoRow(row, layout, false))
+	for _, row := range buildInfoRows(lang, layout, d) {
+		sb.WriteString(renderInfoRow(row, layout, false))
 		sb.WriteString("\n")
 	}
 
 	return sb.String()
 }
 
-// RenderInfoRow renders one label/value row. selected rows are highlighted
+// renderInfoRow renders one label/value row. selected rows are highlighted
 // with a cursor marker; values are truncated to the layout's TruncateAt.
-func RenderInfoRow(row InfoRow, layout LayoutConfig, selected bool) string {
+func renderInfoRow(row infoRow, layout LayoutConfig, selected bool) string {
 	marker := "  "
 	if selected {
 		marker = "> "
 	}
-	value := Truncate(row.Value, layout.TruncateAt)
-	line := marker + LabelStyle.Render(row.Label+":") + " " + ValueStyle.Render(value)
+	value := truncate(row.value, layout.TruncateAt)
+	line := marker + labelStyle.Render(row.label+":") + " " + valueStyle.Render(value)
 	if selected {
-		return SelectedStyle.Render(line)
+		return selectedStyle.Render(line)
 	}
 	return line
 }
 
-// RenderError renders an error message.
-func RenderError(msg string) string {
-	return ErrorStyle.Render("✗ " + msg)
+// renderError renders an error message.
+func renderError(msg string) string {
+	return errorStyle.Render(symbols.Error + " " + msg)
 }
 
-// RenderSuccess renders a success message.
-func RenderSuccess(msg string) string {
-	return SuccessStyle.Render("✓ " + msg)
+// renderSuccess renders a success message.
+func renderSuccess(msg string) string {
+	return successStyle.Render(symbols.Success + " " + msg)
 }
 
-// RenderMuted renders muted/secondary text.
-func RenderMuted(msg string) string {
-	return MutedStyle.Render(msg)
+// renderMuted renders muted/secondary text.
+func renderMuted(msg string) string {
+	return mutedStyle.Render(msg)
 }
 
-// HorizontalRule renders a horizontal divider.
-func HorizontalRule(width int) string {
+// horizontalRule renders a horizontal divider.
+func horizontalRule(width int) string {
 	return lipgloss.NewStyle().
-		Foreground(lipgloss.Color(ActivePalette.Border)).
+		Foreground(lipgloss.Color(activePalette.Border)).
 		Render(strings.Repeat("─", width))
 }
 
-// Truncate shortens s to at most maxWidth display runes, adding an ellipsis
+// truncate shortens s to at most maxWidth display runes, adding an ellipsis
 // when it has to cut. A maxWidth of zero or less means "never truncate"
 // (AI.md PART 32: Massive terminals set TruncateAt to 0).
-func Truncate(s string, maxWidth int) string {
+func truncate(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return s
 	}
@@ -248,9 +273,9 @@ func Truncate(s string, maxWidth int) string {
 	return string(r[:maxWidth-3]) + "..."
 }
 
-// TruncateMiddle shortens s by removing the middle, keeping both ends
+// truncateMiddle shortens s by removing the middle, keeping both ends
 // visible. Used for paths and URLs where the tail carries meaning.
-func TruncateMiddle(s string, maxWidth int) string {
+func truncateMiddle(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return s
 	}

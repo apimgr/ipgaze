@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -183,7 +184,7 @@ func exitCodeForError(err error) int {
 func main() {
 	commonversion.Version = Version
 	// Get actual binary name for display.
-	binaryName := filepath.Base(os.Args[0])
+	binaryName := GetBinaryName()
 
 	// lang is resolved after flag.Parse; flag.Usage reads it at call time.
 	lang := ""
@@ -289,6 +290,7 @@ func main() {
 		os.Exit(exitUsage)
 	}
 	out := cliout.NewOutput(colorFlag, lang)
+	out.SetPager(cfg.OutputPager())
 	emojiPreference, emojiErr := resolveOutputEmoji(cfg)
 	if emojiErr != nil {
 		fmt.Fprintln(os.Stderr, "Warning: invalid IPGAZE_OUTPUT_EMOJI; using cli.yml preference")
@@ -380,6 +382,7 @@ func main() {
 	userAgent := commonversion.UserAgent()
 	client := api.NewAPIClient(serverURL, token, userAgent, lang)
 	client.SetTimeout(resolveTimeout(cfg))
+	client.ConfigureCache(cfg.CacheEnabled(), paths.CacheDir(), cfg.CacheTTLDuration(), cfg.CacheMaxSizeBytes())
 	ctx := context.Background()
 
 	// Handle --update (check or install) — runs before the version-gate check.
@@ -413,6 +416,11 @@ func main() {
 	}
 
 	os.Exit(runCLI(ctx, client, out, args, outputFormat, field, lang))
+}
+
+// GetBinaryName returns the executable name used for user-facing CLI output.
+func GetBinaryName() string {
+	return filepath.Base(os.Args[0])
 }
 
 // stringOrDefault returns value when non-empty, otherwise def.
@@ -706,7 +714,10 @@ func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args
 			out.PrintError("%v", err)
 			return exitCodeForError(err)
 		}
-		fmt.Println(value)
+		if writeErr := out.WriteLong([]byte(value + "\n")); writeErr != nil {
+			out.PrintError("%v", writeErr)
+			return exitGeneral
+		}
 		return exitSuccess
 	}
 
@@ -724,8 +735,13 @@ func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args
 		return exitCodeForError(err)
 	}
 
-	if renderErr := renderRecord(os.Stdout, outputFormat, ipResp); renderErr != nil {
+	var rendered bytes.Buffer
+	if renderErr := renderRecord(&rendered, outputFormat, ipResp); renderErr != nil {
 		out.PrintError("%v", renderErr)
+		return exitGeneral
+	}
+	if writeErr := out.WriteLong(rendered.Bytes()); writeErr != nil {
+		out.PrintError("%v", writeErr)
 		return exitGeneral
 	}
 	return exitSuccess

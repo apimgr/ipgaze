@@ -294,6 +294,8 @@ are never masked by country-based content restrictions.
 
 IPGaze defines no additional page views. Its public contact/report form uses the
 shared template page and the project-defined report submission action:
+Public pages share a footer with About, Privacy, Terms, Help, API documentation,
+preferences, the canonical Docs link, and project/version attribution.
 
 | Path | Method | Description |
 |------|--------|-------------|

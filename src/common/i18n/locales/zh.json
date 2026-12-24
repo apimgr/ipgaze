@@ -808,7 +808,8 @@
     "server_error": "内部服务器错误",
     "maintenance_mode": "服务不可用",
     "request_id_label": "请求 ID",
-    "details": "错误详情"
+    "details": "错误详情",
+    "map_tile_unavailable": "地图瓦片不可用"
   },
   "plurals": {
     "items": {
@@ -1611,7 +1612,9 @@
       "update_staged": "更新已暂存 - {app_name}",
       "security_report_ack": "已收到安全报告 - {app_name}",
       "security_report_status": "安全报告状态 - {app_name}",
-      "maintenance_recovered": "维护后服务已恢复 - {app_name}"
+      "maintenance_recovered": "维护后服务已恢复 - {app_name}",
+      "maintenance_entered": "维护已开始 - {app_name}",
+      "self_healing_exhausted": "需要运维人员操作 - {app_name}"
     },
     "body": {
       "from": "发件人：{app_name}（{fqdn}）",
@@ -1707,7 +1710,12 @@
       "shutdown_action": "如果停止并非预期，请检查服务器日志。",
       "disk_low_action": "释放磁盘空间或扩展受影响的卷。",
       "database_error_action": "检查数据库是否可用以及服务器连接。",
-      "update_staged_action": "重启服务器以应用暂存的更新。"
+      "update_staged_action": "重启服务器以应用暂存的更新。",
+      "maintenance_entered_heading": "维护已开始",
+      "maintenance_entered_intro": "服务器已进入只读维护模式。请查看健康检查端点中的运维指导。",
+      "self_healing_exhausted_heading": "需要运维人员操作",
+      "self_healing_exhausted_intro": "自动恢复已达到配置的尝试上限。需要运维人员重启服务器。",
+      "label_attempts": "尝试次数："
     }
   },
   "swagger": {

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/go-chi/chi/v5"
@@ -63,6 +64,27 @@ func TestMapTileProxyFetchesAndCachesConfiguredHostTiles(t *testing.T) {
 	}
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("upstream request count = %d, want cached single request", got)
+	}
+}
+
+func TestMapTileProxyUsesLocalizedUnavailableMessage(t *testing.T) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer upstream.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.ThirdParty.Maps.Provider = "custom"
+	cfg.ThirdParty.Maps.TileURL = upstream.URL + "/{z}/{x}/{y}.png"
+	cfg.ThirdParty.Maps.Proxy = true
+	srv := &Server{config: cfg, mapTileTransport: upstream.Client().Transport}
+	request := httptest.NewRequest(http.MethodGet, "/server/maps/tiles/1/0/0", nil)
+	request = request.WithContext(i18n.WithLang(request.Context(), "fr"))
+	request = withTilePathParams(request, "1", "0", "0")
+	response := httptest.NewRecorder()
+	srv.mapTileHandler(response, request)
+	if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), "Tuile cartographique indisponible") {
+		t.Fatalf("tile failure response = %d %q, want localized 502", response.Code, response.Body.String())
 	}
 }
 

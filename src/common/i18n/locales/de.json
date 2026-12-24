@@ -808,7 +808,8 @@
     "server_error": "Interner Serverfehler",
     "maintenance_mode": "Dienst nicht verfügbar",
     "request_id_label": "Anfrage-ID",
-    "details": "Fehlerdetails"
+    "details": "Fehlerdetails",
+    "map_tile_unavailable": "Kartenkachel nicht verfügbar"
   },
   "plurals": {
     "items": {
@@ -1626,7 +1627,9 @@
       "update_staged": "Update bereitgestellt - {app_name}",
       "security_report_ack": "Sicherheitsbericht erhalten - {app_name}",
       "security_report_status": "Status des Sicherheitsberichts - {app_name}",
-      "maintenance_recovered": "Wartung beendet - {app_name}"
+      "maintenance_recovered": "Wartung beendet - {app_name}",
+      "maintenance_entered": "Wartung gestartet - {app_name}",
+      "self_healing_exhausted": "Eingreifen erforderlich - {app_name}"
     },
     "body": {
       "from": "Von: {app_name} ({fqdn})",
@@ -1722,7 +1725,12 @@
       "shutdown_action": "Prüfen Sie die Serverprotokolle, falls das Beenden unerwartet war.",
       "disk_low_action": "Geben Sie Speicherplatz frei oder erweitern Sie den Datenträger.",
       "database_error_action": "Prüfen Sie die Datenbankverfügbarkeit und Serververbindung.",
-      "update_staged_action": "Starten Sie den Server neu, um das Update anzuwenden."
+      "update_staged_action": "Starten Sie den Server neu, um das Update anzuwenden.",
+      "maintenance_entered_heading": "WARTUNG GESTARTET",
+      "maintenance_entered_intro": "Der Server ist in den schreibgeschützten Wartungsmodus gewechselt. Hinweise für Betreiber finden Sie am Health-Endpunkt.",
+      "self_healing_exhausted_heading": "EINGREIFEN ERFORDERLICH",
+      "self_healing_exhausted_intro": "Die automatische Wiederherstellung hat ihr konfiguriertes Limit erreicht. Ein Neustart durch einen Betreiber ist erforderlich.",
+      "label_attempts": "Versuche:"
     }
   },
   "swagger": {

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func newTestBlocklistManager(t *testing.T, dir string, sources []Source) *BlocklistManager {
+func newTestBlocklistManager(t *testing.T, dir string, sources []Source) *blocklistManager {
 	t.Helper()
 	manager := NewBlocklistManager(dir, sources)
 	manager.testHTTPClient = &http.Client{Transport: http.DefaultTransport}
@@ -233,7 +233,7 @@ func TestLookup_HealthStatus(t *testing.T) {
 	if err := l.LoadDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	if !l.HasData() {
+	if !l.hasData() {
 		t.Fatal("expected parsed list data")
 	}
 	if got := l.HealthStatus("fresh"); got != "degraded" {
@@ -519,7 +519,7 @@ func TestLookup_LoadDir_IgnoresMalformedLines(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// BlocklistManager.Update — success path using httptest
+// blocklistManager.Update — success path using httptest
 // ---------------------------------------------------------------------------
 
 func TestUpdate_DownloadsAllSources(t *testing.T) {
@@ -744,17 +744,17 @@ func TestLookup_LoadDirWithDomainTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var lookup Lookup
-	if err := lookup.LoadDirWithTypes(dir, map[string]string{"domains": "domain"}); err != nil {
+	if err := lookup.loadDirWithTypes(dir, map[string]string{"domains": "domain"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, host := range []string{"example.com", "sub.bad.example"} {
-		if !lookup.ContainsDomain(host) {
-			t.Errorf("ContainsDomain(%q) = false", host)
+		if !lookup.containsDomain(host) {
+			t.Errorf("containsDomain(%q) = false", host)
 		}
 	}
 	for _, host := range []string{"bad.example", "other.example"} {
-		if lookup.ContainsDomain(host) {
-			t.Errorf("ContainsDomain(%q) = true", host)
+		if lookup.containsDomain(host) {
+			t.Errorf("containsDomain(%q) = true", host)
 		}
 	}
 }
@@ -783,18 +783,18 @@ func TestLookup_DomainWildcardPublicSuffixAndSources(t *testing.T) {
 	dir := t.TempDir()
 	writeTxt(t, dir, "domains.txt", "*.com\n*.co.uk\n*.example.com\nexample.com\n")
 	var lookup Lookup
-	if err := lookup.LoadDirWithTypes(dir, map[string]string{"domains": "domain"}); err != nil {
+	if err := lookup.loadDirWithTypes(dir, map[string]string{"domains": "domain"}); err != nil {
 		t.Fatal(err)
 	}
-	if lookup.SkippedCount("domains") != 2 {
-		t.Fatalf("skipped count = %d, want 2", lookup.SkippedCount("domains"))
+	if lookup.skippedCount("domains") != 2 {
+		t.Fatalf("skipped count = %d, want 2", lookup.skippedCount("domains"))
 	}
 	for _, tc := range []struct {
 		host string
 		want bool
 	}{{"example.com", true}, {"a.example.com", true}, {"co.uk", false}, {"evil.co.uk", false}, {"other.example.net", false}} {
-		if got := lookup.ContainsDomain(tc.host); got != tc.want {
-			t.Errorf("ContainsDomain(%q) = %v, want %v", tc.host, got, tc.want)
+		if got := lookup.containsDomain(tc.host); got != tc.want {
+			t.Errorf("containsDomain(%q) = %v, want %v", tc.host, got, tc.want)
 		}
 	}
 	if sources := lookup.MatchingDomainSources("a.example.com."); len(sources) != 1 || sources[0] != "domains" {
@@ -825,7 +825,7 @@ func TestLookup_LoadDirWithTypesIgnoresUnconfiguredFiles(t *testing.T) {
 		}
 	}
 	var lookup Lookup
-	if err := lookup.LoadDirWithTypes(dir, map[string]string{"enabled": "ip"}); err != nil {
+	if err := lookup.loadDirWithTypes(dir, map[string]string{"enabled": "ip"}); err != nil {
 		t.Fatal(err)
 	}
 	if !lookup.Contains(net.ParseIP("203.0.113.10")) {

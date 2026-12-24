@@ -38,6 +38,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/apimgr/ipgaze/src/blocklist"
 	"github.com/apimgr/ipgaze/src/cache"
+	commonbanner "github.com/apimgr/ipgaze/src/common/banner"
 	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
@@ -711,13 +712,24 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Update.AutoInstall, cfg.Update.Branch)
 		if applyErr != nil {
 			startupUpdateErr = applyErr
-			_ = os.RemoveAll(filepath.Join(dataDirPath, "update"))
+			if !applied {
+				if cleanupErr := os.RemoveAll(filepath.Join(dataDirPath, "update")); cleanupErr != nil {
+					log.Printf("failed to remove staged update after apply failure: %v", cleanupErr)
+				}
+			}
 			if stagedVersion != "" {
 				writeUpdateNotifiedVersion(filepath.Join(dataDirPath, "update_failed_version"), stagedVersion)
 			}
-			log.Printf("staged update failed; continuing with current binary: %v", applyErr)
+			if applied {
+				log.Printf("staged update was installed but process restart failed: %v", applyErr)
+			} else {
+				log.Printf("staged update failed; continuing with current binary: %v", applyErr)
+			}
 		}
 		if applied {
+			if applyErr != nil {
+				return &ExitCodeError{Code: exTempFail, Err: fmt.Errorf("restart after staged update: %w", applyErr)}
+			}
 			return nil
 		}
 	}
@@ -2709,6 +2721,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	trustCtx, trustCancel := context.WithCancel(context.Background())
 	defer trustCancel()
 	trust.Start(trustCtx)
+	go commonbanner.WatchTerminalSize(trustCtx)
 	srv.SetTrust(trust)
 
 	// Configure middleware chain components per AI.md spec PART 5 / PART 9.

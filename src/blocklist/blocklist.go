@@ -221,7 +221,7 @@ type Source struct {
 }
 
 // Manager manages blocklist downloads and storage.
-type BlocklistManager struct {
+type blocklistManager struct {
 	dataDir string
 	sources []Source
 	// testHTTPClient lets package tests serve fixture lists from loopback.
@@ -229,15 +229,15 @@ type BlocklistManager struct {
 }
 
 // NewBlocklistManager creates a new blocklist manager. dataDir should be {data_dir}/security/blocklists/.
-func NewBlocklistManager(dataDir string, sources []Source) *BlocklistManager {
+func NewBlocklistManager(dataDir string, sources []Source) *blocklistManager {
 	if len(sources) == 0 {
 		sources = DefaultSources
 	}
-	return &BlocklistManager{dataDir: dataDir, sources: sources}
+	return &blocklistManager{dataDir: dataDir, sources: sources}
 }
 
 // Update downloads all configured blocklist sources. Errors are logged but not fatal.
-func (m *BlocklistManager) Update(force ...bool) error {
+func (m *blocklistManager) Update(force ...bool) error {
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return fmt.Errorf("blocklist: create dir: %w", err)
 	}
@@ -314,10 +314,10 @@ type Summary struct {
 // LoadDir reads all .txt files in dir and parses each non-comment line as an
 // IP address or CIDR block. Existing data is replaced atomically.
 func (l *Lookup) LoadDir(dir string) error {
-	return l.LoadDirWithTypes(dir, nil)
+	return l.loadDirWithTypes(dir, nil)
 }
 
-func (l *Lookup) LoadDirWithTypes(dir string, sourceTypes map[string]string) error {
+func (l *Lookup) loadDirWithTypes(dir string, sourceTypes map[string]string) error {
 	return l.LoadDirWithConfig(dir, sourceTypes, nil)
 }
 
@@ -540,9 +540,9 @@ func isPublicSuffix(domain string) bool {
 	return suffix == domain
 }
 
-// SkippedCount reports malformed or unsafe entries ignored while loading a
+// skippedCount reports malformed or unsafe entries ignored while loading a
 // source. A missing source has a skipped count of zero.
-func (l *Lookup) SkippedCount(id string) int {
+func (l *Lookup) skippedCount(id string) int {
 	if l == nil {
 		return 0
 	}
@@ -590,7 +590,7 @@ func (l *Lookup) Contains(ip net.IP) bool {
 	return false
 }
 
-func (l *Lookup) ContainsDomain(host string) bool {
+func (l *Lookup) containsDomain(host string) bool {
 	return len(l.MatchingDomainSources(host)) > 0
 }
 
@@ -627,8 +627,8 @@ func (l *Lookup) MatchingDomainSources(host string) []string {
 	return sources
 }
 
-// HasData reports whether at least one parsed blocklist entry is loaded.
-func (l *Lookup) HasData() bool {
+// hasData reports whether at least one parsed blocklist entry is loaded.
+func (l *Lookup) hasData() bool {
 	if l == nil {
 		return false
 	}
@@ -637,12 +637,12 @@ func (l *Lookup) HasData() bool {
 	return len(l.nets) > 0 || len(l.singles) > 0 || len(l.domains) > 0
 }
 
-func (m *BlocklistManager) updateMarker(src Source) string {
+func (m *blocklistManager) updateMarker(src Source) string {
 	digest := sha256.Sum256([]byte(src.Name))
 	return filepath.Join(m.dataDir, ".attempt-"+hex.EncodeToString(digest[:8]))
 }
 
-func (m *BlocklistManager) updateAllowed(src Source) (bool, error) {
+func (m *blocklistManager) updateAllowed(src Source) (bool, error) {
 	data, err := os.ReadFile(m.updateMarker(src))
 	if os.IsNotExist(err) {
 		return true, nil
@@ -657,11 +657,11 @@ func (m *BlocklistManager) updateAllowed(src Source) (bool, error) {
 	return time.Since(last) >= time.Hour, nil
 }
 
-func (m *BlocklistManager) recordUpdateAttempt(src Source) error {
+func (m *blocklistManager) recordUpdateAttempt(src Source) error {
 	return writeFileAtomic(m.updateMarker(src), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 }
 
-func (m *BlocklistManager) download(client *http.Client, src Source) error {
+func (m *blocklistManager) download(client *http.Client, src Source) error {
 	request, err := http.NewRequest(http.MethodGet, src.URL, nil)
 	if err != nil {
 		return err

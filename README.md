@@ -3,6 +3,7 @@
 [![CI](https://github.com/apimgr/ipgaze/actions/workflows/ci.yml/badge.svg)](https://github.com/apimgr/ipgaze/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/apimgr/ipgaze)](https://github.com/apimgr/ipgaze/releases)
 [![License](https://img.shields.io/github/license/apimgr/ipgaze)](LICENSE.md)
+[![Docs](https://img.shields.io/badge/docs-repository-blue)](https://github.com/apimgr/ipgaze/tree/main/docs)
 
 A simple, fast IP address lookup service with full IPv4/IPv6 support and GeoIP location data. Implements the echoip-compatible API for zero-change migration from existing integrations.
 

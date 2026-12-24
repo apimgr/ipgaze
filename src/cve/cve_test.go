@@ -599,14 +599,3 @@ func TestEnglishDescription_FallsBackToFirst(t *testing.T) {
 		t.Errorf("englishDescription(nil) = %q, want empty", got)
 	}
 }
-
-// A record with no CVSS metrics at all must normalize without a severity.
-func TestNewCVERecord_NoMetrics(t *testing.T) {
-	rec := newCVERecord(nvdCVE{ID: "CVE-2026-9999"})
-	if rec.ID != "CVE-2026-9999" {
-		t.Errorf("ID = %q, want CVE-2026-9999", rec.ID)
-	}
-	if rec.Severity != "" || rec.BaseScore != 0 {
-		t.Errorf("Severity/BaseScore = %q/%v, want empty/0", rec.Severity, rec.BaseScore)
-	}
-}

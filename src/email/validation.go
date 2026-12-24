@@ -14,14 +14,14 @@ var contactInfoPattern = regexp.MustCompile(`(?i)(\bcontact\b|[A-Z0-9._%+-]+@[A-
 var loggedTemplateWarnings sync.Map
 
 var supportedEmailVariables = map[string]struct{}{
-	"action": {}, "app_name": {}, "app_url": {}, "channel": {}, "current_version": {},
+	"action": {}, "app_name": {}, "app_url": {}, "attempts": {}, "channel": {}, "current_version": {},
 	"certificate_domain": {}, "details": {}, "error": {}, "expires_in": {},
 	"event": {}, "expiry_date": {}, "filename": {}, "fqdn": {}, "free": {}, "cause": {},
 	"duration": {}, "recovered_at": {}, "replayed": {},
 	"from_line": {}, "heading": {}, "hostname": {}, "intro": {}, "ip": {}, "i2p_address": {},
 	"i2p_url": {}, "label_channel": {}, "label_current_version": {}, "label_days_remaining": {},
 	"label_days_until_expiry": {}, "label_domain": {}, "label_error": {}, "label_event": {}, "label_free_space": {},
-	"label_expires": {}, "label_filename": {}, "label_ip": {}, "label_new_expiry": {},
+	"label_attempts": {}, "label_expires": {}, "label_filename": {}, "label_ip": {}, "label_new_expiry": {},
 	"label_new_version": {}, "label_next_retry": {}, "label_next_run": {}, "label_previous_version": {}, "label_replayed_writes": {}, "label_conflicts": {},
 	"label_mode": {}, "label_path": {}, "label_reason": {}, "label_size": {}, "label_task": {}, "label_threshold": {}, "label_time": {}, "label_used_percent": {}, "label_tracking_id": {}, "label_status_link": {}, "label_cause": {}, "label_recovery_time": {}, "label_status": {}, "label_cve_id": {}, "label_since": {}, "label_duration": {}, "label_details": {}, "cve_line": {}, "mode": {}, "new_version": {},
 	"next_retry": {}, "next_run": {}, "onion_address": {}, "onion_url": {}, "path": {}, "previous_version": {},

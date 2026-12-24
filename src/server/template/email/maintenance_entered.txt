@@ -1,0 +1,11 @@
+Subject: {subject}
+---
+{heading}
+{intro}
+
+{label_reason} {reason}
+{label_since} {since}
+
+--
+{app_name}
+{app_url}

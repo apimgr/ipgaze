@@ -808,7 +808,8 @@
     "server_error": "内部サーバーエラー",
     "maintenance_mode": "サービスは利用できません",
     "request_id_label": "リクエストID",
-    "details": "エラーの詳細"
+    "details": "エラーの詳細",
+    "map_tile_unavailable": "地図タイルを利用できません"
   },
   "plurals": {
     "items": {
@@ -1611,7 +1612,9 @@
       "update_staged": "更新を準備しました - {app_name}",
       "security_report_ack": "セキュリティ報告を受信しました - {app_name}",
       "security_report_status": "セキュリティ報告の状態 - {app_name}",
-      "maintenance_recovered": "メンテナンスから復旧しました - {app_name}"
+      "maintenance_recovered": "メンテナンスから復旧しました - {app_name}",
+      "maintenance_entered": "メンテナンス開始 - {app_name}",
+      "self_healing_exhausted": "運用担当者の対応が必要 - {app_name}"
     },
     "body": {
       "from": "差出人: {app_name} ({fqdn})",
@@ -1707,7 +1710,12 @@
       "shutdown_action": "予期しない停止の場合はサーバーログを確認してください。",
       "disk_low_action": "空き容量を増やすか、ボリュームを拡張してください。",
       "database_error_action": "データベースの稼働状況と接続を確認してください。",
-      "update_staged_action": "更新を適用するにはサーバーを再起動してください。"
+      "update_staged_action": "更新を適用するにはサーバーを再起動してください。",
+      "maintenance_entered_heading": "メンテナンス開始",
+      "maintenance_entered_intro": "サーバーは読み取り専用のメンテナンスモードに入りました。ヘルスエンドポイントで運用ガイダンスを確認してください。",
+      "self_healing_exhausted_heading": "運用担当者の対応が必要",
+      "self_healing_exhausted_intro": "自動復旧が設定された上限に達しました。運用担当者による再起動が必要です。",
+      "label_attempts": "試行回数:"
     }
   },
   "swagger": {

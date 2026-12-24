@@ -808,7 +808,8 @@
     "server_error": "Erreur interne du serveur",
     "maintenance_mode": "Service indisponible",
     "request_id_label": "ID de requête",
-    "details": "Détails de l’erreur"
+    "details": "Détails de l’erreur",
+    "map_tile_unavailable": "Tuile cartographique indisponible"
   },
   "plurals": {
     "items": {
@@ -1626,7 +1627,9 @@
       "update_staged": "Mise à jour préparée - {app_name}",
       "security_report_ack": "Rapport de sécurité reçu - {app_name}",
       "security_report_status": "État du rapport de sécurité - {app_name}",
-      "maintenance_recovered": "Service rétabli après maintenance - {app_name}"
+      "maintenance_recovered": "Service rétabli après maintenance - {app_name}",
+      "maintenance_entered": "Maintenance démarrée - {app_name}",
+      "self_healing_exhausted": "Action opérateur requise - {app_name}"
     },
     "body": {
       "from": "De : {app_name} ({fqdn})",
@@ -1722,7 +1725,12 @@
       "shutdown_action": "Consultez les journaux si cet arrêt est inattendu.",
       "disk_low_action": "Libérez de l’espace ou augmentez la capacité du volume.",
       "database_error_action": "Vérifiez la disponibilité de la base et la connexion du serveur.",
-      "update_staged_action": "Redémarrez le serveur pour appliquer la mise à jour."
+      "update_staged_action": "Redémarrez le serveur pour appliquer la mise à jour.",
+      "maintenance_entered_heading": "MAINTENANCE DÉMARRÉE",
+      "maintenance_entered_intro": "Le serveur est passé en maintenance en lecture seule. Consultez le point de santé pour les instructions opérateur.",
+      "self_healing_exhausted_heading": "ACTION OPÉRATEUR REQUISE",
+      "self_healing_exhausted_intro": "La récupération automatique a atteint sa limite configurée. Un redémarrage par un opérateur est requis.",
+      "label_attempts": "Tentatives :"
     }
   },
   "swagger": {

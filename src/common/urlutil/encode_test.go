@@ -6,20 +6,27 @@ import (
 
 func TestBuildAPIURL(t *testing.T) {
 	tests := []struct {
-		base    string
-		version string
-		path    string
-		want    string
+		base        string
+		path        string
+		pathParams  map[string]string
+		queryParams map[string]string
+		want        string
 	}{
-		{"https://ifcfg.us", "v1", "/server/healthz", "https://ifcfg.us/api/v1/server/healthz"},
-		{"https://ifcfg.us/", "v1", "ip", "https://ifcfg.us/api/v1/ip"},
-		{"http://localhost:8080", "v1", "/ip", "http://localhost:8080/api/v1/ip"},
+		{"https://ifcfg.us", "/api/v1/server/healthz", nil, nil, "https://ifcfg.us/api/v1/server/healthz"},
+		{"https://ifcfg.us/base/", "/api/v1/items/{id}", map[string]string{"id": "a/b c"}, map[string]string{"q": "a&b", "lang": "en"}, "https://ifcfg.us/base/api/v1/items/a%2Fb%20c?lang=en&q=a%26b"},
+		{"http://localhost:8080", "/api/v1/ip", nil, nil, "http://localhost:8080/api/v1/ip"},
 	}
 	for _, tt := range tests {
-		got := BuildAPIURL(tt.base, tt.version, tt.path)
+		got := BuildAPIURL(tt.base, tt.path, tt.pathParams, tt.queryParams)
 		if got != tt.want {
-			t.Errorf("BuildAPIURL(%q, %q, %q) = %q, want %q", tt.base, tt.version, tt.path, got, tt.want)
+			t.Errorf("BuildAPIURL(%q, %q, ...) = %q, want %q", tt.base, tt.path, got, tt.want)
 		}
+	}
+}
+
+func TestBuildAPIURLRejectsInvalidBase(t *testing.T) {
+	if got := BuildAPIURL("/relative", "/api/v1/items", nil, nil); got != "" {
+		t.Errorf("BuildAPIURL(relative base) = %q, want empty", got)
 	}
 }
 
@@ -32,8 +39,8 @@ func TestEncodePathSegment(t *testing.T) {
 
 func TestBuildQueryString(t *testing.T) {
 	got := BuildQueryString(map[string]string{"a": "1", "b": "2"})
-	if got == "" || got[0] != '?' {
-		t.Errorf("expected query string starting with ?, got %q", got)
+	if got != "a=1&b=2" {
+		t.Errorf("BuildQueryString() = %q, want %q", got, "a=1&b=2")
 	}
 }
 

@@ -151,20 +151,6 @@ type nvdReference struct {
 	Source string `json:"source"`
 }
 
-// CVERecord is a normalized view of an NVD CVE object for callers that need
-// only its commonly displayed fields. The on-disk file keeps raw NVD objects.
-type CVERecord struct {
-	ID           string   `json:"id"`
-	Published    string   `json:"published"`
-	LastModified string   `json:"last_modified"`
-	VulnStatus   string   `json:"vuln_status,omitempty"`
-	Description  string   `json:"description,omitempty"`
-	Severity     string   `json:"severity,omitempty"`
-	BaseScore    float64  `json:"base_score,omitempty"`
-	VectorString string   `json:"vector_string,omitempty"`
-	References   []string `json:"references,omitempty"`
-}
-
 // Update stores the NVD CVE objects as a JSON array and atomically merges
 // incremental changes into the last known good database.
 func (m *CVEManager) Update() error {
@@ -442,28 +428,6 @@ func (m *CVEManager) pageURL(start, end time.Time, startIndex int, incremental .
 	}
 	u.RawQuery = q.Encode()
 	return u.String(), nil
-}
-
-// newCVERecord normalizes one API 2.0 CVE item into its stored form.
-func newCVERecord(c nvdCVE) CVERecord {
-	rec := CVERecord{
-		ID:           c.ID,
-		Published:    c.Published,
-		LastModified: c.LastModified,
-		VulnStatus:   c.VulnStatus,
-		Description:  englishDescription(c.Descriptions),
-	}
-	if metric, ok := primaryMetric(c.Metrics); ok {
-		rec.Severity = metricSeverity(metric)
-		rec.BaseScore = metric.CVSSData.BaseScore
-		rec.VectorString = metric.CVSSData.VectorString
-	}
-	for _, ref := range c.References {
-		if ref.URL != "" {
-			rec.References = append(rec.References, ref.URL)
-		}
-	}
-	return rec
 }
 
 // englishDescription returns the English description, falling back to the

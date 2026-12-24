@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 )
 
 // ---------------------------------------------------------------------------
@@ -22,6 +24,13 @@ func TestNewAPIClient_AddsHTTPS(t *testing.T) {
 	c := NewAPIClient("example.com", "tok", "ua/1", "")
 	if !strings.HasPrefix(c.baseURL, "https://") {
 		t.Errorf("baseURL = %q, want https:// prefix", c.baseURL)
+	}
+}
+
+func TestNewAPIClientDefaultsUserAgent(t *testing.T) {
+	c := NewAPIClient("example.com", "tok")
+	if c.userAgent != commonversion.UserAgent() {
+		t.Errorf("userAgent = %q, want %q", c.userAgent, commonversion.UserAgent())
 	}
 }
 
@@ -116,7 +125,7 @@ func errorHandler(status int, body string) http.HandlerFunc {
 }
 
 // ---------------------------------------------------------------------------
-// GetMyIP
+// getMyIP
 // ---------------------------------------------------------------------------
 
 func TestGetMyIP_ReturnsIP(t *testing.T) {
@@ -126,12 +135,12 @@ func TestGetMyIP_ReturnsIP(t *testing.T) {
 	defer srv.Close()
 
 	c := NewAPIClient(srv.URL, "", "test/1", "")
-	got, err := c.GetMyIP(context.Background())
+	got, err := c.getMyIP(context.Background())
 	if err != nil {
-		t.Fatalf("GetMyIP: %v", err)
+		t.Fatalf("getMyIP: %v", err)
 	}
 	if got != "203.0.113.1" {
-		t.Errorf("GetMyIP = %q, want 203.0.113.1", got)
+		t.Errorf("getMyIP = %q, want 203.0.113.1", got)
 	}
 }
 
@@ -152,12 +161,12 @@ func TestGetMyIP_TrimsWhitespace(t *testing.T) {
 	defer srv.Close()
 
 	c := NewAPIClient(srv.URL, "", "", "")
-	got, err := c.GetMyIP(context.Background())
+	got, err := c.getMyIP(context.Background())
 	if err != nil {
-		t.Fatalf("GetMyIP: %v", err)
+		t.Fatalf("getMyIP: %v", err)
 	}
 	if got != "192.168.1.1" {
-		t.Errorf("GetMyIP = %q, want 192.168.1.1", got)
+		t.Errorf("getMyIP = %q, want 192.168.1.1", got)
 	}
 }
 
@@ -168,7 +177,7 @@ func TestGetMyIP_ServerError(t *testing.T) {
 	defer srv.Close()
 
 	c := NewAPIClient(srv.URL, "", "", "")
-	_, err := c.GetMyIP(context.Background())
+	_, err := c.getMyIP(context.Background())
 	if err == nil {
 		t.Fatal("expected error from 503, got nil")
 	}
@@ -409,7 +418,7 @@ func TestDoAPIRequest_SendsBearerToken(t *testing.T) {
 	defer srv.Close()
 
 	c := NewAPIClient(srv.URL, "my-token", "", "")
-	_, _ = c.GetMyIP(context.Background())
+	_, _ = c.getMyIP(context.Background())
 
 	if capturedAuth != "Bearer my-token" {
 		t.Errorf("Authorization = %q, want Bearer my-token", capturedAuth)
@@ -427,7 +436,7 @@ func TestDoAPIRequest_NoAuthHeaderWhenNoToken(t *testing.T) {
 	defer srv.Close()
 
 	c := NewAPIClient(srv.URL, "", "", "")
-	_, _ = c.GetMyIP(context.Background())
+	_, _ = c.getMyIP(context.Background())
 
 	if capturedAuth != "" {
 		t.Errorf("Authorization = %q, want empty (no token)", capturedAuth)
@@ -445,7 +454,7 @@ func TestDoAPIRequest_SendsUserAgent(t *testing.T) {
 	defer srv.Close()
 
 	c := NewAPIClient(srv.URL, "", "myagent/3.0", "")
-	_, _ = c.GetMyIP(context.Background())
+	_, _ = c.getMyIP(context.Background())
 
 	if capturedUA != "myagent/3.0" {
 		t.Errorf("User-Agent = %q, want myagent/3.0", capturedUA)
@@ -466,7 +475,7 @@ func TestDoAPIRequest_UnauthorizedIsGeneric(t *testing.T) {
 	defer srv.Close()
 
 	c := NewAPIClient(srv.URL, "bad-token", "", "")
-	_, err := c.GetMyIP(context.Background())
+	_, err := c.getMyIP(context.Background())
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized || apiErr.Body != `{"ok":false,"error":"UNAUTHORIZED","message":"Authentication required"}` {
 		t.Errorf("unauthorized error = %#v, want generic 401 APIError", err)
@@ -571,7 +580,7 @@ func TestGetMyIP_CancelledContext(t *testing.T) {
 	cancel()
 
 	c := NewAPIClient(srv.URL, "", "", "")
-	_, err := c.GetMyIP(ctx)
+	_, err := c.getMyIP(ctx)
 	if err == nil {
 		t.Fatal("expected error from cancelled context, got nil")
 	}

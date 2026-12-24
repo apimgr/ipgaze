@@ -483,7 +483,7 @@ func TestDefaultTemplateNames_ReturnsKnownTemplates(t *testing.T) {
 		"backup_complete", "backup_failed", "database_error", "database_recovered", "disk_low", "scheduler_error",
 		"security_alert", "shutdown", "ssl_expiring", "ssl_renewal_failed", "ssl_renewed",
 		"startup", "test", "update_available", "update_failed", "update_installed", "update_staged", "maintenance_recovered",
-		"security_report_ack", "security_report_status",
+		"maintenance_entered", "self_healing_exhausted", "security_report_ack", "security_report_status",
 	}
 	nameSet := make(map[string]bool, len(names))
 	for _, n := range names {
@@ -533,8 +533,8 @@ func TestPreviewTemplatesIncludesAllLocalizedDefaults(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("PreviewTemplates errors = %v", errs)
 	}
-	if len(previews) != 20 {
-		t.Fatalf("PreviewTemplates returned %d templates, want 20", len(previews))
+	if len(previews) != 22 {
+		t.Fatalf("PreviewTemplates returned %d templates, want 22", len(previews))
 	}
 	seen := make(map[string]bool, len(previews))
 	for _, preview := range previews {

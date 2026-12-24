@@ -405,7 +405,7 @@ func TestConfigDir_Platform(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// ResolveConfigPath / ResolveYamlExtension — the --config flag resolution table
+// ResolveConfigPath / resolveYamlExtension — the --config flag resolution table
 // ---------------------------------------------------------------------------
 
 func TestResolveConfigPath_Unspecified(t *testing.T) {
@@ -489,8 +489,8 @@ func TestResolveYamlExtension_PrefersExistingYaml(t *testing.T) {
 	if err := os.WriteFile(base+".yaml", []byte("debug: no\n"), 0600); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if got := ResolveYamlExtension(base); got != base+".yaml" {
-		t.Errorf("ResolveYamlExtension = %q, want the existing .yaml file", got)
+	if got := resolveYamlExtension(base); got != base+".yaml" {
+		t.Errorf("resolveYamlExtension = %q, want the existing .yaml file", got)
 	}
 }
 
@@ -502,22 +502,22 @@ func TestResolveYamlExtension_PrefersYmlOverYaml(t *testing.T) {
 			t.Fatalf("write: %v", err)
 		}
 	}
-	if got := ResolveYamlExtension(base); got != base+".yml" {
-		t.Errorf("ResolveYamlExtension = %q, want the .yml file", got)
+	if got := resolveYamlExtension(base); got != base+".yml" {
+		t.Errorf("resolveYamlExtension = %q, want the .yml file", got)
 	}
 }
 
 func TestResolveYamlExtension_DefaultsToYml(t *testing.T) {
 	dir := t.TempDir()
 	base := filepath.Join(dir, "brand-new")
-	if got := ResolveYamlExtension(base); got != base+".yml" {
-		t.Errorf("ResolveYamlExtension = %q, want %q", got, base+".yml")
+	if got := resolveYamlExtension(base); got != base+".yml" {
+		t.Errorf("resolveYamlExtension = %q, want %q", got, base+".yml")
 	}
 }
 
 func TestResolveYamlExtension_OtherExtensionUntouched(t *testing.T) {
 	in := filepath.Join(t.TempDir(), "settings.conf")
-	if got := ResolveYamlExtension(in); got != in {
-		t.Errorf("ResolveYamlExtension(%q) = %q, want it unchanged", in, got)
+	if got := resolveYamlExtension(in); got != in {
+		t.Errorf("resolveYamlExtension(%q) = %q, want it unchanged", in, got)
 	}
 }
