@@ -92,15 +92,15 @@ The declaration/cross-package reference inventory was run over production Go sou
 ## Current Audit Findings (2026-12-27)
 
 ### Pass 2: Code Quality
-- [ ] `src/db/security_report_adoption.go`: legacy adoption used `SELECT *`, contrary to the explicit-column rule; replaced with an allowlisted projection and driver-specific column inspection. Awaiting primary-session validation and commit.
-- [ ] `src/server/ratelimit.go`: database cleanup errors were silently discarded; now logged. Awaiting primary-session validation and commit.
+- [x] `src/db/security_report_adoption.go`: legacy adoption used `SELECT *`, contrary to the explicit-column rule; replaced with an allowlisted projection and driver-specific column inspection. The full Go test suite passed.
+- [x] `src/server/ratelimit.go`: database cleanup errors were silently discarded; now logged. The full Go test suite passed.
 
 ### Pass 4: Documentation
-- [ ] `LICENSE.md`: required source/binary/attribution section structure and GPL-3.0-or-later binary text were absent; added the three sections, the release-tag/source-archive links, and the verbatim SPDX GPL-3.0 text. Awaiting primary-session validation and commit.
-- [ ] `LICENSE.md`: vendored GraphiQL, React and ReactDOM were missing from the third-party attribution inventory; added their pinned versions, licenses and copyright holders. Awaiting primary-session validation and commit.
-- [ ] `src/server/static/vendor/VENDOR.md`: required vendor manifest was absent; added rows with the library, version, license and loading page. Awaiting primary-session validation and commit.
+- [x] `LICENSE.md`: required source/binary/attribution section structure and GPL-3.0-or-later binary text were absent; added the three sections, the release-tag/source-archive links, and the verbatim SPDX GPL-3.0 text.
+- [x] `LICENSE.md`: vendored GraphiQL, React and ReactDOM were missing from the third-party attribution inventory; added their pinned versions, licenses and copyright holders.
+- [x] `src/server/static/vendor/VENDOR.md`: required vendor manifest was absent; added rows with the library, version, license and loading page.
 
 ### Pass 5: Spec Compliance
-- [ ] `IDEA.md`: GeoIP provider data was called trusted despite Part 19 requiring source-specific validation; clarified the trust boundary. Awaiting primary-session validation and commit.
-- [ ] `src/server/handler/health.go`: empty health version defaulted to `dev`, while Part 13 requires `devel` when no release or commit identity is available; updated the fallback and its regression test. Awaiting primary-session validation and commit.
-- [ ] `src/server/static/js/docs-graphql.js` and GraphQL template/locales: generated fallback aria-label was hardcoded English, contrary to Part 30 translation requirements; wired the localized label through the page and all shipped locales. Awaiting primary-session validation and commit.
+- [x] `IDEA.md`: GeoIP provider data was called trusted despite Part 19 requiring source-specific validation; clarified the trust boundary.
+- [x] `src/server/handler/health.go`: empty health version defaulted to `dev`, while Part 13 requires `devel` when no release or commit identity is available; updated the fallback and its regression test. The full Go test suite passed.
+- [x] `src/server/static/js/docs-graphql.js` and GraphQL template/locales: generated fallback aria-label was hardcoded English, contrary to Part 30 translation requirements; wired the localized label through the page and all shipped locales. Browser accessibility checks passed for every registered page.
