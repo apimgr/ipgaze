@@ -113,9 +113,9 @@ Only `-h` (help) and `-v` (version) have short forms.
 | `--update [CMD]` | Check/perform updates (`--update --help` for details) | - |
 | `--shell --help` | Show shell integration help | - |
 
-Reverse DNS hostname lookup and port reachability testing
-(`/api/v1/port/{port}`) are server features. Port reachability testing is
-always enabled.
+Reverse DNS hostname lookup is a server feature. Port reachability testing is
+available to the client with `port-check PORT`; it checks whether the server
+can reach that TCP port on the requester's IP address.
 
 ### Examples
 
@@ -189,7 +189,12 @@ between every-start, command-scoped, and first-run-only values, is in the
 
 ## Client Binary
 
-The `ipgaze-cli` binary is a command-line client for IP lookups.
+The `ipgaze-cli` binary is a command-line client for IP lookups and TCP port
+reachability checks.
+
+The default release binary is statically linked and supports the TUI. Optional
+`ipgaze-cli-gui-*` artifacts are separate desktop builds; they are dynamically
+linked, and Linux builds require the loader used by their toolchain.
 
 ### Usage
 
@@ -206,6 +211,7 @@ ipgaze-cli [command]
 | `--shell init` | Shell integration: print init command |
 | `--update check` | Check for updates |
 | `--update yes` | Download and install update |
+| `port-check PORT` | Check whether the server can reach a TCP port on your IP address |
 
 ### Flags
 
@@ -241,6 +247,9 @@ ipgaze-cli --format json
 
 # Country only
 ipgaze-cli --field country
+
+# Check TCP port reachability from the server to your IP address
+ipgaze-cli port-check 443
 
 # Use custom server
 ipgaze-cli --server https://ip.example.com

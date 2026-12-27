@@ -6,7 +6,7 @@ ipgaze exposes several standard protocol surfaces that allow integration with ex
 
 ## echoip-Compatible API
 
-ipgaze implements the documented lookup routes and response formats used by echoip-compatible services such as `ifconfig.co`. The [IDEA.md product scope](https://github.com/apimgr/ipgaze/blob/main/IDEA.md#product-scope--non-goals) lists the supported subset and the unsupported `/port/{port}` alias; port checks remain available through the versioned API.
+ipgaze implements the documented lookup routes and response formats used by echoip-compatible services such as `ifconfig.co`. The `/port/{port}` path is a browser page for checking whether a TCP port is reachable from the server; it is not an echoip-compatible response alias. API clients use the versioned route `/api/v1/port/{port}`.
 
 **Compatible routes:**
 
@@ -25,7 +25,7 @@ ipgaze implements the documented lookup routes and response formats used by echo
 | `GET /asn` | ASN number |
 | `GET /asn-org` | ASN organization name |
 | `GET /coordinates` | Latitude and longitude |
-| `GET /port/{port}` | Not supported; use `/api/v1/port/{port}` |
+| `GET /port/{port}` | Browser page showing whether the port is reachable from the server; not an echoip compatibility alias |
 
 The documented `?ip={address}` selector is accepted on lookup routes except
 port checks. Explicit-address lookups are also available at `/{ip}` and

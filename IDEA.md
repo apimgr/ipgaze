@@ -49,7 +49,7 @@ repository:        https://github.com/apimgr/ipgaze
   | `GET /{ip}` | Implemented by frontend | Supplied-address lookup is handled by the frontend's lowest-priority vanity lookup route. |
   | `GET /{ip}/json` | Implemented | Echoip-compatible supplied-address JSON. |
   | `GET /{ip}/{field}` | Implemented | Supported lookup fields return plain text. |
-  | `GET /port/{port}` | Not supported | Port checks are available at `/api/{api_version}/port/{port}`. |
+  | `GET /port/{port}` | Implemented | Browser result page for the public TCP reachability check. |
   | `GET /coordinates` | Implemented | Caller coordinates. |
   The documented `?ip={address}` selector is accepted on lookup routes except
   port checks; explicit-address lookups are also available at `/{ip}` and
@@ -84,7 +84,7 @@ repository:        https://github.com/apimgr/ipgaze
 - GraphQL endpoint for flexible queries
 - OpenAPI/Swagger interactive documentation
 - MCP tools for public IP and GeoIP lookups; visitors can issue owner tokens and separate linked tokens for MCP clients. Public REST lookups remain available without a token.
-- CLI client (`ipgaze-cli`) for querying ipgaze-compatible servers with token-based access
+- CLI client (`ipgaze-cli`) for public and explicit-address lookups, TCP port reachability checks, and token-based protected operations
 - Optional onion and I2P addresses for reaching the service through privacy networks
 - About, privacy, terms, contact, DPO, and security information pages
 - Public abuse, DMCA, privacy, and security reporting, including private status tracking and researcher acknowledgments; privacy submissions use the configured DPO email with general-role webhook delivery, and webhook notifications use HTTPS and contain summaries without submission content
@@ -294,8 +294,10 @@ are never masked by country-based content restrictions.
 
 ### Page routes
 
-IPGaze defines no additional page views or form actions. Shared contact and
+IPGaze provides a public port-check form and result page. Shared contact and
 report pages and actions are inventoried in the template specification.
 
 | Path | Method | Page or action | Auth | Purpose | Form fields | Paired API route |
 |------|--------|---------------|------|---------|-------------|------------------|
+| `/port` | GET | Port check form | None | Accept a port number and display the check result without JavaScript. | `port` (query, integer 1–65535) | `GET /api/v1/port/{port}` |
+| `/port/{port}` | GET | Port check result | None | Show the TCP reachability result for the requested port and caller address. | N/A | `GET /api/v1/port/{port}` |

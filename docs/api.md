@@ -288,6 +288,8 @@ core flows work without JavaScript.
 | Page | Purpose |
 |------|---------|
 | `GET /` | Look up the visitor's address and show the lookup interface |
+| `GET /port` | Enter a TCP port number to check reachability from the server; the form works without JavaScript |
+| `GET /port/{port}` | Show the reachability result for a TCP port; the page calls the same check as `GET /api/v1/port/{port}` |
 | `GET /server` | Redirect to the server About page |
 | `GET /server/about` | Application and service information |
 | `GET /server/help` | Usage help |

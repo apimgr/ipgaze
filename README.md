@@ -289,6 +289,10 @@ chmod +x ipgaze-cli
 sudo mv ipgaze-cli /usr/local/bin/
 ```
 
+The default release CLI is statically linked and supports the TUI. Separate
+`ipgaze-cli-gui-*` artifacts are optional desktop builds; they are dynamically
+linked, and Linux builds require the loader used by their toolchain.
+
 ### Usage
 
 ```bash
@@ -303,6 +307,9 @@ ipgaze-cli --format json
 
 # One field only
 ipgaze-cli --field country
+
+# Check whether the server can reach a TCP port at your IP address
+ipgaze-cli port-check 443
 
 # Point at a specific server
 ipgaze-cli --server https://YOUR_SERVER
