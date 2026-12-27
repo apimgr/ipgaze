@@ -43,7 +43,7 @@
 - `make test` is local development verification, not a substitute for provider-specific CI security jobs.
 - Never copy/symlink local debug binaries into system paths; run validation inside the specified disposable container/test flow.
 
-<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
 
 ---
 For complete details, see AI.md PART 25

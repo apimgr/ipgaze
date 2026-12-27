@@ -44,7 +44,7 @@
 ## QUICK REFERENCE
 - Preserve last-good data, use bounded operations, and ensure failures do not leak credentials or user data.
 
-<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
 
 ---
 For complete details, see AI.md PART 9, PART 10, PART 11, and PART 31

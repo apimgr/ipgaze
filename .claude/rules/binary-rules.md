@@ -12,6 +12,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Build statically with `CGO_ENABLED=0`; embed required assets in the binary.
+- Keep any optional GUI client build as a separate artifact that may depend on the system loader; it is never one of the required static binaries.
 - Preserve the exact CLI names, flags, exit codes, NO_COLOR behavior, and output rules.
 - Keep `--debug` available on every binary; startup banners follow the current responsive row contract, including effective identity, one HTTP `listening on` row, and the first-start token placement.
 - In the client, map GUI auto-detection to TUI only when GUI support is absent and a usable interactive terminal exists; otherwise use headless behavior. A headless run without a command prints usage and exits `2`; a command still runs as CLI.
@@ -33,7 +34,7 @@
 ## QUICK REFERENCE
 - Build and test in the declared toolchain; keep CLI flags, output, and exit behavior aligned with the specification.
 
-<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
 
 ---
 For complete details, see AI.md PART 7, PART 8, and PART 32

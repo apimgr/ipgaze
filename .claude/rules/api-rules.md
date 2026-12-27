@@ -13,6 +13,9 @@
 
 ## CRITICAL - ALWAYS DO
 - Keep route registration, methoded route inventory, OpenAPI, GraphQL, MCP/llms exclusions, page registry, docs, and tests synchronized; use the route drift/parity tests.
+- Record every project-defined public read's GraphQL field in IDEA.md, derived from its unique OpenAPI `operationId` by the PART 14 mapping; use only the documented exclusion reasons when no field applies.
+- Keep the IDEA.md page/action inventory project-only with the required `Path`, `Method`, `Page or action`, `Auth`, `Purpose`, `Form fields`, and `Paired API route` columns; template routes stay in AI.md.
+- Mark conditional OpenAPI operations with `x-mounted-when`, and exclude false conditions and `x-listed: false` operations from the served public document.
 - Use `/api/{api_version}` for canonical APIs; plural resource collections, lowercase hyphenated paths, no trailing slash, and explicit methods in inventories. GET supports bodyless, state-free HEAD except WebSocket upgrades; test matching status/headers and no state change.
 - Keep REST, OpenAPI, and GraphQL aligned: GraphQL exposes only eligible public reads, never mutations or private/token-gated/internal/binary/personalized/stateful/document/redirect routes; generated snapshots are reviewed and updated only for intentional API changes.
 - Derive each GraphQL public read field from its unique OpenAPI `operationId`, path/query arguments and response schema; use the single `health` field with ordered `{name,status,message}` and `{name,value}` lists for dynamic health maps, and never expose arbitrary JSON scalars.
@@ -51,7 +54,7 @@
 - Make TLS and certificate failures explicit and safe; never log or return secret values.
 - Keep metrics INTERNAL, token-protected per service by default, and out of health feature output and public API descriptions; only allow unauthenticated scraping on a firewalled internal network.
 
-<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
 
 ---
 For complete details, see AI.md PART 13, PART 14, and PART 15

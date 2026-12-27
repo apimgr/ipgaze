@@ -43,7 +43,7 @@
 ## QUICK REFERENCE
 - Use only documented canonical keys and precedence; preserve each setting in its supplying file and keep credentials in `secrets.yml`.
 
-<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
 
 ---
 For complete details, see AI.md PART 5, PART 6, and PART 12

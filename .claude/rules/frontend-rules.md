@@ -32,11 +32,13 @@
 - The theme enhancement must detect the server's consent-required redirect before changing the current page's theme class.
 - Verify both themes, keyboard use, mobile layout, and contrast requirements.
 - Keep light, dark, and automatic theme behavior aligned with shared tokens; preserve responsive layouts, semantic landmarks, accessible names, focus behavior, and reduced-motion expectations.
+- Keep shared `-sm` interactive controls at the 44 px `md` touch target below the `md` viewport breakpoint; use `--size-sm` from `md` upward. Components inside cards use container queries.
 - Keep boot recovery inside the existing `<main>` so the shared skip links, header, navigation, banner dock, footer, and other shell partials remain intact.
 - Version offline-string caches with the service-worker build and delete older app caches during activation.
 - Keep install instructions and the supported install control in the dedicated Help `#install` card; show the button only when installation is supported.
 - Keep offline behavior accurate: cached public pages may be shown offline, but an online network failure must identify an unavailable site, not claim offline status.
-- Follow the exact template, navigation, header, partial, and footer contracts and the per-page requirements in PART 16; use its specified components and required checks.
+- Follow the exact template, navigation, header, partial, and footer contracts and the per-page requirements in PART 16; body scripts are last, with `app.js` first and then only the page's requested scoped scripts.
+- Keep the client watchdog limited to its boot timer, one service-worker/cache recovery attempt, and translated recovery panel.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -55,7 +57,7 @@
 ## QUICK REFERENCE
 - Keep complete functionality without JavaScript, preserve accessibility, use the exact shared template contracts, and report online failures accurately.
 
-<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
 
 ---
 For complete details, see AI.md PART 16

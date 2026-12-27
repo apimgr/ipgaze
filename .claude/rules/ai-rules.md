@@ -13,6 +13,8 @@
 - On first session, refresh every mapped `.claude/rules/*.md` file when the directory is missing or outdated; use the PART-to-file table in AI.md PART 0.
 - At session start, follow the full initialization sequence in PART 0, including loader, memory, and task-file checks; do not fabricate project memory.
 - Treat SPEC.md as the only project-level override, AI.md as the implementation authority, and IDEA.md as product scope.
+- If a requirement is clear but seems suboptimal, follow it and flag the concern; if it remains ambiguous or contradictory after reading the owning PART and IDEA.md/SPEC.md, stop the affected work and ask rather than inventing an interpretation.
+- Keep README API paths relative; runnable URL examples use `https://YOUR_SERVER`, never `{official_site}`.
 - Read each relevant AI.md PART before implementation and follow its cross-references.
 - Before editing a topic, list its names, synonyms, files, paths, numbers, limits, and rule words; search code, tests, docs, config, i18n, templates, examples, directory trees, CI, Makefiles, instructions, IDEA.md, TODO.AI.md, and `.claude/rules/`; read and classify every hit, update every applicable statement, then search again and account for each remaining hit. Verify each claim against its owner, including type, ownership, ordering, transaction boundaries, and crash behavior between dependent steps.
 - Keep IDEA.md focused on product scope and update it when product behavior changes.
@@ -36,7 +38,7 @@
 - Before work: fingerprint the specs and task files, read the complete relevant PART and its references, make a spec-first change, and verify observable behavior. Finish each cross-reference before returning to the prior section; run the applicable PART checkpoint before advancing.
 - When AI.md is large, locate PART boundaries and read the complete relevant PART sequentially in bounded slices; resume at the prior position after references.
 
-<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
 
 ---
 For complete details, see AI.md PART 0, 1
