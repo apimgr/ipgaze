@@ -141,7 +141,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 - Service availability
 
 **Trusted inputs:**
-- GeoIP data from the selected provider
+- None before validation; GeoIP data from the selected provider is treated as untrusted until it passes the source-specific database validation in AI.md PART 19
 
 **Untrusted inputs:**
 - All inbound HTTP requests: IP headers, query parameters, request body, user-agent string

@@ -88,3 +88,19 @@ The declaration/cross-package reference inventory was run over production Go sou
 - [x] `src/server/{http,mcp,tor_control,middleware_blocklist,middleware_form_submission}.go` request trace: global `BodyLimitMiddleware` wraps all router requests, endpoint handlers add smaller limits where needed, MCP restores body bytes after header/scope parsing, Tor JSON rejects unknown/trailing input and requires confirmation for mutations, blocklist inspection restores the body before downstream handlers, and form dedupe stores/replays the downstream response. Browser report bodies are bounded; malformed reports intentionally return 204 per PART 11, and only sanitized fields/aggregates are logged. Auth and route scope checks precede MCP dispatch.
 - [x] `src/client/{main,server_resolution,setup,api,updater,tui_runner}.go` input/output trace: CLI flags override documented env/config chains; server URLs and tokens are validated before network use, token files check permissions, interactive answers flow through the setup validators, API path segments are escaped and responses are capped at 1 MiB, and updater downloads use project temp, verify SHA-256 before atomic replacement, then re-exec. Debug output contains config/server/positional args and no token flag value. Environment references are documented in README/configuration/CLI docs.
 - [x] Confirm remaining exported declaration candidates against actual callers, interface and serialized-data contracts, platform build-tag implementations, and Part 32 APIs; no other visibility change indicated.
+
+## Current Audit Findings (2026-12-27)
+
+### Pass 2: Code Quality
+- [ ] `src/db/security_report_adoption.go`: legacy adoption used `SELECT *`, contrary to the explicit-column rule; replaced with an allowlisted projection and driver-specific column inspection. Awaiting primary-session validation and commit.
+- [ ] `src/server/ratelimit.go`: database cleanup errors were silently discarded; now logged. Awaiting primary-session validation and commit.
+
+### Pass 4: Documentation
+- [ ] `LICENSE.md`: required source/binary/attribution section structure and GPL-3.0-or-later binary text were absent; added the three sections, the release-tag/source-archive links, and the verbatim SPDX GPL-3.0 text. Awaiting primary-session validation and commit.
+- [ ] `LICENSE.md`: vendored GraphiQL, React and ReactDOM were missing from the third-party attribution inventory; added their pinned versions, licenses and copyright holders. Awaiting primary-session validation and commit.
+- [ ] `src/server/static/vendor/VENDOR.md`: required vendor manifest was absent; added rows with the library, version, license and loading page. Awaiting primary-session validation and commit.
+
+### Pass 5: Spec Compliance
+- [ ] `IDEA.md`: GeoIP provider data was called trusted despite Part 19 requiring source-specific validation; clarified the trust boundary. Awaiting primary-session validation and commit.
+- [ ] `src/server/handler/health.go`: empty health version defaulted to `dev`, while Part 13 requires `devel` when no release or commit identity is available; updated the fallback and its regression test. Awaiting primary-session validation and commit.
+- [ ] `src/server/static/js/docs-graphql.js` and GraphQL template/locales: generated fallback aria-label was hardcoded English, contrary to Part 30 translation requirements; wired the localized label through the page and all shipped locales. Awaiting primary-session validation and commit.
