@@ -51,5 +51,7 @@
 - Make TLS and certificate failures explicit and safe; never log or return secret values.
 - Keep metrics INTERNAL, token-protected per service by default, and out of health feature output and public API descriptions; only allow unauthenticated scraping on a firewalled internal network.
 
+<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+
 ---
 For complete details, see AI.md PART 13, PART 14, and PART 15

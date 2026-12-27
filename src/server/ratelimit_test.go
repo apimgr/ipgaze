@@ -762,3 +762,32 @@ func TestGetClientIP(t *testing.T) {
 		})
 	}
 }
+
+func TestRateLimitMiddlewareUsesDistinctFullIPv6Addresses(t *testing.T) {
+	cfg := DefaultRateLimitConfig()
+	cfg.Read = RateLimitBucket{Limit: 1, Window: time.Minute, Burst: 1}
+	cfg.Global = RateLimitBucket{Limit: 10, Window: time.Minute, Burst: 10}
+	limiter := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
+	defer limiter.Stop()
+	handler := RateLimitMiddleware(limiter)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	request := func(remoteAddr string) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/ip", nil)
+		req.RemoteAddr = remoteAddr
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if got := request("[2001:db8::1]:1234"); got != http.StatusNoContent {
+		t.Fatalf("first request from 2001:db8::1 = %d, want 204", got)
+	}
+	if got := request("[2001:db8::1]:5678"); got != http.StatusTooManyRequests {
+		t.Fatalf("second request from 2001:db8::1 = %d, want 429", got)
+	}
+	if got := request("[2001:db8::2]:1234"); got != http.StatusNoContent {
+		t.Fatalf("first request from 2001:db8::2 = %d, want 204; IPv6 addresses must have separate buckets", got)
+	}
+}

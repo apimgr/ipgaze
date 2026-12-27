@@ -142,6 +142,27 @@ func TestBlocklistMiddlewareBlockedIP(t *testing.T) {
 	}
 }
 
+func TestBlocklistMiddlewareUnmapsIPv4MappedRemoteAddress(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "test.txt"), []byte("192.0.2.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lookup := &blocklist.Lookup{}
+	if err := lookup.LoadDir(dir); err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+	handler := BlocklistMiddleware(lookup, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "[::ffff:192.0.2.1]:1234"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("mapped IPv4 block response = %d, want 403", rec.Code)
+	}
+}
+
 func TestBlocklistMiddlewareUsesSubmittedDomainTargetsAndRestoresBody(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "domains.txt"), []byte("blocked.example\nxn--mnich-kva.example\n"), 0o600); err != nil {

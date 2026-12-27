@@ -55,5 +55,7 @@
 ## QUICK REFERENCE
 - Keep complete functionality without JavaScript, preserve accessibility, use the exact shared template contracts, and report online failures accurately.
 
+<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+
 ---
 For complete details, see AI.md PART 16

@@ -14,6 +14,8 @@
 - Use project variables and the frozen internal name for stable on-disk paths.
 - Keep source under `src/`, deployment files under `docker/`, and user docs under `docs/`; runtime config uses `server.d/` drop-ins.
 - Follow OS-specific path and privilege-mode rules; resolve and cache paths once at startup.
+- Before using a filesystem path, check its type and the opened handle when another process could swap it. Missing paths are created with parents; wrong types are errors and are never replaced, except a regular file in place of a directory under the app's own tree.
+- App-owned symlinks are resolved once and used through their targets; recursive repairs never follow nested links or replace links.
 - Keep IDEA.md in its required three-section structure: Project description, Project variables, and Business logic; describe only the product's WHAT there.
 - Preserve the MIT license and include all required embedded-library license notices.
 - Record third-party content provenance, license terms, modifications, retrieval date, and attribution before embedding; record owner-directed original content in IDEA.md and mark its records `source: "original"`.
@@ -22,6 +24,7 @@
 - Keep root `CLAUDE.md` and `AGENTS.md` byte-identical loaders; each is at most 150 lines and 16 KiB, and each loader carries the whole-topic inventory requirement.
 - Keep all 13 `.claude/rules/` summaries current with AI.md; each stays within 200 lines and includes its mapped PART reference and required NEVER/ALWAYS sections.
 - Keep the project's fixed directory and package ownership aligned with PART 3, including `src/svcmgr/`; required nested client command paths remain valid while root `cmd/`, `internal/`, and `pkg/` remain prohibited.
+- Keep filesystem object-type, symlink, permissions, and PID rules aligned with AI.md PART 9's "Files, Directories, Links and Sockets" section.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -39,6 +42,8 @@
 ## QUICK REFERENCE
 - Use stable project variables and keep source, deployment, documentation, and runtime data in their prescribed locations.
 - Use uppercase Markdown names for project-level files; use lowercase snake_case names for `docs/` pages and files under `.claude/`.
+
+<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
 
 ---
 For complete details, see AI.md PART 2, PART 3, and PART 4

@@ -42,5 +42,7 @@
 - Keep service supervisor PID files distinct from the application's PID file.
 - Service disable preserves data; uninstall is destructive and requires an explicit confirmation.
 
+<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+
 ---
 For complete details, see AI.md PART 23 and PART 24

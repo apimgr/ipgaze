@@ -36,5 +36,7 @@
 - Before work: fingerprint the specs and task files, read the complete relevant PART and its references, make a spec-first change, and verify observable behavior. Finish each cross-reference before returning to the prior section; run the applicable PART checkpoint before advancing.
 - When AI.md is large, locate PART boundaries and read the complete relevant PART sequentially in bounded slices; resume at the prior position after references.
 
+<!-- Refreshed against AI.md revision 9b6e6fd0fc7b (2026-12-27). -->
+
 ---
 For complete details, see AI.md PART 0, 1
