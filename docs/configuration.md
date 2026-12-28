@@ -1280,6 +1280,8 @@ schedule refreshes.
 | `log.security.type` | `fail2ban` | Security log format |
 | `log.debug.enabled` | `false` | Debug log has an enabled flag since it's for troubleshooting only |
 | `log.debug.type` | `text` | Debug log format |
+| `log.protocol.smtp.delivery.file` | `maillog` | Conventional SMTP delivery outcome log filename inside `log.dir` |
+| `log.protocol.smtp.delivery.type` | `text` | SMTP delivery log format: `text` or `json` |
 | `log.syslog.enabled` | `false` | requires a valid address when enabled |
 | `log.syslog.forward_debug` | `false` | true also forwards the debug stream to this sink only |
 | `log.syslog.address` | `""` | Syslog target `host:port` or Unix socket path; empty = no syslog |
@@ -1295,6 +1297,11 @@ schedule refreshes.
 | `log.audit.group` | `""` | System mode: an existing group that may read the audit log; empty = none |
 | `log.audit.include_user_agent` | `true` | Add the User-Agent to audit entries |
 | `log.include_debug` | `false` | Include debug lines in every enabled remote log sink; `log.syslog.forward_debug` and `metrics.loki.debug` can enable one sink independently |
+
+The SMTP delivery stream records redacted connection-test and delivery
+outcomes, recipient counts, and static failure stages. It never records
+addresses, message content, destination hosts, credentials, or raw SMTP error
+text. It uses the same rotation and retention settings as the other log files.
 
 #### `metrics.*`: Metrics and Loki
 
