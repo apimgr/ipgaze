@@ -563,7 +563,7 @@ i2p:
   enabled: false
   expose: false               # Publish the .b32.i2p address in autodiscover
   binary: ""                   # Empty means auto-detect i2pd
-  sam_address: "127.0.0.1:7656" # External SAMv3 bridge fallback
+  sam_address: ""                # Set an address to opt in to an external SAMv3 bridge
   virtual_port: 80
   inbound_length: 3
   outbound_length: 3

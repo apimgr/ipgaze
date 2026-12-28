@@ -123,7 +123,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 |--------------------|---------------|----------------------------------|
 | GeoIP data publisher and delivery network | Supplies public lookup data; downloaded data is validated before use | IP lookup remains available without GeoIP fields while data is unavailable |
 | Client-IP forwarding metadata | Untrusted unless supplied by a configured trusted proxy | Untrusted forwarding values do not replace the caller address |
-| Tor and I2P networks | Optional external access networks | The service remains available at its regular address if an overlay is unavailable |
+| Tor and I2P networks | Optional external access networks; I2P manages `i2pd` when available and uses an external SAM bridge only when the operator explicitly configures `i2p.sam_address` | The service remains available at its regular address if an overlay is unavailable; an unset I2P SAM address does not contact an external router |
 | Threat intelligence publishers | External sources for VPN, proxy, Tor, and abuse indicators | Previously available protection data remains in use when an update fails |
 | Monosans proxy-list | Supplies the public HTTP proxy IP list used for local proxy detection; only the list URL is requested, and no visitor address is sent. Policy: https://github.com/monosans/proxy-list/blob/main/LICENSE | Previously available proxy data remains in use when an update fails |
 | GitHub Releases API | Supplies release metadata for software update checks; the server sends the repository and release query, not visitor data. Policy: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service | Update checks report no update when the source is unavailable |

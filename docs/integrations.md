@@ -253,7 +253,8 @@ When enabled, IPGaze starts overlay setup in the background so it does not
 delay the HTTP listener. Health reports `starting`, `healthy`, or
 `unavailable`; provider failures do not stop or restart the clearnet server.
 IPGaze manages a dedicated `i2pd` process when the binary is
-available, or connects to an existing SAMv3 bridge at `127.0.0.1:7656`.
+available. Without `i2pd`, it connects only to an external SAMv3 bridge
+explicitly configured with `i2p.sam_address`; the default is empty.
 The resulting `.b32.i2p` address is shown in the server information page when
 the destination is ready. I2P is used for inbound eepsite hosting only.
 Requests on the I2P listener share a dedicated global rate-limit bucket. The
