@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/apimgr/ipgaze/src/common/httputil"
@@ -128,13 +129,129 @@ func (h *PagesHandler) renderNegotiated(w http.ResponseWriter, r *http.Request, 
 	// Only stable, anonymous information pages are eligible for the service
 	// worker's offline navigation cache. Pages carrying visitor lookups,
 	// preferences, tokens, submissions, or one-time security IDs stay online-only.
+	var variant string
+	eligible := false
 	switch page {
 	case "about.tmpl", "help.tmpl", "help_mcp.tmpl", "terms.tmpl", "security_policy.tmpl":
+		variant, eligible = offlineVariant(data)
+		eligible = eligible && !hasPrivateOfflineCookie(r)
+	}
+	if eligible {
+		buf := newBufferedResponseWriter()
+		if err := h.Render(buf, r, page, data); err != nil {
+			log.Printf("page render failed: status=%d method=%s path=%s err=%v", http.StatusInternalServerError, r.Method, r.URL.Path, err)
+			writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), false, h.assetStamp())
+			return
+		}
+		for key, values := range buf.headers {
+			w.Header().Del(key)
+			for _, value := range values {
+				w.Header().Add(key, value)
+			}
+		}
 		w.Header().Set("X-Offline-Cache", "public")
+		w.Header().Set("X-Offline-Variant", variant)
+		addResponseVary(w.Header(), "Cookie", "Accept-Language")
+		if buf.status != 0 && buf.status != http.StatusOK {
+			w.WriteHeader(buf.status)
+		}
+		_, _ = w.Write(buf.body.Bytes())
+		return
 	}
 	if err := h.Render(w, r, page, data); err != nil {
 		log.Printf("page render failed: status=%d method=%s path=%s err=%v", http.StatusInternalServerError, r.Method, r.URL.Path, err)
 		writeHandlerFallback(w, r, http.StatusInternalServerError, i18n.T(r.Context(), "errors.server_error"), false, h.assetStamp())
+	}
+}
+
+// offlineVariant returns only the rendering inputs that distinguish an
+// eligible public page. It never includes a cookie value or visitor identity.
+func offlineVariant(data interface{}) (string, bool) {
+	page, ok := findPageData(reflect.ValueOf(data), 0)
+	if !ok {
+		return "", false
+	}
+	if page.Theme != "dark" && page.Theme != "light" && page.Theme != "auto" {
+		return "", false
+	}
+	if page.Lang == "" {
+		return "", false
+	}
+	consent := "essential"
+	if page.ShowConsentBanner {
+		consent = "pending"
+	} else if page.CCPAOptedOut {
+		consent = "optout"
+	} else if page.AnalyticsEnabled {
+		consent = "analytics"
+	}
+	return page.Theme + "." + page.Lang + "." + consent, true
+}
+
+// findPageData reads PageData directly or through an embedded template data
+// struct without depending on each page's anonymous wrapper type.
+func findPageData(value reflect.Value, depth int) (PageData, bool) {
+	if depth > 4 || !value.IsValid() {
+		return PageData{}, false
+	}
+	for value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return PageData{}, false
+		}
+		value = value.Elem()
+	}
+	if value.Type() == reflect.TypeOf(PageData{}) {
+		return value.Interface().(PageData), true
+	}
+	if value.Kind() != reflect.Struct {
+		return PageData{}, false
+	}
+	for i := 0; i < value.NumField(); i++ {
+		field := value.Field(i)
+		if value.Type().Field(i).Anonymous || value.Type().Field(i).Name == "PageData" {
+			if page, ok := findPageData(field, depth+1); ok {
+				return page, true
+			}
+		}
+	}
+	return PageData{}, false
+}
+
+// hasPrivateOfflineCookie excludes owner credentials and session state from
+// the offline cache, even when the requested page is otherwise public.
+func hasPrivateOfflineCookie(r *http.Request) bool {
+	const buildStampCookie = "ipgaze_build"
+	for _, cookie := range r.Cookies() {
+		name := strings.ToLower(cookie.Name)
+		switch name {
+		case "theme", "lang", "cookie_consent", "ccpa_opt_out", "csrf_token", buildStampCookie:
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// addResponseVary appends response dimensions without dropping an existing
+// Vary value supplied by another middleware.
+func addResponseVary(header http.Header, names ...string) {
+	for _, name := range names {
+		found := false
+		for _, value := range header.Values("Vary") {
+			for _, existing := range strings.Split(value, ",") {
+				if strings.EqualFold(strings.TrimSpace(existing), name) {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			header.Add("Vary", name)
+		}
 	}
 }
 

@@ -2,6 +2,31 @@ schema {
   query: Query
 }
 
+type Autodiscover {
+  api: AutodiscoverApi!
+  cliMinVersion: String
+  cliVersions: [AutodiscoverCliVersionsEntry]!
+  i2p: String
+  name: String!
+  onion: String
+  urls: [String]!
+  version: String!
+}
+
+type AutodiscoverApi {
+  currentVersion: String
+}
+
+type AutodiscoverCliVersionsEntry {
+  key: String!
+  value: AutodiscoverCliVersionsValue
+}
+
+type AutodiscoverCliVersionsValue {
+  sha256: String
+  version: String
+}
+
 """Build metadata for the running binary"""
 type BuildInfo {
 """Source commit the binary was built from"""
@@ -13,43 +38,6 @@ type BuildInfo {
 type CacheInfo {
 """Whether in-process rate-limit counters are active"""
   fallback: Boolean
-}
-
-"""Individual subsystem health results"""
-type ChecksInfo {
-"""Cache check result"""
-  cache: String
-"""Database check result"""
-  database: String
-"""Disk check result"""
-  disk: String
-"""I2P subsystem check result"""
-  i2p: String
-"""Scheduler check result"""
-  scheduler: String
-"""Tor subsystem check result"""
-  tor: String
-}
-
-type ContactCaptcha {
-  challengeId: String
-  provider: String!
-  question: String
-  siteKey: String
-}
-
-type ContactField {
-  maxLength: Int
-  name: String!
-  required: Boolean!
-  type: String!
-}
-
-type ContactForm {
-  abuseEmail: String!
-  captcha: ContactCaptcha!
-  fields: [ContactField!]!
-  securityUrl: String!
 }
 
 """Optional feature availability"""
@@ -64,12 +52,21 @@ type FeaturesInfo {
   tor: TorInfo
 }
 
+type HealthCheckEntry {
+"""Health check message"""
+  message: String!
+"""Health check key"""
+  name: String!
+"""Health check status"""
+  status: String!
+}
+
 """Server health record, mirroring the REST health endpoint field for field"""
 type HealthResponse {
 """Build metadata"""
   build: BuildInfo
 """Individual subsystem health results"""
-  checks: ChecksInfo
+  checks: [HealthCheckEntry!]!
 """Database locality"""
   dbLocality: String
 """Database engine family"""
@@ -91,7 +88,7 @@ type HealthResponse {
 """Reasons a restart is pending"""
   restartReason: [String]
 """Aggregate request counters"""
-  stats: StatsInfo
+  stats: [HealthStatEntry!]!
 """Overall status: healthy, degraded, restart_required, unhealthy, maintenance or shutting_down"""
   status: String
 """Time this health record was produced, in RFC 3339 format"""
@@ -100,6 +97,13 @@ type HealthResponse {
   uptime: String
 """Application version"""
   version: String
+}
+
+type HealthStatEntry {
+"""Request statistic key"""
+  name: String!
+"""Request statistic value"""
+  value: Int64!
 }
 
 """I2P eepsite status"""
@@ -160,6 +164,9 @@ type IPResponse {
   zipCode: String
 }
 
+"""Signed 64-bit integer serialized as a JSON number"""
+scalar Int64
+
 type MaintenanceInfo {
   message: String
   reason: String
@@ -172,7 +179,7 @@ type PortResponse {
 """IP address the check was made against"""
   ip: String
 """Port number"""
-  port: Int
+  port: UInt64
 """Whether the port is reachable"""
   reachable: Boolean
 }
@@ -188,18 +195,54 @@ type ProjectInfo {
 }
 
 type Query {
-"""Validate the caller's operator Bearer token without returning it"""
-  authCheck: String
-"""Check whether a port is reachable on your IP address"""
-  checkPort(port: Int!): PortResponse
-"""Get the request-specific public contact form definition"""
-  contactForm: ContactForm
+"""Return public service and CLI discovery metadata"""
+  autodiscover: Autodiscover
 """Get the full server health record"""
   health: HealthResponse
+"""Return public information about this server"""
+  v1About: V1About
+"""Return the caller's autonomous system number"""
+  v1Asn: V1Asn
+"""Return the caller's autonomous system organization"""
+  v1AsnOrg: V1AsnOrg
+"""Return the caller's city name"""
+  v1City: V1City
+"""Return the caller's coordinates"""
+  v1Coordinates: V1Coordinates
+"""Return the caller's country name"""
+  v1Country: V1Country
+"""Return the caller's ISO country code"""
+  v1CountryIso: V1CountryIso
+"""Return data protection officer contact details"""
+  v1Dpo: V1Dpo
+"""Return API usage help and public page links"""
+  v1Help: V1Help
+"""Return Model Context Protocol connection metadata"""
+  v1HelpMcp: V1HelpMcp
+"""Return the localized homepage data model"""
+  v1Homepage: V1Homepage
+"""Return API version and service discovery metadata"""
+  v1Info: V1Info
+"""Return the caller's IP address"""
+  v1Ip: V1IPResponse
 """Look up a specific IP address"""
-  lookupIP(ip: String!): IPResponse
-"""Get your IP address with GeoIP information"""
-  myIP: IPResponse
+  v1IpLookup(ip: String!): IPResponse
+"""Return the caller's IP and available GeoIP fields as JSON"""
+  v1Json(ip: String): V1Json
+"""Check whether a port is reachable on your IP address"""
+  v1PortCheck(port: Int!): PortResponse
+"""Return the public privacy and tracking configuration"""
+  v1Privacy: V1Privacy
+"""Return the public security contact channels"""
+  v1Security: V1Security
+"""Return the public vulnerability disclosure policy"""
+  v1SecurityPolicy: V1SecurityPolicy
+"""Return public security researcher acknowledgments"""
+  v1SecurityThanks: V1SecurityThanks
+"""Return the public terms of service"""
+  v1Terms: V1Terms
+"""Return server version metadata"""
+  v1Version: V1Version
 }
 
 type SelfHealingInfo {
@@ -208,16 +251,6 @@ type SelfHealingInfo {
   exhausted: Boolean
   lastAttempt: String
   nextAttempt: String
-}
-
-"""Aggregate request counters"""
-type StatsInfo {
-"""Currently active connections"""
-  activeConnections: Int
-"""Requests served in the last 24 hours"""
-  requests24h: Int
-"""Requests served since start"""
-  requestsTotal: Int
 }
 
 """Tor hidden service status"""
@@ -232,6 +265,9 @@ type TorInfo {
   status: String
 }
 
+"""Unsigned 64-bit integer serialized as a JSON number"""
+scalar UInt64
+
 """Parsed user agent information"""
 type UserAgent {
 """User agent product, for example curl or wget"""
@@ -240,4 +276,332 @@ type UserAgent {
   rawValue: String
 """User agent version"""
   version: String
+}
+
+type V1About {
+  buildDate: String
+  content: String!
+  description: String!
+  features: [String]!
+  format: String!
+  links: V1AboutLinks!
+  name: String!
+  tagline: String
+  title: String!
+  version: String!
+}
+
+type V1AboutLinks {
+  docs: String
+  repository: String
+  website: String
+}
+
+type V1Asn {
+  asn: String!
+}
+
+type V1AsnOrg {
+  asnOrg: String!
+}
+
+type V1City {
+  city: String!
+}
+
+type V1Coordinates {
+  coordinates: String!
+}
+
+type V1Country {
+  country: String!
+}
+
+type V1CountryIso {
+  countryIso: String!
+}
+
+type V1Dpo {
+  email: String!
+  name: String!
+  privacyUrl: String!
+}
+
+type V1Help {
+  content: String!
+  format: String!
+  pages: [V1HelpPagesItem]!
+  title: String!
+}
+
+type V1HelpMcp {
+  aliases: [String]!
+  auth: V1HelpMcpAuth!
+  enabled: Boolean!
+  project: String!
+  tools: [V1HelpMcpToolsItem]!
+  url: String!
+}
+
+type V1HelpMcpAuth {
+  scheme: String
+}
+
+type V1HelpMcpToolsItem {
+  description: String
+  name: String
+}
+
+type V1HelpPagesItem {
+  path: String
+  title: String
+}
+
+type V1Homepage {
+  actions: [V1HomepageActionsItem]!
+  badge: V1HomepageBadge
+  description: String!
+  leadComponent: String
+  sections: [V1HomepageSectionsItem]!
+  stats: [V1HomepageStatsItem]!
+  title: String!
+}
+
+type V1HomepageActionsItem {
+  id: String
+  label: String
+  primary: Boolean
+  url: String
+}
+
+type V1HomepageBadge {
+  label: String
+  status: String
+}
+
+type V1HomepageSectionsItem {
+  commands: [V1HomepageSectionsItemCommandsItem]
+  component: String
+  description: String
+  id: String
+  items: [V1HomepageSectionsItemItemsItem]
+  title: String
+}
+
+type V1HomepageSectionsItemCommandsItem {
+  command: String
+  id: String
+  lang: String
+}
+
+type V1HomepageSectionsItemItemsItem {
+  description: String
+  id: String
+  label: String
+  url: String
+}
+
+type V1HomepageStatsItem {
+  id: String
+  label: String
+  value: String
+}
+
+type V1IPResponse {
+  ip: String!
+}
+
+type V1Info {
+  api: V1InfoApi!
+  cliMinVersion: String
+  cliVersions: [V1InfoCliVersionsEntry]!
+  i2p: String
+  name: String!
+  onion: String
+  urls: [String]!
+  version: String!
+}
+
+type V1InfoApi {
+  currentVersion: String
+}
+
+type V1InfoCliVersionsEntry {
+  key: String!
+  value: V1InfoCliVersionsValue
+}
+
+type V1InfoCliVersionsValue {
+  sha256: String
+  version: String
+}
+
+type V1Json {
+  asn: String
+  asnOrg: String
+  city: String
+  country: String
+  countryEu: Boolean
+  countryIso: String
+  hostname: String
+  ip: String
+  ipDecimal: Int
+  isProxy: Boolean
+  isTor: Boolean
+  isTorHiddenService: Boolean
+  isVpn: Boolean
+  latitude: Float
+  longitude: Float
+  metroCode: Int
+  regionCode: String
+  regionName: String
+  timeZone: String
+  userAgent: V1JsonUserAgent
+  zipCode: String
+}
+
+type V1JsonUserAgent {
+  product: String
+  rawValue: String
+  version: String
+}
+
+type V1Privacy {
+  ccpa: V1PrivacyCcpa!
+  content: V1PrivacyContent!
+  cookies: V1PrivacyCookies!
+  data: V1PrivacyData!
+  extension: String
+  retention: V1PrivacyRetention!
+  summary: V1PrivacySummary!
+  thirdParty: V1PrivacyThirdParty!
+  tracking: V1PrivacyTracking!
+}
+
+type V1PrivacyCcpa {
+  applicable: Boolean
+  optOutUrl: String
+  userOptedOut: Boolean
+}
+
+type V1PrivacyContent {
+  consentMessage: String
+  dataUsage: String
+}
+
+type V1PrivacyCookies {
+  analytics: V1PrivacyCookiesAnalytics
+  essential: V1PrivacyCookiesEssential
+  preferences: V1PrivacyCookiesPreferences
+}
+
+type V1PrivacyCookiesAnalytics {
+  description: String
+  enabled: Boolean
+}
+
+type V1PrivacyCookiesEssential {
+  description: String
+  enabled: Boolean
+}
+
+type V1PrivacyCookiesPreferences {
+  description: String
+  enabled: Boolean
+}
+
+type V1PrivacyData {
+  sharing: [V1PrivacyDataSharingItem]
+  sold: Boolean
+  storedOnServer: Boolean
+}
+
+type V1PrivacyDataSharingItem {
+  condition: String
+  data: String
+  when: String
+}
+
+type V1PrivacyRetention {
+  deletionAvailable: Boolean
+  exportAvailable: Boolean
+  period: String
+}
+
+type V1PrivacySummary {
+  dataSold: Boolean
+  dataStoredOnServer: Boolean
+  userControl: Boolean
+}
+
+type V1PrivacyThirdParty {
+  services: [V1PrivacyThirdPartyServicesItem]
+}
+
+type V1PrivacyThirdPartyServicesItem {
+  dataSent: String
+  name: String
+  policyUrl: String
+  purpose: String
+}
+
+type V1PrivacyTracking {
+  enabled: Boolean
+  type: String
+  typeName: String
+}
+
+type V1Security {
+  abuseReportUrl: String
+  encryptionUrl: String
+  expires: String!
+  fingerprint: String
+  policyUrl: String!
+  reportFormUrl: String
+  reportUrl: String!
+  reportingChannels: [V1SecurityReportingChannelsItem]!
+  securityEmail: String
+  securityTxt: String!
+}
+
+type V1SecurityPolicy {
+  disclosureWindow: String!
+  inScope: [String]!
+  outOfScope: [String]!
+  policyMarkdown: String
+  safeHarbor: String!
+}
+
+type V1SecurityReportingChannelsItem {
+  type: String
+  url: String
+}
+
+type V1SecurityThanks {
+  entries: [V1SecurityThanksEntriesItem]!
+}
+
+type V1SecurityThanksEntriesItem {
+  credit: String
+  date: String
+  severity: String
+}
+
+type V1Terms {
+  content: String!
+  format: String!
+  lastUpdated: String!
+  sections: [V1TermsSectionsItem]!
+  title: String!
+}
+
+type V1TermsSectionsItem {
+  content: String
+  title: String
+}
+
+type V1Version {
+  commit: String!
+  date: String!
+  version: String!
 }

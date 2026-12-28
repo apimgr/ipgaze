@@ -430,6 +430,10 @@ func jsonRef(name string) map[string]MediaType {
 	}
 }
 
+func jsonSchema(schema *Schema) map[string]MediaType {
+	return map[string]MediaType{"application/json": {Schema: schema}}
+}
+
 func graphqlResponseContent() map[string]MediaType {
 	return map[string]MediaType{
 		"application/graphql-response+json": {Schema: &Schema{Ref: "#/components/schemas/GraphQLResponse"}},
@@ -441,6 +445,17 @@ func jsonObject() map[string]MediaType {
 	return map[string]MediaType{
 		"application/json": {Schema: &Schema{Type: "object"}},
 	}
+}
+
+func graphQLObject(properties map[string]Schema, required ...string) *Schema {
+	return &Schema{Type: "object", Properties: properties, Required: required}
+}
+
+func successResponseSchema(data *Schema) *Schema {
+	return graphQLObject(map[string]Schema{
+		"ok":   {Type: "boolean"},
+		"data": *data,
+	}, "ok", "data")
 }
 
 // textPlain returns response content for a plain text body.
@@ -558,6 +573,78 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		param(lang, "code", "query", "code_query", false, stringSchema()),
 		param(lang, "ipgaze_pref_widget", "query", "ipgaze_pref_widget_query", false, stringSchema()),
 	}
+	discoverySchema := graphQLObject(map[string]Schema{
+		"name": {Type: "string"}, "version": {Type: "string"},
+		"api":  {Type: "object", Properties: map[string]Schema{"current_version": {Type: "string"}}},
+		"urls": {Type: "array", Items: stringSchema()}, "onion": {Type: "string"}, "i2p": {Type: "string"},
+		"cli_versions":    {Type: "object", AdditionalProperties: graphQLObject(map[string]Schema{"version": {Type: "string"}, "sha256": {Type: "string"}})},
+		"cli_min_version": {Type: "string"},
+	}, "name", "version", "api", "urls", "cli_versions")
+	homepageSchema := graphQLObject(map[string]Schema{
+		"title": {Type: "string"}, "description": {Type: "string"}, "badge": *graphQLObject(map[string]Schema{"label": {Type: "string"}, "status": {Type: "string"}}),
+		"lead_component": {Type: "string"},
+		"actions":        {Type: "array", Items: graphQLObject(map[string]Schema{"id": {Type: "string"}, "label": {Type: "string"}, "url": {Type: "string"}, "primary": {Type: "boolean"}})},
+		"stats":          {Type: "array", Items: graphQLObject(map[string]Schema{"id": {Type: "string"}, "label": {Type: "string"}, "value": {Type: "string"}})},
+		"sections": {Type: "array", Items: graphQLObject(map[string]Schema{
+			"id": {Type: "string"}, "title": {Type: "string"}, "description": {Type: "string"}, "component": {Type: "string"},
+			"items":    {Type: "array", Items: graphQLObject(map[string]Schema{"id": {Type: "string"}, "label": {Type: "string"}, "url": {Type: "string"}, "description": {Type: "string"}})},
+			"commands": {Type: "array", Items: graphQLObject(map[string]Schema{"id": {Type: "string"}, "lang": {Type: "string"}, "command": {Type: "string"}})},
+		})},
+	}, "title", "description", "actions", "stats", "sections")
+	aboutSchema := graphQLObject(map[string]Schema{
+		"title": {Type: "string"}, "content": {Type: "string"}, "format": {Type: "string"}, "name": {Type: "string"},
+		"tagline": {Type: "string"}, "description": {Type: "string"}, "version": {Type: "string"}, "build_date": {Type: "string"},
+		"features": {Type: "array", Items: stringSchema()},
+		"links":    {Type: "object", Properties: map[string]Schema{"website": {Type: "string"}, "repository": {Type: "string"}, "docs": {Type: "string"}}},
+	}, "title", "content", "format", "name", "description", "version", "features", "links")
+	helpSchema := graphQLObject(map[string]Schema{
+		"title": {Type: "string"}, "content": {Type: "string"}, "format": {Type: "string"},
+		"pages": {Type: "array", Items: graphQLObject(map[string]Schema{"path": {Type: "string"}, "title": {Type: "string"}})},
+	}, "title", "content", "format", "pages")
+	helpMcpSchema := graphQLObject(map[string]Schema{
+		"enabled": {Type: "boolean"}, "url": {Type: "string"}, "aliases": {Type: "array", Items: stringSchema()},
+		"auth":    {Type: "object", Properties: map[string]Schema{"scheme": {Type: "string"}}},
+		"tools":   {Type: "array", Items: graphQLObject(map[string]Schema{"name": {Type: "string"}, "description": {Type: "string"}})},
+		"project": {Type: "string"},
+	}, "enabled", "url", "aliases", "auth", "tools", "project")
+	privacySchema := graphQLObject(map[string]Schema{
+		"extension": {Type: "string"},
+		"summary":   {Type: "object", Properties: map[string]Schema{"data_stored_on_server": {Type: "boolean"}, "data_sold": {Type: "boolean"}, "user_control": {Type: "boolean"}}},
+		"cookies": {Type: "object", Properties: map[string]Schema{
+			"essential":   {Type: "object", Properties: map[string]Schema{"enabled": {Type: "boolean"}, "description": {Type: "string"}}},
+			"preferences": {Type: "object", Properties: map[string]Schema{"enabled": {Type: "boolean"}, "description": {Type: "string"}}},
+			"analytics":   {Type: "object", Properties: map[string]Schema{"enabled": {Type: "boolean"}, "description": {Type: "string"}}},
+		}},
+		"data":        {Type: "object", Properties: map[string]Schema{"sold": {Type: "boolean"}, "stored_on_server": {Type: "boolean"}, "sharing": {Type: "array", Items: graphQLObject(map[string]Schema{"condition": {Type: "string"}, "when": {Type: "string"}, "data": {Type: "string"}})}}},
+		"tracking":    {Type: "object", Properties: map[string]Schema{"enabled": {Type: "boolean"}, "type": {Type: "string"}, "type_name": {Type: "string"}}},
+		"retention":   {Type: "object", Properties: map[string]Schema{"period": {Type: "string"}, "export_available": {Type: "boolean"}, "deletion_available": {Type: "boolean"}}},
+		"third_party": {Type: "object", Properties: map[string]Schema{"services": {Type: "array", Items: graphQLObject(map[string]Schema{"name": {Type: "string"}, "purpose": {Type: "string"}, "data_sent": {Type: "string"}, "policy_url": {Type: "string"}})}}},
+		"ccpa":        {Type: "object", Properties: map[string]Schema{"applicable": {Type: "boolean"}, "opt_out_url": {Type: "string"}, "user_opted_out": {Type: "boolean"}}},
+		"content":     {Type: "object", Properties: map[string]Schema{"consent_message": {Type: "string"}, "data_usage": {Type: "string"}}},
+	}, "summary", "cookies", "data", "tracking", "retention", "third_party", "ccpa", "content")
+	termsSchema := graphQLObject(map[string]Schema{
+		"title": {Type: "string"}, "content": {Type: "string"}, "format": {Type: "string"}, "last_updated": {Type: "string"},
+		"sections": {Type: "array", Items: graphQLObject(map[string]Schema{"title": {Type: "string"}, "content": {Type: "string"}})},
+	}, "title", "content", "format", "sections", "last_updated")
+	securitySchema := graphQLObject(map[string]Schema{
+		"security_email": {Type: "string"}, "policy_url": {Type: "string"}, "security_txt": {Type: "string"}, "report_url": {Type: "string"},
+		"report_form_url": {Type: "string"}, "abuse_report_url": {Type: "string"}, "expires": {Type: "string"}, "encryption_url": {Type: "string"}, "fingerprint": {Type: "string"},
+		"reporting_channels": {Type: "array", Items: graphQLObject(map[string]Schema{"type": {Type: "string"}, "url": {Type: "string"}})},
+	}, "policy_url", "security_txt", "report_url", "expires", "reporting_channels")
+	securityPolicySchema := graphQLObject(map[string]Schema{
+		"disclosure_window": {Type: "string"}, "in_scope": {Type: "array", Items: stringSchema()}, "out_of_scope": {Type: "array", Items: stringSchema()},
+		"safe_harbor": {Type: "string"}, "policy_markdown": {Type: "string"},
+	}, "disclosure_window", "in_scope", "out_of_scope", "safe_harbor")
+	securityThanksSchema := graphQLObject(map[string]Schema{
+		"entries": {Type: "array", Items: graphQLObject(map[string]Schema{"credit": {Type: "string"}, "date": {Type: "string"}, "severity": {Type: "string"}})},
+	}, "entries")
+	ipResponseSchema := graphQLObject(map[string]Schema{
+		"ip": {Type: "string"}, "ip_decimal": {Type: "integer"}, "country": {Type: "string"}, "country_iso": {Type: "string"}, "country_eu": {Type: "boolean"},
+		"region_name": {Type: "string"}, "region_code": {Type: "string"}, "metro_code": {Type: "integer"}, "zip_code": {Type: "string"}, "city": {Type: "string"},
+		"latitude": {Type: "number"}, "longitude": {Type: "number"}, "time_zone": {Type: "string"}, "asn": {Type: "string"}, "asn_org": {Type: "string"},
+		"hostname": {Type: "string"}, "user_agent": {Type: "object", Properties: map[string]Schema{"product": {Type: "string"}, "version": {Type: "string"}, "raw_value": {Type: "string"}}},
+		"is_vpn": {Type: "boolean"}, "is_proxy": {Type: "boolean"}, "is_tor": {Type: "boolean"}, "is_tor_hidden_service": {Type: "boolean"},
+	})
 
 	docs := []routeDoc{
 		{path: "/", method: "get", id: "root", tagSlug: "ip_lookup", okSlug: "json_object", content: negotiatedHomepage(), Response: model.HomepageEnvelope{}, Handler: h.Root},
@@ -580,8 +667,8 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 
 		{path: "/server/healthz", method: "get", id: "healthz", tagSlug: "system", okSlug: "health", content: negotiatedHealth(), errs: []apiErr{{"503", "unavailable"}}, Handler: h.ServerHealth},
 		{path: "/healthz", method: "get", id: "healthz_root", tagSlug: "system", okSlug: "health", content: negotiatedHealth(), errs: []apiErr{{"503", "unavailable"}}, Handler: h.ServerHealthRoot, MountedWhen: "healthz.root.enabled"},
-		{path: "/api/healthz", method: "get", id: "api_healthz", tagSlug: "system", okSlug: "health", content: jsonRef("HealthResponse"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, Handler: h.Healthz},
-		{path: "/api/healthz.txt", method: "get", id: "api_healthz_txt", descKey: txtVariantKey, tagSlug: "system", okSlug: "health", content: textPlain("healthy"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, Handler: h.HealthzText},
+		{path: "/api/healthz", method: "get", id: "api_healthz", tagSlug: "system", okSlug: "health", content: jsonRef("HealthResponse"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, GraphQLField: "health", Handler: h.Healthz},
+		{path: "/api/healthz.txt", method: "get", id: "api_healthz_txt", descKey: txtVariantKey, tagSlug: "system", okSlug: "health", content: textPlain("healthy"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, GraphQLField: "health", Handler: h.HealthzText},
 
 		{path: "/locales/{lang}.json", method: "get", id: "locales", tagSlug: "system", params: []Parameter{param(lang, "lang", "path", "lang_path", true, stringSchema())}, okSlug: "json_object", content: jsonObject(), errs: []apiErr{{"404", "not_found"}}, Handler: h.Locales},
 		{path: "/static/{path}", runtimePath: "/static/*", method: "get", id: "static", tagSlug: "assets", params: []Parameter{param(lang, "path", "path", "asset_path", true, stringSchema())}, okSlug: "asset", content: assetContent(), errs: []apiErr{{"404", "not_found"}}, Handler: h.Static},
@@ -613,7 +700,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/api/graphql", method: "post", id: "api_graphql_post", descKey: "swagger.paths.docs_graphql_post.description", tagSlug: "documentation", okSlug: "graphql", content: jsonRef("GraphQLResponse"), bodySlug: "graphql", bodySchema: &Schema{Ref: "#/components/schemas/GraphQLRequest"}, errs: []apiErr{{"400", "bad_request"}}, Handler: h.GraphQLPostAlias},
 		{path: "/api/mcp", method: "post", id: "api_mcp", tagSlug: "documentation", okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.MCPAlias},
 		{path: "/mcp", method: "post", id: "mcp_root_alias", tagSlug: "documentation", okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.MCPRootAlias},
-		{path: "/api/autodiscover", method: "get", id: "autodiscover", tagSlug: "system", okSlug: "json_object", content: jsonObject(), Response: model.APIDiscoveryEnvelope{}, Handler: h.Autodiscover},
+		{path: "/api/autodiscover", method: "get", id: "autodiscover", tagSlug: "system", okSlug: "json_object", content: jsonObject(), Response: model.APIDiscoveryEnvelope{}, GraphQLField: "autodiscover", GraphQLSchema: discoverySchema, Handler: h.Autodiscover},
 
 		{path: "/server", method: "get", id: "server_index", tagSlug: "pages", okSlug: "redirect", content: htmlPage(), statusOK: "302", Handler: h.ServerIndex},
 		{path: "/server/about", method: "get", id: "server_about", tagSlug: "pages", okSlug: "html_page", content: htmlPage(), Handler: h.ServerAbout},
@@ -650,28 +737,28 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/server/preferences/sync/import", method: "get", id: "server_preferences_sync_import", tagSlug: "pages", params: prefsQuery, okSlug: "redirect", statusOK: "303", Handler: h.ServerPreferencesSyncImport},
 		{path: "/server/announcements/dismiss", method: "post", id: "announcements_dismiss", tagSlug: "pages", okSlug: "redirect", content: htmlPage(), statusOK: "303", bodySlug: "dismiss", bodySchema: &Schema{Type: "object"}, Handler: h.Dismiss},
 
-		{path: "/api/v1", method: "get", id: "v1_info", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.APIDiscoveryEnvelope{}, Handler: h.Info},
-		{path: "/api/v1/homepage", method: "get", id: "v1_homepage", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.HomepageEnvelope{}, Handler: h.Homepage},
-		{path: "/api/v1/ip", method: "get", id: "v1_ip", tagSlug: "api_v1", okSlug: "text_value", content: textPlain("203.0.113.42"), Primary: "ip", GraphQLField: "myIP", Response: model.IPLookupResponse{}, Handler: h.IP},
-		{path: "/api/v1/ip/{ip}", runtimePath: "/api/v1/ip/*", method: "get", id: "v1_ip_lookup", tagSlug: "api_v1", params: ipPath, okSlug: "ip_info", content: jsonRef("IPResponse"), errs: []apiErr{{"400", "invalid_ip"}}, Response: model.IPLookupResponse{}, GraphQLField: "lookupIP", Handler: h.IPLookup},
-		{path: "/api/v1/country", method: "get", id: "v1_country", tagSlug: "api_v1", okSlug: "text_value", content: textPlain("United States"), Primary: "country", Response: map[string]any{"country": ""}, Handler: h.Country},
-		{path: "/api/v1/city", method: "get", id: "v1_city", tagSlug: "api_v1", okSlug: "text_value", content: textPlain("Mountain View"), Primary: "city", Response: map[string]any{"city": ""}, Handler: h.City},
-		{path: "/api/v1/asn", method: "get", id: "v1_asn", tagSlug: "api_v1", okSlug: "text_value", content: textPlain("AS15169"), Primary: "asn", Response: map[string]any{"asn": ""}, Handler: h.ASN},
+		{path: "/api/v1", method: "get", id: "v1_info", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.APIDiscoveryEnvelope{}, GraphQLField: "v1Info", GraphQLSchema: discoverySchema, Handler: h.Info},
+		{path: "/api/v1/homepage", method: "get", id: "v1_homepage", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Response: model.HomepageEnvelope{}, GraphQLField: "v1Homepage", GraphQLSchema: homepageSchema, Handler: h.Homepage},
+		{path: "/api/v1/ip", method: "get", id: "v1_ip", tagSlug: "api_v1", okSlug: "text_value", content: map[string]MediaType{"application/json": {Schema: graphQLObject(map[string]Schema{"ip": {Type: "string"}}, "ip")}, "text/plain": {Schema: stringSchema()}}, Primary: "ip", GraphQLField: "v1Ip", GraphQLSchema: graphQLObject(map[string]Schema{"ip": {Type: "string"}}, "ip"), Handler: h.IP},
+		{path: "/api/v1/ip/{ip}", runtimePath: "/api/v1/ip/*", method: "get", id: "v1_ip_lookup", tagSlug: "api_v1", params: ipPath, okSlug: "ip_info", content: jsonSchema(successResponseSchema(ipResponseSchema)), errs: []apiErr{{"400", "invalid_ip"}}, GraphQLField: "v1IpLookup", GraphQLSchema: ipResponseSchema, Handler: h.IPLookup},
+		{path: "/api/v1/country", method: "get", id: "v1_country", tagSlug: "api_v1", okSlug: "text_value", content: map[string]MediaType{"application/json": {Schema: graphQLObject(map[string]Schema{"country": {Type: "string"}}, "country")}, "text/plain": {Schema: stringSchema()}}, Primary: "country", GraphQLField: "v1Country", GraphQLSchema: graphQLObject(map[string]Schema{"country": {Type: "string"}}, "country"), Response: map[string]any{"country": ""}, Handler: h.Country},
+		{path: "/api/v1/city", method: "get", id: "v1_city", tagSlug: "api_v1", okSlug: "text_value", content: map[string]MediaType{"application/json": {Schema: graphQLObject(map[string]Schema{"city": {Type: "string"}}, "city")}, "text/plain": {Schema: stringSchema()}}, Primary: "city", GraphQLField: "v1City", GraphQLSchema: graphQLObject(map[string]Schema{"city": {Type: "string"}}, "city"), Response: map[string]any{"city": ""}, Handler: h.City},
+		{path: "/api/v1/asn", method: "get", id: "v1_asn", tagSlug: "api_v1", okSlug: "text_value", content: map[string]MediaType{"application/json": {Schema: graphQLObject(map[string]Schema{"asn": {Type: "string"}}, "asn")}, "text/plain": {Schema: stringSchema()}}, Primary: "asn", GraphQLField: "v1Asn", GraphQLSchema: graphQLObject(map[string]Schema{"asn": {Type: "string"}}, "asn"), Response: map[string]any{"asn": ""}, Handler: h.ASN},
 		{path: "/api/v1/server/healthz", method: "get", id: "v1_healthz", tagSlug: "api_v1", okSlug: "health", content: jsonRef("HealthResponse"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, GraphQLField: "health", Handler: h.Health},
-		{path: "/api/v1/server/healthz.txt", runtimePath: "/api/v1/server/healthz", runtimeAlias: true, method: "get", id: "v1_healthz_txt", descKey: txtVariantKey, tagSlug: "api_v1", okSlug: "health", content: textPlain("healthy"), errs: []apiErr{{"503", "unavailable"}}, Handler: h.HealthText},
-		{path: "/api/v1/version", method: "get", id: "v1_version", tagSlug: "api_v1", okSlug: "version", content: jsonRef("VersionResponse"), Response: model.VersionResponse{}, Handler: h.Version},
-		{path: "/api/v1/server/about", method: "get", id: "v1_about", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.About},
-		{path: "/api/v1/server/help", method: "get", id: "v1_help", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.Help},
-		{path: "/api/v1/server/help/mcp", method: "get", id: "v1_help_mcp", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.HelpMCP},
-		{path: "/api/v1/server/privacy", method: "get", id: "v1_privacy", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.Privacy},
-		{path: "/api/v1/server/dpo", method: "get", id: "v1_dpo", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.DPO},
-		{path: "/api/v1/server/terms", method: "get", id: "v1_terms", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.Terms},
-		{path: "/api/v1/server/security", method: "get", id: "v1_security", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.Security},
-		{path: "/api/v1/server/security/policy", method: "get", id: "v1_security_policy", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.SecurityPolicy},
-		{path: "/api/v1/server/security/thanks", method: "get", id: "v1_security_thanks", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.SecurityThanks},
-		{path: "/api/v1/server/contact", method: "get", id: "v1_contact_get", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), GraphQLField: "contactForm", Handler: h.ContactGet},
+		{path: "/api/v1/server/healthz.txt", runtimePath: "/api/v1/server/healthz", runtimeAlias: true, method: "get", id: "v1_healthz_txt", descKey: txtVariantKey, tagSlug: "api_v1", okSlug: "health", content: textPlain("healthy"), errs: []apiErr{{"503", "unavailable"}}, GraphQLField: "health", Handler: h.HealthText},
+		{path: "/api/v1/version", method: "get", id: "v1_version", tagSlug: "api_v1", okSlug: "version", content: jsonSchema(successResponseSchema(graphQLObject(map[string]Schema{"version": {Type: "string"}, "commit": {Type: "string"}, "date": {Type: "string"}}, "version", "commit", "date"))), GraphQLField: "v1Version", GraphQLSchema: graphQLObject(map[string]Schema{"version": {Type: "string"}, "commit": {Type: "string"}, "date": {Type: "string"}}, "version", "commit", "date"), Handler: h.Version},
+		{path: "/api/v1/server/about", method: "get", id: "v1_about", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(aboutSchema)), GraphQLField: "v1About", GraphQLSchema: aboutSchema, Handler: h.About},
+		{path: "/api/v1/server/help", method: "get", id: "v1_help", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(helpSchema)), GraphQLField: "v1Help", GraphQLSchema: helpSchema, Handler: h.Help},
+		{path: "/api/v1/server/help/mcp", method: "get", id: "v1_help_mcp", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(helpMcpSchema)), GraphQLField: "v1HelpMcp", GraphQLSchema: helpMcpSchema, Handler: h.HelpMCP},
+		{path: "/api/v1/server/privacy", method: "get", id: "v1_privacy", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(privacySchema)), GraphQLField: "v1Privacy", GraphQLSchema: privacySchema, Handler: h.Privacy},
+		{path: "/api/v1/server/dpo", method: "get", id: "v1_dpo", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(graphQLObject(map[string]Schema{"name": {Type: "string"}, "email": {Type: "string"}, "privacy_url": {Type: "string"}}, "name", "email", "privacy_url"))), GraphQLField: "v1Dpo", GraphQLSchema: graphQLObject(map[string]Schema{"name": {Type: "string"}, "email": {Type: "string"}, "privacy_url": {Type: "string"}}, "name", "email", "privacy_url"), Handler: h.DPO},
+		{path: "/api/v1/server/terms", method: "get", id: "v1_terms", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(termsSchema)), GraphQLField: "v1Terms", GraphQLSchema: termsSchema, Handler: h.Terms},
+		{path: "/api/v1/server/security", method: "get", id: "v1_security", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(securitySchema)), GraphQLField: "v1Security", GraphQLSchema: securitySchema, Handler: h.Security},
+		{path: "/api/v1/server/security/policy", method: "get", id: "v1_security_policy", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(securityPolicySchema)), GraphQLField: "v1SecurityPolicy", GraphQLSchema: securityPolicySchema, Handler: h.SecurityPolicy},
+		{path: "/api/v1/server/security/thanks", method: "get", id: "v1_security_thanks", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(securityThanksSchema)), GraphQLField: "v1SecurityThanks", GraphQLSchema: securityThanksSchema, Handler: h.SecurityThanks},
+		{path: "/api/v1/server/contact", method: "get", id: "v1_contact_get", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.ContactGet},
 		{path: "/api/v1/server/contact", method: "post", id: "v1_contact", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), bodySlug: "contact", bodySchema: &Schema{Ref: "#/components/schemas/ContactRequest"}, errs: []apiErr{{"400", "bad_request"}, {"429", "too_many_requests"}}, Handler: h.ContactPost},
-		{path: "/api/v1/server/auth/check", method: "get", id: "v1_auth_check", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), errs: []apiErr{{"401", "unauthorized"}}, requiresAuth: true, GraphQLField: "authCheck", Handler: h.AuthCheck},
+		{path: "/api/v1/server/auth/check", method: "get", id: "v1_auth_check", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), errs: []apiErr{{"401", "unauthorized"}}, requiresAuth: true, Handler: h.AuthCheck},
 		{path: "/api/v1/server/preferences", method: "get", id: "v1_preferences", tagSlug: "api_v1", okSlug: "json_object", content: jsonRef("PreferencesResponse"), Handler: h.Preferences},
 		{path: "/api/v1/server/preferences", method: "post", id: "v1_preferences_update", tagSlug: "api_v1", okSlug: "json_object", content: jsonRef("PreferencesResponse"), bodySlug: "preferences", bodySchema: &Schema{Ref: "#/components/schemas/PreferencesRequest"}, Handler: h.PreferencesUpdate},
 		{path: "/api/v1/server/preferences/sync", method: "get", id: "v1_preferences_sync", tagSlug: "api_v1", okSlug: "json_object", content: jsonRef("PreferencesExportResponse"), Handler: h.PreferencesSync},
@@ -689,11 +776,11 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/api/v1/server/swagger", method: "get", id: "v1_swagger", tagSlug: "api_v1", okSlug: "spec", content: jsonObject(), Handler: h.Swagger},
 		{path: "/api/v1/server/mcp", method: "post", id: "v1_mcp", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), requiresAuth: true, Handler: h.MCP},
 		{path: "/api/v1/server/graphql", method: "get", id: "v1_graphql_get", descKey: "swagger.paths.docs_graphql_get.description", tagSlug: "api_v1", params: graphqlQuery, okSlug: "graphql", content: jsonRef("GraphQLResponse"), errs: []apiErr{{"422", "unprocessable"}}, errorContent: map[string]map[string]MediaType{"422": graphqlResponseContent()}, Handler: h.GraphQLGet},
-		{path: "/api/v1/json", method: "get", id: "v1_json", tagSlug: "api_v1", params: ipQuery, okSlug: "ip_info", content: jsonRef("IPResponse"), Handler: h.JSON},
-		{path: "/api/v1/country-iso", method: "get", id: "v1_country_iso", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Primary: "country_iso", Response: map[string]any{"country_iso": ""}, Handler: h.CountryISO},
-		{path: "/api/v1/coordinates", method: "get", id: "v1_coordinates", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Primary: "coordinates", Response: map[string]any{"coordinates": ""}, Handler: h.Coordinates},
-		{path: "/api/v1/asn-org", method: "get", id: "v1_asn_org", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Primary: "asn_org", Response: map[string]any{"asn_org": ""}, Handler: h.ASNOrg},
-		{path: "/api/v1/port/{port}", runtimePath: "/api/v1/port/*", method: "get", id: "v1_port_check", tagSlug: "api_v1", params: []Parameter{param(lang, "port", "path", "port_path", true, intSchema())}, okSlug: "port_check", content: jsonRef("PortResponse"), errs: []apiErr{{"400", "invalid_port"}}, Response: model.PortResponse{}, GraphQLField: "checkPort", Handler: h.PortCheck},
+		{path: "/api/v1/json", method: "get", id: "v1_json", tagSlug: "api_v1", params: ipQuery, okSlug: "ip_info", content: jsonSchema(successResponseSchema(ipResponseSchema)), GraphQLField: "v1Json", GraphQLSchema: ipResponseSchema, Handler: h.JSON},
+		{path: "/api/v1/country-iso", method: "get", id: "v1_country_iso", tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(graphQLObject(map[string]Schema{"country_iso": {Type: "string"}}, "country_iso")), Primary: "country_iso", GraphQLField: "v1CountryIso", GraphQLSchema: graphQLObject(map[string]Schema{"country_iso": {Type: "string"}}, "country_iso"), Handler: h.CountryISO},
+		{path: "/api/v1/coordinates", method: "get", id: "v1_coordinates", tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(graphQLObject(map[string]Schema{"coordinates": {Type: "string"}}, "coordinates")), Primary: "coordinates", GraphQLField: "v1Coordinates", GraphQLSchema: graphQLObject(map[string]Schema{"coordinates": {Type: "string"}}, "coordinates"), Handler: h.Coordinates},
+		{path: "/api/v1/asn-org", method: "get", id: "v1_asn_org", tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(graphQLObject(map[string]Schema{"asn_org": {Type: "string"}}, "asn_org")), Primary: "asn_org", GraphQLField: "v1AsnOrg", GraphQLSchema: graphQLObject(map[string]Schema{"asn_org": {Type: "string"}}, "asn_org"), Handler: h.ASNOrg},
+		{path: "/api/v1/port/{port}", runtimePath: "/api/v1/port/*", method: "get", id: "v1_port_check", tagSlug: "api_v1", params: []Parameter{param(lang, "port", "path", "port_path", true, intSchema())}, okSlug: "port_check", content: jsonSchema(successResponseSchema(graphQLObject(map[string]Schema{"ip": {Type: "string"}, "port": {Type: "integer", Format: "uint64"}, "reachable": {Type: "boolean"}}, "ip", "port", "reachable"))), errs: []apiErr{{"400", "invalid_port"}}, GraphQLField: "v1PortCheck", GraphQLSchema: graphQLObject(map[string]Schema{"ip": {Type: "string"}, "port": {Type: "integer", Format: "uint64"}, "reachable": {Type: "boolean"}}, "ip", "port", "reachable"), Handler: h.PortCheck},
 		{path: "/api/v1/server/graphql", method: "post", id: "v1_graphql_post", descKey: "swagger.paths.docs_graphql_post.description", tagSlug: "api_v1", okSlug: "graphql", content: jsonRef("GraphQLResponse"), bodySlug: "graphql", bodySchema: &Schema{Ref: "#/components/schemas/GraphQLRequest"}, errs: []apiErr{{"400", "bad_request"}}, Handler: h.GraphQLPost},
 	}
 
@@ -1177,7 +1264,7 @@ func generateComponents() Components {
 			"GraphQLRequest": {
 				Type: "object",
 				Properties: map[string]Schema{
-					"query":         {Type: "string", Example: "query { myIP { ip country } }"},
+					"query":         {Type: "string", Example: "query { v1Ip { ip } }"},
 					"variables":     {Type: "object"},
 					"operationName": {Type: "string"},
 				},

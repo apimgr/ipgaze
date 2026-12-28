@@ -12,6 +12,15 @@ import (
 
 // EnforcePrivate repairs every configured private tree before configuration is read.
 func EnforcePrivate(configDir, dataDir string) error {
+	if isElevated() {
+		for _, appPath := range []string{configDir, dataDir} {
+			for _, systemRoot := range []string{"/etc", "/var/lib", "/var/db", "/usr/local/etc"} {
+				if err := repairSystemOrgDirectory(appPath, systemRoot); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	privatePaths := []string{
 		filepath.Join(configDir, "ssl"), filepath.Join(configDir, "tor"), filepath.Join(configDir, "i2p"),
 		filepath.Join(dataDir, "assets"), filepath.Join(dataDir, "security"), filepath.Join(dataDir, "tor"),
@@ -21,6 +30,17 @@ func EnforcePrivate(configDir, dataDir string) error {
 		if err := enforcePrivatePath(path); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func repairSystemOrgDirectory(appPath, systemRoot string) error {
+	orgDir := filepath.Dir(appPath)
+	if filepath.Dir(orgDir) != systemRoot || filepath.Base(orgDir) != OrgName {
+		return nil
+	}
+	if err := ensureDirWithMode(orgDir, 0o755, false); err != nil {
+		return fmt.Errorf("repair system application parent %s: %w", orgDir, err)
 	}
 	return nil
 }

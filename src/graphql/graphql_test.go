@@ -2,6 +2,7 @@ package graphql
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -122,7 +123,11 @@ func TestInitSchema_ErrorViaInjection(t *testing.T) {
 func TestSchema_HasQueryFields(t *testing.T) {
 	ensureSchema(t)
 	qt := Schema.QueryType()
-	expected := []string{"myIP", "lookupIP", "checkPort", "health", "authCheck", "contactForm"}
+	expected := []string{
+		"autodiscover", "v1Info", "v1Homepage", "v1Ip", "v1IpLookup", "v1Country", "v1City", "v1Asn",
+		"health", "v1Version", "v1About", "v1Help", "v1HelpMcp", "v1Privacy", "v1Dpo", "v1Terms",
+		"v1Security", "v1SecurityPolicy", "v1SecurityThanks", "v1Json", "v1CountryIso", "v1Coordinates", "v1AsnOrg", "v1PortCheck",
+	}
 	for _, name := range expected {
 		if _, ok := qt.Fields()[name]; !ok {
 			t.Errorf("schema missing expected field: %q", name)
@@ -143,13 +148,97 @@ func TestSchema_QueryFieldsComeFromRouteAdapters(t *testing.T) {
 	}
 }
 
+func TestGraphQLFieldMappingCoversEveryPublicAPIGET(t *testing.T) {
+	expected := map[string]string{
+		"autodiscover":            "autodiscover",
+		"apiGraphqlGet":           "",
+		"apiHealthz":              "health",
+		"apiHealthzTxt":           "health",
+		"apiSwagger":              "",
+		"v1Info":                  "v1Info",
+		"v1Homepage":              "v1Homepage",
+		"v1Ip":                    "v1Ip",
+		"v1IpLookup":              "v1IpLookup",
+		"v1Country":               "v1Country",
+		"v1City":                  "v1City",
+		"v1Asn":                   "v1Asn",
+		"v1Version":               "v1Version",
+		"v1About":                 "v1About",
+		"v1AuthCheck":             "",
+		"v1ContactGet":            "",
+		"v1Dpo":                   "v1Dpo",
+		"v1GraphqlGet":            "",
+		"v1Healthz":               "health",
+		"v1HealthzTxt":            "health",
+		"v1Help":                  "v1Help",
+		"v1HelpMcp":               "v1HelpMcp",
+		"v1Preferences":           "",
+		"v1PreferencesSync":       "",
+		"v1PreferencesSyncImport": "",
+		"v1TokensList":            "",
+		"v1Privacy":               "v1Privacy",
+		"v1Security":              "v1Security",
+		"v1SecurityPolicy":        "v1SecurityPolicy",
+		"v1SecurityThanks":        "v1SecurityThanks",
+		"v1Swagger":               "",
+		"v1Terms":                 "v1Terms",
+		"v1Json":                  "v1Json",
+		"v1CountryIso":            "v1CountryIso",
+		"v1Coordinates":           "v1Coordinates",
+		"v1AsnOrg":                "v1AsnOrg",
+		"v1PortCheck":             "v1PortCheck",
+		"cliBinaryV1":             "",
+	}
+	seen := make(map[string]bool, len(expected))
+	for _, route := range swagger.APIRouteDefinitions() {
+		if route.Method != http.MethodGet {
+			continue
+		}
+		want, exists := expected[route.OperationID]
+		if !exists {
+			t.Errorf("public API GET %q has no GraphQL mapping decision", route.OperationID)
+			continue
+		}
+		seen[route.OperationID] = true
+		if route.GraphQLField != want {
+			t.Errorf("%s GraphQL field = %q, want %q", route.OperationID, route.GraphQLField, want)
+		}
+		if want != "" && want != "health" && want != graphQLFieldForOperationID(route.OperationID) {
+			t.Errorf("%s field %q does not follow the operationId mapping rule", route.OperationID, want)
+		}
+	}
+	for operationID := range expected {
+		if !seen[operationID] {
+			t.Errorf("expected public API GET %q is missing from route definitions", operationID)
+		}
+	}
+}
+
+func graphQLFieldForOperationID(operationID string) string {
+	field := operationID
+	for _, prefix := range []string{"get", "list", "read", "fetch"} {
+		if strings.HasPrefix(field, prefix) && len(field) > len(prefix) {
+			field = field[len(prefix):]
+			break
+		}
+	}
+	if field == "" {
+		return "get"
+	}
+	runes := []rune(field)
+	if runes[0] >= 'A' && runes[0] <= 'Z' {
+		runes[0] += 'a' - 'A'
+	}
+	return string(runes)
+}
+
 func TestSchema_UsesActiveRouteRegistrySnapshot(t *testing.T) {
-	schema, err := buildSchemaForRoutes("en", []swagger.Route{{GraphQLField: "myIP"}})
+	schema, err := buildSchemaForRoutes("en", []swagger.Route{{GraphQLField: "v1Ip", GraphQLSchema: &swagger.Schema{Type: "string"}}})
 	if err != nil {
 		t.Fatalf("buildSchemaForRoutes() error = %v", err)
 	}
 	fields := schema.QueryType().Fields()
-	if _, ok := fields["myIP"]; !ok {
+	if _, ok := fields["v1Ip"]; !ok {
 		t.Fatal("active GraphQL route was omitted from schema")
 	}
 	if _, ok := fields["health"]; ok {
@@ -157,16 +246,59 @@ func TestSchema_UsesActiveRouteRegistrySnapshot(t *testing.T) {
 	}
 }
 
+func TestGenericRouteResolver_UsesTypedPathArgumentAndUnwrapsEnvelope(t *testing.T) {
+	route := swagger.Route{
+		OperationID:  "v1TestRead",
+		Method:       http.MethodGet,
+		Path:         "/api/v1/test/{id}",
+		GraphQLField: "v1TestRead",
+		GraphQLSchema: &swagger.Schema{Type: "object", Required: []string{"result"}, Properties: map[string]swagger.Schema{
+			"result":     {Type: "string"},
+			"attributes": {Type: "object", AdditionalProperties: &swagger.Schema{Type: "string"}},
+		}},
+		Parameters: []swagger.Parameter{{Name: "id", In: "path", Required: true, Schema: &swagger.Schema{Type: "string"}}},
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/test/example" {
+				t.Errorf("handler path = %q, want /api/v1/test/example", r.URL.Path)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"result":"typed","attributes":{"z":"last","a":"first"}}}`))
+		},
+	}
+	schema, err := buildSchemaForRoutes("en", []swagger.Route{route})
+	if err != nil {
+		t.Fatalf("buildSchemaForRoutes() error = %v", err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/graphql", nil)
+	result := gql.Do(gql.Params{Schema: schema, RequestString: `{ v1TestRead(id: "example") { result attributes { key value } } }`, Context: withRequest(context.Background(), r)})
+	if len(result.Errors) != 0 {
+		t.Fatalf("query errors = %v", result.Errors)
+	}
+	data := result.Data.(map[string]interface{})
+	response := data["v1TestRead"].(map[string]interface{})
+	if response["result"] != "typed" {
+		t.Errorf("result = %v, want typed", response["result"])
+	}
+	entries, ok := response["attributes"].([]interface{})
+	if !ok || len(entries) != 2 {
+		t.Fatalf("attributes = %v, want two map entries", response["attributes"])
+	}
+	first := entries[0].(map[string]interface{})
+	if first["key"] != "a" || first["value"] != "first" {
+		t.Errorf("first map entry = %v, want a=first", first)
+	}
+}
+
 func TestSchema_IPResponseType_HasRequiredFields(t *testing.T) {
 	ensureSchema(t)
 	qt := Schema.QueryType()
-	myIP, ok := qt.Fields()["myIP"]
+	lookup, ok := qt.Fields()["v1IpLookup"]
 	if !ok {
-		t.Fatal("field 'myIP' not found")
+		t.Fatal("field 'v1IpLookup' not found")
 	}
-	obj, ok := myIP.Type.(*gql.Object)
+	obj, ok := lookup.Type.(*gql.Object)
 	if !ok {
-		t.Fatalf("myIP type is not *gql.Object, got %T", myIP.Type)
+		t.Fatalf("v1IpLookup type is not *gql.Object, got %T", lookup.Type)
 	}
 	requiredFields := []string{
 		"ip", "ipDecimal", "country", "countryIso", "countryEu",
@@ -184,13 +316,13 @@ func TestSchema_IPResponseType_HasRequiredFields(t *testing.T) {
 func TestSchema_PortResponseType_HasRequiredFields(t *testing.T) {
 	ensureSchema(t)
 	qt := Schema.QueryType()
-	cp, ok := qt.Fields()["checkPort"]
+	cp, ok := qt.Fields()["v1PortCheck"]
 	if !ok {
-		t.Fatal("field 'checkPort' not found")
+		t.Fatal("field 'v1PortCheck' not found")
 	}
 	obj, ok := cp.Type.(*gql.Object)
 	if !ok {
-		t.Fatalf("checkPort type is not *gql.Object, got %T", cp.Type)
+		t.Fatalf("v1PortCheck type is not *gql.Object, got %T", cp.Type)
 	}
 	for _, f := range []string{"ip", "port", "reachable"} {
 		if _, ok := obj.Fields()[f]; !ok {
@@ -220,9 +352,9 @@ func TestSchema_HealthResponseType_HasRequiredFields(t *testing.T) {
 func TestSchema_LookupIP_RequiresIPArgument(t *testing.T) {
 	ensureSchema(t)
 	qt := Schema.QueryType()
-	lookup, ok := qt.Fields()["lookupIP"]
+	lookup, ok := qt.Fields()["v1IpLookup"]
 	if !ok {
-		t.Fatal("field 'lookupIP' not found")
+		t.Fatal("field 'v1IpLookup' not found")
 	}
 	ipArg, ok := lookup.Args[0].PrivateName, true
 	_ = ipArg
@@ -235,24 +367,24 @@ func TestSchema_LookupIP_RequiresIPArgument(t *testing.T) {
 			// Argument should be NonNull(String)
 			nn, isNN := arg.Type.(*gql.NonNull)
 			if !isNN {
-				t.Errorf("lookupIP 'ip' arg type = %T, want *gql.NonNull", arg.Type)
+				t.Errorf("v1IpLookup 'ip' arg type = %T, want *gql.NonNull", arg.Type)
 			} else if nn.OfType != gql.String {
-				t.Errorf("lookupIP 'ip' inner type = %v, want String", nn.OfType)
+				t.Errorf("v1IpLookup 'ip' inner type = %v, want String", nn.OfType)
 			}
 			break
 		}
 	}
 	if !found {
-		t.Error("lookupIP missing required 'ip' argument")
+		t.Error("v1IpLookup missing required 'ip' argument")
 	}
 }
 
 func TestSchema_CheckPort_RequiresPortArgument(t *testing.T) {
 	ensureSchema(t)
 	qt := Schema.QueryType()
-	cp, ok := qt.Fields()["checkPort"]
+	cp, ok := qt.Fields()["v1PortCheck"]
 	if !ok {
-		t.Fatal("field 'checkPort' not found")
+		t.Fatal("field 'v1PortCheck' not found")
 	}
 	found := false
 	for _, arg := range cp.Args {
@@ -260,15 +392,15 @@ func TestSchema_CheckPort_RequiresPortArgument(t *testing.T) {
 			found = true
 			nn, isNN := arg.Type.(*gql.NonNull)
 			if !isNN {
-				t.Errorf("checkPort 'port' arg type = %T, want *gql.NonNull", arg.Type)
+				t.Errorf("v1PortCheck 'port' arg type = %T, want *gql.NonNull", arg.Type)
 			} else if nn.OfType != gql.Int {
-				t.Errorf("checkPort 'port' inner type = %v, want Int", nn.OfType)
+				t.Errorf("v1PortCheck 'port' argument inner type = %v, want Int", nn.OfType)
 			}
 			break
 		}
 	}
 	if !found {
-		t.Error("checkPort missing required 'port' argument")
+		t.Error("v1PortCheck missing required 'port' argument")
 	}
 }
 
@@ -286,7 +418,7 @@ func doQuery(t *testing.T, query string, vars map[string]interface{}) *gql.Resul
 
 // doQueryWithRequest is like doQuery but threads r through the resolver
 // context, the way handleGraphQLQuery does for real requests — needed by
-// resolvers (myIP, checkPort) that read the caller's IP off the request.
+// resolvers (v1Ip and v1PortCheck) that read the caller's IP off the request.
 func doQueryWithRequest(t *testing.T, r *http.Request, query string, vars map[string]interface{}) *gql.Result {
 	t.Helper()
 	ensureSchema(t)
@@ -334,8 +466,8 @@ func TestResolveHealth_MirrorsRESTHealthRecord(t *testing.T) {
 		dbType dbLocality
 		uptime mode timestamp
 		features { tor { enabled running status hostname } i2p { enabled running status hostname provider } cache { fallback } geoip }
-		checks { database cache disk scheduler tor i2p }
-		stats { requestsTotal requests24h activeConnections }
+		checks { name status message }
+		stats { name value }
 	} }`, nil)
 	if len(result.Errors) > 0 {
 		t.Fatalf("query errors: %v", result.Errors)
@@ -388,9 +520,19 @@ func TestResolveHealth_MirrorsRESTHealthRecord(t *testing.T) {
 	if features["geoip"] != "active" {
 		t.Errorf("health.features.geoip = %v, want active", features["geoip"])
 	}
-	stats, ok := health["stats"].(map[string]interface{})
-	if !ok || stats["requestsTotal"] != 128401 {
-		t.Errorf("health.stats = %v, want requestsTotal 128401", health["stats"])
+	stats, ok := health["stats"].([]interface{})
+	if !ok {
+		t.Fatalf("health.stats is %T, want entry list", health["stats"])
+	}
+	foundTotal := false
+	for _, raw := range stats {
+		entry := raw.(map[string]interface{})
+		if entry["name"] == "requests_total" && entry["value"] == int64(128401) {
+			foundTotal = true
+		}
+	}
+	if !foundTotal {
+		t.Errorf("health.stats = %v, missing requests_total=128401", stats)
 	}
 }
 
@@ -417,59 +559,40 @@ func TestResolveHealth_ErrorsWithoutDeps(t *testing.T) {
 	}
 }
 
-func TestResolveMyIP_WithDepsAndRequest_ReturnsRealData(t *testing.T) {
+func TestResolveV1IP_WithDepsAndRequest_ReturnsCallerIP(t *testing.T) {
 	setResolverDeps(t, Deps{
 		ClientIP: func(r *http.Request, allowOverride bool) (net.IP, error) {
 			return net.ParseIP("203.0.113.7"), nil
 		},
-		LookupIP: fakeLookupIP,
 	})
 	r := httptest.NewRequest(http.MethodGet, "/graphql", nil)
-	r.Header.Set("User-Agent", "curl/8.0")
-	result := doQueryWithRequest(t, r, `{ myIP { ip ipDecimal country countryIso countryEu city userAgent { product rawValue } } }`, nil)
+	result := doQueryWithRequest(t, r, `{ v1Ip { ip } }`, nil)
 	if len(result.Errors) > 0 {
 		t.Fatalf("query errors: %v", result.Errors)
 	}
 	data := result.Data.(map[string]interface{})
-	myIP, ok := data["myIP"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("myIP is %T, want map", data["myIP"])
-	}
-	if myIP["ip"] != "203.0.113.7" {
-		t.Errorf("myIP.ip = %v, want 203.0.113.7", myIP["ip"])
-	}
-	if myIP["country"] != "Testland" {
-		t.Errorf("myIP.country = %v, want Testland", myIP["country"])
-	}
-	if myIP["countryEu"] != true {
-		t.Errorf("myIP.countryEu = %v, want true", myIP["countryEu"])
-	}
-	ua, ok := myIP["userAgent"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("myIP.userAgent is %T, want map", myIP["userAgent"])
-	}
-	if ua["rawValue"] != "curl/8.0" {
-		t.Errorf("userAgent.rawValue = %v, want curl/8.0", ua["rawValue"])
+	response := data["v1Ip"].(map[string]interface{})
+	if response["ip"] != "203.0.113.7" {
+		t.Errorf("v1Ip.ip = %v, want 203.0.113.7", response["ip"])
 	}
 }
 
-func TestResolveMyIP_NoDeps_ReturnsError(t *testing.T) {
+func TestResolveV1IP_NoDeps_ReturnsError(t *testing.T) {
 	setResolverDeps(t, Deps{})
 	r := httptest.NewRequest(http.MethodGet, "/graphql", nil)
-	result := doQueryWithRequest(t, r, `{ myIP { ip } }`, nil)
+	result := doQueryWithRequest(t, r, `{ v1Ip { ip } }`, nil)
 	if len(result.Errors) == 0 {
 		t.Error("expected error when resolver deps are not configured")
 	}
 }
 
-func TestResolveMyIP_NoRequestContext_ReturnsError(t *testing.T) {
+func TestResolveV1IP_NoRequestContext_ReturnsError(t *testing.T) {
 	setResolverDeps(t, Deps{
 		ClientIP: func(r *http.Request, allowOverride bool) (net.IP, error) {
 			return net.ParseIP("203.0.113.7"), nil
 		},
-		LookupIP: fakeLookupIP,
 	})
-	result := doQuery(t, `{ myIP { ip } }`, nil)
+	result := doQuery(t, `{ v1Ip { ip } }`, nil)
 	if len(result.Errors) == 0 {
 		t.Error("expected error when no *http.Request is in context")
 	}
@@ -477,23 +600,23 @@ func TestResolveMyIP_NoRequestContext_ReturnsError(t *testing.T) {
 
 func TestResolveLookupIP_EchosIPAndGeoData(t *testing.T) {
 	setResolverDeps(t, Deps{LookupIP: fakeLookupIP})
-	result := doQuery(t, `{ lookupIP(ip: "1.2.3.4") { ip country city asn } }`, nil)
+	result := doQuery(t, `{ v1IpLookup(ip: "1.2.3.4") { ip country city asn } }`, nil)
 	if len(result.Errors) > 0 {
 		t.Fatalf("query errors: %v", result.Errors)
 	}
 	data := result.Data.(map[string]interface{})
-	ip, ok := data["lookupIP"].(map[string]interface{})
+	ip, ok := data["v1IpLookup"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("lookupIP is %T, want map", data["lookupIP"])
+		t.Fatalf("v1IpLookup is %T, want map", data["v1IpLookup"])
 	}
 	if ip["ip"] != "1.2.3.4" {
-		t.Errorf("lookupIP.ip = %v, want 1.2.3.4", ip["ip"])
+		t.Errorf("v1IpLookup.ip = %v, want 1.2.3.4", ip["ip"])
 	}
 	if ip["country"] != "Testland" {
-		t.Errorf("lookupIP.country = %v, want Testland", ip["country"])
+		t.Errorf("v1IpLookup.country = %v, want Testland", ip["country"])
 	}
 	if ip["asn"] != "AS64500" {
-		t.Errorf("lookupIP.asn = %v, want AS64500", ip["asn"])
+		t.Errorf("v1IpLookup.asn = %v, want AS64500", ip["asn"])
 	}
 }
 
@@ -515,8 +638,8 @@ func TestGeoIPContentRestrictionFilterRunsForGraphQLResolvers(t *testing.T) {
 	})
 	r := httptest.NewRequest(http.MethodPost, "/graphql", nil)
 	for _, query := range []string{
-		`{ myIP { country } }`,
-		`{ lookupIP(ip: "1.2.3.4") { country } }`,
+		`{ v1IpLookup(ip: "203.0.113.7") { country } }`,
+		`{ v1IpLookup(ip: "1.2.3.4") { country } }`,
 	} {
 		result := doQueryWithRequest(t, r, query, nil)
 		if len(result.Errors) > 0 {
@@ -538,20 +661,20 @@ func TestGeoIPContentRestrictionFilterRunsForGraphQLResolvers(t *testing.T) {
 
 func TestResolveLookupIP_IPv6(t *testing.T) {
 	setResolverDeps(t, Deps{LookupIP: fakeLookupIP})
-	result := doQuery(t, `{ lookupIP(ip: "2001:db8::1") { ip } }`, nil)
+	result := doQuery(t, `{ v1IpLookup(ip: "2001:db8::1") { ip } }`, nil)
 	if len(result.Errors) > 0 {
 		t.Fatalf("query errors: %v", result.Errors)
 	}
 	data := result.Data.(map[string]interface{})
-	ip := data["lookupIP"].(map[string]interface{})
+	ip := data["v1IpLookup"].(map[string]interface{})
 	if ip["ip"] != "2001:db8::1" {
-		t.Errorf("lookupIP.ip = %v, want 2001:db8::1", ip["ip"])
+		t.Errorf("v1IpLookup.ip = %v, want 2001:db8::1", ip["ip"])
 	}
 }
 
 func TestResolveLookupIP_InvalidIPErrors(t *testing.T) {
 	setResolverDeps(t, Deps{LookupIP: fakeLookupIP})
-	result := doQuery(t, `{ lookupIP(ip: "not-an-ip") { ip } }`, nil)
+	result := doQuery(t, `{ v1IpLookup(ip: "not-an-ip") { ip } }`, nil)
 	if len(result.Errors) == 0 {
 		t.Error("expected error for an invalid IP address")
 	}
@@ -559,7 +682,7 @@ func TestResolveLookupIP_InvalidIPErrors(t *testing.T) {
 
 func TestResolveLookupIP_NoDeps_ReturnsError(t *testing.T) {
 	setResolverDeps(t, Deps{})
-	result := doQuery(t, `{ lookupIP(ip: "1.2.3.4") { ip } }`, nil)
+	result := doQuery(t, `{ v1IpLookup(ip: "1.2.3.4") { ip } }`, nil)
 	if len(result.Errors) == 0 {
 		t.Error("expected error when resolver deps are not configured")
 	}
@@ -570,7 +693,7 @@ func TestResolveLookupIP_MissingArgErrors(t *testing.T) {
 	ensureSchema(t)
 	result := gql.Do(gql.Params{
 		Schema:        Schema,
-		RequestString: `{ lookupIP { ip } }`,
+		RequestString: `{ v1IpLookup { ip } }`,
 	})
 	if len(result.Errors) == 0 {
 		t.Error("expected error when 'ip' argument is missing")
@@ -615,17 +738,17 @@ func TestResolveCheckPort_OpenPort_Reachable(t *testing.T) {
 		},
 	})
 	r := httptest.NewRequest(http.MethodGet, "/graphql", nil)
-	result := doQueryWithRequest(t, r, fmt.Sprintf(`{ checkPort(port: %d) { ip port reachable } }`, port), nil)
+	result := doQueryWithRequest(t, r, fmt.Sprintf(`{ v1PortCheck(port: %d) { ip port reachable } }`, port), nil)
 	if len(result.Errors) > 0 {
 		t.Fatalf("query errors: %v", result.Errors)
 	}
 	data := result.Data.(map[string]interface{})
-	cp := data["checkPort"].(map[string]interface{})
+	cp := data["v1PortCheck"].(map[string]interface{})
 	if cp["reachable"] != true {
-		t.Errorf("checkPort.reachable = %v, want true for an open local port", cp["reachable"])
+		t.Errorf("v1PortCheck.reachable = %v, want true for an open local port", cp["reachable"])
 	}
 	if cp["ip"] != "127.0.0.1" {
-		t.Errorf("checkPort.ip = %v, want 127.0.0.1", cp["ip"])
+		t.Errorf("v1PortCheck.ip = %v, want 127.0.0.1", cp["ip"])
 	}
 }
 
@@ -649,21 +772,21 @@ func TestResolveCheckPort_ClosedPort_NotReachable(t *testing.T) {
 		},
 	})
 	r := httptest.NewRequest(http.MethodGet, "/graphql", nil)
-	result := doQueryWithRequest(t, r, fmt.Sprintf(`{ checkPort(port: %d) { ip port reachable } }`, port), nil)
+	result := doQueryWithRequest(t, r, fmt.Sprintf(`{ v1PortCheck(port: %d) { ip port reachable } }`, port), nil)
 	if len(result.Errors) > 0 {
 		t.Fatalf("query errors: %v", result.Errors)
 	}
 	data := result.Data.(map[string]interface{})
-	cp := data["checkPort"].(map[string]interface{})
+	cp := data["v1PortCheck"].(map[string]interface{})
 	if cp["reachable"] != false {
-		t.Errorf("checkPort.reachable = %v, want false for a closed local port", cp["reachable"])
+		t.Errorf("v1PortCheck.reachable = %v, want false for a closed local port", cp["reachable"])
 	}
 }
 
 func TestResolveCheckPort_NoDeps_ReturnsError(t *testing.T) {
 	setResolverDeps(t, Deps{})
 	r := httptest.NewRequest(http.MethodGet, "/graphql", nil)
-	result := doQueryWithRequest(t, r, `{ checkPort(port: 443) { reachable } }`, nil)
+	result := doQueryWithRequest(t, r, `{ v1PortCheck(port: 443) { reachable } }`, nil)
 	if len(result.Errors) == 0 {
 		t.Error("expected error when resolver deps are not configured")
 	}
@@ -676,7 +799,7 @@ func TestResolveCheckPort_NoRequestContext_ReturnsError(t *testing.T) {
 		},
 		CheckPort: func(ip net.IP, p uint64) (bool, error) { return true, nil },
 	})
-	result := doQuery(t, `{ checkPort(port: 443) { reachable } }`, nil)
+	result := doQuery(t, `{ v1PortCheck(port: 443) { reachable } }`, nil)
 	if len(result.Errors) == 0 {
 		t.Error("expected error when no *http.Request is in context")
 	}
@@ -690,7 +813,7 @@ func TestResolveCheckPort_InvalidPortErrors(t *testing.T) {
 		CheckPort: func(ip net.IP, p uint64) (bool, error) { return true, nil },
 	})
 	r := httptest.NewRequest(http.MethodGet, "/graphql", nil)
-	result := doQueryWithRequest(t, r, `{ checkPort(port: 0) { reachable } }`, nil)
+	result := doQueryWithRequest(t, r, `{ v1PortCheck(port: 0) { reachable } }`, nil)
 	if len(result.Errors) == 0 {
 		t.Error("expected error for an out-of-range port")
 	}
@@ -700,7 +823,7 @@ func TestResolveCheckPort_MissingPortErrors(t *testing.T) {
 	ensureSchema(t)
 	result := gql.Do(gql.Params{
 		Schema:        Schema,
-		RequestString: `{ checkPort { port } }`,
+		RequestString: `{ v1PortCheck { port } }`,
 	})
 	if len(result.Errors) == 0 {
 		t.Error("expected error when 'port' argument is missing")
@@ -960,35 +1083,28 @@ func TestHandler_POST_ExecutesQuery(t *testing.T) {
 	}
 }
 
-func TestHandler_POST_AuthCheckUsesBearerToken(t *testing.T) {
+func TestHandler_POST_AuthCheckIsNotExposed(t *testing.T) {
 	resetSchema()
-	h := Handler(GraphQLHandlerConfig{AuthCheck: func(r *http.Request) (string, error) {
-		if r.Header.Get("Authorization") != "Bearer valid-token" {
-			return "", errors.New("unauthorized")
-		}
-		return "operator", nil
-	}})
+	h := Handler(GraphQLHandlerConfig{})
 	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{ authCheck }"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer valid-token")
 	rec := httptest.NewRecorder()
 	h(rec, req)
-	if !strings.Contains(rec.Body.String(), `"authCheck": "operator"`) {
-		t.Fatalf("authCheck result does not report token kind: %s", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "Cannot query field") {
+		t.Fatalf("authCheck should be rejected as an unknown field: %s", rec.Body.String())
 	}
 }
 
-func TestHandler_POST_AuthCheckErrorsExposeRESTStatus(t *testing.T) {
+func TestHandler_POST_ContactFormIsNotExposed(t *testing.T) {
 	resetSchema()
-	h := Handler(GraphQLHandlerConfig{AuthCheck: func(*http.Request) (string, error) {
-		return "", errors.New("unauthorized")
-	}})
-	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{ authCheck }"}`))
+	h := Handler(GraphQLHandlerConfig{})
+	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{ contactForm }"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	h(rec, req)
 	var response struct {
 		Errors []struct {
+			Message    string                 `json:"message"`
 			Extensions map[string]interface{} `json:"extensions"`
 		} `json:"errors"`
 	}
@@ -998,29 +1114,11 @@ func TestHandler_POST_AuthCheckErrorsExposeRESTStatus(t *testing.T) {
 	if rec.Code != http.StatusOK || len(response.Errors) != 1 {
 		t.Fatalf("GraphQL response = %d with %d errors, want 200 with one GraphQL error", rec.Code, len(response.Errors))
 	}
-	if response.Errors[0].Extensions["code"] != "UNAUTHORIZED" || response.Errors[0].Extensions["status"] != float64(http.StatusUnauthorized) {
-		t.Errorf("extensions = %#v, want UNAUTHORIZED / 401", response.Errors[0].Extensions)
+	if !strings.Contains(response.Errors[0].Message, "Cannot query field") {
+		t.Fatalf("contactForm error = %q, want unknown field", response.Errors[0].Message)
 	}
-}
-
-func TestHandler_POST_ContactFormQuery(t *testing.T) {
-	resetSchema()
-	h := Handler(GraphQLHandlerConfig{ContactForm: func(*http.Request) (map[string]interface{}, error) {
-		return map[string]interface{}{
-			"fields":      []map[string]interface{}{{"name": "email", "type": "email", "required": true, "maxLength": nil}},
-			"captcha":     map[string]interface{}{"provider": "simple", "challengeId": "challenge", "question": "2 + 2"},
-			"securityUrl": "https://example.test/server/security",
-			"abuseEmail":  "abuse@example.test",
-		}, nil
-	}})
-	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(`{"query":"{ contactForm { fields { name type required maxLength } captcha { provider challengeId question } securityUrl abuseEmail } }"}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h(rec, req)
-	for _, expected := range []string{`"name": "email"`, `"provider": "simple"`, `"securityUrl": "https://example.test/server/security"`} {
-		if !strings.Contains(rec.Body.String(), expected) {
-			t.Errorf("contactForm result missing %s: %s", expected, rec.Body.String())
-		}
+	if response.Errors[0].Extensions["code"] != "BAD_REQUEST" || response.Errors[0].Extensions["status"] != float64(http.StatusBadRequest) {
+		t.Errorf("unknown-field extensions = %#v, want BAD_REQUEST / 400", response.Errors[0].Extensions)
 	}
 }
 
@@ -1094,7 +1192,7 @@ func TestHandler_SchemaInitFailure_Returns500(t *testing.T) {
 func TestHandler_POST_WithVariables(t *testing.T) {
 	resetSchema()
 	h := Handler(GraphQLHandlerConfig{Version: "v1", CommitID: "x", LookupIP: fakeLookupIP})
-	body := `{"query":"query LookupIP($ip: String!) { lookupIP(ip: $ip) { ip } }","variables":{"ip":"10.0.0.1"}}`
+	body := `{"query":"query LookupIP($ip: String!) { v1IpLookup(ip: $ip) { ip } }","variables":{"ip":"10.0.0.1"}}`
 	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -1111,9 +1209,9 @@ func TestHandler_POST_WithVariables(t *testing.T) {
 	if !ok {
 		t.Fatalf("data is %T", resp["data"])
 	}
-	lookup, ok := data["lookupIP"].(map[string]interface{})
+	lookup, ok := data["v1IpLookup"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("lookupIP is %T", data["lookupIP"])
+		t.Fatalf("v1IpLookup is %T", data["v1IpLookup"])
 	}
 	if lookup["ip"] != "10.0.0.1" {
 		t.Errorf("ip = %v, want 10.0.0.1", lookup["ip"])

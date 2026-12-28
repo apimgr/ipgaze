@@ -4,6 +4,7 @@ function mountGraphiQL() {
   if (!container || !window.React || !window.ReactDOM || !window.GraphiQL) { return; }
   container.setAttribute('dir', 'ltr');
   const GraphiQL = window.GraphiQL.GraphiQL || window.GraphiQL.default || window.GraphiQL;
+  const controlLabel = container.dataset.controlLabel;
 
   const endpoint = container.dataset.endpoint || appURL('/api/v1/server/graphql');
   const query = `query {
@@ -11,12 +12,7 @@ function mountGraphiQL() {
     status
     version
   }
-  myIP {
-    ip
-    country
-    city
-    asn
-  }
+  v1Ip
 }`;
   const fetcher = function(params) {
     return fetch(endpoint, {
@@ -59,7 +55,7 @@ function mountGraphiQL() {
       if (control.labels?.length || control.getAttribute('aria-label') || control.getAttribute('aria-labelledby')) { return; }
       index += 1;
       const hint = control.getAttribute('placeholder') || control.getAttribute('title');
-      control.setAttribute('aria-label', hint || 'GraphiQL control ' + index);
+      control.setAttribute('aria-label', hint || controlLabel.replace('{number}', String(index)));
     });
   };
   new MutationObserver(labelControls).observe(container, {

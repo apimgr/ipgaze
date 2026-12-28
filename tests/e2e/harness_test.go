@@ -453,10 +453,14 @@ func waitForBrowser() error {
 // its own tab so cookies set by one test (theme, lang) never leak into
 // another.
 func newBrowserContext(t *testing.T) context.Context {
+	return newBrowserContextWithTimeout(t, perTestBrowserTimeout)
+}
+
+func newBrowserContextWithTimeout(t *testing.T, timeout time.Duration) context.Context {
 	t.Helper()
 	allocCtx, cancelAlloc := chromedp.NewRemoteAllocator(context.Background(), browserEndpoint)
 	tabCtx, cancelTab := chromedp.NewContext(allocCtx, chromedp.WithNewBrowserContext())
-	timeoutCtx, cancelTimeout := context.WithTimeout(tabCtx, perTestBrowserTimeout)
+	timeoutCtx, cancelTimeout := context.WithTimeout(tabCtx, timeout)
 	t.Cleanup(func() {
 		cancelTimeout()
 		cancelTab()

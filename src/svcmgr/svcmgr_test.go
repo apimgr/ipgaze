@@ -188,6 +188,7 @@ func TestSystemdUnitGenerators(t *testing.T) {
 		t.Fatalf("systemd system unit is missing the canonical documentation URL: %s", systemUnit)
 	}
 	for _, expected := range []string{
+		"Environment=\"HOME=/var/lib/apimgr/ipgaze\"",
 		"ReadWritePaths=-/etc/apimgr/ipgaze", "ReadWritePaths=-/var/lib/apimgr/ipgaze",
 		"ReadWritePaths=-/var/cache/apimgr/ipgaze", "ReadWritePaths=-/var/log/apimgr/ipgaze",
 		"ReadWritePaths=-/var/run/apimgr/ipgaze", "ReadWritePaths=-/mnt/Backups/apimgr/ipgaze",
@@ -292,6 +293,7 @@ func TestS6ServicePathsUseServiceName(t *testing.T) {
 func TestOpenRCInitScriptMatchesAIRequirements(t *testing.T) {
 	content := openRCInitScriptContent("/usr/local/bin/ipgaze")
 	for _, expected := range []string{
+		"export HOME=\"/var/lib/apimgr/ipgaze\"",
 		"pidfile=\"/var/run/apimgr-ipgaze.pid\"",
 		"output_log=\"/var/log/apimgr/ipgaze/server.log\"",
 		"error_log=\"/var/log/apimgr/ipgaze/error.log\"",

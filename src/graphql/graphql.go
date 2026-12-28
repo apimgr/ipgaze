@@ -67,8 +67,6 @@ func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
 		FilterLookup: cfg.FilterLookup,
 		CheckPort:    cfg.CheckPort,
 		Health:       cfg.Health,
-		AuthCheck:    cfg.AuthCheck,
-		ContactForm:  cfg.ContactForm,
 	}
 
 	// Initialize schema on first call
@@ -242,6 +240,11 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 		OperationName:  params.OperationName,
 		Context:        withRequest(r.Context(), r),
 	})
+	if graphQLQueryIsPerRequest(params.Query, params.OperationName) {
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=30")
+	}
 	decorateGraphQLErrors(result.Errors)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -251,6 +254,57 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 	if err := enc.Encode(result); err != nil {
 		return
 	}
+}
+
+func graphQLQueryIsPerRequest(query, operationName string) bool {
+	document, err := parser.Parse(parser.ParseParams{Source: query})
+	if err != nil {
+		return true
+	}
+	privateFields := map[string]bool{
+		"health": true, "autodiscover": true, "v1Info": true, "v1Homepage": true,
+		"v1Ip": true, "v1IpLookup": true, "v1Json": true, "v1Country": true, "v1CountryIso": true,
+		"v1City": true, "v1Coordinates": true, "v1Asn": true, "v1AsnOrg": true,
+		"v1PortCheck": true, "v1About": true, "v1Help": true, "v1HelpMcp": true,
+		"v1Privacy": true, "v1Terms": true, "v1Security": true, "v1SecurityPolicy": true,
+	}
+	fragments := map[string]*ast.FragmentDefinition{}
+	for _, definition := range document.Definitions {
+		if fragment, ok := definition.(*ast.FragmentDefinition); ok {
+			fragments[fragment.Name.Value] = fragment
+		}
+	}
+	private := false
+	visitedFragments := map[string]bool{}
+	var inspect func([]ast.Selection)
+	inspect = func(selections []ast.Selection) {
+		for _, selection := range selections {
+			switch selected := selection.(type) {
+			case *ast.Field:
+				if privateFields[selected.Name.Value] {
+					private = true
+				}
+				if selected.SelectionSet != nil {
+					inspect(selected.SelectionSet.Selections)
+				}
+			case *ast.FragmentSpread:
+				if fragment := fragments[selected.Name.Value]; fragment != nil && !visitedFragments[selected.Name.Value] {
+					visitedFragments[selected.Name.Value] = true
+					inspect(fragment.SelectionSet.Selections)
+				}
+			case *ast.InlineFragment:
+				inspect(selected.SelectionSet.Selections)
+			}
+		}
+	}
+	for _, definition := range document.Definitions {
+		operation, ok := definition.(*ast.OperationDefinition)
+		if !ok || operationName != "" && (operation.Name == nil || operation.Name.Value != operationName) {
+			continue
+		}
+		inspect(operation.SelectionSet.Selections)
+	}
+	return private
 }
 
 // writeGraphQLError writes a rejection (malformed body, complexity limit) in

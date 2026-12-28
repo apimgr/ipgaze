@@ -48,8 +48,8 @@ services:
       - './volumes/config:/config:z'
       - './volumes/data:/data:z'
     ports:
-      # Production: bound to Docker bridge only (reverse proxy handles external)
-      - '172.17.0.1:64580:80'
+      # Override with an unused 64xxx port when the example default is occupied.
+      - '172.17.0.1:${IPGAZE_HOST_PORT:-64580}:80'
     healthcheck:
       test: ['CMD', '/usr/local/bin/ipgaze', '--status']
       interval: 10s

@@ -12,6 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
 	"github.com/apimgr/ipgaze/src/client/api"
+	"github.com/apimgr/ipgaze/src/common/i18n"
 )
 
 // recordField is one label/value pair of an IP lookup result.
@@ -86,6 +87,51 @@ func renderRecord(w io.Writer, format string, r *api.IPResponse) error {
 		return renderTable(w, r)
 	}
 	return fmt.Errorf("unsupported output format: %s", format)
+}
+
+// renderPortCheck writes a port check result in the requested output format.
+func renderPortCheck(w io.Writer, format string, r *api.PortCheckResponse, lang string) error {
+	status := i18n.Translate(lang, "client.port_unreachable")
+	if r.Reachable {
+		status = i18n.Translate(lang, "client.port_reachable")
+	}
+	fields := []recordField{
+		{"ip", i18n.Translate(lang, "client.port_ip_label"), r.IP},
+		{"port", i18n.Translate(lang, "client.port_number_label"), strconv.FormatUint(r.Port, 10)},
+		{"reachability", i18n.Translate(lang, "client.port_status_label"), status},
+	}
+	switch format {
+	case "json":
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(r)
+	case "plain":
+		width := 0
+		for _, field := range fields {
+			if len(field.Label) > width {
+				width = len(field.Label)
+			}
+		}
+		for _, field := range fields {
+			if _, err := fmt.Fprintf(w, "%-*s  %s\n", width+1, field.Label+":", field.Value); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "table":
+		t := table.New().
+			Border(lipgloss.NormalBorder()).
+			Headers(
+				i18n.Translate(lang, "client.port_ip_label"),
+				i18n.Translate(lang, "client.port_number_label"),
+				i18n.Translate(lang, "client.port_status_label"),
+			)
+		t.Row(r.IP, strconv.FormatUint(r.Port, 10), status)
+		_, err := fmt.Fprintln(w, t.Render())
+		return err
+	default:
+		return fmt.Errorf("unsupported output format: %s", format)
+	}
 }
 
 // renderJSON writes the record as indented JSON.

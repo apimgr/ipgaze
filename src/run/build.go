@@ -17,12 +17,15 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/updatechannel"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
 	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
 	serversignal "github.com/apimgr/ipgaze/src/signal"
+	"github.com/apimgr/ipgaze/src/svcmgr"
+	"github.com/apimgr/ipgaze/src/updater"
 	"gopkg.in/yaml.v3"
 )
 
@@ -270,7 +273,7 @@ func versionHeader(binaryName, version, commitID string) string {
 }
 
 // HandleCommandHelp prints command-specific help without loading configuration
-// or executing the command's normal status and update actions.
+// or executing a command action.
 func HandleCommandHelp(args []string, binaryName string) bool {
 	command, ok := CommandHelp(args)
 	if !ok {
@@ -281,24 +284,139 @@ func HandleCommandHelp(args []string, binaryName string) bool {
 	case "shell":
 		fmt.Println(i18n.TranslateFormat(lang, "cli.shell_help", "binary", binaryName))
 	case "service":
-		help := i18n.Translate(lang, "cli.service_help")
-		help = strings.TrimSuffix(help, "\n\nCurrent status:")
-		fmt.Println(help)
+		fmt.Println(serviceHelpCommands(lang))
+		status, err := svcmgr.NewSystemServiceManager().StatusDetails()
+		if err != nil {
+			status = svcmgr.StatusInfo{}
+		}
+		fmt.Println(formatServiceHelpStatus(lang, status))
 	case "maintenance":
 		fmt.Println(i18n.TranslateFormat(lang, "cli.maintenance_help", "binary", binaryName))
 	case "update":
-		fmt.Println(i18n.Translate(lang, "cli.update_help"))
+		printUpdateCommandHelp(lang)
 	}
-	printExitCodeHelp()
+	printExitCodeHelp(lang, commandExitCodeHelp(command))
 	return true
 }
 
-func printExitCodeHelp() {
-	fmt.Println("\nExit Codes (0 success, 1 error, 2 usage):")
-	fmt.Println("65  invalid input data              66  input not found")
-	fmt.Println("69  service unavailable             74  I/O error")
-	fmt.Println("75  temporary failure, retry        77  permission denied")
-	fmt.Println("78  configuration cannot be used")
+func printUpdateCommandHelp(lang string) {
+	branch := "stable"
+	if dirs, err := configuredDirectories(); err == nil {
+		if data, err := os.ReadFile(filepath.Join(dirs.Config, "server.yml")); err == nil {
+			var updateConfig struct {
+				Update struct {
+					Branch string `yaml:"branch"`
+				} `yaml:"update"`
+			}
+			if yaml.Unmarshal(data, &updateConfig) == nil && updateConfig.Update.Branch != "" {
+				if normalized, ok := updatechannel.Normalize(updateConfig.Update.Branch); ok {
+					branch = normalized
+				}
+			}
+		}
+	}
+	release, err := updater.CheckForUpdate(context.Background(), Version, branch, buildEpoch())
+	fmt.Print(formatUpdateCommandHelp(lang, branch, release, err))
+}
+
+func formatUpdateCommandHelp(lang, branch string, release *updater.Release, err error) string {
+	var output strings.Builder
+	fmt.Fprintln(&output, i18n.Translate(lang, "cli.update_help"))
+	fmt.Fprintf(&output, "\n%s\n  %s %s\n  %s %s\n", i18n.Translate(lang, "cli.update_current"), i18n.Translate(lang, "cli.update_version"), Version, i18n.Translate(lang, "cli.update_branch"), branch)
+	switch {
+	case err != nil:
+		fmt.Fprintf(&output, "  %s %s\n", i18n.Translate(lang, "cli.update_latest"), i18n.TranslateFormat(lang, "cli.update_unavailable", "error", err.Error()))
+	case release == nil:
+		fmt.Fprintf(&output, "  %s %s\n", i18n.Translate(lang, "cli.update_latest"), strings.TrimPrefix(Version, "v"))
+	default:
+		fmt.Fprintf(&output, "  %s %s\n", i18n.Translate(lang, "cli.update_latest"), strings.TrimPrefix(release.TagName, "v"))
+	}
+	return output.String()
+}
+
+type exitCodeHelpEntry struct {
+	code int
+	key  string
+}
+
+func commandExitCodeHelp(command string) []exitCodeHelpEntry {
+	all := []exitCodeHelpEntry{
+		{code: 65, key: "cli.exit_code_invalid_input"},
+		{code: 66, key: "cli.exit_code_input_not_found"},
+		{code: 69, key: "cli.exit_code_service_unavailable"},
+		{code: 74, key: "cli.exit_code_io_error"},
+		{code: 75, key: "cli.exit_code_temporary_failure"},
+		{code: 77, key: "cli.exit_code_permission_denied"},
+		{code: 78, key: "cli.exit_code_config_invalid"},
+	}
+	switch command {
+	case "binary", "maintenance":
+		return all
+	case "service":
+		return []exitCodeHelpEntry{all[2], all[5]}
+	case "shell":
+		return []exitCodeHelpEntry{{code: 74, key: "cli.exit_code_stdout_failed"}}
+	case "update":
+		return []exitCodeHelpEntry{all[3], all[4]}
+	default:
+		return nil
+	}
+}
+
+func printExitCodeHelp(lang string, entries []exitCodeHelpEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	fmt.Println("\n" + i18n.Translate(lang, "cli.exit_codes_heading"))
+	for i := 0; i < len(entries); i += 2 {
+		fmt.Printf("%-2d  %-32s", entries[i].code, i18n.Translate(lang, entries[i].key))
+		if i+1 < len(entries) {
+			fmt.Printf("%-2d  %s", entries[i+1].code, i18n.Translate(lang, entries[i+1].key))
+		}
+		fmt.Println()
+	}
+}
+
+func serviceHelpCommands(lang string) string {
+	help := i18n.Translate(lang, "cli.service_help")
+	separator := "\n\n" + i18n.Translate(lang, "cli.service_status_heading")
+	return strings.TrimSuffix(help, separator)
+}
+
+func formatServiceHelpStatus(lang string, status svcmgr.StatusInfo) string {
+	installed, state, autoStart := "service_status_unknown", "service_status_unknown", "service_status_unknown"
+	if status.Available {
+		installed = "service_status_not_installed"
+		if status.Installed {
+			installed = "service_status_installed"
+		}
+		state = serviceStatusKey(status.State)
+		autoStart = serviceStatusKey(status.AutoStart)
+	}
+	var output strings.Builder
+	fmt.Fprintln(&output, i18n.Translate(lang, "cli.service_status_heading"))
+	fmt.Fprintf(&output, "  %s: %s\n", i18n.Translate(lang, "cli.service_status_service"), i18n.Translate(lang, "cli."+installed))
+	fmt.Fprintf(&output, "  %s: %s\n", i18n.Translate(lang, "cli.service_status_state"), i18n.Translate(lang, "cli."+state))
+	fmt.Fprintf(&output, "  %s: %s\n", i18n.Translate(lang, "cli.service_status_auto_start"), i18n.Translate(lang, "cli."+autoStart))
+	if status.PID != "" {
+		fmt.Fprintf(&output, "  %s: %s\n", i18n.Translate(lang, "cli.service_status_pid"), status.PID)
+	}
+	return strings.TrimRight(output.String(), "\n")
+}
+
+func serviceStatusKey(value string) string {
+	switch value {
+	case "running":
+		return "service_status_running"
+	case "stopped":
+		return "service_status_stopped"
+	case "disabled":
+		return "service_status_disabled"
+	case "enabled":
+		return "service_status_enabled"
+	default:
+		return "service_status_unknown"
+	}
 }
 
 func readConfiguredServerLanguage() string {

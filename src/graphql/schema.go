@@ -1,11 +1,90 @@
 package graphql
 
 import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/apimgr/ipgaze/src/swagger"
 	gql "github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/language/ast"
 )
+
+var Int64 = gql.NewScalar(gql.ScalarConfig{
+	Name:        "Int64",
+	Description: "Signed 64-bit integer serialized as a JSON number",
+	Serialize: func(value interface{}) interface{} {
+		switch typed := value.(type) {
+		case int64:
+			return typed
+		case int:
+			return int64(typed)
+		case json.Number:
+			parsed, err := typed.Int64()
+			if err == nil {
+				return parsed
+			}
+		case float64:
+			if typed >= float64(-1<<63) && typed < float64(1<<63) {
+				return int64(typed)
+			}
+		}
+		return nil
+	},
+	ParseValue: func(value interface{}) interface{} { return value },
+	ParseLiteral: func(valueAST ast.Value) interface{} {
+		if number, ok := valueAST.(*ast.IntValue); ok {
+			value, err := strconv.ParseInt(number.Value, 10, 64)
+			if err == nil {
+				return value
+			}
+		}
+		return nil
+	},
+})
+
+var UInt64 = gql.NewScalar(gql.ScalarConfig{
+	Name:        "UInt64",
+	Description: "Unsigned 64-bit integer serialized as a JSON number",
+	Serialize: func(value interface{}) interface{} {
+		switch typed := value.(type) {
+		case uint64:
+			return typed
+		case uint:
+			return uint64(typed)
+		case int:
+			if typed >= 0 {
+				return uint64(typed)
+			}
+		case int64:
+			if typed >= 0 {
+				return uint64(typed)
+			}
+		case json.Number:
+			parsed, err := strconv.ParseUint(string(typed), 10, 64)
+			if err == nil {
+				return parsed
+			}
+		case float64:
+			if typed >= 0 && typed < float64(^uint64(0)) {
+				return uint64(typed)
+			}
+		}
+		return nil
+	},
+	ParseValue: func(value interface{}) interface{} { return value },
+	ParseLiteral: func(valueAST ast.Value) interface{} {
+		if number, ok := valueAST.(*ast.IntValue); ok {
+			value, err := strconv.ParseUint(number.Value, 10, 64)
+			if err == nil {
+				return value
+			}
+		}
+		return nil
+	},
+})
 
 // baseLocale is the locale the package-level Schema is built for. Per-request
 // localized schemas are built on demand by schemaForLocale.
@@ -71,23 +150,10 @@ func schemaForLocale(lang string) gql.Schema {
 // with every description resolved for lang. The type system mirrors the REST
 // API field for field so both interfaces expose identical functionality.
 func buildSchema(lang string) (gql.Schema, error) {
-	return buildSchemaForRoutes(lang, swagger.APIV1RouteDefinitions())
+	return buildSchemaForRoutes(lang, swagger.APIRouteDefinitions())
 }
 
 func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, error) {
-	contactFieldType := gql.NewObject(gql.ObjectConfig{Name: "ContactField", Fields: gql.Fields{
-		"name": &gql.Field{Type: gql.NewNonNull(gql.String)}, "type": &gql.Field{Type: gql.NewNonNull(gql.String)},
-		"required": &gql.Field{Type: gql.NewNonNull(gql.Boolean)}, "maxLength": &gql.Field{Type: gql.Int},
-	}})
-	contactCaptchaType := gql.NewObject(gql.ObjectConfig{Name: "ContactCaptcha", Fields: gql.Fields{
-		"provider": &gql.Field{Type: gql.NewNonNull(gql.String)}, "siteKey": &gql.Field{Type: gql.String},
-		"challengeId": &gql.Field{Type: gql.String}, "question": &gql.Field{Type: gql.String},
-	}})
-	contactFormType := gql.NewObject(gql.ObjectConfig{Name: "ContactForm", Fields: gql.Fields{
-		"fields":  &gql.Field{Type: gql.NewNonNull(gql.NewList(gql.NewNonNull(contactFieldType)))},
-		"captcha": &gql.Field{Type: gql.NewNonNull(contactCaptchaType)}, "securityUrl": &gql.Field{Type: gql.NewNonNull(gql.String)},
-		"abuseEmail": &gql.Field{Type: gql.NewNonNull(gql.String)},
-	}})
 	// Define the UserAgent type
 	userAgentType := gql.NewObject(gql.ObjectConfig{
 		Name:        "UserAgent",
@@ -197,6 +263,10 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 	})
 
 	// Define the PortResponse type
+	ipValueType := gql.NewObject(gql.ObjectConfig{Name: "V1IPResponse", Fields: gql.Fields{
+		"ip": &gql.Field{Type: gql.NewNonNull(gql.String)},
+	}})
+
 	portResponseType := gql.NewObject(gql.ObjectConfig{
 		Name:        "PortResponse",
 		Description: tr(lang, "graphql.types.PortResponse.description"),
@@ -206,7 +276,7 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 				Description: tr(lang, "graphql.types.PortResponse.fields.ip"),
 			},
 			"port": &gql.Field{
-				Type:        gql.Int,
+				Type:        UInt64,
 				Description: tr(lang, "graphql.types.PortResponse.fields.port"),
 			},
 			"reachable": &gql.Field{
@@ -328,55 +398,15 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 		},
 	})
 
-	checksInfoType := gql.NewObject(gql.ObjectConfig{
-		Name:        "ChecksInfo",
-		Description: tr(lang, "graphql.types.ChecksInfo.description"),
-		Fields: gql.Fields{
-			"database": &gql.Field{
-				Type:        gql.String,
-				Description: tr(lang, "graphql.types.ChecksInfo.fields.database"),
-			},
-			"cache": &gql.Field{
-				Type:        gql.String,
-				Description: tr(lang, "graphql.types.ChecksInfo.fields.cache"),
-			},
-			"disk": &gql.Field{
-				Type:        gql.String,
-				Description: tr(lang, "graphql.types.ChecksInfo.fields.disk"),
-			},
-			"scheduler": &gql.Field{
-				Type:        gql.String,
-				Description: tr(lang, "graphql.types.ChecksInfo.fields.scheduler"),
-			},
-			"tor": &gql.Field{
-				Type:        gql.String,
-				Description: tr(lang, "graphql.types.ChecksInfo.fields.tor"),
-			},
-			"i2p": &gql.Field{
-				Type:        gql.String,
-				Description: tr(lang, "graphql.types.ChecksInfo.fields.i2p"),
-			},
-		},
-	})
-
-	statsInfoType := gql.NewObject(gql.ObjectConfig{
-		Name:        "StatsInfo",
-		Description: tr(lang, "graphql.types.StatsInfo.description"),
-		Fields: gql.Fields{
-			"requestsTotal": &gql.Field{
-				Type:        gql.Int,
-				Description: tr(lang, "graphql.types.StatsInfo.fields.requestsTotal"),
-			},
-			"requests24h": &gql.Field{
-				Type:        gql.Int,
-				Description: tr(lang, "graphql.types.StatsInfo.fields.requests24h"),
-			},
-			"activeConnections": &gql.Field{
-				Type:        gql.Int,
-				Description: tr(lang, "graphql.types.StatsInfo.fields.activeConns"),
-			},
-		},
-	})
+	checkEntryType := gql.NewObject(gql.ObjectConfig{Name: "HealthCheckEntry", Fields: gql.Fields{
+		"name":    &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.HealthCheckEntry.fields.name")},
+		"status":  &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.HealthCheckEntry.fields.status")},
+		"message": &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.HealthCheckEntry.fields.message")},
+	}})
+	statEntryType := gql.NewObject(gql.ObjectConfig{Name: "HealthStatEntry", Fields: gql.Fields{
+		"name":  &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.HealthStatEntry.fields.name")},
+		"value": &gql.Field{Type: gql.NewNonNull(Int64), Description: tr(lang, "graphql.types.HealthStatEntry.fields.value")},
+	}})
 
 	selfHealingInfoType := gql.NewObject(gql.ObjectConfig{
 		Name: "SelfHealingInfo",
@@ -462,11 +492,11 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 				Description: tr(lang, "graphql.types.HealthResponse.fields.features"),
 			},
 			"checks": &gql.Field{
-				Type:        checksInfoType,
+				Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(checkEntryType))),
 				Description: tr(lang, "graphql.types.HealthResponse.fields.checks"),
 			},
 			"stats": &gql.Field{
-				Type:        statsInfoType,
+				Type:        gql.NewNonNull(gql.NewList(gql.NewNonNull(statEntryType))),
 				Description: tr(lang, "graphql.types.HealthResponse.fields.stats"),
 			},
 		},
@@ -480,26 +510,56 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 			continue
 		}
 		switch route.GraphQLField {
-		case "myIP":
-			queryFields[route.GraphQLField] = &gql.Field{Type: ipResponseType, Description: tr(lang, "graphql.query.myIP.description"), Resolve: resolveMyIP}
-		case "lookupIP":
+		case "v1Ip":
+			queryFields[route.GraphQLField] = &gql.Field{Type: ipValueType, Description: tr(lang, "graphql.query.v1Ip.description"), Resolve: resolveV1IP}
+		case "v1IpLookup":
 			queryFields[route.GraphQLField] = &gql.Field{
-				Type: ipResponseType, Description: tr(lang, "graphql.query.lookupIP.description"),
-				Args:    gql.FieldConfigArgument{"ip": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.args.lookupIP.ip")}},
-				Resolve: resolveLookupIP,
+				Type: ipResponseType, Description: tr(lang, "graphql.query.v1IpLookup.description"),
+				Args:    gql.FieldConfigArgument{"ip": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.args.v1IpLookup.ip")}},
+				Resolve: resolveV1IPLookup,
 			}
-		case "checkPort":
+		case "v1PortCheck":
 			queryFields[route.GraphQLField] = &gql.Field{
-				Type: portResponseType, Description: tr(lang, "graphql.query.checkPort.description"),
-				Args:    gql.FieldConfigArgument{"port": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.Int), Description: tr(lang, "graphql.args.checkPort.port")}},
-				Resolve: resolveCheckPort,
+				Type: portResponseType, Description: tr(lang, "graphql.query.v1PortCheck.description"),
+				Args:    gql.FieldConfigArgument{"port": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.Int), Description: tr(lang, "graphql.args.v1PortCheck.port")}},
+				Resolve: resolveV1PortCheck,
 			}
 		case "health":
 			queryFields[route.GraphQLField] = &gql.Field{Type: healthResponseType, Description: tr(lang, "graphql.query.health.description"), Resolve: resolveHealth}
-		case "authCheck":
-			queryFields[route.GraphQLField] = &gql.Field{Type: gql.String, Description: tr(lang, "graphql.query.authCheck.description"), Resolve: resolveAuthCheck}
-		case "contactForm":
-			queryFields[route.GraphQLField] = &gql.Field{Type: contactFormType, Description: tr(lang, "graphql.query.contactForm.description"), Resolve: resolveContactForm}
+		default:
+			if route.GraphQLSchema == nil {
+				continue
+			}
+			resultType, err := graphQLTypeForSchema(route.GraphQLField, "", *route.GraphQLSchema)
+			if err != nil {
+				return gql.Schema{}, err
+			}
+			args := gql.FieldConfigArgument{}
+			for _, parameter := range route.Parameters {
+				if parameter.In != "path" && parameter.In != "query" {
+					continue
+				}
+				if parameter.Schema == nil {
+					return gql.Schema{}, fmt.Errorf("GraphQL route %q parameter %q has no schema", route.OperationID, parameter.Name)
+				}
+				argumentType, err := graphQLTypeForSchema(route.GraphQLField+"Argument", parameter.Name, *parameter.Schema)
+				if err != nil {
+					return gql.Schema{}, err
+				}
+				if parameter.Required {
+					argumentType = gql.NewNonNull(argumentType)
+				}
+				args[graphQLFieldName(parameter.Name)] = &gql.ArgumentConfig{Type: argumentType, Description: parameter.Description}
+			}
+			capturedRoute := route
+			queryFields[route.GraphQLField] = &gql.Field{
+				Type:        resultType,
+				Description: tr(lang, "graphql.query."+route.GraphQLField+".description"),
+				Args:        args,
+				Resolve: func(p gql.ResolveParams) (interface{}, error) {
+					return resolveRegisteredRoute(p, capturedRoute)
+				},
+			}
 		}
 	}
 
@@ -512,4 +572,98 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 	return gql.NewSchema(gql.SchemaConfig{
 		Query: rootQuery,
 	})
+}
+
+func graphQLTypeForSchema(rootName, path string, schema swagger.Schema) (gql.Type, error) {
+	switch schema.Type {
+	case "string":
+		return gql.String, nil
+	case "boolean":
+		return gql.Boolean, nil
+	case "integer":
+		switch schema.Format {
+		case "int64":
+			return Int64, nil
+		case "uint64":
+			return UInt64, nil
+		default:
+			return gql.Int, nil
+		}
+	case "number":
+		return gql.Float, nil
+	case "array":
+		if schema.Items == nil {
+			return nil, fmt.Errorf("GraphQL schema %q has an array without items", path)
+		}
+		itemType, err := graphQLTypeForSchema(rootName, path+"Item", *schema.Items)
+		if err != nil {
+			return nil, err
+		}
+		return gql.NewList(itemType), nil
+	case "object":
+		if len(schema.Properties) == 0 && schema.AdditionalProperties == nil {
+			return nil, fmt.Errorf("GraphQL schema %q is an untyped object", path)
+		}
+		name := graphQLName(rootName + path)
+		if schema.AdditionalProperties != nil {
+			valueType, err := graphQLTypeForSchema(rootName, path+"Value", *schema.AdditionalProperties)
+			if err != nil {
+				return nil, err
+			}
+			entry := gql.NewObject(gql.ObjectConfig{Name: name + "Entry", Fields: gql.Fields{
+				"key":   &gql.Field{Type: gql.NewNonNull(gql.String)},
+				"value": &gql.Field{Type: valueType},
+			}})
+			return gql.NewList(entry), nil
+		}
+		fields := gql.Fields{}
+		for key, child := range schema.Properties {
+			fieldType, err := graphQLTypeForSchema(rootName, path+graphQLName(key), child)
+			if err != nil {
+				return nil, err
+			}
+			for _, required := range schema.Required {
+				if required == key {
+					fieldType = gql.NewNonNull(fieldType)
+					break
+				}
+			}
+			fields[graphQLFieldName(key)] = &gql.Field{Type: fieldType}
+		}
+		return gql.NewObject(gql.ObjectConfig{Name: name, Fields: fields}), nil
+	default:
+		return nil, fmt.Errorf("GraphQL schema %q uses unsupported OpenAPI type %q", path, schema.Type)
+	}
+}
+
+func graphQLFieldName(value string) string {
+	name := graphQLName(value)
+	if name == "" {
+		return value
+	}
+	first := []rune(name)
+	if first[0] >= 'A' && first[0] <= 'Z' {
+		first[0] += 'a' - 'A'
+	}
+	return string(first)
+}
+
+func graphQLName(value string) string {
+	var result strings.Builder
+	upper := true
+	for _, character := range value {
+		if character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z' || character >= '0' && character <= '9' {
+			if upper && character >= 'a' && character <= 'z' {
+				character -= 'a' - 'A'
+			}
+			result.WriteRune(character)
+			upper = false
+		} else {
+			upper = true
+		}
+	}
+	if result.Len() == 0 {
+		return "GraphQLValue"
+	}
+	return result.String()
 }

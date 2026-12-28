@@ -276,12 +276,46 @@ pre.version,
 
 .swagger-ui .opblock-control-arrow,
 .swagger-ui button,
+.swagger-ui [role="button"],
+.swagger-ui [role="tab"],
+.swagger-ui [role="radio"],
 .swagger-ui .authorization__btn,
 .swagger-ui .expand-operation,
 .swagger-ui .models-control,
 .swagger-ui a.nostyle {
+  box-sizing: border-box;
   min-width: 44px;
-  min-height: 44px;
+  min-height: 48px;
+}
+
+.swagger-ui .opblock .opblock-summary-control,
+.swagger-ui .opblock .opblock-summary,
+.swagger-ui .opblock-summary-control {
+  box-sizing: border-box;
+  min-height: 48px;
+}
+
+.swagger-ui .errors-wrapper,
+.swagger-ui .error-wrapper {
+  background: var(--swagger-surface);
+  color: var(--swagger-foreground);
+  border-color: var(--swagger-border);
+}
+
+body .swagger-ui h4.errors__title,
+body .swagger-ui .errors-wrapper .errors__title,
+body .swagger-ui .error-wrapper h4,
+body .swagger-ui .error-wrapper .message {
+  color: var(--swagger-foreground);
+}
+
+.swagger-ui .errors-wrapper .errors__clear-btn {
+  box-sizing: border-box;
+  min-width: 48px;
+  min-height: 48px;
+  background: var(--swagger-surface);
+  color: var(--swagger-foreground);
+  border: 1px solid var(--swagger-border);
 }
 
 .swagger-ui .loading-container .loading::after {

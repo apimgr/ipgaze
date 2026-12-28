@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -216,6 +217,48 @@ type IPResponse struct {
 	IsProxy            *bool   `json:"is_proxy,omitempty"`
 	IsTor              *bool   `json:"is_tor,omitempty"`
 	IsTorHiddenService *bool   `json:"is_tor_hidden_service,omitempty"`
+}
+
+// PortCheckResponse is the result of checking TCP reachability to the caller's IP.
+type PortCheckResponse struct {
+	IP        string `json:"ip"`
+	Port      uint64 `json:"port"`
+	Reachable bool   `json:"reachable"`
+}
+
+// CheckPort asks the server to check whether its caller's TCP port is reachable.
+func (c *APIClient) CheckPort(ctx context.Context, port uint64) (*PortCheckResponse, error) {
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("port must be between 1 and 65535")
+	}
+	discovery, err := c.Autodiscover(ctx)
+	if err != nil {
+		return nil, err
+	}
+	apiVersion := discovery.APIVersion
+	if apiVersion == "" {
+		apiVersion = "v1"
+	}
+	path := VersionedAPIPath(apiVersion, "port/"+strconv.FormatUint(port, 10))
+	body, err := c.doAPIRequest(ctx, path, "application/json")
+	if err != nil {
+		return nil, err
+	}
+	envelope, err := ParseAPIResponse(body)
+	if err != nil {
+		return nil, fmt.Errorf("decode port check response: %w", err)
+	}
+	if !envelope.OK || len(envelope.Data) == 0 {
+		if envelope.Message != "" {
+			return nil, errors.New(envelope.Message)
+		}
+		return nil, errors.New("server returned an invalid port check response")
+	}
+	var response PortCheckResponse
+	if err := json.Unmarshal(envelope.Data, &response); err != nil {
+		return nil, fmt.Errorf("decode port check data: %w", err)
+	}
+	return &response, nil
 }
 
 // getMyIP returns the caller's IP address as a plain string.

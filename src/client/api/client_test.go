@@ -317,6 +317,50 @@ func TestGetField_ServerError(t *testing.T) {
 	}
 }
 
+func TestCheckPortUsesVersionedAPIAndDecodesEnvelope(t *testing.T) {
+	srv := newTestServer(t, routeMap{
+		"/api/autodiscover": func(w http.ResponseWriter, r *http.Request) {
+			jsonHandler(map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"name": "ipgaze", "version": "1.2.3",
+					"api": map[string]string{"current_version": "v2"},
+				},
+			})(w, r)
+		},
+		"/api/v2/port/443": func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Accept") != "application/json" {
+				t.Errorf("Accept = %q, want application/json", r.Header.Get("Accept"))
+			}
+			jsonHandler(map[string]any{
+				"ok": true,
+				"data": map[string]any{
+					"ip": "203.0.113.4", "port": 443, "reachable": true,
+				},
+			})(w, r)
+		},
+	})
+	defer srv.Close()
+
+	client := NewAPIClient(srv.URL, "", "test/1", "en")
+	got, err := client.CheckPort(context.Background(), 443)
+	if err != nil {
+		t.Fatalf("CheckPort: %v", err)
+	}
+	if got.IP != "203.0.113.4" || got.Port != 443 || !got.Reachable {
+		t.Fatalf("CheckPort() = %+v, want reachable 203.0.113.4:443", got)
+	}
+}
+
+func TestCheckPortRejectsOutOfRangePort(t *testing.T) {
+	client := NewAPIClient("http://127.0.0.1", "")
+	for _, port := range []uint64{0, 65536} {
+		if _, err := client.CheckPort(context.Background(), port); err == nil {
+			t.Errorf("CheckPort(%d) succeeded, want range error", port)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Autodiscover
 // ---------------------------------------------------------------------------

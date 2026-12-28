@@ -288,6 +288,7 @@ type grafanaDashboardDoc struct {
 // grafanaPanelSpec is the compact description each full panel is built from.
 type grafanaPanelSpec struct {
 	title  string
+	typeID string
 	expr   string
 	legend string
 	unit   string
@@ -297,20 +298,20 @@ type grafanaPanelSpec struct {
 // PART 20: HTTP, database, cache, scheduler, system, and business.
 func grafanaPanelSpecs(prefix string) []grafanaPanelSpec {
 	return []grafanaPanelSpec{
-		{"HTTP Request Rate", "sum(rate(" + prefix + "_http_requests_total[5m])) by (status)", "{{status}}", "reqps"},
-		{"HTTP Request Duration (p95)", "histogram_quantile(0.95, sum(rate(" + prefix + "_http_request_duration_seconds_bucket[5m])) by (le, path))", "{{path}}", "s"},
-		{"HTTP Request Size", "sum(rate(" + prefix + "_http_request_size_bytes_sum[5m]))", "request bytes/s", "Bps"},
-		{"Database Queries", "sum(rate(" + prefix + "_db_queries_total[5m])) by (operation)", "{{operation}}", "ops"},
-		{"Database Connections Open", prefix + "_db_connections_open", "open connections", "short"},
-		{"Cache Hit Ratio", "sum(rate(" + prefix + "_cache_hits_total[5m])) / clamp_min(sum(rate(" + prefix + "_cache_hits_total[5m])) + sum(rate(" + prefix + "_cache_misses_total[5m])), 1)", "hit ratio", "percentunit"},
-		{"Scheduler Task Runs", "sum(rate(" + prefix + "_scheduler_tasks_total[5m])) by (task)", "{{task}}", "ops"},
-		{"Scheduler Task Failures", "sum(rate(" + prefix + "_scheduler_tasks_total{status=\"error\"}[5m])) by (task)", "{{task}}", "ops"},
-		{"System CPU Usage", prefix + "_system_cpu_usage_percent", "cpu", "percent"},
-		{"System Memory Used", prefix + "_system_memory_used_bytes", "memory used", "bytes"},
-		{"System Disk Usage", prefix + "_system_disk_usage_percent", "{{path}}", "percent"},
-		{"Goroutines", prefix + "_go_goroutines", "goroutines", "short"},
-		{"Application Uptime", prefix + "_app_uptime_seconds", "uptime", "s"},
-		{"API Calls", "sum(rate(" + prefix + "_http_requests_total{path=~\"/api/.*\"}[5m]))", "api calls/s", "reqps"},
+		{"HTTP Request Rate", "timeseries", "sum(rate(" + prefix + "_http_requests_total[5m])) by (status)", "{{status}}", "reqps"},
+		{"HTTP Request Duration (p95)", "timeseries", "histogram_quantile(0.95, sum(rate(" + prefix + "_http_request_duration_seconds_bucket[5m])) by (le, path))", "{{path}}", "s"},
+		{"HTTP Request Size", "timeseries", "sum(rate(" + prefix + "_http_request_size_bytes_sum[5m]))", "request bytes/s", "Bps"},
+		{"Database Queries", "timeseries", "sum(rate(" + prefix + "_db_queries_total[5m])) by (operation)", "{{operation}}", "ops"},
+		{"Database Connections Open", "stat", prefix + "_db_connections_open", "open connections", "short"},
+		{"Cache Hit Ratio", "gauge", "sum(rate(" + prefix + "_cache_hits_total[5m])) / clamp_min(sum(rate(" + prefix + "_cache_hits_total[5m])) + sum(rate(" + prefix + "_cache_misses_total[5m])), 1)", "hit ratio", "percentunit"},
+		{"Scheduler Task Runs", "timeseries", "sum(rate(" + prefix + "_scheduler_tasks_total[5m])) by (task)", "{{task}}", "ops"},
+		{"Scheduler Task Failures", "timeseries", "sum(rate(" + prefix + "_scheduler_tasks_total{status=\"error\"}[5m])) by (task)", "{{task}}", "ops"},
+		{"System CPU Usage", "gauge", prefix + "_system_cpu_usage_percent", "cpu", "percent"},
+		{"System Memory Used", "gauge", prefix + "_system_memory_used_bytes", "memory used", "bytes"},
+		{"System Disk Usage", "gauge", prefix + "_system_disk_usage_percent", "{{path}}", "percent"},
+		{"Goroutines", "timeseries", prefix + "_go_goroutines", "goroutines", "short"},
+		{"Application Uptime", "stat", prefix + "_app_uptime_seconds", "uptime", "s"},
+		{"API Calls", "timeseries", "sum(rate(" + prefix + "_http_requests_total{path=~\"/api/.*\"}[5m]))", "api calls/s", "reqps"},
 	}
 }
 
@@ -321,7 +322,7 @@ func grafanaDashboard(appName string) grafanaDashboardDoc {
 	panels := make([]grafanaPanel, 0, len(specs))
 	for i, spec := range specs {
 		panels = append(panels, grafanaPanel{
-			Type:       "timeseries",
+			Type:       spec.typeID,
 			Title:      spec.title,
 			ID:         i + 1,
 			Datasource: ds,
@@ -337,7 +338,7 @@ func grafanaDashboard(appName string) grafanaDashboardDoc {
 	return grafanaDashboardDoc{
 		Title:         appName + " Overview",
 		UID:           appName + "-overview",
-		SchemaVersion: 39,
+		SchemaVersion: 42,
 		Version:       1,
 		Editable:      true,
 		Refresh:       "30s",

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/scheduler"
+	"github.com/apimgr/ipgaze/src/svcmgr"
 	"github.com/apimgr/ipgaze/src/updater"
 )
 
@@ -1314,17 +1316,108 @@ func TestCommandHelpIsDetectedBeforeMainFlagParsing(t *testing.T) {
 func TestHandleCommandHelpDoesNotLoadOrCreateConfig(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
+	lang := OutputLanguage()
 	out := captureStdout(func() {
 		if !HandleCommandHelp([]string{"--service", "--help"}, "ipgaze") {
 			t.Fatal("HandleCommandHelp did not handle service help")
 		}
 	})
-	if !strings.Contains(out, "Service management commands") || strings.Contains(out, "Current status:") ||
-		!strings.Contains(out, "Exit Codes (0 success, 1 error, 2 usage):") {
+	heading := i18n.Translate(lang, "cli.service_status_heading")
+	if !strings.Contains(out, serviceHelpCommands(lang)) {
+		t.Fatalf("service help text is missing: %q", out)
+	}
+	if strings.Count(out, heading) != 1 || !strings.Contains(out, i18n.Translate(lang, "cli.service_status_service")) ||
+		!strings.Contains(out, i18n.Translate(lang, "cli.exit_codes_heading")) {
 		t.Fatalf("unexpected service help output: %q", out)
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "server.yml")); !os.IsNotExist(err) {
 		t.Fatalf("command help created server.yml: %v", err)
+	}
+}
+
+func TestCommandExitCodeHelpListsOnlyApplicableCodes(t *testing.T) {
+	allCodes := []int{65, 66, 69, 74, 75, 77, 78}
+	tests := []struct {
+		command string
+		want    []int
+	}{
+		{command: "binary", want: allCodes},
+		{command: "service", want: []int{69, 77}},
+		{command: "maintenance", want: allCodes},
+		{command: "shell", want: []int{74}},
+		{command: "update", want: []int{74, 75}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			out := captureStdout(func() {
+				printExitCodeHelp("en", commandExitCodeHelp(tt.command))
+			})
+			for _, code := range allCodes {
+				got := strings.Contains(out, fmt.Sprintf("%-2d  ", code))
+				want := slices.Contains(tt.want, code)
+				if got != want {
+					t.Errorf("code %d present = %v, want %v in %q", code, got, want, out)
+				}
+			}
+		})
+	}
+}
+
+func TestFormatUpdateCommandHelpIncludesCurrentAndLatestDetails(t *testing.T) {
+	previousVersion := Version
+	Version = "v1.2.3"
+	t.Cleanup(func() { Version = previousVersion })
+
+	output := formatUpdateCommandHelp("en", "beta", &updater.Release{TagName: "v1.3.0-beta"}, nil)
+	for _, expected := range []string{
+		i18n.Translate("en", "cli.update_help"),
+		i18n.Translate("en", "cli.update_current"),
+		i18n.Translate("en", "cli.update_version") + " v1.2.3",
+		i18n.Translate("en", "cli.update_branch") + " beta",
+		i18n.Translate("en", "cli.update_latest") + " 1.3.0-beta",
+	} {
+		if !strings.Contains(output, expected) {
+			t.Errorf("update help missing %q in %q", expected, output)
+		}
+	}
+	if !strings.HasSuffix(output, "\n") {
+		t.Fatalf("update help does not end with a newline: %q", output)
+	}
+}
+
+func TestCommandHelpTranslationsAndLocalizedServiceStatus(t *testing.T) {
+	out := captureStdout(func() {
+		printExitCodeHelp("fr", commandExitCodeHelp("service"))
+	})
+	if !strings.Contains(out, i18n.Translate("fr", "cli.exit_codes_heading")) ||
+		!strings.Contains(out, i18n.Translate("fr", "cli.exit_code_service_unavailable")) ||
+		strings.Contains(out, "service unavailable") {
+		t.Fatalf("French service exit-code help is not localized: %q", out)
+	}
+
+	staticHelp := serviceHelpCommands("fr")
+	statusHeading := i18n.Translate("fr", "cli.service_status_heading")
+	if strings.Contains(staticHelp, statusHeading) {
+		t.Fatalf("static service help retained dynamic status heading: %q", staticHelp)
+	}
+	status := formatServiceHelpStatus("fr", svcmgr.StatusInfo{
+		Available: true,
+		Installed: true,
+		State:     "running",
+		AutoStart: "enabled",
+		PID:       "42",
+	})
+	for _, expected := range []string{
+		statusHeading,
+		i18n.Translate("fr", "cli.service_status_service"),
+		i18n.Translate("fr", "cli.service_status_installed"),
+		i18n.Translate("fr", "cli.service_status_running"),
+		i18n.Translate("fr", "cli.service_status_enabled"),
+		"42",
+	} {
+		if !strings.Contains(status, expected) {
+			t.Errorf("localized service status missing %q: %q", expected, status)
+		}
 	}
 }
 
@@ -1381,6 +1474,13 @@ func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 		"cli.pgp_usage", "cli.pgp_generated", "cli.pgp_export_reason_prompt",
 		"cli.pgp_warn_delete", "cli.pgp_deleted",
 		"cli.secret_usage", "cli.secret_warning", "cli.secret_installation_rotated",
+		"cli.exit_codes_heading", "cli.exit_code_invalid_input", "cli.exit_code_input_not_found",
+		"cli.exit_code_service_unavailable", "cli.exit_code_io_error", "cli.exit_code_temporary_failure",
+		"cli.exit_code_permission_denied", "cli.exit_code_config_invalid", "cli.exit_code_stdout_failed",
+		"cli.service_status_heading", "cli.service_status_service", "cli.service_status_state",
+		"cli.service_status_auto_start", "cli.service_status_pid", "cli.service_status_installed",
+		"cli.service_status_not_installed", "cli.service_status_running", "cli.service_status_stopped",
+		"cli.service_status_disabled", "cli.service_status_enabled", "cli.service_status_unknown",
 	}
 	for _, locale := range i18n.SupportedLocales {
 		for _, key := range keys {

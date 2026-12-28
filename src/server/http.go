@@ -875,7 +875,10 @@ func (s *Server) newResponse(r *http.Request) (model.IPLookupResponse, error) {
 }
 
 func (s *Server) newPortResponse(r *http.Request) (model.PortResponse, error) {
-	lastElement := filepath.Base(r.URL.Path)
+	return s.newPortResponseForPort(r, filepath.Base(r.URL.Path))
+}
+
+func (s *Server) newPortResponseForPort(r *http.Request, lastElement string) (model.PortResponse, error) {
 	port, err := strconv.ParseUint(lastElement, 10, 16)
 	if err != nil || port < 1 || port > 65535 {
 		return model.PortResponse{Port: port}, fmt.Errorf("invalid port: %s", lastElement)
@@ -990,6 +993,9 @@ func (s *Server) JSONHandler(w http.ResponseWriter, r *http.Request) *appError {
 // PortHandler probes a TCP port on the requester's address and writes the
 // result in the standard API success envelope.
 func (s *Server) PortHandler(w http.ResponseWriter, r *http.Request) *appError {
+	if s.LookupPort == nil {
+		return (&appError{Error: fmt.Errorf("port lookups are not enabled"), Code: http.StatusServiceUnavailable}).WithMessage(i18n.T(r.Context(), "errors.maintenance_mode")).AsJSON()
+	}
 	response, err := s.newPortResponse(r)
 	if err != nil {
 		return badRequest(err).WithMessage(i18n.T(r.Context(), "errors.bad_request")).AsJSON()

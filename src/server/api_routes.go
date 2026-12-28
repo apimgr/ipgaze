@@ -8,6 +8,7 @@ import (
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/server/handler"
+	"github.com/apimgr/ipgaze/src/server/model"
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/google/uuid"
 )
@@ -201,9 +202,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 	handlers.CountryISO = geoIPRoute(s.APIV1CountryISOHandler)
 	handlers.Coordinates = geoIPRoute(s.APIV1CoordinatesHandler)
 	handlers.ASNOrg = geoIPRoute(s.APIV1ASNOrgHandler)
-	if s.LookupPort != nil {
-		handlers.PortCheck = appHandlerToHTTP(s.PortHandler)
-	}
+	handlers.PortCheck = appHandlerToHTTP(s.PortHandler)
 	var registry swagger.Registry
 	for _, route := range swagger.RuntimeRouteDefinitions(handlers) {
 		if route.Handler == nil {
@@ -214,6 +213,27 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		}
 		registry.Add(route)
 	}
+	portFormHandler := func(w http.ResponseWriter, r *http.Request) {
+		check := func(req *http.Request, rawPort string) (model.PortResponse, error) {
+			return s.newPortResponseForPort(req, rawPort)
+		}
+		if s.LookupPort == nil {
+			check = nil
+		}
+		s.PagesHandler.PortCheckPageHandler(w, r, "", check)
+	}
+	registry.Add(swagger.Route{Method: http.MethodGet, Path: "/port", OperationID: "portCheckPageForm", Auth: "none", Handler: portFormHandler})
+	portResultHandler := func(w http.ResponseWriter, r *http.Request) {
+		check := func(req *http.Request, rawPort string) (model.PortResponse, error) {
+			return s.newPortResponseForPort(req, rawPort)
+		}
+		if s.LookupPort == nil {
+			check = nil
+		}
+		s.PagesHandler.PortCheckPageHandler(w, r, routePathParam(r, "port"), check)
+	}
+	portPathParams := swagger.Schema{Type: "object", Properties: map[string]swagger.Schema{"port": {Type: "integer", Format: "uint64"}}, Required: []string{"port"}}
+	registry.Add(swagger.Route{Method: http.MethodGet, Path: "/port/{port}", OperationID: "portCheckPage", Auth: "none", PathParams: portPathParams, Handler: portResultHandler})
 	for _, route := range s.debugRouteDefinitions() {
 		registry.Add(route)
 	}

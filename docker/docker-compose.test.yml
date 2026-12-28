@@ -1,16 +1,10 @@
 # ipgaze - Test Docker Compose
 # FOR AI AND AUTOMATED TESTING - This is the ONLY docker-compose file AI may use
 #
-# Usage (MUST use temp directory workflow):
-#   PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/apimgr/ipgaze"
-#   mkdir -p "$PROJECT_TMP_DIR/runs"
-#   TEMP_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/ipgaze-XXXXXX")
-#   mkdir -p "$TEMP_DIR/volumes/config" "$TEMP_DIR/volumes/data"
-#   cp docker/docker-compose.test.yml "$TEMP_DIR/docker-compose.yml"
-#   cd "$TEMP_DIR" && docker compose up --abort-on-container-exit
-#   rm -r -- "$TEMP_DIR"  # Cleanup after tests
+# Run through tests/compose.sh. It copies this file into an isolated temp run,
+# sets unique TEST_RUN_NAME and free TEST_HOST_PORT values, then cleans it up.
 
-name: ipgaze
+name: ${TEST_RUN_NAME:?set by tests/compose.sh}
 
 # Logging anchor - reusable logging config
 x-logging: &default-logging
@@ -23,7 +17,7 @@ services:
   ipgaze:
     image: ghcr.io/apimgr/ipgaze:devel
     pull_policy: always
-    container_name: ipgaze-app
+    container_name: ${TEST_RUN_NAME:?}-app
     hostname: ipgaze
     restart: "no"
     logging: *default-logging
@@ -41,7 +35,7 @@ services:
       - './volumes/config:/config'
       - './volumes/data:/data'
     ports:
-      - '172.17.0.1:64581:80'
+      - '172.17.0.1:${TEST_HOST_PORT:?set by tests/compose.sh}:80'
     healthcheck:
       test: ['CMD', '/usr/local/bin/ipgaze', '--status']
       interval: 10s
@@ -57,7 +51,7 @@ services:
   ipgaze-cache:
     image: valkey/valkey:alpine
     pull_policy: always
-    container_name: ipgaze-cache
+    container_name: ${TEST_RUN_NAME:?}-cache
     restart: "no"
     logging: *default-logging
     tmpfs:
@@ -73,5 +67,5 @@ services:
 
 networks:
   ipgaze:
-    name: ipgaze
+    name: ${TEST_RUN_NAME:?}
     external: false

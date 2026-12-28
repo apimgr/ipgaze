@@ -557,7 +557,6 @@ func TestDisabledHandlers(t *testing.T) {
 		status    int
 		userAgent string
 	}{
-		{s.URL + "/port/1337", "Not found", 404, "curl/8.5.0"},
 		{s.URL + "/country", "Not found", 404, "curl/8.5.0"},
 		{s.URL + "/country-iso", "Not found", 404, "curl/8.5.0"},
 		{s.URL + "/city", "Not found", 404, "curl/8.5.0"},
@@ -575,6 +574,57 @@ func TestDisabledHandlers(t *testing.T) {
 		if out != tt.out {
 			t.Errorf("Expected %q, got %q", tt.out, out)
 		}
+	}
+	_, status, err := httpGet(s.URL+"/port/1337", "", "curl/8.5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusServiceUnavailable {
+		t.Errorf("port page status without port check service = %d, want 503", status)
+	}
+	_, status, err = httpGet(s.URL+"/api/v1/port/1337", jsonMediaType, "curl/8.5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusServiceUnavailable {
+		t.Errorf("port API status without port check service = %d, want 503", status)
+	}
+}
+
+func TestPortCheckPageWorksWithoutJavaScript(t *testing.T) {
+	server := httptest.NewServer(testServer().Handler())
+	defer server.Close()
+
+	body, status, err := httpGet(server.URL+"/port", "text/html", "Mozilla/5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK || !strings.Contains(body, `name="port"`) || !strings.Contains(body, "Check port") {
+		t.Fatalf("port form response: status=%d contains field=%t contains action=%t", status, strings.Contains(body, `name="port"`), strings.Contains(body, "Check port"))
+	}
+
+	body, status, err = httpGet(server.URL+"/port/80", "text/html", "Mozilla/5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK || !strings.Contains(body, "This port is reachable from the server.") || !strings.Contains(body, "127.0.0.1") {
+		t.Fatalf("port result response: status=%d contains result=%t contains address=%t", status, strings.Contains(body, "This port is reachable from the server."), strings.Contains(body, "127.0.0.1"))
+	}
+
+	body, status, err = httpGet(server.URL+"/port/0", "text/html", "Mozilla/5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusBadRequest || !strings.Contains(body, "Enter a valid port number") {
+		t.Fatalf("invalid port response: status=%d contains validation message=%t", status, strings.Contains(body, "Enter a valid port number"))
+	}
+
+	body, status, err = httpGet(server.URL+"/port?port=80", "text/html", "Mozilla/5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK || !strings.Contains(body, "This port is reachable from the server.") {
+		t.Fatalf("GET form submission response: status=%d contains result=%t", status, strings.Contains(body, "This port is reachable from the server."))
 	}
 }
 

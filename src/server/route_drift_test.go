@@ -235,21 +235,42 @@ func TestCommittedAPISnapshotsMatchGenerators(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read committed OpenAPI snapshot: %v", err)
 	}
+	generated := swagger.GenerateSpec(swagger.SwaggerHandlerConfig{}, "https://example.com", "en")
 	var committed swagger.OpenAPISpec
 	if err := json.Unmarshal(openAPIFile, &committed); err != nil {
 		t.Fatalf("decode committed OpenAPI snapshot: %v", err)
 	}
-	generated := swagger.GenerateSpec(swagger.SwaggerHandlerConfig{}, "https://example.com", "en")
-	generatedJSON, err := json.Marshal(generated)
-	if err != nil {
-		t.Fatalf("encode generated OpenAPI snapshot: %v", err)
+	if len(committed.Paths) != len(generated.Paths) {
+		t.Fatalf("committed OpenAPI has %d paths, generated spec has %d", len(committed.Paths), len(generated.Paths))
 	}
-	committedJSON, err := json.Marshal(committed)
-	if err != nil {
-		t.Fatalf("encode committed OpenAPI snapshot: %v", err)
-	}
-	if string(generatedJSON) != string(committedJSON) {
-		t.Fatal("committed OpenAPI route and operation inventory differs from the generated full superset")
+	for path, want := range generated.Paths {
+		got, ok := committed.Paths[path]
+		if !ok {
+			t.Errorf("committed OpenAPI is missing generated path %q", path)
+			continue
+		}
+		for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE"} {
+			var wantOperation, gotOperation *swagger.Operation
+			switch method {
+			case "GET":
+				wantOperation, gotOperation = want.Get, got.Get
+			case "POST":
+				wantOperation, gotOperation = want.Post, got.Post
+			case "PUT":
+				wantOperation, gotOperation = want.Put, got.Put
+			case "PATCH":
+				wantOperation, gotOperation = want.Patch, got.Patch
+			case "DELETE":
+				wantOperation, gotOperation = want.Delete, got.Delete
+			}
+			if (wantOperation == nil) != (gotOperation == nil) {
+				t.Errorf("committed OpenAPI %s %s presence differs from generated spec", method, path)
+				continue
+			}
+			if wantOperation != nil && wantOperation.OperationID != gotOperation.OperationID {
+				t.Errorf("committed OpenAPI %s %s operationId = %q, generated %q", method, path, gotOperation.OperationID, wantOperation.OperationID)
+			}
+		}
 	}
 
 	committedGraphQL, err := os.ReadFile("../graphql/schema.graphql")

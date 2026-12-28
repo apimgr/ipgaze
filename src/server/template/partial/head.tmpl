@@ -4,6 +4,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
   <title>{{block "title" .}}{{.ProjectName}}{{end}}</title>
   <meta name="description" content="{{block "meta_description" .}}{{if .Description}}{{.Description}}{{else}}{{t .Lang "app.description"}}{{end}}{{end}}">
+  <meta name="offline-variant" content="{{.Theme}}.{{.Lang}}.{{if .ShowConsentBanner}}pending{{else if .CCPAOptedOut}}optout{{else if .AnalyticsEnabled}}analytics{{else}}essential{{end}}">
   <meta name="theme-color" content="{{themeColor .Theme}}">
   {{trackingScript .Tracking .AnalyticsEnabled .AnalyticsScriptURL}}
   <meta name="apple-mobile-web-app-capable" content="yes">

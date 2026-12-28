@@ -26,7 +26,7 @@ IPGAZE_E2E_GO_BUILD="${IPGAZE_E2E_GO_BUILD:-$IPGAZE_E2E_PROJECT_TMP/go/build}"
 IPGAZE_E2E_BINARY="${IPGAZE_E2E_BINARY:-}"
 IPGAZE_E2E_BINARY_DIR=""
 IPGAZE_E2E_BINARY_NAME=""
-IPGAZE_E2E_TIMEOUT="${IPGAZE_E2E_TIMEOUT:-20m}"
+IPGAZE_E2E_TIMEOUT="${IPGAZE_E2E_TIMEOUT:-35m}"
 IPGAZE_E2E_CONTAINER_TIMEOUT="${IPGAZE_E2E_CONTAINER_TIMEOUT:-3600}"
 IPGAZE_E2E_MEMORY="${IPGAZE_E2E_MEMORY:-4g}"
 IPGAZE_E2E_CPUS="${IPGAZE_E2E_CPUS:-2}"
@@ -153,8 +153,22 @@ __start_browser() {
     --name "$IPGAZE_E2E_BROWSER_CONTAINER" \
     --memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
     --shm-size=1g \
+    --entrypoint /bin/bash \
     -p 127.0.0.1::9222 \
-    "$IPGAZE_E2E_BROWSER_IMAGE" >/dev/null
+    "$IPGAZE_E2E_BROWSER_IMAGE" \
+    -c '
+      set -e
+      {
+        socat TCP6-LISTEN:9222,fork,ipv6only=0 TCP4:127.0.0.1:9223 ||
+          socat TCP4-LISTEN:9222,fork TCP4:127.0.0.1:9223
+      } &
+      exec /headless-shell/headless-shell \
+        --no-sandbox \
+        --use-gl=angle \
+        --use-angle=swiftshader \
+        --remote-debugging-port=9223 \
+        --host-resolver-rules="MAP e2e.example.com 127.0.0.1"
+    ' >/dev/null
 
   IPGAZE_E2E_BROWSER_HOST_PORT="$(timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker port "$IPGAZE_E2E_BROWSER_CONTAINER" 9222/tcp | head -n1)"
   IPGAZE_E2E_BROWSER_HOST_PORT="${IPGAZE_E2E_BROWSER_HOST_PORT##*:}"

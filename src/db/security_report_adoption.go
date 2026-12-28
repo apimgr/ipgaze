@@ -47,7 +47,7 @@ func AdoptLegacySecurityReports(ctx context.Context, store *Store, decodeCredit 
 	if err != nil {
 		return err
 	}
-	columns, err := adoptionColumnsForTable(ctx, store, adoptionTableSQL(driver, oldName))
+	columns, err := adoptionColumnsForTable(ctx, store, oldName)
 	if err != nil {
 		return err
 	}
@@ -223,18 +223,50 @@ func adoptionTransaction(ctx context.Context, store *Store, driver string, run f
 }
 
 func adoptionColumnsForTable(ctx context.Context, store *Store, table string) (map[string]bool, error) {
-	rows, err := store.QueryContext(ctx, `SELECT * FROM `+table+` WHERE 1 = 0`)
+	var query string
+	switch store.driver {
+	case "sqlite", "libsql":
+		query = `PRAGMA table_info(` + quoteAdoptionIdentifier(store.driver, table) + `)`
+	case "postgres":
+		query = `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position`
+	case "mysql":
+		query = `SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position`
+	case "mssql":
+		query = `SELECT c.name FROM sys.columns c JOIN sys.tables t ON t.object_id = c.object_id JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = 'dbo' AND t.name = ? ORDER BY c.column_id`
+	default:
+		return nil, fmt.Errorf("db: unsupported adoption driver %q", store.driver)
+	}
+	var rows *sql.Rows
+	var err error
+	if store.driver == "sqlite" || store.driver == "libsql" {
+		rows, err = store.QueryContext(ctx, query)
+	} else {
+		if separator := strings.LastIndex(table, "."); separator >= 0 {
+			table = table[separator+1:]
+		}
+		rows, err = store.QueryContext(ctx, query, table)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("db: inspect %s: %w", table, err)
 	}
 	defer func() { _ = rows.Close() }()
-	names, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	columns := make(map[string]bool, len(names))
-	for _, name := range names {
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if store.driver == "sqlite" || store.driver == "libsql" {
+			var ordinal, notNull, primaryKey int
+			var dataType string
+			var defaultValue any
+			if err := rows.Scan(&ordinal, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+				return nil, err
+			}
+		} else if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
 		columns[strings.ToLower(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return columns, nil
 }
@@ -429,7 +461,18 @@ func adoptionCreateTable(driver, name string) string {
 }
 
 func adoptionCopyRows(ctx context.Context, store *Store, tx *sql.Tx, oldName, tempName string, columns map[string]bool, decodeCredit func(string) (string, error)) error {
-	rows, err := tx.QueryContext(ctx, `SELECT * FROM `+adoptionTableSQL(store.driver, oldName))
+	projection := make([]string, 0, len(columns))
+	for _, column := range legacySecurityReportColumns {
+		if columns[column] {
+			projection = append(projection, quoteAdoptionIdentifier(store.driver, column))
+		}
+	}
+	for _, column := range []string{"security_id_used", "credit_name_legacy", "security_id", "id_window", "component", "body_enc", "body_alg", "contact_enc", "researcher_language", "researcher_comment", "cve_requested", "cve_id", "token_hash", "token_last_used", "updated_at", "credit_pref"} {
+		if columns[column] {
+			projection = append(projection, quoteAdoptionIdentifier(store.driver, column))
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+strings.Join(projection, ",")+` FROM `+adoptionTableSQL(store.driver, oldName))
 	if err != nil {
 		return err
 	}

@@ -147,8 +147,15 @@ release:
 			if [ -d src/client ]; then GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-cli-$$OS-$$ARCH$$EXT ./src/client; fi; \
 		done'
 	@printf '%s\n' "$(VERSION)" > $(RELDIR)/version.txt
-	@tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' --exclude='binaries' --exclude='releases' -czf $(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz .
-	@cd $(RELDIR) && sha256sum * > sha256.txt && sha512sum * > sha512.txt
+	@tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' \
+		--exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' \
+		--exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' \
+		--exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
+		-czf $(RELDIR)/$(PROJECT_NAME)-$(VERSION)-source.tar.gz .
+	@cd $(RELDIR) && \
+		FILES="$$(find . -maxdepth 1 -type f ! -name 'sha256.txt' ! -name 'sha512.txt' -printf '%f\n' | LC_ALL=C sort)" && \
+		printf '%s\n' "$$FILES" | xargs sha256sum > sha256.txt && \
+		printf '%s\n' "$$FILES" | xargs sha512sum > sha512.txt
 	@echo "Production artifacts complete: $(RELDIR)/"
 
 # =============================================================================

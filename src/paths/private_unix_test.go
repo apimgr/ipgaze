@@ -186,3 +186,23 @@ func TestEnforcePrivateRepairsKnownNestedAppDirectoryTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestRepairSystemOrgDirectoryMakesParentTraversable(t *testing.T) {
+	root := t.TempDir()
+	systemRoot := filepath.Join(root, "var", "lib")
+	orgDir := filepath.Join(systemRoot, OrgName)
+	appPath := filepath.Join(orgDir, "ipgaze")
+	if err := os.MkdirAll(orgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := repairSystemOrgDirectory(appPath, systemRoot); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(orgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("system organization directory mode = %#o, want 0755", got)
+	}
+}

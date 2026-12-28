@@ -147,6 +147,9 @@ else
     __svc_pid()     { cat "/var/run/${INTERNAL_ORG}/${INTERNAL_NAME}/${INTERNAL_NAME}.pid"; }
 fi
 __svc_stopped() { ! __svc_active; }
+__service_can_write() {
+    su -s /bin/sh -c 'for path do [ -w "$path" ] || exit 1; done' "$INTERNAL_NAME" sh "$@"
+}
 REMOTE_LIB_EOF
 )
 
@@ -170,6 +173,28 @@ echo "=== Binary Info ==="
 ls -lh /usr/local/bin/${PROJECT_NAME}
 file /usr/local/bin/${PROJECT_NAME}
 
+echo "=== [$INIT_MODE] Preparing integration-test rate limits ==="
+TEST_RATE_LIMIT_DIR="/etc/${INTERNAL_ORG}/${INTERNAL_NAME}/server.d"
+mkdir -p "$TEST_RATE_LIMIT_DIR"
+cat > "$TEST_RATE_LIMIT_DIR/00-incus-test-rate-limit.yml" <<'RATE_LIMIT_EOF'
+limit:
+  read:
+    requests: 100000
+    window: 60
+  write:
+    requests: 100000
+    window: 60
+  health:
+    requests: 100000
+    window: 60
+  auth_failures:
+    requests: 100000
+    window: 60
+    prefix_requests: 100000
+    global_requests: 100000
+  global_burst: 100000
+RATE_LIMIT_EOF
+
 echo "=== [$INIT_MODE] Service install (--service --install also enables and starts) ==="
 ${PROJECT_NAME} --service --install
 __check "service file installed at ${UNIT_FILE}" test -f "$UNIT_FILE"
@@ -183,6 +208,11 @@ __check "service active after install" __wait_for 30 __svc_active
 __check "health endpoint answers after install" __wait_for 60 __healthz_up
 __check "service account exists" getent passwd "$INTERNAL_NAME"
 __check "server runs as the service account after the privilege drop" test "$(stat -c %U /proc/$(__svc_pid))" = "$INTERNAL_NAME"
+RUNTIME_DIRS=("/etc/${INTERNAL_ORG}/${INTERNAL_NAME}" "/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}" "/var/lib/${INTERNAL_ORG}/${INTERNAL_NAME}/db" "/var/cache/${INTERNAL_ORG}/${INTERNAL_NAME}" "/var/log/${INTERNAL_ORG}/${INTERNAL_NAME}" "/var/run/${INTERNAL_ORG}/${INTERNAL_NAME}")
+for runtime_dir in "${RUNTIME_DIRS[@]}"; do
+    __check "service user owns $runtime_dir" test "$(stat -c %U "$runtime_dir")" = "$INTERNAL_NAME"
+done
+__check "service user can write runtime directories" __service_can_write "${RUNTIME_DIRS[@]}"
 
 echo "=== [$INIT_MODE] Service restart ==="
 OLD_PID=$(__svc_pid)
@@ -323,11 +353,11 @@ __check "status is disabled by default" test "$(__overlay i2p status)" = "disabl
 __check "checks.i2p is omitted by default" test "$(__healthz | jq '(.checks | has("i2p"))')" = "false"
 
 echo "=== [$INIT_MODE] I2P enabled by a drop-in (opt-in, i2pd is installed) ==="
-mkdir -p "${CONF_ROOT}/yaml.d"
-printf 'server:\n  i2p:\n    enabled: true\n' > "${CONF_ROOT}/yaml.d/50-i2p.yml"
-chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/yaml.d" "${CONF_ROOT}/yaml.d/50-i2p.yml"
-chmod 0700 "${CONF_ROOT}/yaml.d"
-chmod 0600 "${CONF_ROOT}/yaml.d/50-i2p.yml"
+mkdir -p "${CONF_ROOT}/server.d"
+printf 'i2p:\n  enabled: true\n' > "${CONF_ROOT}/server.d/50-i2p.yml"
+chown "${INTERNAL_NAME}:${INTERNAL_NAME}" "${CONF_ROOT}/server.d" "${CONF_ROOT}/server.d/50-i2p.yml"
+chmod 0700 "${CONF_ROOT}/server.d"
+chmod 0600 "${CONF_ROOT}/server.d/50-i2p.yml"
 ${PROJECT_NAME} --service restart
 __wait_for 60 __healthz_up
 __check "features.i2p.enabled is true after opting in" test "$(__overlay i2p enabled)" = "true"
@@ -364,7 +394,7 @@ __check "status is disabled" test "$(__overlay i2p status)" = "disabled"
 __check "provider is none" test "$(__overlay i2p provider)" = "none"
 __check "checks.i2p is omitted" test "$(__healthz | jq '(.checks | has("i2p"))')" = "false"
 mv "${I2PD_BIN}.hidden" "$I2PD_BIN"
-rm -- "${CONF_ROOT}/yaml.d/50-i2p.yml"
+rm -- "${CONF_ROOT}/server.d/50-i2p.yml"
 ${PROJECT_NAME} --service restart
 __wait_for 60 __healthz_up
 

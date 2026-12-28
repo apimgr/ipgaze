@@ -7,7 +7,12 @@
 # Security-sensitive areas — require explicit owner review
 .github/workflows/          @apimgr
 docker/                     @apimgr
-src/auth/                   @apimgr
-src/store/                  @apimgr
 src/ssl/                    @apimgr
+src/security/               @apimgr
+src/db/                    @apimgr
+src/config/secret_migration.go @apimgr
+src/server/handler/owner_tokens.go @apimgr
+src/run/                    @apimgr
+src/updater/                @apimgr
+src/client/updater/          @apimgr
 scripts/                    @apimgr

@@ -335,6 +335,8 @@ func TestOpenAPISchemaModelsPreserveIPAndTimeScalarTypes(t *testing.T) {
 		t.Fatal("IP JSON route has no OpenAPI operation")
 	}
 	schema := resolve(operation.Responses["200"].Content["application/json"].Schema)
+	data := schema.Properties["data"]
+	schema = resolve(&data)
 	if schema.Properties["ip"].Type != "string" || schema.Properties["ip_decimal"].Type != "integer" {
 		t.Fatalf("IP response scalar types are incorrect: %+v", schema)
 	}

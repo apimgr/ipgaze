@@ -734,23 +734,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 	}
 
-	// Ensure directories exist. Nothing downstream works without them — config
-	// and database writes would fail one by one — so this is fatal, not a warning.
-	if err := paths.EnsureDirectories(dirs); err != nil {
-		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("create runtime directories: %w", err)}
-	}
-	if err := svc.NewSystemServiceManager().RefreshInstalledDefinition(); err != nil {
-		log.Printf("WARN: could not refresh installed service definition: %v", err)
-	}
-	if err := migrateLegacyBrandingAssets(configDir, dataDirPath); err != nil {
-		return &ExitCodeError{Code: exIoErr, Err: err}
-	}
-
-	// Phase 8a/8c: while still root, create the dedicated system user (if
-	// missing) and chown all directories to it, per AI.md PART 23 "System
-	// User Requirements" and Server Startup Sequence steps 8a/8c. Must run
-	// before dropPrivileges below, or the dropped-privilege process cannot
-	// write to directories that were just created as root.
+	// Phase 8a: create the dedicated system user before any runtime path, as
+	// required by AI.md PART 23 Server Startup Sequence step 8a.
 	serviceUID, serviceGID := -1, -1
 	ownershipDirs := []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.SSL, dirs.Security, dirs.DB}
 	ownershipDirs = append(ownershipDirs,
@@ -764,20 +749,35 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if isElevated() {
 		uid, gid, userErr := ensureSystemUser(projectName, dirs.Data)
 		if userErr != nil {
-			log.Printf("Warning: Failed to create system user %s: %v", projectName, userErr)
-		} else {
-			serviceUID, serviceGID = uid, gid
-			if hasLegacyMacOSServiceUser(projectName) {
-				log.Printf("WARN legacy macOS service account _%s remains; application directories are owned by %s; remove the legacy account manually when no longer needed", projectName, projectName)
+			return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("create system user %s: %w", projectName, userErr)}
+		}
+		serviceUID, serviceGID = uid, gid
+		if hasLegacyMacOSServiceUser(projectName) {
+			log.Printf("WARN legacy macOS service account _%s remains; application directories are owned by %s; remove the legacy account manually when no longer needed", projectName, projectName)
+		}
+	}
+
+	// Phase 8b: create runtime paths and refresh an installed service definition.
+	if err := paths.EnsureDirectories(dirs); err != nil {
+		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("create runtime directories: %w", err)}
+	}
+	if err := svc.NewSystemServiceManager().RefreshInstalledDefinition(); err != nil {
+		log.Printf("WARN: could not refresh installed service definition: %v", err)
+	}
+	if err := migrateLegacyBrandingAssets(configDir, dataDirPath); err != nil {
+		return &ExitCodeError{Code: exIoErr, Err: err}
+	}
+
+	// Phase 8c: repair all core ownership while still root. Backup storage may
+	// be a remote mount, so only its directory ownership is best effort.
+	if isElevated() {
+		for _, d := range ownershipDirs {
+			if chownErr := chownRecursive(d, serviceUID, serviceGID); chownErr != nil {
+				return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("set ownership on %s: %w", d, chownErr)}
 			}
-			for _, d := range ownershipDirs {
-				if chownErr := chownRecursive(d, uid, gid); chownErr != nil {
-					log.Printf("Warning: Failed to set ownership on %s: %v", d, chownErr)
-				}
-			}
-			if chownErr := chownDirectory(dirs.Backup, uid, gid); chownErr != nil {
-				log.Printf("Warning: Failed to set ownership on backup directory %s: %v", dirs.Backup, chownErr)
-			}
+		}
+		if chownErr := chownDirectory(dirs.Backup, serviceUID, serviceGID); chownErr != nil {
+			log.Printf("Warning: Failed to set ownership on backup directory %s: %v", dirs.Backup, chownErr)
 		}
 	}
 	if err := paths.RepairModes(dirs, paths.StartedElevated()); err != nil {
@@ -3767,7 +3767,7 @@ func parseDurationOrDefault(s string, fallback time.Duration) time.Duration {
 func printHelp(binaryName, lang string) {
 	locales := i18n.DefaultLocales()
 	fmt.Println(i18n.TranslateFormat(lang, "cli.main_help", "binary", binaryName, "version", Version, "locales", strings.Join(locales, ", ")))
-	printExitCodeHelp()
+	printExitCodeHelp(lang, commandExitCodeHelp("binary"))
 }
 
 // applyModeString parses a mode string (from the MODE env var or the --mode
@@ -9706,16 +9706,8 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 
 	switch cmd {
 	case "--help", "-h", "help":
-		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.update_help"))
-		fmt.Printf("\n%s\n  %s %s\n  %s %s\n", i18n.Translate(activeOutputLanguage, "cli.update_current"), i18n.Translate(activeOutputLanguage, "cli.update_version"), Version, i18n.Translate(activeOutputLanguage, "cli.update_branch"), branch)
-		release, err := updater.CheckForUpdate(ctx, Version, branch, buildEpoch())
-		if err != nil {
-			fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.update_latest") + " " + i18n.TranslateFormat(activeOutputLanguage, "cli.update_unavailable", "error", err.Error()))
-		} else if release == nil {
-			fmt.Printf("  %s %s\n", i18n.Translate(activeOutputLanguage, "cli.update_latest"), strings.TrimPrefix(Version, "v"))
-		} else {
-			fmt.Printf("  %s %s\n", i18n.Translate(activeOutputLanguage, "cli.update_latest"), strings.TrimPrefix(release.TagName, "v"))
-		}
+		printUpdateCommandHelp(activeOutputLanguage)
+		printExitCodeHelp(activeOutputLanguage, commandExitCodeHelp("update"))
 	case "check":
 		release, err := updater.CheckForUpdate(ctx, Version, branch, buildEpoch())
 		if err != nil {

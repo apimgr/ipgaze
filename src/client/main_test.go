@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/client/api"
+	cliout "github.com/apimgr/ipgaze/src/client/cli"
 	"github.com/apimgr/ipgaze/src/client/paths"
 	"github.com/apimgr/ipgaze/src/client/setup"
 	"github.com/apimgr/ipgaze/src/common/display"
@@ -546,10 +547,41 @@ func captureClientVersionOutput(t *testing.T, run func()) string {
 func TestClientTranslationsExistForEveryLocale(t *testing.T) {
 	for _, locale := range i18n.SupportedLocales {
 		for _, key := range []string{"client.format_flag", "client.err_headless", "client.err_invalid_color", "client.warn_create_dirs", "client.warn_file_permissions", "client.warn_save_config", "client.shell_init_no_completion",
-			"client.warn_version_major_mismatch", "client.prefix_ok", "client.prefix_error", "client.prefix_warning", "client.prefix_info"} {
+			"client.warn_version_major_mismatch", "client.prefix_ok", "client.prefix_error", "client.prefix_warning", "client.prefix_info",
+			"client.example_port_check", "client.err_port_usage", "client.err_invalid_port", "client.port_ip_label", "client.port_number_label", "client.port_status_label", "client.port_reachable", "client.port_unreachable"} {
 			if got := i18n.Translate(locale, key); got == key {
 				t.Errorf("locale %q has no translation for %s", locale, key)
 			}
+		}
+	}
+}
+
+func TestRunCLIPortCheck(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/autodiscover" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"ipgaze","version":"1.2.3","api":{"current_version":"v1"}}}`)
+			return
+		}
+		if r.URL.Path != "/api/v1/port/443" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"ip":"203.0.113.4","port":443,"reachable":true}}`)
+	}))
+	defer server.Close()
+
+	client := api.NewAPIClient(server.URL, "", "test/1", "en")
+	contents := captureClientVersionOutput(t, func() {
+		output := cliout.NewOutput("never", "en")
+		if code := runCLI(context.Background(), client, output, []string{"port-check", "443"}, "plain", "", "en"); code != exitSuccess {
+			t.Fatalf("runCLI port-check exit code = %d, want %d", code, exitSuccess)
+		}
+	})
+	for _, want := range []string{"203.0.113.4", "443", "reachable"} {
+		if !strings.Contains(contents, want) {
+			t.Errorf("port-check output %q does not include %q", contents, want)
 		}
 	}
 }
@@ -572,7 +604,7 @@ func TestClientHelpUsesCanonicalFormatFlag(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), "--format FORMAT") || strings.Contains(string(contents), "--output") {
+	if !strings.Contains(string(contents), "--format FORMAT") || !strings.Contains(string(contents), "port-check PORT") || strings.Contains(string(contents), "--output") {
 		t.Fatalf("client help does not use the canonical --format flag:\n%s", contents)
 	}
 	if !strings.Contains(string(contents), "Exit Codes (0 success, 1 error, 2 usage):") ||
@@ -594,7 +626,7 @@ func TestClientCompletionsUseCanonicalFormatFlag(t *testing.T) {
 			if shell == "fish" {
 				formatFlag = "-l format"
 			}
-			if !strings.Contains(contents, formatFlag) || strings.Contains(contents, "--output") || strings.Contains(contents, "yaml") || strings.Contains(contents, "csv") {
+			if !strings.Contains(contents, formatFlag) || !strings.Contains(contents, "port-check") || strings.Contains(contents, "--output") || strings.Contains(contents, "yaml") || strings.Contains(contents, "csv") {
 				t.Fatalf("%s completions do not follow the client format contract:\n%s", shell, contents)
 			}
 		})

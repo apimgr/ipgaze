@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,6 +65,84 @@ func TestRenderNegotiatedAcceptAndClientPriority(t *testing.T) {
 				t.Errorf("HTML response body missing page: %s", w.Body.String())
 			}
 		})
+	}
+}
+
+func TestRenderNegotiatedOfflineVariantEligibility(t *testing.T) {
+	tests := []struct {
+		name       string
+		cookieName string
+		cookieVal  string
+		wantPublic bool
+	}{
+		{name: "anonymous public page", wantPublic: true},
+		{name: "public build stamp cookie", cookieName: "ipgaze_build", cookieVal: "1.2.3-abc1234", wantPublic: true},
+		{name: "owner cookie", cookieName: OwnerTokenCookieName},
+		{name: "visitor preference cookie", cookieName: lookupWidgetPreferenceCookie},
+		{name: "unknown cookie", cookieName: "visitor_session", cookieVal: "visitor-state"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &PagesHandler{Render: func(w http.ResponseWriter, _ *http.Request, _ string, data interface{}) error {
+				variant, ok := offlineVariant(data)
+				if !ok {
+					return fmt.Errorf("offline variant unavailable for test page data")
+				}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				_, err := fmt.Fprintf(w, `<meta name="offline-variant" content="%s">`, variant)
+				return err
+			}}
+			page := struct {
+				PageData
+				Title string
+			}{PageData: PageData{Theme: "light", Lang: "fr", ShowConsentBanner: true}, Title: "Help"}
+			r := httptest.NewRequest(http.MethodGet, "/server/help", nil)
+			r.Header.Set("Accept", "text/html")
+			if tt.cookieName != "" {
+				cookieValue := tt.cookieVal
+				if cookieValue == "" {
+					cookieValue = "visitor-state"
+				}
+				r.AddCookie(&http.Cookie{Name: tt.cookieName, Value: cookieValue})
+			}
+			w := httptest.NewRecorder()
+			h.renderNegotiated(w, r, "help.tmpl", page, nil)
+
+			if tt.wantPublic {
+				if got := w.Header().Get("X-Offline-Cache"); got != "public" {
+					t.Errorf("X-Offline-Cache = %q, want public", got)
+				}
+				if got, want := w.Header().Get("X-Offline-Variant"), "light.fr.pending"; got != want {
+					t.Errorf("X-Offline-Variant = %q, want %q", got, want)
+				}
+				if !strings.Contains(w.Body.String(), `name="offline-variant" content="light.fr.pending"`) {
+					t.Errorf("HTML is missing the matching offline variant meta: %s", w.Body.String())
+				}
+				if got := strings.Join(w.Header().Values("Vary"), ","); !strings.Contains(strings.ToLower(got), "cookie") || !strings.Contains(strings.ToLower(got), "accept-language") {
+					t.Errorf("Vary = %q, want Cookie and Accept-Language", got)
+				}
+				if got := w.Header().Get("Cache-Control"); got != "no-store" {
+					t.Errorf("Cache-Control = %q, want no-store", got)
+				}
+			} else if w.Header().Get("X-Offline-Cache") != "" || w.Header().Get("X-Offline-Variant") != "" {
+				t.Errorf("ineligible response has offline headers: %v", w.Header())
+			}
+		})
+	}
+}
+
+func TestRenderNegotiatedOfflineVariantRenderFailureIsNotPublic(t *testing.T) {
+	h := &PagesHandler{Render: func(http.ResponseWriter, *http.Request, string, interface{}) error {
+		return fmt.Errorf("render failed")
+	}}
+	r := httptest.NewRequest(http.MethodGet, "/server/about", nil)
+	r.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+	h.renderNegotiated(w, r, "about.tmpl", PageData{Theme: "dark", Lang: "en"}, nil)
+
+	if w.Header().Get("X-Offline-Cache") != "" || w.Header().Get("X-Offline-Variant") != "" {
+		t.Errorf("render fallback has offline headers: %v", w.Header())
 	}
 }
 

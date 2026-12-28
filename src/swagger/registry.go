@@ -14,19 +14,21 @@ type Route struct {
 	Path string
 	// PathParams is the schema for required path placeholders. Its property
 	// names must exactly match the placeholders in Path.
-	PathParams   any
-	OperationID  string
-	Summary      string
-	Auth         string
-	Listed       bool
-	Internal     bool
-	Request      any
-	Response     any
-	Primary      string
-	Message      string
-	Binary       string
-	Handler      http.HandlerFunc
-	GraphQLField string
+	PathParams    any
+	OperationID   string
+	Summary       string
+	Auth          string
+	Listed        bool
+	Internal      bool
+	Request       any
+	Response      any
+	Primary       string
+	Message       string
+	Binary        string
+	Handler       http.HandlerFunc
+	GraphQLField  string
+	GraphQLSchema *Schema
+	Parameters    []Parameter
 	// MountedWhen records the feature or setting that controls route presence.
 	MountedWhen string
 
@@ -147,6 +149,14 @@ func (r *Registry) Add(route Route) {
 	route.Method = strings.ToUpper(method)
 	route.Path = path
 	route.OperationID = operationID
+	route.Parameters = append([]Parameter(nil), route.params...)
+	if route.GraphQLSchema == nil {
+		if media, ok := route.content["application/json"]; ok {
+			route.GraphQLSchema = media.Schema
+		} else if media, ok := route.content["text/plain"]; ok {
+			route.GraphQLSchema = media.Schema
+		}
+	}
 	route.RuntimePath = route.runtimePath
 	route.RuntimeAlias = route.runtimeAlias
 	if route.method == "" {

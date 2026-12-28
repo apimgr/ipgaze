@@ -62,8 +62,8 @@ func newTestHandler() *HealthHandler {
 
 func TestNewHealthHandler_Defaults(t *testing.T) {
 	h := NewHealthHandler("", "", "", "", time.Now())
-	if h.Version != "dev" {
-		t.Errorf("Version = %q, want %q", h.Version, "dev")
+	if h.Version != "devel" {
+		t.Errorf("Version = %q, want %q", h.Version, "devel")
 	}
 	if h.Mode != "production" {
 		t.Errorf("Mode = %q, want %q", h.Mode, "production")

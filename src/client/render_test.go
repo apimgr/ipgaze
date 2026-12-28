@@ -32,3 +32,20 @@ func TestRenderRecordRejectsUnspecifiedFormats(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderPortCheckSupportsSpecifiedFormats(t *testing.T) {
+	response := &api.PortCheckResponse{IP: "203.0.113.4", Port: 443, Reachable: true}
+	for _, format := range []string{"table", "json", "plain"} {
+		t.Run(format, func(t *testing.T) {
+			var output bytes.Buffer
+			if err := renderPortCheck(&output, format, response, "en"); err != nil {
+				t.Fatalf("renderPortCheck(%q): %v", format, err)
+			}
+			for _, want := range []string{"203.0.113.4", "443", "reachable"} {
+				if !strings.Contains(output.String(), want) {
+					t.Errorf("renderPortCheck(%q) output %q does not include %q", format, output.String(), want)
+				}
+			}
+		})
+	}
+}

@@ -326,7 +326,7 @@ type SchedulerHeartbeatProvider interface {
 // NewHealthHandler creates a new HealthHandler
 func NewHealthHandler(version, commitID, buildDate, mode string, startTime time.Time) *HealthHandler {
 	if version == "" {
-		version = "dev"
+		version = "devel"
 	}
 	if mode == "" {
 		mode = "production"

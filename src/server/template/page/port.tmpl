@@ -1,0 +1,36 @@
+{{template "base" .}}
+{{define "title"}}{{t .Lang "port_page.title"}} — {{.ProjectName}}{{end}}
+{{define "content"}}
+<header class="page-header">
+  <h1 class="page-title">{{t .Lang "port_page.title"}}</h1>
+  <p class="page-lead">{{t .Lang "port_page.lead"}}</p>
+</header>
+<section class="section-card" aria-labelledby="port-check-heading">
+  <h2 id="port-check-heading">{{t .Lang "port_page.form_heading"}}</h2>
+  <form method="get" action="{{path "/port"}}">
+    <div class="form-group">
+      <label class="form-group-label" for="port-number">{{t .Lang "port_page.port_label"}}</label>
+      <input class="input" id="port-number" name="port" type="number" min="1" max="65535" step="1" inputmode="numeric" required aria-describedby="port-help" value="{{if .Port}}{{.Port}}{{end}}">
+      <p class="form-group-help" id="port-help">{{t .Lang "port_page.port_help"}}</p>
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">{{t .Lang "port_page.submit"}}</button></div>
+  </form>
+  {{if .Error}}
+  <p class="status-banner status-error" role="alert">{{.Error}}</p>
+  {{end}}
+  {{if .Checked}}
+  <section aria-labelledby="port-result-heading">
+    <h2 id="port-result-heading">{{t .Lang "port_page.result_heading"}}</h2>
+    {{if .Reachable}}
+    <p class="status-banner status-ok" role="status">{{t .Lang "port_page.reachable"}}</p>
+    {{else}}
+    <p class="status-banner status-warning" role="status">{{t .Lang "port_page.unreachable"}}</p>
+    {{end}}
+    <dl class="info-list">
+      <dt>{{t .Lang "port_page.address_label"}}</dt><dd class="ip-address">{{.IP}}</dd>
+      <dt>{{t .Lang "port_page.port_label"}}</dt><dd>{{.Port}}</dd>
+    </dl>
+  </section>
+  {{end}}
+</section>
+{{end}}

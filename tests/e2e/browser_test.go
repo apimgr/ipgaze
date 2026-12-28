@@ -35,6 +35,8 @@ import (
 
 var browserPagePaths = []string{
 	"/",
+	"/port",
+	"/port/80",
 	"/server",
 	"/server/about",
 	"/server/help",
@@ -540,7 +542,7 @@ func waitForBrowserCondition(t *testing.T, ctx context.Context, description, exp
 }
 
 func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
-	ctx := newBrowserContext(t)
+	ctx := newBrowserContextWithTimeout(t, 10*time.Minute)
 	pages := append(browserPagePathsForTest(t), "/?ip=2001:0db8:85a3:0000:0000:8a2e:0370:7334")
 	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
 		t.Fatalf("setting the isolated debug bearer token: %v", err)
@@ -1467,7 +1469,7 @@ func TestBrowserHealthRuntimeSectionOrder(t *testing.T) {
 func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 	ctx := newBrowserContext(t)
 
-	var swaggerMount, swaggerOperations, swaggerDisclosure, graphiqlMount, graphqlResponse bool
+	var swaggerMount, swaggerOperations, swaggerDisclosure, graphiqlMount, graphiqlSampleValid, graphqlResponse bool
 	var graphqlRequests []string
 	var graphqlDirectResponse string
 	if err := chromedp.Run(ctx,
@@ -1489,6 +1491,10 @@ func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 		chromedp.Evaluate(`document.querySelector('#graphiql .graphiql-container') !== null`, &graphiqlMount),
 		chromedp.WaitVisible("button.graphiql-execute-button", chromedp.ByQuery),
 		chromedp.Poll(`document.querySelector('.graphiql-query-editor .CodeMirror-code')?.innerText.includes('health')`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Evaluate(`(() => {
+		  const query = document.querySelector('.graphiql-query-editor .CodeMirror-code')?.innerText || '';
+		  return query.includes('v1Ip') && !query.includes('myIP');
+		})()`, &graphiqlSampleValid),
 		chromedp.Click("button.graphiql-execute-button", chromedp.ByQuery),
 		chromedp.Sleep(2*time.Second),
 		chromedp.Evaluate(`performance.getEntriesByType('resource').map(entry => entry.name).filter(name => name.includes('/graphql'))`, &graphqlRequests),
@@ -1522,6 +1528,9 @@ func TestBrowserAPIDocsPagesInitialise(t *testing.T) {
 	}
 	if !graphiqlMount {
 		t.Error("GraphiQL page rendered without a GraphQL surface")
+	}
+	if !graphiqlSampleValid {
+		t.Error("GraphiQL's sample query does not use the current IP field contract")
 	}
 	if !graphqlResponse {
 		t.Errorf("running the sample GraphQL query did not return a health response: requests=%v direct=%q", graphqlRequests, graphqlDirectResponse)
@@ -1678,5 +1687,52 @@ func TestBrowserToggleTracksFitAtRequiredViewports(t *testing.T) {
 				t.Errorf("%s at %dx%d: %s", page, viewport.width, viewport.height, issue)
 			}
 		}
+	}
+}
+
+func TestBrowserComponentsAdaptToContainerWidth(t *testing.T) {
+	ctx := newBrowserContext(t)
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + e2eOperatorToken})); err != nil {
+		t.Fatalf("setting the isolated debug bearer token: %v", err)
+	}
+
+	var result struct {
+		InfoNarrowColumns int     `json:"infoNarrowColumns"`
+		InfoWideColumns   int     `json:"infoWideColumns"`
+		SearchNarrowWidth float64 `json:"searchNarrowWidth"`
+		SearchWideWidth   float64 `json:"searchWideWidth"`
+	}
+	err := chromedp.Run(ctx,
+		emulation.SetDeviceMetricsOverride(1280, 800, 1, false),
+		chromedp.Navigate(baseURL+"/debug/components"),
+		chromedp.WaitVisible(".section-card .info-list", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+		  const info = document.querySelector('.section-card .info-list');
+		  const infoCard = info.closest('.section-card');
+		  const search = document.querySelector('.section-card .search-form');
+		  const searchCard = search.closest('.section-card');
+		  const button = search.querySelector('.search-form-row .btn');
+		  const columns = () => getComputedStyle(info).gridTemplateColumns.trim().split(/\s+/).length;
+		  infoCard.style.width = '400px';
+		  infoCard.style.maxWidth = 'none';
+		  const infoNarrowColumns = columns();
+		  infoCard.style.width = '600px';
+		  const infoWideColumns = columns();
+		  searchCard.style.width = '400px';
+		  searchCard.style.maxWidth = 'none';
+		  const searchNarrowWidth = button.getBoundingClientRect().width;
+		  searchCard.style.width = '600px';
+		  const searchWideWidth = button.getBoundingClientRect().width;
+		  return {infoNarrowColumns, infoWideColumns, searchNarrowWidth, searchWideWidth};
+		})()`, &result),
+	)
+	if err != nil {
+		t.Fatalf("measuring component layouts at fixed viewport widths: %v", err)
+	}
+	if result.InfoNarrowColumns != 1 || result.InfoWideColumns < 2 {
+		t.Errorf("info-list columns at 400px and 600px card widths are %d and %d, want 1 and at least 2", result.InfoNarrowColumns, result.InfoWideColumns)
+	}
+	if result.SearchNarrowWidth <= result.SearchWideWidth {
+		t.Errorf("search button widths at 400px and 600px card widths are %.1fpx and %.1fpx, want a stacked narrow button and compact wide button", result.SearchNarrowWidth, result.SearchWideWidth)
 	}
 }

@@ -362,14 +362,16 @@ docker:devel:
         EXT=
         [ "$GOOS" != windows ] || EXT=.exe
         GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$RELDIR/ipgaze-$GOOS-$GOARCH$EXT" ./src
-        if [ "$GOOS" = freebsd ]; then
-          GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -ldflags "$LDFLAGS" -trimpath -o "$RELDIR/ipgaze-cli-$GOOS-$GOARCH$EXT" ./src/client
-        else
-          GOOS="$GOOS" GOARCH="$GOARCH" go build -tags gui -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$RELDIR/ipgaze-cli-$GOOS-$GOARCH$EXT" ./src/client
+        GOOS="$GOOS" GOARCH="$GOARCH" go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$RELDIR/ipgaze-cli-$GOOS-$GOARCH$EXT" ./src/client
+        if [ "$GOOS" != freebsd ]; then
+          GOOS="$GOOS" GOARCH="$GOARCH" go build -tags gui -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$RELDIR/ipgaze-cli-gui-$GOOS-$GOARCH$EXT" ./src/client
         fi
       done
       cyclonedx-gomod mod -json -output "$RELDIR/ipgaze-${VERSION}-sbom.cdx.json"
       tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' \
+        --exclude='.claude/settings.local.json' --exclude='.claude/*.lock' --exclude='.claude/backups' --exclude='.claude/cache' --exclude='.claude/history.jsonl' \
+        --exclude='.cursor/settings.json' --exclude='.windsurf/settings.json' --exclude='CLAUDE.local.md' \
+        --exclude='./volumes' --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
         --exclude='.gitlab-ci.yml' --exclude='Jenkinsfile' \
         -czf "$RELDIR/ipgaze-${VERSION}-source.tar.gz" -C "$CI_PROJECT_DIR" .
       printf '%s\n' "$VERSION" > "$RELDIR/version.txt"

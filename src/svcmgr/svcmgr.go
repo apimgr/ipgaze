@@ -701,9 +701,17 @@ func serviceInstalledFor(serviceType ServiceType, pathExists func(string) bool, 
 	return path != "" && pathExists(path)
 }
 
-// Status prints current service status to stdout in the canonical format
-// from AI.md PART 23 "Service Help Output": Service/State/Auto-start/PID.
-func (s *Service) Status() error {
+// StatusInfo reports current service state without formatting it for a CLI.
+type StatusInfo struct {
+	Available bool
+	Installed bool
+	State     string
+	AutoStart string
+	PID       string
+}
+
+// StatusDetails reads current service state for localized CLI output.
+func (s *Service) StatusDetails() (StatusInfo, error) {
 	serviceType := DetectServiceManager()
 
 	var installed bool
@@ -830,18 +838,28 @@ func (s *Service) Status() error {
 		}
 		pid = readPIDFile(fmt.Sprintf("/var/run/%s/%s/%s.pid", orgName, appName, appName))
 	default:
-		return fmt.Errorf("unsupported service manager")
+		return StatusInfo{}, fmt.Errorf("unsupported service manager")
 	}
+	return StatusInfo{Available: true, Installed: installed, State: state, AutoStart: autostart, PID: pid}, nil
+}
 
+
+// Status prints current service status to stdout in the canonical format
+// from AI.md PART 23 "Service Help Output": Service/State/Auto-start/PID.
+func (s *Service) Status() error {
+	status, err := s.StatusDetails()
+	if err != nil {
+		return err
+	}
 	installedText := "not installed"
-	if installed {
+	if status.Installed {
 		installedText = "installed"
 	}
 	fmt.Printf("Service:    %s\n", installedText)
-	fmt.Printf("State:      %s\n", state)
-	fmt.Printf("Auto-start: %s\n", autostart)
-	if pid != "" {
-		fmt.Printf("PID:        %s\n", pid)
+	fmt.Printf("State:      %s\n", status.State)
+	fmt.Printf("Auto-start: %s\n", status.AutoStart)
+	if status.PID != "" {
+		fmt.Printf("PID:        %s\n", status.PID)
 	}
 	return nil
 }
@@ -1468,6 +1486,7 @@ Restart=on-failure
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
+Environment="HOME=/var/lib/%s/%s"
 # /etc remains writable for account creation and configuration updates.
 # Do not tighten this to full or strict; both make /etc read-only.
 ProtectSystem=true
@@ -1488,6 +1507,7 @@ WantedBy=multi-user.target
 	`, appName,
 		commonversion.DocsURL,
 		binaryPath,
+		orgName, appName,
 		orgName, appName,
 		orgName, appName,
 		orgName, appName,
@@ -1556,6 +1576,7 @@ name="%s"
 description="%s"
 command="%s"
 command_args=""
+export HOME="/var/lib/%s/%s"
 pidfile="/var/run/%s-%s.pid"
 command_background=true
 output_log="/var/log/%s/%s/server.log"
@@ -1575,6 +1596,7 @@ start_pre() {
 }
 `,
 		appName, appName, binaryPath,
+		orgName, appName,
 		orgName, appName,
 		orgName, appName,
 		orgName, appName,

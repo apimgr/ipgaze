@@ -69,15 +69,19 @@ async function recoverBoot() {
 }
 
 function showBootRecoveryError() {
+  const root = document.documentElement;
   const strings = window.OFFLINE_STRINGS || {
-    title: 'Offline',
-    heading: 'You are offline',
-    message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
-    reload: 'Reload'
+    title: root.dataset.offlineTitle,
+    heading: root.dataset.offlineTitle,
+    message: root.dataset.offlineMessage,
+    unavailable_title: root.dataset.offlineUnavailableTitle,
+    unavailable_heading: root.dataset.offlineUnavailableHeading,
+    unavailable_message: root.dataset.offlineUnavailableMessage,
+    reload: root.dataset.offlineTryAgain
   };
   const offline = navigator.onLine === false;
-  const titleText = offline ? strings.title : (strings.unavailable_title || 'Site unavailable');
-  const headingText = offline ? strings.heading : (strings.unavailable_heading || 'This page could not be loaded');
+  const titleText = offline ? strings.title : strings.unavailable_title;
+  const headingText = offline ? strings.heading : strings.unavailable_heading || 'This page could not be loaded';
   const unavailableMessage = strings.unavailable_message || 'The site did not respond. It may be restarting; this page tries again automatically.';
   const messageText = offline ? strings.message : unavailableMessage;
   document.title = titleText;
@@ -149,7 +153,7 @@ async function apiGet(endpoint) {
     if (!response.ok || !data.ok) { throw new Error(data.error || 'HTTP ' + response.status); }
     return data;
   } catch (err) {
-    showToast(i18nStr('i18nErrorPrefix', 'Error: ') + err.message, 'error');
+    showToast(i18nStr('i18nErrorPrefix') + err.message, 'error');
     throw err;
   }
 }
@@ -166,7 +170,7 @@ async function apiPost(endpoint, body) {
     if (!response.ok || !data.ok) { throw new Error(data.error || 'HTTP ' + response.status); }
     return data;
   } catch (err) {
-    showToast(i18nStr('i18nErrorPrefix', 'Error: ') + err.message, 'error');
+    showToast(i18nStr('i18nErrorPrefix') + err.message, 'error');
     throw err;
   }
 }
@@ -177,11 +181,10 @@ async function apiPost(endpoint, body) {
 // base.tmpl via {{t .Lang "key"}}) rather than hardcoded as literal English.
 // ============================================================================
 
-// i18nStr reads a translated string from #toast-container's dataset;
-// falls back to the given English string if the attribute is missing.
-function i18nStr(key, fallback) {
+// i18nStr reads a server-rendered translation from #toast-container's dataset.
+function i18nStr(key) {
   const container = document.getElementById('toast-container');
-  return (container && container.dataset[key]) || fallback;
+  return (container && container.dataset[key]) || '';
 }
 
 // ============================================================================
@@ -279,7 +282,7 @@ function getToastContainer() {
     container = document.createElement('div');
     container.id = 'toast-container';
     container.setAttribute('role', 'region');
-    container.setAttribute('aria-label', i18nStr('i18nToastRegionLabel', 'Notifications'));
+    container.setAttribute('aria-label', i18nStr('i18nToastRegionLabel'));
     container.setAttribute('aria-live', 'polite');
     document.body.appendChild(container);
   }
@@ -309,7 +312,7 @@ function renderToast(container, item) {
   msg.textContent = item.message;
   const closeBtn = document.createElement('button');
   closeBtn.className = 'toast-close';
-  closeBtn.setAttribute('aria-label', i18nStr('i18nToastClose', 'Close notification'));
+  closeBtn.setAttribute('aria-label', i18nStr('i18nToastClose'));
   closeBtn.textContent = '×';
   closeBtn.addEventListener('click', function(event) {
     event.stopPropagation();
@@ -406,7 +409,7 @@ document.addEventListener('click', function(e) {
 // ============================================================================
 
 function initCopyButtons() {
-  const copiedLabel = i18nStr('i18nCopied', 'Copied!');
+  const copiedLabel = i18nStr('i18nCopied');
   document.querySelectorAll('[data-js-copy]').forEach(function(btn) {
     btn.setAttribute('aria-live', 'polite');
     if (!btn.dataset.copiedLabel) { btn.dataset.copiedLabel = copiedLabel; }
@@ -465,7 +468,7 @@ function fallbackCopy(text, onSuccess) {
   if (copied && onSuccess) {
     onSuccess();
   } else if (!copied) {
-    showToast(i18nStr('i18nCopyFailed', 'Copy failed'), 'error');
+    showToast(i18nStr('i18nCopyFailed'), 'error');
   }
 }
 
@@ -502,7 +505,7 @@ function initSiteBannerDismiss() {
 function showOfflineIndicator() {
   const el = document.querySelector('[data-js-offline-indicator]');
   if (!el) { return; }
-  el.textContent = '⚠️ ' + i18nStr('i18nOfflineIndicator', 'You are offline');
+  el.textContent = '⚠️ ' + i18nStr('i18nOfflineIndicator');
   el.hidden = false;
 }
 
@@ -799,6 +802,16 @@ async function removeServiceWorkers() {
 // ============================================================================
 
 if ('serviceWorker' in navigator) {
+  var postOfflineVariant = function(registration) {
+    if (navigator.onLine === false) { return; }
+    var meta = document.querySelector('meta[name="offline-variant"]');
+    var variant = meta ? meta.content : '';
+    var worker = navigator.serviceWorker.controller || (registration && registration.active);
+    if (worker && variant) {
+      worker.postMessage({ type: 'OFFLINE_VARIANT', variant: variant });
+    }
+  };
+
   if ('caches' in window && typeof Response === 'function') {
     var offlineRoot = document.documentElement;
     var appScript = document.currentScript;
@@ -807,13 +820,13 @@ if ('serviceWorker' in navigator) {
     window.OFFLINE_STRINGS = {
       lang: offlineRoot.lang || 'en',
       dir: offlineRoot.dir || 'ltr',
-      title: offlineRoot.dataset.offlineTitle || 'Offline',
-      heading: offlineRoot.dataset.offlineTitle || 'You are offline',
-      message: offlineRoot.dataset.offlineMessage || 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
-      unavailable_title: offlineRoot.dataset.offlineUnavailableTitle || 'Site unavailable',
-      unavailable_heading: offlineRoot.dataset.offlineUnavailableHeading || 'This page could not be loaded',
-      unavailable_message: offlineRoot.dataset.offlineUnavailableMessage || 'The site did not respond. It may be restarting; this page tries again automatically.',
-      reload: offlineRoot.dataset.offlineTryAgain || 'Reload'
+      title: offlineRoot.dataset.offlineTitle,
+      heading: offlineRoot.dataset.offlineTitle,
+      message: offlineRoot.dataset.offlineMessage,
+      unavailable_title: offlineRoot.dataset.offlineUnavailableTitle,
+      unavailable_heading: offlineRoot.dataset.offlineUnavailableHeading,
+      unavailable_message: offlineRoot.dataset.offlineUnavailableMessage,
+      reload: offlineRoot.dataset.offlineTryAgain
     };
     caches.open(offlineStringsCache).then(function(cache) {
       return cache.put(appURL('/offline-strings.json'), new Response(JSON.stringify(window.OFFLINE_STRINGS), {
@@ -842,6 +855,10 @@ if ('serviceWorker' in navigator) {
       scope: scope,
       updateViaCache: 'none'
     }).then(function(reg) {
+      postOfflineVariant(reg);
+      window.addEventListener('online', function() {
+        postOfflineVariant(reg);
+      });
       if (reg.waiting && navigator.serviceWorker.controller) {
         updateApp();
       }

@@ -707,10 +707,19 @@
           "200": {
             "description": "Plain text value",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "asn": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
               "text/plain": {
                 "schema": {
-                  "type": "string",
-                  "example": "AS15169"
+                  "type": "string"
                 }
               }
             }
@@ -737,7 +746,10 @@
                     "asn_org": {
                       "type": "string"
                     }
-                  }
+                  },
+                  "required": [
+                    "asn_org"
+                  ]
                 }
               }
             }
@@ -757,10 +769,19 @@
           "200": {
             "description": "Plain text value",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
               "text/plain": {
                 "schema": {
-                  "type": "string",
-                  "example": "Mountain View"
+                  "type": "string"
                 }
               }
             }
@@ -830,7 +851,10 @@
                     "coordinates": {
                       "type": "string"
                     }
-                  }
+                  },
+                  "required": [
+                    "coordinates"
+                  ]
                 }
               }
             }
@@ -850,10 +874,19 @@
           "200": {
             "description": "Plain text value",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "country": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
               "text/plain": {
                 "schema": {
-                  "type": "string",
-                  "example": "United States"
+                  "type": "string"
                 }
               }
             }
@@ -880,7 +913,10 @@
                     "country_iso": {
                       "type": "string"
                     }
-                  }
+                  },
+                  "required": [
+                    "country_iso"
+                  ]
                 }
               }
             }
@@ -1087,10 +1123,22 @@
           "200": {
             "description": "Plain text value",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ip": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ip"
+                  ]
+                }
+              },
               "text/plain": {
                 "schema": {
-                  "type": "string",
-                  "example": "203.0.113.42"
+                  "type": "string"
                 }
               }
             }
@@ -1125,88 +1173,92 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "asn": {
-                      "type": "string"
-                    },
-                    "asn_org": {
-                      "type": "string"
-                    },
-                    "city": {
-                      "type": "string"
-                    },
-                    "country": {
-                      "type": "string"
-                    },
-                    "country_eu": {
-                      "type": "boolean"
-                    },
-                    "country_iso": {
-                      "type": "string"
-                    },
-                    "hostname": {
-                      "type": "string"
-                    },
-                    "ip": {
-                      "type": "string",
-                      "format": "ip"
-                    },
-                    "ip_decimal": {
-                      "type": "integer",
-                      "format": "int64"
-                    },
-                    "is_proxy": {
-                      "type": "boolean"
-                    },
-                    "is_tor": {
-                      "type": "boolean"
-                    },
-                    "is_tor_hidden_service": {
-                      "type": "boolean"
-                    },
-                    "is_vpn": {
-                      "type": "boolean"
-                    },
-                    "latitude": {
-                      "type": "number"
-                    },
-                    "longitude": {
-                      "type": "number"
-                    },
-                    "metro_code": {
-                      "type": "integer"
-                    },
-                    "region_code": {
-                      "type": "string"
-                    },
-                    "region_name": {
-                      "type": "string"
-                    },
-                    "time_zone": {
-                      "type": "string"
-                    },
-                    "user_agent": {
+                    "data": {
                       "type": "object",
                       "properties": {
-                        "comment": {
+                        "asn": {
                           "type": "string"
                         },
-                        "product": {
+                        "asn_org": {
                           "type": "string"
                         },
-                        "raw_value": {
+                        "city": {
                           "type": "string"
                         },
-                        "version": {
+                        "country": {
+                          "type": "string"
+                        },
+                        "country_eu": {
+                          "type": "boolean"
+                        },
+                        "country_iso": {
+                          "type": "string"
+                        },
+                        "hostname": {
+                          "type": "string"
+                        },
+                        "ip": {
+                          "type": "string"
+                        },
+                        "ip_decimal": {
+                          "type": "integer"
+                        },
+                        "is_proxy": {
+                          "type": "boolean"
+                        },
+                        "is_tor": {
+                          "type": "boolean"
+                        },
+                        "is_tor_hidden_service": {
+                          "type": "boolean"
+                        },
+                        "is_vpn": {
+                          "type": "boolean"
+                        },
+                        "latitude": {
+                          "type": "number"
+                        },
+                        "longitude": {
+                          "type": "number"
+                        },
+                        "metro_code": {
+                          "type": "integer"
+                        },
+                        "region_code": {
+                          "type": "string"
+                        },
+                        "region_name": {
+                          "type": "string"
+                        },
+                        "time_zone": {
+                          "type": "string"
+                        },
+                        "user_agent": {
+                          "type": "object",
+                          "properties": {
+                            "product": {
+                              "type": "string"
+                            },
+                            "raw_value": {
+                              "type": "string"
+                            },
+                            "version": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "zip_code": {
                           "type": "string"
                         }
                       }
                     },
-                    "zip_code": {
-                      "type": "string"
+                    "ok": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
-                    "ip"
+                    "ok",
+                    "data"
                   ]
                 }
               }
@@ -1249,7 +1301,95 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/IPResponse"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "asn": {
+                          "type": "string"
+                        },
+                        "asn_org": {
+                          "type": "string"
+                        },
+                        "city": {
+                          "type": "string"
+                        },
+                        "country": {
+                          "type": "string"
+                        },
+                        "country_eu": {
+                          "type": "boolean"
+                        },
+                        "country_iso": {
+                          "type": "string"
+                        },
+                        "hostname": {
+                          "type": "string"
+                        },
+                        "ip": {
+                          "type": "string"
+                        },
+                        "ip_decimal": {
+                          "type": "integer"
+                        },
+                        "is_proxy": {
+                          "type": "boolean"
+                        },
+                        "is_tor": {
+                          "type": "boolean"
+                        },
+                        "is_tor_hidden_service": {
+                          "type": "boolean"
+                        },
+                        "is_vpn": {
+                          "type": "boolean"
+                        },
+                        "latitude": {
+                          "type": "number"
+                        },
+                        "longitude": {
+                          "type": "number"
+                        },
+                        "metro_code": {
+                          "type": "integer"
+                        },
+                        "region_code": {
+                          "type": "string"
+                        },
+                        "region_name": {
+                          "type": "string"
+                        },
+                        "time_zone": {
+                          "type": "string"
+                        },
+                        "user_agent": {
+                          "type": "object",
+                          "properties": {
+                            "product": {
+                              "type": "string"
+                            },
+                            "raw_value": {
+                              "type": "string"
+                            },
+                            "version": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "zip_code": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -1284,21 +1424,33 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "ip": {
-                      "type": "string",
-                      "format": "ip"
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ip": {
+                          "type": "string"
+                        },
+                        "port": {
+                          "type": "integer",
+                          "format": "uint64"
+                        },
+                        "reachable": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "ip",
+                        "port",
+                        "reachable"
+                      ]
                     },
-                    "port": {
-                      "type": "integer"
-                    },
-                    "reachable": {
+                    "ok": {
                       "type": "boolean"
                     }
                   },
                   "required": [
-                    "ip",
-                    "port",
-                    "reachable"
+                    "ok",
+                    "data"
                   ]
                 }
               }
@@ -1331,7 +1483,75 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "build_date": {
+                          "type": "string"
+                        },
+                        "content": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "features": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "format": {
+                          "type": "string"
+                        },
+                        "links": {
+                          "type": "object",
+                          "properties": {
+                            "docs": {
+                              "type": "string"
+                            },
+                            "repository": {
+                              "type": "string"
+                            },
+                            "website": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "tagline": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "title",
+                        "content",
+                        "format",
+                        "name",
+                        "description",
+                        "version",
+                        "features",
+                        "links"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -1463,7 +1683,35 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "email": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "privacy_url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "email",
+                        "privacy_url"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -1928,7 +2176,50 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "content": {
+                          "type": "string"
+                        },
+                        "format": {
+                          "type": "string"
+                        },
+                        "pages": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "title": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "title",
+                        "content",
+                        "format",
+                        "pages"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -1950,7 +2241,66 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "aliases": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "auth": {
+                          "type": "object",
+                          "properties": {
+                            "scheme": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "project": {
+                          "type": "string"
+                        },
+                        "tools": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "description": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "url",
+                        "aliases",
+                        "auth",
+                        "tools",
+                        "project"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -2481,7 +2831,192 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "ccpa": {
+                          "type": "object",
+                          "properties": {
+                            "applicable": {
+                              "type": "boolean"
+                            },
+                            "opt_out_url": {
+                              "type": "string"
+                            },
+                            "user_opted_out": {
+                              "type": "boolean"
+                            }
+                          }
+                        },
+                        "content": {
+                          "type": "object",
+                          "properties": {
+                            "consent_message": {
+                              "type": "string"
+                            },
+                            "data_usage": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "cookies": {
+                          "type": "object",
+                          "properties": {
+                            "analytics": {
+                              "type": "object",
+                              "properties": {
+                                "description": {
+                                  "type": "string"
+                                },
+                                "enabled": {
+                                  "type": "boolean"
+                                }
+                              }
+                            },
+                            "essential": {
+                              "type": "object",
+                              "properties": {
+                                "description": {
+                                  "type": "string"
+                                },
+                                "enabled": {
+                                  "type": "boolean"
+                                }
+                              }
+                            },
+                            "preferences": {
+                              "type": "object",
+                              "properties": {
+                                "description": {
+                                  "type": "string"
+                                },
+                                "enabled": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "sharing": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "condition": {
+                                    "type": "string"
+                                  },
+                                  "data": {
+                                    "type": "string"
+                                  },
+                                  "when": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            },
+                            "sold": {
+                              "type": "boolean"
+                            },
+                            "stored_on_server": {
+                              "type": "boolean"
+                            }
+                          }
+                        },
+                        "extension": {
+                          "type": "string"
+                        },
+                        "retention": {
+                          "type": "object",
+                          "properties": {
+                            "deletion_available": {
+                              "type": "boolean"
+                            },
+                            "export_available": {
+                              "type": "boolean"
+                            },
+                            "period": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "summary": {
+                          "type": "object",
+                          "properties": {
+                            "data_sold": {
+                              "type": "boolean"
+                            },
+                            "data_stored_on_server": {
+                              "type": "boolean"
+                            },
+                            "user_control": {
+                              "type": "boolean"
+                            }
+                          }
+                        },
+                        "third_party": {
+                          "type": "object",
+                          "properties": {
+                            "services": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "data_sent": {
+                                    "type": "string"
+                                  },
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "policy_url": {
+                                    "type": "string"
+                                  },
+                                  "purpose": {
+                                    "type": "string"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "tracking": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "type": {
+                              "type": "string"
+                            },
+                            "type_name": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      "required": [
+                        "summary",
+                        "cookies",
+                        "data",
+                        "tracking",
+                        "retention",
+                        "third_party",
+                        "ccpa",
+                        "content"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -2553,7 +3088,69 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "abuse_report_url": {
+                          "type": "string"
+                        },
+                        "encryption_url": {
+                          "type": "string"
+                        },
+                        "expires": {
+                          "type": "string"
+                        },
+                        "fingerprint": {
+                          "type": "string"
+                        },
+                        "policy_url": {
+                          "type": "string"
+                        },
+                        "report_form_url": {
+                          "type": "string"
+                        },
+                        "report_url": {
+                          "type": "string"
+                        },
+                        "reporting_channels": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "type": {
+                                "type": "string"
+                              },
+                              "url": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "security_email": {
+                          "type": "string"
+                        },
+                        "security_txt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "policy_url",
+                        "security_txt",
+                        "report_url",
+                        "expires",
+                        "reporting_channels"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -2575,7 +3172,48 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "disclosure_window": {
+                          "type": "string"
+                        },
+                        "in_scope": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "out_of_scope": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "policy_markdown": {
+                          "type": "string"
+                        },
+                        "safe_harbor": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "disclosure_window",
+                        "in_scope",
+                        "out_of_scope",
+                        "safe_harbor"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -2597,7 +3235,41 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "entries": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "credit": {
+                                "type": "string"
+                              },
+                              "date": {
+                                "type": "string"
+                              },
+                              "severity": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "required": [
+                        "entries"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -2641,7 +3313,54 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "content": {
+                          "type": "string"
+                        },
+                        "format": {
+                          "type": "string"
+                        },
+                        "last_updated": {
+                          "type": "string"
+                        },
+                        "sections": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "content": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        },
+                        "title": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "title",
+                        "content",
+                        "format",
+                        "sections",
+                        "last_updated"
+                      ]
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "data"
+                  ]
                 }
               }
             }
@@ -2665,20 +3384,32 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "commit": {
-                      "type": "string"
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "commit": {
+                          "type": "string"
+                        },
+                        "date": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "commit",
+                        "date"
+                      ]
                     },
-                    "date": {
-                      "type": "string"
-                    },
-                    "version": {
-                      "type": "string"
+                    "ok": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
-                    "version",
-                    "commit",
-                    "date"
+                    "ok",
+                    "data"
                   ]
                 }
               }
@@ -2813,7 +3544,7 @@
           },
           "query": {
             "type": "string",
-            "example": "query { myIP { ip country } }"
+            "example": "query { v1Ip { ip } }"
           },
           "variables": {
             "type": "object"

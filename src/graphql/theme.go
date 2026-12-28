@@ -152,6 +152,20 @@ html.theme-light .graphiql-container {
 .graphiql .graphiql-logo-link {
   min-inline-size: var(--tap-target);
 }
+
+html.theme-light .graphiql-container .CodeMirror .cm-def,
+html.theme-light .graphiql-container .CodeMirror .cm-property,
+html.theme-light .graphiql-container .CodeMirror .cm-string {
+  color: var(--color-text);
+}
+
+@media (prefers-color-scheme: light) {
+  html.theme-auto .graphiql-container .CodeMirror .cm-def,
+  html.theme-auto .graphiql-container .CodeMirror .cm-property,
+  html.theme-auto .graphiql-container .CodeMirror .cm-string {
+    color: var(--color-text);
+  }
+}
 `, graphiqlPaletteCSS(theme.ThemePaletteDark), graphiqlPaletteCSS(theme.ThemePaletteLight), graphiqlPaletteCSS(theme.ThemePaletteLight))
 }
 

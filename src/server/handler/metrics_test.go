@@ -273,6 +273,24 @@ func TestGrafanaDashboardHandler_ImportableJSON(t *testing.T) {
 	if !ok || len(panels) == 0 {
 		t.Fatal("dashboard has no panels")
 	}
+	if schemaVersion, ok := doc["schemaVersion"].(float64); !ok || schemaVersion != 42 {
+		t.Errorf("schemaVersion = %v, want 42", doc["schemaVersion"])
+	}
+	panelTypes := map[string]bool{}
+	for _, rawPanel := range panels {
+		panel, ok := rawPanel.(map[string]any)
+		if ok {
+			panelType, ok := panel["type"].(string)
+			if ok {
+				panelTypes[panelType] = true
+			}
+		}
+	}
+	for _, panelType := range []string{"timeseries", "stat", "gauge"} {
+		if !panelTypes[panelType] {
+			t.Errorf("dashboard is missing required %q panels", panelType)
+		}
+	}
 	templating, ok := doc["templating"].(map[string]any)
 	if !ok {
 		t.Fatal("dashboard has no templating block")

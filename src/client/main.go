@@ -56,8 +56,9 @@ func init() {
 
 // Project constants (hardcoded per AI.md PART 32).
 const (
-	projectName = "ipgaze"
-	projectOrg  = "apimgr"
+	projectName            = "ipgaze"
+	projectOrg             = "apimgr"
+	clientCommandPortCheck = "port-check"
 )
 
 // Exit codes (AI.md PART 32 "Exit Codes" table).
@@ -518,6 +519,7 @@ func printUsage(w *os.File, binaryName, lang string) error {
 	examples := [][2]string{
 		{binaryName, "client.example_own_ip"},
 		{binaryName + " 8.8.8.8", "client.example_lookup_ip"},
+		{binaryName + " " + clientCommandPortCheck + " 443", "client.example_port_check"},
 		{binaryName + " --format json", "client.example_json"},
 		{binaryName + " --field country 8.8.8.8", "client.example_field"},
 		{binaryName + " --server https://ifcfg.us", "client.example_server"},
@@ -700,6 +702,32 @@ func enforceVersionPolicy(ctx context.Context, client *api.APIClient, cfg *setup
 
 // runCLI handles command-line (non-TUI) output and returns the process exit code.
 func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args []string, outputFormat, field, lang string) int {
+	if len(args) > 0 && args[0] == clientCommandPortCheck {
+		if field != "" || len(args) != 2 {
+			out.PrintError("%s", tr(&lang, "client.err_port_usage"))
+			return exitUsage
+		}
+		port, err := strconv.ParseUint(args[1], 10, 16)
+		if err != nil || port == 0 {
+			out.PrintError("%s", tr(&lang, "client.err_invalid_port"))
+			return exitData
+		}
+		response, err := client.CheckPort(ctx, port)
+		if err != nil {
+			out.PrintError("%v", err)
+			return exitCodeForError(err)
+		}
+		var rendered bytes.Buffer
+		if renderErr := renderPortCheck(&rendered, outputFormat, response, lang); renderErr != nil {
+			out.PrintError("%v", renderErr)
+			return exitGeneral
+		}
+		if writeErr := out.WriteLong(rendered.Bytes()); writeErr != nil {
+			out.PrintError("%v", writeErr)
+			return exitGeneral
+		}
+		return exitSuccess
+	}
 	if field != "" {
 		var (
 			value string
@@ -951,12 +979,17 @@ func handleClientShellCommand(cmd, binaryName, lang string, args []string) int {
 const completionFlags = "--help --version --config --server --token --token-file " +
 	"--format --field --lang --color --debug --shell --update"
 
+// completionCommands lists every positional client command.
+var completionCommands = []string{clientCommandPortCheck}
+
 // printClientCompletions outputs the completion script for the requested shell
 // and returns the process exit code.
 func printClientCompletions(shell, binaryName, lang string) int {
 	formats := strings.Join(setup.OutputFormats, " ")
 	fields := strings.Join(api.FieldNames, " ")
 	languages := strings.Join(i18n.SupportedLocales, " ")
+	commands := strings.Join(completionCommands, " ")
+	completionWords := completionFlags + " " + commands
 
 	switch shell {
 	case "bash":
@@ -966,7 +999,7 @@ func printClientCompletions(shell, binaryName, lang string) int {
     COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
 }
 complete -F _%s_completions %s
-`, binaryName, completionFlags, binaryName, binaryName)
+`, binaryName, completionWords, binaryName, binaryName)
 	case "zsh":
 		fmt.Printf(`#compdef %s
 _arguments \
@@ -982,8 +1015,9 @@ _arguments \
     '--color:mode:(auto on off)' \
     '--debug' \
     '--shell:cmd:(completions init help)' \
-    '--update:cmd:(check yes)'
-`, binaryName, formats, fields, languages)
+    '--update:cmd:(check yes)' \\
+    '*:command:(%s)'
+`, binaryName, formats, fields, languages, commands)
 	case "fish":
 		fmt.Printf(`complete -c %s -s h -l help
 complete -c %s -s v -l version
@@ -998,9 +1032,10 @@ complete -c %s -l color -r -a 'auto on off'
 complete -c %s -l debug
 complete -c %s -l shell -r -a 'completions init help'
 complete -c %s -l update -r -a 'check yes'
+complete -c %s -f -a '%s'
 `, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName,
 			binaryName, formats, binaryName, fields, binaryName, languages,
-			binaryName, binaryName, binaryName, binaryName)
+			binaryName, binaryName, binaryName, binaryName, binaryName, commands)
 	case "sh", "dash", "ksh":
 		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "cli.error_no_completion_shell", "shell", shell))
 		return 2
@@ -1015,7 +1050,7 @@ complete -c %s -l update -r -a 'check yes'
         )
     }
 }
-`, binaryName, completionFlags)
+`, binaryName, completionWords)
 	default:
 		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.err_unsupported_shell",
 			"shell", shell, "shells", supportedShells))

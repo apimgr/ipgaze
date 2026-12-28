@@ -698,7 +698,9 @@ func (rl *RateLimiter) cleanup() {
 	rl.windowMu.Unlock()
 	if rl.db != nil {
 		cutoffUnix := time.Now().Add(-rl.retentionDuration()).Unix()
-		_, _ = rl.db.Exec(`DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits WHERE window_start <= ? LIMIT 500)`, cutoffUnix)
+		if _, err := rl.db.Exec(`DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits WHERE window_start <= ? LIMIT 500)`, cutoffUnix); err != nil {
+			log.Printf("rate-limit window cleanup failed: %v", err)
+		}
 	}
 }
 

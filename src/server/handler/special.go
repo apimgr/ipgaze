@@ -400,6 +400,31 @@ func (h *SpecialHandler) ServiceWorkerHandler(w http.ResponseWriter, r *http.Req
 const CACHE_VERSION = '` + cacheVersion + `';
 const CACHE_NAME = 'ipgaze-cache-' + CACHE_VERSION;
 const STRINGS_CACHE = 'ipgaze-offline-strings-' + CACHE_VERSION;
+const VARIANT_KEY = '/__offline/current-variant';
+const validVariant = function(value) {
+  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value);
+};
+const offlineKey = function(variant, url) {
+  return new Request(new URL('/__offline/' + variant + url.pathname + url.search, self.location.origin));
+};
+
+async function currentVariant(cache) {
+  const stored = await cache.match(VARIANT_KEY);
+  const variant = stored ? await stored.text() : '';
+  return validVariant(variant) ? variant : '';
+}
+
+// Delete every cached variant of a URL when it stops being public.
+async function deleteOfflineCopies(cache, url) {
+  const wanted = url.pathname + url.search;
+  for (const key of await cache.keys()) {
+    const cachedURL = new URL(key.url);
+    if (!cachedURL.pathname.startsWith('/__offline/')) continue;
+    const rest = cachedURL.pathname.slice('/__offline/'.length);
+    const slash = rest.indexOf('/');
+    if (slash > 0 && rest.slice(slash) + cachedURL.search === wanted) await cache.delete(key);
+  }
+}
 
 const PRECACHE_ASSETS = [
   '/theme.css?v=` + cacheVersion + `',
@@ -444,6 +469,11 @@ self.addEventListener('activate', function(event) {
 self.addEventListener('message', function(event) {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+  }
+  if (event.data && event.data.type === 'OFFLINE_VARIANT' && validVariant(event.data.variant || '')) {
+    event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
+      return cache.put(VARIANT_KEY, new Response(event.data.variant));
+    }));
   }
 });
 
@@ -491,14 +521,21 @@ self.addEventListener('fetch', function(event) {
     event.respondWith(
       fetchNavigation(event.request)
         .then(function(response) {
+          var variant = response.headers.get('X-Offline-Variant') || '';
           if (response.ok && !response.redirected && response.headers.get('X-Offline-Cache') === 'public') {
-            var copy = response.clone();
-            event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
-              return cache.put(event.request, copy);
-            }).catch(function() {}));
+            if (validVariant(variant)) {
+              var copy = response.clone();
+              event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
+                return cache.put(offlineKey(variant, url), copy);
+              }).catch(function() {}));
+            } else {
+              event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
+                return deleteOfflineCopies(cache, url);
+              }).catch(function() {}));
+            }
           } else {
             event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
-              return cache.delete(event.request);
+              return deleteOfflineCopies(cache, url);
             }).catch(function() {}));
           }
           if (response.redirected) {
@@ -511,7 +548,11 @@ self.addEventListener('fetch', function(event) {
           // "cached || caches.match(...)" can itself miss and resolve
           // undefined, which the browser renders as net::ERR_FAILED instead
           // of a page (AI.md PART 16 service-worker guaranteed-Response rule).
-          return caches.open(CACHE_NAME).then(function(cache) { return cache.match(event.request); }).then(function(cached) {
+          return caches.open(CACHE_NAME).then(function(cache) {
+            return currentVariant(cache).then(function(variant) {
+              return variant ? cache.match(offlineKey(variant, url)) : undefined;
+            });
+          }).then(function(cached) {
             return cached || offlineFallbackResponse(url.href);
           });
         })
