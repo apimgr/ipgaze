@@ -210,7 +210,8 @@ individual test names, or `--run REGEX` to select tests by name. Run
 `./tests/e2e.sh --help` for the option summary. The harness also accepts
 `IPGAZE_E2E_BROWSER_IMAGE`, `IPGAZE_E2E_TIMEOUT`, and
 `IPGAZE_E2E_CONTAINER_TIMEOUT` to configure Chromium, the Go test deadline,
-and the Docker container deadline.
+and the Docker container deadline. The default Go test deadline is 35 minutes
+to cover the full page, theme, language, and viewport matrix.
 
 ## Documentation
 
