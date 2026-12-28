@@ -27,9 +27,9 @@ assignees: ''
 3.
 ```
 
-## Relevant Logs
+## Relevant Logs or Screenshots
 
-<!-- Paste relevant log output. Redact any IP addresses, tokens, or credentials before posting. -->
+<!-- Paste relevant logs or attach screenshots. Redact IP addresses, tokens, credentials, and private data before posting. -->
 
 ```
 (paste logs here)
@@ -37,4 +37,4 @@ assignees: ''
 
 ## Security Impact
 
-- [ ] This bug may have security implications — if yes, email apimgr@casjay.pro instead of filing a public issue
+- [ ] This bug may have security implications — if checked, stop and report it privately through [GitHub Private Vulnerability Reporting](https://github.com/apimgr/ipgaze/security/advisories/new) instead of posting this public issue.

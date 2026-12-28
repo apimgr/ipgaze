@@ -118,6 +118,8 @@ curl -q -LSsf -o "$DEPLOY_DIR/docker-compose.yml" \
 **Start**:
 ```bash
 cd "$DEPLOY_DIR"
+# Set an unused 64xxx host port here when the default 64580 is occupied.
+# export IPGAZE_HOST_PORT=64231
 docker compose up -d
 ```
 
@@ -140,7 +142,7 @@ services:
       - './volumes/config:/config:z'
       - './volumes/data:/data:z'
     ports:
-      - '172.17.0.1:64580:80'
+      - '172.17.0.1:${IPGAZE_HOST_PORT:-64580}:80'
     depends_on:
       ipgaze-cache:
         condition: service_healthy

@@ -44,6 +44,9 @@ Every code change must:
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Report security issues to: apimgr@casjay.pro
+Use [GitHub Private Vulnerability Reporting](https://github.com/apimgr/ipgaze/security/advisories/new)
+as the primary channel. The email address `apimgr@casjay.pro` is a secondary
+contact and may be copied on a report; do not use it instead of the private
+reporting flow. Reports from mirrors should go to the GitHub origin repository.
 
 See [`.github/SECURITY.md`](SECURITY.md) and [`/.well-known/security.txt`](https://ifcfg.us/.well-known/security.txt) for the full disclosure process.

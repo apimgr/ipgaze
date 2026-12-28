@@ -19,6 +19,8 @@ curl -q -LSsf -o "$DEPLOY_DIR/docker-compose.yml" \
 
 # Start service
 cd "$DEPLOY_DIR"
+# Set an unused 64xxx host port here when the default 64580 is occupied.
+# export IPGAZE_HOST_PORT=64231
 docker compose up -d
 
 # Test (the published port is bound to the Docker bridge)

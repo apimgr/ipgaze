@@ -18,11 +18,15 @@
 2. Include affected version(s), reproduction steps, impact, and any suggested fix.
 3. Do not disclose the issue publicly before coordinating with the maintainers.
 
+On mirrors without private vulnerability reporting, report through the GitHub
+origin repository at the link above.
+
 For a vulnerability in the official deployed service, use its current contact
 channel from [`/.well-known/security.txt`](https://ifcfg.us/.well-known/security.txt).
-That link opens the security-report form for the deployed instance. The
-[disclosure policy](https://ifcfg.us/server/security/policy) covers the official
-service and requests a 90-day coordinated-disclosure window.
+Review the [security overview](https://ifcfg.us/server/security) for reporting
+instructions, or open the [security report form](https://ifcfg.us/server/contact?security_id=...)
+for the deployed instance. The [disclosure policy](https://ifcfg.us/server/security/policy)
+covers the official service and requests a 90-day coordinated-disclosure window.
 
 ## In Scope
 
