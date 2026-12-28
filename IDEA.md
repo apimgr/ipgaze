@@ -244,7 +244,6 @@ and do not change the canonical or echoip contracts.
 | `GET` | `/asn.txt` | None | — Compatibility | Plain-text compatibility alias for `/asn`. | compatibility |
 | `GET` | `/asn-org.txt` | None | — Compatibility | Plain-text compatibility alias for `/asn-org`. | compatibility |
 | `GET` | `/branding/logo` | None | — Binary | Serve the configured or embedded brand logo. |  |
-| `GET` | `/locales/{lang}.json` | None | — Binary | Serve the embedded translation catalog for the requested language. |  |
 | `GET` | `/static/{path}` | None | — Binary | Serve an allowlisted embedded static asset. |  |
 | `GET` | `/theme.css` | None | — Binary | Serve the theme stylesheet for the current request preferences. |  |
 | `GET` | `/cli/binaries/{filename}` | Optional bearer token | — Binary | Download a published CLI binary when binary download authorization is enabled. |  |

@@ -271,54 +271,284 @@ This software includes the following third-party libraries:
 | Library | Version | License | Copyright |
 |---------|---------|---------|-----------|
 | axe-core (test-only asset, `tests/e2e/vendor/axe.min.js`) | 4.14.1 | MPL-2.0 | 2015-2026 Deque Systems, Inc. |
-| github.com/ProtonMail/go-crypto | v1.5.2 | BSD-3-Clause | 2009 The Go Authors, Proton AG |
-| github.com/bradfitz/gomemcache | v0.0.0-20260422231931-4d751bb6e37c | Apache-2.0 | 2011 Google Inc |
 | charm.land/bubbles/v2 | v2.2.2 | MIT | 2020-2024 Charmbracelet Inc. |
 | charm.land/bubbletea/v2 | v2.4.1 | MIT | 2020-2024 Charmbracelet Inc. |
 | charm.land/lipgloss/v2 | v2.1.1 | MIT | 2020-2024 Charmbracelet Inc. |
+| cloud.google.com/go/auth | v0.24.1-0.20261001053825-dbc26066f70a | Apache-2.0 | Copyright 2023 Google LLC; Copyright 2025 Google LLC; Copyright 2024 Google LLC; Copyright 2026 Google LLC |
+| cloud.google.com/go/auth/oauth2adapt | v0.3.0 | Apache-2.0 | Copyright 2023 Google LLC; Copyright 2026 Google LLC |
+| cloud.google.com/go/compute/metadata | v0.10.0 | Apache-2.0 | Copyright 2018 Google LLC; Copyright 2024 Google LLC; Copyright 2014 Google LLC; Copyright 2016 Google LLC |
+| filippo.io/edwards25519 | v1.2.0 | BSD-3-Clause | Copyright (c) 2009 The Go Authors. All rights reserved. |
+| github.com/AdamSLevy/jsonrpc2/v14 | v14.1.0 | MIT | Copyright 2018 Adam S Levy |
+| github.com/akamai/AkamaiOPEN-edgegrid-golang/v14 | v14.1.0 | Apache-2.0 | Copyright 2026 Akamai Technologies, Inc. All rights reserved. |
+| github.com/alibabacloud-go/alibabacloud-gateway-spi | v0.0.5 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
+| github.com/alibabacloud-go/darabonba-openapi/v2 | v2.2.4 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
+| github.com/alibabacloud-go/debug | v1.0.1 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/alibabacloud-go/tea | v1.5.3 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
+| github.com/alibabacloud-go/tea-utils/v2 | v2.0.9 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
+| github.com/aliyun/credentials-go | v1.4.7 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
+| github.com/antlr4-go/antlr/v4 | v4.13.0 | BSD-3-Clause | Copyright (c) 2012-2023 The ANTLR Project. All rights reserved. |
+| github.com/aws/aws-sdk-go-v2 | v1.47.5 | Apache-2.0 / BSD-3-Clause | Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.; Copyright 2014-2015 Stripe, Inc.; Copyright (c) 2009 The Go Authors. All rights reserved. |
+| github.com/aws/aws-sdk-go-v2/config | v1.33.12 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/credentials | v1.20.12 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/feature/ec2/imds | v1.20.5 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/internal/configsources | v1.5.8 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 | v2.8.8 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/internal/v4a | v1.5.8 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding | v1.13.23 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/service/internal/presigned-url | v1.14.8 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/service/lightsail | v1.69.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/service/route53 | v1.70.6 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/service/signin | v1.12.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/service/sso | v1.39.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/service/ssooidc | v1.44.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/aws-sdk-go-v2/service/sts | v1.51.6 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/aws/smithy-go | v1.28.7 | Apache-2.0 / BSD-3-Clause | Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.; Copyright (c) 2009 The Go Authors. All rights reserved. |
+| github.com/aymerick/douceur | v0.2.0 | MIT | Copyright (c) 2015 Aymerick JEHANNE |
+| github.com/aziontech/azionapi-go-sdk | v0.148.0 | MIT | Copyright (c) 2022 Azion Technologies |
+| github.com/Azure/azure-sdk-for-go/sdk/azcore | v1.23.3 | MIT | Copyright (c) Microsoft Corporation. |
+| github.com/Azure/azure-sdk-for-go/sdk/azidentity | v1.15.0 | MIT | Copyright (c) Microsoft Corporation. |
+| github.com/Azure/azure-sdk-for-go/sdk/internal | v1.13.0 | MIT | Copyright (c) Microsoft Corporation. |
+| github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/dns/armdns | v1.2.0 | MIT | Copyright (c) Microsoft Corporation. All rights reserved. |
+| github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/privatedns/armprivatedns/v2 | v2.0.0 | MIT | Copyright (c) Microsoft Corporation. All rights reserved. |
+| github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resourcegraph/armresourcegraph | v0.10.0 | MIT | Copyright (c) Microsoft Corporation. All rights reserved. |
+| github.com/AzureAD/microsoft-authentication-library-for-go | v1.10.1 | MIT | Copyright (c) Microsoft Corporation. |
+| github.com/baidubce/bce-sdk-go | v0.9.277 | Apache-2.0 | Copyright 2017 Baidu, Inc.; Copyright 2024 Baidu, Inc.; Copyright 2026 Baidu, Inc.; Copyright 2015 The Go Authors. All rights reserved. |
+| github.com/benbjohnson/clock | v1.3.5 | MIT | Copyright (c) 2014 Ben Johnson |
+| github.com/beorn7/perks | v1.0.1 | MIT | Copyright (C) 2013 Blake Mizerany |
+| github.com/bits-and-blooms/bitset | v1.24.6 | BSD-3-Clause | Copyright (c) 2014 the bitset authors. All rights reserved. |
+| github.com/bodgit/gssapi | v0.0.4 | BSD-3-Clause | Copyright (c) 2023, Matt Dainty |
+| github.com/bodgit/tsig | v1.3.1 | BSD-3-Clause | Copyright (c) 2018, Matt Dainty |
+| github.com/boombuler/barcode | v1.0.1 | MIT | Copyright (c) 2014 Florian Sundermann |
+| github.com/bradfitz/gomemcache | v0.0.0-20260422231931-4d751bb6e37c | Apache-2.0 | 2011 Google Inc |
+| github.com/cenkalti/backoff/v4 | v4.3.0 | MIT | Copyright (c) 2014 Cenk Altı |
+| github.com/cenkalti/backoff/v5 | v5.0.3 | MIT | Copyright (c) 2014 Cenk Altı |
+| github.com/cespare/xxhash/v2 | v2.3.0 | MIT | Copyright (c) 2016 Caleb Spare |
+| github.com/charmbracelet/colorprofile | v0.4.3 | MIT | Copyright (c) 2020-2024 Charmbracelet, Inc |
+| github.com/charmbracelet/ultraviolet | v0.0.0-20261204153200-39a299002c94 | MIT | Copyright (c) 2025 Charmbracelet, Inc |
+| github.com/charmbracelet/x/ansi | v0.12.0 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
+| github.com/charmbracelet/x/term | v0.2.2 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
+| github.com/charmbracelet/x/termios | v0.1.1 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
+| github.com/charmbracelet/x/windows | v0.2.2 | MIT | Copyright (c) 2023 Charmbracelet, Inc. |
 | github.com/chromedp/cdproto | v0.0.0-20260714215040-dc233986426f | MIT | 2017 Kenneth Shaw |
 | github.com/chromedp/chromedp | v0.16.0 | MIT | 2016-2025 Kenneth Shaw |
+| github.com/clbanning/mxj/v2 | v2.7.0 | MIT | Copyright (c) 2012-2021 Charles Banning <clbanning@gmail.com>.  All rights reserved.; Copyright (c) 2012-2016 Charles Banning <clbanning@gmail.com>. |
+| github.com/clipperhouse/displaywidth | v0.11.0 | MIT | Copyright (c) 2025 Matt Sherman |
+| github.com/clipperhouse/uax29/v2 | v2.7.0 | MIT | Copyright (c) 2020 Matt Sherman |
+| github.com/cloudflare/circl | v1.6.3 | BSD-3-Clause | Copyright (c) 2019 Cloudflare. All rights reserved.; Copyright (c) 2009 The Go Authors. All rights reserved.; Copyright (c) 2018, Brendan McMillion. All rights reserved. |
+| github.com/coder/websocket | v1.8.12 | ISC | Copyright (c) 2023 Anmol Sethi <hi@nhooyr.io> |
 | github.com/cretz/bine | v0.2.0 | MIT | 2018 cretz |
+| github.com/dnsimple/dnsimple-go/v10 | v10.0.0 | MIT | Copyright (c) 2014-2026 DNSimple Corporation |
+| github.com/docker/cli | v29.7.2+incompatible | Apache-2.0 | Copyright 2013-2017 Docker, Inc.; Copyright 2012-2017 Docker, Inc.; Copyright (c) 2016, Daniel Martí. All rights reserved. |
+| github.com/docker/docker-credential-helpers | v0.9.3 | MIT | Copyright (c) 2016 David Calavera |
+| github.com/dustin/go-humanize | v1.1.0 | MIT | Copyright (c) 2005-2008  Dustin Sallings <dustin@spy.net> |
+| github.com/exoscale/egoscale/v3 | v3.1.61 | Apache-2.0 | Copyright 2014 exoscale(tm) |
+| github.com/fatih/structs | v1.1.0 | MIT | Copyright (c) 2014 Fatih Arslan |
+| github.com/felixge/httpsnoop | v1.1.0 | MIT | Copyright (c) 2016 Felix Geisendörfer (felix@debuggable.com) |
+| github.com/fsnotify/fsnotify | v1.10.1 | BSD-3-Clause | Copyright © 2012 The Go Authors. All rights reserved.; Copyright © fsnotify Authors. All rights reserved. |
+| github.com/gabriel-vasile/mimetype | v1.4.16 | MIT | Copyright (c) 2018 Gabriel Vasile |
+| github.com/ghodss/yaml | v1.0.0 | MIT | Copyright (c) 2014 Sam Ghods; Copyright (c) 2012 The Go Authors. All rights reserved. |
+| github.com/go-acme/alidns-20150109/v5 | v5.6.1 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
+| github.com/go-acme/esa-20240910/v3 | v3.14.0 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
+| github.com/go-acme/jdcloud-sdk-go | v1.64.0 | Apache-2.0 | Copyright 2018 JDCLOUD.COM |
 | github.com/go-acme/lego/v5 | v5.6.0 | MIT | 2017-2024 Ludovic Fernandez; 2015-2017 Sebastian Erhart |
+| github.com/go-acme/tencentclouddnspod | v1.3.131 | Apache-2.0 | Copyright (c) 2017-2018 Tencent Ltd. |
+| github.com/go-acme/tencentedgdeone | v1.3.186 | Apache-2.0 | Copyright (c) 2017-2018 Tencent Ltd. |
 | github.com/go-chi/chi/v5 | v5.3.0 | MIT | 2015 Peter Kieltyka, Google Inc |
+| github.com/go-errors/errors | v1.0.1 | MIT | Copyright (c) 2015 Conrad Irwin <conrad@bugsnag.com> |
+| github.com/go-jose/go-jose/v4 | v4.1.8 | Apache-2.0 / BSD-3-Clause | Copyright (c) 2012 The Go Authors. All rights reserved. |
+| github.com/go-logr/logr | v1.4.4 | Apache-2.0 | Copyright 2023 The logr Authors.; Copyright 2019 The logr Authors.; Copyright 2021 The logr Authors.; Copyright 2020 The logr Authors. |
+| github.com/go-logr/stdr | v1.2.2 | Apache-2.0 | Copyright 2021 The logr Authors.; Copyright 2019 The logr Authors. |
+| github.com/go-ozzo/ozzo-validation/v4 | v4.5.0 | MIT | Copyright (c) 2016, Qiang Xue |
+| github.com/go-playground/locales | v0.14.2 | MIT | Copyright (c) 2016 Go Playground |
+| github.com/go-playground/universal-translator | v0.18.2 | MIT | Copyright (c) 2016 Go Playground |
+| github.com/go-playground/validator/v10 | v10.30.5 | MIT | Copyright (c) 2015 Dean Karn |
 | github.com/go-sql-driver/mysql | v1.11.0 | MPL-2.0 | 2012 The Go-MySQL-Driver Authors |
+| github.com/go-viper/mapstructure/v2 | v2.5.0 | MIT | Copyright (c) 2013 Mitchell Hashimoto |
+| github.com/goccy/go-yaml | v1.19.2 | MIT | Copyright (c) 2019 Masaaki Goshima |
+| github.com/gofrs/flock | v0.13.1 | BSD-3-Clause | Copyright (c) 2018-2025, The Gofrs; Copyright (c) 2015-2020, Tim Heckman |
+| github.com/gofrs/uuid | v4.4.0+incompatible | MIT | Copyright (C) 2013-2018 by Maxim Bublis <b@codemonkey.ru> |
+| github.com/gofrs/uuid/v5 | v5.5.1 | MIT | Copyright (C) 2013-2018 by Maxim Bublis <b@codemonkey.ru> |
 | github.com/gogpu/gg | v0.52.6 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/gogpu | v0.54.1 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
 | github.com/gogpu/ui | v0.1.55 | MIT | 2025 Andrey Kolkov and GoGPU Contributors |
+| github.com/golang-jwt/jwt/v4 | v4.5.2 | MIT | Copyright (c) 2012 Dave Grijalva; Copyright (c) 2021 golang-jwt maintainers |
+| github.com/golang-jwt/jwt/v5 | v5.3.1 | MIT | Copyright (c) 2012 Dave Grijalva; Copyright (c) 2021 golang-jwt maintainers |
+| github.com/golang-sql/civil | v0.0.0-20220223132316-b832511892a9 | Apache-2.0 | Copyright 2016 Google LLC |
+| github.com/golang-sql/sqlexp | v0.1.0 | BSD-3-Clause | Copyright (c) 2017 The Go Authors. All rights reserved. |
+| github.com/golang/protobuf | v1.5.4 | BSD-3-Clause | Copyright 2010 The Go Authors.  All rights reserved. |
 | github.com/google/go-containerregistry | v0.22.1 | Apache-2.0 | 2018-2025 Google LLC |
+| github.com/google/go-querystring | v1.2.0 | BSD-3-Clause | Copyright (c) 2013 Google. All rights reserved. |
+| github.com/google/jsonschema-go | v0.4.3 | MIT | Copyright (c) 2025 JSON Schema Go Project Authors |
+| github.com/google/s2a-go | v0.1.11 | Apache-2.0 | Copyright 2021 Google LLC; Copyright 2022 Google LLC; Copyright 2023 Google LLC |
 | github.com/google/uuid | v1.6.0 | BSD-3-Clause | 2009 Google Inc |
+| github.com/googleapis/enterprise-certificate-proxy | v0.3.24 | Apache-2.0 | Copyright 2022 Google LLC.; Copyright 2023 Google LLC.; Copyright 2025 Google LLC |
+| github.com/googleapis/gax-go/v2 | v2.26.2 | BSD-3-Clause | Copyright 2016, Google Inc. |
+| github.com/gophercloud/gophercloud | v1.14.1 | Apache-2.0 | Copyright 2012-2013 Rackspace, Inc.; Copyright Gophercloud authors |
+| github.com/gophercloud/gophercloud/v2 | v2.15.0 | Apache-2.0 | Copyright 2012-2013 Rackspace, Inc.; Copyright Gophercloud authors |
+| github.com/gophercloud/utils/v2 | v2.0.0-20260922174841-b4759ea0529b | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/gorilla/css | v1.0.1 | BSD-3-Clause | Copyright (c) 2023 The Gorilla Authors. All rights reserved. |
+| github.com/gorilla/websocket | v1.5.4-0.20240701034025-d67f41855da4 | BSD-2-Clause | Copyright (c) 2013 The Gorilla WebSocket Authors. All rights reserved. |
 | github.com/graphql-go/graphql | v0.8.1 | MIT | 2015 Chris Ramon |
+| github.com/hashicorp/errwrap | v1.0.0 | MPL-2.0 | copyright doctrines of fair use, fair dealing, or other equivalents. |
+| github.com/hashicorp/go-cleanhttp | v0.5.2 | MPL-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/hashicorp/go-multierror | v1.1.1 | MPL-2.0 | copyright doctrines of fair use, fair dealing, or other equivalents. |
+| github.com/hashicorp/go-retryablehttp | v0.7.8 | MPL-2.0 | Copyright (c) 2015 HashiCorp, Inc. |
+| github.com/hashicorp/go-uuid | v1.0.4 | MPL-2.0 | Copyright IBM Corp. 2015, 2025 |
+| github.com/hashicorp/hcl | v1.0.0 | MPL-2.0 | copyright doctrines of fair use, fair dealing, or other equivalents. |
+| github.com/huaweicloud/huaweicloud-sdk-go-v3 | v0.1.220 | BSD-2-Clause | Copyright (c) Huawei Technologies Co., Ltd. 2020-present. All rights reserved.; Copyright of core/auth/signer/escape.go; Copyright (c) 2009 The Go Authors. All rights reserved.; Copyright of core/auth/signer/signer.go |
+| github.com/infobloxopen/infoblox-go-client/v2 | v2.12.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/jackc/pgpassfile | v1.0.0 | MIT | Copyright (c) 2019 Jack Christensen |
+| github.com/jackc/pgservicefile | v0.0.0-20240606120523-5a60cdf6a761 | MIT | Copyright (c) 2020 Jack Christensen |
 | github.com/jackc/pgx/v5 | v5.13.0 | MIT | 2013-2024 Jack Christensen |
+| github.com/jackc/puddle/v2 | v2.2.3 | MIT | Copyright (c) 2018 Jack Christensen |
+| github.com/jcmturner/aescts/v2 | v2.0.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/jcmturner/dnsutils/v2 | v2.0.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/jcmturner/gofork | v1.7.6 | BSD-3-Clause | Copyright (c) 2009 The Go Authors. All rights reserved. |
+| github.com/jcmturner/goidentity/v6 | v6.0.1 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/jcmturner/gokrb5/v8 | v8.4.4 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/jcmturner/rpc/v2 | v2.0.3 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/json-iterator/go | v1.1.13-0.20220915233716-71ac16282d12 | MIT | Copyright (c) 2016 json-iterator |
+| github.com/k0kubun/go-ansi | v0.0.0-20180517002512-3bf9e2903213 | MIT | Copyright (c) 2014 Takashi Kokubun |
+| github.com/klauspost/compress | v1.20.2 | Apache-2.0 / BSD-3-Clause / MIT | Copyright (c) 2012 The Go Authors. All rights reserved.; Copyright (c) 2019 Klaus Post. All rights reserved.; Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.; Copyright (c) 2016 Caleb Spare |
+| github.com/kolo/xmlrpc | v0.0.0-20220921171641-a4b6fa1dd06b | MIT | Copyright (C) 2012 Dmitry Maksimov |
+| github.com/kylelemons/godebug | v1.1.0 | Apache-2.0 | Copyright 2013 Google Inc.  All rights reserved. |
+| github.com/labbsr0x/bindman-dns-webhook | v1.0.2 | MIT | Copyright (c) 2018 Labbs |
+| github.com/labbsr0x/goh | v1.0.1 | MIT | Copyright (c) 2019 Abilio Esteves |
+| github.com/leodido/go-urn | v1.5.0 | MIT | Copyright (c) 2018 Leonardo Di Donato |
+| github.com/linode/linodego/v2 | v2.10.0 | MIT | Copyright (c) 2017 Christopher "Chief" Najewicz |
+| github.com/liquidweb/liquidweb-cli | v0.7.0 | Apache-2.0 | ©2020 Liquid Web, LLC |
+| github.com/liquidweb/liquidweb-go | v1.6.4 | Apache-2.0 | ©2018-2019 Liquid Web, LLC |
+| github.com/lucasb-eyer/go-colorful | v1.4.1 | MIT | Copyright (c) 2013 Lucas Beyer |
+| github.com/magiconair/properties | v1.18.12 | BSD-2-Clause | Copyright (c) 2013-2020, Frank Schroeder |
 | github.com/mattn/go-runewidth | v0.0.31 | MIT | 2016 Yasuhiro Matsumoto |
 | github.com/microcosm-cc/bluemonday | v1.0.27 | BSD-3-Clause | 2014 David Kitchen |
-| github.com/microsoft/go-mssqldb | v1.12.0 | BSD-3-Clause | 2012 The Go Authors; Microsoft Corporation |
+| github.com/microsoft/go-mssqldb | v1.12.0 | BSD-3-Clause / MIT | 2012 The Go Authors; Microsoft Corporation |
 | github.com/miekg/dns | v1.1.73 | BSD-3-Clause | 2009 The Go Authors; 2011 Miek Gieben |
+| github.com/mimuret/golang-iij-dpf | v0.9.1 | MIT | Copyright (c) 2021 Manabu Sonoda |
+| github.com/mitchellh/go-homedir | v1.1.0 | MIT | Copyright (c) 2013 Mitchell Hashimoto |
+| github.com/mitchellh/mapstructure | v1.5.0 | MIT | Copyright (c) 2013 Mitchell Hashimoto |
 | github.com/modelcontextprotocol/go-sdk | v1.8.0 | Apache-2.0 / MIT | 2024-2025 Model Context Protocol a Series of LF Projects, LLC |
+| github.com/modern-go/concurrent | v0.0.0-20180306012644-bacd9c7ef1dd | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/modern-go/reflect2 | v1.0.3-0.20250322232337-35a7c28c31ee | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/muesli/cancelreader | v0.2.2 | MIT | Copyright (c) 2022 Erik Geiser and Christian Muehlhaeuser |
+| github.com/munnerz/goautoneg | v0.0.0-20191010083416-a7dc8b61c822 | BSD-3-Clause | Copyright (c) 2011, Open Knowledge Foundation Ltd. |
+| github.com/Myra-Security-GmbH/myrasec-go/v2 | v2.62.1 | MIT | Copyright (c) 2025 Myra Security GmbH |
+| github.com/Myra-Security-GmbH/signature | v1.1.0 | MIT | Copyright (c) 2022 Myra Security GmbH |
+| github.com/namedotcom/go/v4 | v4.0.2 | MIT | Copyright (c) 2017 Name.com |
+| github.com/nrdcg/auroradns | v1.2.0 | MPL-2.0 | (c) under Patent Claims infringed by Covered Software in the absence of |
+| github.com/nrdcg/bunny-go | v0.1.0 | MIT | Copyright (c) 2021 simplesurance GmbH; Copyright (c) 2022-2024 NRDCG authors |
+| github.com/nrdcg/desec | v0.11.3 | MPL-2.0 | (c) under Patent Claims infringed by Covered Software in the absence of |
+| github.com/nrdcg/freemyip | v0.3.0 | MPL-2.0 | (c) under Patent Claims infringed by Covered Software in the absence of |
+| github.com/nrdcg/goacmedns | v0.2.0 | MIT | Copyright (c) 2018 Daniel McCarney |
+| github.com/nrdcg/goinwx | v0.12.0 | MIT | Copyright (c) 2017 Andrew; Copyright (c) 2018-2024 NRDCG authors |
+| github.com/nrdcg/mailinabox | v0.3.0 | MPL-2.0 | (c) under Patent Claims infringed by Covered Software in the absence of |
+| github.com/nrdcg/namesilo | v0.5.0 | MPL-2.0 | (c) under Patent Claims infringed by Covered Software in the absence of |
+| github.com/nrdcg/nodion | v0.1.0 | MPL-2.0 | (c) under Patent Claims infringed by Covered Software in the absence of |
+| github.com/nrdcg/oci-go-sdk/common/v1065 | v1065.128.0 | Apache-2.0 | Copyright (c) 2016, 2026, Oracle and/or its affiliates.  All rights reserved.; Copyright (c) 2016, 2026 Oracle and/or its affiliates.; Copyright (c) 2016, 2016, Oracle and/or its affiliates. All rights reserved. |
+| github.com/nrdcg/oci-go-sdk/dns/v1065 | v1065.128.0 | Apache-2.0 | Copyright (c) 2016, 2026, Oracle and/or its affiliates.  All rights reserved.; Copyright (c) 2016, 2026 Oracle and/or its affiliates.; Copyright (c) 2016, 2016, Oracle and/or its affiliates. All rights reserved. |
+| github.com/nrdcg/porkbun | v0.4.0 | MPL-2.0 | (c) under Patent Claims infringed by Covered Software in the absence of |
+| github.com/nrdcg/vegadns | v0.3.0 | Apache-2.0 | Copyright 2018, Cisco Systems, Inc. |
+| github.com/nzdjb/go-metaname | v1.0.0 | MIT | Copyright (c) 2023 nzdjb |
+| github.com/opencontainers/go-digest | v1.0.0 | Apache-2.0 | Copyright 2019, 2020 OCI Contributors; Copyright 2016 Docker, Inc.; copyright and certain other rights. Our licenses are; copyright--then that use is not regulated by the license. Our |
+| github.com/opencontainers/image-spec | v1.1.1 | Apache-2.0 | Copyright 2016 The Linux Foundation. |
 | github.com/oschwald/maxminddb-golang | v1.8.0 | ISC | 2015 Gregory Oschwald |
+| github.com/ovh/go-ovh | v1.9.0 | BSD-3-Clause | Copyright (c) 2015-2025, OVH SAS |
+| github.com/pelletier/go-toml/v2 | v2.4.3 | MIT | Copyright (c) 2021 - 2023 Thomas Pelletier |
+| github.com/peterhellberg/link | v1.2.0 | MIT | Copyright (c) 2015-2022 Peter Hellberg https://c7.se |
 | github.com/pires/go-proxyproto | v0.15.0 | Apache-2.0 | 2016 Paulo Pires |
-| github.com/prometheus/client_golang | v1.23.2 | Apache-2.0 | 2012-2015 The Prometheus Authors |
+| github.com/pkg/browser | v0.0.0-20240102092130-5ac0b6a4141c | BSD-2-Clause | Copyright (c) 2014, Dave Cheney <dave@cheney.net> |
+| github.com/pkg/errors | v0.9.1 | BSD-2-Clause | Copyright (c) 2015, Dave Cheney <dave@cheney.net> |
+| github.com/pquerna/otp | v1.5.0 | Apache-2.0 | Copyright (c) 2014, Paul Querna |
+| github.com/prometheus/client_golang | v1.23.2 | Apache-2.0 / BSD-3-Clause | 2012-2015 The Prometheus Authors |
 | github.com/prometheus/client_model | v0.6.2 | Apache-2.0 | 2012-2015 The Prometheus Authors |
+| github.com/prometheus/common | v0.66.1 | Apache-2.0 | Copyright 2015 The Prometheus Authors |
+| github.com/prometheus/procfs | v0.16.1 | Apache-2.0 | Copyright 2014-2015 The Prometheus Authors |
+| github.com/ProtonMail/go-crypto | v1.5.2 | BSD-3-Clause | 2009 The Go Authors, Proton AG |
 | github.com/redis/go-redis/v9 | v9.21.0 | BSD-2-Clause | 2013 The go-redis Authors |
+| github.com/regfish/regfish-dnsapi-go | v0.2.0 | MIT | Copyright (c) 2024 regfish GmbH |
+| github.com/remyoudompheng/bigfft | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause | Copyright (c) 2012 The Go Authors. All rights reserved. |
+| github.com/rivo/uniseg | v0.4.8-0.20261110175422-3a370411ca06 | MIT | Copyright (c) 2019 Oliver Kuederle |
 | github.com/rs/cors | v1.11.1 | MIT | 2014 Olivier Poitrey |
+| github.com/sacloud/sacloud-sdk-go | v0.4.0 | Apache-2.0 | Copyright 2022-2025 The sacloud/iaas-api-go Authors; Copyright 2025- The sacloud/cloudhsm-api-go Authors |
+| github.com/sagikazarmark/slog-shim | v0.1.0 | BSD-3-Clause | Copyright (c) 2009 The Go Authors. All rights reserved. |
+| github.com/scaleway/scaleway-sdk-go | v1.39.0 | Apache-2.0 | Copyright 2019 Scaleway. |
+| github.com/segmentio/asm | v1.2.1 | MIT | Copyright 2023 Segment |
+| github.com/segmentio/encoding | v0.5.4 | MIT | Copyright (c) 2019 Segment.io, Inc. |
+| github.com/selectel/domains-go | v1.1.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/selectel/go-selvpcclient/v5 | v5.0.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
 | github.com/shirou/gopsutil/v3 | v3.24.1 | BSD-3-Clause | 2014 WAKAYAMA Shirou |
+| github.com/shopspring/decimal | v1.4.0 | MIT | Copyright (c) 2015 Spring, Inc.; Copyright (c) 2013 Oguz Bilgic |
+| github.com/sirupsen/logrus | v1.10.2 | MIT | Copyright (c) 2014 Simon Eskildsen |
+| github.com/softlayer/softlayer-go | v1.2.1 | Apache-2.0 | Copyright (c) 2013 Vaughan Newton; Copyright 2016-2024 IBM Corp.; Copyright 2016 IBM Corp.; Copyright 2019 IBM Corp. |
+| github.com/softlayer/xmlrpc | v0.0.0-20200409220501-5f089df7cb7e | MIT | Copyright (C) 2012 Dmitry Maksimov |
+| github.com/sony/gobreaker/v2 | v2.4.0 | MIT | Copyright 2015 Sony Corporation |
+| github.com/spf13/afero | v1.15.0 | Apache-2.0 | Copyright © 2014 Steve Francia <spf@spf13.com>.; Copyright 2013 tsuru authors. All rights reserved.; Copyright 2009 The Go Authors. All rights reserved.; Copyright © 2016 Steve Francia <spf@spf13.com>. |
+| github.com/spf13/cast | v1.10.0 | MIT | Copyright (c) 2014 Steve Francia |
+| github.com/spf13/pflag | v1.0.10 | BSD-3-Clause | Copyright (c) 2012 Alex Ogier. All rights reserved.; Copyright (c) 2012 The Go Authors. All rights reserved. |
+| github.com/spf13/viper | v1.18.2 | MIT | Copyright (c) 2014 Steve Francia |
+| github.com/stretchr/objx | v0.5.3 | MIT | Copyright (c) 2014 Stretchr, Inc.; Copyright (c) 2017-2018 objx contributors |
+| github.com/stretchr/testify | v1.12.1 | BSD-3-Clause / ISC / MIT | Copyright (c) 2012-2020 Mat Ryer, Tyler Bunnell and contributors.; Copyright (c) 2013, Patrick Mezard; Copyright (c) 2012-2016 Dave Collins <dave@davec.name> |
+| github.com/subosito/gotenv | v1.6.0 | MIT | Copyright (c) 2013 Alif Rachmawadi |
 | github.com/tdewolff/parse/v2 | v2.25.0 | MIT | 2015 Taco de Wolff |
+| github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common | v1.3.202 | Apache-2.0 | Copyright (c) 2017-2018 Tencent Ltd. |
+| github.com/tjfoc/gmsm | v1.4.1 | Apache-2.0 | Copyright Suzhou Tongji Fintech Research Institute 2017 All Rights Reserved.; Copyright 2009 The Go Authors. All rights reserved.; Copyright 2017 The Go Authors. All rights reserved.; Copyright 2010 The Go Authors. All rights reserved. |
+| github.com/tklauser/go-sysconf | v0.3.12 | BSD-3-Clause | Copyright (c) 2018-2022, Tobias Klauser |
+| github.com/tklauser/numcpus | v0.6.1 | Apache-2.0 | Copyright 2018 Tobias Klauser; Copyright 2018-2022 Tobias Klauser; Copyright 2021 Tobias Klauser; Copyright 2019-2020 Tobias Klauser |
+| github.com/transip/gotransip/v6 | v6.28.0 | MIT | Copyright (c) 2018 TransIP B.V. |
 | github.com/tursodatabase/libsql-client-go | v0.0.0-20260528064733-9d5d30a29a60 | MIT | 2023 libSQL |
+| github.com/ucloud/ucloud-sdk-go | v0.22.141 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/ultradns/ultradns-go-sdk | v1.8.6-20261009044533-535b847 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| github.com/vinyldns/go-vinyldns | v0.9.18 | Apache-2.0 | Copyright 2018-2026 Comcast Cable Communications Management, LLC |
+| github.com/volcengine/volc-sdk-golang | v1.0.258 | Apache-2.0 | Copyright 2023 Beijing Volcano Engine Technology Ltd. |
+| github.com/vultr/govultr/v3 | v3.33.2 | MIT | Copyright (c) 2019 Vultr |
+| github.com/xo/terminfo | v1.0.0 | MIT | Copyright (c) 2016 Anmol Sethi |
+| github.com/yandex-cloud/go-genproto | v0.133.0 | MIT | Copyright (c) 2018 YANDEX LLC |
+| github.com/yandex-cloud/go-sdk/services/dns | v0.0.106 | MIT | Copyright (c) 2018 YANDEX LLC |
+| github.com/yandex-cloud/go-sdk/v2 | v2.185.0 | MIT | Copyright (c) 2018 YANDEX LLC |
+| github.com/yosida95/uritemplate/v3 | v3.0.2 | BSD-3-Clause | Copyright (C) 2016, Kohei YOSHIDA <https://yosida95.com/>. All rights reserved. |
+| github.com/youmark/pkcs8 | v0.0.0-20240726163527-a2c0da244d78 | MIT | Copyright (c) 2014 youmark |
 | github.com/yuin/goldmark | v1.8.5 | MIT | 2019 Yusuke Inuzuka |
-| GraphiQL (vendored static assets, `src/server/static/vendor/graphiql/`) | 3.9.0 | MIT | 2021 GraphQL Contributors |
-| React (vendored static assets, `src/server/static/vendor/graphiql/`) | 18.3.1 | MIT | Facebook, Inc. and its affiliates |
-| ReactDOM (vendored static assets, `src/server/static/vendor/graphiql/`) | 18.3.1 | MIT | Facebook, Inc. and its affiliates |
+| go.mongodb.org/mongo-driver | v1.17.10 | Apache-2.0 | Copyright (C) MongoDB, Inc. 2017-present.; Copyright (C) MongoDB, Inc. 2022-present.; Copyright (C) MongoDB, Inc. 2023-present.; Copyright 2020 Mat Ryer, Tyler Bunnell and all contributors. All rights reserved. |
+| go.opentelemetry.io/auto/sdk | v1.2.1 | Apache-2.0 | Copyright The OpenTelemetry Authors |
+| go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp | v0.69.0 | Apache-2.0 | Copyright 2009 The Go Authors. |
+| go.opentelemetry.io/otel | v1.47.0 | Apache-2.0 | Copyright 2009 The Go Authors. |
+| go.opentelemetry.io/otel/log | v1.47.0 | Apache-2.0 | Copyright 2009 The Go Authors. |
+| go.opentelemetry.io/otel/metric | v1.47.0 | Apache-2.0 | Copyright 2009 The Go Authors. |
+| go.opentelemetry.io/otel/trace | v1.47.0 | Apache-2.0 | Copyright 2009 The Go Authors. |
+| go.uber.org/atomic | v1.11.0 | MIT | Copyright (c) 2016 Uber Technologies, Inc. |
+| go.uber.org/multierr | v1.11.0 | MIT | Copyright (c) 2017-2021 Uber Technologies, Inc. |
+| go.uber.org/ratelimit | v0.3.1 | MIT | Copyright (c) 2016 Uber Technologies, Inc. |
+| go.uber.org/zap | v1.28.0 | MIT | Copyright (c) 2016-2024 Uber Technologies, Inc. |
+| go.yaml.in/yaml/v2 | v2.4.2 | Apache-2.0 | Copyright 2011-2016 Canonical Ltd.; Copyright (c) 2006 Kirill Simonov |
+| go.yaml.in/yaml/v3 | v3.0.5 | MIT | copyright staring in 2011 when the project was ported over:; Copyright (c) 2006-2010 Kirill Simonov; Copyright (c) 2006-2011 Kirill Simonov; Copyright (c) 2011-2019 Canonical Ltd |
 | golang.org/x/crypto | v0.60.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/exp | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause | Copyright 2009 The Go Authors. |
 | golang.org/x/image | v0.45.0 | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/net | v0.64.0 | BSD-3-Clause | 2009 The Go Authors |
+| golang.org/x/oauth2 | v0.37.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
+| golang.org/x/sync | v0.25.0 | BSD-3-Clause | Copyright 2009 The Go Authors. |
 | golang.org/x/sys | v0.50.0 | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/term | v0.48.0 | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/text | v0.44.0 | BSD-3-Clause | 2009 The Go Authors |
 | golang.org/x/time | v0.16.0 | BSD-3-Clause | 2009 The Go Authors |
-| gopkg.in/yaml.v3 | v3.0.1 | Apache-2.0 | 2011-2019 Canonical Ltd |
-| modernc.org/libc | v1.72.3 | BSD-3-Clause | 2017 The Libc Authors |
+| google.golang.org/api | v0.309.0 | BSD-3-Clause | Copyright (c) 2011 Google Inc. All rights reserved.; Copyright (c) 2013 Joshua Tacoma. All rights reserved. |
+| google.golang.org/genproto/googleapis/api | v0.0.0-20260715232425-e75dac1f907d | Apache-2.0 | Copyright 2026 Google LLC; Copyright 2025 Google LLC |
+| google.golang.org/genproto/googleapis/rpc | v0.0.0-20261019180522-ce908d29299b | Apache-2.0 | Copyright 2026 Google LLC |
+| google.golang.org/grpc | v1.84.0 | Apache-2.0 | Copyright 2014 gRPC authors. |
+| google.golang.org/protobuf | v1.36.12 | BSD-3-Clause | Copyright (c) 2018 The Go Authors. All rights reserved. |
+| gopkg.in/ini.v1 | v1.67.3 | Apache-2.0 | Copyright 2014 Unknwon |
+| gopkg.in/ns1/ns1-go.v2 | v2.18.0 | Apache-2.0 | No separate copyright notice in upstream license/source files |
+| gopkg.in/yaml.v2 | v2.4.0 | Apache-2.0 | Copyright 2011-2016 Canonical Ltd.; Copyright (c) 2006 Kirill Simonov |
+| gopkg.in/yaml.v3 | v3.0.1 | Apache-2.0 / MIT | 2011-2019 Canonical Ltd |
+| GraphiQL (vendored static assets, `src/server/static/vendor/graphiql/`) | 3.9.0 | MIT | 2021 GraphQL Contributors |
+| Library | Version | License | Copyright |
+| modernc.org/libc | v1.72.3 | BSD-3-Clause / MIT | 2017 The Libc Authors |
 | modernc.org/mathutil | v1.7.1 | BSD-3-Clause | 2014 The mathutil Authors |
 | modernc.org/memory | v1.11.0 | BSD-3-Clause | 2017 The Memory Authors |
 | modernc.org/sqlite | v1.51.0 | BSD-3-Clause | 2017 The Sqlite Authors |
+| React (vendored static assets, `src/server/static/vendor/graphiql/`) | 18.3.1 | MIT | Facebook, Inc. and its affiliates |
+| ReactDOM (vendored static assets, `src/server/static/vendor/graphiql/`) | 18.3.1 | MIT | Facebook, Inc. and its affiliates |
+| software.sslmate.com/src/go-pkcs12 | v0.7.4 | BSD-3-Clause | Copyright (c) 2015, 2018, 2019 Opsmate, Inc. All rights reserved.; Copyright (c) 2009 The Go Authors. All rights reserved. |
 | swagger-ui-dist (vendored static assets, `src/server/static/vendor/swagger-ui/`) | 5.32.12 | Apache-2.0 | 2018 SmartBear Software Inc |
 
 Full license texts: https://spdx.org/licenses/
@@ -448,6 +678,223 @@ Copyright 2011-2019 Canonical Ltd.
 Licensed under the Apache License, Version 2.0. Full text:
 https://www.apache.org/licenses/LICENSE-2.0
 
+
+### Upstream NOTICE Files
+
+#### `github.com/aws/aws-sdk-go-v2/NOTICE.txt`
+
+```text
+AWS SDK for Go
+Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+Copyright 2014-2015 Stripe, Inc.
+```
+
+#### `github.com/aws/smithy-go/NOTICE`
+
+```text
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+```
+
+#### `github.com/docker/cli/cli/config/NOTICE`
+
+```text
+Docker
+Copyright 2012-2017 Docker, Inc.
+
+This product includes software developed at Docker, Inc. (https://www.docker.com).
+
+This product contains software (https://github.com/creack/pty) developed
+by Keith Rarick, licensed under the MIT License.
+
+The following is courtesy of our legal counsel:
+
+
+Use and transfer of Docker may be subject to certain restrictions by the
+United States and other governments.
+It is your responsibility to ensure that your use and/or transfer does not
+violate applicable laws.
+
+For more information, see https://www.bis.doc.gov
+
+See also https://www.apache.org/dev/crypto.html and/or seek legal counsel.
+```
+
+#### `github.com/pquerna/otp/NOTICE`
+
+```text
+otp
+Copyright (c) 2014, Paul Querna
+
+This product includes software developed by
+Paul Querna (http://paul.querna.org/).
+```
+
+#### `github.com/prometheus/client_golang/prometheus/NOTICE`
+
+```text
+Prometheus instrumentation library for Go applications
+Copyright 2012-2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+
+
+The following components are included in this product:
+
+perks - a fork of https://github.com/bmizerany/perks
+https://github.com/beorn7/perks
+Copyright 2013-2015 Blake Mizerany, Björn Rabenstein
+See https://github.com/beorn7/perks/blob/master/README.md for license details.
+
+Go support for Protocol Buffers - Google's data interchange format
+http://github.com/golang/protobuf/
+Copyright 2010 The Go Authors
+See source code for license details.
+```
+
+#### `github.com/prometheus/client_model/go/NOTICE`
+
+```text
+Data model artifacts for Prometheus.
+Copyright 2012-2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+```
+
+#### `github.com/prometheus/common/NOTICE`
+
+```text
+Common libraries shared by Prometheus Go components.
+Copyright 2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+```
+
+#### `github.com/prometheus/procfs/NOTICE`
+
+```text
+procfs provides functions to retrieve system, kernel and process
+metrics from the pseudo-filesystem proc.
+
+Copyright 2014-2015 The Prometheus Authors
+
+This product includes software developed at
+SoundCloud Ltd. (http://soundcloud.com/).
+```
+
+#### `github.com/vinyldns/go-vinyldns/vinyldns/NOTICE`
+
+```text
+go-vinyldns
+
+Copyright 2018-2026 Comcast Cable Communications Management, LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+This product includes software developed at Comcast (http://www.comcast.com/).
+```
+
+#### `go.yaml.in/yaml/v2/NOTICE`
+
+```text
+Copyright 2011-2016 Canonical Ltd.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+#### `go.yaml.in/yaml/v3/NOTICE`
+
+```text
+Copyright 2011-2016 Canonical Ltd.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+#### `google.golang.org/grpc/NOTICE.txt`
+
+```text
+Copyright 2014 gRPC authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+#### `gopkg.in/yaml.v2/NOTICE`
+
+```text
+Copyright 2011-2016 Canonical Ltd.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+#### `gopkg.in/yaml.v3/NOTICE`
+
+```text
+Copyright 2011-2016 Canonical Ltd.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
 ---
 
 ### MPL-2.0 Dependencies
