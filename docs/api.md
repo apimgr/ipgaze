@@ -13,8 +13,10 @@ Bearer token; cookies are not accepted by MCP. The public lookup API does not
 require authentication.
 
 API responses that depend on the caller, request headers, or credentials use
-`Cache-Control: private, no-store`. Visitor-independent version and public
-GraphQL responses use `public, max-age=30`.
+`Cache-Control: private, no-store`. Version responses use
+`public, max-age=30`. GraphQL uses that public policy only when every returned
+field is visitor-independent; a query containing per-request values such as
+`health` uses `private, no-store`.
 
 When deployed behind a trusted proxy, caller identity uses the configured
 `proxy.ip_header` selection and validates forwarded
@@ -183,7 +185,7 @@ exposed as MCP tools.
 
 Contact submissions enforce the `max_length` values returned by the form
 definition, counting Unicode characters after trimming. Over-limit requests
-return `400 VALIDATION_FAILED` with `details.field`, `details.rule`, and
+return `422 VALIDATION_FAILED` with `details.field`, `details.rule`, and
 `details.max_length`. A researcher's pasted key has `max_length: 16384`; an
 HTTPS key URL has a separate 2048-character validation cap. The metadata keeps
 one `max_length` value per field.
