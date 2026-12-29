@@ -13,7 +13,7 @@ func TestCleanupDiskPressureAppliesLogTempAndBackupRetention(t *testing.T) {
 	now := time.Now().UTC()
 	logDir := t.TempDir()
 	backupDir := t.TempDir()
-	t.Setenv("PROJECT_TMP_DIR", t.TempDir())
+	cacheDir := t.TempDir()
 
 	writeFile := func(path, contents string, modified time.Time) {
 		t.Helper()
@@ -37,14 +37,14 @@ func TestCleanupDiskPressureAppliesLogTempAndBackupRetention(t *testing.T) {
 	writeFile(oldBackup, "old-backup", now.Add(-48*time.Hour))
 	writeFile(newBackup, "new-backup", now.Add(-24*time.Hour))
 
-	tempRoot := filepath.Join(os.Getenv("PROJECT_TMP_DIR"), "runs", "ipgaze-old")
+	tempRoot := filepath.Join(cacheDir, "tmp", "ipgaze-old")
 	if err := os.MkdirAll(tempRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldTemp := filepath.Join(tempRoot, "payload")
+	oldTemp := filepath.Join(tempRoot, "ipgaze-payload")
 	writeFile(oldTemp, "old-temp", now.Add(-25*time.Hour))
 
-	freed, err := cleanupDiskPressure(logDir, backupDir, 7, config.BackupRetentionConfig{MaxBackups: 1}, "", nil, now)
+	freed, err := cleanupDiskPressure(logDir, cacheDir, backupDir, 7, config.BackupRetentionConfig{MaxBackups: 1}, "", nil, now)
 	if err != nil {
 		t.Fatalf("cleanupDiskPressure: %v", err)
 	}

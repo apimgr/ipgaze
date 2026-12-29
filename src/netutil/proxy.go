@@ -197,7 +197,12 @@ func GetClientIP(r *http.Request, trusted bool) string {
 
 // GetClientIPWithResolver resolves a client IP using the configured proxy trust
 // ranges for both the immediate peer and every hop in a forwarding chain.
+// Tor requests have no public client IP and return an empty string; their
+// opaque circuit identity is available only through GetClientIdentifier.
 func GetClientIPWithResolver(r *http.Request, resolver *TrustResolver) string {
+	if resolver != nil && IsTorRequest(r, resolver) {
+		return ""
+	}
 	if resolver != nil && resolver.IsTrustedPeer(r) {
 		if addr, ok := resolveProxyHeader(r, resolver.clientIPHeader, resolver.isTrustedIP); ok {
 			return addr.String()
@@ -211,8 +216,8 @@ func remoteClientIP(r *http.Request) string {
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if id, ok := torCircuitIdentifier(host); ok {
-		return id
+	if _, ok := torCircuitIdentifier(host); ok {
+		return ""
 	}
 	if addr, ok := ParseClientIP(r.RemoteAddr); ok {
 		return addr.String()
@@ -399,26 +404,17 @@ func ParseForwardedIP(value string) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-// torCircuitPrefix is the range Tor uses to carry the per-rendezvous-circuit
-// ID in the PROXY-protocol source address when the hidden service is
-// configured with `HiddenServiceExportCircuitID haproxy`. The address is not
-// routable and is never a real client address.
-var torCircuitPrefix = netip.MustParsePrefix("fc00:dead:beef:4dad::/64")
-
 // torCircuitIdentifier renders a Tor circuit-ID source address as the
 // `tor:{circuit_id}` identifier required by AI.md PART 12 "Tor Request Logging
-// & Identity". It reports false for any address outside the exported-circuit
-// range.
+// & Identity". Tor defines only the low 32 bits as the ID; the upper 96 bits
+// are an ignored private prefix and can vary between implementations.
 func torCircuitIdentifier(host string) (string, bool) {
 	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return "", false
-	}
-	if !torCircuitPrefix.Contains(addr) {
+	if err != nil || !addr.Is6() || addr.Is4In6() || !addr.IsPrivate() {
 		return "", false
 	}
 	raw := addr.As16()
-	return fmt.Sprintf("%s:%d", TorClientSentinel, binary.BigEndian.Uint64(raw[8:])), true
+	return fmt.Sprintf("%s:%d", TorClientSentinel, binary.BigEndian.Uint32(raw[12:])), true
 }
 
 // TorClientSentinel is the literal client identifier recorded for a Tor

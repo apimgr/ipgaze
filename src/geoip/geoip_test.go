@@ -2,6 +2,8 @@ package geoip
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -788,6 +790,15 @@ func TestDownloadDatabases_FilePathsCorrect(t *testing.T) {
 	}
 	if m.cityV6File != filepath.Join(geoDir, "dbip-city-ipv6.mmdb") {
 		t.Errorf("cityV6File path mismatch: %q", m.cityV6File)
+	}
+}
+
+func TestUpdateContextHonorsCancellationBeforeDownload(t *testing.T) {
+	manager := NewGeoIPManager(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := manager.UpdateContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpdateContext error = %v, want context cancellation", err)
 	}
 }
 

@@ -88,6 +88,28 @@ func TestNonHealthRequestIsLogged(t *testing.T) {
 	}
 }
 
+func TestNormalizationRedirectKeepsRequestIDAndAccessLog(t *testing.T) {
+	lm, dir := newTestLogManager(t)
+	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	handler := RequestIDMiddleware(LoggingMiddleware(trust, lm, false)(URLNormalizeMiddleware(http.NotFoundHandler())))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/items/", nil)
+	req.RemoteAddr = "192.0.2.10:1234"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	requestID := response.Header().Get("X-Request-ID")
+	if requestID == "" {
+		t.Fatal("normalization redirect did not include X-Request-ID")
+	}
+	if response.Code != http.StatusMovedPermanently || response.Header().Get("Location") != "/api/v1/items" {
+		t.Fatalf("normalization response = %d %q, want 301 /api/v1/items", response.Code, response.Header().Get("Location"))
+	}
+	lm.Close()
+	accessLog := readLogFile(t, dir, "access.log")
+	if !strings.Contains(accessLog, requestID) || !strings.Contains(accessLog, "/api/v1/items/") {
+		t.Fatalf("normalization redirect log missing request ID/path %q: %q", requestID, accessLog)
+	}
+}
+
 func TestRecoverMiddlewareLogsStackOnlyToErrorFile(t *testing.T) {
 	lm, dir := newTestLogManager(t)
 	var console bytes.Buffer

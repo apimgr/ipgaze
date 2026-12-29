@@ -49,6 +49,10 @@ func BlocklistMiddleware(lookup *blocklist.Lookup, lm *applog.Manager, configure
 	if len(configuredBodyLimit) > 0 && configuredBodyLimit[0] > 0 {
 		inspectionLimit = configuredBodyLimit[0]
 	}
+	return blocklistMiddleware(lookup, lm, inspectionLimit, nil)
+}
+
+func blocklistMiddleware(lookup *blocklist.Lookup, lm *applog.Manager, inspectionLimit int64, onIPBlocked func(string, string, string)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Allowlisted IPs bypass blocklist checks.
@@ -63,7 +67,7 @@ func BlocklistMiddleware(lookup *blocklist.Lookup, lm *applog.Manager, configure
 					if errors.Is(inspectErr, errBlocklistInspectionLimit) {
 						writePayloadTooLarge(w, r)
 					} else {
-						writeNegotiatedError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Request body could not be inspected")
+						writeNegotiatedError(w, r, http.StatusBadRequest, "INVALID_REQUEST", i18n.T(r.Context(), "errors.bad_request"))
 					}
 					return
 				}
@@ -83,6 +87,9 @@ func BlocklistMiddleware(lookup *blocklist.Lookup, lm *applog.Manager, configure
 						}
 					} else if lm != nil {
 						lm.WriteSecurity("Blocked request from blocklisted IP", sanitizeLogValue(ip.String()))
+					}
+					if blockedIP && onIPBlocked != nil {
+						onIPBlocked(ip.String(), "configured_blocklist", "configured")
 					}
 					lang := i18n.DetectLocale(r)
 					writeForbidden(w, r, i18n.T(i18n.WithLang(r.Context(), lang), "errors.blocked_by_blocklist"))

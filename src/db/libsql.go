@@ -39,48 +39,16 @@ func OpenLibSQL(connURL, token string) (*sql.DB, error) {
 		}
 		parsed.User = nil
 	}
-	for key, values := range query {
-		if strings.EqualFold(key, "authToken") || strings.EqualFold(key, "token") {
-			if len(values) > 0 {
+	for _, alias := range []string{"authtoken", "auth_token", "jwt", "token"} {
+		for key, values := range query {
+			if strings.ToLower(key) == alias && selectedToken == "" && len(values) > 0 {
 				selectedToken = values[0]
 			}
-			delete(query, key)
-			break
 		}
 	}
 	tlsEnabled := strings.EqualFold(parsed.Scheme, "libsql") || strings.EqualFold(parsed.Scheme, "https")
-	tlsOptionSpecified := false
-	for key, values := range query {
-		switch strings.ToLower(key) {
-		case "tls", "encrypt":
-			tlsOptionSpecified = true
-			if len(values) > 0 {
-				tlsEnabled = strings.EqualFold(values[0], "true") || values[0] == "1"
-			}
-			delete(query, key)
-		case "sslmode":
-			tlsOptionSpecified = true
-			if len(values) > 0 {
-				switch strings.ToLower(values[0]) {
-				case "disable":
-					tlsEnabled = false
-				case "require", "verify-ca", "verify-full":
-					tlsEnabled = true
-				}
-			}
-			delete(query, key)
-		}
-	}
-	if strings.EqualFold(parsed.Scheme, "libsql") && tlsOptionSpecified && !tlsEnabled {
-		return nil, fmt.Errorf("db.url libsql scheme always uses TLS")
-	}
-	if strings.EqualFold(parsed.Scheme, "https") && tlsOptionSpecified && !tlsEnabled {
-		return nil, fmt.Errorf("db.url https scheme always uses TLS")
-	}
-	if strings.EqualFold(parsed.Scheme, "http") && tlsOptionSpecified && tlsEnabled {
-		return nil, fmt.Errorf("db.url http scheme cannot enable TLS")
-	}
-	parsed.RawQuery = query.Encode()
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
 	options := []libsql.Option{libsql.WithTls(tlsEnabled)}
 	if selectedToken != "" {
 		options = append(options, libsql.WithAuthToken(selectedToken))

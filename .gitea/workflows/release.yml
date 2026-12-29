@@ -9,7 +9,7 @@ on:
       - '!*-beta'
 
 concurrency:
-  group: release-${{ gitea.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -57,8 +57,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +67,7 @@ jobs:
 
       - name: Verify release tag
         env:
-          RELEASE_REF: ${{ gitea.ref }}
+          RELEASE_REF: ${{ github.ref }}
         run: |
           if [[ "$RELEASE_REF" != refs/tags/* ]]; then
             echo "::error::release.yml requires an existing tag ref."
@@ -89,19 +89,22 @@ jobs:
         env:
           SECRET_OFFICIAL_SITE: ${{ secrets.OFFICIAL_SITE }}
         run: |
-          VERSION="${GITEA_REF_NAME#[vV]}"
-          echo "VERSION=$VERSION" >> $GITEA_ENV
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
+          VERSION="${GITHUB_REF_NAME#[vV]}"
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $GITEA_ENV
-          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> $GITEA_ENV
+          echo "BUILD_EPOCH=${BUILD_EPOCH}" >> $GITHUB_ENV
+          echo "BUILD_DATE=$(date -u -d @${BUILD_EPOCH} +"%Y-%m-%dT%H:%M:%SZ")" >> $GITHUB_ENV
           if [ -f site.txt ]; then SITE="$(head -n 1 site.txt)"; else SITE="${SECRET_OFFICIAL_SITE}"; fi
           case "$SITE" in ''|http://*|https://*) ;; *) echo "OFFICIAL_SITE must be an http(s) URL" >&2; exit 1 ;; esac
           if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
-          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITEA_ENV"
+          printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
 
       - name: Validate embedded locales
-        run: go test ./src/common/i18n
+        run: |
+          LOCALE_TEST_TMP="$(mktemp -d "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-XXXXXX")"
+          trap 'rm -r -- "$LOCALE_TEST_TMP"' EXIT
+          TMPDIR="$LOCALE_TEST_TMP" go test ./src/common/i18n
 
       - name: Prepare artifact directory
         run: mkdir -p "$PROJECT_TMP_DIR/go/bin"
@@ -162,8 +165,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,14 +179,14 @@ jobs:
 
       - name: Set version
         run: |
-          TAG="${GITEA_REF_NAME}"
+          TAG="${GITHUB_REF_NAME}"
           if ! [[ "$TAG" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "ERROR: stable release tag must be MAJOR.MINOR.PATCH with an optional v or V prefix" >&2
             exit 1
           fi
           VERSION="${TAG#[vV]}"
-          echo "VERSION=$VERSION" >> $GITEA_ENV
-          echo "RELEASE_TAG=$TAG" >> $GITEA_ENV
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
 
       - name: Create version.txt
         run: mkdir -p "$PROJECT_TMP_DIR/go/release" && echo "${{ env.VERSION }}" > "$PROJECT_TMP_DIR/go/release/version.txt"
@@ -200,7 +203,7 @@ jobs:
 
       - name: Generate SBOM (CycloneDX)
         run: |
-          docker run --rm -v "$PWD":/app -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app -e GOFLAGS=-buildvcs=false -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache casjaysdev/go:latest \
+          GOFLAGS=-buildvcs=false GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build" \
             cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-sbom.cdx.json"
 
       - name: Generate checksums

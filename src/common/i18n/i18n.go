@@ -15,6 +15,8 @@ import (
 	"sync"
 
 	"github.com/apimgr/ipgaze/src/common/privacysignal"
+	"golang.org/x/text/feature/plural"
+	"golang.org/x/text/language"
 )
 
 //go:embed locales/*.json
@@ -286,7 +288,7 @@ func parseLocaleCandidate(s string) (string, bool) {
 // fallback chain: ?lang= → lang cookie → Accept-Language → "en".
 func DetectLocale(r *http.Request) string {
 	// 1. Query parameter
-	if q := r.URL.Query().Get("lang"); q != "" && IsEnabled(q) {
+	if q := strings.TrimSpace(r.URL.Query().Get("lang")); q != "" && IsEnabled(q) {
 		return q
 	}
 	return DetectLocaleFromCookieOrHeader(r)
@@ -371,7 +373,7 @@ func SetLangCookie(w http.ResponseWriter, r *http.Request, lang string) {
 	})
 }
 
-// LocaleJSON returns the raw JSON bytes for the given locale, for serving at /locales/{lang}.json.
+// LocaleJSON returns the embedded JSON bytes for the given locale.
 func LocaleJSON(lang string) ([]byte, error) {
 	if !IsSupported(lang) {
 		lang = "en"
@@ -488,59 +490,26 @@ func TranslatePluralValue(locale, key string, count int, value string) string {
 	return key
 }
 
-// pluralForm returns the CLDR plural category name for the given count in the
-// given language.  Only categories needed for the supported languages are handled.
+// pluralForm returns the CLDR category selected by x/text for this language.
+var pluralFormNames = map[plural.Form]string{
+	plural.Zero:  "zero",
+	plural.One:   "one",
+	plural.Two:   "two",
+	plural.Few:   "few",
+	plural.Many:  "many",
+	plural.Other: "other",
+}
+
 func pluralForm(lang string, count int) string {
-	var rule string
-	var categories []string
-	for _, locale := range localeRegistry {
-		if locale.Code == lang {
-			rule = locale.PluralRule
-			categories = locale.PluralCategories
-			break
-		}
+	tag, err := language.Parse(lang)
+	if err != nil {
+		tag = language.English
 	}
-	form := "other"
-	switch rule {
-	case "arabic":
-		switch {
-		case count == 0:
-			return "zero"
-		case count == 1:
-			return "one"
-		case count == 2:
-			return "two"
-		case count%100 >= 3 && count%100 <= 10:
-			return "few"
-		case count%100 >= 11 && count%100 <= 99:
-			return "many"
-		default:
-			return "other"
-		}
-	case "french":
-		// French: 0 and 1 are "one"
-		if count == 0 || count == 1 {
-			return "one"
-		}
+	form := pluralFormNames[plural.Cardinal.MatchPlural(tag, count, 0, 0, 0, 0)]
+	if form == "" {
 		return "other"
-	case "italian":
-		if count == 1 {
-			return "one"
-		}
-		if count != 0 && count%1_000_000 == 0 {
-			return "many"
-		}
-	case "one-other":
-		if count == 1 {
-			form = "one"
-		}
 	}
-	for _, category := range categories {
-		if category == form {
-			return form
-		}
-	}
-	return "other"
+	return form
 }
 
 // ValidateEmbeddedLocales verifies required locales, registry/file parity,

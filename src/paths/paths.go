@@ -208,85 +208,48 @@ func ownExeName() string {
 	return filepath.Base(exe)
 }
 
-func projectTempRunsDir() (string, error) {
-	root := os.Getenv("PROJECT_TMP_DIR")
-	if root == "" {
-		base := os.Getenv("TMPDIR")
-		if base == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", fmt.Errorf("resolve home directory for temp root: %w", err)
-			}
-			base = filepath.Join(home, ".local", "tmp")
-		}
-		root = filepath.Join(base, OrgName, internalName)
+// CreateCacheTempDir creates an owner-only temporary directory under the
+// configured application cache directory.
+func CreateCacheTempDir(cacheDir string) (string, error) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return "", fmt.Errorf("cache directory is empty")
 	}
-	root, err := filepath.Abs(root)
+	tmpRoot := filepath.Join(cacheDir, "tmp")
+	if err := os.MkdirAll(tmpRoot, 0o700); err != nil {
+		return "", fmt.Errorf("create cache temporary directory: %w", err)
+	}
+	if err := os.Chmod(tmpRoot, 0o700); err != nil {
+		return "", fmt.Errorf("secure cache temporary directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(tmpRoot, internalName+"-")
 	if err != nil {
-		return "", fmt.Errorf("resolve project temp root: %w", err)
-	}
-	return filepath.Join(root, "runs"), nil
-}
-
-// ProjectTempRunsDir returns the stable project-scoped temporary run directory.
-func ProjectTempRunsDir() (string, error) {
-	return projectTempRunsDir()
-}
-
-// CreateProjectTempDir creates an owner-only run directory under the stable
-// project-scoped temporary root.
-func CreateProjectTempDir() (string, error) {
-	runs, err := projectTempRunsDir()
-	if err != nil {
-		return "", err
-	}
-	root := filepath.Dir(runs)
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return "", fmt.Errorf("create project temp root: %w", err)
-	}
-	if err := os.MkdirAll(runs, 0o700); err != nil {
-		return "", fmt.Errorf("create project run directory: %w", err)
-	}
-	dir, err := os.MkdirTemp(runs, internalName+"-")
-	if err != nil {
-		return "", fmt.Errorf("create project temp directory: %w", err)
+		return "", fmt.Errorf("create cache temporary directory: %w", err)
 	}
 	return dir, nil
 }
 
-// CleanupProjectTempFiles removes regular temporary files older than maxAge
-// under the app's own runs directory without following symlinks.
-func CleanupProjectTempFiles(now time.Time, maxAge time.Duration) (uint64, error) {
+// CleanupCacheTempFiles removes expired app-owned regular files below cacheDir/tmp.
+func CleanupCacheTempFiles(cacheDir string, now time.Time, maxAge time.Duration) (uint64, error) {
 	if maxAge <= 0 {
-		return 0, fmt.Errorf("project temp cleanup age must be positive")
+		return 0, fmt.Errorf("cache temp cleanup age must be positive")
 	}
-	runs, err := projectTempRunsDir()
-	if err != nil {
-		return 0, err
+	if strings.TrimSpace(cacheDir) == "" {
+		return 0, fmt.Errorf("cache directory is empty")
 	}
-	rootInfo, err := os.Lstat(filepath.Dir(runs))
+	tmpRoot := filepath.Join(cacheDir, "tmp")
+	rootInfo, err := os.Lstat(tmpRoot)
 	if os.IsNotExist(err) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("inspect project temp root: %w", err)
+		return 0, fmt.Errorf("inspect cache temporary directory: %w", err)
 	}
 	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
-		return 0, fmt.Errorf("project temp root is not a real directory")
-	}
-	runsInfo, err := os.Lstat(runs)
-	if os.IsNotExist(err) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("inspect project temp runs directory: %w", err)
-	}
-	if runsInfo.Mode()&os.ModeSymlink != 0 || !runsInfo.IsDir() {
-		return 0, fmt.Errorf("project temp runs path is not a real directory")
+		return 0, fmt.Errorf("cache temporary path is not a real directory")
 	}
 	cutoff := now.Add(-maxAge)
 	var freed uint64
-	err = filepath.WalkDir(runs, func(path string, entry os.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(tmpRoot, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -297,7 +260,7 @@ func CleanupProjectTempFiles(now time.Time, maxAge time.Duration) (uint64, error
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() || !info.ModTime().Before(cutoff) {
+		if !info.Mode().IsRegular() || !strings.HasPrefix(entry.Name(), internalName+"-") || !info.ModTime().Before(cutoff) {
 			return nil
 		}
 		if err := os.Remove(path); err != nil {
@@ -307,7 +270,7 @@ func CleanupProjectTempFiles(now time.Time, maxAge time.Duration) (uint64, error
 		return nil
 	})
 	if err != nil {
-		return freed, fmt.Errorf("clean project temp files: %w", err)
+		return freed, fmt.Errorf("clean cache temporary files: %w", err)
 	}
 	return freed, nil
 }
@@ -421,17 +384,7 @@ func getFullDirs(projectName string, applyEnvironment bool) (configDir, dataDir,
 	if isElevated() {
 		configDir, dataDir, logsDir, cacheDir, pidFile, sslDir, securityDir, dbDir, backupDir = rootDirs(runtime.GOOS, projectName)
 	} else {
-		var homeDir string
-		currentUser, err := user.Current()
-		if err == nil {
-			homeDir = currentUser.HomeDir
-		} else {
-			homeDir = os.Getenv("HOME")
-			if homeDir == "" {
-				homeDir = os.Getenv("USERPROFILE")
-			}
-		}
-		configDir, dataDir, logsDir, cacheDir, pidFile, sslDir, securityDir, dbDir, backupDir = userDirs(runtime.GOOS, projectName, homeDir)
+		configDir, dataDir, logsDir, cacheDir, pidFile, sslDir, securityDir, dbDir, backupDir = userDirs(runtime.GOOS, projectName, userHomeDirectory())
 	}
 
 	return
@@ -590,33 +543,24 @@ func userDirs(goos, projectName, homeDir string) (configDir, dataDir, logsDir, c
 		dbDir = filepath.Join(libSupport, "db")
 		// Per PART 4: ~/Library/Backups/{org}/{project}/
 		userBackup = filepath.Join(homeDir, "Library", "Backups", OrgName, projectName)
-	// Linux, BSD (user) — per PART 4 XDG paths
+	// Linux, BSD (user) — fixed home-relative paths from PART 4.
 	default:
-		xdgConfig := os.Getenv("XDG_CONFIG_HOME")
-		if xdgConfig == "" {
-			xdgConfig = filepath.Join(homeDir, ".config")
-		}
-		xdgData := os.Getenv("XDG_DATA_HOME")
-		if xdgData == "" {
-			xdgData = filepath.Join(homeDir, ".local", "share")
-		}
-		xdgCache := os.Getenv("XDG_CACHE_HOME")
-		if xdgCache == "" {
-			xdgCache = filepath.Join(homeDir, ".cache")
-		}
+		configBase := filepath.Join(homeDir, ".config")
+		dataBase := filepath.Join(homeDir, ".local", "share")
+		cacheBase := filepath.Join(homeDir, ".cache")
 
-		configDir = filepath.Join(xdgConfig, OrgName, projectName)
-		dataDir = filepath.Join(xdgData, OrgName, projectName)
+		configDir = filepath.Join(configBase, OrgName, projectName)
+		dataDir = filepath.Join(dataBase, OrgName, projectName)
 		// Per PART 4: logs go to ~/.local/log/ not ~/.local/share/…/logs/
 		logsDir = filepath.Join(homeDir, ".local", "log", OrgName, projectName)
-		cacheDir = filepath.Join(xdgCache, OrgName, projectName)
-		pidFile = filepath.Join(xdgData, OrgName, projectName, projectName+".pid")
-		sslDir = filepath.Join(xdgConfig, OrgName, projectName, "ssl")
+		cacheDir = filepath.Join(cacheBase, OrgName, projectName)
+		pidFile = filepath.Join(dataBase, OrgName, projectName, projectName+".pid")
+		sslDir = filepath.Join(configBase, OrgName, projectName, "ssl")
 		// Per PART 4: security DBs reside in data dir, not config dir
-		securityDir = filepath.Join(xdgData, OrgName, projectName, "security")
-		dbDir = filepath.Join(xdgData, OrgName, projectName, "db")
+		securityDir = filepath.Join(dataBase, OrgName, projectName, "security")
+		dbDir = filepath.Join(dataBase, OrgName, projectName, "db")
 		// Per PART 4: user backups go to ~/.local/share/Backups/{org}/{project}/
-		userBackup = filepath.Join(xdgData, "Backups", OrgName, projectName)
+		userBackup = filepath.Join(dataBase, "Backups", OrgName, projectName)
 	}
 	// AI.md PART 8: prefer the system backup dir when writable; in user mode
 	// the fallback is the user backup dir.
@@ -638,23 +582,28 @@ func GetDefaultDirsLegacy(projectName string) (configDir, dataDir, logsDir strin
 	if isElevated() {
 		configDir, dataDir, logsDir = rootDirsLegacy(runtime.GOOS, projectName)
 	} else {
-		var homeDir string
-		currentUser, err := user.Current()
-		if err == nil {
-			homeDir = currentUser.HomeDir
-		} else {
-			homeDir = os.Getenv("HOME")
-			if homeDir == "" {
-				homeDir = os.Getenv("USERPROFILE")
-			}
-		}
-		configDir, dataDir, logsDir = userDirsLegacy(runtime.GOOS, projectName, homeDir)
+		configDir, dataDir, logsDir = userDirsLegacy(runtime.GOOS, projectName, userHomeDirectory())
 	}
 
 	return configDir, dataDir, logsDir
 }
 
 // rootDirsLegacy returns legacy OS-specific directories for a privileged process.
+func userHomeDirectory() string {
+	if runtime.GOOS == "windows" {
+		if home := os.Getenv("USERPROFILE"); home != "" {
+			return home
+		}
+	} else if home := os.Getenv("HOME"); home != "" {
+		return home
+	}
+	currentUser, err := user.Current()
+	if err == nil {
+		return currentUser.HomeDir
+	}
+	return ""
+}
+
 func rootDirsLegacy(goos, projectName string) (configDir, dataDir, logsDir string) {
 	switch goos {
 	case "windows":
@@ -693,20 +642,11 @@ func userDirsLegacy(goos, projectName, homeDir string) (configDir, dataDir, logs
 		configDir = filepath.Join(homeDir, ".config", OrgName, projectName)
 		dataDir = filepath.Join(homeDir, ".local", "share", OrgName, projectName)
 		logsDir = filepath.Join(homeDir, ".local", "share", OrgName, projectName, "logs")
-	// Linux, BSD
+	// Linux, BSD use fixed home-relative paths from PART 4.
 	default:
-		xdgConfig := os.Getenv("XDG_CONFIG_HOME")
-		if xdgConfig == "" {
-			xdgConfig = filepath.Join(homeDir, ".config")
-		}
-		xdgData := os.Getenv("XDG_DATA_HOME")
-		if xdgData == "" {
-			xdgData = filepath.Join(homeDir, ".local", "share")
-		}
-
-		configDir = filepath.Join(xdgConfig, OrgName, projectName)
-		dataDir = filepath.Join(xdgData, OrgName, projectName)
-		logsDir = filepath.Join(xdgData, OrgName, projectName, "logs")
+		configDir = filepath.Join(homeDir, ".config", OrgName, projectName)
+		dataDir = filepath.Join(homeDir, ".local", "share", OrgName, projectName)
+		logsDir = filepath.Join(homeDir, ".local", "share", OrgName, projectName, "logs")
 	}
 	return
 }

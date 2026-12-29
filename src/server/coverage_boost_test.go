@@ -140,16 +140,6 @@ func TestDebugHandlersDirect(t *testing.T) {
 		}
 	})
 
-	t.Run("handleDebugCacheResize nil returns status json", func(t *testing.T) {
-		s := &Server{}
-		req := httptest.NewRequest(http.MethodGet, "/debug/cache/resize", nil)
-		rec := httptest.NewRecorder()
-		s.handleDebugCacheResize(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Errorf("status = %d, want 200", rec.Code)
-		}
-	})
-
 	t.Run("handleDebugDB nil db returns status json", func(t *testing.T) {
 		s := &Server{}
 		req := httptest.NewRequest(http.MethodGet, "/debug/db", nil)
@@ -185,12 +175,12 @@ func TestDebugHandlersDirect(t *testing.T) {
 
 	t.Run("respondError writes JSON error", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		respondError(rec, http.StatusBadRequest, "test error")
+		respondError(rec, httptest.NewRequest(http.MethodGet, "/debug", nil), http.StatusBadRequest)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("status = %d, want 400", rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), "test error") {
-			t.Errorf("expected error message in body: %s", rec.Body.String())
+		if !strings.Contains(rec.Body.String(), "DEBUG_ERROR") {
+			t.Errorf("expected canonical debug error in body: %s", rec.Body.String())
 		}
 	})
 }

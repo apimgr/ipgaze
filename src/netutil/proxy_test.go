@@ -341,6 +341,15 @@ func TestIsTrustedPeer_PublicIP_NotTrusted(t *testing.T) {
 	}
 }
 
+func TestIsTrustedPeer_DNSNameEntryIsNeverResolved(t *testing.T) {
+	tr := NewTrustResolver(config.TrustedProxiesConfig{Trusted: []string{"proxy.example.net"}}, "")
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.RemoteAddr = "203.0.113.45:9999"
+	if tr.IsTrustedPeer(r) {
+		t.Fatal("DNS-name trusted proxy entry was resolved or accepted")
+	}
+}
+
 func TestIsTrustedPeer_NilResolver_LoopbackStillTrusted(t *testing.T) {
 	var tr *TrustResolver
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -864,8 +873,8 @@ func TestGetClientIP_CircuitIDAddressIsNeverReportedAsAnIP(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "[fc00:dead:beef:4dad::1]:41234"
 	got := GetClientIP(r, false)
-	if !strings.HasPrefix(got, TorClientSentinel+":") {
-		t.Errorf("GetClientIP for an exported-circuit address = %q; want a tor:{circuit_id} identifier", got)
+	if got != "" {
+		t.Errorf("GetClientIP for an exported-circuit address = %q; want no public IP", got)
 	}
 }
 

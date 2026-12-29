@@ -106,6 +106,34 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		moveLegacyNode(sources[index].root, "server.ssl.letsencrypt.dns_credentials", "ssl.letsencrypt.dns_credentials")
 		moveLegacyNode(sources[index].root, "server.ssl.dns01.dns_credentials", "ssl.letsencrypt.dns_credentials")
 	}
+	if urlNode := findConfigNode(combined, "db.url"); urlNode != nil && urlNode.Kind == yaml.ScalarNode {
+		explicitToken := ""
+		if tokenNode := findConfigNode(combined, "db.token"); tokenNode != nil && tokenNode.Kind == yaml.ScalarNode {
+			explicitToken = tokenNode.Value
+		}
+		result, changed := normalizeLibSQLURL(urlNode.Value, explicitToken)
+		if changed {
+			setConfigNode(combined, "db.url", configSecretStringNode(result.URL))
+			if explicitToken == "" && result.Token != "" {
+				setConfigNode(combined, "db.token", configSecretStringNode(result.Token))
+			}
+			logLibSQLURLNormalization(result)
+			for index := range sources {
+				if sourceURL := findConfigNode(sources[index].root, "db.url"); sourceURL != nil && sourceURL.Kind == yaml.ScalarNode {
+					if sourceResult, sourceChanged := normalizeLibSQLURL(sourceURL.Value, ""); sourceChanged {
+						setConfigNode(sources[index].root, "db.url", configSecretStringNode(sourceResult.URL))
+					}
+				}
+			}
+			if secretURL := findConfigNode(secretRoot, "db.url"); secretURL != nil && secretURL.Kind == yaml.ScalarNode {
+				if connectionURLHasCredential("db.url", result.URL) {
+					setConfigNode(secretRoot, "db.url", configSecretStringNode(result.URL))
+				} else {
+					removeLegacyNode(secretRoot, "db.url")
+				}
+			}
+		}
+	}
 	legacyDNS, legacyErr := prepareLegacyDNSCredentials(combined)
 	if legacyErr != nil {
 		configurationMigrationDegraded.Store(true)

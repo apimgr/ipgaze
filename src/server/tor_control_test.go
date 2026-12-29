@@ -75,6 +75,7 @@ func (s *stubTorController) ImportKeys(srcDir string) (string, error) {
 // router so the gate can be tested without the full server wiring.
 func newTorControlTestRouter(tc TorController) http.Handler {
 	s := &Server{TorControl: tc}
+	s.SetOperatorToken("control-test-token")
 	r := chi.NewRouter()
 	s.registerTorControlRoutes(r)
 	return r
@@ -94,8 +95,38 @@ func torControlRequestFor(method, path, remoteAddr, body string) *http.Request {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req.Header.Set("Authorization", "Bearer control-test-token")
 	req.RemoteAddr = remoteAddr
 	return req
+}
+
+func TestTorControlRequiresOperatorToken(t *testing.T) {
+	router := newTorControlTestRouter(&stubTorController{})
+	paths := map[string]string{
+		"/server/tor/status":       http.MethodGet,
+		"/server/tor/validate":     http.MethodPost,
+		"/server/tor/restart":      http.MethodPost,
+		"/server/tor/regenerate":   http.MethodPost,
+		"/server/tor/vanity/start": http.MethodPost,
+		"/server/tor/vanity/stop":  http.MethodPost,
+		"/server/tor/vanity/apply": http.MethodPost,
+		"/server/tor/import-keys":  http.MethodPost,
+	}
+	for path, method := range paths {
+		for _, token := range []string{"", "wrong-token"} {
+			req := torControlRequestFor(method, path, "127.0.0.1:5555", "")
+			if token == "" {
+				req.Header.Del("Authorization")
+			} else {
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s %s with token %q = %d, want concealed 404", method, path, token, rec.Code)
+			}
+		}
+	}
 }
 
 func TestTorControlLoopbackGateRejectsRemote(t *testing.T) {
@@ -203,7 +234,12 @@ func TestTorControlStatusSupportsHeadOnlyForLoopback(t *testing.T) {
 	router := newTorControlTestRouter(&stubTorController{})
 	server := httptest.NewServer(router)
 	defer server.Close()
-	get, err := http.Get(server.URL + "/server/tor/status")
+	getRequest, err := http.NewRequest(http.MethodGet, server.URL+"/server/tor/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getRequest.Header.Set("Authorization", "Bearer control-test-token")
+	get, err := http.DefaultClient.Do(getRequest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +253,7 @@ func TestTorControlStatusSupportsHeadOnlyForLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	headRequest.Header.Set("Authorization", "Bearer control-test-token")
 	head, err := http.DefaultClient.Do(headRequest)
 	if err != nil {
 		t.Fatal(err)
@@ -306,8 +343,8 @@ func TestTorControlActionsReachController(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, torControlRequestFor(http.MethodPost, "/server/tor/import-keys", "127.0.0.1:5555", `{"confirm":true}`))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("import-keys with no path = %d, want 400", rec.Code)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("import-keys with no path = %d, want 422", rec.Code)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/server/handler"
 )
@@ -83,7 +84,7 @@ func (g *formSubmissionGuard) middleware(next http.Handler) http.Handler {
 				writePayloadTooLarge(w, r)
 				return
 			}
-			writeNegotiatedError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Unable to read request body")
+			writeNegotiatedError(w, r, http.StatusBadRequest, "INVALID_REQUEST", i18n.T(r.Context(), "errors.bad_request"))
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))

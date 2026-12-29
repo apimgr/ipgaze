@@ -3,6 +3,7 @@
 package cve
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,7 +155,12 @@ type nvdReference struct {
 // Update stores the NVD CVE objects as a JSON array and atomically merges
 // incremental changes into the last known good database.
 func (m *CVEManager) Update() error {
-	err := m.update()
+	return m.UpdateContext(context.Background())
+}
+
+// UpdateContext refreshes NVD data until the caller's run context expires.
+func (m *CVEManager) UpdateContext(ctx context.Context) error {
+	err := m.update(ctx)
 	m.lastFailure.Store(err != nil)
 	if err == nil {
 		m.usable.Store(true)
@@ -163,7 +169,10 @@ func (m *CVEManager) Update() error {
 	return err
 }
 
-func (m *CVEManager) update() error {
+func (m *CVEManager) update(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return fmt.Errorf("cve: create dir: %w", err)
 	}
@@ -205,7 +214,7 @@ func (m *CVEManager) update() error {
 	fullDownload := legacyEnvelope || start.IsZero() || len(merged) == 0
 	if fullDownload {
 		merged = make(map[string]json.RawMessage)
-		if err := m.fetchWindow(time.Time{}, end, false, merged); err != nil {
+		if err := m.fetchWindow(ctx, time.Time{}, end, false, merged); err != nil {
 			return err
 		}
 	} else {
@@ -214,7 +223,7 @@ func (m *CVEManager) update() error {
 			if windowEnd.After(end) {
 				windowEnd = end
 			}
-			if err := m.fetchWindow(windowStart, windowEnd, true, merged); err != nil {
+			if err := m.fetchWindow(ctx, windowStart, windowEnd, true, merged); err != nil {
 				return err
 			}
 			windowStart = windowEnd
@@ -231,6 +240,9 @@ func (m *CVEManager) update() error {
 	}
 	if len(ids) == 0 {
 		return errors.New("cve: NVD response contained no valid records")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := writeFileAtomic(dest, data, 0o644); err != nil {
 		return fmt.Errorf("cve: write file: %w", err)
@@ -303,10 +315,13 @@ func (m *CVEManager) validateDatabase() bool {
 	return true
 }
 
-func (m *CVEManager) fetchWindow(start, end time.Time, incremental bool, records map[string]json.RawMessage) error {
+func (m *CVEManager) fetchWindow(ctx context.Context, start, end time.Time, incremental bool, records map[string]json.RawMessage) error {
 	startIndex, expectedTotal := 0, -1
 	for {
-		resp, err := m.fetchPage(start, end, startIndex, incremental)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		resp, err := m.fetchPage(ctx, start, end, startIndex, incremental)
 		if err != nil {
 			return err
 		}
@@ -360,18 +375,29 @@ func makeRecords(ids []string, records map[string]json.RawMessage) []json.RawMes
 }
 
 // fetchPage requests a single page of results from the CVE API 2.0.
-func (m *CVEManager) fetchPage(start, end time.Time, startIndex int, incremental bool) (result *nvdResponse, retErr error) {
+func (m *CVEManager) fetchPage(ctx context.Context, start, end time.Time, startIndex int, incremental bool) (result *nvdResponse, retErr error) {
 	m.rateMu.Lock()
-	if wait := m.requestDelay - time.Since(m.lastRequest); wait > 0 {
-		time.Sleep(wait)
+	now := time.Now()
+	wait := m.requestDelay - now.Sub(m.lastRequest)
+	if wait < 0 {
+		wait = 0
 	}
-	m.lastRequest = time.Now()
+	m.lastRequest = now.Add(wait)
 	m.rateMu.Unlock()
+	if wait > 0 {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	pageURL, err := m.pageURL(start, end, startIndex, incremental)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodGet, pageURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("cve: build request: %w", err)
 	}

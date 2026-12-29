@@ -19,7 +19,7 @@ func RecordTaskEnd(taskName string, duration time.Duration, err error) {
 
 	status := "success"
 	if err != nil {
-		status = "failed"
+		status = "error"
 	}
 	smetrics.SchedulerTasksTotal.WithLabelValues(taskName, status).Inc()
 }

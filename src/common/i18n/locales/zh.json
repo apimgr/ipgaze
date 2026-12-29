@@ -97,9 +97,6 @@
       "warning_toast": "警告轻提示",
       "error_toast": "错误轻提示",
       "dialogs_heading": "模态框和弹出层",
-      "open_popover": "打开弹出层",
-      "popover": "弹出层",
-      "popover_description": "弹出层表面和背景状态。",
       "open_dialog": "打开对话框",
       "dialog_description": "打开的模态界面，包含可通过键盘聚焦的内容。",
       "table_heading": "表格状态",
@@ -307,6 +304,7 @@
     "local": "本地",
     "remote": "远程",
     "check": {
+      "public_ip": "🌐 公网 IP 查询",
       "unknown": "检查：{key}"
     },
     "check_kind": {
@@ -352,6 +350,10 @@
     "report_received_body": "我们已收到您的报告。您的跟踪编号是 {tracking_id}。",
     "report_received_ack_body": "我们已收到您的报告。您的跟踪编号是 {tracking_id}。确认邮件已发送。",
     "submit_error": "无法提交表单。请检查必填字段和验证码，然后重试。",
+    "wait_submit": "请稍等片刻后重新提交",
+    "send_failed": "无法发送您的消息",
+    "confirm_details": "请阅读详情并确认",
+    "same_site": "请从此网站提交表单",
     "tracking_id": "跟踪 ID",
     "security_report_intro": "提交有关 IPGaze 官方服务的安全报告。请勿包含凭据或属于他人的数据。",
     "captcha": "验证码",
@@ -630,6 +632,8 @@
     "features": "功能",
     "version": "版本",
     "links": "链接",
+    "website": "网站",
+    "repository": "代码仓库",
     "heading": "关于 ipgaze",
     "intro": "ipgaze 是一项快速、私密的 IP 地址查询服务。它返回您的公网 IP 地址和地理位置信息，不进行任何跟踪。",
     "feature_ip_support": "支持 IPv4 和 IPv6",
@@ -646,8 +650,7 @@
     "api_description_pre": "API 可通过以下地址访问：",
     "api_description_post": "完整文档请访问：",
     "attribution_heading": "署名",
-    "dbip_attribution": "DB-IP 提供的 IP 地理位置",
-    "nro_attribution": "国家和 ASN 数据由 Number Resource Organization (NRO) 根据 CC BY 4.0 许可。"
+    "dbip_attribution": "DB-IP 提供的 IP 地理位置"
   },
   "preferences": {
     "title": "Preferences",
@@ -776,7 +779,7 @@
     "offline_page_message": "无法加载此页面，且没有可用的缓存副本。请检查网络连接并重试。",
     "unavailable_title": "网站暂不可用",
     "unavailable_heading": "无法加载此页面",
-    "unavailable_message": "网站未响应，可能正在重启；此页面会自动重试。",
+    "unavailable_message": "网站未响应，可能正在重启；请使用下方链接重试。",
     "offline_try_again": "重试",
     "update_available": "有新版本可用。",
     "update_later": "稍后",
@@ -807,6 +810,8 @@
     "rate_limited": "请求过多",
     "server_error": "内部服务器错误",
     "maintenance_mode": "服务不可用",
+    "request_too_large": "请求正文超过允许的最大大小",
+    "not_acceptable": "没有表示形式与 Accept 标头匹配",
     "request_id_label": "请求 ID",
     "details": "错误详情",
     "map_tile_unavailable": "地图瓦片不可用"
@@ -868,8 +873,7 @@
   "app": {
     "name": "IPGaze",
     "tagline": "IP 地址查询服务",
-    "description": "快速、精准的 IP 地理位置和网络信息查询",
-    "cache_resized": "缓存容量已更新"
+    "description": "快速、精准的 IP 地理位置和网络信息查询"
   },
   "ip": {
     "your": "您的 IP 地址",
@@ -978,6 +982,7 @@
     "email_test_usage": "用法：ipgaze --maintenance email test [--to ADDRESS] [--dry-run]",
     "email_auth_required": "需要授权：请以管理员身份运行，或提供有效的操作员令牌。",
     "email_smtp_required": "电子邮件功能需要 SMTP 配置",
+    "email_smtp_detected": "已在 {host}:{port} 自动检测到 SMTP",
     "email_sending": "正在使用模板 test 向 {recipient} 发送：{subject}",
     "email_sent": "测试邮件已发送。",
     "email_invalid_recipient": "收件人地址无效",
@@ -1037,6 +1042,20 @@
     "update_unknown_command": "未知更新命令：{command}",
     "update_available_commands": "可用命令：check、yes、branch",
     "service_help": "服务管理命令：\n\nstart - 启动服务\nstop - 停止服务\nrestart - 重启服务\nreload - 重新加载配置而不重启\n\n--install - 安装、启用并启动服务\n--disable - 停止并禁用服务（保留数据）\n--uninstall - 停止、禁用并删除所有内容（保留二进制文件）\n\n当前状态：",
+    "service_uninstall_confirm": "这将删除所有数据、配置和系统用户。继续吗？[y/N] ",
+    "service_operation_aborted": "已取消。",
+    "service_user_installed": "用户服务已安装并启动：{path}",
+    "service_user_uninstalled": "用户服务已卸载。二进制文件和用户数据已删除。",
+    "service_user_launch_agent_installed": "用户 LaunchAgent 已安装并启动：{path}",
+    "service_user_launch_agent_uninstalled": "用户 LaunchAgent 已卸载。二进制文件和用户数据已删除。",
+    "service_installed": "服务已安装并启动：{path}",
+    "service_binary_installed": "二进制文件已安装到：{path}",
+    "service_uninstalled_delete_binary": "服务已卸载。请使用 {command} {path} 手动删除二进制文件",
+    "service_windows_installed": "Windows 服务 {name} 已安装并启动。",
+    "service_delete_warning": "警告：无法删除 {path}：{error}",
+    "service_error_detail": "请查看应用程序日志了解技术详情。",
+    "windows_daemon_warning": "警告：Windows 不支持 --daemon",
+    "windows_service_hint": "请使用 --service --install 安装 Windows 服务（该命令也会启用并启动服务）",
     "exit_codes_heading": "退出码（0 成功，1 错误，2 用法）：",
     "exit_code_invalid_input": "输入数据无效",
     "exit_code_input_not_found": "未找到输入",
@@ -1259,6 +1278,7 @@
     "boolean_true": "是",
     "boolean_false": "否",
     "email_template_validation_failed": "电子邮件模板验证失败：{error}",
+    "email_template_warning": "警告：电子邮件模板 {name}：{warning}",
     "i2p_provider_missing": "未找到 I2P 提供程序，无法{action}该地址。",
     "banner_running_as_label": "运行身份",
     "banner_shown_once": "仅显示一次"
@@ -1471,6 +1491,7 @@
     "update_flag": "更新命令（check、yes）",
     "usage_line": "用法：{binary} [选项] [ip | port-check PORT]",
     "description": "从 ipgaze 服务器查询 IP 和网络信息，或检查 TCP 端口是否可达。",
+    "screen_reader_help": "屏幕阅读器用户请使用 CLI 命令和选项；TUI 和桌面图形界面不适合作为屏幕阅读器访问路径。",
     "options_header": "选项：",
     "formats_header": "格式：{formats}",
     "fields_header": "字段：{fields}",
@@ -1494,6 +1515,7 @@
     "example_update_install": "下载并安装更新",
     "err_config_path": "无法解析配置文件路径：{error}",
     "warn_create_config": "警告：无法创建配置文件：{error}",
+    "warn_invalid_output_emoji": "警告：IPGAZE_OUTPUT_EMOJI 无效；将使用 cli.yml 中的偏好设置。",
     "err_invalid_output": "无效的输出格式“{format}”。有效格式：{formats}",
     "err_no_server": "未配置服务器。请使用 --server URL，或在配置文件中设置 server.primary。",
     "version_server_label": "服务器",
@@ -1582,6 +1604,14 @@
     "token_label": "API 令牌（可选）",
     "token_placeholder": "留空表示匿名访问",
     "save_option": "保存到配置文件（推荐）",
+    "default_option": "设为默认服务器",
+    "inline_server_prompt": "服务器 URL：",
+    "inline_token_prompt": "API 令牌（可选）：",
+    "inline_save_prompt": "保存到配置文件？[Y/n]：",
+    "inline_default_prompt": "设为默认服务器？[y/N]：",
+    "inline_testing": "正在测试服务器连接…",
+    "inline_retry_prompt": "尝试其他服务器 URL？[Y/n]：",
+    "inline_invalid_answer": "请输入 y 或 n。",
     "test_connection": "测试连接",
     "testing": "正在测试与 {server} 的连接…",
     "connected": "已连接到 {server}（版本 {version}）",
@@ -2193,6 +2223,18 @@
     }
   },
   "graphql": {
+    "scalars": {
+      "int64": {
+        "description": "序列化为 JSON 数字的有符号 64 位整数"
+      },
+      "uint64": {
+        "description": "序列化为 JSON 数字的无符号 64 位整数"
+      }
+    },
+    "generated": {
+      "field_description": "此 API 响应中的字段 {field}。",
+      "type_description": "API 响应类型 {type}。"
+    },
     "args": {
       "checkPort": {
         "port": "要检测的端口号（1-65535）"
@@ -2418,6 +2460,11 @@
     "setup_close_hint": "连接成功后关闭设置窗口。",
     "save_enabled": "保存配置",
     "save_disabled": "不保存配置",
+    "default_enabled": "[x] 设为默认服务器",
+    "default_disabled": "[ ] 设为默认服务器",
+    "autostart_enabled": "[x] 登录时自动启动",
+    "autostart_disabled": "[ ] 登录时自动启动",
+    "autostart_warning": "无法更新登录时自动启动设置：{error}",
     "setup_intro": "尚未配置服务器。请输入服务器 URL 以继续。",
     "invalid_server": "无法打开图形界面：{error}",
     "err_launch": "图形模式不可用。请使用图形支持构建，并在本地图形会话中运行。",

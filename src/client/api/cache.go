@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -18,8 +20,11 @@ type responseCache struct {
 }
 
 type cachedResponse struct {
-	ExpiresAt time.Time `json:"expires_at"`
-	Body      []byte    `json:"body"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	MustRevalidate bool      `json:"must_revalidate,omitempty"`
+	Body        []byte    `json:"body"`
+	ETag        string    `json:"etag,omitempty"`
+	LastModified string   `json:"last_modified,omitempty"`
 }
 
 func (c *APIClient) cacheForRequest() *responseCache {
@@ -28,35 +33,40 @@ func (c *APIClient) cacheForRequest() *responseCache {
 	return c.cache
 }
 
-func (c *APIClient) cachedResponse(requestURL, accept string) ([]byte, bool) {
+func (c *APIClient) cachedResponse(requestURL, accept string) (cachedResponse, bool) {
 	cache := c.cacheForRequest()
 	if cache == nil {
-		return nil, false
+		return cachedResponse{}, false
 	}
-	path := filepath.Join(cache.dir, cacheKey(requestURL, accept, c.lang, c.token)+".json")
+	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, c.token)+".json")
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil, false
+		if err == nil && !info.IsDir() {
+			_ = os.Remove(path)
+		}
+		return cachedResponse{}, false
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || int64(len(data)) > cache.maxSize {
-		return nil, false
+		_ = os.Remove(path)
+		return cachedResponse{}, false
 	}
 	var entry cachedResponse
-	if json.Unmarshal(data, &entry) != nil || entry.ExpiresAt.IsZero() || !entry.ExpiresAt.After(time.Now()) {
+	if json.Unmarshal(data, &entry) != nil || entry.ExpiresAt.IsZero() {
 		_ = os.Remove(path)
-		return nil, false
+		return cachedResponse{}, false
 	}
-	return entry.Body, true
+	_ = os.Chtimes(path, time.Now(), time.Now())
+	return entry, true
 }
 
-func (c *APIClient) storeResponse(requestURL, accept string, body []byte) {
+func (c *APIClient) storeResponse(requestURL, accept string, entry cachedResponse) {
 	cache := c.cacheForRequest()
 	if cache == nil {
 		return
 	}
-	entry, err := json.Marshal(cachedResponse{ExpiresAt: time.Now().Add(cache.ttl), Body: body})
-	if err != nil || int64(len(entry)) > cache.maxSize {
+	data, err := json.Marshal(entry)
+	if err != nil || int64(len(data)) > cache.maxSize {
 		return
 	}
 	c.cacheMu.Lock()
@@ -82,7 +92,7 @@ func (c *APIClient) storeResponse(requestURL, accept string, body []byte) {
 		_ = tmp.Close()
 		return
 	}
-	if _, err := tmp.Write(entry); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return
 	}
@@ -93,11 +103,98 @@ func (c *APIClient) storeResponse(requestURL, accept string, body []byte) {
 	if err := tmp.Close(); err != nil {
 		return
 	}
-	path := filepath.Join(cache.dir, cacheKey(requestURL, accept, c.lang, c.token)+".json")
+	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, c.token)+".json")
 	if err := os.Rename(tmpPath, path); err != nil {
 		return
 	}
 	c.pruneCache(cache)
+}
+
+func (c *APIClient) removeCachedResponse(requestURL, accept string) {
+	cache := c.cacheForRequest()
+	if cache == nil {
+		return
+	}
+	path := filepath.Join(cache.dir, cacheKey(http.MethodGet, requestURL, accept, c.lang, c.token)+".json")
+	_ = os.Remove(path)
+}
+
+func cacheFreshness(headers http.Header, now time.Time, fallback time.Duration) (time.Time, bool, bool, bool) {
+	var maxAge time.Duration
+	hasMaxAge := false
+	noStore := false
+	mustRevalidate := false
+	for _, directive := range strings.Split(headers.Get("Cache-Control"), ",") {
+		key, value, hasValue := strings.Cut(strings.TrimSpace(directive), "=")
+		key = strings.ToLower(strings.TrimSpace(key))
+		value = strings.Trim(strings.TrimSpace(value), `"`)
+		switch key {
+		case "no-store":
+			noStore = true
+		case "no-cache":
+			mustRevalidate = true
+		case "max-age":
+			if hasValue {
+				seconds, err := strconv.ParseInt(value, 10, 64)
+				if err == nil && seconds >= 0 {
+					const maxDurationSeconds = int64((1<<63 - 1) / int64(time.Second))
+					if seconds > maxDurationSeconds {
+						seconds = maxDurationSeconds
+					}
+					maxAge = time.Duration(seconds) * time.Second
+					hasMaxAge = true
+				}
+			}
+		}
+	}
+	if noStore {
+		return time.Time{}, true, mustRevalidate, true
+	}
+	if hasMaxAge {
+		age := cacheResponseAge(headers, now)
+		if age >= maxAge {
+			maxAge = 0
+		} else {
+			maxAge -= age
+		}
+		return now.Add(maxAge), false, mustRevalidate, true
+	}
+	if value := headers.Get("Expires"); value != "" {
+		if expires, err := http.ParseTime(value); err == nil {
+			base := now
+			if date, err := http.ParseTime(headers.Get("Date")); err == nil {
+				base = date
+			}
+			lifetime := expires.Sub(base)
+			age := cacheResponseAge(headers, now)
+			if lifetime <= age {
+				return now, false, mustRevalidate, true
+			}
+			return now.Add(lifetime - age), false, mustRevalidate, true
+		}
+	}
+	if mustRevalidate {
+		return now, false, true, true
+	}
+	return now.Add(fallback), false, false, false
+}
+
+func cacheResponseAge(headers http.Header, now time.Time) time.Duration {
+	var age time.Duration
+	const maxDurationSeconds = int64((1<<63 - 1) / int64(time.Second))
+	if seconds, err := strconv.ParseInt(strings.TrimSpace(headers.Get("Age")), 10, 64); err == nil && seconds > 0 {
+		if seconds > maxDurationSeconds {
+			seconds = maxDurationSeconds
+		}
+		age = time.Duration(seconds) * time.Second
+	}
+	if date, err := http.ParseTime(headers.Get("Date")); err == nil {
+		apparentAge := now.Sub(date)
+		if apparentAge > age {
+			age = apparentAge
+		}
+	}
+	return age
 }
 
 func (c *APIClient) pruneCache(cache *responseCache) {
@@ -135,7 +232,8 @@ func (c *APIClient) pruneCache(cache *responseCache) {
 	}
 }
 
-func cacheKey(requestURL, accept, language, token string) string {
-	digest := sha256.Sum256([]byte(requestURL + "\x00" + accept + "\x00" + language + "\x00" + token))
+func cacheKey(method, requestURL, accept, language, token string) string {
+	tokenHash := sha256.Sum256([]byte(token))
+	digest := sha256.Sum256([]byte(method + "\x00" + requestURL + "\x00" + accept + "\x00" + language + "\x00" + hex.EncodeToString(tokenHash[:])))
 	return hex.EncodeToString(digest[:])
 }

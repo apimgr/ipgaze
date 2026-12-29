@@ -229,6 +229,18 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	if db == nil {
 		return errors.New("security: report database unavailable")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		return StoreSecurityReportTx(ctx, tx, report)
+	})
+}
+
+// StoreSecurityReportTx stores a report within a caller-owned transaction.
+func StoreSecurityReportTx(ctx context.Context, tx *sql.Tx, report SecurityReportMetadata) error {
+	if tx == nil {
+		return errors.New("security: report transaction unavailable")
+	}
 	if !validSecuritySeverity(report.Severity) || report.TrackingID == "" || len(report.Ciphertext) == 0 {
 		return errors.New("security: invalid report metadata")
 	}
@@ -266,9 +278,7 @@ func StoreSecurityReport(db *dbstore.Store, report SecurityReportMetadata) error
 	if report.CVERequested {
 		cveRequested = 1
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_, err := db.ExecContext(ctx, `INSERT INTO security_reports
+	_, err := tx.ExecContext(ctx, `INSERT INTO security_reports
 		(tracking_id, id_window, severity, component, status, body_enc, body_alg, contact_enc, researcher_language, cve_requested,
 		 credit_pref, credit_name, token_hash)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, report.TrackingID, report.IDWindow,

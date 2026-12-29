@@ -97,6 +97,10 @@ func dialBlocklist(ctx context.Context, network, address string) (net.Conn, erro
 // every answer, and pins the transport dial to the approved address. The
 // underlying Tor dialer remains in use when server-wide Tor routing is enabled.
 func newBlocklistHTTPClient(rawURL string, timeout time.Duration, lookup blocklistLookup, dial blocklistDial) (*http.Client, error) {
+	return newBlocklistHTTPClientContext(context.Background(), rawURL, timeout, lookup, dial)
+}
+
+func newBlocklistHTTPClientContext(ctx context.Context, rawURL string, timeout time.Duration, lookup blocklistLookup, dial blocklistDial) (*http.Client, error) {
 	pins := make(map[string][]net.IP)
 	var pinsMu sync.RWMutex
 	setPins := func(u *url.URL, ips []net.IP) {
@@ -143,7 +147,7 @@ func newBlocklistHTTPClient(rawURL string, timeout time.Duration, lookup blockli
 	if dial == nil {
 		dial = dialBlocklist
 	}
-	if err := resolveAndPin(context.Background(), parsed); err != nil {
+	if err := resolveAndPin(ctx, parsed); err != nil {
 		return nil, err
 	}
 	shared := tor.NewHTTPClient(timeout)
@@ -238,11 +242,22 @@ func NewBlocklistManager(dataDir string, sources []Source) *blocklistManager {
 
 // Update downloads all configured blocklist sources. Errors are logged but not fatal.
 func (m *blocklistManager) Update(force ...bool) error {
+	return m.UpdateContext(context.Background(), force...)
+}
+
+// UpdateContext downloads configured blocklists until ctx is cancelled.
+func (m *blocklistManager) UpdateContext(ctx context.Context, force ...bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return fmt.Errorf("blocklist: create dir: %w", err)
 	}
 	var lastErr error
 	for _, src := range m.sources {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(lastErr, err)
+		}
 		if len(force) == 0 || !force[0] {
 			allowed, err := m.updateAllowed(src)
 			if err != nil {
@@ -260,25 +275,19 @@ func (m *blocklistManager) Update(force ...bool) error {
 		client := m.testHTTPClient
 		if client == nil {
 			var err error
-			client, err = newBlocklistHTTPClient(src.URL, 2*time.Minute, lookupBlocklistIPs, nil)
+			client, err = newBlocklistHTTPClientContext(ctx, src.URL, 2*time.Minute, lookupBlocklistIPs, nil)
 			if err != nil {
 				lastErr = fmt.Errorf("blocklist %s: %w", src.Name, err)
 				continue
 			}
 		}
-		if err := m.download(client, src); err != nil {
+		if err := m.downloadContext(ctx, client, src); err != nil {
 			if _, gone := sourcehealth.Status("blocklist_" + src.Name); !gone {
 				log.Printf("blocklist: failed to download %s: %v", src.Name, err)
 			}
 			lastErr = err
 		} else {
 			log.Printf("blocklist: updated %s", src.Name)
-		}
-	}
-	if lastErr == nil {
-		tsPath := filepath.Join(m.dataDir, ".last_updated")
-		if err := os.WriteFile(tsPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
-			lastErr = fmt.Errorf("blocklist: write update timestamp: %w", err)
 		}
 	}
 	return lastErr
@@ -426,14 +435,15 @@ func (l *Lookup) LoadDirWithConfig(dir string, sourceTypes, sourceFormats map[st
 			_ = f.Close()
 			return fmt.Errorf("scan %s: %w", e.Name(), err)
 		}
-		info, statErr := e.Info()
-		if statErr == nil {
-			healthUpdated[key] = info.ModTime()
+		_, statErr := e.Info()
+		updatedAt, markerErr := readBlocklistUpdatedAt(filepath.Join(dir, key+".last_updated"))
+		if markerErr == nil {
+			healthUpdated[key] = updatedAt
 		}
 		switch {
 		case entries == 0 || statErr != nil:
-			health[key] = "error"
-		case time.Since(info.ModTime()) > maxBlocklistAge:
+			health[key] = "degraded"
+		case markerErr != nil || time.Since(updatedAt) > maxBlocklistAge || updatedAt.After(time.Now().Add(time.Minute)):
 			health[key] = "degraded"
 		default:
 			health[key] = "ok"
@@ -557,7 +567,7 @@ func (l *Lookup) HealthStatus(id string) string {
 		return "degraded"
 	}
 	if l == nil {
-		return "error"
+		return "degraded"
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -567,7 +577,7 @@ func (l *Lookup) HealthStatus(id string) string {
 		}
 		return status
 	}
-	return "error"
+	return "degraded"
 }
 
 // Contains returns true if ip is covered by any entry in the loaded blocklist.
@@ -661,11 +671,12 @@ func (m *blocklistManager) recordUpdateAttempt(src Source) error {
 	return writeFileAtomic(m.updateMarker(src), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 }
 
-func (m *blocklistManager) download(client *http.Client, src Source) error {
+func (m *blocklistManager) downloadContext(ctx context.Context, client *http.Client, src Source) error {
 	request, err := http.NewRequest(http.MethodGet, src.URL, nil)
 	if err != nil {
 		return err
 	}
+	request = request.WithContext(ctx)
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	resp, err := client.Do(request)
 	if err != nil {
@@ -700,8 +711,24 @@ func (m *blocklistManager) download(client *http.Client, src Source) error {
 	if err := writeFileAtomic(dest, data, 0o644); err != nil {
 		return err
 	}
+	marker := filepath.Join(m.dataDir, src.Name+".last_updated")
+	if err := writeFileAtomic(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write update marker for %s: %w", src.Name, err)
+	}
 	sourcehealth.Clear("blocklist_" + src.Name)
 	return nil
+}
+
+func readBlocklistUpdatedAt(markerPath string) (time.Time, error) {
+	data, err := os.ReadFile(markerPath)
+	if err != nil {
+		return time.Time{}, err
+	}
+	updatedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data)))
+	if err != nil {
+		return time.Time{}, err
+	}
+	return updatedAt, nil
 }
 
 func countValidEntries(data []byte, sourceType string, formats ...string) (int, int, error) {

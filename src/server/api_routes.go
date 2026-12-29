@@ -18,7 +18,7 @@ import (
 func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler) []swagger.Route {
 	discoveryHandler := s.autodiscoverHandler()
 	staticHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("v") == s.AssetStamp() {
+		if strings.TrimSpace(r.URL.Query().Get("v")) == s.AssetStamp() {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
@@ -57,18 +57,6 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 		WellKnownLLMsTxt: s.SpecialHandler.LLMsTxtHandler,
 		Manifest:         s.SpecialHandler.ManifestHandler,
 		ServiceWorker:    s.SpecialHandler.ServiceWorkerHandler,
-		Locales: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			lang := routePathParam(r, "lang")
-			data, err := i18n.LocaleJSON(lang)
-			if err != nil {
-				detectedLang := i18n.DetectLocale(r)
-				writeNegotiatedError(w, r, http.StatusNotFound, "", i18n.T(i18n.WithLang(r.Context(), detectedLang), "errors.not_found"))
-				return
-			}
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.Header().Set("Cache-Control", "public, max-age=86400")
-			w.Write(data) //nolint:errcheck
-		}).ServeHTTP,
 		Root:                  s.rootHandler(),
 		JSONRoot:              appHandlerToHTTP(s.JSONHandler),
 		IPRoot:                appHandlerToHTTP(s.CLIHandler),
@@ -264,7 +252,7 @@ func (s *Server) apiRoutes(versionHandler http.Handler, mcpHandler http.Handler)
 			continue
 		}
 		cacheControl := "private, no-store"
-		if route.Path == apiPrefix+"/version" || route.Path == apiPrefix+"/server/graphql" || route.Path == "/api/graphql" {
+		if route.Path == apiPrefix+"/version" {
 			cacheControl = "public, max-age=30"
 		}
 		handler := route.Handler

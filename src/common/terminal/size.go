@@ -70,9 +70,6 @@ func calculateMode(cols, rows int) SizeMode {
 	}
 }
 
-// ShowASCIIArt returns true when the terminal is wide enough for full banner art.
-func (s SizeMode) ShowASCIIArt() bool { return s >= SizeModeStandard }
-
 // ShowBorders returns true when the terminal supports box-drawing borders.
 func (s SizeMode) ShowBorders() bool { return s >= SizeModeCompact }
 

@@ -627,6 +627,7 @@ func TestEnsureSchemaMigratesPreviousReleaseShapeInFourPhases(t *testing.T) {
 		"scheduler_history": {"id", "task_id", "started_at", "finished_at", "status", "error", "duration_ms"},
 		"api_tokens":        {"id", "owner_id", "kind", "name", "scope", "token_hash", "token_prefix", "token_last4", "token_enc", "created_at", "rotated_at", "expires_at", "last_used_at", "revoked_at", "revoked_reason", "public_id"},
 		"security_reports":  {"tracking_id", "id_window", "security_id", "severity", "component", "status", "body_enc", "body_alg", "contact_enc", "researcher_language", "credit_pref", "credit_name", "researcher_comment", "disclosure_date", "cve_requested", "cve_id", "token_hash", "token_last_used", "created_at", "updated_at", "closed_at"},
+		"security_pgp_key_metadata": {"id", "fingerprint", "created_at", "expires_at", "last_rotated_at", "keyservers_published", "revoked"},
 		"app_secrets":       {"name", "value", "updated_at"},
 	}
 	for table, want := range canonical {

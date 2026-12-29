@@ -32,16 +32,30 @@ DOCKER_TEST_TEMP=""
 
 __cleanup() {
   local status=$?
+  local cleanup_status=0
   set +e
-  if [ -n "$DOCKER_TEST_CONTAINER" ]; then
-    docker stop --time 10 "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
-    docker rm -v "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || true
+  if [ -n "$DOCKER_TEST_CONTAINER" ] && command -v docker >/dev/null 2>&1 && docker container inspect "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1; then
+    docker stop --time 10 "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to stop test container %s\n' "$DOCKER_TEST_CONTAINER" >&2
+      cleanup_status=1
+    }
+    docker rm -v "$DOCKER_TEST_CONTAINER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to remove test container %s\n' "$DOCKER_TEST_CONTAINER" >&2
+      cleanup_status=1
+    }
   fi
   if [ -n "$DOCKER_TEST_TEMP" ] && [ -d "$DOCKER_TEST_TEMP" ] && [ ! -L "$DOCKER_TEST_TEMP" ]; then
     case "$DOCKER_TEST_TEMP" in
-      "$DOCKER_TEST_PROJECT_TMP/runs/${DOCKER_TEST_INTERNAL_NAME}-"*) rm -r -- "$DOCKER_TEST_TEMP" ;;
+      "$DOCKER_TEST_PROJECT_TMP/runs/${DOCKER_TEST_INTERNAL_NAME}-"*)
+        rm -r -- "$DOCKER_TEST_TEMP" || cleanup_status=1
+        ;;
+      *)
+        printf 'ERROR: refusing to clean unexpected test path %s\n' "$DOCKER_TEST_TEMP" >&2
+        cleanup_status=1
+        ;;
     esac
   fi
+  if [ "$status" -eq 0 ] && [ "$cleanup_status" -ne 0 ]; then status=$cleanup_status; fi
   exit "$status"
 }
 
@@ -79,7 +93,7 @@ echo "Building local-platform server and client in casjaysdev/go:latest..."
 timeout -k 30 "$DOCKER_TEST_TIMEOUT" docker run --rm --no-healthcheck \
   --name "$DOCKER_TEST_CONTAINER" \
   --memory="$DOCKER_TEST_MEM" --cpus="$DOCKER_TEST_CPUS" --cpu-shares="$DOCKER_TEST_CPU_SHARES" \
-  -v "$DOCKER_TEST_ROOT:/app" \
+  -v "$DOCKER_TEST_ROOT:/app:ro" \
   -v "$DOCKER_TEST_BIN_DIR:$DOCKER_TEST_BIN_DIR" \
   -v "$DOCKER_TEST_GO_CACHE:/usr/local/share/go/pkg/mod" \
   -v "$DOCKER_TEST_GO_BUILD:/usr/local/share/go/cache" \
@@ -159,7 +173,7 @@ __check() {
 
 __request() {
 	local status
-	status="$(curl -q -sS --max-time 20 -o "$DOCKER_TEST_RESPONSE" -w '%{http_code}' "$@")" || return 1
+	status="$(curl -q -LSs --max-time 20 -o "$DOCKER_TEST_RESPONSE" -w '%{http_code}' "$@")" || return 1
 	DOCKER_TEST_LAST_STATUS="$status"
 }
 
@@ -187,7 +201,7 @@ __body_has() {
 __content_type_is() {
 	local expected="$1" content_type
 	shift
-	content_type="$(curl -q -sS --max-time 20 -o "$DOCKER_TEST_RESPONSE" -w '%{content_type}' "$@")" || return 1
+	content_type="$(curl -q -LSsf --max-time 20 -o "$DOCKER_TEST_RESPONSE" -w '%{content_type}' "$@")" || return 1
 	case "$content_type" in
 		"$expected"*) return 0 ;;
 		*) return 1 ;;
@@ -195,7 +209,7 @@ __content_type_is() {
 }
 
 __health_json() {
-	curl -q -sS --max-time 20 -H 'Accept: application/json' \
+	curl -q -LSsf --max-time 20 -H 'Accept: application/json' \
 		-o "$DOCKER_TEST_ROOT/health.json" "$DOCKER_TEST_URL/server/healthz"
 }
 
@@ -207,7 +221,7 @@ __health_value() {
 
 __issue_owner_token() {
 	local status
-	status="$(curl -q -sS --max-time 20 -X POST -H 'Accept: application/json' \
+	status="$(curl -q -LSs --max-time 20 -X POST -H 'Accept: application/json' \
 		-H 'Content-Type: application/json' \
 		-o "$DOCKER_TEST_RESPONSE" -w '%{http_code}' \
 		"$DOCKER_TEST_URL/api/v1/server/preferences/tokens/primary")" || return 1
@@ -223,7 +237,7 @@ __issue_owner_token() {
 
 __create_linked_token() {
 	local primary_token="$1" status
-	status="$(curl -q -sS --max-time 20 -X POST \
+	status="$(curl -q -LSs --max-time 20 -X POST \
 		-H "Authorization: Bearer $primary_token" \
 		-H 'Accept: application/json' \
 		-H 'Content-Type: application/json' \
@@ -239,7 +253,7 @@ __auth_kind_is() {
 	local expected_kind="$1" token="$2"
 	if [ "$expected_kind" = owner ]; then
 		local status
-		status="$(curl -q -sS --max-time 20 -H "Authorization: Bearer $token" \
+		status="$(curl -q -LSs --max-time 20 -H "Authorization: Bearer $token" \
 			-H 'Accept: application/json' \
 			-o "$DOCKER_TEST_RESPONSE" -w '%{http_code}' "$DOCKER_TEST_URL/api/v1/server/preferences/tokens")" || return 1
 		if [ "$status" != 200 ] || ! jq -e '.ok == true and .data.primary.kind == "primary" and (.data.linked | type) == "array"' "$DOCKER_TEST_RESPONSE" >/dev/null; then
@@ -250,7 +264,7 @@ __auth_kind_is() {
 		fi
 		return
 	fi
-	curl -q -sS --max-time 20 -H "Authorization: Bearer $token" \
+	curl -q -LSsf --max-time 20 -H "Authorization: Bearer $token" \
 		-H 'Accept: application/json' \
 		-o "$DOCKER_TEST_RESPONSE" "$DOCKER_TEST_URL/api/v1/server/auth/check" || return 1
 	jq -e --arg expected "$expected_kind" '.data.kind == $expected' "$DOCKER_TEST_RESPONSE" >/dev/null
@@ -353,7 +367,7 @@ echo '=== Server startup ==='
 DOCKER_TEST_SERVER_PID=$!
 DOCKER_TEST_READY=0
 for attempt in $(seq 1 60); do
-	DOCKER_TEST_HEALTH_STATUS="$(curl -q -sS --max-time 2 -o /dev/null -w '%{http_code}' "$DOCKER_TEST_URL/server/healthz" 2>/dev/null || true)"
+	DOCKER_TEST_HEALTH_STATUS="$(curl -q -LSs --max-time 2 -o /dev/null -w '%{http_code}' "$DOCKER_TEST_URL/server/healthz" 2>/dev/null || true)"
 	if [ "$DOCKER_TEST_HEALTH_STATUS" = 200 ]; then
 		DOCKER_TEST_READY=1
 		break
@@ -372,25 +386,25 @@ __check 'robots.txt' __body_has 'user-agent' "$DOCKER_TEST_URL/robots.txt"
 __check 'well-known security.txt' __body_has 'contact' "$DOCKER_TEST_URL/.well-known/security.txt"
 __check 'legacy security.txt is absent' __expect_status 404 "$DOCKER_TEST_URL/security.txt"
 __check 'autodiscover response' sh -c '
-	curl -q -sS --max-time 20 -H "Accept: application/json" "$1/api/autodiscover" -o "$2" &&
+	curl -q -LSsf --max-time 20 -H "Accept: application/json" "$1/api/autodiscover" -o "$2" &&
 	jq -e ".ok == true and (.data.name | length > 0) and (.data.version | length > 0) and (.data.api.current_version | length > 0) and (.data.cli_min_version == null or (.data.cli_min_version | length == 0))" "$2" >/dev/null
 ' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 
 __check 'root HTML negotiation' __content_type_is text/html -H 'Accept: text/html' "$DOCKER_TEST_URL/"
 __check 'root plain-text negotiation' sh -c '
-	curl -q -sS --max-time 20 -H "Accept: text/plain" "$1/" -o "$2" &&
+	curl -q -LSsf --max-time 20 -H "Accept: text/plain" "$1/" -o "$2" &&
 	! grep -Eiq -- "<html" "$2"
 ' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 __check 'root JSON negotiation' sh -c '
-	curl -q -sS --max-time 20 -H "Accept: application/json" "$1/" -o "$2" &&
+	curl -q -LSsf --max-time 20 -H "Accept: application/json" "$1/" -o "$2" &&
 	jq -e ".ok == true and (.data.title | length > 0) and (.data.description | length > 0) and (.data.sections | type == \"array\")" "$2" >/dev/null
 ' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 __check 'curl user-agent gets plain text' sh -c '
-	curl -q -sS --max-time 20 -A "curl/8.0.0" "$1/" -o "$2" &&
+	curl -q -LSsf --max-time 20 -A "curl/8.0.0" "$1/" -o "$2" &&
 	! grep -Eiq -- "<html" "$2"
 ' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 __check 'CLI user-agent gets plain text' sh -c '
-	curl -q -sS --max-time 20 -A "ipgaze-cli/1.0.0" "$1/" -o "$2" &&
+	curl -q -LSsf --max-time 20 -A "ipgaze-cli/1.0.0" "$1/" -o "$2" &&
 	! grep -Eiq -- "<html" "$2"
 ' sh "$DOCKER_TEST_URL" "$DOCKER_TEST_RESPONSE"
 

@@ -578,6 +578,62 @@ dialog.modal::backdrop,
 
 .section-card--flush { padding: var(--space-0); }
 
+.panel {
+  min-width: 0;
+  background: var(--color-bg-card);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.panel--wide { grid-column: 1 / -1; }
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  padding-inline: var(--space-4);
+  list-style: none;
+}
+
+.panel-header::-webkit-details-marker { display: none; }
+
+.panel-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.panel-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-block-end: var(--space-3);
+}
+
+.panel-body {
+  min-width: 0;
+  padding: var(--space-4);
+  border-block-start: var(--border-width) solid var(--color-border);
+}
+
+.panel-chevron {
+  margin-inline-start: auto;
+  transition: transform var(--transition-fast);
+}
+
+.panel[open] > .panel-header .panel-chevron { transform: rotate(180deg); }
+
 /* ============================================================================
    Info List
    ============================================================================ */
@@ -1229,9 +1285,43 @@ dialog.modal::backdrop,
   }
 }
 
+.container-xs { max-width: var(--container-xs); margin-inline: auto; }
 .container-sm { max-width: var(--container-sm); }
 .container-md { max-width: var(--container-md); }
 .container-lg { max-width: var(--container-lg); }
+
+.page-grid {
+  display: grid;
+  align-items: start;
+  gap: var(--space-6);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.page-grid > *,
+.page-grid-main,
+.page-grid-aside,
+.form-grid > * { min-width: 0; }
+
+.page-grid--aside { grid-template-columns: minmax(0, 1fr); }
+.page-grid-aside { position: static; }
+
+.form-grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+}
+
+.form-grid .form-group--wide { grid-column: 1 / -1; }
+.form-group--short { max-width: var(--size-field-short); }
+
+@media (min-width: 1024px) {
+  .page-grid--aside { grid-template-columns: minmax(0, 1fr) var(--container-aside); }
+  .page-grid-aside { position: sticky; inset-block-start: var(--space-6); }
+}
+
+@media (min-width: 1280px) {
+  .page-grid--aside { grid-template-columns: minmax(0, 1fr) var(--container-aside-xl); }
+}
 
 .page-header {
   display: grid;
@@ -1287,13 +1377,14 @@ dialog.modal::backdrop,
 }
 
 /* cq-md: 30rem */
-@container (min-width: 30rem) {
+@media (min-width: 768px) {
   .form-actions {
     flex-flow: row wrap;
+    column-gap: var(--space-4);
   }
 
   .form-actions > :has(.btn-primary) { order: 0; }
-  .form-actions > :has(.btn-danger) { margin-block-start: var(--space-0); margin-inline-start: var(--space-4); }
+  .form-actions > :has(.btn-danger) { margin-block-start: var(--space-0); margin-inline-start: auto; }
 
   .form-actions > * {
     width: auto;
@@ -1520,6 +1611,20 @@ html.theme-auto .theme-button .icon:nth-of-type(3) {
 @media (min-width: 768px) {
   .component-gallery-matrix {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* lg */
+@media (min-width: 1024px) {
+  .component-gallery-matrix {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* xl */
+@media (min-width: 1280px) {
+  .component-gallery-matrix {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 

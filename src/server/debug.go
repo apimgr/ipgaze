@@ -17,26 +17,31 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/go-chi/chi/v5"
 )
 
 // respondJSON writes v as indented JSON with the given status code.
-func respondJSON(w http.ResponseWriter, status int, v any) {
+func respondJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
+	encoded, err := publicjson.Marshal(v, true)
+	if err != nil {
+		http.Error(w, i18n.T(r.Context(), "errors.server_error"), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(v)
+	_, _ = w.Write(encoded)
 }
 
 // respondError writes a canonical JSON error response per AI.md PART 9.
 // Used only by debug endpoints (registered only when IsDebug() is true).
-func respondError(w http.ResponseWriter, status int, message string) {
-	respondJSON(w, status, map[string]interface{}{
+func respondError(w http.ResponseWriter, r *http.Request, status int) {
+	respondJSON(w, r, status, map[string]interface{}{
 		"ok":      false,
 		"error":   "DEBUG_ERROR",
-		"message": message,
+		"message": i18n.T(r.Context(), "errors.server_error"),
 	})
 }
 
@@ -72,7 +77,6 @@ func (s *Server) debugRouteDefinitions() []swagger.Route {
 		add(http.MethodGet, "config", "config", http.HandlerFunc(s.handleDebugConfig))
 		add(http.MethodGet, "routes", "routes", http.HandlerFunc(s.handleDebugRoutes))
 		add(http.MethodGet, "cache", "cache", http.HandlerFunc(s.handleDebugCache))
-		add(http.MethodPost, "cache/resize", "cache_resize", http.HandlerFunc(s.handleDebugCacheResize))
 		add(http.MethodGet, "db", "db", http.HandlerFunc(s.handleDebugDB))
 		add(http.MethodGet, "scheduler", "scheduler", http.HandlerFunc(s.handleDebugScheduler))
 		add(http.MethodGet, "memory", "memory", http.HandlerFunc(s.handleDebugMemory))
@@ -106,7 +110,7 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
 		}
 		values[value.Key] = decoded
 	})
-	respondJSON(w, http.StatusOK, values)
+	respondJSON(w, r, http.StatusOK, values)
 }
 
 // registerDebugRoutes mounts the Internal values from the shared route list.
@@ -133,23 +137,25 @@ func (s *Server) registerDebugRoutes(r chi.Router, routes []swagger.Route) {
 // same page renderer and chrome as the public server pages.
 func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 	if s.PagesHandler == nil || s.PagesHandler.Render == nil {
-		writeNegotiatedError(w, r, http.StatusInternalServerError, "", "Internal Server Error")
+		writeNegotiatedError(w, r, http.StatusInternalServerError, "", i18n.T(r.Context(), "errors.server_error"))
 		return
 	}
 
 	data := s.PagesHandler.NewPageData(r)
-	switch r.URL.Query().Get("theme") {
+	theme := strings.TrimSpace(r.URL.Query().Get("theme"))
+	switch theme {
 	case "dark", "light", "auto":
-		data.Theme = r.URL.Query().Get("theme")
+		data.Theme = theme
 	}
-	switch r.URL.Query().Get("dir") {
+	direction := strings.TrimSpace(r.URL.Query().Get("dir"))
+	switch direction {
 	case "ltr", "rtl":
-		data.Dir = r.URL.Query().Get("dir")
+		data.Dir = direction
 	}
 	data.RequestPath = "/debug/components"
 
 	if err := s.PagesHandler.Render(w, r, "debug_components.tmpl", data); err != nil {
-		writeNegotiatedError(w, r, http.StatusInternalServerError, "", "Internal Server Error")
+		writeNegotiatedError(w, r, http.StatusInternalServerError, "", i18n.T(r.Context(), "errors.server_error"))
 	}
 }
 
@@ -157,17 +163,17 @@ func (s *Server) handleDebugComponents(w http.ResponseWriter, r *http.Request) {
 // page used by the E2E suite. It remains behind the debug routes and their
 // operator-token middleware.
 func (s *Server) handleDebugError500(w http.ResponseWriter, r *http.Request) {
-	writeNegotiatedError(w, r, http.StatusInternalServerError, "", "Internal Server Error")
+	writeNegotiatedError(w, r, http.StatusInternalServerError, "", i18n.T(r.Context(), "errors.server_error"))
 }
 
 // handleDebugConfig returns sanitized configuration (sensitive values redacted).
 func (s *Server) handleDebugConfig(w http.ResponseWriter, r *http.Request) {
 	if s.config == nil {
-		respondJSON(w, http.StatusOK, map[string]string{"status": "config not loaded"})
+		respondJSON(w, r, http.StatusOK, map[string]string{"status": "config not loaded"})
 		return
 	}
 	sanitized := s.config.Sanitized()
-	respondJSON(w, http.StatusOK, sanitized)
+	respondJSON(w, r, http.StatusOK, sanitized)
 }
 
 // handleDebugRoutes returns all registered routes from the chi router.
@@ -183,12 +189,12 @@ func (s *Server) handleDebugRoutes(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if err := chi.Walk(s.router, walkFunc); err != nil {
-			respondError(w, http.StatusInternalServerError, "failed to walk routes")
+			respondError(w, r, http.StatusInternalServerError)
 			return
 		}
 	}
 
-	respondJSON(w, http.StatusOK, map[string]any{
+	respondJSON(w, r, http.StatusOK, map[string]any{
 		"count":  len(routes),
 		"routes": routes,
 	})
@@ -200,27 +206,18 @@ func (s *Server) handleDebugCache(w http.ResponseWriter, r *http.Request) {
 		s.CacheHandler.CacheStatsHandler(w, r)
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]string{"status": "cache not available"})
-}
-
-// handleDebugCacheResize resizes the in-memory cache capacity.
-func (s *Server) handleDebugCacheResize(w http.ResponseWriter, r *http.Request) {
-	if s.CacheHandler != nil {
-		s.CacheHandler.CacheResizeHandler(w, r)
-		return
-	}
-	respondJSON(w, http.StatusOK, map[string]string{"status": "cache not available"})
+	respondJSON(w, r, http.StatusOK, map[string]string{"status": "cache not available"})
 }
 
 // handleDebugDB returns database connection pool statistics.
 func (s *Server) handleDebugDB(w http.ResponseWriter, r *http.Request) {
 	db := s.database()
 	if db == nil {
-		respondJSON(w, http.StatusOK, map[string]string{"status": "database not available"})
+		respondJSON(w, r, http.StatusOK, map[string]string{"status": "database not available"})
 		return
 	}
 	stats := db.Stats()
-	respondJSON(w, http.StatusOK, map[string]any{
+	respondJSON(w, r, http.StatusOK, map[string]any{
 		"open_connections":    stats.OpenConnections,
 		"in_use":              stats.InUse,
 		"idle":                stats.Idle,
@@ -234,11 +231,11 @@ func (s *Server) handleDebugDB(w http.ResponseWriter, r *http.Request) {
 // handleDebugScheduler returns scheduler task status.
 func (s *Server) handleDebugScheduler(w http.ResponseWriter, r *http.Request) {
 	if s.sched == nil {
-		respondJSON(w, http.StatusOK, map[string]string{"status": "scheduler not available"})
+		respondJSON(w, r, http.StatusOK, map[string]string{"status": "scheduler not available"})
 		return
 	}
 	tasks := s.sched.Status()
-	respondJSON(w, http.StatusOK, tasks)
+	respondJSON(w, r, http.StatusOK, tasks)
 }
 
 // handleDebugMemory returns Go runtime memory statistics.
@@ -246,7 +243,7 @@ func (s *Server) handleDebugMemory(w http.ResponseWriter, r *http.Request) {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 
-	respondJSON(w, http.StatusOK, map[string]any{
+	respondJSON(w, r, http.StatusOK, map[string]any{
 		"alloc_mb":       m.Alloc / 1024 / 1024,
 		"total_alloc_mb": m.TotalAlloc / 1024 / 1024,
 		"sys_mb":         m.Sys / 1024 / 1024,

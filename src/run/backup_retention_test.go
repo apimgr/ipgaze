@@ -2,6 +2,7 @@ package run
 
 import (
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,35 @@ func TestListFullBackups_MissingDir(t *testing.T) {
 	}
 	if fulls != nil {
 		t.Errorf("expected nil slice, got %v", fulls)
+	}
+}
+
+func TestBackupTestArchivePaths_DefaultAndNamed(t *testing.T) {
+	dir := t.TempDir()
+	full := writeBackupFile(t, dir, "ipgaze_backup_2026-12-27.tar.gz", 8, time.Now())
+	daily := writeBackupFile(t, dir, "ipgaze-daily.tar.gz.enc", 8, time.Now())
+	hourly := writeBackupFile(t, dir, "ipgaze-hourly.tar.gz", 8, time.Now())
+	writeBackupFile(t, dir, "ipgaze_backup_2026-12-26.tar.gz", 8, time.Now().Add(-24*time.Hour))
+	writeBackupFile(t, dir, "notes.txt", 8, time.Now())
+
+	got, err := backupTestArchivePaths(dir, "")
+	if err != nil {
+		t.Fatalf("default archive selection: %v", err)
+	}
+	want := []string{full, daily, hourly}
+	if len(got) != len(want) {
+		t.Fatalf("default archives = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("default archive %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	named := filepath.Join(dir, "ipgaze-hourly.tar.gz")
+	got, err = backupTestArchivePaths(dir, named)
+	if err != nil || len(got) != 1 || got[0] != named {
+		t.Fatalf("named archive selection = %v, %v; want only %q", got, err, named)
 	}
 }
 
@@ -180,6 +210,114 @@ func TestApplyBackupRetention_MaxBackups(t *testing.T) {
 	}
 }
 
+func TestRetainedBackupFullsKeepsDailyAndWeeklyCategoriesWithoutOverlap(t *testing.T) {
+	dir := t.TempDir()
+	sunday := writeBackupFile(t, dir, "ipgaze_backup_2026-01-04.tar.gz", 10, time.Date(2026, 1, 4, 12, 0, 0, 0, time.UTC))
+	weekday := writeBackupFile(t, dir, "ipgaze_backup_2026-01-02.tar.gz", 10, time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC))
+	fulls, err := listRetentionFullBackups(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{MaxBackups: 1, KeepWeekly: 1})
+	if !keep[sunday] || !keep[weekday] || len(keep) != 2 {
+		t.Fatalf("retention kept %v; want separate Sunday weekly and weekday daily files", keep)
+	}
+}
+
+func TestRunDailyBackupPairRetainsOnlyAfterBothArtifactsSucceed(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		var calls []string
+		err := runDailyBackupPair(
+			func() error { calls = append(calls, "incremental"); return nil },
+			func() error { calls = append(calls, "full"); return nil },
+			func() error { calls = append(calls, "restore"); return nil },
+			func() { calls = append(calls, "retention") },
+		)
+		if err != nil || strings.Join(calls, ",") != "incremental,full,retention" {
+			t.Fatalf("successful backup pair = calls %v, err %v", calls, err)
+		}
+	})
+
+	t.Run("incremental failure", func(t *testing.T) {
+		var calls []string
+		wantErr := errors.New("incremental failed")
+		err := runDailyBackupPair(
+			func() error { calls = append(calls, "incremental"); return wantErr },
+			func() error { calls = append(calls, "full"); return nil },
+			func() error { calls = append(calls, "restore"); return nil },
+			func() { calls = append(calls, "retention") },
+		)
+		if !errors.Is(err, wantErr) || strings.Join(calls, ",") != "incremental" {
+			t.Fatalf("failed incremental pair = calls %v, err %v", calls, err)
+		}
+	})
+
+	t.Run("full failure restores rolling incremental and skips retention", func(t *testing.T) {
+		var calls []string
+		wantErr := errors.New("full failed")
+		err := runDailyBackupPair(
+			func() error { calls = append(calls, "incremental"); return nil },
+			func() error { calls = append(calls, "full"); return wantErr },
+			func() error { calls = append(calls, "restore"); return nil },
+			func() { calls = append(calls, "retention") },
+		)
+		if !errors.Is(err, wantErr) || strings.Join(calls, ",") != "incremental,full,restore" {
+			t.Fatalf("failed full pair = calls %v, err %v", calls, err)
+		}
+	})
+}
+
+func TestRetainedBackupFullsUsesFilenameDateForCalendarCategory(t *testing.T) {
+	dir := t.TempDir()
+	yearly := writeBackupFile(t, dir, "ipgaze_backup_2026-01-01.tar.gz", 10, time.Date(2026, 1, 4, 12, 0, 0, 0, time.UTC))
+	daily := writeBackupFile(t, dir, "ipgaze_backup_2026-01-05.tar.gz", 10, time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	fulls, err := listRetentionFullBackups(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{MaxBackups: 1, KeepYearly: 1})
+	if !keep[yearly] || !keep[daily] || len(keep) != 2 {
+		t.Fatalf("retention kept %v; want Jan 1 yearly and Jan 5 daily files based on filenames", keep)
+	}
+}
+
+func TestListRetentionFullBackupsTreatsUnclassifiedNamesAsDaily(t *testing.T) {
+	dir := t.TempDir()
+	legacy := writeBackupFile(t, dir, "ipgaze_backup_legacy.tar.gz", 10, time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC))
+	fulls, err := listRetentionFullBackups(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fulls) != 1 || fulls[0].path != legacy || !fulls[0].backupDate.IsZero() {
+		t.Fatalf("retention full list = %+v; want unclassified legacy daily backup", fulls)
+	}
+	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{MaxBackups: 1})
+	if !keep[legacy] {
+		t.Fatalf("legacy backup was not treated as daily: %v", keep)
+	}
+}
+
+func TestRemoveUnverifiedBackupArtifactsKeepsValidBackups(t *testing.T) {
+	dir := t.TempDir()
+	valid := writeBackupFile(t, dir, "ipgaze_backup_2026-01-10.tar.gz", 10, time.Now())
+	leftoverCandidate := writeBackupFile(t, dir, ".ipgaze-backup-random.tar.gz", 10, time.Now())
+	leftoverRestore := writeBackupFile(t, dir, ".ipgaze-backup-restore-random", 10, time.Now())
+	operatorFile := writeBackupFile(t, dir, ".operator-note", 10, time.Now())
+	if err := removeUnverifiedBackupArtifacts(dir); err != nil {
+		t.Fatalf("removeUnverifiedBackupArtifacts: %v", err)
+	}
+	for _, path := range []string{valid, operatorFile} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("preserved %s: %v", filepath.Base(path), err)
+		}
+	}
+	for _, path := range []string{leftoverCandidate, leftoverRestore} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("unverified artifact %s remains: %v", filepath.Base(path), err)
+		}
+	}
+}
+
 func TestApplyBackupRetention_PreservesIncrementalBase(t *testing.T) {
 	dir := t.TempDir()
 	configDir := filepath.Join(dir, "config")
@@ -216,12 +354,17 @@ func TestApplyBackupRetention_PreservesIncrementalBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	baseManifest, err := readBackupManifest(baseArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDigest, _ := baseManifest["sha256"].(string)
 	daily, err := buildIncrementalBackupArchiveFromFiles(
 		map[string]interface{}{},
 		current,
 		baseArchive,
 		baseName,
-		backupBytesSHA256(baseArchive),
+		baseDigest,
 		layout,
 	)
 	if err != nil {
@@ -242,6 +385,64 @@ func TestApplyBackupRetention_PreservesIncrementalBase(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ipgaze-daily.tar.gz")); err != nil {
 		t.Fatalf("daily incremental was deleted: %v", err)
+	}
+}
+
+func TestApplyBackupRetentionWarnsWhenProtectedSetExceedsSizeCap(t *testing.T) {
+	dir := t.TempDir()
+	layout := backupArchiveLayout{}
+	baseFiles := []backupFileRecord{backupRecord("app_secrets.json", []byte("[]"))}
+	baseArchive, err := buildBackupArchiveFromFiles(map[string]interface{}{}, layout, baseFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseManifest, err := readBackupManifest(baseArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDigest, _ := baseManifest["sha256"].(string)
+	baseName := "ipgaze_backup_2026-01-01.tar.gz"
+	if err := os.WriteFile(filepath.Join(dir, baseName), baseArchive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newFull, err := buildBackupArchiveFromFiles(map[string]interface{}{}, layout, baseFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newFullPath := filepath.Join(dir, "ipgaze_backup_2026-01-02.tar.gz")
+	if err := os.WriteFile(newFullPath, newFull, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	incremental, err := buildIncrementalBackupArchiveFromFiles(
+		map[string]interface{}{},
+		[]backupFileRecord{backupRecord("app_secrets.json", []byte("[1]"))},
+		baseArchive,
+		baseName,
+		baseDigest,
+		layout,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ipgaze-daily.tar.gz"), incremental, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refs, refsOK := backupIncrementalBaseReferences(dir, "")
+	if !refsOK || !refs[baseName] {
+		t.Fatalf("incremental base references = %#v, readable=%t; want %q", refs, refsOK, baseName)
+	}
+	var output strings.Builder
+	previousWriter := log.Writer()
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previousWriter) })
+	applyBackupRetention(dir, config.BackupRetentionConfig{MaxBackups: 1, MaxTotalSize: "1"}, nil)
+	if !strings.Contains(output.String(), "WARN backup.cap_exceeded_protected_restore_set") {
+		t.Fatalf("retention output = %q; want protected restore set warning", output.String())
+	}
+	for _, path := range []string{filepath.Join(dir, baseName), newFullPath, filepath.Join(dir, "ipgaze-daily.tar.gz")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("protected restore file %s was removed: %v", filepath.Base(path), err)
+		}
 	}
 }
 
@@ -293,9 +494,22 @@ func TestApplyBackupRetention_CleansUnclassifiedAndCapsIncrementals(t *testing.T
 	now := time.Now()
 	writeBackupFile(t, dir, "ipgaze_backup_2026-01-01.tar.gz", 10, now.Add(-4*time.Hour))
 	writeBackupFile(t, dir, "ipgaze_backup_2026-01-02.tar.gz", 10, now.Add(-3*time.Hour))
-	writeBackupFile(t, dir, "ipgaze_backup_unknown.tar.gz", 10, now.Add(-2*time.Hour))
-	writeBackupFile(t, dir, "ipgaze-daily.tar.gz", 10, now.Add(-time.Hour))
-	writeBackupFile(t, dir, "ipgaze-hourly.tar.gz", 10, now)
+	writeBackupFile(t, dir, "ipgaze_backup_unknown.tar.gz", 10, now.Add(-400*24*time.Hour))
+	archive, err := buildBackupArchiveFromFiles(map[string]interface{}{}, backupArchiveLayout{}, []backupFileRecord{
+		backupRecord("payload", []byte("valid archive content")),
+	})
+	if err != nil {
+		t.Fatalf("build incremental-like archive fixtures: %v", err)
+	}
+	for name, mod := range map[string]time.Time{"ipgaze-daily.tar.gz": now.Add(-time.Hour), "ipgaze-hourly.tar.gz": now} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, archive, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	applyBackupRetention(dir, config.BackupRetentionConfig{MaxBackups: 2, MaxTotalSize: "25"}, nil)
 	files, err := listAllBackupFiles(dir)
@@ -306,11 +520,16 @@ func TestApplyBackupRetention_CleansUnclassifiedAndCapsIncrementals(t *testing.T
 	for _, file := range files {
 		total += file.size
 	}
-	if total > 25 {
-		t.Fatalf("backup total size = %d, want <= 25 including incrementals", total)
+	if total <= 25 {
+		t.Fatalf("backup total size = %d, want protected incremental set to exceed 25-byte cap", total)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ipgaze_backup_unknown.tar.gz")); !os.IsNotExist(err) {
 		t.Fatalf("unclassified backup file remains after count retention: err=%v", err)
+	}
+	for _, name := range []string{"ipgaze-daily.tar.gz", "ipgaze-hourly.tar.gz"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("rolling incremental %s was removed: %v", name, err)
+		}
 	}
 }
 

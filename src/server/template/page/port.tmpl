@@ -9,14 +9,14 @@
   <h2 id="port-check-heading">{{t .Lang "port_page.form_heading"}}</h2>
   <form method="get" action="{{path "/port"}}">
     <div class="form-group">
-      <label class="form-group-label" for="port-number">{{t .Lang "port_page.port_label"}}</label>
-      <input class="input" id="port-number" name="port" type="number" min="1" max="65535" step="1" inputmode="numeric" required aria-describedby="port-help" value="{{if .Port}}{{.Port}}{{end}}">
+      <label class="form-group-label" for="port-number">{{t .Lang "port_page.port_label"}} <span aria-hidden="true">*</span><span class="visually-hidden">({{t .Lang "common.required"}})</span></label>
+      <input class="input" id="port-number" name="port" type="number" min="1" max="65535" step="1" inputmode="numeric" required aria-required="true" aria-describedby="port-help{{if .Invalid}} port-number-error{{end}}"{{if .Invalid}} aria-invalid="true" autofocus{{end}} value="{{if .Port}}{{.Port}}{{end}}">
       <p class="form-group-help" id="port-help">{{t .Lang "port_page.port_help"}}</p>
     </div>
     <div class="form-actions"><button class="btn btn-primary" type="submit">{{t .Lang "port_page.submit"}}</button></div>
   </form>
   {{if .Error}}
-  <p class="status-banner status-error" role="alert">{{.Error}}</p>
+  <p class="status-banner status-error" role="alert" aria-live="assertive"{{if .Invalid}} id="port-number-error"{{end}}>{{.Error}}</p>
   {{end}}
   {{if .Checked}}
   <section aria-labelledby="port-result-heading">

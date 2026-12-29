@@ -15,7 +15,7 @@ function mountGraphiQL() {
   v1Ip
 }`;
   const fetcher = function(params) {
-    return fetch(endpoint, {
+    return fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
       body: JSON.stringify(params)

@@ -182,6 +182,17 @@ func (m *Model) calculateLayout() {
 	}
 }
 
+func (m Model) contentWidth() int {
+	width := m.width
+	if m.layout.ShowBorders {
+		width -= 4
+	}
+	if width < 1 {
+		return 1
+	}
+	return width
+}
+
 // ensureVisible scrolls so that index is inside the viewport.
 func (m *Model) ensureVisible(index int) {
 	if index < m.scrollOffset {
@@ -414,12 +425,23 @@ func (m Model) renderRows() string {
 	}
 
 	var sb strings.Builder
+	rowWidth := m.contentWidth()
 	for i := start; i < end; i++ {
 		selected := i == m.cursor
-		sb.WriteString(renderInfoRow(rows[i], m.layout, selected))
+		sb.WriteString(renderInfoRowWidth(rows[i], m.layout, selected, rowWidth))
 		sb.WriteString("\n")
 		if selected && m.expanded {
-			sb.WriteString("    " + valueStyle.Render(rows[i].value) + "\n")
+			expandedWidth := rowWidth - 4
+			if expandedWidth < 0 {
+				expandedWidth = 0
+			}
+			value := rows[i].value
+			if expandedWidth == 0 {
+				value = ""
+			} else {
+				value = truncateDisplay(value, expandedWidth)
+			}
+			sb.WriteString("    " + valueStyle.Render(value) + "\n")
 		}
 	}
 	return sb.String()
@@ -450,7 +472,7 @@ func (m Model) View() tea.View {
 		if m.layout.ShowHeader && !m.hasStartupHeader() {
 			sb.WriteString(titleStyle.Render(i18n.Translate(m.lang, "tui.title")) + "\n\n")
 		}
-		sb.WriteString(ipStyle.Render(truncate(m.data.IP, m.layout.TruncateAt)) + "\n\n")
+		sb.WriteString(ipStyle.Render(truncateDisplay(m.data.IP, m.contentWidth())) + "\n\n")
 		sb.WriteString(m.renderRows())
 		content = m.frame(sb.String())
 

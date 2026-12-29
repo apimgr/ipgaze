@@ -2,11 +2,13 @@ package server
 
 import (
 	"compress/gzip"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/andybalholm/brotli"
+	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	"github.com/apimgr/ipgaze/src/config"
 )
 
@@ -15,28 +17,11 @@ import (
 // which case the caller must fall back to a safe default rather than leaving
 // the body unbounded.
 func parseByteSize(v string) int64 {
-	v = strings.TrimSpace(v)
-	if v == "" {
+	size, err := config.ParseByteSize(v)
+	if err != nil || size <= 0 {
 		return 0
 	}
-	upper := strings.ToUpper(v)
-	multiplier := int64(1)
-	digits := upper
-	switch {
-	case strings.HasSuffix(upper, "GB"):
-		multiplier, digits = 1024*1024*1024, strings.TrimSuffix(upper, "GB")
-	case strings.HasSuffix(upper, "MB"):
-		multiplier, digits = 1024*1024, strings.TrimSuffix(upper, "MB")
-	case strings.HasSuffix(upper, "KB"):
-		multiplier, digits = 1024, strings.TrimSuffix(upper, "KB")
-	case strings.HasSuffix(upper, "B"):
-		digits = strings.TrimSuffix(upper, "B")
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(digits), 10, 64)
-	if err != nil || n <= 0 {
-		return 0
-	}
-	return n * multiplier
+	return size
 }
 
 // BodyLimitMiddleware enforces limit.max_body_size (AI.md PART 12
@@ -65,29 +50,41 @@ func BodyLimitMiddleware(maxBytes int64) func(http.Handler) http.Handler {
 // browsers use the shared themed error renderer with the hardcoded fallback
 // reserved for renderer failures.
 func writePayloadTooLarge(w http.ResponseWriter, r *http.Request) {
+	message := i18n.T(r.Context(), "errors.request_too_large")
 	if detectClientType(r) == "html" {
-		writeNegotiatedError(w, r, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE", "Request body exceeds the maximum allowed size")
+		writeNegotiatedError(w, r, http.StatusRequestEntityTooLarge, "CONTENT_TOO_LARGE", message)
 		return
 	}
 	w.Header().Set("Content-Type", jsonMediaType)
+	body, err := publicjson.Marshal(struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}{false, "CONTENT_TOO_LARGE", message}, false)
+	if err != nil {
+		http.Error(w, message, http.StatusRequestEntityTooLarge)
+		return
+	}
 	w.WriteHeader(http.StatusRequestEntityTooLarge)
-	_, _ = fmt.Fprint(w, `{"ok":false,"error":"CONTENT_TOO_LARGE","message":"Request body exceeds the maximum allowed size"}`+"\n")
+	_, _ = w.Write(body)
 }
 
-// gzipResponseWriter defers the compress-or-not decision to the first
+// compressionResponseWriter defers the compress-or-not decision to the first
 // WriteHeader/Write call so the wrapped handler's own Content-Type is always
 // what decides eligibility (AI.md PART 12 "Response Compression" — only the
 // configured MIME types are compressed).
-type gzipResponseWriter struct {
+type compressionResponseWriter struct {
 	http.ResponseWriter
 	types    map[string]bool
 	level    int
+	encoding string
 	decided  bool
 	compress bool
 	gz       *gzip.Writer
+	br       *brotli.Writer
 }
 
-func (w *gzipResponseWriter) decide() {
+func (w *compressionResponseWriter) decide() {
 	if w.decided {
 		return
 	}
@@ -99,20 +96,26 @@ func (w *gzipResponseWriter) decide() {
 	if w.types[strings.TrimSpace(strings.ToLower(ct))] {
 		w.compress = true
 		w.Header().Del("Content-Length")
-		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Encoding", w.encoding)
 		w.Header().Add("Vary", "Accept-Encoding")
 	}
 }
 
-func (w *gzipResponseWriter) WriteHeader(status int) {
+func (w *compressionResponseWriter) WriteHeader(status int) {
 	w.decide()
 	w.ResponseWriter.WriteHeader(status)
 }
 
-func (w *gzipResponseWriter) Write(b []byte) (int, error) {
+func (w *compressionResponseWriter) Write(b []byte) (int, error) {
 	w.decide()
 	if !w.compress {
 		return w.ResponseWriter.Write(b)
+	}
+	if w.encoding == "br" {
+		if w.br == nil {
+			w.br = brotli.NewWriterLevel(w.ResponseWriter, w.level)
+		}
+		return w.br.Write(b)
 	}
 	if w.gz == nil {
 		gz, err := gzip.NewWriterLevel(w.ResponseWriter, w.level)
@@ -124,30 +127,67 @@ func (w *gzipResponseWriter) Write(b []byte) (int, error) {
 	return w.gz.Write(b)
 }
 
-func (w *gzipResponseWriter) Flush() {
+func (w *compressionResponseWriter) Flush() {
 	if w.gz != nil {
 		_ = w.gz.Flush()
+	}
+	if w.br != nil {
+		_ = w.br.Flush()
 	}
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
 }
 
-func (w *gzipResponseWriter) Close() error {
+func (w *compressionResponseWriter) Close() error {
 	if w.gz != nil {
 		return w.gz.Close()
+	}
+	if w.br != nil {
+		return w.br.Close()
 	}
 	return nil
 }
 
-// acceptsGzip reports whether the client's Accept-Encoding list includes gzip.
-func acceptsGzip(r *http.Request) bool {
-	for _, enc := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		if strings.TrimSpace(strings.SplitN(strings.TrimSpace(enc), ";", 2)[0]) == "gzip" {
-			return true
+func acceptedEncodingQuality(header, encoding string) float64 {
+	wildcard := -1.0
+	for _, item := range strings.Split(header, ",") {
+		parts := strings.Split(item, ";")
+		name := strings.ToLower(strings.TrimSpace(parts[0]))
+		quality := 1.0
+		for _, param := range parts[1:] {
+			key, value, ok := strings.Cut(strings.TrimSpace(param), "=")
+			if ok && strings.EqualFold(strings.TrimSpace(key), "q") {
+				parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+				if err != nil || parsed < 0 || parsed > 1 {
+					quality = 0
+				} else {
+					quality = parsed
+				}
+			}
+		}
+		if name == encoding {
+			return quality
+		}
+		if name == "*" {
+			wildcard = quality
 		}
 	}
-	return false
+	if wildcard >= 0 {
+		return wildcard
+	}
+	return 0
+}
+
+func selectContentEncoding(r *http.Request) string {
+	accept := r.Header.Get("Accept-Encoding")
+	if acceptedEncodingQuality(accept, "br") > 0 {
+		return "br"
+	}
+	if acceptedEncodingQuality(accept, "gzip") > 0 {
+		return "gzip"
+	}
+	return ""
 }
 
 // CompressionMiddleware gzip-encodes responses whose Content-Type is in
@@ -167,11 +207,12 @@ func CompressionMiddleware(cfg config.CompressionConfig) func(http.Handler) http
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !cfg.Enabled || len(types) == 0 || !acceptsGzip(r) {
+			encoding := selectContentEncoding(r)
+			if !cfg.Enabled || len(types) == 0 || encoding == "" {
 				next.ServeHTTP(w, r)
 				return
 			}
-			gw := &gzipResponseWriter{ResponseWriter: w, types: types, level: level}
+			gw := &compressionResponseWriter{ResponseWriter: w, types: types, level: level, encoding: encoding}
 			defer func() { _ = gw.Close() }()
 			next.ServeHTTP(gw, r)
 		})

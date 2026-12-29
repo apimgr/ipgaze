@@ -27,7 +27,7 @@ var replicaExcludedTablePattern = regexp.MustCompile(`(?i)\brate_limits\b`)
 
 var replicaTables = []string{
 	"server_state", "audit_log", "scheduler_tasks", "scheduler_history", "backups", "owners", "api_tokens",
-	"token_view_nonces", "pgp_keypairs", "ip_blocks", "security_reports", "captcha_challenges", "app_secrets",
+	"token_view_nonces", "pgp_keypairs", "security_pgp_key_metadata", "ip_blocks", "security_reports", "captcha_challenges", "app_secrets",
 }
 
 type databaseReplica struct {
@@ -372,9 +372,11 @@ func (r *databaseReplica) close() {
 }
 
 func (r *databaseReplica) setOffline(offline bool, cause error) {
+	readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer readCancel()
 	if !offline {
 		var pending int
-		if err := r.cache.readDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil || pending > 0 {
+		if err := r.cache.readDB.QueryRowContext(readCtx, `SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil || pending > 0 {
 			return
 		}
 	}
@@ -391,14 +393,14 @@ func (r *databaseReplica) setOffline(offline bool, cause error) {
 	} else {
 		r.degradedAt = time.Time{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE cache_state SET offline=? WHERE id=1`, boolToInt(offline))
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := r.cache.Write(writeCtx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(writeCtx, `UPDATE cache_state SET offline=? WHERE id=1`, boolToInt(offline))
 		return err
 	}); err != nil {
 		slog.Warn("persist database mirror availability", "error", err)
 	}
-	cancel()
+	writeCancel()
 	message := ""
 	if cause != nil {
 		message = cause.Error()
@@ -447,13 +449,19 @@ func (r *databaseReplica) writeOffline(ctx context.Context, fn func(*sql.Tx) err
 }
 
 func (r *databaseReplica) hasSnapshot() bool {
+	return r.hasSnapshotContext(context.Background())
+}
+
+func (r *databaseReplica) hasSnapshotContext(parent context.Context) bool {
+	ctx, cancel := context.WithTimeout(nonNilContext(parent, nil), 5*time.Second)
+	defer cancel()
 	var dirty int
-	if err := r.cache.readDB.QueryRow(`SELECT dirty FROM cache_state WHERE id=1`).Scan(&dirty); err != nil || dirty != 0 {
+	if err := r.cache.readDB.QueryRowContext(ctx, `SELECT dirty FROM cache_state WHERE id=1`).Scan(&dirty); err != nil || dirty != 0 {
 		return false
 	}
 	for _, table := range replicaTables {
 		var syncedAt string
-		if err := r.cache.readDB.QueryRow(`SELECT synced_at FROM cache_meta WHERE table_name=?`, table).Scan(&syncedAt); err != nil {
+		if err := r.cache.readDB.QueryRowContext(ctx, `SELECT synced_at FROM cache_meta WHERE table_name=?`, table).Scan(&syncedAt); err != nil {
 			return false
 		}
 		if _, err := time.Parse(time.RFC3339Nano, syncedAt); err != nil {
@@ -473,13 +481,19 @@ func (r *databaseReplica) confirmAvailability() {
 }
 
 func (r *databaseReplica) hasFreshSnapshot() bool {
+	return r.hasFreshSnapshotContext(context.Background())
+}
+
+func (r *databaseReplica) hasFreshSnapshotContext(parent context.Context) bool {
+	ctx, cancel := context.WithTimeout(nonNilContext(parent, nil), 5*time.Second)
+	defer cancel()
 	var dirty int
-	if err := r.cache.readDB.QueryRow(`SELECT dirty FROM cache_state WHERE id=1`).Scan(&dirty); err != nil || dirty != 0 {
+	if err := r.cache.readDB.QueryRowContext(ctx, `SELECT dirty FROM cache_state WHERE id=1`).Scan(&dirty); err != nil || dirty != 0 {
 		return false
 	}
 	for _, table := range replicaTables {
 		var syncedAt string
-		if err := r.cache.readDB.QueryRow(`SELECT synced_at FROM cache_meta WHERE table_name=?`, table).Scan(&syncedAt); err != nil {
+		if err := r.cache.readDB.QueryRowContext(ctx, `SELECT synced_at FROM cache_meta WHERE table_name=?`, table).Scan(&syncedAt); err != nil {
 			return false
 		}
 		synced, err := time.Parse(time.RFC3339Nano, syncedAt)
@@ -529,6 +543,12 @@ func (r *databaseReplica) finishWrite(previousDirty, committed bool) {
 }
 
 func (r *databaseReplica) useCache(query string) bool {
+	return r.useCacheContext(context.Background(), query)
+}
+
+func (r *databaseReplica) useCacheContext(parent context.Context, query string) bool {
+	ctx, cancel := context.WithTimeout(nonNilContext(parent, nil), 5*time.Second)
+	defer cancel()
 	if r.dirty.Load() || replicaExcludedTablePattern.MatchString(query) {
 		return false
 	}
@@ -546,7 +566,7 @@ func (r *databaseReplica) useCache(query string) bool {
 			return false
 		}
 		var syncedAt string
-		if err := r.cache.readDB.QueryRow(`SELECT synced_at FROM cache_meta WHERE table_name=?`, table).Scan(&syncedAt); err != nil {
+		if err := r.cache.readDB.QueryRowContext(ctx, `SELECT synced_at FROM cache_meta WHERE table_name=?`, table).Scan(&syncedAt); err != nil {
 			return false
 		}
 		synced, err := time.Parse(time.RFC3339Nano, syncedAt)
@@ -861,34 +881,53 @@ func encryptMirrorSecret(key []byte, value string) (string, error) {
 // RotateMirrorEncryptionKey updates the mirror's app_secrets ciphertext after
 // the remote rotation commits, while preserving the in-memory read interface.
 func (s *Store) RotateMirrorEncryptionKey(newKey []byte) error {
+	return s.RotateMirrorEncryptionKeyContext(context.Background(), newKey)
+}
+
+// RotateMirrorEncryptionKeyContext updates mirror key material within a
+// bounded transaction and honors caller cancellation.
+func (s *Store) RotateMirrorEncryptionKeyContext(parent context.Context, newKey []byte) error {
 	if s == nil || s.replica == nil {
 		return nil
+	}
+	ctx, cancel := context.WithTimeout(nonNilContext(parent, nil), 30*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	r := s.replica
 	if len(newKey) != 32 || s.OfflineReadOnly() {
 		return errors.New("database mirror encryption key cannot be rotated while degraded")
 	}
-	r.syncMu.Lock()
+	for !r.syncMu.TryLock() {
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 	defer r.syncMu.Unlock()
 	var pending int
-	if err := r.cache.readDB.QueryRow(`SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil {
+	if err := r.cache.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM mirror_journal`).Scan(&pending); err != nil {
 		return err
 	} else if pending != 0 {
 		return errors.New("database mirror encryption key cannot be rotated with pending journal entries")
 	}
 	oldKey := append([]byte(nil), r.secretKey...)
-	if err := r.cache.Write(context.Background(), func(tx *sql.Tx) error {
+	if err := r.cache.Write(ctx, func(tx *sql.Tx) error {
 		var offline int
-		if err := tx.QueryRow(`SELECT offline FROM cache_state WHERE id=1`).Scan(&offline); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT offline FROM cache_state WHERE id=1`).Scan(&offline); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE cache_state SET offline=0 WHERE id=1`); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE cache_state SET offline=0 WHERE id=1`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE cache_state SET suppress_journal=1 WHERE id=1`); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE cache_state SET suppress_journal=1 WHERE id=1`); err != nil {
 			return err
 		}
-		rows, err := tx.Query(`SELECT name,value FROM app_secrets`)
+		rows, err := tx.QueryContext(ctx, `SELECT name,value FROM app_secrets`)
 		if err != nil {
 			return err
 		}
@@ -918,14 +957,14 @@ func (s *Store) RotateMirrorEncryptionKey(newKey []byte) error {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE app_secrets SET value=? WHERE name=?`, encoded, secret.name); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE app_secrets SET value=? WHERE name=?`, encoded, secret.name); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`UPDATE cache_state SET suppress_journal=0 WHERE id=1`); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE cache_state SET suppress_journal=0 WHERE id=1`); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`UPDATE cache_state SET offline=? WHERE id=1`, offline)
+		_, err = tx.ExecContext(ctx, `UPDATE cache_state SET offline=? WHERE id=1`, offline)
 		return err
 	}); err != nil {
 		return err

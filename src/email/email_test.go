@@ -82,6 +82,35 @@ func TestSend_ReturnsDeliveryFailureToCaller(t *testing.T) {
 	}
 }
 
+func TestSendRecordsRedactedDeliveryFailure(t *testing.T) {
+	manager := NewEmailManager(SMTPConfig{
+		Enabled: true,
+		Host:    "127.0.0.1",
+		Port:    1,
+		From:    "sender@example.com",
+	}, "")
+	var recorded bool
+	var success bool
+	var recipients int
+	var stage string
+	manager.SetDeliveryRecorder(func(gotSuccess bool, gotRecipients int, gotStage string) {
+		recorded = true
+		success = gotSuccess
+		recipients = gotRecipients
+		stage = gotStage
+	})
+
+	err := manager.SendDirect(&Message{
+		To: []string{"private-recipient@example.com"}, Subject: "private subject", Body: "private body",
+	})
+	if err == nil {
+		t.Fatal("expected delivery failure")
+	}
+	if !recorded || success || recipients != 1 || stage == "" {
+		t.Fatalf("recorded = %v, success = %v, recipients = %d, stage = %q", recorded, success, recipients, stage)
+	}
+}
+
 // --- SendDirect ---
 
 func TestSendDirect_WhenDisabled_ReturnsError(t *testing.T) {
@@ -204,6 +233,20 @@ func TestBuildMultipartBody_RequiredHeadersAndRFC2047(t *testing.T) {
 		if len(line) > 998 {
 			t.Fatalf("message line exceeds 998 octets: length %d", len(line))
 		}
+	}
+}
+
+func TestBuildMultipartBody_MessageIDUsesApplicationFQDN(t *testing.T) {
+	body, err := buildMultipartBody("Subject", "Body", "from@sender.example.test", []string{"to@example.test"}, "app.example.test")
+	if err != nil {
+		t.Fatalf("buildMultipartBody: %v", err)
+	}
+	message, err := mail.ReadMessage(strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatalf("parse message: %v", err)
+	}
+	if got := message.Header.Get("Message-ID"); !strings.HasSuffix(got, "@app.example.test>") {
+		t.Fatalf("Message-ID = %q, want application FQDN app.example.test", got)
 	}
 }
 
@@ -502,7 +545,7 @@ func TestDefaultTemplateNames_ReturnsKnownTemplates(t *testing.T) {
 func TestLocalizedTemplateVarsFallsBackToEnglishWhenLanguageDisabled(t *testing.T) {
 	i18n.SetLanguageConfig("en", []string{"en"})
 	t.Cleanup(func() {
-		i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"})
+		i18n.SetLanguageConfig("en", i18n.DefaultLocales())
 	})
 
 	vars := localizedTemplateVars("startup", "es", map[string]string{"app_name": "Example"})

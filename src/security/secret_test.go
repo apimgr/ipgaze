@@ -2,6 +2,8 @@ package security
 
 import (
 	"bytes"
+	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,6 +164,44 @@ func TestGetOrCreateSecret_DifferentNamesDifferentValues(t *testing.T) {
 	}
 }
 
+func TestGetOrCreateSecretRejectsInvalidStoredLength(t *testing.T) {
+	conn := openMemDB(t)
+	if _, err := conn.Exec(`INSERT INTO app_secrets (name, value, updated_at) VALUES (?, ?, ?)`, string(SecretInstallationSecret), "AQID", time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("insert malformed secret fixture: %v", err)
+	}
+	if _, err := GetOrCreateSecret(conn, SecretInstallationSecret); err == nil || !strings.Contains(err.Error(), "must be 32 bytes") {
+		t.Fatalf("GetOrCreateSecret() error = %v, want 32-byte validation", err)
+	}
+}
+
+func TestInstallationSecretRotationPersistsRecoverableMarker(t *testing.T) {
+	conn := openMemDB(t)
+	if _, err := GetOrCreateSecret(conn, SecretInstallationSecret); err != nil {
+		t.Fatalf("initialize installation secret: %v", err)
+	}
+	if err := RotateSecret(conn, SecretInstallationSecret); err != nil {
+		t.Fatalf("rotate installation secret: %v", err)
+	}
+	pending, err := InstallationSecretRotationPending(conn)
+	if err != nil || !pending {
+		t.Fatalf("rotation pending = %t, %v; want true", pending, err)
+	}
+	if _, err := conn.Exec(`UPDATE app_secrets SET value = ? WHERE name = ?`, "2000-01-01T00:00:00Z", string(SecretInstallationSecret)+"_previous_until"); err != nil {
+		t.Fatalf("expire validation grace fixture: %v", err)
+	}
+	previous, err := InstallationSecretRotationPrevious(conn)
+	if err != nil || len(previous) != 32 {
+		t.Fatalf("recovery previous secret length = %d, err=%v; want 32 bytes after grace", len(previous), err)
+	}
+	if err := CompleteInstallationSecretRotation(conn); err != nil {
+		t.Fatalf("complete installation-secret rotation: %v", err)
+	}
+	pending, err = InstallationSecretRotationPending(conn)
+	if err != nil || pending {
+		t.Fatalf("rotation pending after completion = %t, %v; want false", pending, err)
+	}
+}
+
 func TestPreviousSecret_NoneBeforeRotation(t *testing.T) {
 	conn := openMemDB(t)
 
@@ -231,6 +271,84 @@ func TestRotateSecretIfDue(t *testing.T) {
 	}
 	if bytes.Equal(before, after) {
 		t.Fatal("overdue secret value did not change")
+	}
+}
+
+func TestRotateSecretIfDueContextTreatsUnparseableTimestampAsDue(t *testing.T) {
+	conn := openMemDB(t)
+	if _, err := GetOrCreateSecret(conn, SecretCookieSigningKey); err != nil {
+		t.Fatalf("GetOrCreateSecret: %v", err)
+	}
+	if _, err := conn.Exec(`UPDATE app_secrets SET updated_at = ? WHERE name = ?`, "not-a-timestamp", string(SecretCookieSigningKey)); err != nil {
+		t.Fatalf("set invalid timestamp: %v", err)
+	}
+
+	rotated, err := RotateSecretIfDueContext(context.Background(), conn, SecretCookieSigningKey, 90*24*time.Hour, time.Now())
+	if err != nil || !rotated {
+		t.Fatalf("RotateSecretIfDueContext() = %v, %v; want true, nil for an unparseable timestamp", rotated, err)
+	}
+}
+
+func TestRotateSecretIfDueContextAcceptsSQLiteTimestamp(t *testing.T) {
+	conn := openMemDB(t)
+	if _, err := GetOrCreateSecret(conn, SecretCookieSigningKey); err != nil {
+		t.Fatalf("GetOrCreateSecret: %v", err)
+	}
+	now := time.Now().UTC()
+	if _, err := conn.Exec(`UPDATE app_secrets SET updated_at = ? WHERE name = ?`, now.Add(-91*24*time.Hour).Format("2006-01-02 15:04:05"), string(SecretCookieSigningKey)); err != nil {
+		t.Fatalf("set SQLite timestamp: %v", err)
+	}
+
+	rotated, err := RotateSecretIfDueContext(context.Background(), conn, SecretCookieSigningKey, 90*24*time.Hour, now)
+	if err != nil || !rotated {
+		t.Fatalf("RotateSecretIfDueContext() = %v, %v; want true, nil for a SQLite timestamp", rotated, err)
+	}
+}
+
+func TestRotateSecretIfDueContextSkipsWhenPreviousValueExists(t *testing.T) {
+	conn := openMemDB(t)
+	if _, err := GetOrCreateSecret(conn, SecretCookieSigningKey); err != nil {
+		t.Fatalf("GetOrCreateSecret: %v", err)
+	}
+	if err := RotateSecret(conn, SecretCookieSigningKey); err != nil {
+		t.Fatalf("RotateSecret: %v", err)
+	}
+	now := time.Now().UTC()
+	if _, err := conn.Exec(`UPDATE app_secrets SET updated_at = ? WHERE name = ?`, now.Add(-91*24*time.Hour).Format(time.RFC3339Nano), string(SecretCookieSigningKey)); err != nil {
+		t.Fatalf("make current secret overdue: %v", err)
+	}
+
+	rotated, err := RotateSecretIfDueContext(context.Background(), conn, SecretCookieSigningKey, 90*24*time.Hour, now)
+	if err != nil || rotated {
+		t.Fatalf("RotateSecretIfDueContext() with previous value = %v, %v; want false, nil", rotated, err)
+	}
+}
+
+func TestRotateSecretIfDueContextHonorsCancellation(t *testing.T) {
+	conn := openMemDB(t)
+	if _, err := GetOrCreateSecret(conn, SecretCookieSigningKey); err != nil {
+		t.Fatalf("GetOrCreateSecret: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rotated, err := RotateSecretIfDueContext(ctx, conn, SecretCookieSigningKey, 90*24*time.Hour, time.Now())
+	if err == nil || rotated {
+		t.Fatalf("RotateSecretIfDueContext() with cancelled context = %v, %v; want false and an error", rotated, err)
+	}
+}
+
+func TestRotateSecretIfDueContextHandlesCSRF180DayLifetime(t *testing.T) {
+	conn := openMemDB(t)
+	if _, err := GetOrCreateSecret(conn, SecretCSRFTokenSecret); err != nil {
+		t.Fatalf("GetOrCreateSecret: %v", err)
+	}
+	now := time.Now().UTC()
+	if _, err := conn.Exec(`UPDATE app_secrets SET updated_at = ? WHERE name = ?`, now.Add(-181*24*time.Hour).Format(time.RFC3339Nano), string(SecretCSRFTokenSecret)); err != nil {
+		t.Fatalf("make CSRF secret overdue: %v", err)
+	}
+	rotated, err := RotateSecretIfDueContext(context.Background(), conn, SecretCSRFTokenSecret, 180*24*time.Hour, now)
+	if err != nil || !rotated {
+		t.Fatalf("RotateSecretIfDueContext() for CSRF secret = %v, %v; want true, nil", rotated, err)
 	}
 }
 

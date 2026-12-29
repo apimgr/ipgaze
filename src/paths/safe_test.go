@@ -1,6 +1,8 @@
 package paths
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -214,5 +216,50 @@ func TestValidateFilename(t *testing.T) {
 				t.Errorf("ValidateFilename() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestSafeResourcePath(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		wantErr bool
+	}{
+		{name: "file extension", input: "main.css", want: "main.css"},
+		{name: "preserves case and nested path", input: "/Static/Report_2024.pdf/", want: "Static/Report_2024.pdf"},
+		{name: "collapses empty segments", input: "css//main.css", want: "css/main.css"},
+		{name: "internal double dots are allowed", input: "report..pdf", want: "report..pdf"},
+		{name: "empty path", input: "", wantErr: true},
+		{name: "dot segment", input: "./main.css", wantErr: true},
+		{name: "parent segment", input: "../main.css", wantErr: true},
+		{name: "hidden resource", input: ".secret", wantErr: true},
+		{name: "backslash", input: `css\\main.css`, wantErr: true},
+		{name: "invalid character", input: "main css.css", wantErr: true},
+		{name: "segment too long", input: strings.Repeat("a", 256), wantErr: true},
+		{name: "path too long", input: strings.Repeat("a/", 1024) + "a", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := SafeResourcePath(tt.input)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("SafeResourcePath() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && got != tt.want {
+				t.Errorf("SafeResourcePath() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSafeFilePathAcceptsResourceExtensions(t *testing.T) {
+	base := t.TempDir()
+	got, err := SafeFilePath(base, "Static/main.css")
+	if err != nil {
+		t.Fatalf("SafeFilePath() error = %v", err)
+	}
+	want := filepath.Join(base, "Static", "main.css")
+	if got != want {
+		t.Errorf("SafeFilePath() = %q, want %q", got, want)
 	}
 }

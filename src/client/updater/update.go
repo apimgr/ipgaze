@@ -16,7 +16,6 @@ import (
 	"github.com/apimgr/ipgaze/src/client/api"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	versionutil "github.com/apimgr/ipgaze/src/common/version"
-	projectpaths "github.com/apimgr/ipgaze/src/paths"
 )
 
 // platformKey returns the os-arch key used in the cli_versions map (e.g. "linux-amd64").
@@ -129,7 +128,7 @@ func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, ser
 	fmt.Println(i18n.TranslateFormat(lang, "client.updater_progress", "project", projectName, "current", result.Current, "available", result.Available))
 
 	// Create a unique project-scoped directory for the unverified download.
-	tmpDir, err := projectpaths.CreateProjectTempDir()
+	tmpDir, err := createClientUpdateTempDir()
 	if err != nil {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
@@ -139,7 +138,7 @@ func DoWithLanguage(ctx context.Context, client *api.APIClient, projectName, ser
 		}
 	}()
 
-	tmpPath := filepath.Join(tmpDir, "cli.update.tmp")
+	tmpPath := clientUpdateTempPath(tmpDir)
 
 	filename := binaryFilename(projectName)
 	_, err = client.DownloadBinary(ctx, filename, tmpPath)

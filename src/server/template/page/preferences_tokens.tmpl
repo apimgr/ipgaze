@@ -1,4 +1,5 @@
 {{template "base" .}}
+{{define "tokens-required-indicator"}} <span aria-hidden="true">*</span><span class="visually-hidden">({{t .Lang "common.required"}})</span>{{end}}
 {{define "title"}}{{t .Lang "preferences.tokens_title"}} — {{.ProjectName}}{{end}}
 {{define "content"}}
 <div class="grid" data-token-page-layout>
@@ -26,8 +27,8 @@
   <form method="POST" action="{{path "/server/preferences/token/restore"}}">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <div class="form-group">
-      <label class="form-group-label" for="owner-primary-token">{{t .Lang "preferences.tokens_primary_label"}}</label>
-      <input class="input" id="owner-primary-token" name="token" type="password" autocomplete="off" required{{if .RestoreError}} aria-invalid="true" aria-describedby="owner-primary-token-error"{{end}}>
+      <label class="form-group-label" for="owner-primary-token">{{t .Lang "preferences.tokens_primary_label"}}{{template "tokens-required-indicator" .}}</label>
+      <input id="owner-primary-token" name="token" type="password" autocomplete="off" required{{if .RestoreError}} aria-invalid="true" aria-describedby="owner-primary-token-error" autofocus{{end}} aria-required="true" class="input">
     </div>
     <button class="btn btn-primary" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.tokens_restore_submit"}}</button>
   </form>
@@ -50,15 +51,16 @@
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <button class="btn btn-secondary" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.tokens_reveal"}}</button>
       </form>
-      <button class="btn btn-secondary" type="button" popovertarget="rotate-primary-confirm">{{t .Lang "preferences.tokens_rotate"}}</button>
-      <div id="rotate-primary-confirm" class="modal" popover>
+      <button class="btn btn-secondary" type="button" data-confirm-dialog="rotate-primary-confirm">{{t .Lang "preferences.tokens_rotate"}}</button>
+      <dialog id="rotate-primary-confirm" class="modal" aria-labelledby="rotate-primary-title">
+        <h2 id="rotate-primary-title">{{t .Lang "preferences.tokens_rotate"}}</h2>
         <p>{{t .Lang "preferences.tokens_rotate_confirm"}}</p>
         <form method="POST" action="{{path "/server/preferences/token/rotate"}}">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <button class="btn btn-danger" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.tokens_rotate_confirm"}}</button>
         </form>
-        <button class="btn btn-ghost" type="button" popovertarget="rotate-primary-confirm" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
-      </div>
+        <form method="dialog"><button class="btn btn-ghost" type="submit">{{t .Lang "common.cancel"}}</button></form>
+      </dialog>
     </div>
     {{end}}
   </section>
@@ -90,22 +92,23 @@
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <button class="btn btn-secondary" type="submit" data-loading-text="{{t $.Lang "common.loading"}}">{{t $.Lang "preferences.tokens_reveal"}}</button>
         </form>
-        <button class="btn btn-secondary" type="button" popovertarget="rotate-token-{{.ID}}">{{t $.Lang "preferences.tokens_rotate"}}</button>
-        <div id="rotate-token-{{.ID}}" class="modal" popover>
+        <button class="btn btn-secondary" type="button" data-confirm-dialog="rotate-token-{{.ID}}">{{t $.Lang "preferences.tokens_rotate"}}</button>
+        <dialog id="rotate-token-{{.ID}}" class="modal" aria-labelledby="rotate-token-title-{{.ID}}">
+          <h2 id="rotate-token-title-{{.ID}}">{{t $.Lang "preferences.tokens_rotate"}}</h2>
           <p>{{t $.Lang "preferences.tokens_rotate_confirm"}}</p>
           <form method="POST" action="{{path (printf "/server/preferences/tokens/%s/rotate" .ID)}}">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <button class="btn btn-danger" type="submit" data-loading-text="{{t $.Lang "common.loading"}}">{{t $.Lang "preferences.tokens_rotate_confirm"}}</button>
           </form>
-          <button class="btn btn-ghost" type="button" popovertarget="rotate-token-{{.ID}}" popovertargetaction="hide">{{t $.Lang "common.cancel"}}</button>
-        </div>
+          <form method="dialog"><button class="btn btn-ghost" type="submit">{{t $.Lang "common.cancel"}}</button></form>
+        </dialog>
         <details>
           <summary>{{t $.Lang "preferences.tokens_edit"}}</summary>
           <form method="POST" action="{{path (printf "/server/preferences/tokens/%s/update" .ID)}}">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <div class="form-group">
-              <label class="form-group-label" for="token-name-{{.ID}}">{{t $.Lang "preferences.tokens_name"}}</label>
-              <input class="input" id="token-name-{{.ID}}" name="name" value="{{.Name}}" required>
+              <label class="form-group-label" for="token-name-{{.ID}}">{{t $.Lang "preferences.tokens_name"}}{{template "tokens-required-indicator" $}}</label>
+              <input class="input" id="token-name-{{.ID}}" name="name" value="{{.Name}}" required aria-required="true">
             </div>
             <div class="form-group">
               <label class="form-group-label" for="token-expiry-{{.ID}}">{{t $.Lang "preferences.tokens_expiry"}}</label>
@@ -128,15 +131,16 @@
             <button class="btn btn-secondary" type="submit" data-loading-text="{{t $.Lang "common.loading"}}">{{t $.Lang "preferences.tokens_save"}}</button>
           </form>
         </details>
-        <button class="btn btn-danger" type="button" popovertarget="revoke-token-{{.ID}}">{{t $.Lang "preferences.tokens_revoke"}}</button>
-        <div id="revoke-token-{{.ID}}" class="modal" popover>
+        <button class="btn btn-danger" type="button" data-confirm-dialog="revoke-token-{{.ID}}">{{t $.Lang "preferences.tokens_revoke"}}</button>
+        <dialog id="revoke-token-{{.ID}}" class="modal" aria-labelledby="revoke-token-title-{{.ID}}">
+          <h2 id="revoke-token-title-{{.ID}}">{{t $.Lang "preferences.tokens_revoke"}}</h2>
           <p>{{t $.Lang "preferences.tokens_revoke_confirm"}}</p>
           <form method="POST" action="{{path (printf "/server/preferences/tokens/%s/revoke" .ID)}}">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <button class="btn btn-danger" type="submit" data-loading-text="{{t $.Lang "common.loading"}}">{{t $.Lang "preferences.tokens_revoke_confirm"}}</button>
           </form>
-          <button class="btn btn-ghost" type="button" popovertarget="revoke-token-{{.ID}}" popovertargetaction="hide">{{t $.Lang "common.cancel"}}</button>
-        </div>
+          <form method="dialog"><button class="btn btn-ghost" type="submit">{{t $.Lang "common.cancel"}}</button></form>
+        </dialog>
       </div>
     </li>
     {{end}}
@@ -154,9 +158,9 @@
     <form method="POST" action="{{path "/server/preferences/tokens"}}">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <div class="form-group">
-        <label class="form-group-label" for="linked-token-name">{{t .Lang "preferences.tokens_name"}}</label>
-        <input class="input" id="linked-token-name" name="name" required>
-        <p class="form-group-help">{{t .Lang "preferences.tokens_name_example"}}</p>
+        <label class="form-group-label" for="linked-token-name">{{t .Lang "preferences.tokens_name"}}{{template "tokens-required-indicator" .}}</label>
+        <input class="input" id="linked-token-name" name="name" required aria-required="true" aria-describedby="linked-token-name-help">
+        <p class="form-group-help" id="linked-token-name-help">{{t .Lang "preferences.tokens_name_example"}}</p>
       </div>
       <div class="form-group">
         <label class="form-group-label" for="linked-token-scope">{{t .Lang "preferences.tokens_scope"}}</label>
@@ -189,33 +193,35 @@
   <section class="section-card" id="this-browser" data-token-section="browser" aria-labelledby="this-browser-heading">
     <h2 id="this-browser-heading">{{t .Lang "preferences.tokens_this_browser"}}</h2>
     <p>{{tf .Lang "preferences.tokens_saved_browser" "resources" .ResourceLabelPlural}}</p>
-    <button class="btn btn-danger" type="button" popovertarget="forget-token-confirm">{{t .Lang "preferences.tokens_forget"}}</button>
-    <div id="forget-token-confirm" class="modal" popover>
+    <button class="btn btn-danger" type="button" data-confirm-dialog="forget-token-confirm">{{t .Lang "preferences.tokens_forget"}}</button>
+    <dialog id="forget-token-confirm" class="modal" aria-labelledby="forget-token-title">
+      <h2 id="forget-token-title">{{t .Lang "preferences.tokens_forget"}}</h2>
       <p>{{tf .Lang "preferences.tokens_saved_browser" "resources" .ResourceLabelPlural}}</p>
       <form method="POST" action="{{path "/server/preferences/token/forget"}}">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <button class="btn btn-danger" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.tokens_forget_confirm"}}</button>
       </form>
-      <button class="btn btn-ghost" type="button" popovertarget="forget-token-confirm" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
-    </div>
+      <form method="dialog"><button class="btn btn-ghost" type="submit">{{t .Lang "common.cancel"}}</button></form>
+    </dialog>
   </section>
   {{if .RevokeCountsAvailable}}
   <section class="section-card" id="revoke-primary-token" data-token-section="revoke" aria-labelledby="revoke-primary-heading">
     <h2 id="revoke-primary-heading">{{t .Lang "preferences.tokens_revoke_primary"}}</h2>
     <p>{{tf .Lang "preferences.tokens_revoke_primary_warning" "tokens" (printf "%d" .RevokeTokens) "resources" (printf "%d" .RevokeResources)}}</p>
     {{if .RevokeInvalid}}<p class="alert alert-error" id="revoke-primary-confirm-error" role="alert" aria-live="assertive">{{t .Lang "preferences.tokens_revoke_primary_invalid"}}</p>{{end}}
-    <button class="btn btn-danger" type="button" popovertarget="revoke-primary-confirm">{{t .Lang "preferences.tokens_revoke_primary_action"}}</button>
-    <div id="revoke-primary-confirm" class="modal" popover>
+    <button class="btn btn-danger" type="button" data-confirm-dialog="revoke-primary-confirm">{{t .Lang "preferences.tokens_revoke_primary_action"}}</button>
+    <dialog id="revoke-primary-confirm" class="modal" aria-labelledby="revoke-primary-title">
+      <h2 id="revoke-primary-title">{{t .Lang "preferences.tokens_revoke_primary"}}</h2>
       <form method="POST" action="{{path "/server/preferences/token/revoke"}}">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <div class="form-group">
-          <label class="form-group-label" for="revoke-primary-confirm-input">{{tf .Lang "preferences.tokens_revoke_primary_confirm" "last4" .RevokeLast4}}</label>
-          <input class="input" id="revoke-primary-confirm-input" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required{{if $.RevokeInvalid}} aria-invalid="true" aria-describedby="revoke-primary-confirm-error"{{end}}>
+          <label class="form-group-label" for="revoke-primary-confirm-input">{{tf .Lang "preferences.tokens_revoke_primary_confirm" "last4" .RevokeLast4}}{{template "tokens-required-indicator" $}}</label>
+          <input id="revoke-primary-confirm-input" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required{{if $.RevokeInvalid}} aria-invalid="true" aria-describedby="revoke-primary-confirm-error" autofocus{{end}} aria-required="true" class="input">
         </div>
         <button class="btn btn-danger" type="submit" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.tokens_revoke_primary_action"}}</button>
       </form>
-      <button class="btn btn-ghost" type="button" popovertarget="revoke-primary-confirm" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
-    </div>
+      <form method="dialog"><button class="btn btn-ghost" type="submit">{{t .Lang "common.cancel"}}</button></form>
+    </dialog>
   </section>
   {{end}}
 {{end}}

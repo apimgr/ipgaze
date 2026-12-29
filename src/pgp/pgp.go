@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/ProtonMail/go-crypto/openpgp"
@@ -45,7 +46,6 @@ func newConfig() *packet.Config {
 		DefaultHash:     crypto.SHA512,
 		Algorithm:       packet.PubKeyAlgoEd25519,
 		Curve:           packet.Curve25519,
-		V6Keys:          true,
 		KeyLifetimeSecs: uint32(KeyLifetime / time.Second),
 		SigLifetimeSecs: uint32(KeyLifetime / time.Second),
 		Time:            time.Now,
@@ -96,7 +96,7 @@ func Rotate(appName, securityContact string, old *openpgp.Entity) (*Keypair, err
 // finalize serializes the public and private armored representations and
 // extracts the fingerprint from a freshly generated entity.
 func finalize(entity *openpgp.Entity, cfg *packet.Config) (*Keypair, error) {
-	fingerprint := hex.EncodeToString(entity.PrimaryKey.Fingerprint)
+	fingerprint := Fingerprint(entity)
 
 	pubArmor, err := armorSerialize(entity.Serialize, openpgp.PublicKeyType)
 	if err != nil {
@@ -157,7 +157,53 @@ func ParsePrivate(armored string) (*openpgp.Entity, error) {
 
 // Fingerprint returns the hex-encoded fingerprint of entity's primary key.
 func Fingerprint(entity *openpgp.Entity) string {
-	return hex.EncodeToString(entity.PrimaryKey.Fingerprint)
+	return strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint))
+}
+
+// FingerprintPublic parses an armored public key and returns its primary
+// fingerprint.
+func FingerprintPublic(armored string) (string, error) {
+	entities, err := openpgp.ReadArmoredKeyRing(bytes.NewReader([]byte(armored)))
+	if err != nil {
+		return "", fmt.Errorf("pgp: parse public key: %w", err)
+	}
+	if len(entities) != 1 {
+		return "", fmt.Errorf("pgp: public key ring contains %d entities, want 1", len(entities))
+	}
+	return Fingerprint(entities[0]), nil
+}
+
+// ReencryptMessage decrypts a stored message with the previous private key
+// and encrypts it to the replacement public key.
+func ReencryptMessage(ciphertext []byte, oldPrivate *openpgp.Entity, newPublicArmor string) ([]byte, error) {
+	if oldPrivate == nil || len(ciphertext) == 0 {
+		return nil, fmt.Errorf("pgp: invalid message re-encryption input")
+	}
+	plain, err := DecryptMessage(ciphertext, oldPrivate)
+	if err != nil {
+		return nil, err
+	}
+	return EncryptFor(newPublicArmor, plain)
+}
+
+// DecryptMessage reads the plaintext from an armored encrypted message.
+func DecryptMessage(ciphertext []byte, private *openpgp.Entity) ([]byte, error) {
+	if private == nil || len(ciphertext) == 0 {
+		return nil, fmt.Errorf("pgp: invalid message decryption input")
+	}
+	block, err := armor.Decode(bytes.NewReader(ciphertext))
+	if err != nil || block.Type != "PGP MESSAGE" {
+		return nil, fmt.Errorf("pgp: decode encrypted report")
+	}
+	message, err := openpgp.ReadMessage(block.Body, openpgp.EntityList{private}, nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("pgp: decrypt report")
+	}
+	plain, err := io.ReadAll(message.UnverifiedBody)
+	if err != nil {
+		return nil, fmt.Errorf("pgp: read decrypted report")
+	}
+	return plain, nil
 }
 
 // ArmorPublic serializes entity's public key portion as ASCII armor. Used

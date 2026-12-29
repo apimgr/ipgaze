@@ -7,8 +7,9 @@ pipeline {
 
     triggers {
         // Devel build at 3am UTC (matches GitHub Actions devel.yml) and
-        // daily devel image rebuild at 4am UTC (matches docker.yml build-devel job)
-        cron('0 3 * * *\n0 4 * * *')
+        // daily devel image rebuild at 4am UTC (matches docker.yml build-devel job).
+        // Database compatibility also has a quarterly 5am UTC schedule.
+        cron('TZ=UTC\n0 3 * * *\n0 4 * * *\n0 5 1 */3 *')
     }
 
     environment {
@@ -90,7 +91,7 @@ pipeline {
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-api-snapshots-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        -v ${WORKSPACE}:/app:ro \
                         -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -115,7 +116,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -136,7 +137,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -158,7 +159,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -179,7 +180,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -201,7 +202,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -222,7 +223,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -244,7 +245,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -265,7 +266,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -295,7 +296,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -317,7 +318,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -339,7 +340,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -361,7 +362,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -383,7 +384,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -405,7 +406,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -427,7 +428,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -448,7 +449,7 @@ pipeline {
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -472,7 +473,7 @@ pipeline {
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-lint-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        -v ${WORKSPACE}:/app:ro \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -w /app \
@@ -513,7 +514,7 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm \
-                                -v ${WORKSPACE}:/app \
+                                -v ${WORKSPACE}:/app:ro \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
@@ -546,7 +547,19 @@ pipeline {
                     steps {
                         sh '''
                             set -eu
-                            if grep -nE 'docker[.]image[(][^)]*:[^)]*[)]|docker run .* (trufflesecurity/trufflehog|aquasec/trivy):' Jenkinsfile; then
+                            docker_commands=$(awk '
+                                {
+                                    command = command $0
+                                    if (sub(/\\[[:space:]]*$/, "", command)) {
+                                        command = command " "
+                                        next
+                                    }
+                                    print command
+                                    command = ""
+                                }
+                                END { if (command != "") print command }
+                            ' Jenkinsfile)
+                            if printf '%s\n' "$docker_commands" | grep -nE 'docker[.]image[(][^)]*:[^)]*[)]|docker run .* (trufflesecurity/trufflehog|aquasec/trivy):'; then
                                 echo "ERROR: Jenkins security scanner images must be pinned by digest"
                                 exit 1
                             fi
@@ -578,12 +591,13 @@ pipeline {
                     trap cleanup EXIT
                     docker run --rm \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        -v ${WORKSPACE}:/app:ro \
                         -v "$TMP_ROOT:/cov" \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -e GOMODCACHE=/usr/local/share/go/pkg/mod \
                         -e GOCACHE=/usr/local/share/go/cache \
+                        -e TMPDIR=/cov \
                         -w /app \
                         -e CGO_ENABLED=0 \
                         -e GOFLAGS=-buildvcs=false \
@@ -598,13 +612,31 @@ pipeline {
             }
         }
 
+        stage('Database Compatibility') {
+            when {
+                allOf {
+                    triggeredBy 'TimerTrigger'
+                    expression {
+                        Calendar now = Calendar.getInstance(java.util.TimeZone.getTimeZone('UTC'))
+                        return [0, 3, 6, 9].contains(now.get(Calendar.MONTH)) &&
+                            now.get(Calendar.DAY_OF_MONTH) == 1 &&
+                            now.get(Calendar.HOUR_OF_DAY) == 5
+                    }
+                }
+            }
+            agent { label 'amd64' }
+            steps {
+                sh './tests/database_compatibility.sh'
+            }
+        }
+
         stage('License Check') {
             agent { label 'amd64' }
             steps {
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-licenses-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        -v ${WORKSPACE}:/app:ro \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -w /app \
@@ -667,7 +699,7 @@ pipeline {
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        -v ${WORKSPACE}:/app:ro \
                         -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -706,7 +738,7 @@ pipeline {
             }
         }
 
-        // Beta Release - matches beta.yml (immutable timestamp tag only)
+        // Beta Release - matches beta.yml (timestamp or semantic-version beta tag)
         stage('Release: Beta') {
             agent { label 'amd64' }
             when {
@@ -733,7 +765,7 @@ pipeline {
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        -v ${WORKSPACE}:/app:ro \
                         -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -793,7 +825,7 @@ pipeline {
                 sh '''
                     docker run --rm \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
-                        -v ${WORKSPACE}:/app \
+                        -v ${WORKSPACE}:/app:ro \
                         -v "${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR}" \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -875,7 +907,7 @@ pipeline {
                             --label "org.opencontainers.image.title=${PROJECT_NAME}" \
                             --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --label "org.opencontainers.image.description=${PROJECT_NAME} - standard image (alpine)" \
-                            --label "org.opencontainers.image.licenses=MIT" \
+                            --label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
                             --label "org.opencontainers.image.version=${VERSION}" \
                             --label "org.opencontainers.image.created=${BUILD_DATE}" \
                             --label "org.opencontainers.image.revision=${COMMIT_ID}" \
@@ -887,7 +919,7 @@ pipeline {
                             --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - standard image (alpine)" \
-                            --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+                            --annotation "manifest:org.opencontainers.image.licenses=GPL-3.0-or-later" \
                             --annotation "manifest:org.opencontainers.image.version=${VERSION}" \
                             --annotation "manifest:org.opencontainers.image.created=${BUILD_DATE}" \
                             --annotation "manifest:org.opencontainers.image.revision=${COMMIT_ID}" \
@@ -934,7 +966,7 @@ pipeline {
                             --label "org.opencontainers.image.title=${PROJECT_NAME}" \
                             --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --label "org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
-                            --label "org.opencontainers.image.licenses=MIT" \
+                            --label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
                             --label "org.opencontainers.image.created=${BUILD_DATE}" \
                             --label "org.opencontainers.image.revision=${COMMIT_ID}" \
                             --label "org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
@@ -945,7 +977,7 @@ pipeline {
                             --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
                             --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
-                            --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+                            --annotation "manifest:org.opencontainers.image.licenses=GPL-3.0-or-later" \
                             --annotation "manifest:org.opencontainers.image.created=${BUILD_DATE}" \
                             --annotation "manifest:org.opencontainers.image.revision=${COMMIT_ID}" \
                             --annotation "manifest:org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \

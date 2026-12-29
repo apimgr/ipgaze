@@ -82,24 +82,52 @@ EOF
 # on failure and on interrupt, so nothing is ever left behind.
 __cleanup() {
   local status=$?
+  local cleanup_status=0
+  local container
   set +e
-  docker stop --time 10 "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1 || true
-  docker rm -v "$IPGAZE_E2E_BUILD_CONTAINER" >/dev/null 2>&1 || true
-  docker stop --time 10 "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1 || true
-  docker rm -v "$IPGAZE_E2E_TEST_CONTAINER" >/dev/null 2>&1 || true
-  if docker inspect "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1; then
+  if command -v docker >/dev/null 2>&1; then
+    for container in "$IPGAZE_E2E_BUILD_CONTAINER" "$IPGAZE_E2E_TEST_CONTAINER"; do
+      if docker container inspect "$container" >/dev/null 2>&1; then
+        docker stop --time 10 "$container" >/dev/null 2>&1 || {
+          printf 'ERROR: failed to stop E2E container %s\n' "$container" >&2
+          cleanup_status=1
+        }
+        docker rm -v "$container" >/dev/null 2>&1 || {
+          printf 'ERROR: failed to remove E2E container %s\n' "$container" >&2
+          cleanup_status=1
+        }
+      fi
+    done
+  fi
+  if command -v docker >/dev/null 2>&1 && docker inspect "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1; then
     if [ -n "$IPGAZE_E2E_ARTIFACTS" ]; then
-      docker logs "$IPGAZE_E2E_BROWSER_CONTAINER" >"${IPGAZE_E2E_ARTIFACTS}/chromium.log" 2>&1
+      docker logs "$IPGAZE_E2E_BROWSER_CONTAINER" >"${IPGAZE_E2E_ARTIFACTS}/chromium.log" 2>&1 || {
+        printf 'ERROR: failed to capture Chromium sidecar logs\n' >&2
+        cleanup_status=1
+      }
     fi
-    docker stop --time 10 "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || true
-    docker rm -v "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || true
+    docker stop --time 10 "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to stop Chromium sidecar %s\n' "$IPGAZE_E2E_BROWSER_CONTAINER" >&2
+      cleanup_status=1
+    }
+    docker rm -v "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to remove Chromium sidecar %s\n' "$IPGAZE_E2E_BROWSER_CONTAINER" >&2
+      cleanup_status=1
+    }
     __log "Removed Chromium sidecar ${IPGAZE_E2E_BROWSER_CONTAINER}"
   fi
   if [ -n "$IPGAZE_E2E_ARTIFACTS" ] && [ -d "$IPGAZE_E2E_ARTIFACTS" ] && [ ! -L "$IPGAZE_E2E_ARTIFACTS" ]; then
     case "$IPGAZE_E2E_ARTIFACTS" in
-      "$IPGAZE_E2E_PROJECT_TMP/runs/${IPGAZE_E2E_INTERNAL}-"*) rm -r -- "$IPGAZE_E2E_ARTIFACTS" ;;
+      "$IPGAZE_E2E_PROJECT_TMP/runs/${IPGAZE_E2E_INTERNAL}-"*)
+        rm -r -- "$IPGAZE_E2E_ARTIFACTS" || cleanup_status=1
+        ;;
+      *)
+        printf 'ERROR: refusing to clean unexpected E2E test path %s\n' "$IPGAZE_E2E_ARTIFACTS" >&2
+        cleanup_status=1
+        ;;
     esac
   fi
+  if [ "$status" -eq 0 ] && [ "$cleanup_status" -ne 0 ]; then status=$cleanup_status; fi
   exit "$status"
 }
 
@@ -128,7 +156,7 @@ __build() {
   timeout -k 30 "$IPGAZE_E2E_CONTAINER_TIMEOUT" docker run --rm --no-healthcheck \
     --name "$IPGAZE_E2E_BUILD_CONTAINER" \
     --memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
-    -v "${IPGAZE_E2E_ROOT}:/app" \
+    -v "${IPGAZE_E2E_ROOT}:/app:ro" \
     -v "${IPGAZE_E2E_BINARY_DIR}:/e2e-binary" \
     -v "${IPGAZE_E2E_GO_CACHE}:/usr/local/share/go/pkg/mod" \
     -v "${IPGAZE_E2E_GO_BUILD}:/usr/local/share/go/cache" \
@@ -198,7 +226,7 @@ __run_tests() {
     --name "$IPGAZE_E2E_TEST_CONTAINER" \
     --memory="$IPGAZE_E2E_MEMORY" --cpus="$IPGAZE_E2E_CPUS" --cpu-shares="$IPGAZE_E2E_CPU_SHARES" \
     --network "container:${IPGAZE_E2E_BROWSER_CONTAINER}" \
-    -v "${IPGAZE_E2E_ROOT}:/app" \
+    -v "${IPGAZE_E2E_ROOT}:/app:ro" \
     -v "${IPGAZE_E2E_BINARY_DIR}:/e2e-binary:ro" \
     -v "${IPGAZE_E2E_GO_CACHE}:/usr/local/share/go/pkg/mod" \
     -v "${IPGAZE_E2E_GO_BUILD}:/usr/local/share/go/cache" \
@@ -214,6 +242,7 @@ __run_tests() {
     -e "IPGAZE_E2E_BROWSER=http://127.0.0.1:9222" \
     -e IPGAZE_E2E_TMPDIR=/e2e-tmp \
     -e PROJECT_TMP_DIR=/e2e-tmp \
+    -e TMPDIR=/e2e-tmp \
     casjaysdev/go:latest \
     sh -c 'umask 077; exec "$@"' sh "${args[@]}"
 }

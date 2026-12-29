@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/apimgr/ipgaze/src/netutil"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	"github.com/apimgr/ipgaze/src/server/model"
 )
 
@@ -26,23 +26,6 @@ func (s *Server) compatibilityRouteMiddleware(next http.Handler) http.Handler {
 		}
 		s.serveCompatibility(w, r, profile, path)
 	})
-}
-
-func compatibilityPath(method, path string) bool {
-	if strings.HasPrefix(path, "/compat/") {
-		return true
-	}
-	if method != http.MethodGet && method != http.MethodHead {
-		return false
-	}
-	path = strings.TrimSuffix(path, "/")
-	switch path {
-	case "/json", "/ip", "/ip.txt", "/country", "/country.txt", "/country-iso", "/country-iso.txt",
-		"/city", "/city.txt", "/coordinates", "/coordinates.txt", "/asn", "/asn.txt", "/asn-org", "/asn-org.txt":
-		return true
-	}
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	return len(parts) > 0 && net.ParseIP(strings.Trim(parts[0], "[]")) != nil
 }
 
 func (s *Server) compatibilityRequest(r *http.Request) (string, string, bool) {
@@ -198,11 +181,12 @@ func (s *Server) serveIPifyCompatibility(w http.ResponseWriter, r *http.Request,
 		s.writeCompatibilityError(w, "ipify", http.StatusNotFound, "Not found")
 		return
 	}
-	if format := r.URL.Query().Get("format"); format != "" && format != "json" {
+	format := strings.TrimSpace(r.URL.Query().Get("format"))
+	if format != "" && format != "json" {
 		s.writeCompatibilityError(w, "ipify", http.StatusBadRequest, "Unsupported format")
 		return
 	}
-	if r.URL.Query().Get("format") == "json" {
+	if format == "json" {
 		writeCompatibilityJSON(w, struct {
 			IP string `json:"ip"`
 		}{IP: response.IP.String()})
@@ -218,16 +202,21 @@ func writeCompatibilityText(w http.ResponseWriter, value string) {
 
 func writeCompatibilityJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if err := json.NewEncoder(w).Encode(value); err != nil {
+	encoded, err := publicjson.Marshal(value, false)
+	if err != nil {
 		return
 	}
+	_, _ = w.Write(encoded)
 }
 
 func (s *Server) writeCompatibilityError(w http.ResponseWriter, profile string, status int, message string) {
 	if profile == "ipinfo.io" {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+		encoded, err := publicjson.Marshal(map[string]string{"error": message}, false)
+		if err == nil {
+			_, _ = w.Write(encoded)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")

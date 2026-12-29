@@ -97,9 +97,6 @@
       "warning_toast": "Warning toast",
       "error_toast": "Error toast",
       "dialogs_heading": "Modal and popover",
-      "open_popover": "Open popover",
-      "popover": "Popover",
-      "popover_description": "Popover surface and backdrop state.",
       "open_dialog": "Open dialog",
       "dialog_description": "Open modal surface with keyboard-focusable content.",
       "table_heading": "Table states",
@@ -307,6 +304,7 @@
     "local": "Local",
     "remote": "Remote",
     "check": {
+      "public_ip": "🌐 Public IP lookup",
       "unknown": "Check: {key}"
     },
     "check_kind": {
@@ -352,6 +350,10 @@
     "report_received_body": "We received your report. Your tracking ID is {tracking_id}.",
     "report_received_ack_body": "We received your report. Your tracking ID is {tracking_id}. A confirmation email is on its way.",
     "submit_error": "We could not submit the form. Check the required fields and captcha, then try again.",
+    "wait_submit": "Please wait a moment and submit again",
+    "send_failed": "Your message could not be sent",
+    "confirm_details": "Please read the details and confirm",
+    "same_site": "Please submit the form from this site",
     "tracking_id": "Tracking ID",
     "security_report_intro": "Submit a security report about the official IPGaze service. Please do not include credentials or data belonging to other people.",
     "captcha": "Captcha",
@@ -630,6 +632,8 @@
     "features": "Features",
     "version": "Version",
     "links": "Links",
+    "website": "Website",
+    "repository": "Repository",
     "heading": "About ipgaze",
     "intro": "ipgaze is a fast, private IP address lookup service. It returns your public IP address and geolocation information with no tracking.",
     "feature_ip_support": "IPv4 and IPv6 support",
@@ -646,8 +650,7 @@
     "api_description_pre": "The API is available at",
     "api_description_post": "Full documentation is available at",
     "attribution_heading": "Attribution",
-    "dbip_attribution": "IP Geolocation by DB-IP",
-    "nro_attribution": "Country and ASN data licensed CC BY 4.0 by the Number Resource Organization (NRO)."
+    "dbip_attribution": "IP Geolocation by DB-IP"
   },
   "preferences": {
     "title": "Preferences",
@@ -776,7 +779,7 @@
     "offline_page_message": "This page could not be loaded and no cached copy is available. Check your connection and try again.",
     "unavailable_title": "Site unavailable",
     "unavailable_heading": "This page could not be loaded",
-    "unavailable_message": "The site did not respond. It may be restarting; this page tries again automatically.",
+    "unavailable_message": "The site did not respond. It may be restarting; use the link below to retry.",
     "offline_try_again": "Try again",
     "update_available": "A new version is available.",
     "update_later": "Later",
@@ -807,6 +810,8 @@
     "rate_limited": "Too many requests",
     "server_error": "Internal server error",
     "maintenance_mode": "Service unavailable",
+    "request_too_large": "Request body exceeds the maximum allowed size",
+    "not_acceptable": "No representation matches the Accept header",
     "request_id_label": "Request ID",
     "details": "Error details",
     "map_tile_unavailable": "Map tile unavailable"
@@ -883,8 +888,7 @@
   "app": {
     "name": "IPGaze",
     "tagline": "IP Address Lookup Service",
-    "description": "Fast, accurate IP geolocation and network information",
-    "cache_resized": "Cache capacity updated"
+    "description": "Fast, accurate IP geolocation and network information"
   },
   "ip": {
     "your": "Your IP Address",
@@ -993,6 +997,7 @@
     "email_test_usage": "Usage: ipgaze --maintenance email test [--to ADDRESS] [--dry-run]",
     "email_auth_required": "Authorization required: run as root/administrator, or provide a valid operator token.",
     "email_smtp_required": "Email features require SMTP configuration",
+    "email_smtp_detected": "SMTP auto-detected at {host}:{port}",
     "email_sending": "Sending to {recipient} using template test: {subject}",
     "email_sent": "Test email sent.",
     "email_invalid_recipient": "Invalid recipient address",
@@ -1052,6 +1057,20 @@
     "update_unknown_command": "Unknown update command: {command}",
     "update_available_commands": "Available commands: check, yes, branch",
     "service_help": "Service management commands:\n\nstart - Start the service\nstop - Stop the service\nrestart - Restart the service\nreload - Reload configuration without restart\n\n--install - Install, enable, and start service\n--disable - Stop and disable service (keeps data)\n--uninstall - Stop, disable, and remove everything (keeps binary)\n\nCurrent status:",
+    "service_uninstall_confirm": "This will delete all data, configs, and the system user. Continue? [y/N] ",
+    "service_operation_aborted": "Aborted.",
+    "service_user_installed": "User service installed and started: {path}",
+    "service_user_uninstalled": "User service uninstalled. Binary and user data removed.",
+    "service_user_launch_agent_installed": "User LaunchAgent installed and started: {path}",
+    "service_user_launch_agent_uninstalled": "User LaunchAgent uninstalled. Binary and user data removed.",
+    "service_installed": "Service installed and started: {path}",
+    "service_binary_installed": "Binary installed at: {path}",
+    "service_uninstalled_delete_binary": "Service uninstalled. Delete the binary manually with {command} {path}",
+    "service_windows_installed": "Windows service {name} installed and started.",
+    "service_delete_warning": "Warning: failed to remove {path}: {error}",
+    "service_error_detail": "See the application log for technical details.",
+    "windows_daemon_warning": "Warning: --daemon is not supported on Windows",
+    "windows_service_hint": "Use --service --install for Windows Service (it also enables and starts it)",
     "exit_codes_heading": "Exit Codes (0 success, 1 error, 2 usage):",
     "exit_code_invalid_input": "invalid input data",
     "exit_code_input_not_found": "input not found",
@@ -1274,6 +1293,7 @@
     "boolean_true": "true",
     "boolean_false": "false",
     "email_template_validation_failed": "Email template validation failed: {error}",
+    "email_template_warning": "Warning: email template {name}: {warning}",
     "i2p_provider_missing": "No I2P provider found; cannot {action} the address.",
     "banner_running_as_label": "running as",
     "banner_shown_once": "shown once"
@@ -1486,6 +1506,7 @@
     "update_flag": "Update command (check, yes)",
     "usage_line": "Usage: {binary} [options] [ip | port-check PORT]",
     "description": "Query IP address and network information, or check TCP port reachability, from an ipgaze server.",
+    "screen_reader_help": "Screen-reader access: use the CLI commands and options; the TUI and desktop GUI are not screen-reader paths.",
     "options_header": "Options:",
     "formats_header": "Formats: {formats}",
     "fields_header": "Fields: {fields}",
@@ -1509,6 +1530,7 @@
     "example_update_install": "Download and install the update",
     "err_config_path": "Cannot resolve the configuration path: {error}",
     "warn_create_config": "Warning: cannot create the configuration file: {error}",
+    "warn_invalid_output_emoji": "Warning: IPGAZE_OUTPUT_EMOJI is invalid; using the cli.yml preference.",
     "err_invalid_output": "Invalid output format \"{format}\". Valid formats: {formats}",
     "err_no_server": "No server configured. Use --server URL or set server.primary in the configuration file.",
     "version_server_label": "Server",
@@ -1597,6 +1619,14 @@
     "token_label": "API Token (optional)",
     "token_placeholder": "leave empty for anonymous access",
     "save_option": "Save to config (recommended)",
+    "default_option": "Set as default server",
+    "inline_server_prompt": "Server URL: ",
+    "inline_token_prompt": "API Token (optional): ",
+    "inline_save_prompt": "Save to configuration [Y/n]: ",
+    "inline_default_prompt": "Set as default server [y/N]: ",
+    "inline_testing": "Testing server connection…",
+    "inline_retry_prompt": "Try another server URL? [Y/n]: ",
+    "inline_invalid_answer": "Enter y or n.",
     "test_connection": "Test Connection",
     "testing": "Testing connection to {server}…",
     "connected": "Connected to {server} (version {version})",
@@ -2208,6 +2238,18 @@
     }
   },
   "graphql": {
+    "scalars": {
+      "int64": {
+        "description": "Signed 64-bit integer serialized as a JSON number"
+      },
+      "uint64": {
+        "description": "Unsigned 64-bit integer serialized as a JSON number"
+      }
+    },
+    "generated": {
+      "field_description": "Field {field} in this API response.",
+      "type_description": "API response type {type}."
+    },
     "args": {
       "checkPort": {
         "port": "Port number to check (1-65535)"
@@ -2433,6 +2475,11 @@
     "setup_close_hint": "Close the setup window after the connection succeeds.",
     "save_enabled": "Save configuration",
     "save_disabled": "Do not save configuration",
+    "default_enabled": "[x] Set as default server",
+    "default_disabled": "[ ] Set as default server",
+    "autostart_enabled": "[x] Start automatically on login",
+    "autostart_disabled": "[ ] Start automatically on login",
+    "autostart_warning": "Could not update automatic login startup: {error}",
     "setup_intro": "No server is configured. Enter a server URL to continue.",
     "invalid_server": "Could not open the graphical interface: {error}",
     "err_launch": "GUI mode is unavailable. Build with GUI support and run in a local graphical session.",

@@ -12,6 +12,9 @@ import (
 // validPathSegment matches lowercase alphanumeric, hyphens, underscores
 var validPathSegment = regexp.MustCompile(`^[a-z0-9_-]+$`)
 
+// validFileSegment preserves case and punctuation used by public file names.
+var validFileSegment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
 var (
 	// ErrPathTraversal indicates an attempted path traversal attack
 	ErrPathTraversal = errors.New("path traversal detected")
@@ -269,10 +272,33 @@ func SafePathSimple(input string) (string, error) {
 	return normalizePath(input), nil
 }
 
+// SafeResourcePath validates a relative file or resource path without changing its case.
+func SafeResourcePath(input string) (string, error) {
+	if len(input) > 2048 || strings.Contains(input, "\\") {
+		return "", ErrPathTraversal
+	}
+
+	var segments []string
+	for _, segment := range strings.Split(strings.Trim(input, "/"), "/") {
+		if segment == "" {
+			continue
+		}
+		if len(segment) > 255 || !validFileSegment.MatchString(segment) {
+			return "", ErrInvalidPath
+		}
+		segments = append(segments, segment)
+	}
+	if len(segments) == 0 {
+		return "", ErrInvalidPath
+	}
+
+	return strings.Join(segments, "/"), nil
+}
+
 // SafeFilePath ensures path stays within base directory
 func SafeFilePath(baseDir, userPath string) (string, error) {
-	// Normalize user input
-	safe, err := SafePathSimple(userPath)
+	// Validate the user-supplied file or resource path, preserving dots and case.
+	safe, err := SafeResourcePath(userPath)
 	if err != nil {
 		return "", err
 	}

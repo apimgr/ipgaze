@@ -31,6 +31,7 @@ import (
 	"github.com/apimgr/ipgaze/src/blocklist"
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	versionutil "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
 	dbstore "github.com/apimgr/ipgaze/src/db"
@@ -55,6 +56,8 @@ import (
 const (
 	jsonMediaType = "application/json"
 	textMediaType = "text/plain"
+	ipBlockedAlertTTL = 10 * time.Minute
+	ipBlockedAlertCapacity = 10000
 )
 
 var cliMinVersionWarnings sync.Map
@@ -155,6 +158,9 @@ type Server struct {
 	rateLimiter          *RateLimiter
 	abuseAlertHandler    func(string)
 	apiAbuseAlertHandler func()
+	ipBlockedAlertHandler func(string)
+	ipBlockedAlertMu      sync.Mutex
+	ipBlockedAlerts       map[string]time.Time
 	allowlistLookup      *AllowlistLookup
 	blocklistLookup      *blocklist.Lookup
 	threatLookup         *threat.Lookup
@@ -397,7 +403,12 @@ func (s *Server) PublicIPv6() string {
 // RefreshPublicIP fetches the server's external public IP and caches it.
 // Used as the task body for the public_ip_refresh scheduler task (AI.md PART 18).
 func (s *Server) RefreshPublicIP() error {
-	ipv4, ipv6, err := netutil.FetchPublicIPs()
+	return s.RefreshPublicIPContext(context.Background())
+}
+
+// RefreshPublicIPContext fetches external addresses while honoring the caller's deadline.
+func (s *Server) RefreshPublicIPContext(ctx context.Context) error {
+	ipv4, ipv6, err := netutil.FetchPublicIPsContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -664,6 +675,51 @@ func (s *Server) SetAPIAbuseAlertHandler(handler func()) {
 	s.apiAbuseAlertHandler = handler
 }
 
+// SetIPBlockedAlertHandler attaches the optional notification for configured
+// IP block decisions. Repeats are suppressed for 10 minutes per IP.
+func (s *Server) SetIPBlockedAlertHandler(handler func(string)) {
+	s.ipBlockedAlertHandler = handler
+}
+
+func (s *Server) notifyConfiguredIPBlocked(ip, reason, duration string) {
+	if s == nil || ip == "" {
+		return
+	}
+	s.ipBlockedAlertMu.Lock()
+	if s.ipBlockedAlerts == nil {
+		s.ipBlockedAlerts = make(map[string]time.Time)
+	}
+	now := time.Now()
+	if seenAt, seen := s.ipBlockedAlerts[ip]; seen {
+		if now.Sub(seenAt) < ipBlockedAlertTTL {
+			s.ipBlockedAlertMu.Unlock()
+			return
+		}
+		delete(s.ipBlockedAlerts, ip)
+	}
+	if len(s.ipBlockedAlerts) >= ipBlockedAlertCapacity {
+		for blockedIP, seenAt := range s.ipBlockedAlerts {
+			if now.Sub(seenAt) >= ipBlockedAlertTTL {
+				delete(s.ipBlockedAlerts, blockedIP)
+			}
+		}
+	}
+	if len(s.ipBlockedAlerts) >= ipBlockedAlertCapacity {
+		s.ipBlockedAlertMu.Unlock()
+		return
+	}
+	s.ipBlockedAlerts[ip] = now
+	s.ipBlockedAlertMu.Unlock()
+	if s.logManager != nil {
+		s.logManager.WriteAnonymousAuditEvent("security.ip_blocked", "security", "warn", "blocked", ip, map[string]any{
+			"reason": reason, "duration": duration,
+		})
+	}
+	if s.ipBlockedAlertHandler != nil {
+		s.ipBlockedAlertHandler(ip)
+	}
+}
+
 func (s *Server) setRateLimitIdentitySecret(rl *RateLimiter) {
 	if s == nil || rl == nil || s.database() == nil {
 		return
@@ -833,6 +889,13 @@ func (s *Server) LookupIP(ip net.IP) (model.IPLookupResponse, error) {
 	return s.ipService.Lookup(ip)
 }
 
+// InvalidateIPLookupCache drops derived lookup responses after GeoIP or threat data changes.
+func (s *Server) InvalidateIPLookupCache() {
+	if s.cache != nil {
+		s.cache.Clear()
+	}
+}
+
 // RequestIP extracts the caller's IP from r the same way REST handlers do.
 // allowOverride permits the "?ip=" query parameter override (used by /json,
 // GraphQL myIP); pass false to require the detected connection IP (used by
@@ -979,14 +1042,13 @@ func (s *Server) JSONHandler(w http.ResponseWriter, r *http.Request) *appError {
 	if err != nil {
 		return badRequest(err).WithMessage(i18n.T(r.Context(), "errors.bad_request")).AsJSON()
 	}
-	b, err := json.MarshalIndent(response, "", "  ")
+	b, err := publicjson.Marshal(response, false)
 	if err != nil {
 		return internalServerError(err).AsJSON()
 	}
 	w.Header().Set("Content-Type", jsonMediaType)
 	// Write errors are unrecoverable once headers are sent; log is not actionable here.
-	w.Write(b)            //nolint:errcheck
-	w.Write([]byte("\n")) //nolint:errcheck
+	w.Write(b) //nolint:errcheck
 	return nil
 }
 
@@ -1051,7 +1113,7 @@ func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appErro
 	if err != nil {
 		return internalServerError(err)
 	}
-	jsonBytes, err := json.MarshalIndent(response, "", "  ")
+	jsonBytes, err := publicjson.Marshal(response, false)
 	if err != nil {
 		return internalServerError(err)
 	}
@@ -1151,15 +1213,14 @@ func (s *Server) IPLookupHandler(w http.ResponseWriter, r *http.Request) *appErr
 		return internalServerError(err).AsJSON()
 	}
 
-	b, err := json.MarshalIndent(response, "", "  ")
+	b, err := publicjson.Marshal(response, false)
 	if err != nil {
 		return internalServerError(err).AsJSON()
 	}
 
 	w.Header().Set("Content-Type", jsonMediaType)
 	// Write errors are unrecoverable once headers are sent; log is not actionable here.
-	w.Write(b)            //nolint:errcheck
-	w.Write([]byte("\n")) //nolint:errcheck
+	w.Write(b) //nolint:errcheck
 	return nil
 }
 
@@ -1251,14 +1312,13 @@ func writeAPIScalar(w http.ResponseWriter, r *http.Request, operationID, value s
 	if !ok || route.Primary == "" {
 		return internalServerError(fmt.Errorf("API route %s has no primary field", operationID)).AsJSON()
 	}
-	b, err := json.MarshalIndent(map[string]string{route.Primary: value}, "", "  ")
+	b, err := publicjson.Marshal(map[string]string{route.Primary: value}, false)
 	if err != nil {
 		return internalServerError(err).AsJSON()
 	}
 	w.Header().Set("Content-Type", jsonMediaType)
 	// Write errors are unrecoverable once headers are sent; log is not actionable here.
-	w.Write(b)            //nolint:errcheck
-	w.Write([]byte("\n")) //nolint:errcheck
+	w.Write(b) //nolint:errcheck
 	return nil
 }
 
@@ -1375,15 +1435,17 @@ func (s *Server) buildHandler() http.Handler {
 	// PART 9 backend guaranteed-response rule — the mirror of the service
 	// worker's guaranteed-Response rule).
 	r.Use(RecoverMiddleware(s.logManager))
+	r.Use(BuildStampMiddleware(s.AssetStamp()))
+	r.Use(RequestIDMiddleware)
+	r.Use(LoggingMiddleware(s.getTrust(), s.logManager, s.config != nil && s.config.IsDebug()))
+	r.Use(URLNormalizeMiddleware)
+	r.Use(PathSecurityMiddleware)
 	r.Use(StripI2PHeadersMiddleware)
 	// AI.md PART 11 classifies GET and HEAD together as the read endpoint class,
 	// and RFC 9110 requires every general-purpose server to answer HEAD wherever
 	// it answers GET. chi matches methods exactly, so without this a HEAD on a
 	// GET-only route returns 405 instead of the GET response's headers.
 	r.Use(chimiddleware.GetHead)
-	r.Use(URLNormalizeMiddleware)
-	r.Use(RequestIDMiddleware)
-	r.Use(PathSecurityMiddleware)
 	maxBody := int64(0)
 	if s.config != nil {
 		maxBody = parseByteSize(s.config.Limit.MaxBodySize)
@@ -1396,14 +1458,16 @@ func (s *Server) buildHandler() http.Handler {
 	r.Use(SecurityHeadersMiddleware(headerConfig, s.SSLEnabled, s.config != nil && s.config.IsDebug()))
 	r.Use(OnionLocationMiddleware(s.resolveOnionAddress))
 	r.Use(ClientIPMiddleware(s.getTrust()))
+	honorGPC := s.config != nil && s.config.Web.Headers.HonorSecGPC
 	honorDNT := s.config != nil && s.config.Web.Headers.HonorDNT
-	r.Use(PrivacySignalMiddleware(honorDNT, s.logManager, s.getTrust()))
+	r.Use(PrivacySignalMiddleware(honorGPC, honorDNT, s.logManager, s.getTrust()))
 	r.Use(AllowlistMiddleware(s.allowlistLookup))
 	limits := DefaultRateLimitConfig()
 	if s.rateLimiter != nil {
 		limits = s.rateLimiter.config
 	}
 	policy := AbusePolicyFromConfig(s.config, limits)
+	policy.onIPBlock = s.notifyConfiguredIPBlocked
 	if s.rateLimiter != nil {
 		policy.TokenIdentity = s.rateLimiter.tokenAbuseSubject
 	}
@@ -1412,7 +1476,7 @@ func (s *Server) buildHandler() http.Handler {
 		abuseBlockedCallback = s.abuseAlertHandler
 	}
 	r.Use(AbuseMiddleware(s.database(), policy, s.getTrust(), s.allowlistLookup, s.logManager, abuseBlockedCallback, s.apiAbuseAlertHandler))
-	r.Use(BlocklistMiddleware(s.blocklistLookup, s.logManager, maxBody))
+	r.Use(blocklistMiddleware(s.blocklistLookup, s.logManager, maxBody, s.notifyConfiguredIPBlocked))
 	if s.rateLimiter != nil {
 		r.Use(RateLimitMiddleware(s.rateLimiter))
 	}
@@ -1422,7 +1486,6 @@ func (s *Server) buildHandler() http.Handler {
 		unknownBehavior, torBehavior = s.config.GeoIP.UnknownBehavior, s.config.GeoIP.TorBehavior
 	}
 	r.Use(GeoIPMiddleware(s.gr, s.geoipDenyCountries, s.geoipAllowCountries, unknownBehavior, torBehavior, s.getTrust()))
-	r.Use(LoggingMiddleware(s.getTrust(), s.logManager, s.config != nil && s.config.IsDebug()))
 	r.Use(s.debugBodyLoggingMiddleware)
 	r.Use(s.metricsMiddleware)
 	r.Use(LangMiddleware)
@@ -1430,6 +1493,12 @@ func (s *Server) buildHandler() http.Handler {
 	csrfCfg := DefaultCSRFConfig()
 	if s.config != nil {
 		csrfCfg = csrfConfigFrom(s.config.Web.CSRF)
+		csrfCfg.SecFetchValidation = s.config.Web.Headers.SecFetchValidation
+	}
+	csrfCfg.FrameAncestorsNone = cspForbidsFraming(headerConfig.CSP, headerConfig.AppMode, s.config != nil && s.config.IsDebug())
+	csrfCfg.IsCompatibilityRequest = func(r *http.Request) bool {
+		_, _, ok := s.compatibilityRequest(r)
+		return ok
 	}
 	apiPrefix := "/api/" + s.apiVersion()
 	for i, exemptPath := range csrfCfg.ExemptPaths {
@@ -1451,6 +1520,7 @@ func (s *Server) buildHandler() http.Handler {
 	if s.config != nil {
 		r.Use(CompressionMiddleware(s.config.Server.Compression))
 	}
+	r.Use(PublicJSONSanitizationMiddleware(s.config != nil && s.config.IsDebug()))
 	r.Use(FormSubmissionGuard(s.logManager))
 	r.Use(s.compatibilityRouteMiddleware)
 
@@ -1481,6 +1551,9 @@ func (s *Server) buildHandler() http.Handler {
 		s.SpecialHandler.ContactFormDisabled = !s.config.Server.Pages.Contact.Enabled
 		s.SpecialHandler.AvailableLanguages = append([]string(nil), s.config.Server.I18n.AvailableLanguages...)
 		s.SpecialHandler.DefaultLanguage = s.config.Server.I18n.DefaultLanguage
+		s.SpecialHandler.BrandingTitle = s.config.Server.Branding.Title
+		s.SpecialHandler.BrandingTagline = s.config.Server.Branding.Tagline
+		s.SpecialHandler.BrandingDescription = s.config.Server.Branding.Description
 	}
 	// Wire the PGP keypair (AI.md PART 11 "GPG Keypair Management") into SpecialHandler
 	// so SecurityTxtHandler and PGPKeyHandler can serve it while the keypair exists.
@@ -1576,6 +1649,7 @@ func (s *Server) buildHandler() http.Handler {
 		s.HealthHandler.ProjectName = s.config.Server.Branding.Title
 		s.HealthHandler.ProjectTagline = s.config.Server.Branding.Tagline
 		s.HealthHandler.ProjectDescription = s.config.Server.Branding.Description
+		s.HealthHandler.ProjectDefaultLanguage = s.config.Server.I18n.DefaultLanguage
 		s.HealthHandler.DBType = s.config.Database.Driver
 		s.HealthHandler.DBLocality = "local"
 		switch s.config.Database.Driver {
@@ -2263,7 +2337,7 @@ func (s *Server) autodiscoverHandler() http.HandlerFunc {
 			}
 		}
 
-		data, err := json.MarshalIndent(resp, "", "  ")
+		data, err := publicjson.Marshal(resp, false)
 		if err != nil {
 			detectedLang := i18n.DetectLocale(r)
 			// AI.md 24407/24415: 500 is a theme-required error page.
@@ -2273,8 +2347,7 @@ func (s *Server) autodiscoverHandler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		// Write errors are unrecoverable once headers are sent; log is not actionable here.
-		w.Write(data)         //nolint:errcheck
-		w.Write([]byte("\n")) //nolint:errcheck
+		w.Write(data) //nolint:errcheck
 	}
 }
 
@@ -2403,12 +2476,16 @@ func (s *Server) authCheckHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			s.rateLimiter.RecordAuthFailure(clientIP, prefix)
 		}
-		smetrics.RecordAuthAttempt("api_token", "failure")
+		smetrics.RecordAuthAttempt("api_token", "failed")
 		s.recordAuthCheckOutcome("failure")
 		s.logManager.WriteAuthFailure(sanitizeLogValue(clientIP), sanitizeLogValue(r.URL.Path), "invalid_token")
 		s.auditRejectedCLIToken(r, rawToken)
 		padAuthResponse(start)
-		writeUnauthorized(w, r)
+		if strings.TrimSpace(auth) != "" {
+			writeTokenInvalid(w, r)
+		} else {
+			writeUnauthorized(w, r)
+		}
 		return
 	}
 
@@ -2458,7 +2535,7 @@ const maxReportBodyBytes = 16 << 10
 func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", i18n.T(r.Context(), "errors.method_not_allowed"))
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "errors.method_not_allowed", nil)
 			return
 		}
 		currentReportType := reportType
@@ -2468,7 +2545,7 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 		switch currentReportType {
 		case "csp", "nel", "default", "deprecation", "intervention", "crash", "error":
 		default:
-			handler.WriteAPIError(w, http.StatusNotFound, "NOT_FOUND", i18n.T(r.Context(), "errors.not_found"))
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusNotFound, "NOT_FOUND", "errors.not_found", nil)
 			return
 		}
 		clientIP := s.authClientIP(r)
@@ -2486,17 +2563,20 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		supportedMediaType := mediaType == "application/reports+json" || currentReportType == "csp" && mediaType == "application/csp-report" || currentReportType == "error" && mediaType == "application/json"
 		if err != nil || !supportedMediaType {
-			handler.WriteAPIError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Unsupported media type")
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "errors.unsupported_media_type", nil)
 			return
 		}
 
-		// Read a bounded prefix of the body, then drain and close so the
-		// connection can be reused regardless of how large the report was.
+		// Read at most one byte beyond the report limit so oversized bodies can
+		// be discarded without consuming an unbounded amount of request data.
 		var body []byte
 		if r.Body != nil {
-			body, _ = io.ReadAll(io.LimitReader(r.Body, maxReportBodyBytes))
-			_, _ = io.Copy(io.Discard, r.Body)
+			body, _ = io.ReadAll(io.LimitReader(r.Body, maxReportBodyBytes+1))
 			_ = r.Body.Close()
+			if int64(len(body)) > maxReportBodyBytes {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		valid, reports := decodeBrowserReports(body, mediaType)
 		if currentReportType == "error" && mediaType == "application/json" {

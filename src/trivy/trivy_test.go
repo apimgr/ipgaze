@@ -4,12 +4,23 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestUpdateContextStopsBeforePullAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	manager := NewManager(t.TempDir(), "example.test/trivy/db:2", true)
+	if err := manager.UpdateContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpdateContext error = %v, want context.Canceled", err)
+	}
+}
 
 func makeLayer(t *testing.T, entries map[string][]byte) []byte {
 	t.Helper()

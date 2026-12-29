@@ -7,84 +7,93 @@ import (
 	"strings"
 	"sync"
 
+	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/swagger"
 	gql "github.com/graphql-go/graphql"
 	"github.com/graphql-go/graphql/language/ast"
 )
 
-var Int64 = gql.NewScalar(gql.ScalarConfig{
-	Name:        "Int64",
-	Description: "Signed 64-bit integer serialized as a JSON number",
-	Serialize: func(value interface{}) interface{} {
-		switch typed := value.(type) {
-		case int64:
-			return typed
-		case int:
-			return int64(typed)
-		case json.Number:
-			parsed, err := typed.Int64()
-			if err == nil {
-				return parsed
-			}
-		case float64:
-			if typed >= float64(-1<<63) && typed < float64(1<<63) {
-				return int64(typed)
-			}
-		}
-		return nil
-	},
-	ParseValue: func(value interface{}) interface{} { return value },
-	ParseLiteral: func(valueAST ast.Value) interface{} {
-		if number, ok := valueAST.(*ast.IntValue); ok {
-			value, err := strconv.ParseInt(number.Value, 10, 64)
-			if err == nil {
-				return value
-			}
-		}
-		return nil
-	},
-})
+var Int64 = newInt64Scalar("en")
 
-var UInt64 = gql.NewScalar(gql.ScalarConfig{
-	Name:        "UInt64",
-	Description: "Unsigned 64-bit integer serialized as a JSON number",
-	Serialize: func(value interface{}) interface{} {
-		switch typed := value.(type) {
-		case uint64:
-			return typed
-		case uint:
-			return uint64(typed)
-		case int:
-			if typed >= 0 {
+func newInt64Scalar(lang string) *gql.Scalar {
+	return gql.NewScalar(gql.ScalarConfig{
+		Name:        "Int64",
+		Description: i18n.Translate(lang, "graphql.scalars.int64.description"),
+		Serialize: func(value interface{}) interface{} {
+			switch typed := value.(type) {
+			case int64:
+				return typed
+			case int:
+				return int64(typed)
+			case json.Number:
+				parsed, err := typed.Int64()
+				if err == nil {
+					return parsed
+				}
+			case float64:
+				if typed >= float64(-1<<63) && typed < float64(1<<63) {
+					return int64(typed)
+				}
+			}
+			return nil
+		},
+		ParseValue: func(value interface{}) interface{} { return value },
+		ParseLiteral: func(valueAST ast.Value) interface{} {
+			if number, ok := valueAST.(*ast.IntValue); ok {
+				value, err := strconv.ParseInt(number.Value, 10, 64)
+				if err == nil {
+					return value
+				}
+			}
+			return nil
+		},
+	})
+}
+
+var UInt64 = newUInt64Scalar("en")
+
+func newUInt64Scalar(lang string) *gql.Scalar {
+	return gql.NewScalar(gql.ScalarConfig{
+		Name:        "UInt64",
+		Description: i18n.Translate(lang, "graphql.scalars.uint64.description"),
+		Serialize: func(value interface{}) interface{} {
+			switch typed := value.(type) {
+			case uint64:
+				return typed
+			case uint:
 				return uint64(typed)
+			case int:
+				if typed >= 0 {
+					return uint64(typed)
+				}
+			case int64:
+				if typed >= 0 {
+					return uint64(typed)
+				}
+			case json.Number:
+				parsed, err := strconv.ParseUint(string(typed), 10, 64)
+				if err == nil {
+					return parsed
+				}
+			case float64:
+				if typed >= 0 && typed < float64(^uint64(0)) {
+					return uint64(typed)
+				}
 			}
-		case int64:
-			if typed >= 0 {
-				return uint64(typed)
+			return nil
+		},
+		ParseValue: func(value interface{}) interface{} { return value },
+		ParseLiteral: func(valueAST ast.Value) interface{} {
+			if number, ok := valueAST.(*ast.IntValue); ok {
+				value, err := strconv.ParseUint(number.Value, 10, 64)
+				if err == nil {
+					return value
+				}
 			}
-		case json.Number:
-			parsed, err := strconv.ParseUint(string(typed), 10, 64)
-			if err == nil {
-				return parsed
-			}
-		case float64:
-			if typed >= 0 && typed < float64(^uint64(0)) {
-				return uint64(typed)
-			}
-		}
-		return nil
-	},
-	ParseValue: func(value interface{}) interface{} { return value },
-	ParseLiteral: func(valueAST ast.Value) interface{} {
-		if number, ok := valueAST.(*ast.IntValue); ok {
-			value, err := strconv.ParseUint(number.Value, 10, 64)
-			if err == nil {
-				return value
-			}
-		}
-		return nil
-	},
-})
+			return nil
+		},
+	})
+}
 
 // baseLocale is the locale the package-level Schema is built for. Per-request
 // localized schemas are built on demand by schemaForLocale.
@@ -150,10 +159,12 @@ func schemaForLocale(lang string) gql.Schema {
 // with every description resolved for lang. The type system mirrors the REST
 // API field for field so both interfaces expose identical functionality.
 func buildSchema(lang string) (gql.Schema, error) {
-	return buildSchemaForRoutes(lang, swagger.APIRouteDefinitions())
+	return buildSchemaForRoutes(lang, swagger.APIRouteDefinitionsForLocale(lang))
 }
 
 func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, error) {
+	int64Type := newInt64Scalar(lang)
+	uint64Type := newUInt64Scalar(lang)
 	// Define the UserAgent type
 	userAgentType := gql.NewObject(gql.ObjectConfig{
 		Name:        "UserAgent",
@@ -263,9 +274,13 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 	})
 
 	// Define the PortResponse type
-	ipValueType := gql.NewObject(gql.ObjectConfig{Name: "V1IPResponse", Fields: gql.Fields{
-		"ip": &gql.Field{Type: gql.NewNonNull(gql.String)},
-	}})
+	ipValueType := gql.NewObject(gql.ObjectConfig{
+		Name:        "V1IPResponse",
+		Description: tr(lang, "graphql.types.V1IPResponse.description"),
+		Fields: gql.Fields{
+			"ip": &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.V1IPResponse.fields.ip")},
+		},
+	})
 
 	portResponseType := gql.NewObject(gql.ObjectConfig{
 		Name:        "PortResponse",
@@ -276,7 +291,7 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 				Description: tr(lang, "graphql.types.PortResponse.fields.ip"),
 			},
 			"port": &gql.Field{
-				Type:        UInt64,
+				Type:        uint64Type,
 				Description: tr(lang, "graphql.types.PortResponse.fields.port"),
 			},
 			"reachable": &gql.Field{
@@ -388,9 +403,10 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 			},
 			"cache": &gql.Field{
 				Type: gql.NewObject(gql.ObjectConfig{
-					Name: "CacheInfo",
+					Name:        "CacheInfo",
+					Description: generatedGraphQLDescription(lang, "type", "CacheInfo"),
 					Fields: gql.Fields{
-						"fallback": &gql.Field{Type: gql.Boolean, Description: tr(lang, "graphql.types.CacheInfo.fields.fallback")},
+						"fallback": &gql.Field{Type: gql.Boolean, Description: generatedGraphQLDescription(lang, "field", "fallback")},
 					},
 				}),
 				Description: tr(lang, "graphql.types.FeaturesInfo.fields.cache"),
@@ -398,33 +414,35 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 		},
 	})
 
-	checkEntryType := gql.NewObject(gql.ObjectConfig{Name: "HealthCheckEntry", Fields: gql.Fields{
-		"name":    &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.HealthCheckEntry.fields.name")},
-		"status":  &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.HealthCheckEntry.fields.status")},
-		"message": &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.HealthCheckEntry.fields.message")},
+	checkEntryType := gql.NewObject(gql.ObjectConfig{Name: "HealthCheckEntry", Description: generatedGraphQLDescription(lang, "type", "HealthCheckEntry"), Fields: gql.Fields{
+		"name":    &gql.Field{Type: gql.NewNonNull(gql.String), Description: generatedGraphQLDescription(lang, "field", "name")},
+		"status":  &gql.Field{Type: gql.NewNonNull(gql.String), Description: generatedGraphQLDescription(lang, "field", "status")},
+		"message": &gql.Field{Type: gql.NewNonNull(gql.String), Description: generatedGraphQLDescription(lang, "field", "message")},
 	}})
-	statEntryType := gql.NewObject(gql.ObjectConfig{Name: "HealthStatEntry", Fields: gql.Fields{
-		"name":  &gql.Field{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.types.HealthStatEntry.fields.name")},
-		"value": &gql.Field{Type: gql.NewNonNull(Int64), Description: tr(lang, "graphql.types.HealthStatEntry.fields.value")},
+	statEntryType := gql.NewObject(gql.ObjectConfig{Name: "HealthStatEntry", Description: generatedGraphQLDescription(lang, "type", "HealthStatEntry"), Fields: gql.Fields{
+		"name":  &gql.Field{Type: gql.NewNonNull(gql.String), Description: generatedGraphQLDescription(lang, "field", "name")},
+		"value": &gql.Field{Type: gql.NewNonNull(int64Type), Description: generatedGraphQLDescription(lang, "field", "value")},
 	}})
 
 	selfHealingInfoType := gql.NewObject(gql.ObjectConfig{
-		Name: "SelfHealingInfo",
+		Name:        "SelfHealingInfo",
+		Description: generatedGraphQLDescription(lang, "type", "SelfHealingInfo"),
 		Fields: gql.Fields{
-			"enabled":     &gql.Field{Type: gql.Boolean},
-			"exhausted":   &gql.Field{Type: gql.Boolean},
-			"attempts":    &gql.Field{Type: gql.Int},
-			"lastAttempt": &gql.Field{Type: gql.String},
-			"nextAttempt": &gql.Field{Type: gql.String},
+			"enabled":     &gql.Field{Type: gql.Boolean, Description: generatedGraphQLDescription(lang, "field", "enabled")},
+			"exhausted":   &gql.Field{Type: gql.Boolean, Description: generatedGraphQLDescription(lang, "field", "exhausted")},
+			"attempts":    &gql.Field{Type: gql.Int, Description: generatedGraphQLDescription(lang, "field", "attempts")},
+			"lastAttempt": &gql.Field{Type: gql.String, Description: generatedGraphQLDescription(lang, "field", "lastAttempt")},
+			"nextAttempt": &gql.Field{Type: gql.String, Description: generatedGraphQLDescription(lang, "field", "nextAttempt")},
 		},
 	})
 	maintenanceInfoType := gql.NewObject(gql.ObjectConfig{
-		Name: "MaintenanceInfo",
+		Name:        "MaintenanceInfo",
+		Description: generatedGraphQLDescription(lang, "type", "MaintenanceInfo"),
 		Fields: gql.Fields{
-			"reason":      &gql.Field{Type: gql.String},
-			"message":     &gql.Field{Type: gql.String},
-			"since":       &gql.Field{Type: gql.String},
-			"selfHealing": &gql.Field{Type: selfHealingInfoType},
+			"reason":      &gql.Field{Type: gql.String, Description: generatedGraphQLDescription(lang, "field", "reason")},
+			"message":     &gql.Field{Type: gql.String, Description: generatedGraphQLDescription(lang, "field", "message")},
+			"since":       &gql.Field{Type: gql.String, Description: generatedGraphQLDescription(lang, "field", "since")},
+			"selfHealing": &gql.Field{Type: selfHealingInfoType, Description: generatedGraphQLDescription(lang, "field", "selfHealing")},
 		},
 	})
 
@@ -452,9 +470,9 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 			},
 			"degradedReasons": &gql.Field{
 				Type:        gql.NewList(gql.String),
-				Description: tr(lang, "graphql.types.HealthResponse.fields.degradedReasons"),
+				Description: generatedGraphQLDescription(lang, "field", "degradedReasons"),
 			},
-			"maintenance": &gql.Field{Type: maintenanceInfoType, Description: "Active maintenance and self-healing status"},
+			"maintenance": &gql.Field{Type: maintenanceInfoType, Description: generatedGraphQLDescription(lang, "field", "maintenance")},
 			"version": &gql.Field{
 				Type:        gql.String,
 				Description: tr(lang, "graphql.types.HealthResponse.fields.version"),
@@ -465,11 +483,11 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 			},
 			"dbType": &gql.Field{
 				Type:        gql.String,
-				Description: tr(lang, "graphql.types.HealthResponse.fields.dbType"),
+				Description: generatedGraphQLDescription(lang, "field", "dbType"),
 			},
 			"dbLocality": &gql.Field{
 				Type:        gql.String,
-				Description: tr(lang, "graphql.types.HealthResponse.fields.dbLocality"),
+				Description: generatedGraphQLDescription(lang, "field", "dbLocality"),
 			},
 			"build": &gql.Field{
 				Type:        buildInfoType,
@@ -511,17 +529,17 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 		}
 		switch route.GraphQLField {
 		case "v1Ip":
-			queryFields[route.GraphQLField] = &gql.Field{Type: ipValueType, Description: tr(lang, "graphql.query.v1Ip.description"), Resolve: resolveV1IP}
+			queryFields[route.GraphQLField] = &gql.Field{Type: ipValueType, Description: localizedRouteDescription(lang, "graphql.query.myIP.description", route), Resolve: resolveV1IP}
 		case "v1IpLookup":
 			queryFields[route.GraphQLField] = &gql.Field{
-				Type: ipResponseType, Description: tr(lang, "graphql.query.v1IpLookup.description"),
-				Args:    gql.FieldConfigArgument{"ip": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.args.v1IpLookup.ip")}},
+				Type: ipResponseType, Description: localizedRouteDescription(lang, "graphql.query.lookupIP.description", route),
+				Args:    gql.FieldConfigArgument{"ip": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.String), Description: tr(lang, "graphql.args.lookupIP.ip")}},
 				Resolve: resolveV1IPLookup,
 			}
 		case "v1PortCheck":
 			queryFields[route.GraphQLField] = &gql.Field{
-				Type: portResponseType, Description: tr(lang, "graphql.query.v1PortCheck.description"),
-				Args:    gql.FieldConfigArgument{"port": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.Int), Description: tr(lang, "graphql.args.v1PortCheck.port")}},
+				Type: portResponseType, Description: localizedRouteDescription(lang, "graphql.query.checkPort.description", route),
+				Args:    gql.FieldConfigArgument{"port": &gql.ArgumentConfig{Type: gql.NewNonNull(gql.Int), Description: tr(lang, "graphql.args.checkPort.port")}},
 				Resolve: resolveV1PortCheck,
 			}
 		case "health":
@@ -530,7 +548,7 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 			if route.GraphQLSchema == nil {
 				continue
 			}
-			resultType, err := graphQLTypeForSchema(route.GraphQLField, "", *route.GraphQLSchema)
+			resultType, err := graphQLTypeForSchema(lang, int64Type, uint64Type, route.GraphQLField, "", *route.GraphQLSchema)
 			if err != nil {
 				return gql.Schema{}, err
 			}
@@ -542,7 +560,7 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 				if parameter.Schema == nil {
 					return gql.Schema{}, fmt.Errorf("GraphQL route %q parameter %q has no schema", route.OperationID, parameter.Name)
 				}
-				argumentType, err := graphQLTypeForSchema(route.GraphQLField+"Argument", parameter.Name, *parameter.Schema)
+				argumentType, err := graphQLTypeForSchema(lang, int64Type, uint64Type, route.GraphQLField+"Argument", parameter.Name, *parameter.Schema)
 				if err != nil {
 					return gql.Schema{}, err
 				}
@@ -554,7 +572,7 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 			capturedRoute := route
 			queryFields[route.GraphQLField] = &gql.Field{
 				Type:        resultType,
-				Description: tr(lang, "graphql.query."+route.GraphQLField+".description"),
+				Description: localizedRouteDescription(lang, "graphql.query."+route.GraphQLField+".description", route),
 				Args:        args,
 				Resolve: func(p gql.ResolveParams) (interface{}, error) {
 					return resolveRegisteredRoute(p, capturedRoute)
@@ -565,8 +583,9 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 
 	// Define the root query
 	rootQuery := gql.NewObject(gql.ObjectConfig{
-		Name:   "Query",
-		Fields: queryFields,
+		Name:        "Query",
+		Description: generatedGraphQLDescription(lang, "type", "Query"),
+		Fields:      queryFields,
 	})
 
 	return gql.NewSchema(gql.SchemaConfig{
@@ -574,7 +593,17 @@ func buildSchemaForRoutes(lang string, routes []swagger.Route) (gql.Schema, erro
 	})
 }
 
-func graphQLTypeForSchema(rootName, path string, schema swagger.Schema) (gql.Type, error) {
+func localizedRouteDescription(lang, key string, route swagger.Route) string {
+	if translated := i18n.Translate(lang, key); translated != "" && translated != key {
+		return translated
+	}
+	if route.Description != "" {
+		return route.Description
+	}
+	return generatedGraphQLDescription(lang, "field", route.GraphQLField)
+}
+
+func graphQLTypeForSchema(lang string, int64Type, uint64Type *gql.Scalar, rootName, path string, schema swagger.Schema) (gql.Type, error) {
 	switch schema.Type {
 	case "string":
 		return gql.String, nil
@@ -583,9 +612,9 @@ func graphQLTypeForSchema(rootName, path string, schema swagger.Schema) (gql.Typ
 	case "integer":
 		switch schema.Format {
 		case "int64":
-			return Int64, nil
+			return int64Type, nil
 		case "uint64":
-			return UInt64, nil
+			return uint64Type, nil
 		default:
 			return gql.Int, nil
 		}
@@ -595,7 +624,7 @@ func graphQLTypeForSchema(rootName, path string, schema swagger.Schema) (gql.Typ
 		if schema.Items == nil {
 			return nil, fmt.Errorf("GraphQL schema %q has an array without items", path)
 		}
-		itemType, err := graphQLTypeForSchema(rootName, path+"Item", *schema.Items)
+		itemType, err := graphQLTypeForSchema(lang, int64Type, uint64Type, rootName, path+"Item", *schema.Items)
 		if err != nil {
 			return nil, err
 		}
@@ -606,19 +635,19 @@ func graphQLTypeForSchema(rootName, path string, schema swagger.Schema) (gql.Typ
 		}
 		name := graphQLName(rootName + path)
 		if schema.AdditionalProperties != nil {
-			valueType, err := graphQLTypeForSchema(rootName, path+"Value", *schema.AdditionalProperties)
+			valueType, err := graphQLTypeForSchema(lang, int64Type, uint64Type, rootName, path+"Value", *schema.AdditionalProperties)
 			if err != nil {
 				return nil, err
 			}
-			entry := gql.NewObject(gql.ObjectConfig{Name: name + "Entry", Fields: gql.Fields{
-				"key":   &gql.Field{Type: gql.NewNonNull(gql.String)},
-				"value": &gql.Field{Type: valueType},
+			entry := gql.NewObject(gql.ObjectConfig{Name: name + "Entry", Description: generatedGraphQLDescription(lang, "type", name+"Entry"), Fields: gql.Fields{
+				"key":   &gql.Field{Type: gql.NewNonNull(gql.String), Description: generatedGraphQLDescription(lang, "field", "key")},
+				"value": &gql.Field{Type: valueType, Description: generatedGraphQLDescription(lang, "field", "value")},
 			}})
 			return gql.NewList(entry), nil
 		}
 		fields := gql.Fields{}
 		for key, child := range schema.Properties {
-			fieldType, err := graphQLTypeForSchema(rootName, path+graphQLName(key), child)
+			fieldType, err := graphQLTypeForSchema(lang, int64Type, uint64Type, rootName, path+graphQLName(key), child)
 			if err != nil {
 				return nil, err
 			}
@@ -628,12 +657,18 @@ func graphQLTypeForSchema(rootName, path string, schema swagger.Schema) (gql.Typ
 					break
 				}
 			}
-			fields[graphQLFieldName(key)] = &gql.Field{Type: fieldType}
+			fieldName := graphQLFieldName(key)
+			fields[fieldName] = &gql.Field{Type: fieldType, Description: generatedGraphQLDescription(lang, "field", fieldName)}
 		}
-		return gql.NewObject(gql.ObjectConfig{Name: name, Fields: fields}), nil
+		return gql.NewObject(gql.ObjectConfig{Name: name, Description: generatedGraphQLDescription(lang, "type", name), Fields: fields}), nil
 	default:
 		return nil, fmt.Errorf("GraphQL schema %q uses unsupported OpenAPI type %q", path, schema.Type)
 	}
+}
+
+func generatedGraphQLDescription(lang, kind, name string) string {
+	key := "graphql.generated." + kind + "_description"
+	return i18n.TranslateFormat(lang, key, kind, name)
 }
 
 func graphQLFieldName(value string) string {

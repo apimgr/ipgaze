@@ -12,9 +12,15 @@ func TestSendAPIResponseErrorDebugDetailsAreOptIn(t *testing.T) {
 	t.Run("production omits debug", func(t *testing.T) {
 		t.Setenv("DEBUG", "false")
 		response := httptest.NewRecorder()
-		SendAPIResponseError(response, http.StatusBadRequest, "BAD_REQUEST", "Invalid request", nil)
+		writeAPIError(response, http.StatusBadRequest, "BAD_REQUEST", "Invalid request", nil)
+		if strings.Contains(response.Body.String(), `"details"`) {
+			t.Fatalf("error without structured context includes details: %s", response.Body.String())
+		}
 		if strings.Contains(response.Body.String(), `"_debug"`) {
 			t.Fatalf("production error contains _debug: %s", response.Body.String())
+		}
+		if got := response.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("error Cache-Control = %q, want no-store", got)
 		}
 	})
 
@@ -22,7 +28,7 @@ func TestSendAPIResponseErrorDebugDetailsAreOptIn(t *testing.T) {
 		t.Setenv("DEBUG", "true")
 		response := httptest.NewRecorder()
 		response.Header().Set("X-Request-ID", "request-debug-123")
-		SendAPIResponseError(response, http.StatusBadRequest, "BAD_REQUEST", "Invalid request", nil)
+		writeAPIError(response, http.StatusBadRequest, "BAD_REQUEST", "Invalid request", nil)
 
 		var body struct {
 			OK    bool           `json:"ok"`

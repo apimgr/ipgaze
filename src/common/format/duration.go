@@ -41,7 +41,7 @@ func Size(value uint64, locale string) string {
 		precision = 0
 	}
 	count := printer.Sprintf("%."+strconv.Itoa(precision)+"f", rounded)
-	pluralCount := -1
+	pluralCount := 2
 	if rounded == 1 {
 		pluralCount = 1
 	}

@@ -429,7 +429,7 @@ func refreshBrandingLogo(cache *brandingLogoCache, dataDir, logoURL string) {
 func (s *Server) brandingLogoHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		size := 0
-		switch r.URL.Query().Get("size") {
+		switch strings.TrimSpace(r.URL.Query().Get("size")) {
 		case "50":
 			size = 50
 		case "200":

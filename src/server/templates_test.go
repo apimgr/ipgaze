@@ -272,10 +272,19 @@ func TestRequiredServerPageContracts(t *testing.T) {
 	}
 	for _, required := range []string{
 		"function appURL(path)",
-		"const offline = navigator.onLine === false;",
-		"strings.unavailable_heading || 'This page could not be loaded'",
-		"const unavailableMessage = strings.unavailable_message || 'The site did not respond. It may be restarting; this page tries again automatically.';",
-		"const messageText = offline ? strings.message : unavailableMessage;",
+		"async function fetchWithTimeout(input, init)",
+		"window.setTimeout(function() { controller.abort(); }, 30000)",
+		"fetch(input, { ...init, signal: controller.signal })",
+		"await response.clone().arrayBuffer();",
+		"response.headers.get('X-Build')",
+		"form[data-build-dirty=\"true\"]",
+		"showBuildUpdateNotification()",
+		"title: root.dataset.offlineTitle || 'Offline'",
+		"heading: root.dataset.offlineTitle || 'You are offline'",
+		"message: root.dataset.offlineMessage || 'This page could not be loaded. Check your connection and try again.'",
+		"document.title = strings.title;",
+		"heading.textContent = strings.heading;",
+		"message.textContent = strings.message;",
 		"document.querySelector('#main-content')",
 		"main.replaceChildren()",
 		"main.appendChild(content)",
@@ -288,6 +297,13 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		if !strings.Contains(string(appJS), required) {
 			t.Errorf("browser asset behavior is missing %q", required)
 		}
+	}
+	docsJS, err := staticFS.ReadFile("static/js/docs-graphql.js")
+	if err != nil {
+		t.Fatalf("read embedded GraphiQL JavaScript: %v", err)
+	}
+	if !strings.Contains(string(docsJS), "return fetchWithTimeout(endpoint, {") {
+		t.Error("GraphiQL fetch does not use the shared timeout/build-response handler")
 	}
 	homeJS, err := staticFS.ReadFile("static/js/pages/home.js")
 	if err != nil {

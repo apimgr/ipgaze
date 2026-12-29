@@ -97,9 +97,6 @@
       "warning_toast": "Notifica di avviso",
       "error_toast": "Notifica di errore",
       "dialogs_heading": "Modali e popover",
-      "open_popover": "Apri popover",
-      "popover": "Popover",
-      "popover_description": "Superficie del popover e stato dello sfondo.",
       "open_dialog": "Apri finestra di dialogo",
       "dialog_description": "Superficie modale aperta con contenuti raggiungibili da tastiera.",
       "table_heading": "Stati della tabella",
@@ -307,6 +304,7 @@
     "local": "Locale",
     "remote": "Remoto",
     "check": {
+      "public_ip": "🌐 Verifica dell’IP pubblica",
       "unknown": "Controllo: {key}"
     },
     "check_kind": {
@@ -352,6 +350,10 @@
     "report_received_body": "Abbiamo ricevuto la tua segnalazione. Il tuo ID di tracciamento è {tracking_id}.",
     "report_received_ack_body": "Abbiamo ricevuto la tua segnalazione. Il tuo ID di tracciamento è {tracking_id}. Un'email di conferma è in arrivo.",
     "submit_error": "Non è stato possibile inviare il modulo. Controlla i campi obbligatori e il CAPTCHA, poi riprova.",
+    "wait_submit": "Attendi un momento e invia di nuovo il modulo",
+    "send_failed": "Non è stato possibile inviare il messaggio",
+    "confirm_details": "Leggi i dettagli e conferma",
+    "same_site": "Invia il modulo da questo sito",
     "tracking_id": "ID di monitoraggio",
     "security_report_intro": "Invia una segnalazione di sicurezza relativa al servizio ufficiale IPGaze. Non includere credenziali né dati appartenenti ad altre persone.",
     "captcha": "Captcha",
@@ -630,6 +632,8 @@
     "features": "Caratteristiche",
     "version": "Versione",
     "links": "Collegamenti",
+    "website": "Sito web",
+    "repository": "Repository",
     "heading": "A proposito di ipgaze",
     "intro": "ipgaze è un servizio veloce e riservato per cercare indirizzi IP. Restituisce il tuo indirizzo IP pubblico e le relative informazioni di geolocalizzazione senza tracciarti.",
     "feature_ip_support": "Supporto IPv4 e IPv6",
@@ -646,8 +650,7 @@
     "api_description_pre": "L’API è disponibile all’indirizzo",
     "api_description_post": "La documentazione completa è disponibile all'indirizzo",
     "attribution_heading": "Attribuzione",
-    "dbip_attribution": "Geolocalizzazione IP di DB-IP",
-    "nro_attribution": "I dati relativi a paesi e ASN sono concessi in licenza CC BY 4.0 dalla Number Resource Organization (NRO)."
+    "dbip_attribution": "Geolocalizzazione IP di DB-IP"
   },
   "preferences": {
     "title": "Preferenze",
@@ -776,7 +779,7 @@
     "offline_page_message": "Impossibile caricare questa pagina e non è disponibile una copia nella cache. Controlla la connessione e riprova.",
     "unavailable_title": "Sito non disponibile",
     "unavailable_heading": "Impossibile caricare questa pagina",
-    "unavailable_message": "Il sito non ha risposto. Potrebbe essere in fase di riavvio; questa pagina riproverà automaticamente.",
+    "unavailable_message": "Il sito non ha risposto. Potrebbe essere in fase di riavvio; usa il link qui sotto per riprovare.",
     "offline_try_again": "Riprova",
     "update_available": "Una nuova versione è disponibile.",
     "update_later": "Più tardi",
@@ -807,6 +810,8 @@
     "rate_limited": "Troppe richieste",
     "server_error": "Errore interno del server",
     "maintenance_mode": "Servizio non disponibile",
+    "request_too_large": "Il corpo della richiesta supera la dimensione massima consentita",
+    "not_acceptable": "Nessuna rappresentazione corrisponde all’intestazione Accept",
     "request_id_label": "ID richiesta",
     "details": "Dettagli dell’errore",
     "map_tile_unavailable": "Tessera della mappa non disponibile"
@@ -898,8 +903,7 @@
   "app": {
     "name": "IPGaze",
     "tagline": "Servizio di ricerca dell'indirizzo IP",
-    "description": "Geolocalizzazione IP e informazioni di rete veloci e accurate",
-    "cache_resized": "Capacità della cache aggiornata"
+    "description": "Geolocalizzazione IP e informazioni di rete veloci e accurate"
   },
   "ip": {
     "your": "Il tuo indirizzo IP",
@@ -1008,6 +1012,7 @@
     "email_test_usage": "Uso: ipgaze --maintenance email test [--to ADDRESS] [--dry-run]",
     "email_auth_required": "Autorizzazione richiesta: esegui come amministratore o fornisci un token operatore valido.",
     "email_smtp_required": "Le funzioni email richiedono la configurazione SMTP",
+    "email_smtp_detected": "SMTP rilevato automaticamente su {host}:{port}",
     "email_sending": "Invio a {recipient} con il modello test: {subject}",
     "email_sent": "Email di test inviata.",
     "email_invalid_recipient": "Indirizzo del destinatario non valido",
@@ -1067,6 +1072,20 @@
     "update_unknown_command": "Comando di aggiornamento sconosciuto: {command}",
     "update_available_commands": "Comandi disponibili: check, yes, branch",
     "service_help": "Comandi di gestione del servizio:\n\nstart - Avvia il servizio\nstop - Arresta il servizio\nrestart - Riavvia il servizio\nreload - Ricarica la configurazione senza riavvio\n\n--install - Installa, abilita e avvia il servizio\n--disable - Arresta e disabilita il servizio (mantiene i dati)\n--uninstall - Arresta, disabilita e rimuove tutto (mantiene il binario)\n\nStato attuale:",
+    "service_uninstall_confirm": "Saranno eliminati tutti i dati, le configurazioni e l’utente di sistema. Continuare? [s/N] ",
+    "service_operation_aborted": "Operazione annullata.",
+    "service_user_installed": "Servizio utente installato e avviato: {path}",
+    "service_user_uninstalled": "Servizio utente disinstallato. Binario e dati utente rimossi.",
+    "service_user_launch_agent_installed": "LaunchAgent utente installato e avviato: {path}",
+    "service_user_launch_agent_uninstalled": "LaunchAgent utente disinstallato. Binario e dati utente rimossi.",
+    "service_installed": "Servizio installato e avviato: {path}",
+    "service_binary_installed": "Binario installato in: {path}",
+    "service_uninstalled_delete_binary": "Servizio disinstallato. Elimina manualmente il binario con {command} {path}",
+    "service_windows_installed": "Servizio Windows {name} installato e avviato.",
+    "service_delete_warning": "Avviso: impossibile rimuovere {path}: {error}",
+    "service_error_detail": "Consulta il registro dell’applicazione per i dettagli tecnici.",
+    "windows_daemon_warning": "Avviso: --daemon non è supportato su Windows",
+    "windows_service_hint": "Usa --service --install per il servizio Windows (lo abilita e avvia)",
     "exit_codes_heading": "Codici di uscita (0 successo, 1 errore, 2 uso):",
     "exit_code_invalid_input": "dati di input non validi",
     "exit_code_input_not_found": "input non trovato",
@@ -1289,6 +1308,7 @@
     "boolean_true": "sì",
     "boolean_false": "no",
     "email_template_validation_failed": "Convalida del modello email non riuscita: {error}",
+    "email_template_warning": "Avviso: modello email {name}: {warning}",
     "i2p_provider_missing": "Nessun provider I2P trovato; impossibile {action} l’indirizzo.",
     "banner_running_as_label": "in esecuzione come",
     "banner_shown_once": "mostrato una volta"
@@ -1501,6 +1521,7 @@
     "update_flag": "Comando di aggiornamento (check, yes)",
     "usage_line": "Utilizzo: {binary} [opzioni] [ip | port-check PORT]",
     "description": "Interroga un server ipgaze per informazioni IP e di rete o per verificare la raggiungibilità di una porta TCP.",
+    "screen_reader_help": "Per usare un lettore di schermo, usa i comandi e le opzioni CLI; la TUI e l'interfaccia grafica desktop non sono accessibili ai lettori di schermo.",
     "options_header": "Opzioni:",
     "formats_header": "Formati: {formats}",
     "fields_header": "Campi: {fields}",
@@ -1524,6 +1545,7 @@
     "example_update_install": "Scarica e installa l’aggiornamento",
     "err_config_path": "Impossibile risolvere il percorso di configurazione: {error}",
     "warn_create_config": "Attenzione: impossibile creare il file di configurazione: {error}",
+    "warn_invalid_output_emoji": "Avviso: IPGAZE_OUTPUT_EMOJI non è valido; verrà usata la preferenza di cli.yml.",
     "err_invalid_output": "Formato di output non valido \"{format}\". Formati validi: {formats}",
     "err_no_server": "Nessun server configurato. Utilizza l'URL --server o imposta server.primary nel file di configurazione.",
     "version_server_label": "Server",
@@ -1612,6 +1634,14 @@
     "token_label": "Token API (facoltativo)",
     "token_placeholder": "lasciare vuoto per l'accesso anonimo",
     "save_option": "Salva nella configurazione (consigliato)",
+    "default_option": "Imposta come server predefinito",
+    "inline_server_prompt": "URL del server: ",
+    "inline_token_prompt": "Token API (facoltativo): ",
+    "inline_save_prompt": "Salvare nella configurazione? [Y/n]: ",
+    "inline_default_prompt": "Impostare come server predefinito? [y/N]: ",
+    "inline_testing": "Verifica della connessione al server…",
+    "inline_retry_prompt": "Provare un altro URL del server? [Y/n]: ",
+    "inline_invalid_answer": "Inserisci y o n.",
     "test_connection": "Verifica la connessione",
     "testing": "Verifica della connessione a {server}…",
     "connected": "Connesso a {server} (versione {version})",
@@ -2223,6 +2253,18 @@
     }
   },
   "graphql": {
+    "scalars": {
+      "int64": {
+        "description": "Intero con segno a 64 bit serializzato come numero JSON"
+      },
+      "uint64": {
+        "description": "Intero senza segno a 64 bit serializzato come numero JSON"
+      }
+    },
+    "generated": {
+      "field_description": "Campo {field} in questa risposta API.",
+      "type_description": "Tipo di risposta API {type}."
+    },
     "args": {
       "checkPort": {
         "port": "Numero della porta da verificare (1–65535)"
@@ -2448,6 +2490,11 @@
     "setup_close_hint": "Chiudi la finestra di configurazione dopo la verifica della connessione.",
     "save_enabled": "Salva configurazione",
     "save_disabled": "Non salvare configurazione",
+    "default_enabled": "[x] Imposta come server predefinito",
+    "default_disabled": "[ ] Imposta come server predefinito",
+    "autostart_enabled": "[x] Avvia automaticamente all'accesso",
+    "autostart_disabled": "[ ] Avvia automaticamente all'accesso",
+    "autostart_warning": "Impossibile aggiornare l'avvio automatico all'accesso: {error}",
     "setup_intro": "Nessun server configurato. Inserisci un URL per continuare.",
     "invalid_server": "Impossibile aprire l’interfaccia grafica: {error}",
     "err_launch": "La modalità grafica non è disponibile. Compila con il supporto GUI e avvia una sessione locale.",

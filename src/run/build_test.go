@@ -1,11 +1,13 @@
 package run
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/paths"
 )
 
 func TestConfiguredDirectoriesResolveAppLinksBeforeStartup(t *testing.T) {
@@ -95,6 +97,54 @@ func TestConfiguredDirectoriesResolveAppLinksBeforeStartup(t *testing.T) {
 		if info.Mode()&os.ModeSymlink == 0 {
 			t.Errorf("%s app path was replaced instead of preserved", name)
 		}
+	}
+}
+
+func TestPrepareStartupDirectoriesSecuresConfigBeforePathPeek(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	configuredDataDir := filepath.Join(root, "configured-data")
+	dropInDir := filepath.Join(configDir, "server.d")
+	if err := os.MkdirAll(dropInDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("data:\n  dir: "+configuredDataDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropInDir, "10-paths.yml"), []byte("cache:\n  dir: "+filepath.Join(root, "configured-cache")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldConfigDir, oldDataDir := configDirFlag, dataDir
+	configDirFlag, dataDir = new(string), new(string)
+	*configDirFlag = configDir
+	*dataDir = ""
+	t.Cleanup(func() { configDirFlag, dataDir = oldConfigDir, oldDataDir })
+	for _, name := range []string{"CONFIG_DIR", "DATA_DIR", "CACHE_DIR", "LOG_DIR", "BACKUP_DIR", "DATABASE_DIR", "PID_FILE"} {
+		t.Setenv(name, "")
+	}
+
+	dirs, err := prepareStartupDirectories(func() (paths.Directories, error) {
+		for path, wantMode := range map[string]os.FileMode{
+			configPath:                               0o600,
+			dropInDir:                                0o700,
+			filepath.Join(dropInDir, "10-paths.yml"): 0o600,
+		} {
+			info, statErr := os.Stat(path)
+			if statErr != nil {
+				return paths.Directories{}, statErr
+			}
+			if got := info.Mode().Perm(); got != wantMode {
+				return paths.Directories{}, fmt.Errorf("path %s mode is %04o before path peek, want %04o", path, got, wantMode)
+			}
+		}
+		return configuredDirectories()
+	})
+	if err != nil {
+		t.Fatalf("prepareStartupDirectories: %v", err)
+	}
+	if dirs.Data != configuredDataDir {
+		t.Fatalf("resolved data directory = %q, want %q", dirs.Data, configuredDataDir)
 	}
 }
 

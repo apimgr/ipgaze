@@ -111,6 +111,41 @@ func TestSecurityReportTimestampSupportsLegacyUnixAndCanonicalTime(t *testing.T)
 	}
 }
 
+func TestSecurityReportTimestampYear2038AndSchemaTextRoundTrips(t *testing.T) {
+	tests := []struct {
+		epoch int64
+		text  string
+	}{
+		{2147483647, "2038-01-19T03:14:07Z"},
+		{2147483648, "2038-01-19T03:14:08Z"},
+		{2208988800, "2040-01-01T00:00:00Z"},
+		{253402300799, "9999-12-31T23:59:59Z"},
+	}
+	for _, test := range tests {
+		t.Run(test.text, func(t *testing.T) {
+			instant := time.Unix(test.epoch, 0).UTC()
+			if got := instant.Unix(); got != test.epoch {
+				t.Fatalf("time.Unix(%d).Unix() = %d", test.epoch, got)
+			}
+			text := instant.Format(time.RFC3339)
+			if text != test.text {
+				t.Fatalf("UTC text = %q, want %q", text, test.text)
+			}
+			parsed, err := SecurityReportTimestamp(text)
+			if err != nil {
+				t.Fatalf("parse schema-declared app_secrets.updated_at: %v", err)
+			}
+			if !parsed.Equal(instant) || parsed.Unix() != test.epoch {
+				t.Fatalf("round-trip = %s (%d), want %s (%d)", parsed.Format(time.RFC3339), parsed.Unix(), test.text, test.epoch)
+			}
+			parsedNative, err := SecurityReportTimestamp(instant)
+			if err != nil || !parsedNative.Equal(instant) {
+				t.Fatalf("native time parse = %s, %v", parsedNative.Format(time.RFC3339), err)
+			}
+		})
+	}
+}
+
 func TestReencryptSecurityReports(t *testing.T) {
 	db := openMemDB(t)
 	defer func() { _ = db.Close() }()

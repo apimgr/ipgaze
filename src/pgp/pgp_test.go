@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/db"
+	"github.com/apimgr/ipgaze/src/security"
 )
 
 // openMemDB opens an in-memory SQLite database with the full schema applied.
@@ -45,8 +46,8 @@ func TestGenerate_RoundTrip(t *testing.T) {
 	if kp.Fingerprint == "" {
 		t.Fatal("Fingerprint is empty")
 	}
-	if len(kp.Fingerprint) != 64 {
-		t.Fatalf("Fingerprint length = %d, want 64 hex chars for SHA-256", len(kp.Fingerprint))
+	if len(kp.Fingerprint) != 40 || kp.Fingerprint != strings.ToUpper(kp.Fingerprint) {
+		t.Fatalf("Fingerprint = %q, want 40 uppercase hex chars for OpenPGP v4", kp.Fingerprint)
 	}
 	if !strings.Contains(kp.PublicArmor, "BEGIN PGP PUBLIC KEY BLOCK") {
 		t.Fatal("PublicArmor missing armor header")
@@ -270,6 +271,90 @@ func TestArchivedKeyRetainedThroughRotationAndSecretRekey(t *testing.T) {
 	}
 	if _, err := LoadArchivedPrivateArmor(dir, oldKey.Fingerprint, newSecret); !os.IsNotExist(err) {
 		t.Fatalf("expired archived key lookup error = %v, want not-exist", err)
+	}
+}
+
+func TestReencryptPrivateKeyResumesMixedActiveAndArchivedFiles(t *testing.T) {
+	dir := t.TempDir()
+	oldSecret := []byte("0123456789abcdef0123456789abcdef")
+	newSecret := []byte("abcdef0123456789abcdef0123456789")
+	first, err := Generate("ipgaze", "first@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveKeypair(dir, first, oldSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := ArchiveCurrentKeypair(dir, first.Fingerprint, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	second, err := Generate("ipgaze", "second@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveKeypair(dir, second, oldSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := ArchiveCurrentKeypair(dir, second.Fingerprint, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	active, err := Generate("ipgaze", "active@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveKeypair(dir, active, oldSecret); err != nil {
+		t.Fatal(err)
+	}
+	securityDir := filepath.Join(dir, SecurityDirName)
+	activePath := filepath.Join(securityDir, privateKeyFile)
+	entries, err := os.ReadDir(filepath.Join(securityDir, "archive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archivedPrivateKeys []os.DirEntry
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".priv.asc.enc") {
+			archivedPrivateKeys = append(archivedPrivateKeys, entry)
+		}
+	}
+	if len(archivedPrivateKeys) != 2 {
+		t.Fatalf("archived private keys = %d, want 2", len(archivedPrivateKeys))
+	}
+	firstArchive := filepath.Join(securityDir, "archive", archivedPrivateKeys[0].Name())
+	if err := reencryptPrivateKeyFile(activePath, oldSecret, newSecret); err != nil {
+		t.Fatalf("simulate active-key completion before interruption: %v", err)
+	}
+	if err := reencryptPrivateKeyFile(firstArchive, oldSecret, newSecret); err != nil {
+		t.Fatalf("simulate first archived-key completion before interruption: %v", err)
+	}
+
+	if err := ReencryptPrivateKey(dir, oldSecret, newSecret); err != nil {
+		t.Fatalf("resume mixed key rotation: %v", err)
+	}
+	if err := ReencryptPrivateKey(dir, oldSecret, newSecret); err != nil {
+		t.Fatalf("repeat completed key rotation: %v", err)
+	}
+	loadedActive, err := LoadPrivateArmor(dir, newSecret)
+	if err != nil || loadedActive != active.PrivateArmor {
+		t.Fatalf("active key after recovery = %q, err=%v", loadedActive, err)
+	}
+	for _, key := range []*Keypair{first, second} {
+		loaded, err := LoadArchivedPrivateArmor(dir, key.Fingerprint, newSecret)
+		if err != nil || loaded != key.PrivateArmor {
+			t.Fatalf("archived key %s after recovery = %q, err=%v", key.Fingerprint, loaded, err)
+		}
+	}
+	retiredPath := filepath.Join(securityDir, retiredPrivateKeyFile)
+	retiredSealed, err := os.ReadFile(retiredPath)
+	if err != nil {
+		t.Fatalf("read retired private key after recovery: %v", err)
+	}
+	retiredArmor, err := security.DecryptWithSecret(newSecret, retiredSealed, privateKeyKDFInfo)
+	if err != nil || string(retiredArmor) != second.PrivateArmor {
+		t.Fatalf("retired private key after recovery = %q, err=%v", retiredArmor, err)
+	}
+	if _, err := security.DecryptWithSecret(oldSecret, retiredSealed, privateKeyKDFInfo); err == nil {
+		t.Fatal("retired private key remained decryptable with the old installation secret")
 	}
 }
 

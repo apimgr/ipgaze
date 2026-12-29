@@ -1,0 +1,19 @@
+# Remaining AI.md Implementation Audit
+
+Only unchecked requirements remain here. Remove each item in the same change
+that finishes its requirement and regression coverage.
+
+- [ ] Complete the exact Part 0–1 rule walk, including all Part 1 browser/API pairing, public response, input-validation, and security boundaries; fix each confirmed mismatch.
+- [ ] Complete the Part 5 configuration walk for merge precedence, invalid-value fallback, secrets, reload behavior, path validation, and every closed environment-variable source; keep all config and docs consumers aligned.
+- [ ] Complete the Part 8 CLI and startup walk for flag behavior, output streams, exit codes, status, PID lifecycle, and the numbered server-start sequence; verify restore recovery runs for staged and direct startup.
+- [ ] Complete the Part 10 database walk for schema phase ordering, every supported driver, connection pools, SQLite writer/read handles, bounded queries, and atomic transaction requirements.
+- [ ] Complete the remaining Part 11 security walk for public endpoint safety, cryptographic recovery, security-report lifecycle, output sanitization, audit event fields, and logging sink behavior.
+- [ ] Complete the remaining Part 12–15 walks for server configuration, compression/rate-limit policies, health and dataset lifecycle, API route/response behavior, and TLS/provider failure handling.
+- [ ] Part 13: threat-source `max_age`/freshness cadence is not specified; retain this as a spec gap and do not invent an interval.
+- [ ] Complete the Part 17 notification matrix and Part 18 scheduler inventory, including each declared trigger, task schedule, retry/deadline, and audit or email outcome. `notify.email.events_security_alert` is defined and defaults true, but no production consumer exists. AI.md's template table says automated abuse/flood/tampering actions use `security_alert`; its operator matrix gives concrete abuse triggers unconditional delivery and the separate IP-block toggle, while its generic “Security alert” row names no trigger. Part11's named security events do not specify another email trigger. Keep this exact behavior gap open until AI.md defines which event the toggle controls; do not wire guessed behavior.
+- [ ] Finish the remaining Part 21 incremental persistence/migration walk; verify any uncovered restore permission, retention, provider, and fallback clauses before closing the Part. Cache-temp extraction uses prefixed regular files and explicit materialization, with path-traversal and incremental-restore coverage in `src/run/backup_temp_test.go` and `src/run/backup_crypto_test.go`.
+- [ ] Finish Part 23–24 service install, refresh, uninstall, and runtime lifecycle mapping for every supported platform and user/system mode.
+- [ ] Finish Part 25–30 provider CI equivalence, Makefile/Docker behavior, route-test fixtures, documentation, locale, translation, responsive, and accessibility requirement mapping.
+- [ ] Finish the remaining Part 31 provider lifecycle mapping and review Part 32 client implementation plus Part 33 IDEA route/client-response parity against the current specs.
+- [ ] AI.md conflict: Part 5 “Environment Variables” calls its operational-detection list closed and omits `COLORFGBG`, while Part 30 “System Theme Detection” requires reading `COLORFGBG` for terminal `tui.theme: system`. Preserve the Part30 behavior until the spec owner reconciles the lists; do not infer a broader environment-variable exception.
+- [ ] AI.md conflict: Part 26 “Port Mapping” requires an unused random `64xxx` external port, while its Docker examples and production compose default use fixed `64580`. Preserve `64580` as the documented example/default and the test compose's runtime-selected free port; do not silently rewrite the human deployment default without a spec resolution.

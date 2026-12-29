@@ -16,17 +16,17 @@ func saveDefault(cfg *CLIConfig) error {
 	return SaveCLIConfigToFile(cfg, paths.ConfigFile())
 }
 
-// redirectConfigDir temporarily redirects the paths package's ConfigDir to
-// a test temp directory by overriding the appropriate XDG/platform env var.
+// redirectConfigDir temporarily redirects ConfigDir by overriding HOME.
 // On non-Linux/BSD platforms we cannot cleanly override without forking the
 // paths package, so those tests are skipped.
 func redirectConfigDir(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("setup redirect test requires XDG on Linux/BSD")
+		t.Skip("setup redirect test requires HOME-based Linux/BSD paths")
 	}
 	tmp := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "ignored-xdg"))
 	return tmp
 }
 
@@ -118,9 +118,9 @@ func TestSaveCreatesDirectory(t *testing.T) {
 
 	// The config dir must now exist.
 	// Retrieve config dir path by reading the file we just wrote.
-	// We know XDG_CONFIG_HOME was set to tmp, so config dir is tmp/apimgr/ipgaze.
-	xdg := os.Getenv("XDG_CONFIG_HOME")
-	expectedDir := filepath.Join(xdg, "apimgr", "ipgaze")
+	// The configured home maps to the fixed ~/.config path.
+	home := os.Getenv("HOME")
+	expectedDir := filepath.Join(home, ".config", "apimgr", "ipgaze")
 	info, err := os.Stat(expectedDir)
 	if err != nil {
 		t.Fatalf("config dir not created: %v", err)
@@ -145,8 +145,8 @@ func TestSave_FileMode0600(t *testing.T) {
 		t.Fatalf("SaveCLIConfigToFile: %v", err)
 	}
 
-	xdg := os.Getenv("XDG_CONFIG_HOME")
-	file := filepath.Join(xdg, "apimgr", "ipgaze", "cli.yml")
+	home := os.Getenv("HOME")
+	file := filepath.Join(home, ".config", "apimgr", "ipgaze", "cli.yml")
 	info, err := os.Stat(file)
 	if err != nil {
 		t.Fatalf("stat %s: %v", file, err)
@@ -163,8 +163,8 @@ func TestSave_FileMode0600(t *testing.T) {
 func TestLoad_CorruptYAML_ReturnsError(t *testing.T) {
 	redirectConfigDir(t)
 
-	xdg := os.Getenv("XDG_CONFIG_HOME")
-	dir := filepath.Join(xdg, "apimgr", "ipgaze")
+	home := os.Getenv("HOME")
+	dir := filepath.Join(home, ".config", "apimgr", "ipgaze")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -367,7 +367,12 @@ func TestRequestTimeout_InvalidFallsBackToDefault(t *testing.T) {
 }
 
 func TestUpdateChannelAliasesNormalizeOnLoadAndSave(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "cli.yml")
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	path := filepath.Join(paths.ConfigDir(), "cli.yml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte("update:\n  channel: development\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +433,8 @@ func TestEnsureConfigFile_CreatesWithDefaults(t *testing.T) {
 		t.Skip("file mode test does not apply to Windows")
 	}
 	dir := t.TempDir()
-	file := filepath.Join(dir, "nested", "cli.yml")
+	t.Setenv("HOME", dir)
+	file := filepath.Join(paths.ConfigDir(), "nested", "cli.yml")
 
 	created, err := EnsureConfigFile(file)
 	if err != nil {
@@ -523,8 +529,8 @@ func TestSave_YAMLContainsServerKey(t *testing.T) {
 		t.Fatalf("save: %v", err)
 	}
 
-	xdg := os.Getenv("XDG_CONFIG_HOME")
-	data, err := os.ReadFile(filepath.Join(xdg, "apimgr", "ipgaze", "cli.yml"))
+	home := os.Getenv("HOME")
+	data, err := os.ReadFile(filepath.Join(home, ".config", "apimgr", "ipgaze", "cli.yml"))
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}

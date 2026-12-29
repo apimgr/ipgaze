@@ -12,6 +12,7 @@ import (
 	"time"
 
 	commonformat "github.com/apimgr/ipgaze/src/common/format"
+	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/scheduler"
 	"github.com/apimgr/ipgaze/src/server/model"
 	"github.com/mattn/go-runewidth"
@@ -264,6 +265,17 @@ func TestHealthCheckRegistryUnregistersDataset(t *testing.T) {
 	}
 }
 
+func TestHealthCheckLabelPublicIPHasLocalizedFiniteKey(t *testing.T) {
+	for _, lang := range []string{"en", "es", "fr", "de", "it", "ar", "zh", "ja"} {
+		if got := healthCheckLabel(lang, "public_ip"); got == "health.check.public_ip" || got == "Check: public_ip" {
+			t.Errorf("healthCheckLabel(%q, public_ip) = %q, want a translated finite label", lang, got)
+		}
+	}
+	if got := healthCheckLabel("en", "public_ip"); got != "🌐 Public IP lookup" {
+		t.Fatalf("healthCheckLabel(en, public_ip) = %q, want localized finite label", got)
+	}
+}
+
 func TestHealthChecksJSONKeepsCoreAndDatasetOrder(t *testing.T) {
 	checks := model.ChecksInfo{
 		Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok", Tor: "ok", I2P: "ok",
@@ -367,8 +379,8 @@ func TestCheckDiskUsesAbsoluteFreeSpaceThreshold(t *testing.T) {
 func TestBuildHealthResponse_Basic(t *testing.T) {
 	h := newTestHandler()
 	h.ProjectName = "IPGaze"
-	h.ProjectTagline = "Fast lookup"
-	h.ProjectDescription = "Test desc"
+	h.ProjectTagline = config.LocalizedText{Text: "Fast lookup"}
+	h.ProjectDescription = config.LocalizedText{Text: "Test desc"}
 	resp := h.buildHealthResponse()
 
 	if resp.Version != "1.2.3" {
@@ -406,10 +418,27 @@ func TestBuildHealthResponse_Basic(t *testing.T) {
 	}
 }
 
+func TestHealthSnapshotResolvesBrandingForRequestLanguage(t *testing.T) {
+	h := newTestHandler()
+	h.ProjectTagline = config.LocalizedText{Values: map[string]string{"en": "Fast lookup", "fr": "Recherche rapide"}}
+	h.ProjectDescription = config.LocalizedText{Values: map[string]string{"en": "Lookup service", "fr": "Service de recherche"}}
+	h.ProjectDefaultLanguage = "en"
+
+	response := h.HealthSnapshot("fr")
+	if response.Project.Tagline != "Recherche rapide" || response.Project.Description != "Service de recherche" {
+		t.Fatalf("French project branding = %#v, want localized tagline and description", response.Project)
+	}
+	response = h.HealthSnapshot("ja")
+	if response.Project.Tagline != "Fast lookup" || response.Project.Description != "Lookup service" {
+		t.Fatalf("fallback project branding = %#v, want configured English defaults", response.Project)
+	}
+}
+
 func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 	h := newTestHandler()
 	h.DegradedReasons = func() []string { return []string{"server_token_invalid"} }
 	response := h.buildHealthResponse()
+	response.Features.Database = &model.DatabaseInfo{Fallback: true}
 	response.Project.Name = "IPGaze"
 	if response.Status != statusDegraded {
 		t.Fatalf("status = %q, want degraded", response.Status)
@@ -422,6 +451,9 @@ func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 	writeAPIHealthText(apiText, response, http.StatusServiceUnavailable)
 	if !strings.Contains(apiText.Body.String(), "degraded_reasons: server_token_invalid") {
 		t.Fatalf("API text omitted degraded reason: %s", apiText.Body.String())
+	}
+	if got := strings.Count(apiText.Body.String(), "features.database.fallback: true"); got != 1 {
+		t.Fatalf("API text repeats database fallback field %d times, want once: %s", got, apiText.Body.String())
 	}
 
 	page := healthzPageData(PageData{Lang: "en"}, response, nil)
@@ -445,6 +477,14 @@ func TestBuildHealthResponse_ReportsCredentialDegradation(t *testing.T) {
 	}
 	if !strings.Contains(html.Body.String(), "Degraded reasons") {
 		t.Fatalf("HTML omitted the degraded reasons heading: %s", html.Body.String())
+	}
+
+	frenchRequest := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	frenchRequest.Header.Set("Accept-Language", "fr")
+	frenchHTML := httptest.NewRecorder()
+	writeHealthHTMLFallback(frenchHTML, frenchRequest, response, http.StatusOK)
+	if !strings.Contains(frenchHTML.Body.String(), "<title>IPGaze - État de santé</title>") {
+		t.Fatalf("French HTML health page title was not translated: %s", frenchHTML.Body.String())
 	}
 	for _, phrase := range []string{"Version and build information", "GeoIP is always active"} {
 		if !strings.Contains(html.Body.String(), phrase) {
@@ -846,6 +886,24 @@ func TestHealthFeatureStatusStyle(t *testing.T) {
 	}
 }
 
+func TestHealthzHandlerHTMLAutoRefreshUsesLocalizedTemplate(t *testing.T) {
+	h := newTestHandler()
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept", "text/html")
+	request.Header.Set("Accept-Language", "zh")
+	response := httptest.NewRecorder()
+	h.HealthzHandler(response, request)
+	body := response.Body.String()
+	if !strings.Contains(body, `data-auto-refresh-template="{seconds}秒后自动刷新"`) || !strings.Contains(body, `>30秒后自动刷新</p>`) {
+		t.Fatalf("health auto-refresh sentence does not follow the Chinese locale template: %s", body)
+	}
+	fallback := httptest.NewRecorder()
+	writeHealthHTMLFallback(fallback, request, h.buildHealthResponse(), http.StatusOK)
+	if !strings.Contains(fallback.Body.String(), `data-auto-refresh-template="{seconds}秒后自动刷新"`) || !strings.Contains(fallback.Body.String(), `>30秒后自动刷新</p>`) {
+		t.Fatalf("fallback health auto-refresh sentence does not follow the Chinese locale template: %s", fallback.Body.String())
+	}
+}
+
 func TestHealthzHandler_PlainText(t *testing.T) {
 	h := newTestHandler()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -876,8 +934,26 @@ func TestHealthzHandler_PlainText(t *testing.T) {
 		t.Fatalf("frontend health summary fields are out of order: %q", body)
 	}
 	lineEnd := strings.IndexByte(body[databaseStart:], '\n')
-	if lineEnd < 0 || !strings.Contains(body[databaseStart:databaseStart+lineEnd], "SQLite (local)") {
+	if lineEnd < 0 || !strings.Contains(body[databaseStart:databaseStart+lineEnd], "SQLite (Local)") {
 		t.Errorf("database summary is not human-readable: %q", body)
+	}
+}
+
+func TestFrontendHealthTextLocalizesModeAndDatabaseLocality(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	request.Header.Set("Accept-Language", "es")
+	health := model.HealthResponse{
+		Project:    model.ProjectInfo{Name: "IPGaze"},
+		Status:     statusHealthy,
+		Mode:       "development",
+		DBType:     "sqlite",
+		DBLocality: "remote",
+	}
+	response := httptest.NewRecorder()
+	writeFrontendHealthText(request, response, health, http.StatusOK)
+	body := response.Body.String()
+	if !strings.Contains(body, "Desarrollo") || !strings.Contains(body, "SQLite (Remoto)") {
+		t.Fatalf("frontend health text did not localize mode and database locality: %s", body)
 	}
 }
 

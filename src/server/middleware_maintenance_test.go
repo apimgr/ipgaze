@@ -283,6 +283,53 @@ func TestMaintenanceRecoveryFailureLogsOnlyOnTransition(t *testing.T) {
 	}
 }
 
+func TestOperatorRestartRecoveryWritesAuditEventWhenEmailIsDisabled(t *testing.T) {
+	logDir := t.TempDir()
+	manager, err := applog.NewManager(logDir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer manager.Close()
+	dataDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Server.Maintenance.Notify.OnExit = false
+	srv := &Server{DataDir: dataDir, config: cfg, logManager: manager}
+	since := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+	if err := os.WriteFile(srv.maintenanceExhaustedPath(), []byte("attempts=1\nsince="+since+"\n"), 0o600); err != nil {
+		t.Fatalf("write exhausted marker: %v", err)
+	}
+
+	srv.notifyMaintenanceRecovered(false)
+	srv.notifyMaintenanceRecovered(false)
+
+	audit, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatalf("read audit.log: %v", err)
+	}
+	var event applog.AuditEvent
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(audit))), &event); err != nil {
+		t.Fatalf("parse audit event: %v", err)
+	}
+	if event.Event != "server.maintenance_exited" || event.Actor.Type != "system" || event.Reason != "operator_restart" || event.Result != "success" {
+		t.Fatalf("operator restart audit event = %+v", event)
+	}
+	if event.Source != "" {
+		t.Fatalf("operator restart audit source = %q, want omitted for startup recovery", event.Source)
+	}
+	if event.Details["cause"] != "operator_restart" {
+		t.Fatalf("operator restart audit details = %#v", event.Details)
+	}
+	if event.Details["duration"] == nil {
+		t.Fatalf("operator restart audit details omit duration: %#v", event.Details)
+	}
+	if count := strings.Count(string(audit), "server.maintenance_exited"); count != 1 {
+		t.Fatalf("operator restart audit event count = %d, want one", count)
+	}
+	if srv.hasMaintenanceExhaustionMarker() {
+		t.Fatal("operator restart marker remains after suppressed notification")
+	}
+}
+
 func TestMaintenanceSelfHealingStopsAtConfiguredAttemptLimit(t *testing.T) {
 	logDir := t.TempDir()
 	manager, err := applog.NewManager(logDir, applog.DefaultConfig())

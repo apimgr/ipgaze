@@ -505,6 +505,38 @@ func TestDoAPIRequest_SendsUserAgent(t *testing.T) {
 	}
 }
 
+func TestAPIClientRequestsSendAcceptLanguage(t *testing.T) {
+	var received []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = append(received, r.Header.Get("Accept-Language"))
+		switch r.URL.Path {
+		case "/ip":
+			_, _ = fmt.Fprint(w, "127.0.0.1")
+		case "/api/autodiscover":
+			_, _ = fmt.Fprint(w, `{"ok":true,"data":{"name":"ipgaze"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewAPIClient(srv.URL, "", "test/1", "fr")
+	if _, err := c.getMyIP(context.Background()); err != nil {
+		t.Fatalf("getMyIP: %v", err)
+	}
+	if _, err := c.Autodiscover(context.Background()); err != nil {
+		t.Fatalf("Autodiscover: %v", err)
+	}
+	if len(received) != 2 {
+		t.Fatalf("received %d API requests, want 2", len(received))
+	}
+	for i, got := range received {
+		if got != "fr" {
+			t.Errorf("request %d Accept-Language = %q, want fr", i, got)
+		}
+	}
+}
+
 // TestDoAPIRequest_UnauthorizedIsGeneric verifies that a rejected token is
 // returned through the same generic 401 path as any other authentication failure.
 func TestDoAPIRequest_UnauthorizedIsGeneric(t *testing.T) {
@@ -606,6 +638,24 @@ func TestDownloadBinary_SendsAuthToken(t *testing.T) {
 
 	if capturedAuth != "Bearer dl-token" {
 		t.Errorf("Authorization = %q, want Bearer dl-token", capturedAuth)
+	}
+}
+
+func TestDownloadBinary_SendsAcceptLanguage(t *testing.T) {
+	var received string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = r.Header.Get("Accept-Language")
+		_, _ = w.Write([]byte("data"))
+	}))
+	defer srv.Close()
+
+	dst := filepath.Join(t.TempDir(), "dl.out")
+	c := NewAPIClient(srv.URL, "", "test/1", "fr")
+	if _, err := c.DownloadBinary(context.Background(), "anything", dst); err != nil {
+		t.Fatalf("DownloadBinary: %v", err)
+	}
+	if received != "fr" {
+		t.Errorf("Accept-Language = %q, want fr", received)
 	}
 }
 

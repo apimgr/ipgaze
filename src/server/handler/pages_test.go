@@ -204,7 +204,7 @@ func TestServerRedirectHandler(t *testing.T) {
 
 func TestBuildAboutResponse_DefaultVersion(t *testing.T) {
 	h := NewPagesHandler("", "2024-01-01", netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""), nil)
-	resp := h.buildAboutResponse()
+	resp := h.buildAboutResponse("en")
 	if resp.Version != "dev" {
 		t.Errorf("Version = %q, want %q", resp.Version, "dev")
 	}
@@ -212,14 +212,14 @@ func TestBuildAboutResponse_DefaultVersion(t *testing.T) {
 
 func TestBuildAboutResponse_Fields(t *testing.T) {
 	h := newTestPagesHandler()
-	resp := h.buildAboutResponse()
+	resp := h.buildAboutResponse("en")
 	if resp.Name != "IPGaze" {
 		t.Errorf("Name = %q, want %q", resp.Name, "IPGaze")
 	}
 	if len(resp.Features) == 0 {
 		t.Error("Features is empty, want at least one entry")
 	}
-	for _, section := range []string{"## Description", "## Features", "## Version", "## Links", "## Third-Party Attribution"} {
+	for _, section := range []string{"## Features", "## Version", "## Links", "## Attribution"} {
 		if !strings.Contains(resp.Content, section) {
 			t.Errorf("About content is missing %q", section)
 		}
@@ -270,8 +270,8 @@ func TestServerAboutHandlerProvidesVersionAndProjectLinks(t *testing.T) {
 	h := newTestPagesHandler()
 	h.Config = &config.AppConfig{}
 	h.Config.Server.Branding.Title = "Custom IPGaze"
-	h.Config.Server.Branding.Tagline = "Project tagline"
-	h.Config.Server.Branding.Description = "Project description"
+	h.Config.Server.Branding.Tagline = config.LocalizedText{Text: "Project tagline"}
+	h.Config.Server.Branding.Description = config.LocalizedText{Text: "Project description"}
 	h.Render = func(_ http.ResponseWriter, _ *http.Request, page string, value interface{}) error {
 		data, ok := value.(PageData)
 		if !ok {
@@ -332,6 +332,25 @@ func TestServerAboutHandler_RenderError(t *testing.T) {
 type testRenderError struct{}
 
 func (e *testRenderError) Error() string { return "template render failed" }
+
+func TestAPIV1ServerAboutHandlerLocalizesContent(t *testing.T) {
+	h := newTestPagesHandler()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/about?lang=es", nil)
+	w := httptest.NewRecorder()
+	h.APIV1ServerAboutHandler(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("StatusCode = %d, want %d", w.Code, http.StatusOK)
+	}
+	for _, text := range []string{"Características", "Compatible con IPv4 e IPv6", "Sitio web", "Repositorio"} {
+		if !strings.Contains(w.Body.String(), text) {
+			t.Errorf("Spanish about response is missing %q", text)
+		}
+	}
+	if strings.Contains(w.Body.String(), "## Features") {
+		t.Error("Spanish about response contains the English Features heading")
+	}
+}
 
 func TestAPIV1ServerAboutHandler(t *testing.T) {
 	h := newTestPagesHandler()
@@ -1272,6 +1291,20 @@ func TestContactContentRulesAndDuplicateWindow(t *testing.T) {
 	}
 }
 
+func TestContactFormFailureMessageUsesRequestLocale(t *testing.T) {
+	h := newTestPagesHandler()
+	h.Config = config.DefaultConfig()
+	request := httptest.NewRequest(http.MethodPost, "https://example.test/server/contact", nil)
+	request = request.WithContext(i18n.WithLang(request.Context(), "es"))
+	result := h.processContactStep(request, ContactRequest{
+		Name: "Reporter", Email: "reporter@example.net", Type: "privacy", RequestKind: "access",
+		Subject: "Privacy request", Message: "Please export my data", FormToken: "invalid",
+	})
+	if result.Message != "Espere un momento y vuelva a enviar el formulario" {
+		t.Fatalf("contact failure message = %q, want Spanish translation", result.Message)
+	}
+}
+
 func TestContactTypesAndReportedURLRoutes(t *testing.T) {
 	if validContactTypeShape(ContactRequest{Type: "general"}, false) || validContactTypeShape(ContactRequest{Type: "support"}, false) || validContactTypeShape(ContactRequest{Type: "bug"}, false) {
 		t.Fatal("unsupported report type was accepted")
@@ -1599,8 +1632,8 @@ func TestAPIV1ServerContactHandler_EmptyBody_BadRequest(t *testing.T) {
 	h.APIV1ServerContactHandler(w, req)
 
 	res := w.Result()
-	if res.StatusCode != http.StatusBadRequest {
-		t.Errorf("StatusCode = %d, want %d for empty email/message", res.StatusCode, http.StatusBadRequest)
+	if res.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("StatusCode = %d, want %d for empty email/message", res.StatusCode, http.StatusUnprocessableEntity)
 	}
 	var body APIResponse
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
@@ -1716,8 +1749,8 @@ func TestAPIV1ServerContactHandler_RejectsOverlongUnicodeField(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.APIV1ServerContactHandler(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", w.Code, w.Body.String())
 	}
 	var response APIResponse
 	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
@@ -1808,7 +1841,7 @@ func TestServerTermsHandler(t *testing.T) {
 
 func TestAPIV1ServerTermsHandler(t *testing.T) {
 	h := newTestPagesHandler()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/terms", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/terms?lang=es", nil)
 	w := httptest.NewRecorder()
 
 	h.APIV1ServerTermsHandler(w, req)
@@ -1827,6 +1860,17 @@ func TestAPIV1ServerTermsHandler(t *testing.T) {
 	}
 	if data["last_updated"] == "" {
 		t.Error("LastUpdated is empty")
+	}
+	if data["title"] != "Términos de servicio" {
+		t.Errorf("localized title = %v, want Spanish terms title", data["title"])
+	}
+	content, ok := data["content"].(string)
+	if !ok || !strings.Contains(content, "## Aceptación") || strings.Contains(content, "## Acceptance") {
+		t.Errorf("localized terms markdown = %v, want Spanish section heading", data["content"])
+	}
+	sections, ok := data["sections"].([]interface{})
+	if !ok || len(sections) != 6 {
+		t.Errorf("localized section count = %v, want six sections matching the terms page", data["sections"])
 	}
 }
 
@@ -1896,7 +1940,14 @@ func TestPageContainerWidthClass(t *testing.T) {
 		want string
 	}{
 		{path: "/", want: "container-lg"},
-		{path: "/server/contact", want: "container-sm"},
+		{path: "/port", want: "container-xs"},
+		{path: "/port/443", want: "container-xs"},
+		{path: "/debug/components", want: ""},
+		{path: "/server/healthz", want: ""},
+		{path: "/healthz", want: ""},
+		{path: "/server/contact", want: "container-md"},
+		{path: "/server/preferences", want: "container-md"},
+		{path: "/server/help/mcp", want: "container-md"},
 		{path: "/server/about", want: "container-md"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
@@ -2045,6 +2096,9 @@ func TestConsentHandler_Accept(t *testing.T) {
 	found, preferences, analytics := consentCookieValue(t, res.Cookies())
 	if found == nil {
 		t.Fatal("cookie_consent cookie not set")
+	}
+	if !found.HttpOnly {
+		t.Error("cookie_consent cookie must be HttpOnly")
 	}
 	if !preferences || !analytics {
 		t.Errorf("cookie_consent preferences=%v analytics=%v, want both true", preferences, analytics)
@@ -2243,6 +2297,9 @@ func TestCCPAHandler_OptOut(t *testing.T) {
 	if found.Value != "true" {
 		t.Errorf("ccpa_opt_out = %q, want %q", found.Value, "true")
 	}
+	if !found.HttpOnly {
+		t.Error("ccpa_opt_out cookie must be HttpOnly")
+	}
 }
 
 func TestCCPAHandler_OptIn(t *testing.T) {
@@ -2295,6 +2352,10 @@ func TestCCPAHandler_HTMLAccept_RedirectsToReferer(t *testing.T) {
 
 func TestDismissAnnouncementHandler_NewID(t *testing.T) {
 	h := newTestPagesHandler()
+	cfg := config.DefaultConfig()
+	h.WebUI = &cfg.Web.UI
+	h.WebUI.Announcements.Enabled = true
+	h.WebUI.Announcements.Messages = []config.AnnouncementMessage{{ID: "ann-1", Dismissible: true}}
 	req := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader("id=ann-1"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w := httptest.NewRecorder()
@@ -2322,6 +2383,10 @@ func TestDismissAnnouncementHandler_NewID(t *testing.T) {
 
 func TestDismissAnnouncementHandler_AppendsToPrior(t *testing.T) {
 	h := newTestPagesHandler()
+	cfg := config.DefaultConfig()
+	h.WebUI = &cfg.Web.UI
+	h.WebUI.Announcements.Enabled = true
+	h.WebUI.Announcements.Messages = []config.AnnouncementMessage{{ID: "ann-1", Dismissible: true}, {ID: "ann-2", Dismissible: true}}
 	req := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader("id=ann-2"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "ann-1"})
@@ -2347,6 +2412,10 @@ func TestDismissAnnouncementHandler_AppendsToPrior(t *testing.T) {
 
 func TestDismissAnnouncementHandler_NoDuplicates(t *testing.T) {
 	h := newTestPagesHandler()
+	cfg := config.DefaultConfig()
+	h.WebUI = &cfg.Web.UI
+	h.WebUI.Announcements.Enabled = true
+	h.WebUI.Announcements.Messages = []config.AnnouncementMessage{{ID: "ann-1", Dismissible: true}}
 	req := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader("id=ann-1"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "ann-1"})
@@ -2368,6 +2437,31 @@ func TestDismissAnnouncementHandler_NoDuplicates(t *testing.T) {
 				t.Errorf("ann-1 appears %d times in cookie, want 1", count)
 			}
 		}
+	}
+}
+
+func TestDismissAnnouncementHandlerRejectsUnknownOrNonDismissibleID(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		id   string
+	}{
+		{name: "unknown", id: "attacker,configured-id"},
+		{name: "not dismissible", id: "fixed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newTestPagesHandler()
+			cfg := config.DefaultConfig()
+			h.WebUI = &cfg.Web.UI
+			h.WebUI.Announcements.Enabled = true
+			h.WebUI.Announcements.Messages = []config.AnnouncementMessage{{ID: "fixed", Dismissible: false}}
+			request := httptest.NewRequest(http.MethodPost, "/server/announcements/dismiss", strings.NewReader("id="+url.QueryEscape(test.id)))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			response := httptest.NewRecorder()
+			h.DismissAnnouncementHandler(response, request)
+			if response.Code != http.StatusBadRequest || len(response.Result().Cookies()) != 0 {
+				t.Fatalf("response = %d, cookies=%v; want 400 without state", response.Code, response.Result().Cookies())
+			}
+		})
 	}
 }
 
@@ -2639,6 +2733,8 @@ func TestServerPreferencesUpdateHandler_IgnoresSyncCodeAndWritesConsent(t *testi
 	}
 	if cookies["cookie_consent"] == nil || cookies["ccpa_opt_out"] == nil || cookies["ccpa_opt_out"].Value != "true" {
 		t.Errorf("consent fields were not applied: %#v", cookies)
+	} else if !cookies["cookie_consent"].HttpOnly || !cookies["ccpa_opt_out"].HttpOnly {
+		t.Error("cookie_consent and ccpa_opt_out cookies must be HttpOnly")
 	}
 	if auditEvents != 1 {
 		t.Errorf("consent audit events = %d, want 1", auditEvents)
@@ -2663,7 +2759,7 @@ func TestServerPreferencesUpdateHandler_ResetClearsNonCredentialCookies(t *testi
 	h := newTestPagesHandler()
 	req := httptest.NewRequest(http.MethodPost, "/server/preferences", strings.NewReader("action=reset&redirect=%2Fabout"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	for _, cookie := range []*http.Cookie{{Name: "theme", Value: "dark"}, {Name: "cookie_consent", Value: "{}"}, {Name: "ipgaze_pref_token", Value: "custom"}, {Name: "csrf_token", Value: "csrf"}, {Name: "ipgaze_owner_token_abc123", Value: "secret"}} {
+	for _, cookie := range []*http.Cookie{{Name: "theme", Value: "dark"}, {Name: "cookie_consent", Value: "{}"}, {Name: "ccpa_opt_out", Value: "true"}, {Name: "ipgaze_pref_token", Value: "custom"}, {Name: "csrf_token", Value: "csrf"}, {Name: "ipgaze_owner_token_abc123", Value: "secret"}} {
 		req.AddCookie(cookie)
 	}
 	w := httptest.NewRecorder()
@@ -2682,10 +2778,10 @@ func TestServerPreferencesUpdateHandler_ResetClearsNonCredentialCookies(t *testi
 	if cookies["csrf_token"] != nil || cookies["ipgaze_owner_token_abc123"] != nil {
 		t.Errorf("reset deleted credential cookies: %#v", cookies)
 	}
-	if cookies["theme"] == nil || cookies["cookie_consent"] == nil || cookies["ipgaze_pref_token"] == nil {
+	if cookies["theme"] == nil || cookies["cookie_consent"] == nil || cookies["ccpa_opt_out"] == nil || cookies["ipgaze_pref_token"] == nil {
 		t.Errorf("reset did not expire request-present site cookies: %#v", cookies)
 	}
-	for _, name := range []string{"theme", "ipgaze_pref_token"} {
+	for _, name := range []string{"theme", "cookie_consent", "ccpa_opt_out", "ipgaze_pref_token"} {
 		if cookie := cookies[name]; cookie != nil && !cookie.HttpOnly {
 			t.Errorf("reset cookie %q is not HttpOnly like the preference cookie it expires", name)
 		}
@@ -2734,7 +2830,7 @@ func TestHeaderThemeToggleRequiresPreferenceConsent(t *testing.T) {
 
 func TestAPIV1ServerPreferencesUpdateHandler_AppliesWidgetPreference(t *testing.T) {
 	h := newTestPagesHandler()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"prefs":{"widget":"json"}}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/preferences", strings.NewReader(`{"prefs":{"widget":" json "}}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
@@ -2763,8 +2859,8 @@ func TestAPIV1ServerPreferencesUpdateHandler_RejectsNoValidValues(t *testing.T) 
 
 	h.APIV1ServerPreferencesUpdateHandler(w, req)
 
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "VALIDATION_FAILED") {
-		t.Errorf("status/body = %d %q, want 400 VALIDATION_FAILED", w.Code, w.Body.String())
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "VALIDATION_FAILED") {
+		t.Errorf("status/body = %d %q, want 422 VALIDATION_FAILED", w.Code, w.Body.String())
 	}
 }
 
@@ -2924,7 +3020,7 @@ func TestServerPreferencesImportHandler_InvalidValues_DroppedNotDefaulted(t *tes
 
 func TestServerPreferencesImportHandler_ViaShortCode(t *testing.T) {
 	i18n.SetLanguageConfig("en", i18n.SupportedLocales)
-	t.Cleanup(func() { i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"}) })
+	t.Cleanup(func() { i18n.SetLanguageConfig("en", i18n.DefaultLocales()) })
 	h := newTestPagesHandler()
 	h.ValidateTheme = testValidateTheme
 	code := base64.RawURLEncoding.EncodeToString([]byte("theme=light&lang=ja"))
@@ -3000,10 +3096,11 @@ func TestServerPreferencesImportHandler_MalformedCode_NoCookiesSet(t *testing.T)
 
 func TestAPIV1ServerPreferencesSyncImportHandler_ReturnsAppliedValues(t *testing.T) {
 	i18n.SetLanguageConfig("en", i18n.SupportedLocales)
-	t.Cleanup(func() { i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"}) })
+	t.Cleanup(func() { i18n.SetLanguageConfig("en", i18n.DefaultLocales()) })
 	h := newTestPagesHandler()
 	h.ValidateTheme = testValidateTheme
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/sync/import?theme=auto&lang=zh", nil)
+	req.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"preferences":true}`)})
 	w := httptest.NewRecorder()
 
 	h.APIV1ServerPreferencesSyncImportHandler(w, req)
@@ -3043,6 +3140,42 @@ func TestAPIV1ServerPreferencesSyncImportHandler_AppliesWidgetAndIgnoresConsent(
 	}
 	if !containsPreference(response.Data.Ignored, "cookie_consent") {
 		t.Errorf("ignored = %#v, want cookie_consent", response.Data.Ignored)
+	}
+}
+
+func TestAPIV1ServerPreferencesSyncImportHandler_ConsentRequiredReturnsEffectiveState(t *testing.T) {
+	h := newTestPagesHandler()
+	h.ValidateTheme = testValidateTheme
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/sync/import?theme=auto&lang=zh&ipgaze_pref_widget=port", nil)
+	req.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
+	req.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	req.AddCookie(&http.Cookie{Name: lookupWidgetPreferenceCookie, Value: "asn"})
+	w := httptest.NewRecorder()
+
+	h.APIV1ServerPreferencesSyncImportHandler(w, req)
+
+	var response struct {
+		Data PreferencesImportResponse `json:"data"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || !response.Data.ConsentRequired {
+		t.Fatalf("response=%d %#v, want successful consent-required response", w.Code, response.Data)
+	}
+	if response.Data.Theme != "light" || response.Data.Lang != "fr" || response.Data.Prefs["widget"] != "asn" {
+		t.Errorf("effective state = theme %q lang %q prefs %#v, want light/fr/widget=asn", response.Data.Theme, response.Data.Lang, response.Data.Prefs)
+	}
+	if len(response.Data.Applied) != 0 {
+		t.Errorf("applied = %#v, want no values applied without consent", response.Data.Applied)
+	}
+	for _, key := range []string{"theme", "lang", lookupWidgetPreferenceCookie} {
+		if !containsPreference(response.Data.Ignored, key) {
+			t.Errorf("ignored = %#v, want %q", response.Data.Ignored, key)
+		}
+	}
+	if len(w.Result().Cookies()) != 0 {
+		t.Errorf("cookies = %#v, want no writes without consent", w.Result().Cookies())
 	}
 }
 

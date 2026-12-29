@@ -194,8 +194,14 @@ and fails for a missing endpoint when its matching
 is set. Connection URLs are read from the environment and are never included
 in test output. Do not point these variables at managed or production data.
 The GitHub, Gitea, and Forgejo workflows schedule this suite quarterly;
-GitLab schedules use `SCHEDULE_TARGET=database-compatibility`, and Jenkins
-runs it from its timer trigger.
+GitLab and Jenkins need their provider schedule configured as described below.
+
+For GitLab, create a pipeline schedule in **Project → Build → Pipeline
+schedules** with cron `0 5 1 */3 *`, timezone `UTC`, target branch `main`,
+and variable `SCHEDULE_TARGET=database-compatibility`. The `.gitlab-ci.yml`
+job runs only for that scheduled pipeline. For Jenkins, enable the quarterly
+`0 5 1 */3 *` timer already declared in the `Jenkinsfile`; the compatibility
+stage is gated to timer-triggered builds.
 
 ### Docker Tests
 

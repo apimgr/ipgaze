@@ -18,12 +18,102 @@ function appURL(path) {
   return root + '/' + path.replace(/^\/+/, '');
 }
 
+async function fetchWithTimeout(input, init) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(function() { controller.abort(); }, 30000);
+  try {
+    const response = await fetch(input, { ...init, signal: controller.signal });
+    observeBuildResponse(response);
+    await response.clone().arrayBuffer();
+    return response;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+const APP_BUILD_STAMP = (function() {
+  const script = document.currentScript;
+  return script ? new URL(script.src, window.location.href).searchParams.get('v') || '' : '';
+})();
+let buildReloadRequested = false;
+
+function showBuildUpdateNotification() {
+  const dock = document.getElementById('banner-dock');
+  if (!dock || dock.querySelector('[data-update-banner]')) { return; }
+  const banner = document.createElement('div');
+  banner.className = 'site-banner site-banner-info';
+  banner.setAttribute('data-update-banner', '');
+  const label = document.createElement('span');
+  label.className = 'site-banner-text';
+  label.textContent = dock.dataset.updateAvailable;
+  const reloadButton = document.createElement('button');
+  reloadButton.type = 'button';
+  reloadButton.className = 'btn btn-primary btn-sm';
+  reloadButton.textContent = dock.dataset.updateNow;
+  reloadButton.addEventListener('click', function() {
+    window.sessionStorage.setItem(BOOT_RECOVERY_KEY, '1');
+    reloadOnce();
+  });
+  banner.append(label, reloadButton);
+  dock.appendChild(banner);
+}
+
+function observeBuildResponse(response) {
+  const build = response.headers.get('X-Build');
+  if (!build || !APP_BUILD_STAMP || build === APP_BUILD_STAMP || buildReloadRequested) { return; }
+  buildReloadRequested = true;
+  window.setTimeout(function() {
+    const dirtyForm = document.querySelector('form[data-build-dirty="true"]');
+    if (dirtyForm) {
+      showBuildUpdateNotification();
+      return;
+    }
+    if (window.sessionStorage.getItem(BOOT_RECOVERY_KEY)) {
+      showBootRecoveryError();
+      return;
+    }
+    window.sessionStorage.setItem(BOOT_RECOVERY_KEY, '1');
+    reloadOnce();
+  }, 0);
+}
+
+function markBuildDirty(event) {
+  const control = event.target;
+  if (!control.matches('input:not([type="hidden"]), select, textarea')) { return; }
+  const form = control.closest('form');
+  if (form) { form.dataset.buildDirty = 'true'; }
+}
+
+document.addEventListener('input', markBuildDirty);
+document.addEventListener('change', markBuildDirty);
+
 function markFirstRenderComplete() {
   window.clearTimeout(BOOT_WATCHDOG);
 }
 
+function focusMainContentOnPageLoad() {
+  if (document.querySelector('[autofocus]')) { return; }
+  const main = document.getElementById('main-content');
+  if (main && document.activeElement === document.body) {
+    main.focus({ preventScroll: true });
+    mainPageLoadFocusPending = true;
+  }
+}
+
+let mainPageLoadFocusPending = false;
+document.addEventListener('keydown', function(event) {
+  if (!mainPageLoadFocusPending || event.key !== 'Tab' || document.activeElement?.id !== 'main-content') { return; }
+  mainPageLoadFocusPending = false;
+  const skipLinks = document.querySelectorAll('.skip-link[href="#main-content"], .skip-link[href="#navigation"]');
+  const target = skipLinks[event.shiftKey ? 1 : 0];
+  if (!target) { return; }
+  event.preventDefault();
+  target.focus();
+}, true);
+
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', function() {
+    focusMainContentOnPageLoad();
     window.requestAnimationFrame(function() {
       window.requestAnimationFrame(markFirstRenderComplete);
     });
@@ -71,20 +161,12 @@ async function recoverBoot() {
 function showBootRecoveryError() {
   const root = document.documentElement;
   const strings = window.OFFLINE_STRINGS || {
-    title: root.dataset.offlineTitle,
-    heading: root.dataset.offlineTitle,
-    message: root.dataset.offlineMessage,
-    unavailable_title: root.dataset.offlineUnavailableTitle,
-    unavailable_heading: root.dataset.offlineUnavailableHeading,
-    unavailable_message: root.dataset.offlineUnavailableMessage,
-    reload: root.dataset.offlineTryAgain
+    title: root.dataset.offlineTitle || 'Offline',
+    heading: root.dataset.offlineTitle || 'You are offline',
+    message: root.dataset.offlineMessage || 'This page could not be loaded. Check your connection and try again.',
+    reload: root.dataset.offlineTryAgain || 'Reload'
   };
-  const offline = navigator.onLine === false;
-  const titleText = offline ? strings.title : strings.unavailable_title;
-  const headingText = offline ? strings.heading : strings.unavailable_heading || 'This page could not be loaded';
-  const unavailableMessage = strings.unavailable_message || 'The site did not respond. It may be restarting; this page tries again automatically.';
-  const messageText = offline ? strings.message : unavailableMessage;
-  document.title = titleText;
+  document.title = strings.title;
   const body = document.body;
   if (!body) { return; }
   let main = document.querySelector('#main-content');
@@ -104,75 +186,14 @@ function showBootRecoveryError() {
   const message = document.createElement('p');
   const reload = document.createElement('a');
   reload.className = 'btn btn-primary';
-  heading.textContent = headingText;
-  message.textContent = messageText;
+  heading.textContent = strings.heading;
+  message.textContent = strings.message;
   reload.href = appURL('/');
   reload.textContent = strings.reload;
   content.appendChild(heading);
   content.appendChild(message);
   content.appendChild(reload);
   main.appendChild(content);
-}
-
-// ============================================================================
-// CSRF cookie helper — localStorage is never load-bearing
-// ============================================================================
-
-// getCookie reads the CSRF cookie value; returns "" if absent.
-function getCookie(name) {
-  const match = document.cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
-  return match ? decodeURIComponent(match[1]) : '';
-}
-
-// ============================================================================
-// CSRF — double-submit cookie pattern per AI.md PART 16
-// Reads the csrf_token cookie and attaches it to all state-changing requests.
-// ============================================================================
-
-function getCSRFToken() {
-  return getCookie('csrf_token');
-}
-
-// apiFetch wraps fetch, injecting X-CSRF-Token on POST/PUT/PATCH/DELETE.
-async function apiFetch(url, opts) {
-  opts = opts || {};
-  opts.headers = opts.headers || {};
-  const method = (opts.method || 'GET').toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-    const token = getCSRFToken();
-    if (token) { opts.headers['X-CSRF-Token'] = token; }
-  }
-  return fetch(typeof url === 'string' ? appURL(url) : url, opts);
-}
-
-// apiGet performs a GET request; no CSRF token needed for reads.
-async function apiGet(endpoint) {
-  try {
-    const response = await fetch(appURL(endpoint));
-    const data = await response.json();
-    if (!response.ok || !data.ok) { throw new Error(data.error || 'HTTP ' + response.status); }
-    return data;
-  } catch (err) {
-    showToast(i18nStr('i18nErrorPrefix') + err.message, 'error');
-    throw err;
-  }
-}
-
-// apiPost performs a POST with CSRF token header and JSON body.
-async function apiPost(endpoint, body) {
-  try {
-    const response = await apiFetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    const data = await response.json();
-    if (!response.ok || !data.ok) { throw new Error(data.error || 'HTTP ' + response.status); }
-    return data;
-  } catch (err) {
-    showToast(i18nStr('i18nErrorPrefix') + err.message, 'error');
-    throw err;
-  }
 }
 
 // ============================================================================
@@ -211,7 +232,7 @@ function initThemeToggleForms() {
       form.elements.theme.value = next;
 
       try {
-        const response = await fetch(form.action, {
+        const response = await fetchWithTimeout(form.action, {
           method: 'POST',
           body: new URLSearchParams(new FormData(form)),
           headers: { 'X-CSRF-Token': form.elements.csrf_token.value },
@@ -301,7 +322,9 @@ function renderToast(container, item) {
   const toast = document.createElement('div');
   toast.id = item.id;
   toast.className = 'toast toast-' + item.type;
-  toast.setAttribute('role', 'alert');
+  const urgent = item.type === 'warning' || item.type === 'error';
+  toast.setAttribute('role', urgent ? 'alert' : 'status');
+  toast.setAttribute('aria-live', urgent ? 'assertive' : 'polite');
   const icons = { success: '✅', error: '❌', warning: '⚠️', info: 'ℹ️' };
   const icon = document.createElement('span');
   icon.className = 'toast-icon';
@@ -484,7 +507,7 @@ function initSiteBannerDismiss() {
     e.preventDefault();
     const banner = form.closest('.site-banner');
     if (!banner) { return; }
-    fetch(form.action, {
+    fetchWithTimeout(form.action, {
       method: 'POST',
       body: new URLSearchParams(new FormData(form)),
       headers: { 'X-CSRF-Token': form.elements.csrf_token.value },
@@ -702,21 +725,6 @@ function initIndeterminateCheckboxes() {
   document.querySelectorAll('input[type="checkbox"][data-indeterminate]').forEach(function(checkbox) {
     checkbox.indeterminate = true;
   });
-}
-
-// ============================================================================
-// Utility functions
-// ============================================================================
-
-function formatDistance(km) {
-  if (km < 1) { return (km * 1000).toFixed(0) + ' m'; }
-  return km.toFixed(2) + ' km';
-}
-
-function formatCoordinates(lat, lon) {
-  const latDir = lat >= 0 ? 'N' : 'S';
-  const lonDir = lon >= 0 ? 'E' : 'W';
-  return Math.abs(lat).toFixed(4) + '° ' + latDir + ', ' + Math.abs(lon).toFixed(4) + '° ' + lonDir;
 }
 
 // ============================================================================

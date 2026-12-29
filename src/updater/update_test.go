@@ -672,6 +672,104 @@ func TestMatchesBranch(t *testing.T) {
 	}
 }
 
+func TestSelectUpdateReleaseUsesSpecOrdering(t *testing.T) {
+	t.Run("stable uses SemVer instead of response order", func(t *testing.T) {
+		releases := []Release{
+			{TagName: "v1.10.0", PublishedAt: "2025-01-01T00:00:00Z"},
+			{TagName: "v1.9.9", PublishedAt: "2025-02-01T00:00:00Z"},
+		}
+		got, err := selectUpdateRelease(releases, "1.0.0", "stable", 0, 0)
+		if err != nil || got == nil || got.TagName != "v1.10.0" {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want v1.10.0", got, err)
+		}
+	})
+
+	t.Run("beta channel compares selected stable and beta by publication", func(t *testing.T) {
+		releases := []Release{
+			{TagName: "v2.0.0-beta", Prerelease: true, PublishedAt: "2025-03-01T00:00:00Z"},
+			{TagName: "v1.9.0", PublishedAt: "2025-02-01T00:00:00Z"},
+			{TagName: "v1.10.0", PublishedAt: "2025-04-01T00:00:00Z"},
+		}
+		got, err := selectUpdateRelease(releases, "1.0.0", "beta", 0, 0)
+		if err != nil || got == nil || got.TagName != "v1.10.0" {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want stable v1.10.0 published later", got, err)
+		}
+	})
+
+	t.Run("beta timestamp tags order by timestamp", func(t *testing.T) {
+		releases := []Release{
+			{TagName: "20260101120000-beta", Prerelease: true, PublishedAt: "2026-01-01T12:00:00Z"},
+			{TagName: "20260102120000-beta", Prerelease: true, PublishedAt: "2026-01-02T12:00:00Z"},
+		}
+		got, err := selectUpdateRelease(releases, "20251231120000-beta", "beta", 0, 0)
+		if err != nil || got == nil || got.TagName != "20260102120000-beta" {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want newest timestamp beta", got, err)
+		}
+	})
+
+	t.Run("beta prefers later publication across beta formats", func(t *testing.T) {
+		releases := []Release{
+			{TagName: "20260101120000-beta", Prerelease: true, PublishedAt: "2026-01-01T12:00:00Z"},
+			{TagName: "v9.0.0-beta", Prerelease: true, PublishedAt: "2026-01-02T12:00:00Z"},
+		}
+		got, err := selectUpdateRelease(releases, "20251231120000-beta", "beta", 0, 0)
+		if err != nil || got == nil || got.TagName != "v9.0.0-beta" {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want later-published semver beta", got, err)
+		}
+	})
+
+	t.Run("exact publication tie prefers stable", func(t *testing.T) {
+		published := "2026-01-02T12:00:00Z"
+		releases := []Release{
+			{TagName: "v9.0.0-beta", Prerelease: true, PublishedAt: published},
+			{TagName: "v1.1.0", PublishedAt: published},
+		}
+		got, err := selectUpdateRelease(releases, "1.0.0", "beta", 0, 0)
+		if err != nil || got == nil || got.TagName != "v1.1.0" {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want stable on publication tie", got, err)
+		}
+	})
+
+	t.Run("scheduled stable picks newest eligible version", func(t *testing.T) {
+		releases := []Release{
+			{TagName: "v1.2.4", PublishedAt: time.Now().UTC().Add(-5 * 24 * time.Hour).Format(time.RFC3339)},
+			{TagName: "v1.2.3", PublishedAt: time.Now().UTC().Add(-40 * 24 * time.Hour).Format(time.RFC3339)},
+		}
+		got, err := selectUpdateRelease(releases, "1.2.2", "stable", 0, 30)
+		if err != nil || got == nil || got.TagName != "v1.2.3" {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want eligible v1.2.3", got, err)
+		}
+	})
+
+	t.Run("devel uses latest publication and one hour threshold", func(t *testing.T) {
+		epoch := time.Now().UTC().Add(-45 * time.Minute).Unix()
+		releases := []Release{
+			{TagName: "devel", Prerelease: true, PublishedAt: time.Now().UTC().Add(-30 * time.Minute).Format(time.RFC3339)},
+			{TagName: "v9.0.0", PublishedAt: time.Now().UTC().Add(-90 * time.Minute).Format(time.RFC3339)},
+		}
+		got, err := selectUpdateRelease(releases, "1.0.0", "devel", epoch, 30)
+		if err != nil || got != nil {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want nil because newest candidate is within one hour of build", got, err)
+		}
+	})
+
+	t.Run("running devel can receive a later rolling release", func(t *testing.T) {
+		release := Release{TagName: "devel", Prerelease: true, PublishedAt: time.Now().UTC().Add(-30 * time.Minute).Format(time.RFC3339)}
+		got, err := selectUpdateRelease([]Release{release}, "devel", "devel", time.Now().UTC().Add(-2*time.Hour).Unix(), 0)
+		if err != nil || got == nil || got.TagName != "devel" {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want rolling devel release", got, err)
+		}
+	})
+
+	t.Run("running devel ignores a rolling release inside the hour", func(t *testing.T) {
+		release := Release{TagName: "devel", Prerelease: true, PublishedAt: time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339)}
+		got, err := selectUpdateRelease([]Release{release}, "devel", "devel", time.Now().UTC().Add(-40*time.Minute).Unix(), 0)
+		if err != nil || got != nil {
+			t.Fatalf("selectUpdateRelease() = (%+v, %v), want nil inside one-hour threshold", got, err)
+		}
+	})
+}
+
 func TestCheckForUpdateStable_UpToDate(t *testing.T) {
 	release := Release{TagName: "v1.0.0", Prerelease: false}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

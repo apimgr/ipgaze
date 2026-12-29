@@ -1,12 +1,15 @@
 package setup
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"image/color"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,6 +24,8 @@ import (
 	"github.com/apimgr/ipgaze/src/common/terminal"
 	"github.com/apimgr/ipgaze/src/common/theme"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
+	"github.com/apimgr/ipgaze/src/config"
+	"golang.org/x/term"
 )
 
 // ErrSetupCancelled is returned when the user aborts the setup wizard.
@@ -30,10 +35,43 @@ var ErrSetupCancelled = errors.New("setup cancelled")
 // cannot open a native graphical interface.
 var errGUIUnavailable = errors.New("GUI support is unavailable for this platform or session")
 
-// errNoInteractiveSetup is returned when neither a terminal nor a display is
-// available, so the wizard cannot be shown (AI.md PART 32: headless CLI is an
-// error and must be configured with flags or environment variables).
-var errNoInteractiveSetup = errors.New("no terminal or display available for interactive setup")
+// errNoInteractiveSetup is returned when stdin and stdout are not terminals
+// and no graphical display is available for the setup wizard.
+var errNoInteractiveSetup = errors.New("no interactive terminal or display is available; configure server.primary in cli.yml")
+
+// LocalizedErrorMessage maps setup control-flow errors to the selected locale.
+func LocalizedErrorMessage(lang string, err error) string {
+	switch {
+	case errors.Is(err, ErrSetupCancelled):
+		return i18n.Translate(lang, "cli.setup_cancelled")
+	case errors.Is(err, errGUIUnavailable):
+		return i18n.Translate(lang, "gui.err_launch")
+	case errors.Is(err, errNoInteractiveSetup):
+		return i18n.Translate(lang, "client.err_headless")
+	default:
+		if err == nil {
+			return ""
+		}
+		var localized *localizedSetupError
+		if errors.As(err, &localized) {
+			return localized.message
+		}
+		return i18n.Translate(lang, "errors.server_error")
+	}
+}
+
+type localizedSetupError struct {
+	message string
+	cause   error
+}
+
+func (e *localizedSetupError) Error() string { return e.message }
+
+func (e *localizedSetupError) Unwrap() error { return e.cause }
+
+func setupError(lang, key string, cause error) error {
+	return &localizedSetupError{message: i18n.Translate(lang, key), cause: cause}
+}
 
 // SetupMode is the interface the setup wizard should be presented in.
 type SetupMode int
@@ -43,6 +81,8 @@ const (
 	SetupModeTUI SetupMode = iota
 	// SetupModeGUI runs the native graphical wizard.
 	SetupModeGUI
+	// SetupModeInline runs the prompt-based wizard without terminal controls.
+	SetupModeInline
 	// SetupModeError means interactive setup is impossible.
 	SetupModeError
 )
@@ -63,14 +103,23 @@ func selectSetupModeFor(override string, env display.DisplayEnv, guiAvailable bo
 		}
 		return SetupModeGUI, nil
 	case "tui":
-		if !env.IsTerminal {
+		if !env.IsTerminal || env.IsDumbTerminal() {
 			return SetupModeError, errNoInteractiveSetup
 		}
+		if env.Cols > 0 && env.Cols < 40 {
+			return SetupModeInline, nil
+		}
 		return SetupModeTUI, nil
+	}
+	if env.IsTerminal && env.IsDumbTerminal() {
+		return SetupModeInline, nil
 	}
 
 	if env.IsSSH || env.IsMosh {
 		if env.IsTerminal {
+			if env.Cols > 0 && env.Cols < 40 {
+				return SetupModeInline, nil
+			}
 			return SetupModeTUI, nil
 		}
 		return SetupModeError, errNoInteractiveSetup
@@ -79,6 +128,9 @@ func selectSetupModeFor(override string, env display.DisplayEnv, guiAvailable bo
 		return SetupModeGUI, nil
 	}
 	if env.IsTerminal {
+		if env.Cols > 0 && env.Cols < 40 {
+			return SetupModeInline, nil
+		}
 		return SetupModeTUI, nil
 	}
 	return SetupModeError, errNoInteractiveSetup
@@ -107,6 +159,7 @@ const (
 	focusServer focusIndex = iota
 	focusToken
 	focusSave
+	focusDefault
 	focusTest
 	focusCount
 )
@@ -187,6 +240,7 @@ type setupModel struct {
 	inputs        []textField
 	focus         focusIndex
 	saveToCfg     bool
+	setDefault    bool
 	testing       bool
 	tested        bool
 	testErr       string
@@ -275,21 +329,22 @@ func testConnection(url, token, lang string) tea.Cmd {
 		discovery, err := apiClient.Autodiscover(context.Background())
 		if err != nil {
 			if api.IsUnauthorized(err) {
-				return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.unauthorized"))}
+				return testResultMsg{err: setupError(lang, "errors.unauthorized", err)}
 			}
-			return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.server_error"))}
+			return testResultMsg{err: setupError(lang, "errors.server_error", err)}
 		}
 		if discovery.Name != "ipgaze" {
-			return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.server_error"))}
+			return testResultMsg{err: setupError(lang, "errors.server_error", nil)}
 		}
 
 		apiVersion := discovery.APIVersion
 		req, err := http.NewRequest(http.MethodGet, url+api.VersionedAPIPath(apiVersion, "server/healthz"), nil)
 		if err != nil {
-			return testResultMsg{err: err}
+			return testResultMsg{err: setupError(lang, "errors.server_error", err)}
 		}
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", commonversion.UserAgent())
+		req.Header.Set("Accept-Language", lang)
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -297,7 +352,7 @@ func testConnection(url, token, lang string) tea.Cmd {
 		client := &http.Client{Timeout: 10 * time.Second}
 		resp, err := client.Do(req)
 		if err != nil {
-			return testResultMsg{err: err}
+			return testResultMsg{err: setupError(lang, "errors.server_error", err)}
 		}
 		defer resp.Body.Close() //nolint:errcheck
 
@@ -306,26 +361,27 @@ func testConnection(url, token, lang string) tea.Cmd {
 			if resp.StatusCode == http.StatusForbidden {
 				key = "errors.forbidden"
 			}
-			return testResultMsg{err: errors.New(i18n.Translate(lang, key))}
+			return testResultMsg{err: setupError(lang, key, nil)}
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.server_error"))}
+			return testResultMsg{err: setupError(lang, "errors.server_error", nil)}
 		}
 
 		if token != "" {
 			checkReq, reqErr := http.NewRequest(http.MethodGet, url+api.VersionedAPIPath(apiVersion, "server/auth/check"), nil)
 			if reqErr != nil {
-				return testResultMsg{err: reqErr}
+				return testResultMsg{err: setupError(lang, "errors.server_error", reqErr)}
 			}
 			checkReq.Header.Set("Authorization", "Bearer "+token)
 			checkReq.Header.Set("User-Agent", commonversion.UserAgent())
+			checkReq.Header.Set("Accept-Language", lang)
 			checkResp, checkErr := client.Do(checkReq)
 			if checkErr != nil {
-				return testResultMsg{err: checkErr}
+				return testResultMsg{err: setupError(lang, "errors.server_error", checkErr)}
 			}
 			_ = checkResp.Body.Close()
 			if checkResp.StatusCode != http.StatusOK {
-				return testResultMsg{err: errors.New(i18n.Translate(lang, "errors.token_invalid"))}
+				return testResultMsg{err: setupError(lang, "errors.token_invalid", nil)}
 			}
 		}
 		return testResultMsg{serverName: discovery.Name, version: discovery.Version}
@@ -344,7 +400,7 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.testing = false
 		m.tested = true
 		if msg.err != nil {
-			m.testErr = msg.err.Error()
+			m.testErr = LocalizedErrorMessage(m.lang, msg.err)
 			m.serverMsg = ""
 			return m, nil
 		}
@@ -371,10 +427,18 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.saveToCfg = !m.saveToCfg
 				return m, nil
 			}
+			if m.focus == focusDefault {
+				m.setDefault = !m.setDefault
+				return m, nil
+			}
 
 		case "enter":
 			if m.focus == focusSave {
 				m.saveToCfg = !m.saveToCfg
+				return m, nil
+			}
+			if m.focus == focusDefault {
+				m.setDefault = !m.setDefault
 				return m, nil
 			}
 			url := m.serverURL()
@@ -436,6 +500,12 @@ func (m setupModel) View() tea.View {
 	}
 	saveLine := check + " " + i18n.Translate(m.lang, "setup.save_option")
 	sb.WriteString(m.renderControl(focusSave, saveLine) + "\n\n")
+	check = "[ ]"
+	if m.setDefault {
+		check = "[x]"
+	}
+	defaultLine := check + " " + i18n.Translate(m.lang, "setup.default_option")
+	sb.WriteString(m.renderControl(focusDefault, defaultLine) + "\n\n")
 
 	sb.WriteString(m.renderControl(focusTest, "["+i18n.Translate(m.lang, "setup.test_connection")+"]") + "\n\n")
 
@@ -534,26 +604,29 @@ func RunSetupWizardFor(cfg *CLIConfig, configPath, lang string) error {
 	if mode == SetupModeError {
 		return errNoInteractiveSetup
 	}
+	if mode == SetupModeInline {
+		return runInlineSetupWizardFor(cfg, configPath, lang, os.Stdin, os.Stdout, func() ([]byte, error) {
+			return term.ReadPassword(int(os.Stdin.Fd()))
+		})
+	}
 	if mode == SetupModeGUI {
-		server, token, saveConfig, confirmed, guiErr := gui.LaunchSetupWizard(lang, "auto", cfg.Server.Primary)
+		server, token, saveConfig, setDefault, confirmed, guiErr := gui.LaunchSetupWizard(lang, "auto", cfg.Server.Primary)
 		if guiErr != nil {
 			return guiErr
 		}
 		if !confirmed {
 			return ErrSetupCancelled
 		}
-		cfg.Server.Primary = server
-		if token != "" {
-			cfg.Auth.Token = token
-		}
-		if !saveConfig {
-			return nil
-		}
-		if err := SaveCLIConfigToFile(cfg, configPath); err != nil {
+		if err := applyWizardResult(cfg, configPath, paths.ConfigFile(), server, token, saveConfig, setDefault); err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "setup.saved", "path", configPath))
+		if saveConfig {
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "setup.saved", "path", configPath))
+		}
 		return nil
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return errNoInteractiveSetup
 	}
 
 	p := tea.NewProgram(newSetupModelWithUnicode(lang, wizardPalette(), cfg.tuiUnicode()))
@@ -567,18 +640,228 @@ func RunSetupWizardFor(cfg *CLIConfig, configPath, lang string) error {
 		return ErrSetupCancelled
 	}
 
-	cfg.Server.Primary = model.serverURL()
-	if tok := model.token(); tok != "" {
-		cfg.Auth.Token = tok
-	}
-	if !model.saveToCfg {
-		return nil
-	}
-	if err := SaveCLIConfigToFile(cfg, configPath); err != nil {
+	if err := applyWizardResult(cfg, configPath, paths.ConfigFile(), model.serverURL(), model.token(), model.saveToCfg, model.setDefault); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "setup.saved", "path", configPath))
+	if model.saveToCfg {
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "setup.saved", "path", configPath))
+	}
 	return nil
+}
+
+func applyWizardResult(cfg *CLIConfig, configPath, defaultPath, server, token string, saveConfig, setDefault bool) error {
+	cfg.Server.Primary = server
+	cfg.Auth.Token = token
+	if !saveConfig {
+		return nil
+	}
+
+	active := *cfg
+	entries := []configWrite{{path: configPath, cfg: &active}}
+	activeAbs, activeErr := filepath.Abs(configPath)
+	defaultAbs, defaultErr := filepath.Abs(defaultPath)
+	if activeErr != nil {
+		return fmt.Errorf("resolve active CLI config path: %w", activeErr)
+	}
+	if defaultErr != nil {
+		return fmt.Errorf("resolve default CLI config path: %w", defaultErr)
+	}
+	if setDefault && filepath.Clean(activeAbs) != filepath.Clean(defaultAbs) {
+		defaultConfig, err := LoadCLIConfigFrom(defaultPath)
+		if err != nil {
+			return fmt.Errorf("load default CLI config: %w", err)
+		}
+		defaultConfig.Server.Primary = server
+		defaultConfig.Auth.Token = token
+		entries = append(entries, configWrite{path: defaultPath, cfg: defaultConfig})
+	}
+	return saveCLIConfigSet(entries)
+}
+
+type configWrite struct {
+	path string
+	cfg  *CLIConfig
+}
+
+type configSnapshot struct {
+	path    string
+	content []byte
+	mode    os.FileMode
+	existed bool
+}
+
+func saveCLIConfigSet(entries []configWrite) error {
+	return saveCLIConfigSetWith(entries, SaveCLIConfigToFile)
+}
+
+func saveCLIConfigSetWith(entries []configWrite, save func(*CLIConfig, string) error) error {
+	snapshots := make([]configSnapshot, 0, len(entries))
+	for _, entry := range entries {
+		content, err := os.ReadFile(entry.path)
+		snapshot := configSnapshot{path: entry.path, content: content, mode: 0o600}
+		if err == nil {
+			info, statErr := os.Stat(entry.path)
+			if statErr != nil {
+				return statErr
+			}
+			snapshot.existed = true
+			snapshot.mode = info.Mode().Perm()
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		snapshots = append(snapshots, snapshot)
+	}
+	written := 0
+	for _, entry := range entries {
+		if err := save(entry.cfg, entry.path); err != nil {
+			var rollbackErr error
+			rollbackThrough := written
+			var readOnlyErr *configPathReadOnlyError
+			if errors.As(err, &readOnlyErr) {
+				rollbackThrough--
+			}
+			for i := rollbackThrough; i >= 0; i-- {
+				snapshot := snapshots[i]
+				if snapshot.existed {
+					rollbackErr = errors.Join(rollbackErr, restoreConfigSnapshot(snapshot))
+				} else if removeErr := os.Remove(snapshot.path); removeErr != nil && !os.IsNotExist(removeErr) {
+					rollbackErr = errors.Join(rollbackErr, removeErr)
+				}
+			}
+			return errors.Join(fmt.Errorf("save CLI config %s: %w", entry.path, err), rollbackErr)
+		}
+		written++
+	}
+	return nil
+}
+
+func restoreConfigSnapshot(snapshot configSnapshot) error {
+	file, err := os.CreateTemp(filepath.Dir(snapshot.path), ".ipgaze-cli-config-restore-*")
+	if err != nil {
+		return fmt.Errorf("create config rollback file: %w", err)
+	}
+	tempPath := file.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := file.Chmod(snapshot.mode); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("restore config permissions: %w", err)
+	}
+	if _, err := file.Write(snapshot.content); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("restore config contents: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("sync config rollback: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close config rollback: %w", err)
+	}
+	if err := os.Rename(tempPath, snapshot.path); err != nil {
+		return fmt.Errorf("restore config file: %w", err)
+	}
+	return nil
+}
+
+func runInlineSetupWizardFor(cfg *CLIConfig, configPath, lang string, input io.Reader, output io.Writer, readSecret func() ([]byte, error)) error {
+	if !canRunInlineWizard(input == os.Stdin && term.IsTerminal(int(os.Stdin.Fd())), output == os.Stdout && term.IsTerminal(int(os.Stdout.Fd()))) {
+		return errNoInteractiveSetup
+	}
+	reader := bufio.NewReader(input)
+	for {
+		server, err := promptLine(reader, output, i18n.Translate(lang, "setup.inline_server_prompt"))
+		if err != nil {
+			return err
+		}
+		server = normalizeWizardServerURL(server)
+		if !ValidateServerURL(server) {
+			fmt.Fprintln(output, i18n.Translate(lang, "setup.invalid_url"))
+			continue
+		}
+		fmt.Fprint(output, i18n.Translate(lang, "setup.inline_token_prompt"))
+		tokenBytes, err := readSecret()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(output)
+		token := strings.TrimSpace(string(tokenBytes))
+		saveConfig, err := promptYesNo(reader, output, i18n.Translate(lang, "setup.inline_save_prompt"), true, lang)
+		if err != nil {
+			return err
+		}
+		setDefault, err := promptYesNo(reader, output, i18n.Translate(lang, "setup.inline_default_prompt"), false, lang)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(output, i18n.Translate(lang, "setup.inline_testing"))
+		result, ok := testConnection(server, token, lang)().(testResultMsg)
+		if !ok {
+			return errors.New(i18n.Translate(lang, "errors.server_error"))
+		}
+		if result.err != nil {
+			fmt.Fprintln(output, i18n.TranslateFormat(lang, "setup.failed", "error", LocalizedErrorMessage(lang, result.err)))
+			retry, retryErr := promptYesNo(reader, output, i18n.Translate(lang, "setup.inline_retry_prompt"), true, lang)
+			if retryErr != nil {
+				return retryErr
+			}
+			if retry {
+				continue
+			}
+			return result.err
+		}
+		cfg.Server.Primary = server
+		cfg.Auth.Token = token
+		if err := applyWizardResult(cfg, configPath, paths.ConfigFile(), server, token, saveConfig, setDefault); err != nil {
+			return err
+		}
+		if saveConfig {
+			fmt.Fprintln(output, i18n.TranslateFormat(lang, "setup.saved", "path", configPath))
+		}
+		return nil
+	}
+}
+
+func normalizeWizardServerURL(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if !strings.Contains(value, "://") {
+		value = "https://" + value
+	}
+	return strings.TrimSuffix(value, "/")
+}
+
+func canRunInlineWizard(stdinTerminal, stdoutTerminal bool) bool {
+	return stdinTerminal && stdoutTerminal
+}
+
+func promptLine(reader *bufio.Reader, output io.Writer, prompt string) (string, error) {
+	if _, err := fmt.Fprint(output, prompt); err != nil {
+		return "", err
+	}
+	line, err := reader.ReadString('\n')
+	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func promptYesNo(reader *bufio.Reader, output io.Writer, prompt string, defaultValue bool, lang string) (bool, error) {
+	for {
+		answer, err := promptLine(reader, output, prompt)
+		if err != nil {
+			return false, err
+		}
+		if answer == "" {
+			return defaultValue, nil
+		}
+		value, parseErr := config.ParseBool(answer, defaultValue)
+		if parseErr == nil {
+			return value, nil
+		}
+		fmt.Fprintln(output, i18n.Translate(lang, "setup.inline_invalid_answer"))
+	}
 }
 
 // EnsureConfigured runs the setup wizard when no server is configured yet.

@@ -48,6 +48,21 @@ func clientIdentityTitle(binaryName, version, serverURL, locale string) (string,
 	return identityLine, serverLine, identityLine + " — " + serverLine
 }
 
+func newLocalizedRequest(method, requestURL, locale, userAgent, token string) (*http.Request, error) {
+	req, err := http.NewRequest(method, requestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept-Language", locale)
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req, nil
+}
+
 // LaunchGUI opens a native IP lookup window backed by the project's API client.
 func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, configuredTheme string) error {
 	identityLine, serverLine, windowTitle := clientIdentityTitle(binaryName, version, serverURL, locale)
@@ -199,8 +214,8 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 
 // LaunchSetupWizard presents the first-run connection form. The caller saves
 // the returned values only after the user confirms a successful connection.
-func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, bool, bool, error) {
-	window := gogpu.NewApp(gogpu.DefaultConfig().WithTitle(translate(locale, "gui.setup_title")).WithSize(680, 560))
+func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, bool, bool, bool, error) {
+	window := gogpu.NewApp(gogpu.DefaultConfig().WithTitle(translate(locale, "gui.setup_title")).WithSize(680, 640))
 	dark := window.DarkMode()
 	theme := material3.NewDark(widget.Hex(0x6750A4))
 	if !dark {
@@ -209,7 +224,10 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 	background := theme.Colors.Background
 	ui := app.New(app.WithWindowProvider(window), app.WithPlatformProvider(window), app.WithEventSource(window.EventSource()))
 	server, token := defaultServer, ""
-	saveConfig, confirmed := true, false
+	saveConfig, setDefault, confirmed := true, false, false
+	showAutostart := AutostartSupported()
+	autostartEnabled := showAutostart && AutostartEnabled()
+	autostartPending := false
 	var setupMu sync.Mutex
 	status := state.NewSignal(translate(locale, "gui.setup_intro"))
 	serverField := textfield.New(
@@ -247,6 +265,8 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 			primitives.Text(translate(locale, "gui.server_label")).FontSize(15).Bold(), serverField,
 			primitives.Text(translate(locale, "gui.token_label")).FontSize(15).Bold(), tokenField,
 			button.New(button.TextOpt(saveLabel(locale, saveConfig)), button.OnClick(func() { saveConfig = !saveConfig; renderForm() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: theme})),
+			button.New(button.TextOpt(defaultLabel(locale, setDefault)), button.OnClick(func() { setDefault = !setDefault; renderForm() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: theme})),
+			button.New(button.TextOpt(autostartLabel(locale, autostartEnabled)), button.OnClick(func() { autostartEnabled = !autostartEnabled; autostartPending = true; renderForm() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: theme})),
 			primitives.HBox(
 				button.New(button.TextOpt(translate(locale, "gui.test_connection")), button.OnClick(func() {
 					setupMu.Lock()
@@ -266,14 +286,10 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 						}
 						var req *http.Request
 						if err == nil {
-							req, err = http.NewRequest(http.MethodGet, base+api.VersionedAPIPath(apiVersion, "server/healthz"), nil)
+							req, err = newLocalizedRequest(http.MethodGet, base+api.VersionedAPIPath(apiVersion, "server/healthz"), locale, commonversion.UserAgent(), tokenSnapshot)
 						}
 						if err == nil {
 							req.Header.Set("Accept", "application/json")
-							req.Header.Set("User-Agent", commonversion.UserAgent())
-							if tokenSnapshot != "" {
-								req.Header.Set("Authorization", "Bearer "+tokenSnapshot)
-							}
 							response, requestErr := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 							if requestErr != nil {
 								err = requestErr
@@ -285,10 +301,8 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 							}
 						}
 						if err == nil && tokenSnapshot != "" {
-							checkReq, checkErr := http.NewRequest(http.MethodGet, base+api.VersionedAPIPath(apiVersion, "server/auth/check"), nil)
+							checkReq, checkErr := newLocalizedRequest(http.MethodGet, base+api.VersionedAPIPath(apiVersion, "server/auth/check"), locale, commonversion.UserAgent(), tokenSnapshot)
 							if checkErr == nil {
-								checkReq.Header.Set("User-Agent", commonversion.UserAgent())
-								checkReq.Header.Set("Authorization", "Bearer "+tokenSnapshot)
 								checkResponse, requestErr := (&http.Client{Timeout: 10 * time.Second}).Do(checkReq)
 								if requestErr != nil {
 									checkErr = requestErr
@@ -327,6 +341,17 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 					canContinue := confirmed
 					setupMu.Unlock()
 					if canContinue {
+						if showAutostart && autostartPending {
+							if autostartErr := SetAutostartEnabled(autostartEnabled); autostartErr != nil {
+								log.Printf("WARN client GUI: %s", i18n.TranslateFormat(locale, "gui.autostart_warning", "error", autostartErr.Error()))
+								autostartEnabled = AutostartEnabled()
+								autostartPending = false
+								status.Set(i18n.TranslateFormat(locale, "gui.autostart_warning", "error", autostartErr.Error()))
+								renderForm()
+								return
+							}
+							autostartPending = false
+						}
 						window.Close()
 					}
 				}), button.PainterOpt(material3.ButtonPainter{Theme: theme})),
@@ -393,13 +418,29 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 	setupMu.Lock()
 	serverResult, tokenResult, confirmedResult := normalizeServerURL(server), token, confirmed
 	setupMu.Unlock()
-	return serverResult, tokenResult, saveConfig, confirmedResult, err
+	return serverResult, tokenResult, saveConfig, setDefault, confirmedResult, err
 }
 
 func saveLabel(locale string, enabled bool) string {
 	key := "gui.save_disabled"
 	if enabled {
 		key = "gui.save_enabled"
+	}
+	return translate(locale, key)
+}
+
+func defaultLabel(locale string, enabled bool) string {
+	key := "gui.default_disabled"
+	if enabled {
+		key = "gui.default_enabled"
+	}
+	return translate(locale, key)
+}
+
+func autostartLabel(locale string, enabled bool) string {
+	key := "gui.autostart_disabled"
+	if enabled {
+		key = "gui.autostart_enabled"
 	}
 	return translate(locale, key)
 }

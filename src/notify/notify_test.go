@@ -293,6 +293,33 @@ func TestPostBytesDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+func TestPostBytesMarksWrittenRequestsAsNonRetryableOnTransportFailure(t *testing.T) {
+	useLocalWebhookClient(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			return
+		}
+		connection, _, err := hijacker.Hijack()
+		if err == nil {
+			_ = connection.Close()
+		}
+	}))
+	defer srv.Close()
+	err := postBytes(context.Background(), srv.URL, []byte("payload"), "text/plain")
+	var transportErr *webhookTransportError
+	if !errors.As(err, &transportErr) {
+		t.Fatalf("postBytes error = %T %v, want webhookTransportError", err, err)
+	}
+	if !transportErr.requestWritten {
+		t.Fatal("request was received by peer but transport error was marked pre-write")
+	}
+	if retryableWebhookError(transportErr) {
+		t.Fatal("failed POST after request write must not be retried")
+	}
+}
+
 func TestResolveWebhookTargetRejectsUnsafeSchemesAndAddresses(t *testing.T) {
 	for _, rawURL := range []string{
 		"http://webhook.example/hook",

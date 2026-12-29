@@ -272,6 +272,23 @@ func TestManifestHandler(t *testing.T) {
 	}
 }
 
+func TestManifestHandlerUsesRequestLocalizedBranding(t *testing.T) {
+	h := NewSpecialHandler()
+	h.BrandingTitle = "Example Service"
+	h.DefaultLanguage = "en"
+	h.BrandingDescription = config.LocalizedText{Values: map[string]string{"en": "English description", "fr": "Description française"}}
+	req := httptest.NewRequest(http.MethodGet, "/manifest.json", nil)
+	req.Header.Set("Accept-Language", "fr")
+	w := httptest.NewRecorder()
+
+	h.ManifestHandler(w, req)
+
+	body := w.Body.String()
+	if !strings.Contains(body, `"name": "Example Service"`) || !strings.Contains(body, `"description": "Description française"`) {
+		t.Fatalf("manifest did not use request-localized branding: %s", body)
+	}
+}
+
 func TestServiceWorkerHandler(t *testing.T) {
 	h := NewSpecialHandler()
 	req := httptest.NewRequest(http.MethodGet, "/sw.js", nil)
@@ -312,16 +329,23 @@ func TestServiceWorkerHandler_SpecContract(t *testing.T) {
 		"self.addEventListener('message'",
 		"event.data.type === 'SKIP_WAITING'",
 		"self.skipWaiting()",
-		"cache.addAll(PRECACHE_ASSETS)",
+		"PRECACHE_ASSETS.map(function(url) { return fetchAndCacheStatic(url); })",
 		"response.headers.get('X-Offline-Cache') === 'public'",
 		"response.headers.get('X-Offline-Variant')",
 		"const VARIANT_KEY = '/__offline/current-variant'",
 		"event.data.type === 'OFFLINE_VARIANT'",
 		"cache.put(VARIANT_KEY, new Response(event.data.variant))",
-		"cache.put(offlineKey(variant, url), copy)",
+		"cacheResponseIfWithinLimits(cache, offlineKey(variant, url), copy)",
+		"const MAX_CACHE_BYTES = 50 * 1024 * 1024",
+		"self.navigator.storage.estimate()",
+		"cacheResponseIfWithinLimits(cache, request, expiringCopy)",
 		"cache.match(offlineKey(variant, url))",
 		"deleteOfflineCopies(cache, url)",
 		"async function fetchNavigation(request)",
+		"const STATIC_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000",
+		"cached.headers.get('X-IPGaze-Cached-At')",
+		"function fetchAndCacheStatic(request)",
+		"headers.set('X-IPGaze-Cached-At', String(Date.now()))",
 		"withTimeout(fetch(request), NAV_TIMEOUT_MS)",
 		"if (remaining <= 0) { throw error; }",
 		"fetchNavigation(event.request)",
@@ -334,9 +358,9 @@ func TestServiceWorkerHandler_SpecContract(t *testing.T) {
 		"strings.unavailable_heading",
 		"requestedURL.pathname + requestedURL.search",
 		"<meta name=\"color-scheme\" content=\"dark light\">",
-		"<meta http-equiv=\"refresh\" content=\"10\">",
+		"<main id=\"main-content\" role=\"main\" class=\"main-content\" tabindex=\"-1\" autofocus>",
 		"escapeHtml(target)",
-		"The site did not respond. It may be restarting; this page tries again automatically.",
+		"The site did not respond. It may be restarting; use the link below to retry.",
 		"new Response(",
 	}
 	if strings.Contains(body, "caches.match(event.request)") {
@@ -402,6 +426,23 @@ func TestLLMsTxtHandler(t *testing.T) {
 	}
 	if !strings.Contains(body, "Versioned API base URL: http://example.com/api/v1") {
 		t.Errorf("body missing request-resolved API base URL: %q", body)
+	}
+}
+
+func TestLLMsTxtHandlerUsesRequestLocalizedBranding(t *testing.T) {
+	h := NewSpecialHandler()
+	h.BrandingTitle = "Example Service"
+	h.DefaultLanguage = "en"
+	h.BrandingDescription = config.LocalizedText{Values: map[string]string{"en": "English description", "fr": "Description française"}}
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/llms.txt", nil)
+	req.Header.Set("Accept-Language", "fr")
+	w := httptest.NewRecorder()
+
+	h.LLMsTxtHandler(w, req)
+
+	body := w.Body.String()
+	if !strings.HasPrefix(body, "# Example Service\n> Description française\n") {
+		t.Fatalf("llms.txt did not use request-localized branding: %s", body)
 	}
 }
 

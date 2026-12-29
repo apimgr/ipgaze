@@ -59,8 +59,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,7 +103,10 @@ jobs:
           printf 'OFFICIAL_SITE=%s\n' "$SITE" >> "$GITHUB_ENV"
 
       - name: Validate embedded locales
-        run: go test ./src/common/i18n
+        run: |
+          LOCALE_TEST_TMP="$(mktemp -d "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-XXXXXX")"
+          trap 'rm -r -- "$LOCALE_TEST_TMP"' EXIT
+          TMPDIR="$LOCALE_TEST_TMP" go test ./src/common/i18n
 
       - name: Prepare artifact directory
         run: mkdir -p "$PROJECT_TMP_DIR/go/bin"
@@ -165,8 +168,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -204,7 +207,7 @@ jobs:
 
       - name: Generate SBOM (CycloneDX)
         run: |
-          docker run --rm -v "$PWD":/app -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app -e GOFLAGS=-buildvcs=false -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache casjaysdev/go:latest \
+          GOFLAGS=-buildvcs=false GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build" \
             cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-sbom.cdx.json"
 
       - name: Generate checksums

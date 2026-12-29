@@ -179,7 +179,7 @@ func TestStoreWriteTimeoutBudgets(t *testing.T) {
 		{name: "remote transaction", got: remote.transactionWriteTimeout(), want: 30 * time.Second},
 		{name: "SQLite bulk", got: sqlite.bulkWriteTimeout(), want: 10 * time.Second},
 		{name: "remote bulk", got: remote.bulkWriteTimeout(), want: 60 * time.Second},
-		{name: "SQLite migration", got: sqlite.migrationWriteTimeout(), want: 10 * time.Second},
+		{name: "SQLite migration", got: sqlite.migrationWriteTimeout(), want: 5 * time.Minute},
 		{name: "remote migration", got: remote.migrationWriteTimeout(), want: 5 * time.Minute},
 	}
 	for _, tc := range cases {
@@ -188,6 +188,28 @@ func TestStoreWriteTimeoutBudgets(t *testing.T) {
 				t.Errorf("timeout = %s, want %s", tc.got, tc.want)
 			}
 		})
+	}
+}
+
+func TestWriteWithTimeoutAppliesExplicitDeadline(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "explicit-timeout.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close SQLite store: %v", err)
+		}
+	})
+	if err := store.WriteWithTimeout(context.Background(), 0, func(*sql.Tx) error { return nil }); err == nil {
+		t.Fatal("WriteWithTimeout accepted a non-positive deadline")
+	}
+	if err := store.WriteWithTimeout(context.Background(), 20*time.Millisecond, func(tx *sql.Tx) error {
+		time.Sleep(40 * time.Millisecond)
+		_, err := tx.ExecContext(context.Background(), `CREATE TABLE explicit_timeout_probe (id INTEGER)`)
+		return err
+	}); err == nil {
+		t.Fatal("WriteWithTimeout committed after its explicit deadline")
 	}
 }
 

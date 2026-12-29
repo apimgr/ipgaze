@@ -145,8 +145,8 @@ func torControlRouteHandler(route swagger.Route) http.Handler {
 	})
 }
 
-// torControlEndpoint applies the loopback gate and the method check shared by
-// every Tor control endpoint, then dispatches to fn with the live controller.
+// torControlEndpoint applies the loopback, operator-token, and method gates
+// shared by every Tor control endpoint, then dispatches to fn with the live controller.
 func (s *Server) torControlEndpoint(method string, fn func(http.ResponseWriter, *http.Request, TorController)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Loopback gate (AI.md PART 31.1): only the immediate TCP peer counts.
@@ -157,7 +157,16 @@ func (s *Server) torControlEndpoint(method string, fn func(http.ResponseWriter, 
 			torControlNotFound(w, r)
 			return
 		}
-		if r.Method != method {
+		authorization := r.Header.Get("Authorization")
+		token := ""
+		if strings.HasPrefix(authorization, "Bearer ") {
+			token = strings.TrimPrefix(authorization, "Bearer ")
+		}
+		if !s.ValidateOperatorToken(token) {
+			torControlNotFound(w, r)
+			return
+		}
+		if r.Method != method && !(method == http.MethodGet && r.Method == http.MethodHead) {
 			torControlNotFound(w, r)
 			return
 		}
@@ -207,7 +216,7 @@ func decodeTorControlRequest(r *http.Request) (torControlRequest, error) {
 }
 
 func torControlConfirmationRequired(w http.ResponseWriter, r *http.Request) {
-	handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "confirm"})
+	handler.SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "confirm"})
 }
 
 // torControlBadRequest reports a malformed or rejected control request,
@@ -317,7 +326,7 @@ func torVanityStartHandler(w http.ResponseWriter, r *http.Request, tc TorControl
 	}
 	prefix := strings.TrimSpace(req.Prefix)
 	if err := tor.ValidateVanityPrefix(prefix); err != nil {
-		handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "prefix", "reason": err.Error()})
+		handler.SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "prefix", "reason": err.Error()})
 		return
 	}
 	if err := tc.StartVanitySearch(prefix, req.Workers); err != nil {
@@ -327,7 +336,7 @@ func torVanityStartHandler(w http.ResponseWriter, r *http.Request, tc TorControl
 			handler.SendAPIResponseErrorForRequest(w, r, http.StatusConflict, "CONFLICT", "errors.conflict", map[string]any{"prefix": tc.VanitySearchStatus().Prefix})
 			return
 		}
-		handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "prefix", "reason": err.Error()})
+		handler.SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "prefix", "reason": err.Error()})
 		return
 	}
 	status := tc.VanitySearchStatus()
@@ -395,12 +404,12 @@ func torImportKeysHandler(w http.ResponseWriter, r *http.Request, tc TorControll
 	}
 	path := strings.TrimSpace(req.Path)
 	if path == "" || !filepath.IsAbs(path) {
-		handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "path", "reason": "import path must be absolute"})
+		handler.SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "path", "reason": "import path must be absolute"})
 		return
 	}
 	address, err := tc.ImportKeys(path)
 	if err != nil {
-		handler.SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "path", "reason": err.Error()})
+		handler.SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "path", "reason": err.Error()})
 		return
 	}
 	handler.SendAPIResponseOK(w, torActionResponse{OnionAddress: address}, nil)

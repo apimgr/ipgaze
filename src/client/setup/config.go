@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/client/paths"
@@ -495,11 +496,17 @@ func EnsureConfigFile(path string) (bool, error) {
 	} else if !os.IsNotExist(err) {
 		return false, err
 	}
+	if !configPathWritable(path) {
+		return false, fmt.Errorf("missing CLI config file outside the configuration directory: %s", path)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, err
 	}
 	if err := os.WriteFile(path, defaultConfigYAML(), 0o600); err != nil {
 		return false, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return false, fmt.Errorf("set CLI config permissions: %w", err)
 	}
 	return true, nil
 }
@@ -570,10 +577,12 @@ func ValidateToken(s string) bool {
 	return s != ""
 }
 
-// SaveCLIConfigToFile writes cfg to path with mode 0600, creating the parent
-// directory when missing. path is the resolved --config target so a profile
-// loaded with --config is written back to that same file.
+// SaveCLIConfigToFile writes cfg only below the user's config directory.
+// Absolute --config paths outside that directory are read-only by contract.
 func SaveCLIConfigToFile(cfg *CLIConfig, path string) error {
+	if !configPathWritable(path) {
+		return &configPathReadOnlyError{path: path}
+	}
 	cfg.Update.Channel = cfg.updateChannel()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -582,5 +591,55 @@ func SaveCLIConfigToFile(cfg *CLIConfig, path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("set CLI config permissions: %w", err)
+	}
+	return nil
+}
+
+type configPathReadOnlyError struct{ path string }
+
+func (e *configPathReadOnlyError) Error() string {
+	return fmt.Sprintf("CLI config path is read-only outside the configuration directory: %s", e.path)
+}
+
+func configPathWritable(path string) bool {
+	root, err := filepath.Abs(paths.ConfigDir())
+	if err != nil {
+		return false
+	}
+	target, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+
+	current := root
+	info, err := os.Lstat(current)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return false
+	}
+	if rel == "." {
+		return false
+	}
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err = os.Lstat(current)
+		if os.IsNotExist(err) {
+			return true
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
 }

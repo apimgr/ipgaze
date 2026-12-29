@@ -51,6 +51,8 @@ type Config struct {
 	Listener     net.Listener
 	Ready        chan struct{}
 	runtime      *serverRuntime
+	deferStartupConfig bool
+	startup            *startupState
 }
 
 type serverRuntime struct {
@@ -123,12 +125,20 @@ func ConfigureBuildInfo(version, commitID, buildDate, buildEpochValue, officialS
 
 // BuildConfig loads the operator configuration after main has parsed flags.
 func BuildConfig() (*Config, error) {
-	dirs, err := configuredDirectories()
+	if isServerStartupCommand() {
+		return &Config{
+			App:                config.DefaultConfig(),
+			Version:            Version,
+			CommitID:           CommitID,
+			BuildDate:          BuildDate,
+			BuildEpoch:         BuildEpoch,
+			OfficialSite:       OfficialSite,
+			deferStartupConfig: true,
+		}, nil
+	}
+	dirs, err := prepareStartupDirectories(configuredDirectories)
 	if err != nil {
 		return nil, err
-	}
-	if err := paths.EnforcePrivate(dirs.Config, dirs.Data); err != nil {
-		return nil, fmt.Errorf("enforce private paths: %w", err)
 	}
 	if err := checkEarlyPIDFile(filepath.Join(dirs.Config, "server.yml"), dirs.PID, isServerStartupCommand(), runtime.GOOS, paths.IsRunningInContainer()); err != nil {
 		return nil, &ExitCodeError{Code: exGeneral, Err: err}
@@ -236,9 +246,9 @@ func HandleEarlyFlags(binaryName string) bool {
 	}
 	if showVersion != nil && (*showVersion || *showVersionShort) {
 		fmt.Printf("%s\n", versionHeader(binaryName, Version, CommitID))
-		fmt.Printf("Built: %s\n", BuildDate)
-		fmt.Printf("Go: %s\n", runtime.Version())
-		fmt.Printf("OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+		for _, line := range versionInfoLines(OutputLanguage(), BuildDate, runtime.Version(), runtime.GOOS, runtime.GOARCH) {
+			fmt.Println(line)
+		}
 		return true
 	}
 	if shellCmd != nil && *shellCmd != "" {
@@ -270,6 +280,14 @@ func versionHeader(binaryName, version, commitID string) string {
 		shortCommit = shortCommit[:7]
 	}
 	return fmt.Sprintf("%s %s (%s)", binaryName, version, shortCommit)
+}
+
+func versionInfoLines(language, buildDate, goVersion, goos, goarch string) []string {
+	return []string{
+		i18n.TranslateFormat(language, "version.built", "build_date", buildDate),
+		i18n.TranslateFormat(language, "version.go", "go_version", goVersion),
+		i18n.TranslateFormat(language, "version.os_arch", "goos", goos, "goarch", goarch),
+	}
 }
 
 // HandleCommandHelp prints command-specific help without loading configuration
@@ -420,11 +438,15 @@ func serviceStatusKey(value string) string {
 }
 
 func readConfiguredServerLanguage() string {
-	configDir, _, err := configuredPrivateDirectories()
+	configDir, err := configuredConfigDirectory()
 	if err != nil {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := config.SecureExistingConfigForRead(configPath); err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(configPath)
 	if err != nil {
 		return ""
 	}
@@ -437,15 +459,40 @@ func readConfiguredServerLanguage() string {
 	return languageConfig.Lang
 }
 
-func configuredPrivateDirectories() (string, string, error) {
-	dirs, err := configuredDirectories()
+func prepareStartupDirectories(resolve func() (paths.Directories, error)) (paths.Directories, error) {
+	configDir, err := configuredConfigDirectory()
 	if err != nil {
-		return "", "", err
+		return paths.Directories{}, err
+	}
+	if err := config.PrepareConfigForRead(filepath.Join(configDir, "server.yml")); err != nil {
+		return paths.Directories{}, fmt.Errorf("enforce private configuration paths: %w", err)
+	}
+	dirs, err := resolve()
+	if err != nil {
+		return paths.Directories{}, err
 	}
 	if err := paths.EnforcePrivate(dirs.Config, dirs.Data); err != nil {
-		return "", "", fmt.Errorf("enforce private paths: %w", err)
+		return paths.Directories{}, fmt.Errorf("enforce private paths: %w", err)
 	}
-	return dirs.Config, dirs.Data, nil
+	return dirs, nil
+}
+
+func configuredConfigDirectory() (string, error) {
+	configDir := paths.GetDirectories().Config
+	if configDirFlag != nil && strings.TrimSpace(*configDirFlag) != "" {
+		configDir = *configDirFlag
+	} else if envDir := os.Getenv("CONFIG_DIR"); envDir != "" {
+		configDir = envDir
+	}
+	safeDir, err := paths.SafeDirPath(configDir)
+	if err != nil {
+		return "", fmt.Errorf("invalid config directory: %w", err)
+	}
+	dirs, err := paths.ResolveDirectories(paths.Directories{Config: safeDir})
+	if err != nil {
+		return "", err
+	}
+	return dirs.Config, nil
 }
 
 func configuredDirectories() (paths.Directories, error) {

@@ -1,5 +1,5 @@
 {{template "base" .}}
-{{define "title"}}{{.ProjectName}} - Health Status{{end}}
+{{define "title"}}{{.ProjectName}} - {{t .Lang "healthz.page_title"}}{{end}}
 {{define "extra_head"}}{{end}}
 {{define "page_scripts"}}<script src="{{ asset "/static/js/pages/healthz.js" }}" defer></script>{{end}}
 
@@ -10,8 +10,10 @@
   {{if .Health.Project.Description}}<p>{{.Health.Project.Description}}</p>{{end}}
 </header>
 
-<section class="section-card" aria-labelledby="healthz-status-heading">
-  <h2 id="healthz-status-heading">{{t .Lang "health.status"}}</h2>
+<div class="grid">
+<section class="panel" aria-labelledby="healthz-status-heading">
+  <header class="panel-header"><h2 class="panel-title" id="healthz-status-heading">{{t .Lang "health.status"}}</h2></header>
+  <div class="panel-body">
   <div class="status-banner {{.StatusClass}}" data-health-status="{{.Health.Status}}">
   <span class="status-icon">{{.StatusIcon}}</span>
   <span class="status-text">{{t .Lang .StatusMessageKey}}</span>
@@ -27,11 +29,13 @@
   <span class="status-text">{{t .Lang "healthz.restart_pending"}} {{range .RestartReasons}}{{.}} {{end}}</span>
 </div>
 {{end}}
+  </div>
 </section>
 
 {{if .Health.Maintenance}}
-<section class="section-card" aria-labelledby="healthz-maintenance-heading">
-  <h2 id="healthz-maintenance-heading">{{t .Lang "healthz.maintenance_label"}}</h2>
+<section class="panel" aria-labelledby="healthz-maintenance-heading">
+  <header class="panel-header"><h2 class="panel-title" id="healthz-maintenance-heading">{{t .Lang "healthz.maintenance_label"}}</h2></header>
+  <div class="panel-body">
   <p>{{.MaintenanceDisplay.MessageText}}</p>
   <dl class="info-list">
     <dt>{{t .Lang "healthz.reason_label"}}:</dt><dd>{{.MaintenanceDisplay.ReasonText}}</dd>
@@ -41,31 +45,37 @@
     {{with .Health.Maintenance.SelfHealing.LastAttempt}}<dt>{{t $.Lang "healthz.last_attempt_label"}}:</dt><dd><time datetime="{{.}}">{{$.MaintenanceDisplay.LastAttemptText}}</time></dd>{{end}}
     {{with .Health.Maintenance.SelfHealing.NextAttempt}}<dt>{{t $.Lang "healthz.next_attempt_label"}}:</dt><dd><time datetime="{{.}}">{{$.MaintenanceDisplay.NextAttemptText}}</time></dd>{{end}}
   </dl>
+  </div>
 </section>
 {{end}}
 
-<section class="section-card" aria-labelledby="healthz-version-heading">
-  <h2 id="healthz-version-heading">{{t .Lang "health.section.version"}}</h2>
+<section class="panel" aria-labelledby="healthz-version-heading">
+  <header class="panel-header"><h2 id="healthz-version-heading">{{t .Lang "health.section.version"}}</h2></header>
+  <div class="panel-body">
   <dl class="info-list">
     <dt>{{t .Lang "health.version"}}:</dt><dd><code>{{.Health.Version}}</code></dd>
     <dt>{{t .Lang "health.go_version"}}:</dt><dd><code>{{.Health.GoVersion}}</code></dd>
     <dt>{{t .Lang "healthz.commit_label"}}:</dt><dd><code>{{.Health.Build.Commit}}</code></dd>
     <dt>{{t .Lang "healthz.build_date_label"}}:</dt><dd><time datetime="{{.Health.Build.Date}}">{{.BuildDateText}}</time></dd>
   </dl>
+  </div>
 </section>
 
-<section class="section-card" aria-labelledby="healthz-runtime-heading">
-  <h2 id="healthz-runtime-heading">{{t .Lang "health.section.runtime"}}</h2>
+<section class="panel" aria-labelledby="healthz-runtime-heading">
+  <header class="panel-header"><h2 class="panel-title" id="healthz-runtime-heading">{{t .Lang "health.section.runtime"}}</h2></header>
+  <div class="panel-body">
   <dl class="info-list">
     <dt data-health-field="uptime">{{t .Lang "health.uptime"}}:</dt><dd>{{.UptimeText}}</dd>
     <dt data-health-field="mode">{{t .Lang "health.mode"}}:</dt><dd><span class="badge badge-{{.ModeClass}}">{{.ModeText}}</span></dd>
     <dt data-health-field="database">{{t .Lang "healthz.check_database"}}:</dt><dd>{{.DatabaseSummaryText}}</dd>
     <dt data-health-field="timestamp">{{t .Lang "healthz.timestamp_label"}}:</dt><dd><time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></dd>
   </dl>
+  </div>
 </section>
 
-<section class="section-card" aria-labelledby="healthz-section-3">
-  <h2 id="healthz-section-3">{{t .Lang "health.section.features"}}</h2>
+<section class="panel" aria-labelledby="healthz-section-3">
+  <header class="panel-header"><h2 class="panel-title" id="healthz-section-3">{{t .Lang "health.section.features"}}</h2></header>
+  <div class="panel-body">
   <ul class="feature-list">
     <li class="{{if .Health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">🧅 {{t .Lang "healthz.check_tor"}}
       <span class="status {{.TorStatusClass}}">{{.TorStatusIcon}} {{.TorStatusText}}</span>
@@ -99,10 +109,12 @@
     <li>{{t .Lang "healthz.cache_fallback"}}: {{if .Health.Features.Cache.Fallback}}{{t .Lang "common.enabled"}}{{else}}{{t .Lang "common.disabled"}}{{end}}</li>
     {{if .Health.Features.Database}}<li>{{t .Lang "healthz.database_fallback"}}: {{if .Health.Features.Database.Fallback}}{{t .Lang "common.enabled"}}{{else}}{{t .Lang "common.disabled"}}{{end}}</li>{{end}}
   </ul>
+  </div>
 </section>
 
-<section class="section-card" aria-labelledby="healthz-section-4">
-  <h2 id="healthz-section-4">{{t .Lang "health.section.checks"}}</h2>
+<section class="panel" aria-labelledby="healthz-section-4">
+  <header class="panel-header"><h2 class="panel-title" id="healthz-section-4">{{t .Lang "health.section.checks"}}</h2></header>
+  <div class="panel-body">
   <div class="table-wrapper">
     <table class="data-table" role="table">
       <thead><tr><th scope="col">{{t .Lang "healthz.column_component"}}</th><th scope="col">{{t .Lang "health.status"}}</th></tr></thead>
@@ -114,20 +126,24 @@
       </tbody>
     </table>
   </div>
+  </div>
 </section>
 
-<section class="section-card" aria-labelledby="healthz-section-5">
-  <h2 id="healthz-section-5">{{t .Lang "health.section.stats"}}</h2>
+<section class="panel" aria-labelledby="healthz-section-5">
+  <header class="panel-header"><h2 class="panel-title" id="healthz-section-5">{{t .Lang "health.section.stats"}}</h2></header>
+  <div class="panel-body">
   <dl class="info-list stats-grid">
     <dt>{{t .Lang "health.total_requests"}}:</dt><dd>{{.RequestsTotalText}}</dd>
     <dt>{{t .Lang "health.requests_24h"}}:</dt><dd>{{.Requests24hText}}</dd>
     <dt>{{t .Lang "health.active_connections"}}:</dt><dd>{{.ActiveConnectionsText}}</dd>
   </dl>
+  </div>
 </section>
+</div>
 
 <div class="text-muted">
   <p>{{t .Lang "health.last_checked"}} <time datetime="{{.Health.Timestamp}}">{{.TimestampText}}</time></p>
-  <p class="auto-refresh" id="healthz-auto-refresh" hidden>{{t .Lang "healthz.refreshing_in_prefix"}} <span id="healthz-countdown">30</span>s</p>
+  <p class="auto-refresh" id="healthz-auto-refresh" data-auto-refresh-template="{{t .Lang "health.auto_refresh"}}" data-auto-refresh-seconds="30" hidden>{{tf .Lang "health.auto_refresh" "seconds" "30"}}</p>
 </div>
 
 {{end}}

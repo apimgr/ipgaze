@@ -11,6 +11,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
+	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
 
@@ -30,7 +31,7 @@ func (s *Server) hasMaintenanceExhaustionMarker() bool {
 	return err == nil
 }
 
-func (s *Server) markMaintenanceExhausted(attempts int) {
+func (s *Server) markMaintenanceExhausted(attempts int, since time.Time) {
 	path := s.maintenanceExhaustedPath()
 	if path == "" {
 		return
@@ -40,7 +41,7 @@ func (s *Server) markMaintenanceExhausted(attempts int) {
 		log.Printf("maintenance: could not persist exhausted state: %v", err)
 		return
 	}
-	_, writeErr := fmt.Fprintf(file, "attempts=%d\ntime=%s\n", attempts, time.Now().UTC().Format(time.RFC3339))
+	_, writeErr := fmt.Fprintf(file, "attempts=%d\nsince=%s\ntime=%s\n", attempts, since.UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339))
 	syncErr := file.Sync()
 	closeErr := file.Close()
 	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
@@ -48,7 +49,7 @@ func (s *Server) markMaintenanceExhausted(attempts int) {
 	}
 }
 
-func (s *Server) notifyMaintenanceRecovered() {
+func (s *Server) notifyMaintenanceRecovered(auditAlreadyWritten bool) {
 	path := s.maintenanceExhaustedPath()
 	if path == "" {
 		return
@@ -61,12 +62,42 @@ func (s *Server) notifyMaintenanceRecovered() {
 		log.Printf("maintenance: could not read exhausted state: %v", err)
 		return
 	}
-	if !s.sendMaintenanceRecoveredEmail("operator_restart") {
-		return
+	if !auditAlreadyWritten && s.logManager != nil {
+		details := map[string]any{"cause": "operator_restart"}
+		if since := maintenanceMarkerSince(path); !since.IsZero() {
+			details["duration"] = time.Since(since).Round(time.Second).String()
+		}
+		s.logManager.WriteAudit(applog.AuditEvent{
+			Event: "server.maintenance_exited", Category: "server", Severity: "info",
+			Actor: applog.AuditActor{Type: "system"}, Result: "success", Reason: "operator_restart",
+			Details: details,
+		})
+	}
+	delivered := s.sendMaintenanceRecoveredEmail("operator_restart")
+	if !delivered {
+		log.Printf("maintenance: recovery email delivery failed; it will not be retried")
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		log.Printf("maintenance: could not clear exhausted state: %v", err)
 	}
+}
+
+func maintenanceMarkerSince(path string) time.Time {
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}
+	}
+	for _, line := range strings.Split(string(contents), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || key != "since" {
+			continue
+		}
+		since, err := time.Parse(time.RFC3339, value)
+		if err == nil && !since.After(time.Now()) {
+			return since
+		}
+	}
+	return time.Time{}
 }
 
 func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {

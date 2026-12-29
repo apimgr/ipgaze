@@ -148,6 +148,114 @@ func TestSchema_QueryFieldsComeFromRouteAdapters(t *testing.T) {
 	}
 }
 
+func TestSchema_DescriptionsUseLocalizedCatalogKeys(t *testing.T) {
+	routes := swagger.LocalizeRouteDefinitions("fr", swagger.APIRouteDefinitions())
+	schema, err := buildSchemaForRoutes("fr", routes)
+	if err != nil {
+		t.Fatalf("buildSchemaForRoutes() error = %v", err)
+	}
+	lookup := schema.QueryType().Fields()["v1IpLookup"]
+	if want := i18n.Translate("fr", "graphql.query.lookupIP.description"); lookup.Description != want || want == "graphql.query.lookupIP.description" {
+		t.Fatalf("lookup description = %q, want localized %q", lookup.Description, want)
+	}
+	argumentFound := false
+	for _, argument := range lookup.Args {
+		if argument.PrivateName != "ip" {
+			continue
+		}
+		argumentFound = true
+		if want := i18n.Translate("fr", "graphql.args.lookupIP.ip"); argument.Description() != want || want == "graphql.args.lookupIP.ip" {
+			t.Fatalf("lookup argument description = %q, want localized %q", argument.Description(), want)
+		}
+	}
+	if !argumentFound {
+		t.Fatal("lookup field is missing its ip argument")
+	}
+	var routeDescription string
+	for _, route := range routes {
+		if route.GraphQLField == "v1Country" {
+			routeDescription = schema.QueryType().Fields()["v1Country"].Description
+			if routeDescription != route.Description || route.Description == "" {
+				t.Fatalf("route-backed description = %q, localized route description = %q", routeDescription, route.Description)
+			}
+			break
+		}
+	}
+	if routeDescription == "" {
+		t.Fatal("localized route-backed GraphQL field was not found")
+	}
+}
+
+func TestSchema_GeneratedTypeAndFieldDescriptionsUseEveryLocale(t *testing.T) {
+	route := swagger.Route{
+		OperationID:  "v1LocalizedShape",
+		Method:       http.MethodGet,
+		Path:         "/api/v1/localized-shape",
+		GraphQLField: "v1LocalizedShape",
+		GraphQLSchema: &swagger.Schema{Type: "object", Properties: map[string]swagger.Schema{
+			"sample_value": {Type: "string"},
+		}},
+	}
+	for _, locale := range i18n.LocaleRegistry() {
+		schema, err := buildSchemaForRoutes(locale.Code, []swagger.Route{route})
+		if err != nil {
+			t.Fatalf("build schema for %s: %v", locale.Code, err)
+		}
+		field := schema.QueryType().Fields()["v1LocalizedShape"]
+		object, ok := field.Type.(*gql.Object)
+		if !ok {
+			t.Fatalf("%s generated field type = %T, want *graphql.Object", locale.Code, field.Type)
+		}
+		if want := i18n.TranslateFormat(locale.Code, "graphql.generated.type_description", "type", object.Name()); object.Description() != want {
+			t.Errorf("%s generated type description = %q, want %q", locale.Code, object.Description(), want)
+		}
+		generatedField := object.Fields()["sampleValue"]
+		if want := i18n.TranslateFormat(locale.Code, "graphql.generated.field_description", "field", "sampleValue"); generatedField.Description != want {
+			t.Errorf("%s generated field description = %q, want %q", locale.Code, generatedField.Description, want)
+		}
+	}
+}
+
+func TestSchema_AllPublicDescriptionsArePresentForEveryLocale(t *testing.T) {
+	const query = `{ __schema { types { kind name description fields(includeDeprecated: true) { name description args { name description } } } } }`
+	for _, locale := range i18n.LocaleRegistry() {
+		routes := swagger.LocalizeRouteDefinitions(locale.Code, swagger.APIRouteDefinitions())
+		schema, err := buildSchemaForRoutes(locale.Code, routes)
+		if err != nil {
+			t.Fatalf("build schema for %s: %v", locale.Code, err)
+		}
+		result := gql.Do(gql.Params{Schema: schema, RequestString: query})
+		if len(result.Errors) != 0 {
+			t.Fatalf("introspect %s schema: %v", locale.Code, result.Errors)
+		}
+		schemaData := result.Data.(map[string]interface{})["__schema"].(map[string]interface{})
+		for _, rawType := range schemaData["types"].([]interface{}) {
+			graphqlType := rawType.(map[string]interface{})
+			name := graphqlType["name"].(string)
+			if strings.HasPrefix(name, "__") || name == "String" || name == "Int" || name == "Float" || name == "Boolean" || name == "ID" {
+				continue
+			}
+			if description, _ := graphqlType["description"].(string); strings.TrimSpace(description) == "" {
+				t.Errorf("%s type %s has no description", locale.Code, name)
+			}
+			fields, _ := graphqlType["fields"].([]interface{})
+			for _, rawField := range fields {
+				field := rawField.(map[string]interface{})
+				fieldName := field["name"].(string)
+				if description, _ := field["description"].(string); strings.TrimSpace(description) == "" {
+					t.Errorf("%s field %s.%s has no description", locale.Code, name, fieldName)
+				}
+				for _, rawArgument := range field["args"].([]interface{}) {
+					argument := rawArgument.(map[string]interface{})
+					if description, _ := argument["description"].(string); strings.TrimSpace(description) == "" {
+						t.Errorf("%s argument %s.%s.%s has no description", locale.Code, name, fieldName, argument["name"])
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestGraphQLFieldMappingCoversEveryPublicAPIGET(t *testing.T) {
 	expected := map[string]string{
 		"autodiscover":            "autodiscover",
@@ -941,6 +1049,26 @@ func TestHandler_GET_ExecutesGraphQLQuery(t *testing.T) {
 	}
 }
 
+func TestHandler_GET_HealthUsesRequestLocalizedBranding(t *testing.T) {
+	resetSchema()
+	h := Handler(GraphQLHandlerConfig{
+		HealthForRequest: func(r *http.Request) model.HealthResponse {
+			language := "en"
+			if strings.HasPrefix(r.Header.Get("Accept-Language"), "fr") {
+				language = "fr"
+			}
+			return model.HealthResponse{Project: model.ProjectInfo{Tagline: language}}
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/graphql?query=%7Bhealth%7Bproject%7Btagline%7D%7D%7D", nil)
+	req.Header.Set("Accept-Language", "fr")
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"tagline": "fr"`) {
+		t.Fatalf("localized GraphQL health response = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHandler_API_GETRequiresQueryParameter(t *testing.T) {
 	resetSchema()
 	h := Handler(GraphQLHandlerConfig{})
@@ -970,8 +1098,8 @@ func TestHandler_API_GETRequiresQueryParameter(t *testing.T) {
 			t.Errorf("GET %s error message = %#v", path, graphqlError["message"])
 		}
 		extensions, ok := graphqlError["extensions"].(map[string]interface{})
-		if !ok || extensions["code"] != "UNPROCESSABLE_ENTITY" || extensions["status"] != float64(http.StatusUnprocessableEntity) {
-			t.Errorf("GET %s extensions = %#v, want UNPROCESSABLE_ENTITY / 422", path, graphqlError["extensions"])
+		if !ok || extensions["code"] != "VALIDATION_FAILED" || extensions["status"] != float64(http.StatusUnprocessableEntity) {
+			t.Errorf("GET %s extensions = %#v, want VALIDATION_FAILED / 422", path, graphqlError["extensions"])
 		}
 	}
 }
@@ -1090,8 +1218,8 @@ func TestHandler_POST_AuthCheckIsNotExposed(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	h(rec, req)
-	if !strings.Contains(rec.Body.String(), "Cannot query field") {
-		t.Fatalf("authCheck should be rejected as an unknown field: %s", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), "Invalid request format") {
+		t.Fatalf("authCheck should be rejected with the canonical GraphQL error: %s", rec.Body.String())
 	}
 }
 
@@ -1114,8 +1242,8 @@ func TestHandler_POST_ContactFormIsNotExposed(t *testing.T) {
 	if rec.Code != http.StatusOK || len(response.Errors) != 1 {
 		t.Fatalf("GraphQL response = %d with %d errors, want 200 with one GraphQL error", rec.Code, len(response.Errors))
 	}
-	if !strings.Contains(response.Errors[0].Message, "Cannot query field") {
-		t.Fatalf("contactForm error = %q, want unknown field", response.Errors[0].Message)
+	if response.Errors[0].Message != "Invalid request format" {
+		t.Fatalf("contactForm error = %q, want the canonical GraphQL error", response.Errors[0].Message)
 	}
 	if response.Errors[0].Extensions["code"] != "BAD_REQUEST" || response.Errors[0].Extensions["status"] != float64(http.StatusBadRequest) {
 		t.Errorf("unknown-field extensions = %#v, want BAD_REQUEST / 400", response.Errors[0].Extensions)
@@ -1223,6 +1351,7 @@ func TestHandler_POST_UnknownField_ReturnsGraphQLError(t *testing.T) {
 	h := Handler(GraphQLHandlerConfig{})
 	body := `{"query":"{ nonexistentField { foo } }"}`
 	req := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(body))
+	req.Header.Set("Accept-Language", "fr")
 	rec := httptest.NewRecorder()
 	h(rec, req)
 	// Status is 200 — GraphQL errors are embedded in the response body
@@ -1240,7 +1369,11 @@ func TestHandler_POST_UnknownField_ReturnsGraphQLError(t *testing.T) {
 		if len(graphqlErrors) == 0 {
 			t.Fatal("expected at least one GraphQL error")
 		}
-		extensions := graphqlErrors[0].(map[string]interface{})["extensions"].(map[string]interface{})
+		firstError := graphqlErrors[0].(map[string]interface{})
+		if got, want := firstError["message"], i18n.Translate("fr", "errors.bad_request"); got != want {
+			t.Errorf("localized validation message = %v, want %q", got, want)
+		}
+		extensions := firstError["extensions"].(map[string]interface{})
 		if extensions["code"] != "BAD_REQUEST" || extensions["status"] != float64(http.StatusBadRequest) {
 			t.Errorf("validation error extensions = %#v, want BAD_REQUEST / 400", extensions)
 		}

@@ -1,0 +1,32 @@
+package svcmgr
+
+import (
+	"strconv"
+	"strings"
+)
+
+func launchdProcessStatus(output string) (string, string) {
+	state := "stopped"
+	pid := ""
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, `"PID"`) {
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		value := strings.Trim(strings.TrimSpace(parts[1]), ";\" ")
+		parsed, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || parsed == 0 {
+			return state, ""
+		}
+		return "running", value
+	}
+	return state, pid
+}
+
+func shouldUnloadLaunchd(status StatusInfo) bool {
+	return status.AutoStart == "enabled"
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -23,6 +24,19 @@ import (
 	smetrics "github.com/apimgr/ipgaze/src/server/metrics"
 	"github.com/google/uuid"
 )
+
+// BuildStampMiddleware exposes the running build stamp to API and event-stream
+// clients so an open page can recover after a server update.
+func BuildStampMiddleware(stamp string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if stamp != "" {
+				w.Header().Set("X-Build", stamp)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
 
 // sanitizeLogValue strips CR/LF and other control characters from a client-supplied
 // string before it is written to any log sink (stdout, access log, structured/audit
@@ -237,10 +251,10 @@ func respondToRecoveredPanic(lm *applog.Manager, rw *recoverResponseWriter, w ht
 
 // PrivacySignalMiddleware records honored GPC and DNT opt-outs for every
 // downstream request handler and writes the required compliance audit event.
-func PrivacySignalMiddleware(honorDNT bool, logManager *applog.Manager, trust *netutil.TrustResolver) func(http.Handler) http.Handler {
+func PrivacySignalMiddleware(honorGPC, honorDNT bool, logManager *applog.Manager, trust *netutil.TrustResolver) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			signal := privacysignal.Detect(r, honorDNT)
+			signal := privacysignal.Detect(r, honorGPC, honorDNT)
 			if signal != "" {
 				if logManager != nil {
 					event := "compliance.gpc_honored"
@@ -266,12 +280,13 @@ func LangMiddleware(next http.Handler) http.Handler {
 		// A query language is per-response unless this device already accepted
 		// the Preferences cookie category (AI.md PART 16 rule 18).
 		if r.Method != http.MethodHead && !privacysignal.OptedOut(r) && preferencesCookieConsent(r) {
-			if q := r.URL.Query().Get("lang"); q != "" && i18n.IsEnabled(q) {
+			if q := strings.TrimSpace(r.URL.Query().Get("lang")); q != "" && i18n.IsEnabled(q) {
 				i18n.SetLangCookie(w, r, q)
 			}
 		}
 
 		ctx := context.WithValue(r.Context(), langContextKey{}, lang)
+		ctx = i18n.WithRequestTimeZone(ctx, r)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -309,7 +324,17 @@ func LangFromContext(ctx context.Context) string {
 // This MUST be the first middleware in the chain.
 func URLNormalizeMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if compatibilityPath(r.Method, r.URL.Path) {
+		if r.URL == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !paths.IsPathSafe(r.URL.Path) || r.URL.RawPath != "" && !paths.IsPathSafe(r.URL.RawPath) {
+			// Leave traversal attempts untouched for PathSecurityMiddleware in the
+			// required chain; cleaning them here would redirect before rejection.
+			next.ServeHTTP(w, r)
+			return
+		}
+		if isCompatibilityRequestPath(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -326,6 +351,46 @@ func URLNormalizeMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isCompatibilityRequestPath(r *http.Request) bool {
+	if r.URL == nil {
+		return false
+	}
+	path := r.URL.Path
+	if strings.HasPrefix(path, "/compat/") {
+		return true
+	}
+	host := requestHostname(r.Host)
+	if strings.HasPrefix(host, "me.") || strings.HasPrefix(host, "ipinfo.") || strings.HasPrefix(host, "ipify.") {
+		root, resolved := netutil.ResolveStartupFQDN()
+		root = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(root)), ".")
+		if resolved && (host == "me."+root || host == "ipinfo."+root || host == "ipify."+root) {
+			return true
+		}
+	}
+	if strings.HasSuffix(path, "/") && path != "/" {
+		path = strings.TrimSuffix(path, "/")
+	}
+	switch path {
+	case "/json", "/ip", "/country", "/country-iso", "/city", "/coordinates", "/asn", "/asn-org",
+		"/ip.txt", "/country.txt", "/country-iso.txt", "/city.txt", "/coordinates.txt", "/asn.txt", "/asn-org.txt":
+		return true
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 1 && net.ParseIP(strings.Trim(parts[0], "[]")) != nil {
+		return true
+	}
+	if len(parts) == 2 && net.ParseIP(strings.Trim(parts[0], "[]")) != nil {
+		if parts[1] == "json" {
+			return true
+		}
+		switch parts[1] {
+		case "ip", "ip_decimal", "country", "country_iso", "region_name", "region_code", "city", "zip_code", "time_zone", "asn", "asn_org", "hostname", "latitude", "longitude":
+			return true
+		}
+	}
+	return false
 }
 
 // PathSecurityMiddleware blocks path traversal attempts.
@@ -447,6 +512,19 @@ func (d CSPDirective) resolved() string {
 }
 
 // CSPHeaderConfig controls the Content-Security-Policy header per AI.md PART 11.
+func cspForbidsFraming(csp CSPHeaderConfig, appMode string, debug bool) bool {
+	if !csp.Enabled || csp.cspHeaderName(appMode, debug) != "Content-Security-Policy" {
+		return false
+	}
+	for _, directive := range csp.Directives {
+		if strings.EqualFold(strings.TrimSpace(directive.Name), "frame-ancestors") {
+			parts := strings.Fields(directive.resolved())
+			return len(parts) == 2 && strings.EqualFold(parts[0], "frame-ancestors") && parts[1] == "'none'"
+		}
+	}
+	return false
+}
+
 type CSPHeaderConfig struct {
 	// Enabled emits the header at all. Default true.
 	Enabled bool
@@ -478,8 +556,7 @@ type NELHeaderConfig struct {
 	Enabled           bool
 	MaxAgeSeconds     int
 	IncludeSubdomains bool
-	// SampleRate is 0.0..1.0 and maps to NEL's failure_fraction. It is only
-	// emitted when it differs from the browser default of 1.0.
+	// SampleRate is 0.0..1.0 and maps to NEL's failure_fraction.
 	SampleRate float64
 }
 
@@ -661,12 +738,8 @@ func (h HSTSHeaderConfig) hstsHeaderValue() string {
 
 // nelHeaderValue renders the NEL policy JSON from config.
 func (n NELHeaderConfig) nelHeaderValue() string {
-	value := fmt.Sprintf(`{"report_to":"nel","max_age":%d,"include_subdomains":%t`,
-		n.MaxAgeSeconds, n.IncludeSubdomains)
-	if n.SampleRate >= 0 && n.SampleRate < 1.0 {
-		value += fmt.Sprintf(`,"failure_fraction":%g`, n.SampleRate)
-	}
-	return value + "}"
+	return fmt.Sprintf(`{"report_to":"nel","max_age":%d,"include_subdomains":%t,"failure_fraction":%g}`,
+		n.MaxAgeSeconds, n.IncludeSubdomains, n.SampleRate)
 }
 
 // SecurityHeadersMiddleware adds security headers to all responses.
@@ -710,17 +783,16 @@ func SecurityHeadersMiddleware(cfg SecurityHeaderConfig, sslEnabled, debug bool)
 			setHeaderIfSet(w, "Permissions-Policy", permissionsPolicy)
 			setHeaderIfSet(w, "X-Permitted-Cross-Domain-Policies", cfg.Headers.CrossDomainPolicies)
 			setHeaderIfSet(w, "X-DNS-Prefetch-Control", cfg.Headers.DNSPrefetchControl)
-			if cfg.Headers.OriginAgentCluster {
-				w.Header().Set("Origin-Agent-Cluster", "?1")
-			}
+			w.Header().Set("Origin-Agent-Cluster", "?1")
 			setHeaderIfSet(w, "Cross-Origin-Opener-Policy", cfg.Headers.COOP)
 			setHeaderIfSet(w, "Cross-Origin-Embedder-Policy", cfg.Headers.COEP)
 			setHeaderIfSet(w, "Cross-Origin-Resource-Policy", cfg.Headers.CORP)
 
 			// Reporting-Endpoints per AI.md PART 11. NEL has its own group
 			// and endpoint; all other browser reports use the default group.
-			defaultReportsEndpoint := `"https://` + r.Host + cfg.ReportsPath + `/default"`
-			nelReportsEndpoint := `"https://` + r.Host + cfg.ReportsPath + `/nel"`
+			reportsPath := strings.TrimRight(cfg.ReportsPath, "/")
+			defaultReportsEndpoint := strconv.Quote(netutil.BuildURL(r, cfg.Trust, reportsPath+"/default"))
+			nelReportsEndpoint := strconv.Quote(netutil.BuildURL(r, cfg.Trust, reportsPath+"/nel"))
 			w.Header().Set("Reporting-Endpoints", `default=`+defaultReportsEndpoint+`, nel=`+nelReportsEndpoint)
 			w.Header().Set("Report-To", fmt.Sprintf(`{"group":"default","max_age":%d,"endpoints":[{"url":%s}]}, {"group":"nel","max_age":%d,"endpoints":[{"url":%s}]}`,
 				cfg.ReportToMaxAgeSeconds, defaultReportsEndpoint, cfg.ReportToMaxAgeSeconds, nelReportsEndpoint))
@@ -960,14 +1032,22 @@ func padAuthResponse(start time.Time) {
 	}
 }
 
-// writeUnauthorized emits the 401 body in the format the caller asked for.
+// writeUnauthorized emits the response for a request with no bearer token.
 // http.Error always labels its body text/plain, so a JSON envelope written
 // through it ships with the wrong Content-Type; this picks the media type and
-// the matching body together. The message is identical either way — AI.md
-// PART 11 forbids revealing which check rejected the request.
+// the matching body together.
 func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
+	writeAuthError(w, r, "UNAUTHORIZED", "errors.unauthorized")
+}
+
+func writeTokenInvalid(w http.ResponseWriter, r *http.Request) {
+	writeAuthError(w, r, "TOKEN_INVALID", "errors.token_invalid")
+}
+
+func writeAuthError(w http.ResponseWriter, r *http.Request, code, translationKey string) {
 	lang := i18n.DetectLocale(r)
-	message := i18n.T(i18n.WithLang(r.Context(), lang), "errors.unauthorized")
+	message := i18n.T(i18n.WithLang(r.Context(), lang), translationKey)
+	w.Header().Set("Cache-Control", "no-store")
 	if apiNotFoundWantsText(r) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -976,7 +1056,7 @@ func writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	apiHandler.SendAPIResponseError(w, http.StatusUnauthorized, "UNAUTHORIZED", message, map[string]any{})
+	apiHandler.SendAPIResponseErrorForRequest(w, r, http.StatusUnauthorized, code, translationKey, nil)
 }
 
 // RequireOperatorToken returns a middleware that enforces operator token authentication.
@@ -1020,12 +1100,16 @@ func (s *Server) RequireOperatorToken(next http.Handler) http.Handler {
 				}
 				s.rateLimiter.RecordAuthFailure(clientIP, prefix)
 			}
-			smetrics.RecordAuthAttempt("operator_token", "failure")
+			smetrics.RecordAuthAttempt("operator_token", "failed")
 			s.logManager.WriteAuthFailure(sanitizeLogValue(s.authClientIP(r)),
 				sanitizeLogValue(r.URL.Path), reason)
 			s.auditRejectedCLIToken(r, rawToken)
 			padAuthResponse(start)
-			writeUnauthorized(w, r)
+			if reason == "invalid_token" {
+				writeTokenInvalid(w, r)
+			} else {
+				writeUnauthorized(w, r)
+			}
 			return
 		}
 		smetrics.RecordAuthAttempt("operator_token", "success")

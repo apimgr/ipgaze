@@ -312,6 +312,9 @@ func (h *PagesHandler) findOwnerToken(ctx context.Context, token, kindClause str
 }
 
 func (h *PagesHandler) validatePrimaryBearer(r *http.Request) (OwnerTokenIdentity, error) {
+	started := time.Now()
+	defer padOwnerTokenAuthResponse(started)
+
 	token, ok := bearerTokenFromHeader(r)
 	if !ok {
 		if h.TokenRejected != nil {
@@ -354,7 +357,11 @@ func writePrimaryBearerAuthError(w http.ResponseWriter, r *http.Request, err err
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
 		SendAPIResponseErrorForRequest(w, r, http.StatusForbidden, "FORBIDDEN", "errors.forbidden", nil)
 	case errors.Is(err, sql.ErrNoRows):
-		SendAPIResponseErrorForRequest(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "errors.unauthorized", nil)
+		if _, supplied := bearerTokenFromHeader(r); supplied {
+			SendAPIResponseErrorForRequest(w, r, http.StatusUnauthorized, "TOKEN_INVALID", "errors.token_invalid", nil)
+		} else {
+			SendAPIResponseErrorForRequest(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "errors.unauthorized", nil)
+		}
 	default:
 		SendAPIResponseErrorForRequest(w, r, http.StatusInternalServerError, "SERVER_ERROR", "errors.server_error", nil)
 	}
@@ -395,6 +402,7 @@ func (h *PagesHandler) ownerFromCookie(r *http.Request) (OwnerTokenIdentity, err
 }
 
 func tokenExpiry(value string) (any, error) {
+	value = normalizeTextInput(value)
 	now := time.Now().Unix()
 	switch value {
 	case "", "never":
@@ -417,14 +425,16 @@ func tokenExpiry(value string) (any, error) {
 }
 
 func tokenExpiryForm(r *http.Request) (any, error) {
-	value := r.FormValue("expiry")
+	value := normalizeTextInput(r.FormValue("expiry"))
 	if value == "custom" {
-		value = r.FormValue("expires_on")
+		value = normalizeTextInput(r.FormValue("expires_on"))
 	}
 	return tokenExpiry(value)
 }
 
 func tokenExpiryAPI(expires, expiresOn string) (any, error) {
+	expires = normalizeTextInput(expires)
+	expiresOn = normalizeTextInput(expiresOn)
 	if expires != "" && expiresOn != "" {
 		return nil, errors.New("expiry and expires_on are mutually exclusive")
 	}
@@ -445,12 +455,12 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenCreateHandler(w http.Response
 		http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 		return
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
+	name := normalizeTextInput(r.FormValue("name"))
 	if nameLength := utf8.RuneCountInString(name); nameLength < 1 || nameLength > 64 {
 		http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
 		return
 	}
-	scope := strings.TrimSpace(r.FormValue("scope"))
+	scope := normalizeTextInput(r.FormValue("scope"))
 	if scope == "" {
 		scope = OwnerTokenScopeReadWrite
 	}
@@ -562,7 +572,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 		}
 	case "update":
 		if r.ParseForm() == nil {
-			newName := strings.TrimSpace(r.FormValue("name"))
+	newName := normalizeTextInput(r.FormValue("name"))
 			expires, expiryErr := tokenExpiryForm(r)
 			var duplicate int
 			dupErr := h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND name = ? AND `+h.DB.APITokenIDColumn()+` <> ?`, identity.OwnerID, newName, id).Scan(&duplicate)
@@ -672,7 +682,7 @@ func (h *PagesHandler) ServerPreferencesTokenRevokeHandler(w http.ResponseWriter
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
-	if err := r.ParseForm(); err != nil || !constantTimeLastFour(r.FormValue("confirm"), identity.Last4) {
+	if err := r.ParseForm(); err != nil || !constantTimeLastFour(normalizeTextInput(r.FormValue("confirm")), identity.Last4) {
 		http.Redirect(w, r, "/server/preferences/tokens?status=confirm-invalid", http.StatusSeeOther)
 		return
 	}
@@ -694,15 +704,15 @@ func (h *PagesHandler) ServerPreferencesTokenRevokeHandler(w http.ResponseWriter
 
 func (h *PagesHandler) renderOwnerTokensPageState(w http.ResponseWriter, r *http.Request, revealedToken, newToken, action, revealTokenID, newTokenID, actionTokenID string) {
 	data := OwnerTokensPageData{
-		PageData: h.NewPageData(r), RestoreError: r.URL.Query().Get("status") == "invalid", RevokeInvalid: r.URL.Query().Get("status") == "confirm-invalid",
+		PageData: h.NewPageData(r), RestoreError: normalizeTextInput(r.URL.Query().Get("status")) == "invalid", RevokeInvalid: normalizeTextInput(r.URL.Query().Get("status")) == "confirm-invalid",
 		RevealToken: revealedToken, NewToken: newToken, TokenAction: action,
 		RevealTokenID: revealTokenID, NewTokenID: newTokenID, ActionTokenID: actionTokenID,
 	}
 	if data.TokenAction == "" {
-		data.TokenAction = r.URL.Query().Get("status")
+	data.TokenAction = normalizeTextInput(r.URL.Query().Get("status"))
 	}
 	if data.ActionTokenID == "" {
-		data.ActionTokenID = r.URL.Query().Get("token_id")
+	data.ActionTokenID = normalizeTextInput(r.URL.Query().Get("token_id"))
 	}
 	if r.Method != http.MethodHead && newToken != "" {
 		if identity, err := h.validatePrimaryToken(r.Context(), newToken); err == nil {
@@ -945,6 +955,9 @@ func (h *PagesHandler) APIV1ServerTokensIssueHandler(w http.ResponseWriter, r *h
 }
 
 func (h *PagesHandler) validateOwnerBearer(ctx context.Context, token string) (OwnerTokenIdentity, error) {
+	started := time.Now()
+	defer padOwnerTokenAuthResponse(started)
+
 	if h.validOperatorOwnerToken(token) {
 		identity := operatorOwnerIdentity(token)
 		hash := sha256.Sum256([]byte(token))
@@ -962,6 +975,14 @@ func (h *PagesHandler) validateOwnerBearer(ctx context.Context, token string) (O
 	identity.TokenHash = hex.EncodeToString(hash[:])
 	h.DB.MarkOwnerUsage(identity.TokenID, identity.OwnerID, time.Now())
 	return identity, nil
+}
+
+const ownerTokenAuthResponseFloor = 100 * time.Millisecond
+
+func padOwnerTokenAuthResponse(started time.Time) {
+	if remaining := ownerTokenAuthResponseFloor - time.Since(started); remaining > 0 {
+		time.Sleep(remaining)
+	}
 }
 
 func (h *PagesHandler) validOperatorOwnerToken(token string) bool {
@@ -1122,7 +1143,7 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenRevokeHandler(w http.ResponseWrite
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 		return
 	}
 	var input struct {
@@ -1131,12 +1152,13 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenRevokeHandler(w http.ResponseWrite
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 		return
 	}
 	var trailing any
+	input.Confirm = normalizeTextInput(input.Confirm)
 	if err := decoder.Decode(&trailing); err != io.EOF || !constantTimeLastFour(input.Confirm, identity.Last4) {
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	tokens, resources, err := h.deleteOwner(r.Context(), identity.OwnerID)
@@ -1170,21 +1192,38 @@ func (h *PagesHandler) APIV1ServerLinkedTokenCreateHandler(w http.ResponseWriter
 		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 		return
 	}
-	input.Name = strings.TrimSpace(input.Name)
+	input.Name = normalizeTextInput(input.Name)
 	if nameLength := utf8.RuneCountInString(input.Name); nameLength < 1 || nameLength > 64 {
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
+	input.Scope = normalizeTextInput(input.Scope)
 	if input.Scope == "" {
 		input.Scope = OwnerTokenScopeReadWrite
 	}
+	if input.Scope == "global" {
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
+		return
+	}
 	if !validLinkedTokenScope(input.Scope) {
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	expires, err := tokenExpiryAPI(input.Expires, input.ExpiresOn)
 	if err != nil {
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
+		status, code := http.StatusUnprocessableEntity, "VALIDATION_FAILED"
+		if input.Expires != "" && input.ExpiresOn != "" {
+			status, code = http.StatusBadRequest, "BAD_REQUEST"
+		} else {
+			dateValue := input.ExpiresOn
+			if dateValue == "" && input.Expires != "never" && input.Expires != "7d" && input.Expires != "30d" && input.Expires != "90d" && input.Expires != "1y" {
+				dateValue = input.Expires
+			}
+			if parsed, parseErr := time.Parse("2006-01-02", dateValue); parseErr == nil && parsed.Format("2006-01-02") < time.Now().UTC().Format("2006-01-02") {
+				status, code = http.StatusBadRequest, "BAD_REQUEST"
+			}
+		}
+		SendAPIResponseErrorForRequest(w, r, status, code, "errors.bad_request", nil)
 		return
 	}
 	var count int
@@ -1296,7 +1335,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 			ExpiresOn string `json:"expires_on"`
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) == nil {
-			input.Name = strings.TrimSpace(input.Name)
+			input.Name = normalizeTextInput(input.Name)
 			var expires any
 			expires, err = tokenExpiryAPI(input.Expires, input.ExpiresOn)
 			var duplicate int

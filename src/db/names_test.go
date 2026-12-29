@@ -19,6 +19,7 @@ func TestDatabaseObjectName(t *testing.T) {
 		{name: "MySQL table", driver: "mysql", input: "api_tokens", want: "srv_api_tokens"},
 		{name: "MSSQL table", driver: "mssql", input: "api_tokens", want: "srv_api_tokens"},
 		{name: "remote state table", driver: "libsql", input: "server_state", want: "srv_server_state"},
+		{name: "remote PGP metadata table", driver: "postgres", input: "security_pgp_key_metadata", want: "srv_security_pgp_key_metadata"},
 		{name: "remote token nonce table", driver: "libsql", input: "token_view_nonces", want: "srv_token_view_nonces"},
 		{name: "remote index", driver: "libsql", input: "idx_api_tokens_hash", want: "srv_idx_api_tokens_hash"},
 		{name: "already mapped", driver: "libsql", input: "srv_api_tokens", want: "srv_api_tokens"},
@@ -73,6 +74,20 @@ func TestMapDriverDatabaseSQLDDL(t *testing.T) {
 				t.Errorf("mapped SQL = %q, want it to contain %q", got, test.contains)
 			}
 		})
+	}
+}
+
+func TestMapDriverDatabaseSQLMySQLUsesDateTimeNotTimestamp(t *testing.T) {
+	query := "CREATE TABLE IF NOT EXISTS server_state (key TEXT PRIMARY KEY, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+	mapped := mapDriverDatabaseSQL(query, "mysql")
+	if !strings.Contains(mapped, "updated_at DATETIME NOT NULL") {
+		t.Fatalf("MySQL timestamp mapping = %q, want DATETIME", mapped)
+	}
+	if !strings.Contains(mapped, "created_at DATETIME DEFAULT CURRENT_TIMESTAMP") {
+		t.Fatalf("MySQL nullable/default timestamp mapping = %q, want DATETIME", mapped)
+	}
+	if strings.Contains(mapped, "updated_at TIMESTAMP") || strings.Contains(mapped, "created_at TIMESTAMP") {
+		t.Fatalf("MySQL schema still uses the 2038-limited TIMESTAMP type: %q", mapped)
 	}
 }
 

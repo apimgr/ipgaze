@@ -20,13 +20,13 @@ env:
   INTERNAL_NAME: ipgaze
 
 concurrency:
-  group: ${{ gitea.workflow }}-${{ gitea.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   lint:
     name: Lint
-    if: gitea.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
@@ -42,8 +42,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,7 +57,7 @@ jobs:
         run: shfmt -d -i 2 -ci tests/*.sh
   test:
     name: Test
-    if: gitea.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-26.04
     container:
       image: casjaysdev/go:latest
@@ -73,8 +73,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,6 +86,7 @@ jobs:
           COVDIR="$(mktemp -d "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-XXXXXX")"
           chmod 700 "$COVDIR"
           trap 'rm -r -- "$COVDIR"' EXIT
+          export TMPDIR="$COVDIR"
           mkdir -p "$COVDIR/data"
           go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
           go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
@@ -98,7 +99,7 @@ jobs:
 
   build:
     name: Build
-    if: gitea.event_name != 'schedule'
+    if: github.event_name != 'schedule'
     needs: [lint, test]
     runs-on: ubuntu-26.04
     container:
@@ -115,8 +116,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,8 +141,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,10 +163,10 @@ jobs:
         id: range
         run: |
           BASE=""; HEAD=""
-          if [ "${{ gitea.event_name }}" = "push" ] && [ "${{ gitea.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            BASE="${{ gitea.event.before }}"; HEAD="${{ gitea.sha }}"
-          elif [ "${{ gitea.event_name }}" = "pull_request" ]; then
-            BASE="${{ gitea.event.pull_request.base.sha }}"; HEAD="${{ gitea.event.pull_request.head.sha }}"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            BASE="${{ github.event.before }}"; HEAD="${{ github.sha }}"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"; HEAD="${{ github.event.pull_request.head.sha }}"
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "head=$HEAD" >> "$GITHUB_OUTPUT"

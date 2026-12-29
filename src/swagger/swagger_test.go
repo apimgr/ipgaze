@@ -32,6 +32,18 @@ func TestGenerateSpec_BasicShape(t *testing.T) {
 	}
 }
 
+func TestGenerateSpec_UsesRequestedLocaleForOperationText(t *testing.T) {
+	spec := GenerateSpec(SwaggerHandlerConfig{Version: "1.2.3"}, "https://example.com", "fr")
+	operation := spec.Paths["/api/v1/ip"].Get
+	if operation == nil {
+		t.Fatal("localized OpenAPI spec omitted /api/v1/ip")
+	}
+	want := i18n.Translate("fr", "swagger.paths.v1_ip.description")
+	if want == "swagger.paths.v1_ip.description" || operation.Description != want {
+		t.Fatalf("OpenAPI description = %q, want localized %q", operation.Description, want)
+	}
+}
+
 func TestOperationIncludesMountedWhenExtension(t *testing.T) {
 	var registry Registry
 	registry.Add(Route{
@@ -275,6 +287,23 @@ func TestRegistryPublishesRuntimeRouteMetadata(t *testing.T) {
 	}
 	if !route.RuntimeAlias {
 		t.Error("runtime alias metadata was not published")
+	}
+}
+
+func TestRegistryPrefersJSONResponseSchemaOverOtherMediaTypes(t *testing.T) {
+	var registry Registry
+	registry.Add(Route{
+		Method:      http.MethodGet,
+		Path:        "/api/v1/ip",
+		OperationID: "ipResponse",
+		content: map[string]MediaType{
+			"application/json": {Schema: &Schema{Type: "object", Properties: map[string]Schema{"ip": {Type: "string"}}}},
+			"text/plain":       {Schema: &Schema{Type: "string"}},
+		},
+	})
+	response, ok := registry.Routes()[0].Response.(*Schema)
+	if !ok || response.Type != "object" || response.Properties["ip"].Type != "string" {
+		t.Fatalf("selected response schema = %#v, want JSON object schema", registry.Routes()[0].Response)
 	}
 }
 

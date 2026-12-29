@@ -3,6 +3,7 @@
 package run
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -13,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/apimgr/ipgaze/src/common/display"
+	"github.com/apimgr/ipgaze/src/serviceaccount"
 )
 
 // reservedSystemIDs are well-known UIDs/GIDs used by services across distros,
@@ -72,13 +76,28 @@ func findAvailableMacOSSystemID() (int, error) {
 // creation ... during NORMAL STARTUP"). Returns the user's uid/gid either way.
 // Must be called while still root.
 func ensureSystemUser(username, homeDir string) (uid, gid int, err error) {
-	if u, lookErr := user.Lookup(username); lookErr == nil {
-		uid, _ = strconv.Atoi(u.Uid)
-		gid, _ = strconv.Atoi(u.Gid)
-		if uid != gid {
-			return 0, 0, fmt.Errorf("existing service user %q has mismatched UID/GID %d/%d", username, uid, gid)
+	u, lookErr := user.Lookup(username)
+	if lookErr == nil {
+		uid, err = strconv.Atoi(u.Uid)
+		if err != nil {
+			return 0, 0, fmt.Errorf("existing account %q has an invalid UID", username)
+		}
+		gid, err = strconv.Atoi(u.Gid)
+		if err != nil {
+			return 0, 0, fmt.Errorf("existing account %q has an invalid primary GID", username)
+		}
+		shell, shellErr := lookupAccountShell(username)
+		if shellErr != nil {
+			return 0, 0, fmt.Errorf("cannot safely inspect existing account %q shell: %w", username, shellErr)
+		}
+		if err := validateExistingServiceAccount(username, uid, gid, shell); err != nil {
+			return 0, 0, err
 		}
 		return uid, gid, nil
+	}
+	var unknownUser user.UnknownUserError
+	if !errors.As(lookErr, &unknownUser) {
+		return 0, 0, fmt.Errorf("cannot safely inspect existing account %q: %w", username, lookErr)
 	}
 
 	findID := findAvailableSystemID
@@ -120,7 +139,67 @@ func ensureSystemUser(username, homeDir string) (uid, gid int, err error) {
 		return 0, 0, fmt.Errorf("no user management tool found (groupadd/useradd or addgroup/adduser)")
 	}
 
+	if err := persistCreatedServiceAccount(serviceaccount.MarkerPath("apimgr", username), id, id); err != nil {
+		return 0, 0, fmt.Errorf("record ownership of created service account: %w", err)
+	}
 	return id, id, nil
+}
+
+func persistCreatedServiceAccount(markerPath string, uid, gid int) error {
+	return serviceaccount.WriteMarker(markerPath, serviceaccount.Marker{UID: uid, GID: gid})
+}
+
+func validateExistingServiceAccount(username string, uid, gid int, shell string) error {
+	if uid < 1 || uid > 999 {
+		return fmt.Errorf("existing account %q conflicts: UID %d is outside the system-account range 1-999", username, uid)
+	}
+	if gid < 1 || gid > 999 {
+		return fmt.Errorf("existing account %q conflicts: primary GID %d is outside the system-account range 1-999", username, gid)
+	}
+	baseShell := filepath.Base(strings.TrimSpace(shell))
+	if baseShell != "nologin" && baseShell != "false" {
+		return fmt.Errorf("existing account %q conflicts: shell %q is a login shell", username, shell)
+	}
+	return nil
+}
+
+func lookupAccountShell(username string) (string, error) {
+	switch runtime.GOOS {
+	case "linux":
+		contents, err := os.ReadFile("/etc/passwd")
+		if err != nil {
+			return "", err
+		}
+		for _, line := range strings.Split(string(contents), "\n") {
+			fields := strings.Split(line, ":")
+			if len(fields) == 7 && fields[0] == username {
+				return fields[6], nil
+			}
+		}
+		return "", fmt.Errorf("account record not found in /etc/passwd")
+	case "darwin":
+		out, err := exec.Command("dscl", ".", "-read", "/Users/"+username, "UserShell").Output()
+		if err != nil {
+			return "", err
+		}
+		fields := strings.Fields(strings.TrimSpace(string(out)))
+		if len(fields) != 2 || fields[0] != "UserShell:" {
+			return "", fmt.Errorf("unexpected dscl UserShell response")
+		}
+		return fields[1], nil
+	case "freebsd":
+		out, err := exec.Command("pw", "usershow", username, "-7").Output()
+		if err != nil {
+			return "", err
+		}
+		fields := strings.Split(strings.TrimSpace(string(out)), ":")
+		if len(fields) < 10 || fields[0] != username {
+			return "", fmt.Errorf("unexpected pw usershow response")
+		}
+		return fields[len(fields)-1], nil
+	default:
+		return "", fmt.Errorf("account shell inspection is unsupported on %s", runtime.GOOS)
+	}
 }
 
 // hasLegacyMacOSServiceUser reports whether the pre-canonical underscore account
@@ -252,24 +331,49 @@ func canEscalate() bool {
 		return true
 	}
 
-	u, err := user.Current()
-	if err != nil {
-		return false
-	}
-	groups, err := u.GroupIds()
-	if err != nil {
-		return false
-	}
-	for _, gid := range groups {
-		g, err := user.LookupGroupId(gid)
-		if err != nil {
-			continue
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		u, err := user.Current()
+		if err == nil {
+			groups, groupErr := u.GroupIds()
+			if groupErr == nil {
+				for _, gid := range groups {
+					g, lookupErr := user.LookupGroupId(gid)
+					if lookupErr == nil && (g.Name == "sudo" || g.Name == "wheel" || g.Name == "admin") {
+						return true
+					}
+				}
+			}
 		}
-		if g.Name == "sudo" || g.Name == "wheel" || g.Name == "admin" {
+	}
+
+	if runtime.GOOS == "linux" || runtime.GOOS == "freebsd" || runtime.GOOS == "netbsd" || runtime.GOOS == "openbsd" || runtime.GOOS == "dragonfly" {
+		if doasCanEscalate() {
+			return true
+		}
+	}
+
+	env := display.DetectDisplayEnv()
+	if runtime.GOOS == "linux" {
+		if _, err := exec.LookPath("pkexec"); err == nil && env.HasDisplay && !env.IsSSH && !env.IsMosh {
+			return true
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if _, err := exec.LookPath("osascript"); err == nil && env.HasDisplay && !env.IsSSH && !env.IsMosh {
 			return true
 		}
 	}
 	return false
+}
+
+func doasCanEscalate() bool {
+	if _, err := exec.LookPath("doas"); err != nil {
+		return false
+	}
+	if exec.Command("doas", "-n", "true").Run() == nil {
+		return true
+	}
+	return exec.Command("doas", "-C", "/etc/doas.conf", "true").Run() == nil
 }
 
 // escalationMethods returns the ordered list of escalation mechanisms to try

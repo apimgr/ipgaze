@@ -48,11 +48,20 @@ type vksUploadRequest struct {
 // submission endpoint), recording success per host into pgp_keypairs via
 // RecordKeyserverPublish. Returns one PublishResult per keyserver.
 func Publish(db *dbstore.Store, fingerprint, publicArmor string, keyservers []string) []PublishResult {
+	return PublishContext(context.Background(), db, fingerprint, publicArmor, keyservers)
+}
+
+// PublishContext submits keys until ctx is cancelled and records successful hosts.
+func PublishContext(ctx context.Context, db *dbstore.Store, fingerprint, publicArmor string, keyservers []string) []PublishResult {
 	results := make([]PublishResult, 0, len(keyservers))
 	for _, host := range keyservers {
-		err := publishOne(host, publicArmor)
+		if err := ctx.Err(); err != nil {
+			results = append(results, PublishResult{Host: host, Err: err})
+			continue
+		}
+		err := publishOneContext(ctx, host, publicArmor)
 		if err == nil {
-			if dbErr := RecordKeyserverPublish(db, fingerprint, host, time.Now()); dbErr != nil {
+			if dbErr := RecordKeyserverPublishContext(ctx, db, fingerprint, host, time.Now()); dbErr != nil {
 				err = dbErr
 			}
 		}
@@ -61,9 +70,7 @@ func Publish(db *dbstore.Store, fingerprint, publicArmor string, keyservers []st
 	return results
 }
 
-// publishOne submits the key to a single keyserver, retrying with
-// exponential backoff on transient failure.
-func publishOne(host, publicArmor string) error {
+func publishOneContext(parent context.Context, host, publicArmor string) error {
 	body, err := json.Marshal(vksUploadRequest{Keytext: publicArmor})
 	if err != nil {
 		return fmt.Errorf("pgp: encode upload request: %w", err)
@@ -73,11 +80,20 @@ func publishOne(host, publicArmor string) error {
 
 	var lastErr error
 	for attempt := 0; attempt < publishRetries; attempt++ {
+		if err := parent.Err(); err != nil {
+			return err
+		}
 		if attempt > 0 {
-			time.Sleep(publishBackoff * time.Duration(1<<uint(attempt-1)))
+			timer := time.NewTimer(publishBackoff * time.Duration(1<<uint(attempt-1)))
+			select {
+			case <-parent.Done():
+				timer.Stop()
+				return parent.Err()
+			case <-timer.C:
+			}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), keyserverTimeout)
+		ctx, cancel := context.WithTimeout(parent, keyserverTimeout)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			cancel()

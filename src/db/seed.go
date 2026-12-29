@@ -3,10 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 )
 
 // SeedFromSQLite copies application tables from a verified SQLite backup into
@@ -37,6 +37,9 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 			_ = rows.Close()
 			return err
 		}
+		if strings.EqualFold(name, "app_secrets") {
+			continue
+		}
 		if _, ok := databaseObjectNames[strings.ToLower(name)]; ok {
 			tables = append(tables, name)
 		}
@@ -63,105 +66,161 @@ func (s *Store) SeedFromSQLite(ctx context.Context, backupPath string) error {
 			return fmt.Errorf("invalidate local cache before seed: %w", err)
 		}
 	}
-	for _, table := range tables {
-		columns, err := sqliteTableColumns(ctx, source.readDB, table)
-		if err != nil {
-			return fmt.Errorf("read SQLite backup columns for %s: %w", table, err)
-		}
-		if len(columns) == 0 {
-			continue
-		}
-		quotedColumns := make([]string, len(columns))
-		placeholders := make([]string, len(columns))
-		for i, column := range columns {
-			quotedColumns[i] = quoteIdentifier(column)
-			placeholders[i] = "?"
-		}
-		query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING", quoteIdentifier(table), strings.Join(quotedColumns, ","), strings.Join(placeholders, ","))
-		identityColumn := ""
-		if s.driver == "mssql" {
-			identityColumn, err = sqliteIdentityColumn(ctx, source.readDB, table)
+	if err := s.writeBulk(ctx, func(tx *sql.Tx) error {
+		for _, table := range tables {
+			columns, err := sqliteTableColumns(ctx, source.readDB, table)
 			if err != nil {
-				return fmt.Errorf("inspect SQLite backup identity for %s: %w", table, err)
+				return fmt.Errorf("read SQLite backup columns for %s: %w", table, err)
 			}
-			if identityColumn != "" {
-				var identityCount int
-				targetName := DatabaseObjectName(s.driver, table)
-				if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sys.identity_columns WHERE object_id=OBJECT_ID(?) AND name=?`, "dbo."+targetName, identityColumn).Scan(&identityCount); err != nil {
-					return fmt.Errorf("inspect SQL Server identity for %s: %w", targetName, err)
-				}
-				if identityCount == 0 {
-					identityColumn = ""
-				}
+			if len(columns) == 0 {
+				continue
 			}
-		}
-		for offset := 0; ; offset += 500 {
-			backupRows, err := source.readDB.QueryContext(ctx, `SELECT `+strings.Join(quotedColumns, ",")+` FROM `+quoteIdentifier(table)+` LIMIT 500 OFFSET ?`, offset)
-			if err != nil {
-				return fmt.Errorf("read SQLite backup table %s: %w", table, err)
+			quotedColumns := make([]string, len(columns))
+			placeholders := make([]string, len(columns))
+			for i, column := range columns {
+				quotedColumns[i] = quoteIdentifier(column)
+				placeholders[i] = "?"
 			}
-			batch := make([][]any, 0, 500)
-			for backupRows.Next() {
-				values := make([]any, len(columns))
-				pointers := make([]any, len(columns))
-				for i := range values {
-					pointers[i] = &values[i]
+			if s.driver == "sqlite" {
+				targetColumns, err := sqliteTxTableColumns(ctx, tx, table)
+				if err != nil {
+					return fmt.Errorf("read destination columns for %s: %w", table, err)
 				}
-				if err := backupRows.Scan(pointers...); err != nil {
-					_ = backupRows.Close()
-					return fmt.Errorf("scan SQLite backup table %s: %w", table, err)
+				available := make(map[string]struct{}, len(targetColumns))
+				for _, column := range targetColumns {
+					available[strings.ToLower(column)] = struct{}{}
 				}
-				for i, value := range values {
-					if raw, ok := value.([]byte); ok {
-						values[i] = append([]byte(nil), raw...)
+				for _, column := range columns {
+					if _, exists := available[strings.ToLower(column)]; !exists {
+						return fmt.Errorf("validate destination columns for %s: column %s does not exist", table, column)
 					}
 				}
-				batch = append(batch, values)
-			}
-			if err := backupRows.Err(); err != nil {
-				_ = backupRows.Close()
-				return fmt.Errorf("read SQLite backup table %s: %w", table, err)
-			}
-			if err := backupRows.Close(); err != nil {
-				return fmt.Errorf("close SQLite backup table %s: %w", table, err)
-			}
-			if len(batch) == 0 {
-				break
-			}
-			if err := s.writeBulk(ctx, func(tx *sql.Tx) (retErr error) {
-				identityInsert := identityColumn != ""
-				if identityInsert {
-					if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT dbo.`+DatabaseObjectName(s.driver, table)+` ON`); err != nil {
-						return err
-					}
-					defer func() {
-						if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT dbo.`+DatabaseObjectName(s.driver, table)+` OFF`); retErr == nil {
-							retErr = err
-						}
-					}()
+			} else {
+				validation, err := tx.QueryContext(ctx, "SELECT "+strings.Join(quotedColumns, ",")+" FROM "+quoteIdentifier(table)+" WHERE 1=0")
+				if err != nil {
+					return fmt.Errorf("validate destination columns for %s: %w", table, err)
 				}
-				for _, values := range batch {
-					if _, err := tx.ExecContext(ctx, query, values...); err != nil {
-						return err
+				if validation.Next() {
+					_ = validation.Close()
+					return fmt.Errorf("validate destination columns for %s: empty query returned a row", table)
+				}
+				if err := validation.Err(); err != nil {
+					_ = validation.Close()
+					return fmt.Errorf("validate destination columns for %s: %w", table, err)
+				}
+				if err := validation.Close(); err != nil {
+					return fmt.Errorf("close destination column validation for %s: %w", table, err)
+				}
+			}
+			query := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s) ON CONFLICT DO NOTHING", quoteIdentifier(table), strings.Join(quotedColumns, ","), strings.Join(placeholders, ","))
+			identityColumn := ""
+			if s.driver == "mssql" {
+				identityColumn, err = sqliteIdentityColumn(ctx, source.readDB, table)
+				if err != nil {
+					return fmt.Errorf("inspect SQLite backup identity for %s: %w", table, err)
+				}
+				if identityColumn != "" {
+					var identityCount int
+					targetName := DatabaseObjectName(s.driver, table)
+					if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sys.identity_columns WHERE object_id=OBJECT_ID(?) AND name=?`, "dbo."+targetName, identityColumn).Scan(&identityCount); err != nil {
+						return fmt.Errorf("inspect SQL Server identity for %s: %w", targetName, err)
+					}
+					if identityCount == 0 {
+						identityColumn = ""
 					}
 				}
-				return nil
-			}); err != nil {
+			}
+			if err := seedSQLiteTable(ctx, tx, source.readDB, s.driver, table, quotedColumns, query, identityColumn); err != nil {
 				return fmt.Errorf("seed database table %s: %w", table, err)
 			}
-			if len(batch) == 500 {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(10 * time.Millisecond):
-				}
-			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if s.replica != nil {
 		s.replica.afterWrite()
 	}
 	return nil
+}
+
+func sqliteTxTableColumns(ctx context.Context, tx *sql.Tx, table string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+quoteIdentifier(table)+`)`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var columns []string
+	for rows.Next() {
+		var cid, notNull, primary int
+		var name, kind string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
+			return nil, err
+		}
+		columns = append(columns, name)
+	}
+	return columns, rows.Err()
+}
+
+func seedSQLiteTable(ctx context.Context, tx *sql.Tx, source *sql.DB, driver, table string, quotedColumns []string, query, identityColumn string) (retErr error) {
+	identityInsert := driver == "mssql" && identityColumn != ""
+	if identityInsert {
+		targetName := DatabaseObjectName(driver, table)
+		if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT dbo.`+targetName+` ON`); err != nil {
+			return err
+		}
+		defer func() {
+			if _, err := tx.ExecContext(ctx, `SET IDENTITY_INSERT dbo.`+targetName+` OFF`); err != nil && retErr == nil {
+				retErr = err
+			}
+		}()
+	}
+	for offset := 0; ; offset += 500 {
+		backupRows, err := source.QueryContext(ctx, `SELECT `+strings.Join(quotedColumns, ",")+` FROM `+quoteIdentifier(table)+` LIMIT 500 OFFSET ?`, offset)
+		if err != nil {
+			return fmt.Errorf("read SQLite backup table: %w", err)
+		}
+		batch := make([][]any, 0, 500)
+		for backupRows.Next() {
+			values := make([]any, len(quotedColumns))
+			pointers := make([]any, len(values))
+			for i := range values {
+				pointers[i] = &values[i]
+			}
+			if err := backupRows.Scan(pointers...); err != nil {
+				return errors.Join(fmt.Errorf("scan SQLite backup table: %w", err), backupRows.Close())
+			}
+			for i, value := range values {
+				if raw, ok := value.([]byte); ok {
+					values[i] = append([]byte(nil), raw...)
+				}
+			}
+			batch = append(batch, values)
+		}
+		if err := backupRows.Err(); err != nil {
+			return errors.Join(fmt.Errorf("read SQLite backup table: %w", err), backupRows.Close())
+		}
+		if err := backupRows.Close(); err != nil {
+			return fmt.Errorf("close SQLite backup table: %w", err)
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		for _, values := range batch {
+			if _, err := tx.ExecContext(ctx, query, values...); err != nil {
+				return err
+			}
+		}
+		if len(batch) < 500 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+	}
 }
 
 func sqliteIdentityColumn(ctx context.Context, conn *sql.DB, table string) (string, error) {

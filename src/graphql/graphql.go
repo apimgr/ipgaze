@@ -13,6 +13,7 @@ import (
 	gql "github.com/graphql-go/graphql"
 	"github.com/graphql-go/graphql/language/ast"
 	"github.com/graphql-go/graphql/language/parser"
+	"github.com/graphql-go/graphql/gqlerrors"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/privacysignal"
@@ -44,6 +45,7 @@ type GraphQLHandlerConfig struct {
 	// Health returns the same model.HealthResponse the REST health endpoints
 	// render, keeping the GraphQL health query functionally equivalent to REST.
 	Health      func() model.HealthResponse
+	HealthForRequest func(r *http.Request) model.HealthResponse
 	AuthCheck   func(r *http.Request) (string, error)
 	ContactForm func(r *http.Request) (map[string]interface{}, error)
 	// RegisteredRoutes supplies the handler-bearing route snapshot mounted by
@@ -67,6 +69,7 @@ func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
 		FilterLookup: cfg.FilterLookup,
 		CheckPort:    cfg.CheckPort,
 		Health:       cfg.Health,
+		HealthForRequest: cfg.HealthForRequest,
 	}
 
 	// Initialize schema on first call
@@ -97,7 +100,7 @@ func Handler(cfg GraphQLHandlerConfig) http.HandlerFunc {
 				return
 			}
 			if strings.HasSuffix(r.URL.Path, "/theme.css") {
-				themeName := r.URL.Query().Get("theme")
+				themeName := strings.TrimSpace(r.URL.Query().Get("theme"))
 				switch themeName {
 				case "light", "dark", "auto":
 				default:
@@ -130,11 +133,11 @@ func handleGraphQLGetQueryWithRoutes(w http.ResponseWriter, r *http.Request, reg
 		Variables     map[string]interface{} `json:"variables,omitempty"`
 		OperationName string                 `json:"operationName,omitempty"`
 	}{
-		Query:         r.URL.Query().Get("query"),
+		Query:         strings.TrimSpace(r.URL.Query().Get("query")),
 		Variables:     make(map[string]interface{}),
-		OperationName: r.URL.Query().Get("operationName"),
+		OperationName: strings.TrimSpace(r.URL.Query().Get("operationName")),
 	}
-	if raw := r.URL.Query().Get("variables"); raw != "" {
+	if raw := strings.TrimSpace(r.URL.Query().Get("variables")); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &params.Variables); err != nil {
 			lang := i18n.DetectLocale(r)
 			writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), lang), "errors.bad_request"), http.StatusBadRequest)
@@ -180,7 +183,7 @@ func serveGraphiQLThemeCSS(w http.ResponseWriter, r *http.Request, cfg GraphQLHa
 	etag := `"` + stamp + "-" + themeName + `"`
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Header().Set("ETag", etag)
-	if r.URL.Query().Get("v") == stamp {
+	if strings.TrimSpace(r.URL.Query().Get("v")) == stamp {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
@@ -212,6 +215,8 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 		writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), lang), "errors.bad_request"), http.StatusBadRequest)
 		return
 	}
+	params.Query = strings.TrimSpace(params.Query)
+	params.OperationName = strings.TrimSpace(params.OperationName)
 
 	// Reject overly deep or alias-heavy queries before execution to prevent
 	// alias-based and deep-nesting amplification attacks. Every GraphQL
@@ -219,7 +224,7 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 	// so a GraphQL client (including GraphiQL) can always parse the body
 	// instead of choking on a plain-text 400.
 	if err := checkQueryComplexity(params.Query); err != nil {
-		writeGraphQLError(w, err.Error(), http.StatusBadRequest)
+		writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), i18n.DetectLocale(r)), "errors.bad_request"), http.StatusBadRequest)
 		return
 	}
 
@@ -227,7 +232,7 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 	schema := schemaForLocale(lang)
 	if registeredRoutes != nil {
 		var err error
-		schema, err = buildSchemaForRoutes(lang, registeredRoutes())
+		schema, err = buildSchemaForRoutes(lang, swagger.LocalizeRouteDefinitions(lang, registeredRoutes()))
 		if err != nil {
 			writeGraphQLError(w, i18n.T(i18n.WithLang(r.Context(), lang), "errors.server_error"), http.StatusInternalServerError)
 			return
@@ -246,6 +251,7 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 		w.Header().Set("Cache-Control", "public, max-age=30")
 	}
 	decorateGraphQLErrors(result.Errors)
+	localizeGraphQLErrors(result.Errors, lang)
 
 	w.Header().Set("Content-Type", "application/json")
 	// AI.md PART 14: every JSON response is 2-space indented.
@@ -253,6 +259,45 @@ func handleGraphQLQueryWithRoutes(w http.ResponseWriter, r *http.Request, regist
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(result); err != nil {
 		return
+	}
+}
+
+func localizeGraphQLErrors(result []gqlerrors.FormattedError, lang string) {
+	for index := range result {
+		code, _ := result[index].Extensions["code"].(string)
+		status, _ := result[index].Extensions["status"].(int)
+		key := "errors.bad_request"
+		switch code {
+		case "VALIDATION_FAILED":
+			key = "errors.validation_failed"
+		case "NOT_FOUND":
+			key = "errors.not_found"
+		case "METHOD_NOT_ALLOWED":
+			key = "errors.method_not_allowed"
+		case "UNAUTHORIZED":
+			key = "errors.unauthorized"
+		case "TOKEN_EXPIRED":
+			key = "errors.token_expired"
+		case "TOKEN_INVALID":
+			key = "errors.token_invalid"
+		case "FORBIDDEN":
+			key = "errors.forbidden"
+		case "CONFLICT":
+			key = "errors.conflict"
+		case "RATE_LIMITED":
+			key = "errors.rate_limited"
+		case "CONTENT_TOO_LARGE":
+			key = "errors.request_too_large"
+		case "MAINTENANCE", "SERVICE_UNAVAILABLE":
+			key = "errors.maintenance_mode"
+		case "SERVER_ERROR":
+			key = "errors.server_error"
+		default:
+			if status >= http.StatusInternalServerError {
+				key = "errors.server_error"
+			}
+		}
+		result[index].Message = i18n.Translate(lang, key)
 	}
 }
 

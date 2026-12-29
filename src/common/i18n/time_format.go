@@ -10,10 +10,20 @@ import (
 )
 
 type torTimeRequestKey struct{}
+type requestTimeZoneKey struct{}
 
 // WithTorTimeRequest marks requests that must display timestamps in UTC.
 func WithTorTimeRequest(ctx context.Context) context.Context {
 	return context.WithValue(ctx, torTimeRequestKey{}, true)
+}
+
+// WithRequestTimeZone resolves the server display zone once for this request.
+func WithRequestTimeZone(ctx context.Context, request *http.Request) context.Context {
+	zone := ServerTimeZone()
+	if isTorTimeRequest(request) {
+		zone = time.UTC
+	}
+	return context.WithValue(ctx, requestTimeZoneKey{}, zone)
 }
 
 // ServerTimeZone resolves the configured server display timezone. The server
@@ -36,6 +46,11 @@ func ServerTimeZone() *time.Location {
 // FormatTime formats a user-facing server timestamp in the request's zone.
 // Requests through the Tor hidden service always use UTC.
 func FormatTime(r *http.Request, value time.Time, lang string) string {
+	if r != nil {
+		if zone, ok := r.Context().Value(requestTimeZoneKey{}).(*time.Location); ok && zone != nil {
+			return FormatTimeInZone(value, lang, zone)
+		}
+	}
 	if isTorTimeRequest(r) {
 		return FormatTimeInZone(value, lang, time.UTC)
 	}

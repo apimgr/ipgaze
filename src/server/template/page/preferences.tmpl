@@ -6,13 +6,14 @@
   <p class="page-lead">{{t .Lang "preferences.intro"}}</p>
 </header>
 {{if .PrivacySignalNotice}}<p class="alert alert-info" role="status">{{.PrivacySignalNotice}}</p>{{end}}
-<form method="POST" action="{{path "/server/preferences"}}">
+<form id="preferences-form" method="POST" action="{{path "/server/preferences"}}">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <input type="hidden" name="redirect" value="{{.CancelURL}}">
   <input type="hidden" name="consent_form" value="1">
 
   <section class="section-card" aria-labelledby="preferences-appearance">
     <h2 id="preferences-appearance">{{t .Lang "preferences.display_heading"}}</h2>
+    <div class="form-grid">
     <div class="form-group">
       <label class="form-group-label" for="preferences-theme">{{t .Lang "preferences.current_theme_label"}}</label>
       <select id="preferences-theme" name="theme" class="input">
@@ -40,11 +41,13 @@
         <option value="port" translate="no"{{if eq .DefaultWidget "port"}} selected{{end}}>port</option>
       </select>
     </div>
+    </div>
   </section>
 
   <section class="section-card" aria-labelledby="preferences-privacy">
     <h2 id="preferences-privacy">{{t .Lang "preferences.consent_heading"}}</h2>
     <p>{{t .Lang "preferences.consent_intro"}}</p>
+    <div class="form-grid">
     <div class="form-group">
       <label class="toggle">
         <input type="checkbox" role="switch" checked disabled aria-describedby="consent-essential-description">
@@ -76,23 +79,24 @@
       </label>
     </div>
     {{end}}
+    </div>
   </section>
 
 
   <div class="form-actions">
     <button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.save"}}</button>
     <a class="btn btn-secondary" href="{{.CancelURL}}">{{t .Lang "common.cancel"}}</a>
-    <button type="button" class="btn btn-danger" popovertarget="preferences-reset-popover">{{t .Lang "preferences.reset"}}</button>
+    <button type="button" class="btn btn-danger" data-confirm-dialog="preferences-reset-dialog">{{t .Lang "preferences.reset"}}</button>
   </div>
-  <div id="preferences-reset-popover" class="modal" popover>
-    <h2>{{t .Lang "preferences.reset_title"}}</h2>
+  </form>
+  <dialog id="preferences-reset-dialog" class="modal" aria-labelledby="preferences-reset-title">
+    <h2 id="preferences-reset-title">{{t .Lang "preferences.reset_title"}}</h2>
     <p>{{t .Lang "preferences.reset_warning"}}</p>
     <div class="modal-actions">
-      <button type="button" class="btn btn-secondary" popovertarget="preferences-reset-popover" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
-      <button type="submit" class="btn btn-danger" name="action" value="reset" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.erase_everything"}}</button>
+      <form method="dialog"><button type="submit" class="btn btn-secondary">{{t .Lang "common.cancel"}}</button></form>
+      <button type="submit" form="preferences-form" class="btn btn-danger" name="action" value="reset" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.erase_everything"}}</button>
     </div>
-  </div>
-</form>
+  </dialog>
 <section class="section-card" aria-labelledby="more-preferences">
   <h2 id="more-preferences">{{t .Lang "preferences.more_heading"}}</h2>
   <ul class="hub-list">

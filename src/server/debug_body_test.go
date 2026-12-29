@@ -1,9 +1,24 @@
 package server
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/apimgr/ipgaze/src/common/i18n"
 )
+
+func TestRespondJSONUsesTranslatedMarshalFailure(t *testing.T) {
+	request := httptest.NewRequest("GET", "/debug", nil)
+	request = request.WithContext(i18n.WithLang(request.Context(), "fr"))
+	response := httptest.NewRecorder()
+
+	respondJSON(response, request, 200, make(chan int))
+
+	if response.Code != 500 || !strings.Contains(response.Body.String(), "Erreur interne du serveur") {
+		t.Fatalf("response = %d %q, want localized 500", response.Code, response.Body.String())
+	}
+}
 
 func TestSanitizeDebugBodyRedactsJSONCredentials(t *testing.T) {
 	body := []byte(`{"access_token":"token-secret","profile":{"password":"pass-secret","key":"generic-key-secret","message":"Bearer bearer-secret; token=inline-secret; key=inline-key-secret; client_key=inline-client-key-secret"},"visible":"hello"}`)

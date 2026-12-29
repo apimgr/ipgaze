@@ -216,6 +216,7 @@ type Manager struct {
 	audit              *writer
 	security           *writer
 	debug              *writer
+	protocols          map[string]*writer
 	remoteMu           sync.RWMutex
 	remote             *remoteDelivery
 	includeRemoteDebug bool
@@ -301,6 +302,7 @@ type LoggerConfig struct {
 	Audit    AuditLogConfig
 	Security LogFileConfig
 	Debug    LogFileConfig
+	Protocols map[string]map[string]LogFileConfig
 	Remote   RemoteConfig
 }
 
@@ -374,6 +376,11 @@ func DefaultConfig() LoggerConfig {
 			Rotate:   "weekly,50MB",
 			Keep:     "none",
 		},
+		Protocols: map[string]map[string]LogFileConfig{
+			"smtp": {
+				"delivery": {Enabled: true, Filename: "maillog", Format: "text"},
+			},
+		},
 	}
 }
 
@@ -429,8 +436,56 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 	if m.debug, err = openWriter(logDir, cfg.Debug, "text", false); err != nil {
 		return nil, err
 	}
+	m.protocols = make(map[string]*writer)
+	usedFiles := map[string]struct{}{}
+	for _, file := range []LogFileConfig{cfg.Access, cfg.Server, cfg.Error, cfg.App, cfg.Auth, cfg.Audit.LogFileConfig, cfg.Security, cfg.Debug} {
+		if file.Enabled && file.Filename != "" {
+			usedFiles[filepath.Clean(file.Filename)] = struct{}{}
+		}
+	}
+	for service, streams := range cfg.Protocols {
+		for stream, protocolCfg := range streams {
+			key := service + "." + stream
+			if service != "smtp" || stream != "delivery" {
+				m.Close()
+				return nil, fmt.Errorf("log: unsupported protocol stream %s", key)
+			}
+			if !validProtocolLogName(protocolCfg.Filename) {
+				m.Close()
+				return nil, fmt.Errorf("log: invalid protocol filename for %s", key)
+			}
+			filename := filepath.Clean(protocolCfg.Filename)
+			if _, duplicate := usedFiles[filename]; duplicate {
+				m.Close()
+				return nil, fmt.Errorf("log: duplicate protocol filename for %s", key)
+			}
+			usedFiles[filename] = struct{}{}
+			if protocolCfg.Format != "text" && protocolCfg.Format != "json" {
+				m.Close()
+				return nil, fmt.Errorf("log: unsupported protocol format for %s", key)
+			}
+			protocolWriter, openErr := openWriter(logDir, protocolCfg, "text", false)
+			if openErr != nil {
+				m.Close()
+				return nil, openErr
+			}
+			m.protocols[key] = protocolWriter
+		}
+	}
 	m.remote = newRemoteDelivery(cfg.Remote)
 	return m, nil
+}
+
+func validProtocolLogName(filename string) bool {
+	if filename == "" || filename == "." || filename == ".." || filepath.Base(filename) != filename || strings.ContainsAny(filename, `/\\`) {
+		return false
+	}
+	for _, char := range filename {
+		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '.' || char == '_' || char == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // Close flushes and closes all open log files.
@@ -446,6 +501,9 @@ func (m *Manager) Close() {
 	m.audit.close()
 	m.security.close()
 	m.debug.close()
+	for _, w := range m.protocols {
+		w.close()
+	}
 	m.remoteMu.Lock()
 	remote := m.remote
 	m.remote = nil
@@ -477,6 +535,16 @@ func (m *Manager) Reconfigure(cfg LoggerConfig) error {
 	m.audit.mu.Unlock()
 	m.security.replace(replacement.security)
 	m.debug.replace(replacement.debug)
+	for key, oldWriter := range m.protocols {
+		if next, exists := replacement.protocols[key]; exists {
+			oldWriter.replace(next)
+			delete(replacement.protocols, key)
+		} else {
+			oldWriter.close()
+		}
+	}
+	m.protocols = replacement.protocols
+	replacement.protocols = nil
 	m.remoteMu.Lock()
 	oldRemote := m.remote
 	m.remote = replacement.remote
@@ -506,6 +574,11 @@ func (m *Manager) Rotate() error {
 			firstErr = err
 		}
 	}
+	for _, w := range m.protocols {
+		if err := w.rotateIfDue(now); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	m.auditChainMu.Lock()
 	if err := m.audit.rotateIfDue(now); err != nil && firstErr == nil {
 		firstErr = err
@@ -513,6 +586,42 @@ func (m *Manager) Rotate() error {
 	m.flushPendingAuditChainLocked()
 	m.auditChainMu.Unlock()
 	return firstErr
+}
+
+// WriteSMTPDelivery records a redacted outcome for one outbound SMTP delivery.
+func (m *Manager) WriteSMTPDelivery(success bool, recipientCount int, stage string) {
+	if m == nil {
+		return
+	}
+	w := m.protocols["smtp.delivery"]
+	if w == nil {
+		return
+	}
+	outcome := "success"
+	if !success {
+		outcome = "failure"
+	}
+	if recipientCount < 0 {
+		recipientCount = 0
+	}
+	switch stage {
+	case "", "autodetect", "connection_test", "dial", "ehlo", "starttls", "auth", "mail_from", "recipient", "data", "write", "delivery", "quit":
+	default:
+		stage = "delivery"
+	}
+	if w.format == "json" {
+		w.write(jsonLine(map[string]any{
+			"time": time.Now().UTC().Format(time.RFC3339Nano), "service": "smtp",
+			"stream": "delivery", "outcome": outcome, "recipients": recipientCount,
+			"stage": stage,
+		}))
+		return
+	}
+	line := fmt.Sprintf("%s smtp delivery outcome=%s recipients=%d", time.Now().UTC().Format(time.RFC3339Nano), outcome, recipientCount)
+	if stage != "" {
+		line += " stage=" + stage
+	}
+	w.write(line)
 }
 
 // WriteAccess writes one pre-formatted line to access.log verbatim.

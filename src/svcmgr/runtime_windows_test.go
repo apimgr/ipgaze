@@ -37,6 +37,30 @@ func TestWindowsDaemonizeWarnsWithInstallCommand(t *testing.T) {
 	}
 }
 
+func TestWindowsDaemonizeUsesSelectedLanguage(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stderr
+	os.Stderr = write
+	defer func() { os.Stderr = previous }()
+	if err := Daemonize("es"); err != nil {
+		t.Fatalf("Daemonize() error = %v", err)
+	}
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = previous
+	output, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output), "Advertencia") || !strings.Contains(string(output), "--service --install") {
+		t.Fatalf("Spanish Daemonize() warning = %q", output)
+	}
+}
+
 func TestRestartWindowsServiceWaitsForSCMTransitions(t *testing.T) {
 	states := []svc.State{svc.Running, svc.StopPending, svc.Stopped, svc.Stopped, svc.StartPending, svc.Running}
 	queries := 0

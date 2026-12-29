@@ -35,7 +35,7 @@ ARG VERSION=devel
 ARG BUILD_DATE
 ARG BUILD_EPOCH
 ARG COMMIT_ID
-ARG LICENSE=MIT
+ARG LICENSE=GPL-3.0-or-later
 
 # No LABEL blocks — all image metadata is applied as OCI annotations at build time.
 # Pass --annotation flags to docker buildx build (or use docker/metadata-action

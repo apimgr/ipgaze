@@ -95,7 +95,7 @@ func (h *PagesHandler) analyticsNoScriptAllowed(r *http.Request) bool {
 }
 
 func (h *PagesHandler) analyticsConsentAllowed(r *http.Request) bool {
-	if h.Config == nil || !h.Config.Privacy.Cookies.AnalyticsEnabled || hasCCPAOptOutCookie(r) || privacysignal.OptedOut(r) || strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1" || !hasConsentCookie(r) {
+	if h.Config == nil || !h.Config.Privacy.Cookies.AnalyticsEnabled || hasCCPAOptOutCookie(r) || privacysignal.OptedOut(r) || !hasConsentCookie(r) {
 		return false
 	}
 	_, analytics := consentCategories(r)

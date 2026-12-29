@@ -183,20 +183,53 @@ type service struct {
 const torControlRequestTimeout = 5 * time.Second
 
 func (s *service) getInfo(timeout time.Duration, keys ...string) ([]*control.KeyVal, error) {
+	return s.getInfoContext(context.Background(), timeout, keys...)
+}
+
+func (s *service) getInfoContext(ctx context.Context, timeout time.Duration, keys ...string) ([]*control.KeyVal, error) {
 	if s == nil || s.ctrl == nil || s.controlConn == nil {
 		return nil, errors.New("tor control connection unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if timeout <= 0 {
 		timeout = torControlRequestTimeout
 	}
-	s.controlMu.Lock()
+	for !s.controlMu.TryLock() {
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	defer s.controlMu.Unlock()
-	if err := s.controlConn.SetDeadline(time.Now().Add(timeout)); err != nil {
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	if err := s.controlConn.SetDeadline(deadline); err != nil {
 		return nil, fmt.Errorf("set tor control deadline: %w", err)
 	}
+	cancelDone := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = s.controlConn.SetDeadline(time.Now())
+		close(cancelDone)
+	})
 	values, requestErr := s.ctrl.GetInfo(keys...)
+	if !stopCancel() {
+		<-cancelDone
+	}
 	if err := s.controlConn.SetDeadline(time.Time{}); err != nil && requestErr == nil {
 		requestErr = fmt.Errorf("clear tor control deadline: %w", err)
+	}
+	if ctx.Err() != nil {
+		requestErr = ctx.Err()
 	}
 	return values, requestErr
 }
@@ -231,6 +264,9 @@ type TorManager struct {
 	startupHostname string
 	addressHandlers []func(string)
 	monitorCancel   context.CancelFunc
+	recoveryCancel  context.CancelFunc
+	recoveryDone    chan struct{}
+	recovering      bool
 	// vanity holds the state of the background vanity-address search driven
 	// by `tor vanity start` (see vanity.go). Nil until the first search.
 	vanity *vanitySearch
@@ -455,7 +491,7 @@ func (m *TorManager) StartAsync() {
 }
 
 // ensureMonitor checks the managed Tor process and control connection every
-// 30 seconds, restarting it after a crash or an unresponsive control channel.
+// 30 seconds. Runtime failures enter the bounded retry policy below.
 func (m *TorManager) ensureMonitor() {
 	m.mu.Lock()
 	if m.monitorCancel != nil {
@@ -476,23 +512,83 @@ func (m *TorManager) ensureMonitor() {
 			}
 			m.mu.RLock()
 			running := m.running
-			lastErr := m.lastErr
 			m.mu.RUnlock()
 			if running {
 				if err := m.HealthCheck(); err != nil {
-					log.Printf("WARN: Tor process unresponsive, attempting restart: %v", err)
-					if restartErr := m.Restart(); restartErr != nil {
-						log.Printf("WARN: Tor restart failed: %v", restartErr)
-					}
-				}
-				continue
-			}
-			if lastErr != nil && m.IsAvailable() {
-				log.Printf("WARN: Tor process crashed, attempting restart: %v", lastErr)
-				if restartErr := m.Start(); restartErr != nil {
-					log.Printf("WARN: Tor restart failed: %v", restartErr)
+					log.Printf("WARN: Tor control connection lost, restarting: %v", err)
+					m.startRuntimeRecovery(err)
 				}
 			}
+		}
+	}()
+}
+
+var torRecoveryDelays = [...]time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second}
+
+func waitForTorRecovery(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func runTorRecoveryAttempts(ctx context.Context, wait func(context.Context, time.Duration) bool, restart func() error, running func() bool) bool {
+	for _, delay := range torRecoveryDelays {
+		if !wait(ctx, delay) || ctx.Err() != nil {
+			return false
+		}
+		if err := restart(); err == nil && running() {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *TorManager) startRuntimeRecovery(cause error) {
+	m.mu.Lock()
+	if m.recovering || m.stopping || !m.running || m.svc == nil {
+		m.mu.Unlock()
+		return
+	}
+	failed := m.svc
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	m.recovering = true
+	m.recoveryCancel = cancel
+	m.recoveryDone = done
+	m.svc = nil
+	m.running = false
+	m.lastErr = cause
+	m.healthErr = cause
+	metrics.TorRunning.Set(0)
+	metrics.TorCircuitEstablished.Set(0)
+	m.mu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			m.mu.Lock()
+			m.recovering = false
+			m.recoveryCancel = nil
+			m.recoveryDone = nil
+			close(done)
+			m.mu.Unlock()
+		}()
+		if failed.backendSrv != nil {
+			_ = failed.backendSrv.Close()
+		} else if failed.backendLn != nil {
+			_ = failed.backendLn.Close()
+		}
+		if failed.controlConn != nil {
+			_ = failed.controlConn.SetDeadline(time.Now().Add(torControlRequestTimeout))
+		}
+		_ = stopTor(failed.cmd, failed.ctrl)
+		if recovered := runTorRecoveryAttempts(ctx, waitForTorRecovery, m.Start, m.IsRunning); !recovered && ctx.Err() == nil {
+			log.Printf("WARN: Tor recovery exhausted after three retries; waiting for a new restart trigger")
 		}
 	}()
 }
@@ -598,7 +694,14 @@ func (m *TorManager) Stop() error {
 		m.startCancel()
 	}
 	startDone := m.startDone
+	if m.recoveryCancel != nil {
+		m.recoveryCancel()
+	}
+	recoveryDone := m.recoveryDone
 	m.mu.Unlock()
+	if recoveryDone != nil {
+		<-recoveryDone
+	}
 	if startDone != nil {
 		<-startDone
 	}
@@ -668,6 +771,18 @@ func (m *TorManager) UpdateConfig(cfg TorServiceConfig) error {
 // nothing about a hung Tor. Returns nil when Tor is not running, so a
 // disabled or unavailable Tor never reports as a failure.
 func (m *TorManager) HealthCheck() error {
+	return m.HealthCheckContext(context.Background())
+}
+
+// HealthCheckContext probes Tor with a bounded control request and honors the
+// scheduler run context.
+func (m *TorManager) HealthCheckContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.mu.RLock()
 	svc := m.svc
 	running := m.running
@@ -679,7 +794,10 @@ func (m *TorManager) HealthCheck() error {
 	if err := svc.cmd.exitError(); err != nil {
 		return m.recordHealthFailure(svc, fmt.Errorf("tor process exited: %w", err))
 	}
-	if _, err := svc.getInfo(torControlRequestTimeout, "version"); err != nil {
+	if _, err := svc.getInfoContext(ctx, torControlRequestTimeout, "version"); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return m.recordHealthFailure(svc, fmt.Errorf("tor control probe failed: %w", err))
 	}
 	m.mu.Lock()

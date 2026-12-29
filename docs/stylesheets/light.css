@@ -1,90 +1,76 @@
-/* Light Theme for MkDocs Material */
+/* Light Theme - Clean light color scheme */
+/* Applied when scheme: default is active */
 
 :root {
-  --md-primary-fg-color: #6366f1;
-  --md-primary-fg-color--light: #818cf8;
-  --md-primary-fg-color--dark: #4f46e5;
-  --md-primary-bg-color: #ffffff;
-  --md-primary-bg-color--light: #f8fafc;
-
-  --md-accent-fg-color: #ec4899;
-  --md-accent-fg-color--transparent: #ec48991a;
-  --md-accent-bg-color: #ffffff;
-  --md-accent-bg-color--light: #f8fafc;
+  /* Light theme color palette */
+  --light-bg: #ffffff;
+  --light-bg-alt: #f6f8fa;
+  --light-bg-elevated: #f6f8fa;
+  --light-text: #1f2328;
+  --light-text-muted: #59636e;
+  --light-accent-blue: #0969da;
+  --light-accent-green: #1a7f37;
+  --light-accent-orange: #7d4e00;
+  --light-accent-red: #d1242f;
+  --light-accent-purple: #8250df;
+  --light-accent-teal: #0969da;
 }
 
-/* Light Color Scheme */
+/* Apply light theme customization */
 [data-md-color-scheme="default"] {
-  --md-default-fg-color: #1e293b;
-  --md-default-fg-color--light: #475569;
-  --md-default-fg-color--lighter: #64748b;
-  --md-default-fg-color--lightest: #94a3b8;
-  --md-default-bg-color: #ffffff;
-  --md-default-bg-color--light: #f8fafc;
-  --md-default-bg-color--lighter: #f1f5f9;
-  --md-default-bg-color--lightest: #e2e8f0;
+  --md-default-bg-color: var(--light-bg);
+  --md-default-fg-color: var(--light-text);
+  --md-default-fg-color--light: var(--light-text-muted);
+  --md-default-fg-color--lighter: var(--light-bg-elevated);
+  --md-default-fg-color--lightest: var(--light-bg-alt);
 
-  --md-code-fg-color: #1e293b;
-  --md-code-bg-color: #f8fafc;
-  --md-code-hl-color: #e2e8f0;
-  --md-code-hl-number-color: #7c3aed;
-  --md-code-hl-special-color: #ec4899;
-  --md-code-hl-function-color: #059669;
-  --md-code-hl-constant-color: #7c3aed;
-  --md-code-hl-keyword-color: #ec4899;
-  --md-code-hl-string-color: #ca8a04;
-  --md-code-hl-name-color: #0891b2;
-  --md-code-hl-operator-color: #ec4899;
-  --md-code-hl-punctuation-color: #1e293b;
-  --md-code-hl-comment-color: #64748b;
-  --md-code-hl-generic-color: #1e293b;
-  --md-code-hl-variable-color: #1e293b;
+  --md-primary-fg-color: var(--light-accent-purple);
+  --md-primary-fg-color--light: var(--light-accent-blue);
+  --md-primary-fg-color--dark: var(--light-accent-purple);
+  --md-primary-bg-color: var(--light-bg);
+  --md-primary-bg-color--light: var(--light-bg-alt);
 
-  --md-typeset-a-color: #0891b2;
-  --md-typeset-mark-color: #fef08a;
+  --md-accent-fg-color: var(--light-accent-blue);
+  --md-accent-fg-color--transparent: rgba(9, 105, 218, 0.1);
+  --md-accent-bg-color: var(--light-accent-blue);
 
-  --md-admonition-fg-color: #1e293b;
-  --md-admonition-bg-color: #ffffff;
+  --md-code-fg-color: var(--light-text);
+  --md-code-bg-color: var(--light-bg-alt);
 
-  --md-footer-bg-color: #f8fafc;
-  --md-footer-bg-color--dark: #f1f5f9;
+  --md-typeset-a-color: var(--light-accent-blue);
+  --md-typeset-mark-color: rgba(255, 235, 59, 0.5);
 }
 
-/* Custom scrollbar - Light style */
-[data-md-color-scheme="default"] ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+/* Navigation */
+[data-md-color-scheme="default"] .md-nav__link:hover {
+  color: var(--light-accent-blue);
 }
 
-[data-md-color-scheme="default"] ::-webkit-scrollbar-track {
-  background: #f8fafc;
+[data-md-color-scheme="default"] .md-nav__link--active {
+  color: var(--light-accent-purple);
 }
 
-[data-md-color-scheme="default"] ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 5px;
+/* Admonitions */
+[data-md-color-scheme="default"] .md-typeset .admonition.note,
+[data-md-color-scheme="default"] .md-typeset details.note {
+  border-color: var(--light-accent-blue);
 }
 
-[data-md-color-scheme="default"] ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+[data-md-color-scheme="default"] .md-typeset .admonition.warning,
+[data-md-color-scheme="default"] .md-typeset details.warning {
+  border-color: var(--light-accent-orange);
 }
 
-/* Code blocks */
-[data-md-color-scheme="default"] .highlight pre {
-  background-color: #f8fafc !important;
+[data-md-color-scheme="default"] .md-typeset .admonition.danger,
+[data-md-color-scheme="default"] .md-typeset .admonition.error,
+[data-md-color-scheme="default"] .md-typeset details.danger,
+[data-md-color-scheme="default"] .md-typeset details.error {
+  border-color: var(--light-accent-red);
 }
 
-[data-md-color-scheme="default"] .highlight code {
-  background-color: #f8fafc !important;
-  color: #1e293b !important;
-}
-
-/* Tables */
-[data-md-color-scheme="default"] table {
-  border-color: #e2e8f0 !important;
-}
-
-[data-md-color-scheme="default"] th {
-  background-color: #f1f5f9 !important;
-  color: #1e293b !important;
+[data-md-color-scheme="default"] .md-typeset .admonition.tip,
+[data-md-color-scheme="default"] .md-typeset .admonition.success,
+[data-md-color-scheme="default"] .md-typeset details.tip,
+[data-md-color-scheme="default"] .md-typeset details.success {
+  border-color: var(--light-accent-green);
 }

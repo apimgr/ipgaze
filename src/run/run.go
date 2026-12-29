@@ -20,6 +20,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/mail"
@@ -41,6 +42,7 @@ import (
 	commonbanner "github.com/apimgr/ipgaze/src/common/banner"
 	"github.com/apimgr/ipgaze/src/common/domainutil"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	commonterminal "github.com/apimgr/ipgaze/src/common/terminal"
 	"github.com/apimgr/ipgaze/src/common/updatechannel"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
@@ -439,7 +441,23 @@ func removePIDFile(pidPath string) {
 }
 
 func runMain(ctx context.Context, runtimeCfg *Config) error {
+	var stagedStartup *startupState
+	if runtimeCfg != nil && runtimeCfg.deferStartupConfig {
+		prepared, err := prepareDeferredStartup(ctx, runtimeCfg)
+		if err != nil {
+			return err
+		}
+		if prepared.completed {
+			return nil
+		}
+		stagedStartup = prepared
+		runtimeCfg.startup = prepared
+		defer prepared.close()
+	}
 	dirs := paths.GetDirectories()
+	if stagedStartup != nil {
+		dirs = stagedStartup.dirs
+	}
 
 	// Get binary name for user-facing output
 	binaryName := filepath.Base(os.Args[0])
@@ -459,9 +477,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Handle -v/--version with the stable first-line format required by AI.md PART 13.
 	if *showVersion || *showVersionShort {
 		fmt.Printf("%s\n", versionHeader(binaryName, Version, CommitID))
-		fmt.Printf("Built: %s\n", BuildDate)
-		fmt.Printf("Go: %s\n", runtime.Version())
-		fmt.Printf("OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+		for _, line := range versionInfoLines(lang, BuildDate, runtime.Version(), runtime.GOOS, runtime.GOARCH) {
+			fmt.Println(line)
+		}
 		return nil
 	}
 
@@ -494,9 +512,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 
 	var err error
-	dirs, err = configuredDirectories()
-	if err != nil {
-		return &ExitCodeError{Code: exUsage, Err: err}
+	if stagedStartup == nil {
+		dirs, err = configuredDirectories()
+		if err != nil {
+			return &ExitCodeError{Code: exUsage, Err: err}
+		}
 	}
 	privateDirTargets := make(map[string]string)
 	for _, appPath := range paths.PrivateSubdirectories(dirs.Data) {
@@ -522,7 +542,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	serverStartup := isServerStartupCommand()
 	updateAttempt := false
 	stopUpdateWatchdog := func() {}
-	if serverStartup {
+	if serverStartup && stagedStartup == nil {
 		attemptConsumed, attemptErr := updater.ConsumePendingUpdateAttempt(dataDirPath, Version)
 		if attemptErr != nil {
 			return &ExitCodeError{Code: exSoftware, Err: fmt.Errorf("consume pending update attempt: %w", attemptErr)}
@@ -543,6 +563,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		updateAttempt = updater.UpdateAttemptMatches(Version)
 		stopUpdateWatchdog = updater.BeginUpdateAttempt(dataDirPath, Version)
+	} else if stagedStartup != nil {
+		updateAttempt = stagedStartup.updateAttempt
+		stopUpdateWatchdog = stagedStartup.stopUpdateWatchdog
 	}
 
 	configDir := dirs.Config
@@ -555,7 +578,18 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if cfg == nil {
 		return fmt.Errorf("missing application configuration")
 	}
-	if serverStartup {
+	_, configuredBackupDir, backupPeekErr := config.PeekBackupDir(configPath)
+	if backupPeekErr != nil {
+		return &ExitCodeError{Code: exConfig, Err: fmt.Errorf("read backup.dir: %w", backupPeekErr)}
+	}
+	backupDirIsExplicit := configuredBackupDir || os.Getenv("BACKUP_DIR") != "" || backupDirFlag != nil && strings.TrimSpace(*backupDirFlag) != ""
+	backupTargets, backupLocationErr := loadBackupLocations(dirs.Backup, dataDirPath, filepath.Join(dataDirPath, "backup.state"), !backupDirIsExplicit)
+	if backupLocationErr != nil {
+		return &ExitCodeError{Code: exConfig, Err: backupLocationErr}
+	}
+	dirs.Backup = backupTargets.Primary
+	resolvedBackupDir = backupTargets.Primary
+	if serverStartup && stagedStartup == nil {
 		if err := checkStartupPIDFile(dirs.PID, cfg.Server.PIDFile, runtime.GOOS, paths.IsRunningInContainer()); err != nil {
 			return &ExitCodeError{Code: exGeneral, Err: err}
 		}
@@ -670,7 +704,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	schedulerServerAlreadyRunning := schedulerRunInCLI && maintenanceServerRunning(dirs.PID, cfg, *port)
 	// Handle maintenance commands
 	if *maintenanceCmd != "" && !schedulerRunInCLI {
-		handleMaintenanceCommand(*maintenanceCmd, configDir, dataDirPath, dirs.Logs, configPath, cfg, *includeSSLFlag, *includeDataFlag, lang, dirs.PID, *port)
+		handleMaintenanceCommand(*maintenanceCmd, configDir, dataDirPath, dirs.Logs, configPath, cfg, *includeSSLFlag, *includeDataFlag, lang, dirs.PID, *port, dirs, backupTargets)
 		return nil
 	}
 
@@ -706,7 +740,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// directories, or any other root-only resources.
 	var startupUpdateErr error
 	var startupUpdateVersion string
-	if mayApplyStagedUpdate(paths.StartedElevated(), runtime.GOOS == "windows" && svc.IsRunningAsService()) {
+	var dnsImportKeys []string
+	serviceUID, serviceGID := -1, -1
+	ownershipDirs := []string(nil)
+	if stagedStartup != nil {
+		startupUpdateErr = stagedStartup.startupUpdateErr
+		startupUpdateVersion = stagedStartup.startupUpdateVersion
+		serviceUID, serviceGID = stagedStartup.serviceUID, stagedStartup.serviceGID
+		dnsImportKeys = append([]string(nil), stagedStartup.dnsImportKeys...)
+	}
+	if stagedStartup == nil && mayApplyStagedUpdate(paths.StartedElevated(), runtime.GOOS == "windows" && svc.IsRunningAsService()) {
 		stagedVersion := updater.StagedVersion(dataDirPath)
 		startupUpdateVersion = stagedVersion
 		applied, applyErr := updater.ApplyStagedUpdateWithAutoInstall(dataDirPath, Version, buildEpoch(), cfg.Update.AutoInstall, cfg.Update.Branch)
@@ -734,10 +777,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 	}
 
+	if stagedStartup == nil {
+		if err := prepareRestoreRecovery(dirs, *maintenanceCmd == "restore"); err != nil {
+			return &ExitCodeError{Code: exIoErr, Err: err}
+		}
+	}
 	// Phase 8a: create the dedicated system user before any runtime path, as
 	// required by AI.md PART 23 Server Startup Sequence step 8a.
-	serviceUID, serviceGID := -1, -1
-	ownershipDirs := []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.SSL, dirs.Security, dirs.DB}
+	ownershipDirs = []string{dirs.Config, dirs.Data, dirs.Cache, dirs.Logs, dirs.SSL, dirs.Security, dirs.DB}
 	ownershipDirs = append(ownershipDirs,
 		filepath.Join(dirs.Config, "tor"), filepath.Join(dirs.Config, "i2p"),
 		filepath.Join(dirs.Data, "assets"), filepath.Join(dirs.Data, "tor"),
@@ -761,7 +808,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if err := paths.EnsureDirectories(dirs); err != nil {
 		return &ExitCodeError{Code: exCantCreat, Err: fmt.Errorf("create runtime directories: %w", err)}
 	}
-	if err := svc.NewSystemServiceManager().RefreshInstalledDefinition(); err != nil {
+	if err := svc.NewSystemServiceManager().RefreshInstalledDefinition(dirs); err != nil {
 		log.Printf("WARN: could not refresh installed service definition: %v", err)
 	}
 	if err := migrateLegacyBrandingAssets(configDir, dataDirPath); err != nil {
@@ -825,15 +872,16 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if startupUpdateErr != nil && logMgr != nil {
 		logMgr.WriteAuditEvent("", "update.failed", "update", "error", "failure", "", map[string]any{"version": Version, "error": startupUpdateErr.Error()})
 	}
+	if len(dnsImportKeys) > 0 && logMgr != nil {
+		changedKeys := make([]string, 0, len(dnsImportKeys))
+		for _, key := range dnsImportKeys {
+			changedKeys = append(changedKeys, "ssl.letsencrypt.dns_credentials."+key)
+		}
+		logMgr.WriteAuditEvent("", "config.updated", "config", "info", "success", "", map[string]any{"keys": changedKeys, "source": "DNSUPDATE_TSIG_FILE"})
+	}
 	runtimeLogOutput := configureRuntimeLogOutput(cfg, logMgr)
 	log.SetOutput(runtimeLogOutput)
 	log.Printf("File-based logging active in %s", resolvedLogDir)
-	startupBackupPassword, startupBackupPasswordErr := config.ResolveBackupEncryptionPassword(cfg)
-	if startupBackupPasswordErr != nil {
-		log.Printf("Warning: backup retention is skipped because the configured backup password cannot be decrypted")
-	} else {
-		applyBackupRetention(resolvedBackupDir, cfg.Backup.Retention, logMgr, startupBackupPassword)
-	}
 
 	// Auto-generate the AES-256-GCM at-rest encryption key on first run per AI.md
 	// PART 11/PART 15. 32 raw bytes, base64-encoded, persisted to secrets.yml. Used
@@ -881,8 +929,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if schedulerRunInCLI {
 			serverPort = "0"
 		} else {
-			serverPort = defaultServerPort(paths.IsRunningInContainer())
+			serverPort = defaultServerPortForMode(paths.IsRunningInContainer(), isElevated())
 		}
+	}
+	if err := validateUnprivilegedPortSelection(serverPort, runtime.GOOS, isElevated()); err != nil {
+		return &ExitCodeError{Code: exUsage, Err: err}
 	}
 
 	// Determine address per AI.md PART 8: --address > LISTEN > merged config.
@@ -908,6 +959,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			log.Printf("Warning: Failed to persist selected port %s: %v", serverPort, saveErr)
 		} else {
 			log.Printf("Selected port %s and saved it to %s", serverPort, configPath)
+		}
+	}
+	if !schedulerRunInCLI {
+		if err := persistRandomizedSchedulerSchedules(cfg, configDir); err != nil {
+			return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("persist randomized scheduler schedules: %w", err)}
 		}
 	}
 	if !schedulerRunInCLI {
@@ -938,7 +994,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	// Binding after the drop makes any port below 1024 fail with EACCES, which
 	// is exactly what `--port 80` used to hit.
 	var httpListener net.Listener
-	if httpListenAddr != "" {
+	if stagedStartup != nil && httpListenAddr != "" {
+		httpListener = stagedStartup.listenerForAddress(httpListenAddr)
+	} else if httpListenAddr != "" {
 		httpListener = runtimeCfg.Listener
 	}
 	var listenErr error
@@ -950,7 +1008,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return &ExitCodeError{Code: exUnavailable, Err: fmt.Errorf("bind HTTP listener on %s: %w", httpListenAddr, listenErr)}
 	}
 	var httpsListener net.Listener
-	if httpsListenAddr != "" && !schedulerRunInCLI {
+	if stagedStartup != nil && httpsListenAddr != "" {
+		httpsListener = stagedStartup.listenerForAddress(httpsListenAddr)
+	}
+	if httpsListenAddr != "" && httpsListener == nil && !schedulerRunInCLI {
 		httpsListener, listenErr = net.Listen("tcp", httpsListenAddr)
 		if listenErr != nil {
 			if httpListener != nil {
@@ -1005,10 +1066,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		return listener, release, nil
 	}
 
-	// Phase 7: PID file — atomically check + write per AI.md PART 7.
-	// Resolve PID file path: --pid flag > PID_FILE env > OS default (dirs.PID).
+	// Staged startup writes its PID after the early logger is ready and before
+	// the full configuration load. Other run paths retain this fallback.
 	pidFile := ""
-	if shouldUsePIDFile(cfg, runtime.GOOS, paths.IsRunningInContainer()) && !schedulerRunInCLI {
+	if stagedStartup != nil && stagedStartup.pidWritten {
+		pidFile = stagedStartup.pidFile
+		stagedStartup.pidWritten = false
+	} else if stagedStartup == nil && shouldUsePIDFile(cfg, runtime.GOOS, paths.IsRunningInContainer()) && !schedulerRunInCLI {
 		pidFile = dirs.PID
 		if err := writePIDFile(pidFile); err != nil {
 			if httpListener != nil {
@@ -1086,18 +1150,17 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if current, err := user.Current(); err == nil && strings.TrimSpace(current.Username) != "" {
 		backupServiceUser = current.Username
 	}
-	if err := checkBackupDirectoryWritable(resolvedBackupDir, backupServiceUser); err != nil {
-		log.Printf("ERROR: %v", err)
+	selectedBackupDir, primaryBackupErr, backupTargetErr := backupTargets.target(backupServiceUser)
+	if backupTargetErr != nil {
+		log.Printf("WARN backup directories unavailable: primary=%s fallback=%s; scheduled backups will retry: %v", backupTargets.Primary, backupTargets.Fallback, backupTargetErr)
+	} else {
+		resolvedBackupDir = selectedBackupDir
+		if primaryBackupErr != nil {
+			log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
+		} else if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
+			log.Printf("WARN backup fallback sync deferred: %v", syncErr)
+		}
 	}
-	if torAvailable && !schedulerServerAlreadyRunning {
-		torMgr.StartAsync()
-		log.Println("Tor hidden service starting (bootstrap runs in the background)")
-	} else if !cfg.Server.Tor.Enabled {
-		log.Println("Tor hidden service disabled by configuration")
-	} else if !torAvailable {
-		log.Println("Tor binary not found, hidden service disabled")
-	}
-
 	// Initialize GeoIP manager
 	geoMgr := geoip.NewGeoIPManagerAtPath(resolvePrivateDir(filepath.Join(*dataDir, "security", "geoip")))
 	if err := geoMgr.Initialize(); err != nil {
@@ -1195,19 +1258,27 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					break
 				}
 			}
+			if serverDB != nil {
+				if recoveryErr := recoverInstallationSecretRotation(serverDB, configDir, logMgr); recoveryErr != nil {
+					markStartupDatabaseFailure(fmt.Errorf("recover installation-secret rotation: %w", recoveryErr))
+				}
+				appName := strings.TrimSpace(cfg.Server.Branding.Title)
+				if appName == "" {
+					appName = projectName
+				}
+				if recoveryErr := recoverPGPRotation(serverDB, configDir, logMgr, cfg.Web.Security.Keyservers, appName, cfg.Web.Security.Contact); recoveryErr != nil {
+					markStartupDatabaseFailure(fmt.Errorf("recover PGP rotation: %w", recoveryErr))
+				}
+			}
 		}
-		for _, rotation := range []struct {
-			name     security.SecretName
-			lifetime time.Duration
-		}{{security.SecretCookieSigningKey, 90 * 24 * time.Hour}, {security.SecretCSRFTokenSecret, 180 * 24 * time.Hour}} {
-			rotated, rotationErr := security.RotateSecretIfDue(serverDB, rotation.name, rotation.lifetime, time.Now())
-			if rotationErr != nil {
-				markStartupDatabaseFailure(fmt.Errorf("check automatic secret rotation for %s: %w", rotation.name, rotationErr))
-				break
+		if firstStartToken != "" {
+			if _, rotationErr := security.RotateSecretIfDueContext(context.Background(), serverDB, security.SecretCSRFTokenSecret, 0, time.Now()); rotationErr != nil {
+				log.Printf("WARN: CSRF secret rotation after server.token generation failed: %v", rotationErr)
 			}
-			if rotated {
-				log.Printf("Automatically rotated %s", rotation.name)
-			}
+		} else if rotated, rotationErr := security.RotateSecretIfDueContext(context.Background(), serverDB, security.SecretCSRFTokenSecret, 180*24*time.Hour, time.Now()); rotationErr != nil {
+			markStartupDatabaseFailure(fmt.Errorf("check automatic secret rotation for %s: %w", security.SecretCSRFTokenSecret, rotationErr))
+		} else if rotated {
+			log.Printf("Automatically rotated %s", security.SecretCSRFTokenSecret)
 		}
 	}
 
@@ -1308,7 +1379,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	var databaseDegradedSince time.Time
 	databaseLastError := "remote database is unreachable"
 	databaseStateEvents := make(chan db.DatabaseStateEvent, 16)
-	emailMgr, smtpCfg := configuredEmailManager(cfg, configDir)
+	emailMgr, smtpCfg := configuredEmailManager(cfg, configDir, logMgr)
 	applyDatabaseState := func(event db.DatabaseStateEvent) {
 		currentCfg := config.Get()
 		if currentCfg == nil {
@@ -1543,11 +1614,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("geoip_update", cfg.Scheduler.GeoIPUpdate),
 			RetryOnFail: retryEnabled(true, cfg.Scheduler.GeoIPUpdate),
 			RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.GeoIPUpdate),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				log.Println("DEBUG scheduler: running geoip_update")
-				err := geoMgr.Update()
+				err := geoMgr.UpdateContext(ctx)
 				if err == nil {
-					warmDerivedCache(context.Background(), appCache, blLookup, geoMgr)
+					if srv != nil {
+						srv.InvalidateIPLookupCache()
+					}
+					warmDerivedCache(ctx, appCache, blLookup, geoMgr)
 				}
 				if srv != nil && srv.HealthHandler != nil {
 					srv.HealthHandler.RefreshHealthChecks()
@@ -1585,7 +1659,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					})
 				})
 			},
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				domains := getSSLDomains()
 				if len(domains) == 0 {
 					return nil
@@ -1606,10 +1680,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				var renewErr error
 				if reissue, previousDomains, generation := takeSSLDomainReissue(); reissue {
 					domains = getSSLDomains()
-					renewErr = sslMgr.IssueCertificate(previousDomains, domains)
+					renewErr = sslMgr.IssueCertificateContext(ctx, previousDomains, domains)
 					finishSSLDomainReissue(generation, renewErr)
 				} else {
-					renewErr = sslMgr.RenewIfExpiring(domains, 30)
+					renewErr = sslMgr.RenewIfExpiringContext(ctx, domains, 30)
 				}
 				if renewErr != nil {
 					certificateDomain := domains[0]
@@ -1660,13 +1734,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 
 		// blocklist_update: daily 04:00 (configurable)
-		updateBlocklists := func(force bool) error {
+		updateBlocklists := func(ctx context.Context, force bool) error {
 			currentCfg := config.Get()
 			blDir := resolvePrivateDir(filepath.Join(*dataDir, "security", "blocklists"))
 			var err error
 			if currentCfg.Security.Blocklists.Enabled {
 				blMgr := blocklist.NewBlocklistManager(blDir, configuredBlocklistSources(currentCfg))
-				err = blMgr.Update(force)
+				err = blMgr.UpdateContext(ctx, force)
 			}
 			if blLookup != nil {
 				loadErr := blLookup.LoadDirWithConfig(blDir, configuredBlocklistTypes(currentCfg), configuredBlocklistFormats(currentCfg))
@@ -1674,7 +1748,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					err = loadErr
 				}
 				if loadErr == nil {
-					warmDerivedCache(context.Background(), appCache, blLookup, geoMgr)
+					warmDerivedCache(ctx, appCache, blLookup, geoMgr)
 				}
 			}
 			if srv != nil && srv.HealthHandler != nil {
@@ -1691,13 +1765,13 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			RetryDelay:  retryDelay(time.Hour, cfg.Scheduler.BlocklistUpdate),
 			Timeout:     taskTimeout("blocklist_update", cfg.Scheduler.BlocklistUpdate),
 			Skippable:   true,
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				log.Println("DEBUG scheduler: running blocklist_update")
-				return updateBlocklists(false)
+				return updateBlocklists(ctx, false)
 			},
-			ManualFn: func() error {
+			ManualFn: func(ctx context.Context) error {
 				log.Println("DEBUG scheduler: manually forcing blocklist_update")
-				return updateBlocklists(true)
+				return updateBlocklists(ctx, true)
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add blocklist_update task: %v", err)
@@ -1711,15 +1785,50 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("security_cleanup", cfg.Scheduler.SecurityCleanup),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.SecurityCleanup),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.SecurityCleanup),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				currentCfg := config.Get()
 				if currentCfg == nil {
 					currentCfg = cfg
 				}
-				return cleanupSecurityData(context.Background(), activeServerDB.Load(), configDir, currentCfg.Security.Reports.RetentionDays, time.Now())
+				return cleanupSecurityData(ctx, activeServerDB.Load(), configDir, currentCfg.Security.Reports.RetentionDays, time.Now())
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add security_cleanup task: %v", err)
+		}
+
+		if err := sched.AddTask(&scheduler.Task{
+			ID:          "cookie_key_rotation",
+			Name:        "Cookie Signing Key Rotation",
+			Schedule:    scheduleFor("20 3 * * *", cfg.Scheduler.CookieKeyRotation),
+			Enabled:     true,
+			Timeout:     taskTimeout("cookie_key_rotation", cfg.Scheduler.CookieKeyRotation),
+			RetryOnFail: false,
+			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.CookieKeyRotation),
+			Fn: func(ctx context.Context) error {
+				currentDB := activeServerDB.Load()
+				rotated, err := security.RotateSecretIfDueContext(ctx, currentDB, security.SecretCookieSigningKey, 90*24*time.Hour, time.Now())
+				if err != nil {
+					return err
+				}
+				if rotated && logMgr != nil {
+					logMgr.WriteAudit(applog.AuditEvent{
+						Event:    "security.cookie_signing_key_rotated",
+						Source:   "scheduler",
+						Category: "security",
+						Severity: "info",
+						Actor:    applog.AuditActor{Type: "system"},
+						Details:  map[string]any{"recovered": false},
+						Result:   "success",
+						Reason:   "scheduled 90-day rotation",
+					})
+				}
+				if _, err := security.RotateSecretIfDueContext(ctx, currentDB, security.SecretCSRFTokenSecret, 180*24*time.Hour, time.Now()); err != nil {
+					return err
+				}
+				return nil
+			},
+		}); err != nil {
+			log.Printf("Warning: Failed to add cookie_key_rotation task: %v", err)
 		}
 
 		// threat_update: daily 04:30 — VPN/proxy/Tor exit-node list refresh
@@ -1732,9 +1841,21 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("threat_update", cfg.Scheduler.ThreatUpdate),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.ThreatUpdate),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.ThreatUpdate),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				log.Println("DEBUG scheduler: running threat_update")
-				return threatMgr.Update(threatLookup)
+				return runDatasetUpdateWithRefresh(ctx,
+					func(updateCtx context.Context) error { return threatMgr.UpdateContext(updateCtx, threatLookup) },
+					func() {
+						if srv != nil {
+							srv.InvalidateIPLookupCache()
+						}
+					},
+					func() {
+						if srv != nil && srv.HealthHandler != nil {
+							srv.HealthHandler.RefreshHealthChecks()
+						}
+					},
+				)
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add threat_update task: %v", err)
@@ -1750,11 +1871,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.CVEUpdate),
 			Timeout:     taskTimeout("cve_update", cfg.Scheduler.CVEUpdate),
 			Skippable:   true,
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				log.Println("DEBUG scheduler: running cve_update")
-				err := cveMgr.Update()
+				err := cveMgr.UpdateContext(ctx)
 				if cfg.Data.Trivy.Enabled {
-					err = errors.Join(err, trivyMgr.Update())
+					err = errors.Join(err, trivyMgr.UpdateContext(ctx))
 				}
 				if srv != nil && srv.HealthHandler != nil {
 					srv.HealthHandler.RefreshHealthChecks()
@@ -1776,14 +1897,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("update_check", cfg.Scheduler.UpdateCheck),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.UpdateCheck),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.UpdateCheck),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				log.Println("DEBUG scheduler: running update_check")
 				updateNotifiedPath := filepath.Join(dataDirPath, "update_notified_version")
 				branch := cfg.Update.Branch
 				if branch == "" {
 					branch = "stable"
 				}
-				release, err := updater.CheckForScheduledUpdate(context.Background(), Version, branch, buildEpoch(), cfg.Update.DeferDays)
+				release, err := updater.CheckForScheduledUpdate(ctx, Version, branch, buildEpoch(), cfg.Update.DeferDays)
 				if err != nil {
 					return fmt.Errorf("update_check: %w", err)
 				}
@@ -1792,7 +1913,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if release != nil {
 					checkedVersion = strings.TrimPrefix(release.TagName, "v")
 				}
-				if stateErr := persistUpdateCheckState(context.Background(), serverDB, branch, Version, checkedVersion, available); stateErr != nil {
+				if stateErr := persistUpdateCheckState(ctx, serverDB, branch, Version, checkedVersion, available); stateErr != nil {
 					return fmt.Errorf("update_check: persist successful check: %w", stateErr)
 				}
 				if release == nil {
@@ -1838,7 +1959,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						return nil
 					}
 					log.Printf("scheduler: update_check — staging update %s", latestVersion)
-					stagedVersion, stageErr := updater.StageUpdate(context.Background(), release, dataDirPath)
+					stagedVersion, stageErr := updater.StageUpdate(ctx, release, dataDirPath, cfg.Cache.Dir)
 					if stageErr != nil {
 						if errors.Is(stageErr, updater.ErrUpdatePending) {
 							log.Printf("scheduler: update_check — %s remains pending until readiness finalizes", latestVersion)
@@ -1892,7 +2013,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("log_rotation", cfg.Scheduler.LogRotation),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.LogRotation),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.LogRotation),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				log.Println("DEBUG scheduler: running log_rotation")
 				return logMgr.Rotate()
 			},
@@ -1921,7 +2042,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					})
 				})
 			},
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				log.Println("INFO backup started: task=backup_daily")
 				currentCfg := config.Get()
 				if currentCfg == nil {
@@ -1948,13 +2069,23 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					return nil
 				}
 
-				backupDir := resolvedBackupDir
 				reportBackupFailure := func(err error) {
 					if logMgr != nil {
 						logMgr.WriteAuditEvent("", "backup.failed", "backup", "error", "failure", "", map[string]any{
 							"error": err.Error(),
 						})
 					}
+				}
+				backupDir, primaryErr, targetErr := backupTargets.target(backupServiceUser)
+				if targetErr != nil {
+					err := fmt.Errorf("backup directories unavailable: primary=%s fallback=%s: %w", backupTargets.Primary, backupTargets.Fallback, targetErr)
+					reportBackupFailure(err)
+					return fmt.Errorf("backup_daily: %w", err)
+				}
+				if primaryErr != nil {
+					log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
+				} else if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
+					log.Printf("WARN backup fallback sync deferred: %v", syncErr)
 				}
 				if err := os.MkdirAll(backupDir, backupDirectoryMode(paths.StartedElevated())); err != nil {
 					probeErr := backupDirectoryDiagnostic(backupDir, backupServiceUser, nil, err)
@@ -1965,8 +2096,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					reportBackupFailure(err)
 					return fmt.Errorf("backup_daily: %w", err)
 				}
-				applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
-
+				if err := removeUnverifiedBackupArtifacts(backupDir); err != nil {
+					reportBackupFailure(err)
+					return fmt.Errorf("backup_daily: remove unverified artifacts: %w", err)
+				}
 				// AI.md PART 21 Backup Creation Flow step 2: check free disk
 				// space before creating the backup; skip (with audit log) if
 				// usage exceeds threshold or there isn't room for the backup.
@@ -2001,31 +2134,58 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if previousDailyErr != nil && !os.IsNotExist(previousDailyErr) {
 					return fmt.Errorf("backup_daily: read existing incremental: %w", previousDailyErr)
 				}
-				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
-				if len(fulls) > 0 && backupBaseSupportsIncremental(fulls[0].path, currentCfg, dailyLayout) {
-					if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr); err != nil {
-						return fmt.Errorf("backup_daily incremental: %w", err)
-					}
-					if logMgr != nil {
-						logMgr.WriteAuditEvent("", "backup.daily_updated", "backup", "info", "success", "", map[string]any{
-							"filename": filepath.Base(dailyFile),
-							"since":    fulls[0].name,
-						})
-					}
-				} else if len(fulls) > 0 {
-					log.Printf("scheduler: backup_daily incremental skipped: latest full %s predates the incremental manifest format", fulls[0].name)
+				dailyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDir: currentCfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
+				baseCompatible := false
+				baseReason := ""
+				if len(fulls) > 0 {
+					baseCompatible, baseReason = inspectBackupBaseForIncremental(fulls[0].path, backupPassword, dailyLayout)
 				}
-
-				// Daily fulls use a date-only filename; the incremental and full
-				// share one recorded snapshot instant.
-				if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, t0, "", snapshotFiles, logMgr); err != nil {
-					if restoreErr := restoreBackupFile(dailyFinalFile, previousDaily, previousDailyExists); restoreErr != nil {
-						log.Printf("scheduler: restore previous daily incremental after full failure: %v", restoreErr)
-					}
-					return fmt.Errorf("backup_daily: %w", err)
+				if err := backupTargets.recordSuccess(backupDir); err != nil {
+					return fmt.Errorf("backup_daily: prepare backup location state: %w", err)
 				}
-				// Apply retention policy only after successful creation/verification.
-				applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
+				pairErr := runDailyBackupPair(
+					func() error {
+						if len(fulls) == 0 {
+							return nil
+						}
+						if !baseCompatible {
+							switch baseReason {
+							case "password_changed":
+								log.Printf("INFO backup_daily: backup password changed; skipped daily incremental and will create a new full")
+							case "corrupt_base":
+								log.Printf("WARN backup_daily: latest full %s has a malformed or corrupt base; skipped daily incremental and will create a new full", fulls[0].name)
+							default:
+								log.Printf("scheduler: backup_daily incremental skipped: latest full %s is not compatible with the incremental format", fulls[0].name)
+							}
+							return nil
+						}
+						if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, dailyFile, false, false, false, t0, fulls[0].path, snapshotFiles, logMgr); err != nil {
+							return err
+						}
+						if logMgr != nil {
+							logMgr.WriteAuditEvent("", "backup.daily_updated", "backup", "info", "success", "", map[string]any{
+								"filename": filepath.Base(dailyFile),
+								"since":    fulls[0].name,
+							})
+						}
+						return nil
+					},
+					func() error {
+						if err := maintenanceBackupAtWithSnapshot(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, t0, "", snapshotFiles, logMgr); err != nil {
+							return err
+						}
+						return backupTargets.recordSuccess(backupDir)
+					},
+					func() error {
+						return restoreBackupFile(dailyFinalFile, previousDaily, previousDailyExists)
+					},
+					func() {
+						applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
+					},
+				)
+				if pairErr != nil {
+					return fmt.Errorf("backup_daily: %w", pairErr)
+				}
 				log.Printf("INFO backup complete: task=backup_daily filename=%s", filepath.Base(backupFile))
 				notifyBackupComplete(currentCfg, emailMgr, projectName, backupFile)
 				return nil
@@ -2055,7 +2215,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					})
 				})
 			},
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				log.Println("INFO backup started: task=backup_hourly")
 				currentCfg := config.Get()
 				if currentCfg == nil {
@@ -2079,7 +2239,15 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					return nil
 				}
 
-				backupDir := resolvedBackupDir
+				backupDir, primaryErr, targetErr := backupTargets.target(backupServiceUser)
+				if targetErr != nil {
+					return fmt.Errorf("backup_hourly: backup directories unavailable: primary=%s fallback=%s: %w", backupTargets.Primary, backupTargets.Fallback, targetErr)
+				}
+				if primaryErr != nil {
+					log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
+				} else if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
+					log.Printf("WARN backup fallback sync deferred: %v", syncErr)
+				}
 				if err := os.MkdirAll(backupDir, 0o755); err != nil {
 					return fmt.Errorf("backup_hourly: create dir: %w", err)
 				}
@@ -2091,14 +2259,20 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if listErr != nil {
 					return fmt.Errorf("backup_hourly: list full backups: %w", listErr)
 				}
-				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
+				hourlyLayout := backupArchiveLayout{configDir: configDir, dataDir: *dataDir, dbDir: dirs.DB, cacheDir: currentCfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(currentCfg, dirs.DB), sourceDriver: currentCfg.Database.NormalizedDriver()}
 				if len(fulls) == 0 || !backupBaseSupportsIncremental(fulls[0].path, currentCfg, hourlyLayout) {
 					log.Println("scheduler: backup_hourly skipped: no compatible full backup exists yet")
 					return nil
 				}
+				if err := backupTargets.recordSuccess(backupDir); err != nil {
+					return fmt.Errorf("backup_hourly: prepare backup location state: %w", err)
+				}
 				backupFile := filepath.Join(backupDir, "ipgaze-hourly.tar.gz")
 				if err := maintenanceBackupAt(currentCfg, configDir, *dataDir, dirs.DB, backupFile, false, false, false, time.Now().UTC(), fulls[0].path, logMgr); err != nil {
 					return fmt.Errorf("backup_hourly: %w", err)
+				}
+				if err := backupTargets.recordSuccess(backupDir); err != nil {
+					return fmt.Errorf("backup_hourly: backup.state update: %w", err)
 				}
 				applyBackupRetention(backupDir, currentCfg.Backup.Retention, logMgr, backupPassword)
 				log.Printf("INFO backup complete: task=backup_hourly filename=%s", filepath.Base(backupFile))
@@ -2124,11 +2298,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("tor_health", cfg.Scheduler.TorHealth),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.TorHealth),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.TorHealth),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				if schedulerServerAlreadyRunning {
-					return checkSchedulerFeatureHealth(*port, cfg, "tor")
+					return checkSchedulerFeatureHealth(ctx, *port, cfg, "tor")
 				}
-				return torMgr.HealthCheck()
+				return torMgr.HealthCheckContext(ctx)
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add tor_health task: %v", err)
@@ -2163,9 +2337,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		i2pMgr.AddAddressHandler(func(address string) { setEmailNetworkAddress(emailMgr, "i2p", address) })
 	}
 	if cfg.Server.I2P.Enabled && !schedulerServerAlreadyRunning {
-		i2pMgr.StartAsync()
-		log.Println("I2P eepsite starting (provider detection and tunnels run in the background)")
-
 		if sched != nil {
 			if err := sched.AddTask(&scheduler.Task{
 				ID:          "i2p_health",
@@ -2175,12 +2346,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				Timeout:     taskTimeout("i2p_health", cfg.Scheduler.I2PHealth),
 				RetryOnFail: retryEnabled(false, cfg.Scheduler.I2PHealth),
 				RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.I2PHealth),
-				Fn: func() error {
+				Fn: func(ctx context.Context) error {
 					if schedulerServerAlreadyRunning {
-						return checkSchedulerFeatureHealth(*port, cfg, "i2p")
+						return checkSchedulerFeatureHealth(ctx, *port, cfg, "i2p")
 					}
-					i2pMgr.HealthCheck()
-					return nil
+					return i2pMgr.HealthCheckContext(ctx)
 				},
 			}); err != nil {
 				log.Printf("Warning: Failed to add i2p_health task: %v", err)
@@ -2241,10 +2411,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		id := source.Name
 		srv.HealthHandler.RegisterHealthCheck("threat_"+id, false, func() string { return threatMgr.HealthStatus(id) })
 	}
-	for index := range netutil.PublicIPSourceURLs() {
-		id := fmt.Sprintf("public_ip_%d", index+1)
-		srv.HealthHandler.RegisterHealthCheck(id, false, func() string { return netutil.PublicIPHealthStatus(id) })
-	}
+	srv.HealthHandler.RegisterHealthCheck("public_ip", false, netutil.PublicIPHealthStatus)
 	srv.HealthHandler.RegisterHealthCheck("configuration_migration", false, func() string {
 		if config.ConfigurationMigrationDegraded() {
 			return "degraded"
@@ -2261,32 +2428,36 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	srv.SetConfigManager(configMgr)
 	srv.SetConfig(cfg)
 	srv.SetEmailManager(emailMgr)
-	srv.SetAbuseAlertHandler(func(clientIP string) {
+	srv.SetAbuseAlertHandler(func(string) {
 		currentCfg := config.Get()
-		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil || !currentCfg.Notify.Email.Events.IPBlocked {
+		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil {
 			return
 		}
-		sendOperatorEmail(currentCfg, emailMgr, "security_alert", map[string]string{
-			"app_name": projectName,
-			"app_url":  currentCfg.Server.BaseURL,
-			"event":    "IP blocked",
-			"details":  "Detected request flood",
-			"ip":       clientIP,
-			"time":     time.Now().UTC().Format(time.RFC3339),
+		sendAbuseDetectionEmail(currentCfg, func(template string, vars map[string]string) bool {
+			return sendOperatorEmail(currentCfg, emailMgr, template, vars)
 		})
 	})
 	srv.SetAPIAbuseAlertHandler(func() {
 		currentCfg := config.Get()
-		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil || !currentCfg.Notify.Email.Events.SecurityAlert {
+		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil {
 			return
 		}
 		sendOperatorEmail(currentCfg, emailMgr, "security_alert", map[string]string{
 			"app_name": projectName,
 			"app_url":  currentCfg.Server.BaseURL,
-			"event":    "API token abuse",
+			"event":    "Abuse Detection",
 			"details":  "A valid API token exceeded the abuse threshold; normal token-scoped rate limiting remains active.",
 			"ip":       "",
 			"time":     time.Now().UTC().Format(time.RFC3339),
+		})
+	})
+	srv.SetIPBlockedAlertHandler(func(clientIP string) {
+		currentCfg := config.Get()
+		if emailMgr == nil || !emailMgr.IsEnabled() || currentCfg == nil {
+			return
+		}
+		sendConfiguredIPBlockedEmail(currentCfg, clientIP, func(template string, vars map[string]string) bool {
+			return sendOperatorEmail(currentCfg, emailMgr, template, vars)
 		})
 	})
 	// Cache SHA-256 of operator token in memory per AI.md PART 11.
@@ -2353,6 +2524,23 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			defer rc.Stop()
 		}
 		startDBStatsUpdater()
+		smetrics.StartOwnerTokenMetricsUpdater(func() (int64, int64, error) {
+			dbConn := activeServerDB.Load()
+			if dbConn == nil {
+				return 0, 0, nil
+			}
+			queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			var primary, linked int64
+			err := dbConn.QueryRowContext(queryCtx, `
+				SELECT
+					COALESCE(SUM(CASE WHEN kind = 'primary' THEN 1 ELSE 0 END), 0),
+					COALESCE(SUM(CASE WHEN kind = 'linked' THEN 1 ELSE 0 END), 0)
+				FROM api_tokens
+				WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+			`, time.Now().Unix()).Scan(&primary, &linked)
+			return primary, linked, err
+		}, metricsStop)
 		smetrics.StartUptimeUpdater(metricsStop)
 	}
 
@@ -2368,29 +2556,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("healthcheck_self", cfg.Scheduler.HealthcheckSelf),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.HealthcheckSelf),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.HealthcheckSelf),
-			Fn: func() error {
-				// Use the canonical /server/healthz path, not the /healthz root
-				// alias — that alias is optional and disabled by default (AI.md
-				// PART 13, srv.HealthzRootEnabled above), so this self-check
-				// would always 404 on a default-config server.
-				url := fmt.Sprintf("http://localhost:%s/server/healthz", serverPort)
-				client := &http.Client{Timeout: 10 * time.Second}
-				request, err := http.NewRequest(http.MethodGet, url, nil)
-				if err != nil {
-					return err
+			Fn: func(ctx context.Context) error {
+				listener := httpListener
+				tlsEnabled := false
+				if httpsListener != nil {
+					listener = httpsListener
+					tlsEnabled = true
 				}
-				request.Header.Set("User-Agent", commonversion.ServerUserAgent())
-				resp, err := client.Do(request)
-				if err != nil {
-					log.Printf("scheduler: healthcheck_self failed: %v", err)
-					return err
-				}
-				_ = resp.Body.Close()
-				if resp.StatusCode != http.StatusOK {
-					log.Printf("scheduler: healthcheck_self non-200: %d", resp.StatusCode)
-					return fmt.Errorf("healthcheck_self: HTTP %d", resp.StatusCode)
-				}
-				return nil
+				return checkSchedulerSelfHealth(ctx, listener, tlsEnabled, cfg.Server.APIVersion)
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add healthcheck_self task: %v", err)
@@ -2405,12 +2578,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("token_cleanup", cfg.Scheduler.TokenCleanup),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.TokenCleanup),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.TokenCleanup),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil {
 					return nil
 				}
-				cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
 				if err := deleteInBatches(cleanupCtx, dbConn, `DELETE FROM captcha_challenges WHERE id IN (SELECT id FROM captcha_challenges WHERE expires_at <= ? LIMIT 500)`, time.Now().Unix()); err != nil {
 					return err
@@ -2438,12 +2611,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("ip_block_cleanup", cfg.Scheduler.IPBlockCleanup),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.IPBlockCleanup),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.IPBlockCleanup),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil {
 					return nil
 				}
-				cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
 				return deleteInBatches(cleanupCtx, dbConn, `DELETE FROM ip_blocks WHERE ip IN (SELECT ip FROM ip_blocks WHERE expires_at <= ? LIMIT 500)`, time.Now().Unix())
 			},
@@ -2456,7 +2629,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		var databaseSince, databaseLastNotice time.Time
 		if err := sched.AddTask(&scheduler.Task{
 			ID: "database_check", Name: "Database Connection Check", Schedule: scheduleFor("@every 1m", cfg.Scheduler.DatabaseCheck), Enabled: enabledFor(true, cfg.Scheduler.DatabaseCheck), Skippable: true, Timeout: taskTimeout("database_check", cfg.Scheduler.DatabaseCheck), RetryOnFail: retryEnabled(false, cfg.Scheduler.DatabaseCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.DatabaseCheck),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil {
 					return nil
@@ -2466,14 +2639,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					currentCfg = cfg
 				}
 				noticeConfig := currentCfg.Notify.DatabaseError
-				probeCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 				probeErr := dbConn.ProbeContext(probeCtx)
 				cancel()
 				if dbConn.HasRemoteMirror() && dbConn.DatabaseFallback() {
 					return nil
 				}
 				if probeErr == nil || db.IsDatabaseAnomaly(probeErr) {
-					integrityCtx, integrityCancel := context.WithTimeout(context.Background(), 30*time.Second)
+					integrityCtx, integrityCancel := context.WithTimeout(ctx, 30*time.Second)
 					integrityErr := dbConn.CheckIntegrityContext(integrityCtx)
 					integrityCancel()
 					if integrityErr != nil {
@@ -2535,10 +2708,24 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		diskAboveThreshold := make(map[string]bool)
 		if err := sched.AddTask(&scheduler.Task{
 			ID: "disk_check", Name: "Disk Space Check", Schedule: scheduleFor("@every 5m", cfg.Scheduler.DiskCheck), Enabled: enabledFor(true, cfg.Scheduler.DiskCheck), Skippable: true, Timeout: taskTimeout("disk_check", cfg.Scheduler.DiskCheck), RetryOnFail: retryEnabled(false, cfg.Scheduler.DiskCheck), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.DiskCheck),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				currentCfg := config.Get()
 				if currentCfg == nil {
 					currentCfg = cfg
+				}
+				if _, primaryErr, targetErr := backupTargets.target(backupServiceUser); targetErr == nil && primaryErr == nil {
+					fallbackFiles, fallbackListErr := listAllBackupFiles(backupTargets.Fallback)
+					if fallbackListErr != nil {
+						log.Printf("WARN backup fallback listing deferred: %v", fallbackListErr)
+					} else if len(fallbackFiles) > 0 {
+						if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
+							log.Printf("WARN backup fallback sync deferred: %v", syncErr)
+						} else if backupPassword, passwordErr := config.ResolveBackupEncryptionPassword(currentCfg); passwordErr != nil {
+							log.Printf("WARN backup retention after fallback sync skipped: configured backup password cannot be decrypted")
+						} else {
+							applyBackupRetention(backupTargets.Primary, currentCfg.Backup.Retention, logMgr, backupPassword)
+						}
+					}
 				}
 				noticeConfig := currentCfg.Notify.DiskLow
 				if !noticeConfig.Enabled {
@@ -2603,7 +2790,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 		if err := sched.AddTask(&scheduler.Task{
 			ID: "keyserver_retry", Name: "PGP Keyserver Retry", Schedule: scheduleFor("@every 15m", cfg.Scheduler.KeyserverRetry), Enabled: true, Timeout: taskTimeout("keyserver_retry", cfg.Scheduler.KeyserverRetry), RetryOnFail: retryEnabled(false, cfg.Scheduler.KeyserverRetry), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.KeyserverRetry),
-			Fn: func() error {
+			Fn: func(ctx context.Context) error {
 				dbConn := activeServerDB.Load()
 				if dbConn == nil || len(cfg.Web.Security.Keyservers) == 0 {
 					return nil
@@ -2634,7 +2821,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 						}
 						continue
 					}
-					results := pgp.Publish(dbConn, record.Fingerprint, publicKey, []string{host})
+					results := pgp.PublishContext(ctx, dbConn, record.Fingerprint, publicKey, []string{host})
 					if len(results) == 0 || results[0].Err == nil {
 						if err := pgp.ClearKeyserverRetry(configDir, record.Fingerprint, host); err != nil {
 							return err
@@ -2680,8 +2867,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			Timeout:     taskTimeout("public_ip_refresh", cfg.Scheduler.PublicIPRefresh),
 			RetryOnFail: retryEnabled(false, cfg.Scheduler.PublicIPRefresh),
 			RetryDelay:  retryDelay(5*time.Minute, cfg.Scheduler.PublicIPRefresh),
-			Fn: func() error {
-				if err := srv.RefreshPublicIP(); err != nil {
+			Fn: func(ctx context.Context) error {
+				var refreshHealth func()
+				if srv.HealthHandler != nil {
+					refreshHealth = srv.HealthHandler.RefreshHealthChecks
+				}
+				if err := updateDependencyAndRefreshHealth(ctx, srv.RefreshPublicIPContext, refreshHealth); err != nil {
 					log.Printf("scheduler: public_ip_refresh failed: %v", err)
 					return err
 				}
@@ -2717,10 +2908,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	}
 	torMgr.AddAddressHandler(trust.SetOnionAddress)
 	i2pMgr.AddAddressHandler(trust.SetI2PAddress)
-	// trustCtx governs the DNS-refresh goroutine; cancelled during graceful shutdown.
+	// trustCtx governs terminal-size watching and is cancelled during graceful shutdown.
 	trustCtx, trustCancel := context.WithCancel(context.Background())
 	defer trustCancel()
-	trust.Start(trustCtx)
 	go commonbanner.WatchTerminalSize(trustCtx)
 	srv.SetTrust(trust)
 
@@ -2787,14 +2977,14 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if sched != nil {
 		srv.SetScheduler(sched)
 		if err := sched.AddTask(&scheduler.Task{
-			ID: "health_probe", Name: "Health Probe Refresh", Schedule: scheduleFor("@every 30s", cfg.Scheduler.HealthProbe), Enabled: true,
-			Fn: func() error { srv.HealthHandler.RefreshCoreChecks(); return nil },
+			ID: "health_probe", Name: "Health Probe Refresh", Schedule: scheduleFor("@every 30s", cfg.Scheduler.HealthProbe), Enabled: true, Timeout: taskTimeout("health_probe", cfg.Scheduler.HealthProbe),
+			Fn: func(ctx context.Context) error { srv.HealthHandler.RefreshCoreChecksContext(ctx); return nil },
 		}); err != nil {
 			log.Printf("Warning: Failed to add health_probe task: %v", err)
 		}
 		if err := sched.AddTask(&scheduler.Task{
 			ID: "health_dataset_refresh", Name: "Health Dataset Refresh", Schedule: scheduleFor("@every 1m", cfg.Scheduler.HealthDatasetRefresh), Enabled: true, Timeout: taskTimeout("health_dataset_refresh", cfg.Scheduler.HealthDatasetRefresh), RetryOnFail: retryEnabled(false, cfg.Scheduler.HealthDatasetRefresh), RetryDelay: retryDelay(5*time.Minute, cfg.Scheduler.HealthDatasetRefresh),
-			Fn: func() error { srv.HealthHandler.RefreshHealthChecks(); return nil },
+			Fn: func(ctx context.Context) error { srv.HealthHandler.RefreshHealthChecks(); return nil },
 		}); err != nil {
 			log.Printf("Warning: Failed to add health_dataset_refresh task: %v", err)
 		}
@@ -2818,9 +3008,19 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if err != nil {
 			return 0, err
 		}
+		backupDir, primaryErr, targetErr := backupTargets.target(backupServiceUser)
+		if targetErr != nil {
+			return 0, fmt.Errorf("backup directories unavailable: primary=%s fallback=%s: %w", backupTargets.Primary, backupTargets.Fallback, targetErr)
+		}
+		if primaryErr != nil {
+			log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
+		} else if syncErr := backupTargets.syncFallback(backupServiceUser); syncErr != nil {
+			log.Printf("WARN backup fallback sync deferred: %v", syncErr)
+		}
 		return cleanupDiskPressure(
 			dirs.Logs,
-			dirs.Backup,
+			currentCfg.Cache.Dir,
+			backupDir,
 			currentCfg.Server.Maintenance.Cleanup.LogRetentionDays,
 			currentCfg.Backup.Retention,
 			backupPassword,
@@ -2857,13 +3057,12 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				return nil, fmt.Errorf("initialize %s: %w", secretName, err)
 			}
 		}
-		for _, rotation := range []struct {
-			name     security.SecretName
-			lifetime time.Duration
-		}{{security.SecretCookieSigningKey, 90 * 24 * time.Hour}, {security.SecretCSRFTokenSecret, 180 * 24 * time.Hour}} {
-			if _, err := security.RotateSecretIfDue(recovered, rotation.name, rotation.lifetime, time.Now()); err != nil {
-				return nil, fmt.Errorf("check automatic secret rotation for %s: %w", rotation.name, err)
+		if firstStartToken != "" {
+			if _, err := security.RotateSecretIfDueContext(context.Background(), recovered, security.SecretCSRFTokenSecret, 0, time.Now()); err != nil {
+				return nil, fmt.Errorf("rotate CSRF secret after server.token generation: %w", err)
 			}
+		} else if _, err := security.RotateSecretIfDueContext(context.Background(), recovered, security.SecretCSRFTokenSecret, 180*24*time.Hour, time.Now()); err != nil {
+			return nil, fmt.Errorf("check automatic CSRF secret rotation: %w", err)
 		}
 		if err := syncDNSCredentialState(recovered, cfg); err != nil {
 			return nil, fmt.Errorf("synchronize DNS credential state: %w", err)
@@ -3022,6 +3221,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		// Resolved lazily: HealthHandler is constructed during route setup, so a
 		// method value taken here would bind a nil receiver permanently.
 		Health: func() model.HealthResponse { return srv.HealthHandler.HealthSnapshot() },
+		HealthForRequest: func(r *http.Request) model.HealthResponse {
+			return srv.HealthHandler.HealthSnapshot(i18n.DetectLocale(r))
+		},
 		AuthCheck: func(r *http.Request) (string, error) {
 			auth := r.Header.Get("Authorization")
 			if !strings.HasPrefix(auth, "Bearer ") || !srv.ValidateOperatorToken(strings.TrimPrefix(auth, "Bearer ")) {
@@ -3107,6 +3309,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				globalIPv4, _ := netutil.FetchPublicIP()
 				if detectSMTPForReload(&newSMTPConfig, netutil.DefaultGatewayIP(), fqdn, globalIPv4, email.AutoDetectSMTP) {
 					log.Printf("email: auto-detected SMTP at %s:%d", newSMTPConfig.Host, newSMTPConfig.Port)
+					logMgr.WriteSMTPDelivery(true, 0, "autodetect")
+				} else {
+					logMgr.WriteSMTPDelivery(false, 0, "autodetect")
 				}
 			}
 			newSMTPConfig.Enabled = false
@@ -3119,9 +3324,11 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			} else if newSMTPConfig.Host != "" {
 				if probeErr := email.TestConnection(newSMTPConfig); probeErr != nil {
 					log.Printf("Warning: email.configured=false: SMTP test failed: %v", probeErr)
+					logMgr.WriteSMTPDelivery(false, 0, "connection_test")
 				} else {
 					newSMTPConfig.Enabled = true
 					log.Printf("email.configured=true smtp=%s:%d", newSMTPConfig.Host, newSMTPConfig.Port)
+					logMgr.WriteSMTPDelivery(true, 0, "connection_test")
 				}
 			} else if smtpSettingsChanged {
 				log.Println("Warning: email.configured=false: no SMTP server found")
@@ -3141,6 +3348,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		for _, path := range changed {
 			if strings.HasPrefix(path, "server.ssl.letsencrypt.") || path == "security.encryption_key" {
+				if err := syncReloadedDNSCredentialState(activeServerDB.Load(), newCfg); err != nil {
+					return fmt.Errorf("synchronize DNS credential state after config reload: %w", err)
+				}
 				previousDomains := getSSLDomains()
 				newDomains := resolveCertificateDomains(newCfg)
 				sslMgr.UpdateLetsEncryptConfig(ssl.LetsEncryptConfig{
@@ -3412,6 +3622,38 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 		return nil
 	}
+	if sched != nil {
+		if err := configureSchedulerTasks(sched, cfg.Scheduler.ScheduleTasksConfig); err != nil {
+			log.Printf("Warning: apply configured scheduler tasks: %v", err)
+		}
+		if err := sched.UpdateRunConfig(schedulerConfigFromConfig(cfg.Scheduler)); err != nil {
+			log.Printf("Warning: apply scheduler settings: %v", err)
+		}
+		if err := sched.Start(); err != nil {
+			log.Printf("Warning: start scheduler: %v", err)
+		} else {
+			if srv.HealthHandler != nil {
+				srv.HealthHandler.RefreshCoreChecks()
+			}
+			trivyStatus := "ok"
+			if cfg.Data.Trivy.Enabled {
+				trivyStatus = trivyMgr.HealthStatus()
+			}
+			runInitialSecurityDataUpdate(sched, cveMgr.HealthStatus(), trivyStatus, cfg.Data.Trivy.Enabled)
+		}
+	}
+	if torAvailable && !schedulerServerAlreadyRunning {
+		torMgr.StartAsync()
+		log.Println("Tor hidden service starting (bootstrap runs in the background)")
+	} else if !cfg.Server.Tor.Enabled {
+		log.Println("Tor hidden service disabled by configuration")
+	} else if !torAvailable {
+		log.Println("Tor binary not found, hidden service disabled")
+	}
+	if cfg.Server.I2P.Enabled && !schedulerServerAlreadyRunning {
+		i2pMgr.StartAsync()
+		log.Println("I2P eepsite starting (provider detection and tunnels run in the background)")
+	}
 	stopConfigWatch = configMgr.Start()
 	runtimeCfg.runtime = &serverRuntime{
 		httpServer:  httpServer,
@@ -3464,26 +3706,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 					"hostname": hostname, "version": Version, "mode": cfg.Server.Mode,
 					"timestamp": time.Now().UTC().Format(time.RFC3339),
 				})
-			}
-			if sched != nil {
-				if err := configureSchedulerTasks(sched, cfg.Scheduler.ScheduleTasksConfig); err != nil {
-					log.Printf("Warning: apply configured scheduler tasks: %v", err)
-				}
-				if err := sched.UpdateRunConfig(schedulerConfigFromConfig(cfg.Scheduler)); err != nil {
-					log.Printf("Warning: apply scheduler settings: %v", err)
-				}
-				if err := sched.Start(); err != nil {
-					log.Printf("Warning: start scheduler: %v", err)
-				} else {
-					if srv.HealthHandler != nil {
-						srv.HealthHandler.RefreshCoreChecks()
-					}
-					trivyStatus := "ok"
-					if cfg.Data.Trivy.Enabled {
-						trivyStatus = trivyMgr.HealthStatus()
-					}
-					runInitialSecurityDataUpdate(sched, cveMgr.HealthStatus(), trivyStatus, cfg.Data.Trivy.Enabled)
-				}
 			}
 			// The banner follows successful Serve startup; overlay lookup never
 			// delays binding or accepting normal HTTP traffic.
@@ -3617,6 +3839,9 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			return cleanupErr
 		},
 	}
+	if stagedStartup != nil {
+		stagedStartup.listenersTransferred = true
+	}
 	return run(ctx, runtimeCfg)
 }
 
@@ -3734,6 +3959,13 @@ func syncDNSCredentialState(conn *db.Store, cfg *config.AppConfig) error {
 		return fmt.Errorf("store DNS credential fingerprint: %w", err)
 	}
 	return nil
+}
+
+func syncReloadedDNSCredentialState(conn *db.Store, cfg *config.AppConfig) error {
+	if conn == nil {
+		return nil
+	}
+	return syncDNSCredentialState(conn, cfg)
 }
 
 func validateStartupDNSCredentials(cfg *config.AppConfig) error {
@@ -4129,6 +4361,47 @@ func checkHealth(port string) error {
 	return nil
 }
 
+func checkSchedulerSelfHealth(parent context.Context, listener net.Listener, tlsEnabled bool, apiVersion string) error {
+	if listener == nil {
+		return errors.New("healthcheck_self: server listener is unavailable")
+	}
+	host, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		return fmt.Errorf("healthcheck_self: resolve listener: %w", err)
+	}
+	if host == "" || host == "0.0.0.0" {
+		host = "127.0.0.1"
+	} else if host == "::" {
+		host = "::1"
+	}
+	if apiVersion == "" {
+		apiVersion = "v1"
+	}
+	scheme := "http"
+	transport := &http.Transport{Proxy: nil}
+	if tlsEnabled {
+		scheme = "https"
+		transport.TLSClientConfig = loopbackTLSConfig()
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	endpoint := fmt.Sprintf("%s://%s/api/%s/server/healthz", scheme, net.JoinHostPort(host, port), apiVersion)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
+	response, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		return fmt.Errorf("healthcheck_self: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusServiceUnavailable {
+		return fmt.Errorf("healthcheck_self: HTTP %d", response.StatusCode)
+	}
+	return nil
+}
+
 func waitForUpdateReadiness(listener net.Listener, tlsEnabled bool) error {
 	if listener == nil {
 		return errors.New("readiness listener is unavailable")
@@ -4194,6 +4467,7 @@ func handleServiceCommand(cmd string, dirs paths.Directories) {
 	}
 
 	s := svc.NewSystemServiceManager()
+	s.SetLanguage(activeOutputLanguage)
 	var err error
 	switch cmd {
 	case "start":
@@ -4205,7 +4479,9 @@ func handleServiceCommand(cmd string, dirs paths.Directories) {
 	case "reload":
 		err = s.Reload()
 	case "--install":
-		err = s.Install()
+		if err = prepareSystemServiceInstall(dirs); err == nil {
+			err = s.InstallWithDirectories(dirs)
+		}
 	case "--uninstall":
 		// Confirmation prompt is handled inside Uninstall().
 		err = s.UninstallWithDirectories(dirs)
@@ -4214,16 +4490,22 @@ func handleServiceCommand(cmd string, dirs paths.Directories) {
 	case "--help", "-h", "help":
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.service_help"))
 		if statusErr := s.Status(); statusErr != nil {
-			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_status_error", "error", statusErr.Error()))
+			log.Printf("service status failed: %v", statusErr)
+			fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_status_error", "error", i18n.Translate(activeOutputLanguage, "cli.service_error_detail")))
 		}
 	default:
 		printMaintenanceUsageError(i18n.TranslateFormat(activeOutputLanguage, "cli.service_unknown", "command", cmd))
 		os.Exit(exUsage)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(activeOutputLanguage, "cli.service_failed", "command", cmd, "error", err.Error()))
+		log.Printf("service command %s failed: %v", cmd, err)
+		fmt.Fprintln(os.Stderr, serviceCommandErrorOutput(activeOutputLanguage, cmd))
 		os.Exit(exOsErr)
 	}
+}
+
+func serviceCommandErrorOutput(language, command string) string {
+	return i18n.TranslateFormat(language, "cli.service_failed", "command", command, "error", i18n.Translate(language, "cli.service_error_detail"))
 }
 
 // resolveRateBucket converts one server.yml rate-limit bucket into a runtime
@@ -4280,6 +4562,16 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 	resolve("security", &logging.Security)
 	resolve("debug", &logging.Debug)
 	logging.Audit.Keep = auditKeepWithComplianceFloor(logging.Audit.Keep, cfg.Compliance.MinimumAuditRetentionMonths())
+	protocols := make(map[string]map[string]applog.LogFileConfig, len(logging.Protocol))
+	for service, streams := range logging.Protocol {
+		protocols[service] = make(map[string]applog.LogFileConfig, len(streams))
+		for stream, file := range streams {
+			protocols[service][stream] = applog.LogFileConfig{
+				Enabled: true, Filename: file.Filename, Format: file.Format,
+				Rotate: logging.Defaults.Rotate, Keep: logging.Defaults.Keep,
+			}
+		}
+	}
 	auditMode := os.FileMode(0o600)
 	if auditPermissionsSystemMode.Load() && strings.TrimSpace(logging.Audit.Group) != "" {
 		if _, lookupErr := user.LookupGroup(logging.Audit.Group); lookupErr == nil {
@@ -4366,6 +4658,7 @@ func buildLogConfig(cfg *config.AppConfig) applog.LoggerConfig {
 			Rotate:   logging.Debug.Rotate,
 			Keep:     logging.Debug.Keep,
 		},
+		Protocols: protocols,
 		Remote: applog.RemoteConfig{
 			ConfigDir: config.ConfigDirectory(), Program: projectName,
 			IncludeDebug: remote.IncludeDebug, RedactValues: redactValues,
@@ -4773,6 +5066,10 @@ func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.
 	} else {
 		defer logMgr.Close()
 	}
+	if err := pgp.AdoptPublicKeyMetadata(conn, configDir); err != nil {
+		log.Printf("pgp: adopt active key metadata: %v", err)
+		os.Exit(exSoftware)
+	}
 
 	appName := projectName
 	securityContact := cfg.Web.Security.Contact
@@ -4826,6 +5123,15 @@ func handlePGPMaintenance(args []string, configDir, logsDir string, cfg *config.
 
 // pgpGenerate implements `--maintenance pgp generate` (AI.md PART 11 "Generate").
 func pgpGenerate(conn *db.Store, configDir, appName, securityContact string, cfg *config.AppConfig, logMgr *applog.Manager) {
+	active, err := pgp.ActiveRecord(conn)
+	if err != nil {
+		log.Printf("pgp generate: inspect active key: %v", err)
+		os.Exit(exSoftware)
+	}
+	if active != nil || pgp.Exists(configDir) {
+		log.Printf("pgp generate: a keypair already exists; use --maintenance pgp rotate")
+		os.Exit(exConfig)
+	}
 	secret, err := security.GetOrCreateSecret(conn, security.SecretInstallationSecret)
 	if err != nil {
 		log.Printf("pgp generate: load installation secret: %v", err)
@@ -4865,6 +5171,14 @@ func pgpRotate(conn *db.Store, configDir, appName, securityContact string, cfg *
 		log.Printf("pgp rotate: load installation secret: %v", err)
 		os.Exit(exSoftware)
 	}
+	if err := pgp.AdoptPublicKeyMetadata(conn, configDir); err != nil {
+		log.Printf("pgp rotate: adopt active metadata: %v", err)
+		os.Exit(exSoftware)
+	}
+	if _, err := pgp.RecoverRotation(conn, configDir, secret); err != nil {
+		log.Printf("pgp rotate: recover previous rotation: %v", err)
+		os.Exit(exSoftware)
+	}
 
 	oldRec, err := pgp.ActiveRecord(conn)
 	if err != nil {
@@ -4873,12 +5187,27 @@ func pgpRotate(conn *db.Store, configDir, appName, securityContact string, cfg *
 	}
 
 	var oldEntity *openpgp.Entity
-	if oldRec != nil {
-		if oldArmor, loadErr := pgp.LoadPrivateArmor(configDir, secret); loadErr == nil {
-			oldEntity, _ = pgp.ParsePrivate(oldArmor)
-		} else {
-			log.Printf("Warning: pgp rotate: could not load previous private key for cross-signing: %v", loadErr)
+	oldFingerprint := ""
+	if oldArmor, loadErr := pgp.LoadPrivateArmor(configDir, secret); loadErr == nil {
+		oldEntity, err = pgp.ParsePrivate(oldArmor)
+		if err != nil {
+			log.Printf("pgp rotate: parse previous private key: %v", err)
+			os.Exit(exSoftware)
 		}
+		oldFingerprint = pgp.Fingerprint(oldEntity)
+	} else if oldRec != nil {
+		log.Printf("pgp rotate: load previous private key: %v", loadErr)
+		os.Exit(exSoftware)
+	} else if !errors.Is(loadErr, os.ErrNotExist) {
+		log.Printf("pgp rotate: inspect previous private key: %v", loadErr)
+		os.Exit(exSoftware)
+	}
+	if oldRec != nil && !strings.EqualFold(oldFingerprint, oldRec.Fingerprint) {
+		log.Printf("pgp rotate: active private key does not match database metadata")
+		os.Exit(exSoftware)
+	}
+	if oldRec != nil {
+		oldFingerprint = oldRec.Fingerprint
 	}
 
 	kp, err := pgp.Rotate(appName, securityContact, oldEntity)
@@ -4886,29 +5215,33 @@ func pgpRotate(conn *db.Store, configDir, appName, securityContact string, cfg *
 		log.Printf("pgp rotate: %v", err)
 		os.Exit(exSoftware)
 	}
-	if oldRec != nil {
-		if err := pgp.ArchiveCurrentKeypair(configDir, oldRec.Fingerprint, time.Now().Add(pgp.RotationGrace)); err != nil {
-			log.Printf("pgp rotate: retain previous private key: %v", err)
-			os.Exit(exIoErr)
-		}
-	}
-	if err := pgp.SaveKeypair(configDir, kp, secret); err != nil {
-		log.Printf("pgp rotate: save: %v", err)
+	if err := pgp.StageRotation(configDir, kp, secret); err != nil {
+		_ = pgp.RemoveStagedRotation(configDir)
+		log.Printf("pgp rotate: stage replacement keypair: %v", err)
 		os.Exit(exIoErr)
 	}
-	if err := pgp.InsertRecord(conn, kp.Fingerprint, kp.CreatedAt, kp.ExpiresAt); err != nil {
-		log.Printf("pgp rotate: record: %v", err)
+	commitErr := pgp.CommitRotation(context.Background(), conn, kp, oldFingerprint, oldEntity, time.Now())
+	recovered, recoveryErr := pgp.RecoverRotation(conn, configDir, secret)
+	if commitErr != nil && !recovered {
+		if recoveryErr != nil {
+			log.Printf("pgp rotate: commit outcome is uncertain; staged files retained for startup recovery: %v; recovery: %v", commitErr, recoveryErr)
+			os.Exit(exSoftware)
+		}
+		log.Printf("pgp rotate: commit report re-encryption and metadata: %v", commitErr)
 		os.Exit(exSoftware)
 	}
-	if oldRec != nil {
-		if err := pgp.MarkRotated(conn, oldRec.Fingerprint); err != nil {
-			log.Printf("Warning: pgp rotate: mark old key rotated: %v", err)
-		}
+	if commitErr != nil && recovered {
+		log.Printf("pgp rotate: database commit reported an error but committed metadata confirmed recovery")
+	}
+	err = recoveryErr
+	if err != nil || !recovered {
+		log.Printf("pgp rotate: activate committed keypair: %v", err)
+		os.Exit(exSoftware)
 	}
 	if logMgr != nil {
 		logMgr.WriteAuditEvent("", "security.pgp_key_rotated", "security", "info", "success", "", map[string]any{
 			"fingerprint":     kp.Fingerprint,
-			"previous_key_fp": oldRecFingerprint(oldRec),
+			"previous_key_fp": oldFingerprint,
 		})
 	}
 	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.pgp_rotated", "fingerprint", kp.Fingerprint))
@@ -4918,6 +5251,92 @@ func pgpRotate(conn *db.Store, configDir, appName, securityContact string, cfg *
 	if len(cfg.Web.Security.Keyservers) > 0 {
 		publishToKeyservers(conn, configDir, kp.Fingerprint, kp.PublicArmor, cfg.Web.Security.Keyservers)
 	}
+}
+
+func recoverPGPRotation(conn *db.Store, configDir string, logMgr *applog.Manager, keyservers []string, appName, securityContact string) error {
+	secret, err := security.GetOrCreateSecret(conn, security.SecretInstallationSecret)
+	if err != nil {
+		return err
+	}
+	metadata, found, err := pgp.ReadRotationMetadata(conn)
+	if err != nil {
+		return err
+	}
+	migratedLegacyKey := false
+	if !found {
+		publicArmor, publicErr := pgp.LoadPublic(configDir)
+		if publicErr == nil {
+			fingerprint, fingerprintErr := pgp.FingerprintPublic(publicArmor)
+			if fingerprintErr != nil {
+				return fingerprintErr
+			}
+			if len(fingerprint) == 64 {
+				privateArmor, privateErr := pgp.LoadPrivateArmor(configDir, secret)
+				if privateErr != nil {
+					return fmt.Errorf("load legacy v6 private key for migration: %w", privateErr)
+				}
+				oldPrivate, privateErr := pgp.ParsePrivate(privateArmor)
+				if privateErr != nil || pgp.Fingerprint(oldPrivate) != fingerprint {
+					return errors.New("legacy v6 PGP keypair does not match")
+				}
+				newKey, rotateErr := pgp.Rotate(appName, securityContact, oldPrivate)
+				if rotateErr != nil {
+					return fmt.Errorf("generate v4 replacement for legacy PGP key: %w", rotateErr)
+				}
+				if stageErr := pgp.StageRotation(configDir, newKey, secret); stageErr != nil {
+					_ = pgp.RemoveStagedRotation(configDir)
+					return fmt.Errorf("stage legacy PGP key migration: %w", stageErr)
+				}
+				commitErr := pgp.CommitRotation(context.Background(), conn, newKey, fingerprint, oldPrivate, time.Now())
+				rotationRecovered, recoveryErr := pgp.RecoverRotation(conn, configDir, secret)
+				if recoveryErr != nil {
+					return errors.Join(fmt.Errorf("recover legacy PGP key migration: %w", recoveryErr), commitErr)
+				}
+				if commitErr != nil && !rotationRecovered {
+					return fmt.Errorf("commit legacy PGP key migration: %w", commitErr)
+				}
+				metadata, found, err = pgp.ReadRotationMetadata(conn)
+				if err != nil || !found || metadata.Fingerprint != newKey.Fingerprint {
+					return errors.New("legacy PGP key migration did not persist v4 metadata")
+				}
+				migratedLegacyKey = rotationRecovered || commitErr == nil
+			} else if err := pgp.AdoptPublicKeyMetadata(conn, configDir); err != nil {
+				return err
+			}
+		} else if !errors.Is(publicErr, os.ErrNotExist) {
+			return publicErr
+		}
+	}
+	recovered, err := pgp.RecoverRotation(conn, configDir, secret)
+	if err != nil {
+		return err
+	}
+	recovered = recovered || migratedLegacyKey
+	if !recovered {
+		return nil
+	}
+	if logMgr == nil {
+		return errors.New("PGP rotation recovery requires the audit log manager")
+	}
+	metadata, found, err = pgp.ReadRotationMetadata(conn)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("PGP rotation recovery metadata is unavailable")
+	}
+	logMgr.WriteAuditEvent("", "security.pgp_key_rotated", "security", "info", "success", "", map[string]any{
+		"fingerprint": metadata.Fingerprint,
+		"recovered":   true,
+	})
+	if len(keyservers) > 0 {
+		publicArmor, err := pgp.LoadPublic(configDir)
+		if err != nil {
+			return fmt.Errorf("read recovered public key for publication: %w", err)
+		}
+		publishToKeyservers(conn, configDir, metadata.Fingerprint, publicArmor, keyservers)
+	}
+	return nil
 }
 
 // oldRecFingerprint safely extracts a fingerprint from a possibly-nil record.
@@ -5069,10 +5488,7 @@ func pgpExportPrivate(conn *db.Store, configDir, path string, cfg *config.AppCon
 
 	rec, _ := pgp.ActiveRecord(conn)
 	if logMgr != nil {
-		operatorName := os.Getenv("USER")
-		if current, userErr := user.Current(); userErr == nil && current.Username != "" {
-			operatorName = current.Username
-		}
+		operatorName := operatorUsername(user.Current)
 		logMgr.WriteAuditEvent("", "security.private_key_exported", "security", "warn", "success", "local", map[string]any{
 			"operator_username": operatorName,
 			"fingerprint":       oldRecFingerprint(rec),
@@ -5135,6 +5551,10 @@ func pgpImport(conn *db.Store, configDir, file, appName, securityContact string,
 	}
 
 	fingerprint := pgp.Fingerprint(entity)
+	if len(fingerprint) != 40 {
+		log.Printf("pgp import: only OpenPGP v4 keys with 40-character fingerprints are supported; already-installed legacy v6 keys are migrated at startup")
+		os.Exit(exConfig)
+	}
 	createdAt := entity.PrimaryKey.CreationTime
 	kp := &pgp.Keypair{
 		Entity:       entity,
@@ -5256,6 +5676,10 @@ func handleSecretMaintenance(args []string, configDir, logsDir string, cfg *conf
 // re-encrypts the PGP private key with the new value, and grants the old
 // value a 7-day grace window for in-flight validation.
 func rotateInstallationSecret(conn *db.Store, configDir string, logMgr *applog.Manager) {
+	if logMgr == nil {
+		log.Printf("secret rotate installation_secret: audit log manager is unavailable")
+		os.Exit(exSoftware)
+	}
 	oldSecret, err := security.GetOrCreateSecret(conn, security.SecretInstallationSecret)
 	if err != nil {
 		log.Printf("secret rotate installation_secret: load current: %v", err)
@@ -5276,14 +5700,51 @@ func rotateInstallationSecret(conn *db.Store, configDir string, logMgr *applog.M
 		os.Exit(exSoftware)
 	}
 
-	if logMgr != nil {
-		logMgr.WriteAuditEvent("", "security.installation_secret_rotated", "security", "warn", "success", "", map[string]any{
-			"grace_period": "7d",
-		})
+	logMgr.WriteAuditEvent("", "security.installation_secret_rotated", "security", "warn", "success", "", map[string]any{
+		"grace_period": "7d",
+		"reason":       "maintenance secret rotate installation_secret",
+	})
+	if err := security.CompleteInstallationSecretRotation(conn); err != nil {
+		log.Printf("secret rotate installation_secret: clear recovery marker: %v", err)
+		os.Exit(exSoftware)
 	}
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_installation_rotated"))
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_pgp_reencrypted"))
 	fmt.Println(i18n.Translate(activeOutputLanguage, "cli.secret_installation_grace"))
+}
+
+func recoverInstallationSecretRotation(conn *db.Store, configDir string, logMgr *applog.Manager) error {
+	pending, err := security.InstallationSecretRotationPending(conn)
+	if err != nil || !pending {
+		return err
+	}
+	previous, err := security.InstallationSecretRotationPrevious(conn)
+	if err != nil {
+		return fmt.Errorf("read previous installation secret: %w", err)
+	}
+	if len(previous) != 32 {
+		return errors.New("previous installation secret is unavailable during rotation recovery")
+	}
+	current, err := security.GetOrCreateSecret(conn, security.SecretInstallationSecret)
+	if err != nil {
+		return fmt.Errorf("read current installation secret: %w", err)
+	}
+	if err := pgp.ReencryptPrivateKey(configDir, previous, current); err != nil {
+		return fmt.Errorf("re-encrypt PGP private keys: %w", err)
+	}
+	if logMgr == nil {
+		return errors.New("audit log manager is unavailable during rotation recovery")
+	}
+	logMgr.WriteAuditEvent("", "security.installation_secret_rotated", "security", "warn", "success", "", map[string]any{
+		"grace_period": "7d",
+		"reason":       "recovered interrupted installation-secret rotation",
+		"source":       "startup_recovery",
+		"recovered":    true,
+	})
+	if err := security.CompleteInstallationSecretRotation(conn); err != nil {
+		return err
+	}
+	return nil
 }
 
 // rotateEncryptionKey implements the encryption_key branch of
@@ -5544,7 +6005,7 @@ func handleSecurityMaintenance(args []string, configDir, logsDir string, cfg *co
 		newCVE = *cveID
 	}
 	if oldStatus != newStatus || oldCVE != newCVE {
-		notifySecurityReportStatus(conn, cfg, configDir, trackingID, newStatus)
+		notifySecurityReportStatus(conn, cfg, configDir, logsDir, trackingID, newStatus)
 	}
 	logMgr, logErr := applog.NewManager(logsDir, buildLogConfig(cfg))
 	if logErr == nil {
@@ -5587,7 +6048,7 @@ func safeSecurityLogField(value string) string {
 	}, value)
 }
 
-func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir, trackingID, status string) {
+func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir, logsDir, trackingID, status string) {
 	if conn == nil || cfg == nil {
 		return
 	}
@@ -5603,18 +6064,33 @@ func notifySecurityReportStatus(conn *db.Store, cfg *config.AppConfig, configDir
 	if smtpCfg.From == "" {
 		return
 	}
+	logMgr, logErr := applog.NewManager(logsDir, buildLogConfig(cfg))
+	if logErr != nil {
+		log.Printf("Warning: could not open SMTP protocol log for security report notification: %v", logErr)
+	} else {
+		defer logMgr.Close()
+	}
 	if smtpCfg.Host == "" {
 		fqdn := applicationFQDN(cfg)
 		globalIPv4, _ := netutil.FetchPublicIP()
 		if probe, probeErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probeErr == nil {
 			smtpCfg.Host, smtpCfg.Port = probe.Host, probe.Port
+			logMgr.WriteSMTPDelivery(true, 0, "autodetect")
+		} else {
+			logMgr.WriteSMTPDelivery(false, 0, "autodetect")
 		}
 	}
-	if smtpCfg.Host == "" || email.TestConnection(smtpCfg) != nil {
+	if smtpCfg.Host == "" {
 		return
 	}
+	if email.TestConnection(smtpCfg) != nil {
+		logMgr.WriteSMTPDelivery(false, 0, "connection_test")
+		return
+	}
+	logMgr.WriteSMTPDelivery(true, 0, "connection_test")
 	smtpCfg.Enabled = true
 	manager := email.NewEmailManager(smtpCfg, configDir)
+	manager.SetDeliveryRecorder(logMgr.WriteSMTPDelivery)
 	manager.SetTemplateGlobals(operatorEmailVars(cfg, nil))
 	var lang string
 	if err := conn.QueryRow(`SELECT researcher_language FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&lang); err != nil || !i18n.IsSupported(lang) {
@@ -5856,9 +6332,8 @@ func localizedSecurityReportStatus(status string) string {
 	}
 }
 
-func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath string, cfg *config.AppConfig, includeSSL, includeData bool, lang, pidFile, portFlag string) {
+func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath string, cfg *config.AppConfig, includeSSL, includeData bool, lang, pidFile, portFlag string, dirs paths.Directories, backupTargets *backupLocations) {
 	args := flag.Args()
-	dirs := paths.GetDirectories()
 
 	switch cmd {
 	case "--help", "-h", "help":
@@ -5870,23 +6345,37 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 			if len(args) > 1 {
 				archivePath = args[1]
 			}
-			if err := maintenanceBackupTest(configDir, cfg, dirs, archivePath); err != nil {
+			if err := maintenanceBackupTest(configDir, cfg, dirs, archivePath, backupTargets.Fallback); err != nil {
 				log.Printf("Backup key test failed: %v", err)
 				os.Exit(exIoErr)
 			}
 			return
 		}
 		backupFile := ""
+		backupDir, primaryErr, targetErr := backupTargets.target(projectName)
+		if targetErr != nil {
+			log.Printf("ERROR backup directories unavailable: primary=%s fallback=%s; %v", backupTargets.Primary, backupTargets.Fallback, targetErr)
+			os.Exit(exCantCreat)
+		}
+		if primaryErr != nil {
+			log.Printf("WARN backup directory unavailable: primary=%s fallback=%s; using fallback", backupTargets.Primary, backupTargets.Fallback)
+		} else if syncErr := backupTargets.syncFallback(projectName); syncErr != nil {
+			log.Printf("WARN backup fallback sync deferred: %v", syncErr)
+		}
 		if len(args) > 0 {
 			backupFile = args[0]
-		} else {
-			backupDir := dirs.Backup
-			if err := os.MkdirAll(backupDir, 0755); err != nil {
-				log.Printf("Failed to create backup directory: %v", err)
-				os.Exit(exCantCreat)
+			if !filepath.IsAbs(backupFile) {
+				backupFile = filepath.Join(backupDir, backupFile)
 			}
+		} else {
 			timestamp := time.Now().Format("2006-01-02_150405")
 			backupFile = filepath.Join(backupDir, fmt.Sprintf("ipgaze_backup_%s.tar.gz", timestamp))
+		}
+		if filepath.Clean(filepath.Dir(backupFile)) == backupTargets.Primary || filepath.Clean(filepath.Dir(backupFile)) == backupTargets.Fallback {
+			if err := backupTargets.recordSuccess(filepath.Dir(backupFile)); err != nil {
+				log.Printf("Backup location state could not be prepared: %v", err)
+				os.Exit(exIoErr)
+			}
 		}
 		cliLogMgr, cliLogErr := applog.NewManager(logsDir, buildLogConfig(cfg))
 		if cliLogErr != nil {
@@ -5898,11 +6387,17 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 			log.Printf("Backup failed: %v", err)
 			os.Exit(exIoErr)
 		}
+		if filepath.Clean(filepath.Dir(backupFile)) == backupTargets.Primary || filepath.Clean(filepath.Dir(backupFile)) == backupTargets.Fallback {
+			if err := backupTargets.recordSuccess(filepath.Dir(backupFile)); err != nil {
+				log.Printf("Backup succeeded but backup.state update failed: %v", err)
+				os.Exit(exIoErr)
+			}
+		}
 		backupPassword, passwordErr := config.ResolveBackupEncryptionPassword(cfg)
 		if passwordErr != nil {
 			log.Printf("Backup retention skipped because the configured backup password cannot be decrypted")
 		} else {
-			applyBackupRetention(dirs.Backup, cfg.Backup.Retention, cliLogMgr, backupPassword)
+			applyBackupRetention(backupDir, cfg.Backup.Retention, cliLogMgr, backupPassword)
 		}
 	case "restore":
 		running, runningErr := restoreServiceIsRunning(pidFile, cfg, portFlag)
@@ -5917,9 +6412,15 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 		backupFile := ""
 		if len(args) > 0 {
 			backupFile = args[0]
+			resolvedArchive, resolveErr := resolveBackupArchiveInDirs(backupFile, backupTargets.Primary, backupTargets.Fallback)
+			if resolveErr != nil {
+				log.Printf("Restore: %v", resolveErr)
+				os.Exit(exIoErr)
+			}
+			backupFile = resolvedArchive
 		} else {
 			var backupErr error
-			backupFile, backupErr = newestFullBackup(dirs.Backup)
+			backupFile, backupErr = newestFullBackupInDirs(backupTargets.Primary, backupTargets.Fallback)
 			if backupErr != nil {
 				log.Printf("Restore: %v", backupErr)
 				os.Exit(exIoErr)
@@ -6068,6 +6569,12 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 		fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.email_auth_required"))
 		os.Exit(exNoPerm)
 	}
+	logManager, err := applog.NewManager(logsDir, buildLogConfig(cfg))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.email_audit_failed", "error", err.Error()))
+		os.Exit(exIoErr)
+	}
+	defer logManager.Close()
 	manager := email.NewEmailManager(email.SMTPConfig{}, configDir)
 	variables := emailTestSampleVariables(cfg)
 	if options.dryRun {
@@ -6077,7 +6584,7 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 				i18n.TranslateFormat(lang, "cli.email_preview_template", "name", preview.Name),
 				i18n.TranslateFormat(lang, "cli.email_preview_subject", "subject", preview.Subject), preview.Body)
 			for _, warning := range preview.Warnings {
-				fmt.Fprintf(os.Stderr, "Warning: email template %q: %s\n", preview.Name, warning)
+				fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.email_template_warning", "name", preview.Name, "warning", warning))
 			}
 		}
 		for _, validationErr := range validationErrors {
@@ -6100,18 +6607,23 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 		globalIPv4, _ := netutil.FetchPublicIP()
 		if probe, probeErr := email.AutoDetectSMTP(netutil.DefaultGatewayIP(), fqdn, globalIPv4); probeErr == nil {
 			smtpConfig.Host, smtpConfig.Port = probe.Host, probe.Port
-			fmt.Printf("SMTP auto-detected at %s:%d\n", probe.Host, probe.Port)
+			fmt.Println(i18n.TranslateFormat(lang, "cli.email_smtp_detected", "host", probe.Host, "port", strconv.Itoa(probe.Port)))
+			logManager.WriteSMTPDelivery(true, 0, "autodetect")
 		} else {
+			logManager.WriteSMTPDelivery(false, 0, "autodetect")
 			fmt.Fprintln(os.Stderr, i18n.Translate(lang, "cli.email_smtp_required"))
 			os.Exit(exConfig)
 		}
 	}
 	if err := email.TestConnection(smtpConfig); err != nil {
+		logManager.WriteSMTPDelivery(false, 0, "connection_test")
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.email_smtp_failed", "error", err.Error()))
 		os.Exit(exIoErr)
 	}
+	logManager.WriteSMTPDelivery(true, 0, "connection_test")
 	smtpConfig.Enabled = true
 	manager = email.NewEmailManager(smtpConfig, configDir)
+	manager.SetDeliveryRecorder(logManager.WriteSMTPDelivery)
 	subject, body, err := manager.RenderLocalizedTemplate("test", lang, variables)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.email_render_failed", "error", err.Error()))
@@ -6119,12 +6631,6 @@ func handleEmailMaintenance(args []string, configDir, logsDir string, cfg *confi
 	}
 	subject = "[TEST] " + subject
 	fmt.Println(i18n.TranslateFormat(lang, "cli.email_sending", "recipient", options.recipient, "subject", subject))
-	logManager, err := applog.NewManager(logsDir, buildLogConfig(cfg))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, i18n.TranslateFormat(lang, "cli.email_audit_failed", "error", err.Error()))
-		os.Exit(exIoErr)
-	}
-	defer logManager.Close()
 	result := "success"
 	sendErr := manager.SendDirect(&email.Message{To: []string{options.recipient}, ReplyTo: emailConfig.ReplyTo, Subject: subject, Body: body})
 	if sendErr != nil {
@@ -6930,12 +7436,24 @@ type schedulerTaskDefinition struct {
 	settings          func(config.ScheduleTasksConfig) config.TaskScheduleConfig
 }
 
+func runDatasetUpdateWithRefresh(ctx context.Context, update func(context.Context) error, onSuccess, refresh func()) error {
+	err := update(ctx)
+	if err == nil && onSuccess != nil {
+		onSuccess()
+	}
+	if refresh != nil {
+		refresh()
+	}
+	return err
+}
+
 func schedulerTaskDefinitions() []schedulerTaskDefinition {
 	return []schedulerTaskDefinition{
 		{id: "ssl_renewal", defaultSchedule: "0 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.SSLRenewal }},
 		{id: "geoip_update", defaultSchedule: "0 3 * * 0", defaultEnabled: true, defaultRetry: true, defaultRetryDelay: time.Hour, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.GeoIPUpdate }},
 		{id: "blocklist_update", defaultSchedule: "0 4 * * *", defaultEnabled: true, defaultRetry: true, defaultRetryDelay: time.Hour, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.BlocklistUpdate }},
 		{id: "security_cleanup", defaultSchedule: "30 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.SecurityCleanup }},
+		{id: "cookie_key_rotation", defaultSchedule: "20 3 * * *", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.CookieKeyRotation }},
 		{id: "keyserver_retry", defaultSchedule: "@every 15m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.KeyserverRetry }},
 		{id: "token_cleanup", defaultSchedule: "@every 15m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.TokenCleanup }},
 		{id: "ip_block_cleanup", defaultSchedule: "@every 1m", defaultEnabled: true, defaultRetryDelay: 5 * time.Minute, settings: func(c config.ScheduleTasksConfig) config.TaskScheduleConfig { return c.IPBlockCleanup }},
@@ -7009,15 +7527,115 @@ func retryDelay(defaultDelay time.Duration, taskCfg config.TaskScheduleConfig) t
 }
 
 func taskTimeout(taskID string, taskCfg config.TaskScheduleConfig) time.Duration {
+	schedule := taskCfg.Schedule
+	if schedule == "" {
+		schedule = defaultTaskSchedule(taskID)
+	}
 	if taskCfg.Timeout == "" {
-		return time.Hour
+		return scheduler.DefaultTaskTimeoutInLocation(schedule, taskScheduleLocation())
 	}
 	timeout, err := time.ParseDuration(taskCfg.Timeout)
 	if err != nil || timeout <= 0 {
-		log.Printf("WARN config: invalid scheduler.%s.timeout %q; using default 1h", taskID, taskCfg.Timeout)
-		return time.Hour
+		log.Printf("WARN config: invalid scheduler.%s.timeout %q; using the schedule-derived default", taskID, taskCfg.Timeout)
+		return scheduler.DefaultTaskTimeoutInLocation(schedule, taskScheduleLocation())
 	}
 	return timeout
+}
+
+func taskScheduleLocation() *time.Location {
+	if current := config.Get(); current != nil && current.Scheduler.Timezone != "" {
+		return taskScheduleLocationFor(current.Scheduler.Timezone)
+	}
+	return time.Local
+}
+
+func taskScheduleLocationFor(timezone string) *time.Location {
+	if timezone == "" {
+		return time.Local
+	}
+	location, err := time.LoadLocation(timezone)
+	if err != nil {
+		return time.Local
+	}
+	return location
+}
+
+func defaultTaskSchedule(taskID string) string {
+	switch taskID {
+	case "geoip_update":
+		return "@weekly"
+	case "tor_health", "i2p_health":
+		return "@every 10m"
+	case "health_probe":
+		return "@every 30s"
+	case "token_cleanup", "keyserver_retry":
+		return "@every 15m"
+	case "healthcheck_self", "disk_check":
+		return "@every 5m"
+	case "database_check", "ip_block_cleanup", "health_dataset_refresh":
+		return "@every 1m"
+	case "backup_hourly":
+		return "@hourly"
+	case "public_ip_refresh":
+		return "@every 12h"
+	case "cookie_key_rotation":
+		return "20 3 * * *"
+	default:
+		return "@daily"
+	}
+}
+
+func persistRandomizedSchedulerSchedules(cfg *config.AppConfig, configDir string) error {
+	return initializeRandomizedSchedulerSchedules(cfg, func(key, value string) error {
+		return config.SetConfigValue(configDir, key, value)
+	})
+}
+
+func initializeRandomizedSchedulerSchedules(cfg *config.AppConfig, persist func(string, string) error) error {
+	if cfg == nil {
+		return errors.New("configuration is unavailable")
+	}
+	if persist == nil {
+		return errors.New("scheduler schedule persistence is unavailable")
+	}
+	tasks := []struct {
+		key      string
+		legacy   string
+		weekly   bool
+		schedule *string
+	}{
+		{key: "scheduler.geoip_update.schedule", legacy: "0 3 * * 0", weekly: true, schedule: &cfg.Scheduler.GeoIPUpdate.Schedule},
+		{key: "scheduler.blocklist_update.schedule", legacy: "0 4 * * *", schedule: &cfg.Scheduler.BlocklistUpdate.Schedule},
+		{key: "scheduler.cve_update.schedule", legacy: "0 5 * * *", schedule: &cfg.Scheduler.CVEUpdate.Schedule},
+		{key: "scheduler.update_check.schedule", legacy: "0 6 * * *", schedule: &cfg.Scheduler.UpdateCheck.Schedule},
+	}
+	for _, task := range tasks {
+		if *task.schedule != "" && *task.schedule != task.legacy {
+			continue
+		}
+		schedule, err := randomizedThirdPartySchedule(task.weekly)
+		if err != nil {
+			return fmt.Errorf("choose %s: %w", task.key, err)
+		}
+		if err := persist(task.key, schedule); err != nil {
+			return fmt.Errorf("save %s: %w", task.key, err)
+		}
+		*task.schedule = schedule
+	}
+	return nil
+}
+
+func randomizedThirdPartySchedule(weekly bool) (string, error) {
+	minute, err := cryptorand.Int(cryptorand.Reader, big.NewInt(180))
+	if err != nil {
+		return "", err
+	}
+	minuteOfDay := int(minute.Int64()) + 180
+	weekday := "*"
+	if weekly {
+		weekday = "0"
+	}
+	return fmt.Sprintf("%d %d * * %s", minuteOfDay%60, minuteOfDay/60, weekday), nil
 }
 
 func schedulerConfigFromConfig(cfg config.ScheduleConfig) scheduler.SchedulerRunConfig {
@@ -7050,6 +7668,20 @@ func newApplicationScheduler(db *db.Store, cfg config.ScheduleConfig) (*schedule
 // controlling terminal — scheduled/background backups must pass false.
 func maintenanceBackup(cfg *config.AppConfig, configDir, dataDir, dbDir, backupFile string, includeSSL, includeData, interactive bool, logMgr *applog.Manager) (backupErr error) {
 	return maintenanceBackupAt(cfg, configDir, dataDir, dbDir, backupFile, includeSSL, includeData, interactive, time.Now().UTC(), "", logMgr)
+}
+
+func runDailyBackupPair(createIncremental, createFull, restorePreviousIncremental func() error, retain func()) error {
+	if err := createIncremental(); err != nil {
+		return fmt.Errorf("daily incremental: %w", err)
+	}
+	if err := createFull(); err != nil {
+		if restoreErr := restorePreviousIncremental(); restoreErr != nil {
+			return errors.Join(fmt.Errorf("daily full: %w", err), fmt.Errorf("restore previous daily incremental: %w", restoreErr))
+		}
+		return fmt.Errorf("daily full: %w", err)
+	}
+	retain()
+	return nil
 }
 
 // restoreBackupFile restores the previous incremental if the subsequent full
@@ -7128,6 +7760,7 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 		configDir:    configDir,
 		dataDir:      dataDir,
 		dbDir:        dbDir,
+		cacheDir:     cfg.Cache.Dir,
 		cacheDBPath:  configuredCacheDBPath(cfg, dbDir),
 		sourceDriver: cfg.Database.NormalizedDriver(),
 		includeSSL:   includeSSL,
@@ -7178,10 +7811,14 @@ func maintenanceBackupAtWithSnapshot(cfg *config.AppConfig, configDir, dataDir, 
 		if readErr != nil {
 			return fmt.Errorf("backup: read incremental base manifest: %w", readErr)
 		}
+		baseDigest, ok := baseManifest["sha256"].(string)
+		if !ok || len(baseDigest) != 64 {
+			return errors.New("backup: incremental base manifest has no valid sha256")
+		}
 		if kind, _ := baseManifest["type"].(string); kind != "full" {
 			return fmt.Errorf("backup: incremental base %s is not a full archive", filepath.Base(baseBackupFile))
 		}
-		archive, err = buildIncrementalBackupArchiveFromFiles(manifest, snapshotFiles, baseArchive, filepath.Base(baseBackupFile), backupBytesSHA256(baseRaw), layout)
+		archive, err = buildIncrementalBackupArchiveFromFiles(manifest, snapshotFiles, baseArchive, filepath.Base(baseBackupFile), baseDigest, layout)
 	} else {
 		archive, err = buildBackupArchiveFromFiles(manifest, layout, snapshotFiles)
 	}
@@ -7311,7 +7948,7 @@ func replaceVerifiedBackup(candidatePath, finalPath string) error {
 }
 
 func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, dbDir string, includeSSL, includeData bool) ([]backupFileRecord, error) {
-	tmpDir, err := paths.CreateProjectTempDir()
+	tmpDir, err := createBackupTempDir(cfg.Cache.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("create snapshot temp directory: %w", err)
 	}
@@ -7336,7 +7973,7 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 	if err := conn.Close(); err != nil {
 		return nil, fmt.Errorf("close database after secret initialization: %w", err)
 	}
-	layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: includeSSL, includeData: includeData}
+	layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDir: cfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: includeSSL, includeData: includeData}
 	if cfg.Database.NormalizedDriver() == "sqlite" {
 		dbSnapshotDir := filepath.Join(tmpDir, "db")
 		if err := os.MkdirAll(dbSnapshotDir, 0o700); err != nil {
@@ -7346,7 +7983,7 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 		if err != nil {
 			return nil, fmt.Errorf("open SQLite source for snapshot: %w", err)
 		}
-		snapshotDB := filepath.Join(dbSnapshotDir, "server.db")
+		snapshotDB := filepath.Join(dbSnapshotDir, "ipgaze-server.db")
 		snapshotCtx, cancelSnapshot := context.WithTimeout(context.Background(), 60*time.Second)
 		err = conn.VacuumInto(snapshotCtx, snapshotDB)
 		cancelSnapshot()
@@ -7379,6 +8016,7 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 			return nil, fmt.Errorf("close SQLite snapshot after app secrets export: %w", closeErr)
 		}
 		layout.dbDir = dbSnapshotDir
+		layout.dbSnapshotPath = snapshotDB
 	}
 	files, err := collectBackupFiles(layout)
 	if err != nil {
@@ -7387,6 +8025,27 @@ func prepareScheduledBackupSnapshot(cfg *config.AppConfig, configDir, dataDir, d
 	files = append(files, backupRecord("app_secrets.json", appSecrets))
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, nil
+}
+
+func createBackupTempDir(cacheDir string) (string, error) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return "", errors.New("cache directory is empty")
+	}
+	tmpRoot := filepath.Join(cacheDir, "tmp")
+	if err := os.MkdirAll(tmpRoot, 0o700); err != nil {
+		return "", fmt.Errorf("create cache temporary directory: %w", err)
+	}
+	if err := os.Chmod(tmpRoot, 0o700); err != nil {
+		return "", fmt.Errorf("secure cache temporary directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(tmpRoot, ".ipgaze-backup-")
+	if err != nil {
+		return "", fmt.Errorf("create backup temporary directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", errors.Join(err, os.RemoveAll(dir))
+	}
+	return dir, nil
 }
 
 func configuredCacheDBPath(cfg *config.AppConfig, dbDir string) string {
@@ -7433,7 +8092,7 @@ func exportAppSecrets(store *db.Store) ([]byte, error) {
 
 func backupRecord(path string, data []byte) backupFileRecord {
 	digest := sha256.Sum256(data)
-	return backupFileRecord{Path: path, Size: int64(len(data)), ModTime: time.Now().UTC().Truncate(time.Second).Format(time.RFC3339Nano), SHA256: hex.EncodeToString(digest[:]), data: data}
+	return backupFileRecord{Path: path, Size: int64(len(data)), ModTime: time.Now().UTC().Unix(), SHA256: hex.EncodeToString(digest[:]), data: data}
 }
 
 // verifyBackup runs all 7 required backup verification checks per AI.md PART 21.
@@ -7478,9 +8137,12 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 	if manifestErr != nil {
 		return fmt.Errorf("check 5 (manifest readable): %w", manifestErr)
 	}
-	manifestChecksum, checksumPresent := manifest["checksum"].(string)
-	if !checksumPresent || !strings.HasPrefix(manifestChecksum, "sha256:") || len(strings.TrimPrefix(manifestChecksum, "sha256:")) != 64 {
-		return fmt.Errorf("check 3 (checksum): manifest SHA-256 checksum is missing or invalid")
+	manifestChecksum, checksumPresent := manifest["sha256"].(string)
+	if !checksumPresent || len(manifestChecksum) != 64 {
+		return fmt.Errorf("check 3 (sha256): manifest SHA-256 checksum is missing or invalid")
+	}
+	if _, err := hex.DecodeString(manifestChecksum); err != nil {
+		return fmt.Errorf("check 3 (sha256): manifest SHA-256 checksum is invalid")
 	}
 	backupType, _ := manifest["type"].(string)
 	if backupType == "full" || backupType == "incremental" {
@@ -7497,7 +8159,7 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 	}
 
 	// Check 6: content extraction test — extract to temp dir and verify non-empty
-	tmpDir, err := paths.CreateProjectTempDir()
+	tmpDir, err := paths.CreateCacheTempDir(layout.cacheDir)
 	if err != nil {
 		return fmt.Errorf("check 6 (extraction): create temp dir: %w", err)
 	}
@@ -7518,9 +8180,6 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 		if readErr != nil {
 			return fmt.Errorf("check 6 (base): %w: %v", errors.New("ERR_BASE_MISSING"), readErr)
 		}
-		if backupBytesSHA256(baseRaw) != baseDigest {
-			return fmt.Errorf("check 6 (base): %w", errors.New("ERR_BASE_CORRUPT"))
-		}
 		baseArchive, decErr := decryptBackupPayload(basePath, baseRaw, password)
 		if decErr != nil {
 			return fmt.Errorf("check 6 (base): decrypt: %w", decErr)
@@ -7528,6 +8187,9 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 		baseManifest, readErr := readBackupManifest(baseArchive)
 		if readErr != nil {
 			return fmt.Errorf("check 6 (base): read manifest: %w", readErr)
+		}
+		if got, _ := baseManifest["sha256"].(string); got != baseDigest {
+			return fmt.Errorf("check 6 (base): %w", errors.New("ERR_BASE_CORRUPT"))
 		}
 		if kind, _ := baseManifest["type"].(string); kind != "full" {
 			return fmt.Errorf("check 6 (base): %q is not a full backup", baseName)
@@ -7573,9 +8235,6 @@ func verifyBackupWithLimits(backupFile, password string, layout backupArchiveLay
 		actualChecksum := checksumBackupFiles(archiveFiles)
 		if actualChecksum != manifestChecksum {
 			return fmt.Errorf("check 3 (checksum): mismatch: manifest=%s actual=%s", manifestChecksum, actualChecksum)
-		}
-		if archiveSHA, ok := manifest["sha256"].(string); ok && archiveSHA != actualChecksum {
-			return fmt.Errorf("check 3 (SHA-256): manifest=%s actual=%s", archiveSHA, actualChecksum)
 		}
 	}
 
@@ -7673,30 +8332,48 @@ func decryptBackupPayload(backupFile string, raw []byte, password string) ([]byt
 }
 
 func backupBaseSupportsIncremental(backupFile string, cfg *config.AppConfig, layout backupArchiveLayout) bool {
-	raw, err := os.ReadFile(backupFile)
-	if err != nil {
-		return false
-	}
 	password, err := config.ResolveBackupEncryptionPassword(cfg)
 	if err != nil {
 		return false
 	}
+	supported, _ := inspectBackupBaseForIncremental(backupFile, password, layout)
+	return supported
+}
+
+func inspectBackupBaseForIncremental(backupFile, password string, layout backupArchiveLayout) (bool, string) {
+	raw, err := os.ReadFile(backupFile)
+	if err != nil {
+		return false, "corrupt_base"
+	}
+	if strings.HasSuffix(backupFile, ".enc") {
+		header, headerErr := readBackupEncryptionHeader(raw)
+		if headerErr != nil {
+			return false, "corrupt_base"
+		}
+		key := deriveBackupKeyWithParams(password, header.salt, header.memory, header.iterations, header.threads)
+		if subtle.ConstantTimeCompare([]byte(backupKeyID(key)), []byte(header.keyID)) != 1 {
+			return false, "password_changed"
+		}
+	}
 	archive, err := decryptBackupPayload(backupFile, raw, password)
 	if err != nil {
-		return false
+		return false, "corrupt_base"
 	}
 	manifest, err := readBackupManifest(archive)
 	if err != nil {
-		return false
+		return false, "corrupt_base"
 	}
 	if kind, _ := manifest["type"].(string); kind != "full" {
-		return false
+		return false, "incompatible"
 	}
 	if !backupManifestContentsCompatible(manifest, layout) {
-		return false
+		return false, "incompatible"
 	}
 	_, err = parseBackupFileManifest(manifest["files"])
-	return err == nil
+	if err != nil {
+		return false, "corrupt_base"
+	}
+	return true, ""
 }
 
 func initializeBackupSecrets(conn *db.Store) error {
@@ -7790,7 +8467,11 @@ func backupManifestSourceDriver(manifest map[string]interface{}) string {
 
 func validateRestoredBackupSecrets(configDir, dbDir string, cfg *config.AppConfig) error {
 	if cfg == nil {
-		loaded, err := config.LoadConfigFromFile(filepath.Join(configDir, "server.yml"))
+		serverPath, pathErr := backupTempPath(configDir, "server.yml")
+		if pathErr != nil {
+			return pathErr
+		}
+		loaded, err := config.LoadConfigFromFile(serverPath)
 		if err != nil {
 			return fmt.Errorf("load restored server.yml: %w", err)
 		}
@@ -7800,7 +8481,10 @@ func validateRestoredBackupSecrets(configDir, dbDir string, cfg *config.AppConfi
 	if err != nil || len(encryptionKey) != 32 {
 		return errors.New("restored security.encryption_key is missing or invalid")
 	}
-	secretFile := filepath.Join(filepath.Dir(configDir), "app_secrets.json")
+	secretFile, err := backupTempPath(filepath.Dir(configDir), "app_secrets.json")
+	if err != nil {
+		return err
+	}
 	secrets, err := readBackupAppSecrets(secretFile)
 	if err != nil {
 		return err
@@ -7814,13 +8498,16 @@ func validateRestoredBackupSecrets(configDir, dbDir string, cfg *config.AppConfi
 			return fmt.Errorf("app_secrets.json is missing %s", required)
 		}
 	}
-	dbPath := filepath.Join(dbDir, "server.db")
+	dbPath, err := backupTempPath(dbDir, "server.db")
+	if err != nil {
+		return err
+	}
 	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
 		return nil
 	} else if statErr != nil {
 		return fmt.Errorf("inspect restored server.db: %w", statErr)
 	}
-	conn, err := db.OpenSQLite(filepath.Join(dbDir, "server.db"))
+	conn, err := db.OpenSQLite(dbPath)
 	if err != nil {
 		return fmt.Errorf("open restored server.db: %w", err)
 	}
@@ -7902,6 +8589,149 @@ func importBackupAppSecretsIfAbsent(store *db.Store, secrets []backupSecretRecor
 	return imported, err
 }
 
+func restoreRemoteBackupState(store *db.Store, sourceDriver, sqliteBackupPath, secretsPath string, preserveKeyMaterial bool) error {
+	if store == nil {
+		return errors.New("remote restore target is unavailable")
+	}
+	if sourceDriver == "sqlite" && regularDatabaseFile(sqliteBackupPath) {
+		hasData, err := remoteDatabaseHasData(store)
+		if err != nil {
+			return fmt.Errorf("inspect remote database before seeding: %w", err)
+		}
+		if !hasData {
+			seedCtx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			seedErr := store.SeedFromSQLite(seedCtx, sqliteBackupPath)
+			cancel()
+			if seedErr != nil {
+				return fmt.Errorf("seed empty remote database from SQLite-source archive: %w", seedErr)
+			}
+		}
+	}
+	secrets, err := readBackupAppSecrets(secretsPath)
+	if err != nil {
+		return fmt.Errorf("read app_secrets.json: %w", err)
+	}
+	if preserveKeyMaterial {
+		return nil
+	}
+	if _, err := importBackupAppSecretsIfAbsent(store, secrets); err != nil {
+		return fmt.Errorf("import app_secrets.json: %w", err)
+	}
+	return nil
+}
+
+type restorePendingState struct {
+	ArchiveSHA256 string `json:"archive_sha256"`
+}
+
+func checkRestorePending(path string, allowResume bool) error {
+	state, exists, err := readRestorePending(path)
+	if err != nil {
+		return err
+	}
+	if !exists || allowResume {
+		return nil
+	}
+	if state.ArchiveSHA256 == "" {
+		return errors.New("an interrupted restore must be resumed with --maintenance restore")
+	}
+	return errors.New("an interrupted restore must be resumed with the same backup using --maintenance restore")
+}
+
+func beginRestorePending(path, archivePath string) error {
+	digest, err := backupFileSHA256(archivePath)
+	if err != nil {
+		return fmt.Errorf("hash restore archive: %w", err)
+	}
+	if state, exists, err := readRestorePending(path); err != nil {
+		return err
+	} else if exists {
+		if state.ArchiveSHA256 != digest {
+			return errors.New("a different backup has an interrupted restore in progress")
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create restore marker directory: %w", err)
+	}
+	data, err := json.Marshal(restorePendingState{ArchiveSHA256: digest})
+	if err != nil {
+		return fmt.Errorf("encode restore marker: %w", err)
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".restore-pending-*")
+	if err != nil {
+		return fmt.Errorf("stage restore marker: %w", err)
+	}
+	temporary := file.Name()
+	defer func() {
+		if err := os.Remove(temporary); err != nil && !os.IsNotExist(err) {
+			log.Printf("Restore: remove staged restore marker: %v", err)
+		}
+	}()
+	if _, err := file.Write(data); err != nil {
+		return errors.Join(fmt.Errorf("write restore marker: %w", err), file.Close())
+	}
+	if err := file.Chmod(0o600); err != nil {
+		return errors.Join(fmt.Errorf("secure restore marker: %w", err), file.Close())
+	}
+	if err := file.Sync(); err != nil {
+		return errors.Join(fmt.Errorf("sync restore marker: %w", err), file.Close())
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close restore marker: %w", err)
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		return fmt.Errorf("install restore marker: %w", err)
+	}
+	return syncRestoreParent(path)
+}
+
+func readRestorePending(path string) (restorePendingState, bool, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return restorePendingState{}, false, nil
+	}
+	if err != nil {
+		return restorePendingState{}, false, fmt.Errorf("inspect interrupted restore marker: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return restorePendingState{}, true, errors.New("interrupted restore marker must be a private regular file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return restorePendingState{}, true, fmt.Errorf("read interrupted restore marker: %w", err)
+	}
+	var state restorePendingState
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&state); err != nil {
+		return restorePendingState{}, true, fmt.Errorf("parse interrupted restore marker: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return restorePendingState{}, true, errors.New("interrupted restore marker has trailing data")
+	}
+	if len(state.ArchiveSHA256) != sha256.Size*2 {
+		return restorePendingState{}, true, errors.New("interrupted restore marker has invalid archive checksum")
+	}
+	if _, err := hex.DecodeString(state.ArchiveSHA256); err != nil {
+		return restorePendingState{}, true, errors.New("interrupted restore marker has invalid archive checksum")
+	}
+	return state, true, nil
+}
+
+func completeRestorePending(path string) error {
+	if _, exists, err := readRestorePending(path); err != nil {
+		return err
+	} else if !exists {
+		return nil
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("remove interrupted restore marker: %w", err)
+	}
+	return syncRestoreParent(path)
+}
+
 // maintenanceRestore unpacks a backup archive and replaces configDir, dbDir,
 // and (if present in the archive) dataDir. Per AI.md PART 21: restore is
 // destructive, requires confirmation, and MUST NOT extract to the filesystem
@@ -7953,8 +8783,9 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	// Password is always prompted interactively — there is no password flag.
 	archiveBytes := raw
 	backupPassword := ""
+	newBackupPassword := ""
 	if strings.HasSuffix(backupFile, ".enc") {
-		password, pwErr := promptBackupPassword(i18n.Translate(activeOutputLanguage, "cli.backup_password_prompt"))
+		password, pwErr := backupPasswordFromEnvOrPrompt("IPGAZE_BACKUP_PASSWORD", i18n.Translate(activeOutputLanguage, "cli.backup_password_prompt"))
 		if pwErr != nil {
 			log.Printf("Restore: %v", pwErr)
 			os.Exit(exIoErr)
@@ -7966,6 +8797,11 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			os.Exit(exIoErr)
 		}
 		archiveBytes = decrypted
+		newBackupPassword, pwErr = newBackupPasswordFromEnvOrPrompt("IPGAZE_BACKUP_PASSWORD_NEW", promptBackupPassword)
+		if pwErr != nil {
+			log.Printf("Restore: %v", pwErr)
+			os.Exit(exIoErr)
+		}
 	}
 
 	// Pre-restore verification: confirm archive is readable before destructive step.
@@ -8007,10 +8843,6 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: ERR_BASE_MISSING: %v", readErr)
 			os.Exit(exIoErr)
 		}
-		if backupBytesSHA256(baseRaw) != baseDigest {
-			log.Printf("Restore: ERR_BASE_CORRUPT: base checksum mismatch")
-			os.Exit(exIoErr)
-		}
 		baseArchiveBytes, err = decryptBackupPayload(basePath, baseRaw, backupPassword)
 		if err != nil {
 			log.Printf("Restore: incremental base decrypt failed: %v", err)
@@ -8021,6 +8853,10 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: incremental base manifest invalid: %v", readErr)
 			os.Exit(exIoErr)
 		}
+		if got, _ := baseManifest["sha256"].(string); got != baseDigest {
+			log.Printf("Restore: ERR_BASE_CORRUPT: base manifest SHA-256 mismatch")
+			os.Exit(exIoErr)
+		}
 		if kind, _ := baseManifest["type"].(string); kind != "full" {
 			log.Printf("Restore: incremental base %s is not a full backup", baseName)
 			os.Exit(exIoErr)
@@ -8029,7 +8865,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			log.Printf("Restore: incremental base file manifest invalid: %v", fileErr)
 			os.Exit(exIoErr)
 		}
-		baseLayout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
+		baseLayout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDir: cfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 		if verifyErr := verifyBackupWithLimits(basePath, backupPassword, baseLayout, restoreLimits); verifyErr != nil {
 			log.Printf("Restore: incremental base verification failed: %v", verifyErr)
 			os.Exit(exIoErr)
@@ -8042,7 +8878,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 	}
 	if backupType == "incremental" || manifest["type"] == "full" {
-		layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
+		layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDir: cfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 		if verifyErr := verifyBackupWithLimits(backupFile, backupPassword, layout, restoreLimits); verifyErr != nil {
 			log.Printf("Restore: backup verification failed: %v", verifyErr)
 			os.Exit(exIoErr)
@@ -8052,11 +8888,19 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_warning", "path", backupFile))
 	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_config", "config", configDir))
 	fmt.Println(i18n.TranslateFormat(activeOutputLanguage, "cli.restore_data", "data", dataDir))
-	var answer string
-	fmt.Print(i18n.Translate(activeOutputLanguage, "cli.restore_prompt"))
-	if _, err := fmt.Scanln(&answer); err != nil || strings.ToLower(strings.TrimSpace(answer)) != "y" {
+	confirmed, confirmErr := commonterminal.PromptBoolean(
+		bufio.NewReader(os.Stdin), os.Stdout,
+		i18n.Translate(activeOutputLanguage, "cli.restore_prompt"),
+		i18n.Translate(activeOutputLanguage, "errors.invalid_format"), config.ParseBool,
+	)
+	if confirmErr != nil || !confirmed {
 		fmt.Fprintln(os.Stderr, i18n.Translate(activeOutputLanguage, "cli.restore_cancelled"))
 		return
+	}
+	restorePendingPath := filepath.Join(dirs.Cache, "restore.pending")
+	if err := beginRestorePending(restorePendingPath, backupFile); err != nil {
+		log.Printf("Restore: cannot start or resume pending restore: %v", err)
+		os.Exit(exIoErr)
 	}
 	if targetOperatorToken == "" {
 		var tokenErr error
@@ -8078,7 +8922,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	}
 
 	// Extract to a controlled temp directory — NEVER to the filesystem root.
-	tmpDir, err := paths.CreateProjectTempDir()
+	tmpDir, err := paths.CreateCacheTempDir(cfg.Cache.Dir)
 	if err != nil {
 		log.Printf("Restore: failed to create temp directory: %v", err)
 		os.Exit(exOsErr)
@@ -8117,16 +8961,46 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	extractedConfig := filepath.Join(tmpDir, filepath.Base(configDir))
 	extractedData := filepath.Join(tmpDir, filepath.Base(dataDir))
 	extractedDB, legacyDatabase := restoredDatabaseSource(tmpDir, dataDir)
+	appSecretsPath, pathErr := backupTempPath(tmpDir, "app_secrets.json")
+	if pathErr != nil {
+		log.Printf("Restore: resolve app_secrets.json: %v", pathErr)
+		cleanupTempDir()
+		os.Exit(exIoErr)
+	}
 	if err := validateRestoredBackupSecrets(extractedConfig, extractedDB, nil); err != nil {
 		log.Printf("Restore: %v", err)
 		cleanupTempDir()
 		os.Exit(exIoErr)
 	}
-	restoredConfig, loadErr := config.LoadConfigFromFile(filepath.Join(extractedConfig, "server.yml"))
+	if err := restoreExternalTLSFiles(extractedConfig, configDir); err != nil {
+		log.Printf("Restore: restore external TLS files: %v", err)
+		cleanupTempDir()
+		os.Exit(exIoErr)
+	}
+	restoredServerPath, pathErr := backupTempPath(extractedConfig, "server.yml")
+	if pathErr != nil {
+		log.Printf("Restore: resolve restored server.yml: %v", pathErr)
+		cleanupTempDir()
+		os.Exit(exIoErr)
+	}
+	restoredConfig, loadErr := config.LoadConfigFromFile(restoredServerPath)
 	if loadErr != nil {
 		log.Printf("Restore: load restored server.yml: %v", loadErr)
 		cleanupTempDir()
 		os.Exit(exIoErr)
+	}
+	if newBackupPassword != "" {
+		secretsPath, pathErr := backupTempPath(extractedConfig, "secrets.yml")
+		if pathErr != nil {
+			log.Printf("Restore: resolve extracted secrets.yml: %v", pathErr)
+			cleanupTempDir()
+			os.Exit(exIoErr)
+		}
+		if err := config.SetBackupEncryptionPasswordSecretFile(secretsPath, newBackupPassword, restoredConfig.Security.EncryptionKey); err != nil {
+			log.Printf("Restore: set scheduled-backup password: %v", err)
+			cleanupTempDir()
+			os.Exit(exIoErr)
+		}
 	}
 	remoteTarget := restoredConfig.Database.NormalizedDriver() != "sqlite"
 	keepRemoteKeyMaterial := false
@@ -8137,7 +9011,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			cleanupTempDir()
 			os.Exit(exIoErr)
 		}
-		mismatches, _, compareErr := remoteBackupKeyMaterialMismatches(liveRemoteDB, extractedConfig, filepath.Join(tmpDir, "app_secrets.json"))
+		mismatches, _, compareErr := remoteBackupKeyMaterialMismatches(liveRemoteDB, extractedConfig, appSecretsPath)
 		if compareErr != nil {
 			log.Printf("Restore: compare remote key material: %v", compareErr)
 			_ = liveRemoteDB.Close()
@@ -8166,6 +9040,27 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			os.Exit(exIoErr)
 		}
 	}
+	archiveDatabasePath, pathErr := backupTempPath(extractedDB, "server.db")
+	if pathErr != nil {
+		log.Printf("Restore: resolve archived database: %v", pathErr)
+		cleanupTempDir()
+		os.Exit(exIoErr)
+	}
+	if remoteTarget {
+		remoteDB, openErr := openMaintenanceDB(restoredConfig, dirs)
+		if openErr != nil {
+			log.Printf("Restore: open remote provider before file replacement: %v", openErr)
+			cleanupTempDir()
+			os.Exit(exIoErr)
+		}
+		providerErr := restoreRemoteBackupState(remoteDB, sourceDriver, archiveDatabasePath, appSecretsPath, keepRemoteKeyMaterial)
+		closeErr := remoteDB.Close()
+		if providerErr != nil || closeErr != nil {
+			log.Printf("Restore: remote provider preparation failed: %v", errors.Join(providerErr, closeErr))
+			cleanupTempDir()
+			os.Exit(exIoErr)
+		}
+	}
 
 	// Move extracted config dir to its canonical location. If the archive
 	// omitted ssl/ (created without --include-ssl per AI.md PART 21), copy
@@ -8176,14 +9071,8 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		extractedSSL := filepath.Join(extractedConfig, "ssl")
 		if _, sslErr := os.Stat(extractedSSL); sslErr == nil {
 			sslRestored = true
-		} else if existingSSL := filepath.Join(configDir, "ssl"); dirOrFileExists(existingSSL) {
-			if copyErr := restoreCopyDir(existingSSL, extractedSSL); copyErr != nil {
-				log.Printf("Restore: failed to preserve existing SSL certs: %v", copyErr)
-				cleanupTempDir()
-				os.Exit(exIoErr)
-			}
 		}
-		if err := restoreReplaceDir(extractedConfig, configDir); err != nil {
+		if err := restoreReplaceBackupDir(extractedConfig, configDir, filepath.Join(configDir, "ssl")); err != nil {
 			log.Printf("Restore: failed to restore config: %v", err)
 			cleanupTempDir()
 			os.Exit(exIoErr)
@@ -8199,23 +9088,15 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	// New archives carry the database in a fixed top-level "db" entry. Older
 	// archives nested server.db under data/db, so restore that one file through
 	// the live database target before replacing the rest of data/.
-	seedDatabasePath := ""
 	dbRestored := false
-	archiveDatabasePath := filepath.Join(extractedDB, "server.db")
 	if regularDatabaseFile(archiveDatabasePath) && remoteTarget && sourceDriver == "sqlite" {
-		seedDatabasePath = filepath.Join(tmpDir, "sqlite-seed.db")
-		if err := restoreCopyFile(archiveDatabasePath, seedDatabasePath, 0o600); err != nil {
-			log.Printf("Restore: stage SQLite database for remote seeding: %v", err)
-			cleanupTempDir()
-			os.Exit(exIoErr)
-		}
 		dbRestored = true
 	} else if regularDatabaseFile(archiveDatabasePath) && !remoteTarget {
 		var restoreErr error
 		if legacyDatabase {
-			restoreErr = restoreLegacyDatabaseFile(filepath.Join(extractedDB, "server.db"), dbDir)
+			restoreErr = restoreLegacyDatabaseFile(archiveDatabasePath, dbDir)
 		} else {
-			restoreErr = restoreDatabaseDir(extractedDB, dbDir)
+			restoreErr = restoreBackupDatabaseDir(extractedDB, dbDir)
 		}
 		if restoreErr != nil {
 			log.Printf("Restore: failed to restore database: %v", restoreErr)
@@ -8236,14 +9117,14 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 	dataRestored := false
 	if _, err := os.Stat(extractedData); err == nil {
 		if legacyDatabase {
-			legacyDatabaseFile := filepath.Join(extractedDB, "server.db")
+			legacyDatabaseFile := archiveDatabasePath
 			if err := os.Remove(legacyDatabaseFile); err != nil && !os.IsNotExist(err) {
 				log.Printf("Restore: failed to remove staged legacy database: %v", err)
 				cleanupTempDir()
 				os.Exit(exIoErr)
 			}
 		}
-		if err := restoreDataDirPreservingDatabase(extractedData, dataDir); err != nil {
+		if err := restoreBackupDataDirPreservingDatabase(extractedData, dataDir); err != nil {
 			log.Printf("Restore: failed to restore data: %v", err)
 			cleanupTempDir()
 			os.Exit(exIoErr)
@@ -8256,46 +9137,23 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		fmt.Println(i18n.Translate(activeOutputLanguage, "cli.restore_data_missing"))
 	}
 	if conn, openErr := openMaintenanceDB(restoredConfig, dirs); openErr == nil {
-		if remoteTarget {
-			if sourceDriver == "sqlite" && fileExists(seedDatabasePath) {
-				hasData, dataErr := remoteDatabaseHasData(conn)
-				if dataErr != nil {
-					log.Printf("Restore: inspect remote database before seeding: %v", dataErr)
-					_ = conn.Close()
-					os.Exit(exIoErr)
-				}
-				if !hasData && !keepRemoteKeyMaterial {
-					seedCtx, cancelSeed := context.WithTimeout(context.Background(), 30*time.Minute)
-					seedErr := conn.SeedFromSQLite(seedCtx, seedDatabasePath)
-					cancelSeed()
-					if seedErr != nil {
-						log.Printf("Restore: seed empty remote database from SQLite-source archive: %v", seedErr)
-						_ = conn.Close()
-						os.Exit(exIoErr)
-					}
-					log.Printf("Restore: seeded empty remote database from SQLite-source archive")
-				}
-			}
-		}
-		if secrets, secretErr := readBackupAppSecrets(filepath.Join(tmpDir, "app_secrets.json")); secretErr != nil {
-			log.Printf("Restore: read app_secrets.json: %v", secretErr)
-			_ = conn.Close()
-			os.Exit(exIoErr)
-		} else if remoteTarget && keepRemoteKeyMaterial {
-			log.Printf("Restore: kept live remote app_secrets after key material mismatch")
-		} else if remoteTarget {
-			imported, importErr := importBackupAppSecretsIfAbsent(conn, secrets)
-			if importErr != nil {
-				log.Printf("Restore: import app_secrets.json: %v", importErr)
+		if !remoteTarget {
+			secrets, secretErr := readBackupAppSecrets(appSecretsPath)
+			if secretErr != nil {
+				log.Printf("Restore: read app_secrets.json: %v", secretErr)
 				_ = conn.Close()
 				os.Exit(exIoErr)
-			} else if !imported {
-				log.Printf("Restore: kept existing remote app_secrets rows")
 			}
-		} else if secretErr = importBackupAppSecrets(conn, secrets); secretErr != nil {
-			log.Printf("Restore: import app_secrets.json: %v", secretErr)
-			_ = conn.Close()
-			os.Exit(exIoErr)
+			if secretErr = importBackupAppSecrets(conn, secrets); secretErr != nil {
+				log.Printf("Restore: import app_secrets.json: %v", secretErr)
+				_ = conn.Close()
+				os.Exit(exIoErr)
+			}
+		}
+		if generatedTargetOperatorToken {
+			if _, rotationErr := security.RotateSecretIfDueContext(context.Background(), conn, security.SecretCSRFTokenSecret, 0, time.Now()); rotationErr != nil {
+				log.Printf("WARN: CSRF secret rotation after server.token generation failed: %v", rotationErr)
+			}
 		}
 		if rec, recErr := pgp.ActiveRecord(conn); recErr == nil && rec != nil {
 			if published, stateErr := pgp.ReadKeyserversState(configDir, rec.Fingerprint); stateErr != nil {
@@ -8317,9 +9175,15 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		}
 		if closeErr := conn.Close(); closeErr != nil {
 			log.Printf("Restore: close restored database: %v", closeErr)
+			os.Exit(exIoErr)
 		}
 	} else {
 		log.Printf("Restore: open restored database: %v", openErr)
+		os.Exit(exIoErr)
+	}
+	if err := completeRestorePending(restorePendingPath); err != nil {
+		log.Printf("Restore: restore completed but pending marker cleanup failed: %v", err)
+		os.Exit(exIoErr)
 	}
 
 	// AI.md PART 21 requires a backup.restored audit event on every successful
@@ -8362,7 +9226,23 @@ func remoteDatabaseHasData(store *db.Store) (bool, error) {
 	if ownerCount > 0 {
 		return true, nil
 	}
-	for _, table := range []string{"rate_limits", "audit_log", "scheduler_history", "backups", "api_tokens", "pgp_keypairs", "ip_blocks", "security_reports", "captcha_challenges"} {
+	for _, table := range []string{
+		"server_state",
+		"rate_limits",
+		"audit_log",
+		"scheduler_tasks",
+		"scheduler_history",
+		"update_check_state",
+		"backups",
+		"api_tokens",
+		"token_view_nonces",
+		"pgp_keypairs",
+		"security_pgp_key_metadata",
+		"ip_blocks",
+		"security_reports",
+		"security_thanks",
+		"captcha_challenges",
+	} {
 		var count int
 		if err := store.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count); err != nil {
 			return false, fmt.Errorf("count %s: %w", table, err)
@@ -8427,7 +9307,10 @@ func remoteBackupKeyMaterialMismatches(store *db.Store, archiveConfigDir, archiv
 }
 
 func backupPGPFingerprint(configDir string) (string, error) {
-	path := filepath.Join(configDir, "security", "pgp.pub.asc")
+	path, err := backupTempPath(configDir, "security/pgp.pub.asc")
+	if err != nil {
+		return "", err
+	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return "", nil
@@ -8458,7 +9341,10 @@ func backupKeyMaterialMismatches(archiveSecret, liveSecret []byte, archiveFinger
 
 func preserveRemoteBackupKeyMaterial(liveConfigDir, extractedConfigDir string) error {
 	liveSecrets := filepath.Join(liveConfigDir, "secrets.yml")
-	extractedSecrets := filepath.Join(extractedConfigDir, "secrets.yml")
+	extractedSecrets, err := backupTempPath(extractedConfigDir, "secrets.yml")
+	if err != nil {
+		return err
+	}
 	if _, err := os.Stat(liveSecrets); err == nil {
 		if err := restoreCopyFile(liveSecrets, extractedSecrets, 0o600); err != nil {
 			return fmt.Errorf("preserve secrets.yml: %w", err)
@@ -8473,17 +9359,53 @@ func preserveRemoteBackupKeyMaterial(liveConfigDir, extractedConfigDir string) e
 
 	liveSecurity := filepath.Join(liveConfigDir, "security")
 	extractedSecurity := filepath.Join(extractedConfigDir, "security")
-	if _, err := os.Stat(liveSecurity); err == nil {
-		if err := os.RemoveAll(extractedSecurity); err != nil {
-			return fmt.Errorf("remove archived security directory: %w", err)
+	if err := os.MkdirAll(extractedSecurity, 0o700); err != nil {
+		return fmt.Errorf("create staged security directory: %w", err)
+	}
+	err = filepath.Walk(extractedSecurity, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		if err := restoreCopyDir(liveSecurity, extractedSecurity); err != nil {
+		if info.IsDir() {
+			return nil
+		}
+		if !info.Mode().IsRegular() || !strings.HasPrefix(info.Name(), "ipgaze-") {
+			return fmt.Errorf("staged security entry %q is not a prefixed regular file", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return fmt.Errorf("remove archived security file %s: %w", path, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("remove staged security files: %w", err)
+	}
+	if _, err := os.Stat(liveSecurity); err == nil {
+		if err := filepath.Walk(liveSecurity, func(source string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if info.IsDir() {
+				return nil
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("live security entry %s is not a regular file", source)
+			}
+			relative, err := filepath.Rel(liveSecurity, source)
+			if err != nil {
+				return err
+			}
+			logical := filepath.ToSlash(filepath.Join("security", relative))
+			target, err := backupTempPath(extractedConfigDir, logical)
+			if err != nil {
+				return err
+			}
+			return restoreCopyFile(source, target, info.Mode().Perm())
+		}); err != nil {
 			return fmt.Errorf("preserve live security directory: %w", err)
 		}
 	} else if os.IsNotExist(err) {
-		if err := os.RemoveAll(extractedSecurity); err != nil {
-			return fmt.Errorf("remove archived security directory: %w", err)
-		}
+		// Archived regular files were removed above; empty directories carry no key material.
 	} else {
 		return fmt.Errorf("inspect live security directory: %w", err)
 	}
@@ -8545,14 +9467,38 @@ func printBackupTestResult(check, status string, resultErr error) {
 var backupTestAfterDecryptChecks = []string{"Manifest", "Manifest checksums", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match"}
 
 // maintenanceBackupTest verifies a real archive without modifying live data.
-func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.Directories, archivePath string) error {
+func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.Directories, archivePath string, fallbackDirs ...string) error {
 	var err error
-	if archivePath == "" {
-		archivePath, err = newestFullBackup(dirs.Backup)
-		if err != nil {
-			return err
+	var archivePaths []string
+	if len(fallbackDirs) > 0 {
+		archivePaths, err = backupTestArchivePathsInDirs(dirs.Backup, fallbackDirs[0], archivePath)
+	} else {
+		archivePaths, err = backupTestArchivePaths(dirs.Backup, archivePath)
+	}
+	if err != nil {
+		return err
+	}
+	password := ""
+	for _, candidate := range archivePaths {
+		if strings.HasSuffix(candidate, ".enc") {
+			password, err = backupPasswordFromEnvOrPrompt("IPGAZE_BACKUP_PASSWORD", i18n.Translate(activeOutputLanguage, "cli.backup_password_prompt"))
+			if err != nil {
+				return err
+			}
+			break
 		}
 	}
+	var failures []error
+	for _, candidate := range archivePaths {
+		if err := maintenanceBackupTestArchive(configDir, cfg, dirs, candidate, password); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", filepath.Base(candidate), err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func maintenanceBackupTestArchive(configDir string, cfg *config.AppConfig, dirs paths.Directories, archivePath, password string) error {
+	var err error
 	info, statErr := os.Stat(archivePath)
 	if statErr != nil {
 		printBackupTestResult("Archive exists", "fail", statErr)
@@ -8565,16 +9511,12 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 		return err
 	}
 	printBackupTestResult("Archive size", "pass", nil)
-	password := ""
-	if strings.HasSuffix(archivePath, ".enc") {
-		password, err = promptBackupPassword(i18n.Translate(activeOutputLanguage, "cli.backup_password_prompt"))
-		if err != nil {
-			return err
-		}
-	}
-	liveLayout := backupArchiveLayout{configDir: configDir, dataDir: dirs.Data, dbDir: dirs.DB, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
+	liveLayout := backupArchiveLayout{configDir: configDir, dataDir: dirs.Data, dbDir: dirs.DB, cacheDir: cfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(cfg, dirs.DB), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 	failures := make([]error, 0, 4)
 	if verifyErr := verifyBackup(archivePath, password, liveLayout); verifyErr != nil {
+		if errors.Is(verifyErr, errBackupPasswordMismatch) {
+			verifyErr = fmt.Errorf("password_mismatch: %w", verifyErr)
+		}
 		printBackupTestResult("Archive integrity, manifest, checksum, and extraction", "fail", verifyErr)
 		failures = append(failures, verifyErr)
 	} else {
@@ -8586,6 +9528,9 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 	}
 	archive, err := decryptBackupPayload(archivePath, raw, password)
 	if err != nil {
+		if errors.Is(err, errBackupPasswordMismatch) {
+			err = fmt.Errorf("password_mismatch: %w", err)
+		}
 		reportBackupTestSkipped("archive decryption failed", backupTestAfterDecryptChecks...)
 		return fmt.Errorf("decrypt backup: %w", err)
 	}
@@ -8596,7 +9541,7 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 		return errors.Join(append(failures, err)...)
 	}
 	printBackupTestResult("Manifest", "pass", nil)
-	tmpDir, err := paths.CreateProjectTempDir()
+	tmpDir, err := paths.CreateCacheTempDir(cfg.Cache.Dir)
 	if err != nil {
 		reportBackupTestSkipped("temporary restore directory unavailable", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 		return fmt.Errorf("create temporary restore directory: %w", err)
@@ -8616,6 +9561,9 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 		}
 		baseArchive, err := decryptBackupPayload(baseName, baseRaw, password)
 		if err != nil {
+			if errors.Is(err, errBackupPasswordMismatch) {
+				err = fmt.Errorf("password_mismatch: %w", err)
+			}
 			printBackupTestResult("Incremental base decrypt", "fail", err)
 			reportBackupTestSkipped("incremental base decryption failed", "Incremental base extraction", "Archive extraction", "Restored database integrity", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 			return errors.Join(append(failures, err)...)
@@ -8633,17 +9581,30 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 		return errors.Join(append(failures, err)...)
 	}
 	printBackupTestResult("Archive extraction", "pass", nil)
-	restoredDirs := dirs
-	restoredDirs.DB = filepath.Join(tmpDir, "db")
-	restoredCfg := *cfg
-	restoredCfg.Database.Driver = "sqlite"
-	restoredDB, err := openMaintenanceDB(&restoredCfg, restoredDirs)
+	restoredDBDir, _ := restoredDatabaseSource(tmpDir, dirs.Data)
+	databaseRelativeDir, pathErr := filepath.Rel(tmpDir, restoredDBDir)
+	if pathErr != nil {
+		return fmt.Errorf("resolve restored database: %w", pathErr)
+	}
+	databaseLogicalPath := filepath.ToSlash(filepath.Join(databaseRelativeDir, "server.db"))
+	restoredDBPath, pathErr := backupTempPath(tmpDir, databaseLogicalPath)
+	if pathErr != nil {
+		return fmt.Errorf("resolve restored database: %w", pathErr)
+	}
+	if !regularDatabaseFile(restoredDBPath) {
+		restoredDBPath = ":memory:"
+	}
+	restoredDB, err := db.OpenSQLite(restoredDBPath)
 	if err != nil {
 		reportBackupTestSkipped("restored database could not be opened", "Installation secret", "Encrypted PGP private key", "PGP public key", "PGP fingerprint match")
 		return fmt.Errorf("open restored database: %w", err)
 	}
 	defer func() { _ = restoredDB.Close() }()
-	backupSecrets, err := readBackupAppSecrets(filepath.Join(tmpDir, "app_secrets.json"))
+	backupSecretsPath, pathErr := backupTempPath(tmpDir, "app_secrets.json")
+	if pathErr != nil {
+		return fmt.Errorf("resolve app_secrets.json: %w", pathErr)
+	}
+	backupSecrets, err := readBackupAppSecrets(backupSecretsPath)
 	if err != nil {
 		printBackupTestResult("Installation secret", "fail", err)
 		failures = append(failures, err)
@@ -8656,7 +9617,11 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 		return errors.Join(failures...)
 	}
 	restoredConfigDir := filepath.Join(tmpDir, filepath.Base(configDir))
-	publicArmor, publicErr := pgp.LoadPublic(restoredConfigDir)
+	publicPath, pathErr := backupTempPath(restoredConfigDir, "security/pgp.pub.asc")
+	if pathErr != nil {
+		return fmt.Errorf("resolve archived PGP public key: %w", pathErr)
+	}
+	publicArmor, publicErr := pgp.LoadPublicFile(publicPath)
 	if publicErr != nil {
 		printBackupTestResult("PGP public key", "fail", publicErr)
 		failures = append(failures, publicErr)
@@ -8672,7 +9637,11 @@ func maintenanceBackupTest(configDir string, cfg *config.AppConfig, dirs paths.D
 		return errors.Join(failures...)
 	}
 	printBackupTestResult("Installation secret", "pass", nil)
-	armor, privateErr := pgp.LoadPrivateArmor(restoredConfigDir, secret)
+	privatePath, pathErr := backupTempPath(restoredConfigDir, "security/pgp.priv.asc.enc")
+	if pathErr != nil {
+		return fmt.Errorf("resolve archived PGP private key: %w", pathErr)
+	}
+	armor, privateErr := pgp.LoadPrivateArmorFile(privatePath, secret)
 	if errors.Is(privateErr, os.ErrNotExist) {
 		printBackupTestResult("Encrypted PGP private key", "not_present", nil)
 		printBackupTestResult("PGP fingerprint match", "not_applicable", nil)
@@ -8722,10 +9691,44 @@ func dirOrFileExists(p string) bool {
 // lands successfully is the old copy deleted. If the move fails, the live copy
 // is rolled back so a partial restore never loses existing data (AI.md PART 21:
 // keep existing valid data if a restore does not complete).
-func restoreReplaceDir(src, dst string) error {
+func restoreReplaceDir(src, dst string) (retErr error) {
+	resolvedDst, err := paths.ResolveAppFile(dst)
+	if err != nil {
+		return fmt.Errorf("resolve restore destination: %w", err)
+	}
+	dst = resolvedDst
+	if err := recoverInterruptedRestoreDir(dst); err != nil {
+		return err
+	}
+	if err := syncRestoreTree(src); err != nil {
+		return fmt.Errorf("sync restore staging directory: %w", err)
+	}
 	oldDir := dst + ".restore-old"
-	// Clear any stale backup from a previous interrupted restore.
-	_ = os.RemoveAll(oldDir)
+	markerPath := dst + ".restore-in-progress"
+	if err := createRestoreMarker(markerPath); err != nil {
+		return err
+	}
+	markerPending := true
+	defer func() {
+		if markerPending {
+			if recoverErr := recoverInterruptedRestoreDir(dst); recoverErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("recover failed directory restore: %w", recoverErr))
+			}
+		}
+	}()
+	if _, err := os.Lstat(oldDir); err == nil {
+		if _, dstErr := os.Lstat(dst); os.IsNotExist(dstErr) {
+			if err := os.Rename(oldDir, dst); err != nil {
+				return fmt.Errorf("recover interrupted restore of %s: %w", dst, err)
+			}
+		} else if dstErr != nil {
+			return fmt.Errorf("inspect restore destination %s: %w", dst, dstErr)
+		} else if err := os.RemoveAll(oldDir); err != nil {
+			return fmt.Errorf("remove completed restore backup %s: %w", oldDir, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect restore backup %s: %w", oldDir, err)
+	}
 
 	haveOld := false
 	if _, err := os.Stat(dst); err == nil {
@@ -8733,23 +9736,189 @@ func restoreReplaceDir(src, dst string) error {
 			return fmt.Errorf("move existing %s aside: %w", dst, err)
 		}
 		haveOld = true
+		if err := syncRestoreParent(dst); err != nil {
+			return fmt.Errorf("sync restore backup rename: %w", err)
+		}
 	}
 
 	if err := restoreMoveDir(src, dst); err != nil {
 		// Roll back: put the live copy back where it was.
 		if haveOld {
-			_ = os.RemoveAll(dst)
+			if removeErr := os.RemoveAll(dst); removeErr != nil {
+				return errors.Join(err, fmt.Errorf("remove partial restore destination %s: %w", dst, removeErr))
+			}
 			if rbErr := os.Rename(oldDir, dst); rbErr != nil {
 				return fmt.Errorf("restore %s failed (%v) and rollback failed: %w", dst, err, rbErr)
 			}
 		}
 		return err
 	}
+	if err := syncRestoreTree(dst); err != nil {
+		return fmt.Errorf("sync installed restore directory: %w", err)
+	}
+	if err := syncRestoreParent(dst); err != nil {
+		return fmt.Errorf("sync installed restore rename: %w", err)
+	}
+	if err := os.Remove(markerPath); err != nil {
+		return fmt.Errorf("complete restore marker: %w", err)
+	}
+	markerPending = false
+	if err := syncRestoreParent(dst); err != nil {
+		return fmt.Errorf("sync completed restore directory: %w", err)
+	}
 
 	if haveOld {
-		_ = os.RemoveAll(oldDir)
+		if err := os.RemoveAll(oldDir); err != nil {
+			return fmt.Errorf("remove replaced restore backup %s: %w", oldDir, err)
+		}
 	}
 	return nil
+}
+
+func restoreReplaceBackupDir(src, dst string, fallbackSSL ...string) error {
+	stageDir, err := os.MkdirTemp(filepath.Dir(dst), ".ipgaze-restore-config-*")
+	if err != nil {
+		return fmt.Errorf("create config restore staging directory: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(stageDir); err != nil {
+			log.Printf("Restore: remove staged config directory: %v", err)
+		}
+	}()
+	if err := materializeBackupTree(src, stageDir); err != nil {
+		return fmt.Errorf("stage restored config directory: %w", err)
+	}
+	sslDir := filepath.Join(stageDir, "ssl")
+	if !dirOrFileExists(sslDir) && len(fallbackSSL) > 0 && dirOrFileExists(fallbackSSL[0]) {
+		if err := restoreCopyDir(fallbackSSL[0], sslDir); err != nil {
+			return fmt.Errorf("preserve existing SSL files: %w", err)
+		}
+	}
+	if err := syncRestoreTree(stageDir); err != nil {
+		return fmt.Errorf("sync staged config restore: %w", err)
+	}
+	return restoreReplaceDir(stageDir, dst)
+}
+
+func materializeBackupTree(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := dst
+		if rel != "." {
+			if info.IsDir() {
+				target = filepath.Join(dst, rel)
+			} else {
+				name := filepath.Base(rel)
+				if !info.Mode().IsRegular() || !strings.HasPrefix(name, "ipgaze-") {
+					return fmt.Errorf("staged backup entry %s is not a prefixed regular file", rel)
+				}
+				target = filepath.Join(dst, filepath.Dir(rel), strings.TrimPrefix(name, "ipgaze-"))
+			}
+		}
+		if info.IsDir() {
+			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("staged backup entry %s is not a regular file", rel)
+		}
+		if _, err := os.Lstat(target); err == nil {
+			return fmt.Errorf("staged backup entries collide at %s", target)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		return restoreCopyFile(path, target, info.Mode().Perm())
+	})
+}
+
+func recoverInterruptedRestoreDir(dst string) error {
+	resolvedDst, err := paths.ResolveAppFile(dst)
+	if err != nil {
+		return fmt.Errorf("resolve restore destination: %w", err)
+	}
+	oldDir := resolvedDst + ".restore-old"
+	markerPath := resolvedDst + ".restore-in-progress"
+	markerInfo, markerErr := os.Lstat(markerPath)
+	markerExists := markerErr == nil
+	if markerErr != nil && !os.IsNotExist(markerErr) {
+		return fmt.Errorf("inspect restore transaction marker: %w", markerErr)
+	}
+	if markerExists && (!markerInfo.Mode().IsRegular() || markerInfo.Mode().Perm()&0o077 != 0) {
+		return errors.New("restore transaction marker is not a private regular file")
+	}
+	oldInfo, err := os.Lstat(oldDir)
+	if os.IsNotExist(err) {
+		if markerExists {
+			if err := os.Remove(markerPath); err != nil {
+				return fmt.Errorf("remove interrupted restore marker: %w", err)
+			}
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect restore recovery directory: %w", err)
+	}
+	if oldInfo.Mode()&os.ModeSymlink != 0 || !oldInfo.IsDir() {
+		return errors.New("restore recovery path is not a real directory")
+	}
+	_, dstErr := os.Lstat(resolvedDst)
+	if os.IsNotExist(dstErr) {
+		if err := os.Rename(oldDir, resolvedDst); err != nil {
+			return fmt.Errorf("recover prior directory: %w", err)
+		}
+	} else if dstErr != nil {
+		return fmt.Errorf("inspect restore destination: %w", dstErr)
+	} else if markerExists {
+		if err := os.RemoveAll(resolvedDst); err != nil {
+			return fmt.Errorf("remove incomplete restore destination: %w", err)
+		}
+		if err := os.Rename(oldDir, resolvedDst); err != nil {
+			return fmt.Errorf("restore prior directory after interrupted install: %w", err)
+		}
+	} else if err := os.RemoveAll(oldDir); err != nil {
+		return fmt.Errorf("remove completed restore recovery directory: %w", err)
+	}
+	if markerExists {
+		if err := os.Remove(markerPath); err != nil {
+			return fmt.Errorf("remove interrupted restore marker: %w", err)
+		}
+	}
+	return syncRestoreParent(resolvedDst)
+}
+
+func createRestoreMarker(path string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create restore transaction marker: %w", err)
+	}
+	if _, err := file.Write([]byte("restore-in-progress\n")); err != nil {
+		return errors.Join(fmt.Errorf("write restore transaction marker: %w", err), file.Close())
+	}
+	if err := file.Sync(); err != nil {
+		return errors.Join(fmt.Errorf("sync restore transaction marker: %w", err), file.Close())
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close restore transaction marker: %w", err)
+	}
+	return syncRestoreParent(path)
+}
+
+func syncRestoreParent(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	return errors.Join(syncErr, closeErr)
 }
 
 func restoreDataDirPreservingDatabase(src, dst string) error {
@@ -8763,7 +9932,7 @@ func restoreDataDirPreservingDatabase(src, dst string) error {
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
 		databasePath = filepath.Join(databasePath, "server.db")
-		_, err = os.Lstat(databasePath)
+		info, err = os.Lstat(databasePath)
 		if os.IsNotExist(err) {
 			return restoreReplaceDir(src, dst)
 		}
@@ -8771,38 +9940,152 @@ func restoreDataDirPreservingDatabase(src, dst string) error {
 			return fmt.Errorf("inspect data database file: %w", err)
 		}
 	}
-	stageDir, err := os.MkdirTemp(filepath.Dir(dst), ".ipgaze-restore-db-*")
+	stageDir, err := os.MkdirTemp(filepath.Dir(dst), ".ipgaze-restore-data-*")
 	if err != nil {
-		return fmt.Errorf("create database restore staging directory: %w", err)
+		return fmt.Errorf("create data restore staging directory: %w", err)
 	}
-	keepStage := false
 	defer func() {
-		if !keepStage {
-			_ = os.RemoveAll(stageDir)
+		if err := os.RemoveAll(stageDir); err != nil {
+			log.Printf("Restore: remove staged data directory: %v", err)
 		}
 	}()
-	preserved := filepath.Join(stageDir, "database-path")
-	if err := os.Rename(databasePath, preserved); err != nil {
-		return fmt.Errorf("preserve existing data database path: %w", err)
+	if err := restoreCopyDir(src, stageDir); err != nil {
+		return fmt.Errorf("stage restored data directory: %w", err)
 	}
-	if err := restoreReplaceDir(src, dst); err != nil {
-		if restoreErr := os.Rename(preserved, databasePath); restoreErr != nil {
-			keepStage = true
-			return errors.Join(err, fmt.Errorf("restore preserved database path: %w (preserved at %s)", restoreErr, preserved))
+	relativeDatabasePath, err := filepath.Rel(dst, databasePath)
+	if err != nil || relativeDatabasePath == ".." || strings.HasPrefix(relativeDatabasePath, ".."+string(os.PathSeparator)) || filepath.IsAbs(relativeDatabasePath) {
+		return fmt.Errorf("database restore path is outside data directory")
+	}
+	stagedDatabasePath := filepath.Join(stageDir, relativeDatabasePath)
+	if err := os.RemoveAll(stagedDatabasePath); err != nil {
+		return fmt.Errorf("remove archived database path from staged data: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(stagedDatabasePath), 0o700); err != nil {
+		return fmt.Errorf("create staged database path parent: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(databasePath)
+		if err != nil {
+			return fmt.Errorf("read database symlink: %w", err)
 		}
+		if err := os.Symlink(target, stagedDatabasePath); err != nil {
+			return fmt.Errorf("stage database symlink: %w", err)
+		}
+	} else if info.Mode().IsRegular() {
+		if err := restoreCopyFile(databasePath, stagedDatabasePath, info.Mode().Perm()); err != nil {
+			return fmt.Errorf("stage existing database: %w", err)
+		}
+	} else {
+		return fmt.Errorf("existing database path is not a regular file or symlink")
+	}
+	if err := syncRestoreTree(stageDir); err != nil {
+		return fmt.Errorf("sync staged data restore: %w", err)
+	}
+	return restoreReplaceDir(stageDir, dst)
+}
+
+func restoreBackupDataDirPreservingDatabase(src, dst string) error {
+	databasePath := filepath.Join(dst, "db")
+	info, err := os.Lstat(databasePath)
+	if os.IsNotExist(err) {
+		return restoreReplaceBackupDir(src, dst)
+	}
+	if err != nil {
+		return fmt.Errorf("inspect data database path: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		databasePath = filepath.Join(databasePath, "server.db")
+		info, err = os.Lstat(databasePath)
+		if os.IsNotExist(err) {
+			return restoreReplaceBackupDir(src, dst)
+		}
+		if err != nil {
+			return fmt.Errorf("inspect data database file: %w", err)
+		}
+	}
+	stageDir, err := os.MkdirTemp(filepath.Dir(dst), ".ipgaze-restore-data-*")
+	if err != nil {
+		return fmt.Errorf("create data restore staging directory: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(stageDir); err != nil {
+			log.Printf("Restore: remove staged data directory: %v", err)
+		}
+	}()
+	if err := materializeBackupTree(src, stageDir); err != nil {
+		return fmt.Errorf("stage restored data directory: %w", err)
+	}
+	relativeDatabasePath, err := filepath.Rel(dst, databasePath)
+	if err != nil || relativeDatabasePath == ".." || strings.HasPrefix(relativeDatabasePath, ".."+string(os.PathSeparator)) || filepath.IsAbs(relativeDatabasePath) {
+		return errors.New("database restore path is outside data directory")
+	}
+	stagedDatabasePath := filepath.Join(stageDir, relativeDatabasePath)
+	if err := os.RemoveAll(stagedDatabasePath); err != nil {
+		return fmt.Errorf("remove archived database path from staged data: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(stagedDatabasePath), 0o700); err != nil {
+		return fmt.Errorf("create staged database path parent: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(databasePath)
+		if err != nil {
+			return fmt.Errorf("read database symlink: %w", err)
+		}
+		if err := os.Symlink(target, stagedDatabasePath); err != nil {
+			return fmt.Errorf("stage database symlink: %w", err)
+		}
+	} else if info.Mode().IsRegular() {
+		if err := restoreCopyFile(databasePath, stagedDatabasePath, info.Mode().Perm()); err != nil {
+			return fmt.Errorf("stage existing database: %w", err)
+		}
+	} else {
+		return errors.New("existing database path is not a regular file or symlink")
+	}
+	if err := syncRestoreTree(stageDir); err != nil {
+		return fmt.Errorf("sync staged data restore: %w", err)
+	}
+	return restoreReplaceDir(stageDir, dst)
+}
+
+func syncRestoreTree(root string) error {
+	var directories []string
+	if err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if info.IsDir() {
+			directories = append(directories, path)
+			return nil
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("staged restore entry %s is not a regular file", path)
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		syncErr := file.Sync()
+		closeErr := file.Close()
+		return errors.Join(syncErr, closeErr)
+	}); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
-		keepStage = true
-		return fmt.Errorf("create restored database path parent: %w (existing path preserved at %s)", err, preserved)
+	if runtime.GOOS == "windows" {
+		return nil
 	}
-	if err := os.RemoveAll(databasePath); err != nil {
-		keepStage = true
-		return fmt.Errorf("remove archived database path: %w (existing path preserved at %s)", err, preserved)
-	}
-	if err := os.Rename(preserved, databasePath); err != nil {
-		keepStage = true
-		return fmt.Errorf("restore preserved database path: %w (existing path preserved at %s)", err, preserved)
+	for i := len(directories) - 1; i >= 0; i-- {
+		dir, err := os.Open(directories[i])
+		if err != nil {
+			return err
+		}
+		syncErr := dir.Sync()
+		closeErr := dir.Close()
+		if err := errors.Join(syncErr, closeErr); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -8838,12 +10121,16 @@ func restoreCopyDir(src, dst string) error {
 }
 
 // restoreCopyFile copies a single file preserving its permission bits.
-func restoreCopyFile(src, dst string, mode os.FileMode) error {
+func restoreCopyFile(src, dst string, mode os.FileMode) (retErr error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = in.Close() }()
+	defer func() {
+		if err := in.Close(); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+	}()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -8851,9 +10138,16 @@ func restoreCopyFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = out.Close() }()
-	_, err = io.Copy(out, in)
-	return err
+	if _, err := io.Copy(out, in); err != nil {
+		return errors.Join(err, out.Close())
+	}
+	if err := out.Chmod(mode); err != nil {
+		return errors.Join(err, out.Close())
+	}
+	if err := out.Sync(); err != nil {
+		return errors.Join(err, out.Close())
+	}
+	return out.Close()
 }
 
 // randomPort generates a random port in the 64000-64999 range
@@ -8969,6 +10263,33 @@ func defaultServerPort(inContainer bool) string {
 	return randomAvailablePort()
 }
 
+func defaultServerPortForMode(inContainer, systemMode bool) string {
+	if inContainer && systemMode {
+		return "80"
+	}
+	return randomAvailablePort()
+}
+
+func validateUnprivilegedPortSelection(portSpec, goos string, systemMode bool) error {
+	if systemMode || goos == "windows" || strings.TrimSpace(portSpec) == "" {
+		return nil
+	}
+	httpPort, httpsPort := parsePortSpec(portSpec)
+	for _, candidate := range []string{httpPort, httpsPort} {
+		if candidate == "" {
+			continue
+		}
+		portNumber, err := strconv.Atoi(candidate)
+		if err != nil {
+			continue
+		}
+		if portNumber > 0 && portNumber < 1024 {
+			return fmt.Errorf("port %s requires elevated privileges; choose a port >= 1024", candidate)
+		}
+	}
+	return nil
+}
+
 func shouldDaemonizeManualStart(inContainer, managedService, daemonFlag, configDaemonize bool) bool {
 	if inContainer || managedService {
 		return false
@@ -8979,8 +10300,7 @@ func shouldDaemonizeManualStart(inContainer, managedService, daemonFlag, configD
 // operatorRecipients returns the address operator notifications are delivered
 // to. AI.md PART 17 routes every operator event to the `admin` contact role;
 // sending them to the no-reply From address delivered them nowhere. The
-// From address remains the last-resort fallback so a misconfigured admin
-// contact never silently drops a critical alert.
+// No sender or public contact address is used as a fallback recipient.
 func operatorRecipients(cfg *config.AppConfig) []string {
 	if cfg == nil {
 		return nil
@@ -9106,13 +10426,18 @@ func smtpConfigFromAppConfig(cfg *config.AppConfig) email.SMTPConfig {
 		TLS:      cfg.Notify.Email.SMTP.TLS,
 		From:     fromEmail,
 		FromName: fromName,
+		FQDN:     applicationFQDN(cfg),
 	}
 	return smtpCfg
 }
 
-func configuredEmailManager(cfg *config.AppConfig, configDir string) (*email.EmailManager, email.SMTPConfig) {
+func configuredEmailManager(cfg *config.AppConfig, configDir string, logManagers ...*applog.Manager) (*email.EmailManager, email.SMTPConfig) {
 	if cfg == nil {
 		return nil, email.SMTPConfig{}
+	}
+	var protocolLogs *applog.Manager
+	if len(logManagers) > 0 {
+		protocolLogs = logManagers[0]
 	}
 	smtpCfg := smtpConfigFromAppConfig(cfg)
 	if smtpCfg.From == "" {
@@ -9129,20 +10454,28 @@ func configuredEmailManager(cfg *config.AppConfig, configDir string) (*email.Ema
 				smtpCfg.Host = probe.Host
 				smtpCfg.Port = probe.Port
 				log.Printf("email: auto-detected SMTP at %s:%d", probe.Host, probe.Port)
+				protocolLogs.WriteSMTPDelivery(true, 0, "autodetect")
+			} else {
+				protocolLogs.WriteSMTPDelivery(false, 0, "autodetect")
 			}
 		}
 		if smtpCfg.Host != "" {
 			if connErr := email.TestConnection(smtpCfg); connErr == nil {
 				smtpCfg.Enabled = true
 				log.Printf("email.configured=true smtp=%s:%d", smtpCfg.Host, smtpCfg.Port)
+				protocolLogs.WriteSMTPDelivery(true, 0, "connection_test")
 			} else {
 				log.Printf("Warning: email.configured=false: SMTP test failed: %v", connErr)
+				protocolLogs.WriteSMTPDelivery(false, 0, "connection_test")
 			}
 		} else {
 			log.Println("Warning: email.configured=false: no SMTP server found")
 		}
 	}
 	emailMgr := email.NewEmailManager(smtpCfg, configDir)
+	if protocolLogs != nil {
+		emailMgr.SetDeliveryRecorder(protocolLogs.WriteSMTPDelivery)
+	}
 	emailMgr.SetTemplateGlobals(operatorEmailVars(cfg, nil))
 	return emailMgr, smtpCfg
 }
@@ -9187,6 +10520,34 @@ func sendOperatorEmail(cfg *config.AppConfig, emailMgr *email.EmailManager, temp
 		return false
 	}
 	return true
+}
+
+func sendAbuseDetectionEmail(cfg *config.AppConfig, send func(string, map[string]string) bool) bool {
+	if cfg == nil || send == nil {
+		return false
+	}
+	return send("security_alert", map[string]string{
+		"app_name": projectName,
+		"app_url":  cfg.Server.BaseURL,
+		"event":    "Abuse Detection",
+		"details":  "The application detected and acted on abusive request activity.",
+		"ip":       "",
+		"time":     time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func sendConfiguredIPBlockedEmail(cfg *config.AppConfig, clientIP string, send func(string, map[string]string) bool) bool {
+	if cfg == nil || !cfg.Notify.Email.Events.IPBlocked || clientIP == "" || send == nil {
+		return false
+	}
+	return send("security_alert", map[string]string{
+		"app_name": projectName,
+		"app_url":  cfg.Server.BaseURL,
+		"event":    "IP blocked",
+		"details":  "A configured IP block prevented a request.",
+		"ip":       clientIP,
+		"time":     time.Now().UTC().Format(time.RFC3339),
+	})
 }
 
 func formatOperatorEmailTimestamps(values map[string]string, lang string, zone *time.Location) map[string]string {
@@ -9237,7 +10598,7 @@ func reportManualWindowsUpdate(cfg *config.AppConfig, configDir, logsDir string,
 	}
 	var emailMgr *email.EmailManager
 	if installed != nil && cfg.Notify.Email.Events.UpdateInstalled || rollback != nil && cfg.Notify.Email.Events.UpdateFailed {
-		emailMgr, _ = configuredEmailManager(cfg, configDir)
+		emailMgr, _ = configuredEmailManager(cfg, configDir, logMgr)
 	}
 	if installed != nil {
 		reportInstalledUpdate(installed, cfg, emailMgr, logMgr)
@@ -9364,7 +10725,7 @@ func reportStartupUpdateRecoveryFailure(logDir, configDir, dataDir string, cfg *
 	} else {
 		defer logMgr.Close()
 	}
-	emailMgr, _ := configuredEmailManager(cfg, configDir)
+	emailMgr, _ := configuredEmailManager(cfg, configDir, logMgr)
 	rollback, rollbackErr := updater.TakeUpdateRollback(dataDir)
 	if rollbackErr == nil && rollback != nil {
 		reportUpdateRollback(rollback, cfg, emailMgr, logMgr)
@@ -9752,9 +11113,9 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 			updateErr = updater.DoUpdateWithServiceReporting(ctx, release, dataDir, Version, manager.Stop, manager.Start, func(rollback updater.UpdateRollback) error {
 				rollbackAuditAttempted = true
 				return reportWindowsUpdateRollbackAudit(logsDir, cfg, rollback)
-			})
+			}, cfg.Cache.Dir)
 		} else {
-			updateErr = updater.DoUpdate(ctx, release, dataDir, Version)
+			updateErr = updater.DoUpdate(ctx, release, dataDir, Version, cfg.Cache.Dir)
 		}
 		if updateErr != nil {
 			if windowsServiceUpdate {
@@ -9763,7 +11124,7 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 					log.Printf("Warning: could not read Windows update rollback result: %v", rollbackErr)
 				} else if rollback != nil && rollback.RollbackFailed {
 					if rollbackAuditAttempted {
-						notifyManualWindowsUpdateRollback(cfg, configDir, rollback)
+						notifyManualWindowsUpdateRollback(cfg, configDir, logsDir, rollback)
 					} else {
 						reportManualWindowsUpdate(cfg, configDir, logsDir, nil, rollback)
 					}
@@ -9825,11 +11186,18 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 	}
 }
 
-func notifyManualWindowsUpdateRollback(cfg *config.AppConfig, configDir string, rollback *updater.UpdateRollback) {
+func notifyManualWindowsUpdateRollback(cfg *config.AppConfig, configDir, logsDir string, rollback *updater.UpdateRollback) {
 	if cfg == nil || rollback == nil || !cfg.Notify.Email.Events.UpdateFailed {
 		return
 	}
-	emailMgr, _ := configuredEmailManager(cfg, configDir)
+	logMgr, err := applog.NewManager(logsDir, buildLogConfig(cfg))
+	if err != nil {
+		log.Printf("Warning: could not open SMTP protocol log for update rollback notification: %v", err)
+	}
+	if logMgr != nil {
+		defer logMgr.Close()
+	}
+	emailMgr, _ := configuredEmailManager(cfg, configDir, logMgr)
 	notifyUpdateRollback(rollback, cfg, emailMgr)
 }
 

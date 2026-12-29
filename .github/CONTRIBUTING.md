@@ -40,6 +40,11 @@ Every code change must:
 - Update `IDEA.md` when features or data models change
 - Keep `README.md` current with usage/installation changes
 
+## Translation Contributions
+
+See the [translation guide](../docs/translating.md) for locale files, key and
+placeholder rules, review steps, and language credits.
+
 ## Security Vulnerabilities
 
 **Do not open a public GitHub issue for security vulnerabilities.**

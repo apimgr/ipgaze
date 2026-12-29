@@ -202,6 +202,13 @@ func TestMetricsAuth_WrongTokenUnauthorized(t *testing.T) {
 	if w.Result().StatusCode != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", w.Result().StatusCode)
 	}
+	var response APIResponse
+	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+		t.Fatalf("decode wrong-token response: %v", err)
+	}
+	if response.Error != "TOKEN_INVALID" {
+		t.Errorf("wrong-token error = %q, want TOKEN_INVALID", response.Error)
+	}
 }
 
 func TestMetricsAuth_MissingHeaderUnauthorized(t *testing.T) {
@@ -213,6 +220,13 @@ func TestMetricsAuth_MissingHeaderUnauthorized(t *testing.T) {
 
 	if w.Result().StatusCode != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", w.Result().StatusCode)
+	}
+	var response APIResponse
+	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+		t.Fatalf("decode missing-header response: %v", err)
+	}
+	if response.Error != "UNAUTHORIZED" {
+		t.Errorf("missing-token error = %q, want UNAUTHORIZED", response.Error)
 	}
 }
 
@@ -256,10 +270,38 @@ func TestMetricsAuth_AllowUnauthenticatedBypass(t *testing.T) {
 	}
 }
 
+func TestMetricsServicesAllowUnauthenticatedWhenConfigured(t *testing.T) {
+	cfg := metricsTestConfig("ptok", "gtok", "ltok")
+	cfg.Auth.AllowUnauthenticated = true
+	router := newRecordingRouter()
+	RegisterMetricsRoutes(router, cfg, "v1", "ipgaze")
+	for _, path := range []string{"/server/metrics/prometheus", "/server/metrics/grafana", "/server/metrics/loki"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.RemoteAddr = "192.0.2.10:4000"
+		response := httptest.NewRecorder()
+		router.routes[path](response, request)
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s without a token returned %d, want 200 when unauthenticated access is enabled", path, response.Code)
+		}
+	}
+	cfg.Auth.AllowUnauthenticated = false
+	router = newRecordingRouter()
+	RegisterMetricsRoutes(router, cfg, "v1", "ipgaze")
+	for _, path := range []string{"/server/metrics/prometheus", "/server/metrics/grafana", "/server/metrics/loki"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		response := httptest.NewRecorder()
+		router.routes[path](response, request)
+		if response.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s without a token returned %d after restoring default auth, want 401", path, response.Code)
+		}
+	}
+}
+
 func TestGrafanaDashboardHandler_ImportableJSON(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/server/metrics/grafana", nil)
 	w := httptest.NewRecorder()
 	GrafanaDashboardHandler("ipgaze").ServeHTTP(w, req)
+	assertMetricsJSONFormatting(t, w.Body.String())
 
 	res := w.Result()
 	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
@@ -305,6 +347,7 @@ func TestLokiDeliveryStatusHandler_ReturnsSafeStatusShape(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/server/metrics/loki", nil)
 	w := httptest.NewRecorder()
 	LokiDeliveryStatusHandler().ServeHTTP(w, req)
+	assertMetricsJSONFormatting(t, w.Body.String())
 
 	var payload map[string]any
 	if err := json.NewDecoder(w.Result().Body).Decode(&payload); err != nil {
@@ -321,6 +364,17 @@ func TestLokiDeliveryStatusHandler_ReturnsSafeStatusShape(t *testing.T) {
 	}
 	if payload["enabled"] != false || payload["state"] != "disabled" || payload["queue_depth"] != float64(0) {
 		t.Errorf("disabled payload = %v", payload)
+	}
+}
+
+func assertMetricsJSONFormatting(t *testing.T, body string) {
+	t.Helper()
+	withoutFinalNewline := strings.TrimSuffix(body, "\n")
+	if withoutFinalNewline == body || strings.HasSuffix(withoutFinalNewline, "\n") {
+		t.Fatalf("JSON body must end with exactly one newline")
+	}
+	if !strings.Contains(body, "\n  ") {
+		t.Fatalf("JSON body is not indented with two spaces per level")
 	}
 }
 

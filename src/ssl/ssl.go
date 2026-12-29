@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -231,6 +232,16 @@ func (m *SSLManager) minTLSVersion() uint16 {
 // configured challenge type (http-01, tls-alpn-01, or dns-01) per AI.md PART 15,
 // and writes the resulting certificate to {config_dir}/ssl/letsencrypt/{fqdn}/.
 func (m *SSLManager) obtainLetsEncryptCert(domains []string) (certPath, keyPath string, err error) {
+	return m.obtainLetsEncryptCertContext(context.Background(), domains)
+}
+
+func (m *SSLManager) obtainLetsEncryptCertContext(ctx context.Context, domains []string) (certPath, keyPath string, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
 	if len(domains) == 0 {
 		return "", "", fmt.Errorf("no domains configured for Let's Encrypt")
 	}
@@ -277,7 +288,7 @@ func (m *SSLManager) obtainLetsEncryptCert(domains []string) (certPath, keyPath 
 	defer closeChallenge()
 
 	if user.registration == nil {
-		reg, regErr := client.Registration.Register(context.Background(), registration.RegisterOptions{TermsOfServiceAgreed: true})
+		reg, regErr := client.Registration.Register(ctx, registration.RegisterOptions{TermsOfServiceAgreed: true})
 		if regErr != nil {
 			return "", "", fmt.Errorf("acme registration: %w", regErr)
 		}
@@ -287,13 +298,16 @@ func (m *SSLManager) obtainLetsEncryptCert(domains []string) (certPath, keyPath 
 		}
 	}
 
-	certs, err := client.Certificate.Obtain(context.Background(), certificate.ObtainRequest{
+	certs, err := client.Certificate.Obtain(ctx, certificate.ObtainRequest{
 		Domains: domains,
 		Bundle:  true,
 		KeyType: certcrypto.EC256,
 	})
 	if err != nil {
 		return "", "", fmt.Errorf("obtain certificate: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
 	}
 	if ParseChallenge(m.config.LetsEncrypt.Challenge) == "dns-01" && m.config.OnDNSCertificateIssued != nil {
 		m.config.OnDNSCertificateIssued(time.Now().UTC().Format(time.RFC3339))
@@ -321,18 +335,21 @@ func (m *SSLManager) obtainLetsEncryptCert(domains []string) (certPath, keyPath 
 // written fullchain.pem/privkey.pem, and a crash mid-write never leaves a
 // truncated cert/key file live — only the old file or the new one, never a
 // half-written one.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+func writeFileAtomic(path string, data []byte, perm os.FileMode) (retErr error) {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
 	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
+	defer func() {
+		if err := os.Remove(tmpPath); err != nil && !os.IsNotExist(err) {
+			retErr = errors.Join(retErr, fmt.Errorf("remove temporary certificate file: %w", err))
+		}
+	}()
 
 	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
+		return errors.Join(err, tmp.Close())
 	}
 	if err := tmp.Close(); err != nil {
 		return err
@@ -488,12 +505,9 @@ func ReencryptDNSCredentialsEncrypted(encryptedB64 string, oldKey, newKey []byte
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-// ValidateDNSCredentials decrypts the configured DNS-01 credentials and attempts to
-// construct the lego DNS provider, catching malformed or missing fields without
-// performing any network calls. On success it invokes OnDNSCredentialsValidated
-// with the current time (RFC3339) so the caller can persist dns_credentials.validated_at.
-// Called on startup when DNS-01 is selected and before every certificate request,
-// per AI.md PART 15.
+// ValidateDNSCredentials constructs the lego DNS-01 provider to catch malformed
+// or missing fields without making network calls. Successful issuance records the
+// server-written timestamp through OnDNSCertificateIssued.
 func (m *SSLManager) ValidateDNSCredentials() error {
 	if _, err := m.dnsProvider(); err != nil {
 		return err
@@ -523,21 +537,23 @@ func (m *SSLManager) dnsProvider() (challenge.Provider, error) {
 		if err != nil {
 			return nil, err
 		}
-		if configuredPath := strings.TrimSpace(creds["DNSUPDATE_TSIG_FILE"]); configuredPath != "" {
-			resolvedPath, resolveErr := resolveRFC2136TSIGFile(m.config.CertPath, configuredPath)
-			if resolveErr != nil {
-				return nil, fmt.Errorf("invalid DNSUPDATE_TSIG_FILE")
-			}
-			creds["DNSUPDATE_TSIG_FILE"] = resolvedPath
-			creds["RFC2136_TSIG_FILE"] = resolvedPath
-		}
+		delete(creds, "DNSUPDATE_TSIG_FILE")
+		delete(creds, "RFC2136_TSIG_FILE")
 		if !rfc2136UsesTSIG(creds) {
 			rfc2136UnsignedWarning.Do(func() { log.Printf("rfc2136: unsigned update") })
 		}
 	}
 	dnsProviderEnvMu.Lock()
 	defer dnsProviderEnvMu.Unlock()
-	previous := make(map[string]envValue, len(creds))
+	previous := make(map[string]envValue, len(creds)+2)
+	for _, key := range []string{"DNSUPDATE_TSIG_FILE", "RFC2136_TSIG_FILE"} {
+		old, exists := os.LookupEnv(key)
+		previous[key] = envValue{value: old, exists: exists}
+		if err := os.Unsetenv(key); err != nil {
+			restoreDNSProviderEnv(previous)
+			return nil, fmt.Errorf("clear key-file path from dns provider environment")
+		}
+	}
 	for key, value := range creds {
 		old, exists := os.LookupEnv(key)
 		previous[key] = envValue{value: old, exists: exists}
@@ -547,7 +563,7 @@ func (m *SSLManager) dnsProvider() (challenge.Provider, error) {
 		}
 	}
 	defer restoreDNSProviderEnv(previous)
-	provider, err := dns.NewDNSChallengeProviderByName(name)
+	provider, err := dnsProviderConstructor(name)
 	if err != nil {
 		if name == "rfc2136" {
 			return nil, fmt.Errorf("dns provider %q: invalid or missing RFC 2136 configuration (check DNSUPDATE_NAMESERVER and TSIG variable names)", name)
@@ -581,39 +597,6 @@ func safeDNSProviderError(provider string, cause error, credentials map[string]s
 }
 
 var dnsCredentialVariablePattern = regexp.MustCompile(`(?i)(?:missing|invalid)[^A-Z0-9_]{0,64}([A-Z][A-Z0-9]*_[A-Z0-9_]+)`)
-
-func resolveRFC2136TSIGFile(sslDir, configuredPath string) (string, error) {
-	if strings.TrimSpace(sslDir) == "" || strings.TrimSpace(configuredPath) == "" || filepath.IsAbs(configuredPath) {
-		return "", fmt.Errorf("invalid TSIG file path")
-	}
-	cleanPath := filepath.Clean(configuredPath)
-	for _, part := range strings.Split(cleanPath, string(filepath.Separator)) {
-		if part == ".." {
-			return "", fmt.Errorf("invalid TSIG file path")
-		}
-	}
-	basePath, err := filepath.Abs(sslDir)
-	if err != nil {
-		return "", fmt.Errorf("invalid TSIG directory")
-	}
-	basePath, err = filepath.EvalSymlinks(basePath)
-	if err != nil {
-		return "", fmt.Errorf("invalid TSIG directory")
-	}
-	filePath, err := filepath.EvalSymlinks(filepath.Join(basePath, cleanPath))
-	if err != nil {
-		return "", fmt.Errorf("invalid TSIG file")
-	}
-	relative, err := filepath.Rel(basePath, filePath)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("invalid TSIG file path")
-	}
-	info, err := os.Stat(filePath)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", fmt.Errorf("invalid TSIG file")
-	}
-	return filePath, nil
-}
 
 // normalizeRFC2136Credentials accepts both the current DNSUPDATE_ names and
 // the legacy RFC2136_ names. Both spellings are installed because lego releases
@@ -688,11 +671,9 @@ func safeRFC2136Error(err error) error {
 
 var dnsProviderEnvMu sync.Mutex
 var rfc2136UnsignedWarning sync.Once
+var dnsProviderConstructor = dns.NewDNSChallengeProviderByName
 
 func rfc2136UsesTSIG(credentials map[string]string) bool {
-	if credentials["DNSUPDATE_TSIG_FILE"] != "" {
-		return true
-	}
 	if credentials["DNSUPDATE_TSIG_KEY"] != "" && credentials["DNSUPDATE_TSIG_SECRET"] != "" {
 		return true
 	}
@@ -1105,6 +1086,18 @@ func (m *SSLManager) CertExpiry(domains []string) (fqdn string, notAfter time.Ti
 // RenewIfExpiring checks certificate expiry and renews if within daysBeforeExpiry days.
 // It is a no-op if no certificate has been provisioned yet.
 func (m *SSLManager) RenewIfExpiring(domains []string, daysBeforeExpiry int) error {
+	return m.RenewIfExpiringContext(context.Background(), domains, daysBeforeExpiry)
+}
+
+// RenewIfExpiringContext checks expiry and renews app-managed certificates
+// while honoring the scheduled run's cancellation context.
+func (m *SSLManager) RenewIfExpiringContext(ctx context.Context, domains []string, daysBeforeExpiry int) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	certPath, _ := m.findCertByPriority(domains)
 	if certPath == "" {
 		return nil
@@ -1140,9 +1133,19 @@ func (m *SSLManager) RenewIfExpiring(domains []string, daysBeforeExpiry int) err
 	// disk and short-circuits to reloading it, so it would never re-obtain
 	// while the old cert is present. Call obtainLetsEncryptCert directly to
 	// overwrite the app-managed cert in place with a freshly issued one.
-	m.mu.Lock()
+	for !m.mu.TryLock() {
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 	defer m.mu.Unlock()
-	if _, _, err := m.obtainLetsEncryptCert(domains); err != nil {
+	renewCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if _, _, err := m.obtainLetsEncryptCertContext(renewCtx, domains); err != nil {
 		return fmt.Errorf("renew app-managed certificate for %v: %w", domains, err)
 	}
 	return nil
@@ -1151,7 +1154,27 @@ func (m *SSLManager) RenewIfExpiring(domains []string, daysBeforeExpiry int) err
 // IssueCertificate requests a managed certificate for an updated domain set.
 // It is used after a live domains configuration change, not for external certs.
 func (m *SSLManager) IssueCertificate(previousDomains, domains []string) error {
-	m.mu.Lock()
+	return m.IssueCertificateContext(context.Background(), previousDomains, domains)
+}
+
+// IssueCertificateContext requests a managed certificate while honoring the
+// caller's cancellation context.
+func (m *SSLManager) IssueCertificateContext(ctx context.Context, previousDomains, domains []string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for !m.mu.TryLock() {
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 	defer m.mu.Unlock()
 	if !m.config.Enabled || !m.config.LetsEncrypt.Enabled || m.config.CertFile != "" || len(domains) == 0 {
 		return nil
@@ -1161,7 +1184,9 @@ func (m *SSLManager) IssueCertificate(previousDomains, domains []string) error {
 	if previousCert == "" || !strings.HasPrefix(previousCert, managedPrefix) {
 		return nil
 	}
-	if _, _, err := m.obtainLetsEncryptCert(domains); err != nil {
+	issueCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if _, _, err := m.obtainLetsEncryptCertContext(issueCtx, domains); err != nil {
 		return fmt.Errorf("issue managed certificate for %v: %w", domains, err)
 	}
 	return nil

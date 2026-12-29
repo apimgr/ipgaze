@@ -47,6 +47,17 @@ func TestFormatTimeUsesServerZoneAndTorUTC(t *testing.T) {
 	}
 }
 
+func TestFormatTimeUsesZoneResolvedOnceForRequest(t *testing.T) {
+	t.Setenv("TZ", "America/New_York")
+	request := httptest.NewRequest("GET", "http://example.test/", nil)
+	request = request.WithContext(i18n.WithRequestTimeZone(request.Context(), request))
+	t.Setenv("TZ", "UTC")
+	value := time.Date(2024, time.December, 31, 23, 0, 0, 0, time.UTC)
+	if got, want := i18n.FormatTime(request, value, "en"), "December 31, 2024 at 18:00:00 EST"; got != want {
+		t.Errorf("request timestamp = %q, want zone resolved before formatting %q", got, want)
+	}
+}
+
 func TestFormatTimeLocalizesArabicDigitsAndDayPeriod(t *testing.T) {
 	zone := time.UTC
 	value := time.Date(2024, time.January, 2, 15, 4, 5, 0, zone)

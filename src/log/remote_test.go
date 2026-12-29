@@ -2,9 +2,11 @@ package log
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -76,7 +78,7 @@ func TestRemoteLokiDeliveryRedactsAndReportsStatus(t *testing.T) {
 func TestRemoteLokiStatusUsesContractStates(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
-	sink := newRemoteSink("loki", 2, 1, time.Hour, func([]remoteLogEvent) error {
+	sink := newRemoteSink("loki", 2, 1, time.Hour, func(context.Context, []remoteLogEvent) error {
 		close(started)
 		<-release
 		return remoteHTTPError{status: http.StatusBadRequest}
@@ -108,6 +110,43 @@ func TestRemoteLokiStatusUsesContractStates(t *testing.T) {
 			t.Fatalf("failure status did not settle: %+v", status)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestRemotePostRetryPolicyRejectsResponsesAfterDelivery(t *testing.T) {
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		if isRetryableRemoteError(remoteHTTPError{status: status}) {
+			t.Errorf("status %d was retryable after the POST reached the receiver", status)
+		}
+	}
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusNotImplemented, http.StatusNotFound} {
+		if isRetryableRemoteError(remoteHTTPError{status: status}) {
+			t.Errorf("status %d was retryable", status)
+		}
+	}
+	if !isRetryableRemoteError(remoteNetworkError{err: errors.New("connection refused")}) {
+		t.Error("network failure before request write was not retryable")
+	}
+	if isRetryableRemoteError(remoteNetworkError{err: errors.New("connection reset"), requestWritten: true}) {
+		t.Error("network failure after request write was retried")
+	}
+}
+
+func TestRemoteRetryWaitHonorsContextDeadline(t *testing.T) {
+	sink := &remoteSink{
+		deliver: func(context.Context, []remoteLogEvent) error {
+			return remoteNetworkError{err: errors.New("connection refused")}
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	err := sink.deliverWithRetry(ctx, []remoteLogEvent{{line: "test"}})
+	if err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("deliverWithRetry() error = %v, want last delivery error", err)
+	}
+	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
+		t.Fatalf("retry waited past context deadline: %s", elapsed)
 	}
 }
 

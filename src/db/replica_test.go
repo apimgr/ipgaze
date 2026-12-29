@@ -195,6 +195,41 @@ func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 	}
 }
 
+func TestDatabaseReplicaMetadataQueriesHonorCanceledContexts(t *testing.T) {
+	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = primary.Close() })
+	if err := EnsureSchema(primary); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := newDatabaseReplica(primary, config.DefaultDatabaseCacheConfig(), t.TempDir(), config.DefaultDatabasePoolConfig(), replicaTestEncryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary.replica = replica
+	t.Cleanup(replica.close)
+	syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := replica.sync(syncCtx); err != nil {
+		syncCancel()
+		t.Fatalf("sync initial snapshot: %v", err)
+	}
+	syncCancel()
+	if !replica.hasSnapshot() || !replica.hasFreshSnapshot() || !replica.useCache(`SELECT id FROM owners`) {
+		t.Fatal("synced replica was not available for the metadata query checks")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if replica.hasSnapshotContext(ctx) || replica.hasFreshSnapshotContext(ctx) || replica.useCacheContext(ctx, `SELECT id FROM owners`) {
+		t.Fatal("canceled context was ignored by replica metadata queries")
+	}
+	if err := primary.RotateMirrorEncryptionKeyContext(ctx, []byte("abcdefghijklmnopqrstuvwxyz123456")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RotateMirrorEncryptionKeyContext() error = %v, want context.Canceled", err)
+	}
+}
+
 func TestDatabaseReplicaEncryptsAppSecretsAndReplaysOfflineChanges(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
 	if err != nil {

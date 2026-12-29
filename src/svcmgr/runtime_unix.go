@@ -16,11 +16,14 @@ func IsRunningAsService() bool {
 	if paths.IsRunningInContainer() || os.Getenv("_DAEMON_CHILD") != "" {
 		return false
 	}
-	if os.Getenv("INVOCATION_ID") != "" || os.Getenv("NOTIFY_SOCKET") != "" ||
-		os.Getenv("SVDIR") != "" || os.Getenv("S6_LOGGING") != "" {
+	if hasServiceManagerEnvironment(os.Getenv("INVOCATION_ID"), os.Getenv("SVDIR"), os.Getenv("S6_LOGGING")) {
 		return true
 	}
 	return os.Getppid() == 1
+}
+
+func hasServiceManagerEnvironment(invocationID, serviceDir, s6Logging string) bool {
+	return invocationID != "" || serviceDir != "" || s6Logging != ""
 }
 
 func prepareServiceDirectories(paths.Directories, string) error { return nil }

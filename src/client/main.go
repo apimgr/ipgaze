@@ -234,7 +234,7 @@ func main() {
 	}
 	lang = getLanguage(langFlag)
 	if showVersion.Bool() {
-		printVersionHeader(binaryName)
+		printVersionHeader(binaryName, lang)
 		serverURL := resolveVersionServerURL(context.Background(), serverURL, configFlag, lang)
 		printVersionServerDetails(serverURL, lang)
 		return
@@ -294,7 +294,7 @@ func main() {
 	out.SetPager(cfg.OutputPager())
 	emojiPreference, emojiErr := resolveOutputEmoji(cfg)
 	if emojiErr != nil {
-		fmt.Fprintln(os.Stderr, "Warning: invalid IPGAZE_OUTPUT_EMOJI; using cli.yml preference")
+		fmt.Fprintln(os.Stderr, tr(&lang, "client.warn_invalid_output_emoji"))
 	}
 	var colorPreference *bool
 	if colorFlag != "auto" {
@@ -358,7 +358,7 @@ func main() {
 			os.Exit(exitCodeForError(resolveErr))
 		}
 		if err := setup.RunSetupWizardFor(cfg, configPath, lang); err != nil {
-			fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "gui.err_setup", "error", err.Error()))
+			fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "gui.err_setup", "error", setup.LocalizedErrorMessage(lang, err)))
 			fmt.Fprintf(os.Stderr, "%s\n", resolveErr)
 			os.Exit(exitConfig)
 		}
@@ -382,6 +382,7 @@ func main() {
 	// Build API client.
 	userAgent := commonversion.UserAgent()
 	client := api.NewAPIClient(serverURL, token, userAgent, lang)
+	client.SetRetryPolicy(cfg.Server.Retry, cfg.RetryDelay())
 	client.SetTimeout(resolveTimeout(cfg))
 	client.ConfigureCache(cfg.CacheEnabled(), paths.CacheDir(), cfg.CacheTTLDuration(), cfg.CacheMaxSizeBytes())
 	ctx := context.Background()
@@ -484,6 +485,7 @@ func printUsage(w *os.File, binaryName, lang string) error {
 	}
 	write("%s\n\n", trf(lang, "client.usage_line", "binary", binaryName))
 	write("%s\n\n", trf(lang, "client.description"))
+	write("%s\n\n", trf(lang, "client.screen_reader_help"))
 	write("%s\n", trf(lang, "client.options_header"))
 
 	options := [][2]string{
@@ -553,21 +555,21 @@ func resolveVersionServerURL(ctx context.Context, flagURL, configFlag, lang stri
 	return serverURL
 }
 
-func printVersionHeader(binaryName string) {
+func printVersionHeader(binaryName, lang string) {
 	shortCommit := strings.TrimSpace(CommitID)
 	if len(shortCommit) > 7 {
 		shortCommit = shortCommit[:7]
 	}
 	fmt.Printf("%s %s (%s)\n", binaryName, Version, shortCommit)
-	fmt.Printf("Built: %s\n", BuildDate)
-	fmt.Printf("Go: %s\n", runtime.Version())
-	fmt.Printf("OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Println(trf(lang, "version.built", "build_date", BuildDate))
+	fmt.Println(trf(lang, "version.go", "go_version", runtime.Version()))
+	fmt.Println(trf(lang, "version.os_arch", "goos", runtime.GOOS, "goarch", runtime.GOARCH))
 }
 
 // printVersion writes the PART 32 server-format version block and optional
 // server details.
 func printVersion(binaryName, serverURL, lang string) {
-	printVersionHeader(binaryName)
+	printVersionHeader(binaryName, lang)
 	printVersionServerDetails(serverURL, lang)
 }
 
@@ -593,8 +595,8 @@ func printVersionServerDetails(serverURL, lang string) {
 	printVersionCompatibilityWarning(lang, Version, info.Version)
 	fmt.Println()
 	fmt.Printf("%s:\n", trf(lang, "client.version_build_info_label"))
-	fmt.Printf("  Go: %s\n", runtime.Version())
-	fmt.Printf("  OS/Arch: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Printf("  %s\n", trf(lang, "version.go", "go_version", runtime.Version()))
+	fmt.Printf("  %s\n", trf(lang, "version.os_arch", "goos", runtime.GOOS, "goarch", runtime.GOARCH))
 }
 
 func printVersionCompatibilityWarning(lang, clientVersion, serverVersion string) {

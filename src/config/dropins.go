@@ -19,10 +19,9 @@ import (
 )
 
 type configSource struct {
-	path         string
-	node         *yaml.Node
-	ignored      bool
-	invalidValue bool
+	path    string
+	node    *yaml.Node
+	ignored bool
 }
 
 type configSourceValue struct {
@@ -188,7 +187,6 @@ func readConfigSourceModeWithOverrides(path string, migrateLegacy, preserveDNSAl
 		moveLegacyNode(doc.Content[0], "server.security.encryption_key", "security.encryption_key")
 		moveLegacyNode(doc.Content[0], "server.security.encryption_key_version", "security.encryption_key_version")
 	}
-	invalidValue := configYAMLHasInvalidValueWithOverrides(doc.Content[0], "", overrides)
 	if err := sanitizeConfigYAMLNodeWithOverrides(doc.Content[0], "", path, overrides); err != nil {
 		return configSource{}, invalidConfigSourceError{err: err}
 	}
@@ -199,7 +197,7 @@ func readConfigSourceModeWithOverrides(path string, migrateLegacy, preserveDNSAl
 		return configSource{}, invalidConfigSourceError{err: fmt.Errorf("%s:%d: configuration root must be a mapping", path, doc.Content[0].Line)}
 	}
 	warnUnknownConfigYAMLKeys(doc.Content[0], path)
-	return configSource{path: path, node: &doc, invalidValue: invalidValue}, nil
+	return configSource{path: path, node: &doc}, nil
 }
 
 func preserveConfigSourceLines(original, migrated *yaml.Node, prefix, source string) {
@@ -276,41 +274,6 @@ func collectOriginalConfigSourceLines(original, migrated *yaml.Node, prefix, sou
 			collectOriginalConfigSourceLines(originalValue, value, path, source, locations)
 		}
 	}
-}
-
-func configYAMLHasInvalidValueWithOverrides(node *yaml.Node, prefix string, overrides map[string]struct{}) bool {
-	if node.Kind == yaml.MappingNode {
-		seen := make(map[string]struct{}, len(node.Content)/2)
-		for index := 0; index+1 < len(node.Content); index += 2 {
-			key, value := node.Content[index], node.Content[index+1]
-			path := key.Value
-			if prefix != "" {
-				path = prefix + "." + key.Value
-			}
-			if _, shadowed := overrides[path]; shadowed {
-				continue
-			}
-			if key.Kind == yaml.ScalarNode {
-				if _, exists := seen[key.Value]; exists {
-					return true
-				}
-				seen[key.Value] = struct{}{}
-			}
-			if configYAMLHasInvalidValueWithOverrides(value, path, overrides) {
-				return true
-			}
-		}
-		return false
-	}
-	if node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
-		return true
-	}
-	for _, child := range node.Content {
-		if configYAMLHasInvalidValueWithOverrides(child, prefix, overrides) {
-			return true
-		}
-	}
-	return false
 }
 
 func readConfigDropIn(path string) (configSource, error) {
@@ -904,6 +867,23 @@ func secureConfigPermissions(path string) error {
 		return fmt.Errorf("%s: inspect secrets file: %w", secretPath, err)
 	}
 	return nil
+}
+
+// PrepareConfigForRead secures the config file, drop-in files and secrets file
+// before startup performs an early read of directory or listener settings.
+func PrepareConfigForRead(path string) error {
+	return secureConfigPermissions(path)
+}
+
+// SecureExistingConfigForRead secures an existing config tree without creating
+// the config directory, for commands that must exit without startup side effects.
+func SecureExistingConfigForRead(path string) error {
+	if _, err := os.Lstat(filepath.Dir(path)); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect configuration directory: %w", err)
+	}
+	return secureConfigPermissions(path)
 }
 
 func cloneYAMLNode(node *yaml.Node) *yaml.Node {
@@ -1561,6 +1541,7 @@ func parseMergedConfigWithOverridesAndBackupDefault(path string, data []byte, ov
 	var mergedDoc yaml.Node
 	if err := yaml.Unmarshal(merged, &mergedDoc); err == nil && len(mergedDoc.Content) > 0 {
 		resolveDatabaseDriverFromURL(cfg, mergedDoc.Content[0])
+		normalizeLoadedLibSQLURL(cfg)
 		if err := resolveCacheTypeFromURL(cfg, mergedDoc.Content[0]); err != nil {
 			return nil, err
 		}

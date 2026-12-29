@@ -9,7 +9,9 @@ package e2e
 import (
 	"context"
 	_ "embed"
+	"crypto/sha256"
 	"encoding/json"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/rand"
@@ -39,6 +41,9 @@ import (
 // (curl, wget, Go's default client), so every Tier 1 request that expects
 // HTML must present a browser UA.
 const e2eOperatorToken = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+const e2ePrometheusToken = "prom_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+const e2eGrafanaToken = "graf_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+const e2eLokiToken = "loki_0123456789ABCDEFGHIJKLMNOPQRSTUV"
 
 const browserUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
@@ -201,7 +206,19 @@ func suiteTempRoot() (string, error) {
 		}
 		return explicit, nil
 	}
-	parent := filepath.Join(os.TempDir(), "apimgr")
+	projectTempRoot := os.Getenv("PROJECT_TMP_DIR")
+	if projectTempRoot == "" {
+		base := os.Getenv("TMPDIR")
+		if base == "" {
+		home, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("resolve home directory for E2E temp root: %w", err)
+			}
+			base = filepath.Join(home, ".local", "tmp")
+		}
+		projectTempRoot = filepath.Join(base, "apimgr", "ipgaze")
+	}
+	parent := filepath.Join(projectTempRoot, "runs")
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return "", err
 	}
@@ -248,6 +265,9 @@ func startServer(binary, root string, port int, outboundStubURL string) (func(),
 	}
 	e2eDataDir = dirs["data"]
 	if err := seedE2ESecurityData(dirs["data"]); err != nil {
+		return nil, err
+	}
+	if err := seedE2ECLIBinary(dirs["data"]); err != nil {
 		return nil, err
 	}
 	if err := writeE2EServerConfig(dirs["config"]); err != nil {
@@ -306,6 +326,28 @@ func startServer(binary, root string, port int, outboundStubURL string) (func(),
 		return nil, fmt.Errorf("%w (server log: %s)", err, logPath)
 	}
 	return stop, nil
+}
+
+func seedE2ECLIBinary(dataDir string) error {
+	const filename = "ipgaze-cli-linux-amd64"
+	const version = "1.2.3"
+	directory := filepath.Join(dataDir, "cli")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return fmt.Errorf("create E2E CLI fixture directory: %w", err)
+	}
+	binary := []byte("deterministic E2E CLI fixture")
+	if err := os.WriteFile(filepath.Join(directory, filename), binary, 0o600); err != nil {
+		return fmt.Errorf("write E2E CLI fixture: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "version.txt"), []byte(version+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write E2E CLI fixture version: %w", err)
+	}
+	digest := sha256.Sum256(binary)
+	checksum := hex.EncodeToString(digest[:]) + "  " + filename + "\n"
+	if err := os.WriteFile(filepath.Join(directory, "sha256.txt"), []byte(checksum), 0o600); err != nil {
+		return fmt.Errorf("write E2E CLI fixture checksum: %w", err)
+	}
+	return nil
 }
 
 func seedSecurityReportStatusRoute() (route string, err error) {
@@ -395,7 +437,7 @@ func writeE2EServerConfig(configDir string) error {
 	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		return fmt.Errorf("create E2E config drop-in directory: %w", err)
 	}
-	content := []byte(fmt.Sprintf("server:\n  token: %s\n  debug:\n    runtime_endpoints: true\n  healthz:\n    root:\n      enabled: true\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    write:\n      requests: 10000\n      window: 60\n    health:\n      requests: 10000\n      window: 60\n    strict:\n      requests: 10000\n      window: 60\n    auth_failures:\n      requests: 10000\n      window: 60\n      prefix_requests: 10000\n      global_requests: 10000\n    global_burst: 20000\n", e2eOperatorToken))
+	content := []byte(fmt.Sprintf("server:\n  token: %s\n  debug:\n    runtime_endpoints: true\n  healthz:\n    root:\n      enabled: true\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    write:\n      requests: 10000\n      window: 60\n    health:\n      requests: 10000\n      window: 60\n    strict:\n      requests: 10000\n      window: 60\n    auth_failures:\n      requests: 10000\n      window: 60\n      prefix_requests: 10000\n      global_requests: 10000\n    global_burst: 20000\nmetrics:\n  enabled: true\n  prometheus:\n    token: %s\n  grafana:\n    token: %s\n  loki:\n    token:\n      pull: %s\n", e2eOperatorToken, e2ePrometheusToken, e2eGrafanaToken, e2eLokiToken))
 	if err := os.WriteFile(filepath.Join(dropInDir, "e2e.yml"), content, 0o600); err != nil {
 		return fmt.Errorf("write E2E server config: %w", err)
 	}

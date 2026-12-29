@@ -2,28 +2,45 @@ schema {
   query: Query
 }
 
+"""API response type Autodiscover."""
 type Autodiscover {
+"""Field api in this API response."""
   api: AutodiscoverApi!
+"""Field cliMinVersion in this API response."""
   cliMinVersion: String
+"""Field cliVersions in this API response."""
   cliVersions: [AutodiscoverCliVersionsEntry]!
+"""Field i2p in this API response."""
   i2p: String
+"""Field name in this API response."""
   name: String!
+"""Field onion in this API response."""
   onion: String
+"""Field urls in this API response."""
   urls: [String]!
+"""Field version in this API response."""
   version: String!
 }
 
+"""API response type AutodiscoverApi."""
 type AutodiscoverApi {
+"""Field currentVersion in this API response."""
   currentVersion: String
 }
 
+"""API response type AutodiscoverCliVersionsEntry."""
 type AutodiscoverCliVersionsEntry {
+"""Field key in this API response."""
   key: String!
+"""Field value in this API response."""
   value: AutodiscoverCliVersionsValue
 }
 
+"""API response type AutodiscoverCliVersionsValue."""
 type AutodiscoverCliVersionsValue {
+"""Field sha256 in this API response."""
   sha256: String
+"""Field version in this API response."""
   version: String
 }
 
@@ -35,14 +52,15 @@ type BuildInfo {
   date: String
 }
 
+"""API response type CacheInfo."""
 type CacheInfo {
-"""Whether in-process rate-limit counters are active"""
+"""Field fallback in this API response."""
   fallback: Boolean
 }
 
 """Optional feature availability"""
 type FeaturesInfo {
-"""Rate-limit counter backend status"""
+"""Cache status and local fallback availability"""
   cache: CacheInfo
 """Whether GeoIP databases are loaded"""
   geoip: String
@@ -52,12 +70,13 @@ type FeaturesInfo {
   tor: TorInfo
 }
 
+"""API response type HealthCheckEntry."""
 type HealthCheckEntry {
-"""Health check message"""
+"""Field message in this API response."""
   message: String!
-"""Health check key"""
+"""Field name in this API response."""
   name: String!
-"""Health check status"""
+"""Field status in this API response."""
   status: String!
 }
 
@@ -67,17 +86,17 @@ type HealthResponse {
   build: BuildInfo
 """Individual subsystem health results"""
   checks: [HealthCheckEntry!]!
-"""Database locality"""
+"""Field dbLocality in this API response."""
   dbLocality: String
-"""Database engine family"""
+"""Field dbType in this API response."""
   dbType: String
-"""Credential health reasons for degraded service"""
+"""Field degradedReasons in this API response."""
   degradedReasons: [String]
 """Optional feature availability"""
   features: FeaturesInfo
 """Go runtime version the binary was built with"""
   goVersion: String
-"""Active maintenance and self-healing status"""
+"""Field maintenance in this API response."""
   maintenance: MaintenanceInfo
 """Operational mode: production or development"""
   mode: String
@@ -99,10 +118,11 @@ type HealthResponse {
   version: String
 }
 
+"""API response type HealthStatEntry."""
 type HealthStatEntry {
-"""Request statistic key"""
+"""Field name in this API response."""
   name: String!
-"""Request statistic value"""
+"""Field value in this API response."""
   value: Int64!
 }
 
@@ -167,10 +187,15 @@ type IPResponse {
 """Signed 64-bit integer serialized as a JSON number"""
 scalar Int64
 
+"""API response type MaintenanceInfo."""
 type MaintenanceInfo {
+"""Field message in this API response."""
   message: String
+"""Field reason in this API response."""
   reason: String
+"""Field selfHealing in this API response."""
   selfHealing: SelfHealingInfo
+"""Field since in this API response."""
   since: String
 }
 
@@ -194,62 +219,69 @@ type ProjectInfo {
   tagline: String
 }
 
+"""API response type Query."""
 type Query {
-"""Return public service and CLI discovery metadata"""
+"""Returns the server identity, the published command-line client versions and the minimum client version this server accepts."""
   autodiscover: Autodiscover
 """Get the full server health record"""
   health: HealthResponse
-"""Return public information about this server"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1About: V1About
-"""Return the caller's autonomous system number"""
+"""Returns the Autonomous System Number announcing the caller's IP address."""
   v1Asn: V1Asn
-"""Return the caller's autonomous system organization"""
+"""Returns the organization name that owns the Autonomous System announcing the caller's IP address."""
   v1AsnOrg: V1AsnOrg
-"""Return the caller's city name"""
+"""Returns the city name resolved for the caller's IP address."""
   v1City: V1City
-"""Return the caller's coordinates"""
+"""Returns the latitude and longitude resolved for the caller's IP address as comma-separated decimal degrees."""
   v1Coordinates: V1Coordinates
-"""Return the caller's country name"""
+"""Returns the country name resolved for the caller's IP address."""
   v1Country: V1Country
-"""Return the caller's ISO country code"""
+"""Returns the ISO 3166-1 alpha-2 country code resolved for the caller's IP address."""
   v1CountryIso: V1CountryIso
-"""Return data protection officer contact details"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1Dpo: V1Dpo
-"""Return API usage help and public page links"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1Help: V1Help
-"""Return Model Context Protocol connection metadata"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1HelpMcp: V1HelpMcp
-"""Return the localized homepage data model"""
+"""Returns the localized title, description, actions and sections rendered by the homepage."""
   v1Homepage: V1Homepage
-"""Return API version and service discovery metadata"""
+"""Returns the complete IP record as JSON, identical to /json."""
   v1Info: V1Info
-"""Return the caller's IP address"""
+"""Get your IP address with GeoIP information"""
   v1Ip: V1IPResponse
 """Look up a specific IP address"""
   v1IpLookup(ip: String!): IPResponse
-"""Return the caller's IP and available GeoIP fields as JSON"""
+"""Returns the complete IP record as JSON, the API mirror of /json."""
   v1Json(ip: String): V1Json
 """Check whether a port is reachable on your IP address"""
   v1PortCheck(port: Int!): PortResponse
-"""Return the public privacy and tracking configuration"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1Privacy: V1Privacy
-"""Return the public security contact channels"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1Security: V1Security
-"""Return the public vulnerability disclosure policy"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1SecurityPolicy: V1SecurityPolicy
-"""Return public security researcher acknowledgments"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1SecurityThanks: V1SecurityThanks
-"""Return the public terms of service"""
+"""JSON mirror of the matching web page, per the web-route to API-route parity rule."""
   v1Terms: V1Terms
-"""Return server version metadata"""
+"""Returns the running version, the source commit and the build date."""
   v1Version: V1Version
 }
 
+"""API response type SelfHealingInfo."""
 type SelfHealingInfo {
+"""Field attempts in this API response."""
   attempts: Int
+"""Field enabled in this API response."""
   enabled: Boolean
+"""Field exhausted in this API response."""
   exhausted: Boolean
+"""Field lastAttempt in this API response."""
   lastAttempt: String
+"""Field nextAttempt in this API response."""
   nextAttempt: String
 }
 
@@ -278,330 +310,558 @@ type UserAgent {
   version: String
 }
 
+"""API response type V1About."""
 type V1About {
+"""Field buildDate in this API response."""
   buildDate: String
+"""Field content in this API response."""
   content: String!
+"""Field description in this API response."""
   description: String!
+"""Field features in this API response."""
   features: [String]!
+"""Field format in this API response."""
   format: String!
+"""Field links in this API response."""
   links: V1AboutLinks!
+"""Field name in this API response."""
   name: String!
+"""Field tagline in this API response."""
   tagline: String
+"""Field title in this API response."""
   title: String!
+"""Field version in this API response."""
   version: String!
 }
 
+"""API response type V1AboutLinks."""
 type V1AboutLinks {
+"""Field docs in this API response."""
   docs: String
+"""Field repository in this API response."""
   repository: String
+"""Field website in this API response."""
   website: String
 }
 
+"""API response type V1Asn."""
 type V1Asn {
+"""Field asn in this API response."""
   asn: String!
 }
 
+"""API response type V1AsnOrg."""
 type V1AsnOrg {
+"""Field asnOrg in this API response."""
   asnOrg: String!
 }
 
+"""API response type V1City."""
 type V1City {
+"""Field city in this API response."""
   city: String!
 }
 
+"""API response type V1Coordinates."""
 type V1Coordinates {
+"""Field coordinates in this API response."""
   coordinates: String!
 }
 
+"""API response type V1Country."""
 type V1Country {
+"""Field country in this API response."""
   country: String!
 }
 
+"""API response type V1CountryIso."""
 type V1CountryIso {
+"""Field countryIso in this API response."""
   countryIso: String!
 }
 
+"""API response type V1Dpo."""
 type V1Dpo {
+"""Field email in this API response."""
   email: String!
+"""Field name in this API response."""
   name: String!
+"""Field privacyUrl in this API response."""
   privacyUrl: String!
 }
 
+"""API response type V1Help."""
 type V1Help {
+"""Field content in this API response."""
   content: String!
+"""Field format in this API response."""
   format: String!
+"""Field pages in this API response."""
   pages: [V1HelpPagesItem]!
+"""Field title in this API response."""
   title: String!
 }
 
+"""API response type V1HelpMcp."""
 type V1HelpMcp {
+"""Field aliases in this API response."""
   aliases: [String]!
+"""Field auth in this API response."""
   auth: V1HelpMcpAuth!
+"""Field enabled in this API response."""
   enabled: Boolean!
+"""Field project in this API response."""
   project: String!
+"""Field tools in this API response."""
   tools: [V1HelpMcpToolsItem]!
+"""Field url in this API response."""
   url: String!
 }
 
+"""API response type V1HelpMcpAuth."""
 type V1HelpMcpAuth {
+"""Field scheme in this API response."""
   scheme: String
 }
 
+"""API response type V1HelpMcpToolsItem."""
 type V1HelpMcpToolsItem {
+"""Field description in this API response."""
   description: String
+"""Field name in this API response."""
   name: String
 }
 
+"""API response type V1HelpPagesItem."""
 type V1HelpPagesItem {
+"""Field path in this API response."""
   path: String
+"""Field title in this API response."""
   title: String
 }
 
+"""API response type V1Homepage."""
 type V1Homepage {
+"""Field actions in this API response."""
   actions: [V1HomepageActionsItem]!
+"""Field badge in this API response."""
   badge: V1HomepageBadge
+"""Field description in this API response."""
   description: String!
+"""Field leadComponent in this API response."""
   leadComponent: String
+"""Field sections in this API response."""
   sections: [V1HomepageSectionsItem]!
+"""Field stats in this API response."""
   stats: [V1HomepageStatsItem]!
+"""Field title in this API response."""
   title: String!
 }
 
+"""API response type V1HomepageActionsItem."""
 type V1HomepageActionsItem {
+"""Field id in this API response."""
   id: String
+"""Field label in this API response."""
   label: String
+"""Field primary in this API response."""
   primary: Boolean
+"""Field url in this API response."""
   url: String
 }
 
+"""API response type V1HomepageBadge."""
 type V1HomepageBadge {
+"""Field label in this API response."""
   label: String
+"""Field status in this API response."""
   status: String
 }
 
+"""API response type V1HomepageSectionsItem."""
 type V1HomepageSectionsItem {
+"""Field commands in this API response."""
   commands: [V1HomepageSectionsItemCommandsItem]
+"""Field component in this API response."""
   component: String
+"""Field description in this API response."""
   description: String
+"""Field id in this API response."""
   id: String
+"""Field items in this API response."""
   items: [V1HomepageSectionsItemItemsItem]
+"""Field title in this API response."""
   title: String
 }
 
+"""API response type V1HomepageSectionsItemCommandsItem."""
 type V1HomepageSectionsItemCommandsItem {
+"""Field command in this API response."""
   command: String
+"""Field id in this API response."""
   id: String
+"""Field lang in this API response."""
   lang: String
 }
 
+"""API response type V1HomepageSectionsItemItemsItem."""
 type V1HomepageSectionsItemItemsItem {
+"""Field description in this API response."""
   description: String
+"""Field id in this API response."""
   id: String
+"""Field label in this API response."""
   label: String
+"""Field url in this API response."""
   url: String
 }
 
+"""API response type V1HomepageStatsItem."""
 type V1HomepageStatsItem {
+"""Field id in this API response."""
   id: String
+"""Field label in this API response."""
   label: String
+"""Field value in this API response."""
   value: String
 }
 
+"""Versioned public IP address response"""
 type V1IPResponse {
+"""IP address"""
   ip: String!
 }
 
+"""API response type V1Info."""
 type V1Info {
+"""Field api in this API response."""
   api: V1InfoApi!
+"""Field cliMinVersion in this API response."""
   cliMinVersion: String
+"""Field cliVersions in this API response."""
   cliVersions: [V1InfoCliVersionsEntry]!
+"""Field i2p in this API response."""
   i2p: String
+"""Field name in this API response."""
   name: String!
+"""Field onion in this API response."""
   onion: String
+"""Field urls in this API response."""
   urls: [String]!
+"""Field version in this API response."""
   version: String!
 }
 
+"""API response type V1InfoApi."""
 type V1InfoApi {
+"""Field currentVersion in this API response."""
   currentVersion: String
 }
 
+"""API response type V1InfoCliVersionsEntry."""
 type V1InfoCliVersionsEntry {
+"""Field key in this API response."""
   key: String!
+"""Field value in this API response."""
   value: V1InfoCliVersionsValue
 }
 
+"""API response type V1InfoCliVersionsValue."""
 type V1InfoCliVersionsValue {
+"""Field sha256 in this API response."""
   sha256: String
+"""Field version in this API response."""
   version: String
 }
 
+"""API response type V1Json."""
 type V1Json {
+"""Field asn in this API response."""
   asn: String
+"""Field asnOrg in this API response."""
   asnOrg: String
+"""Field city in this API response."""
   city: String
+"""Field country in this API response."""
   country: String
+"""Field countryEu in this API response."""
   countryEu: Boolean
+"""Field countryIso in this API response."""
   countryIso: String
+"""Field hostname in this API response."""
   hostname: String
+"""Field ip in this API response."""
   ip: String
+"""Field ipDecimal in this API response."""
   ipDecimal: Int
+"""Field isProxy in this API response."""
   isProxy: Boolean
+"""Field isTor in this API response."""
   isTor: Boolean
+"""Field isTorHiddenService in this API response."""
   isTorHiddenService: Boolean
+"""Field isVpn in this API response."""
   isVpn: Boolean
+"""Field latitude in this API response."""
   latitude: Float
+"""Field longitude in this API response."""
   longitude: Float
+"""Field metroCode in this API response."""
   metroCode: Int
+"""Field regionCode in this API response."""
   regionCode: String
+"""Field regionName in this API response."""
   regionName: String
+"""Field timeZone in this API response."""
   timeZone: String
+"""Field userAgent in this API response."""
   userAgent: V1JsonUserAgent
+"""Field zipCode in this API response."""
   zipCode: String
 }
 
+"""API response type V1JsonUserAgent."""
 type V1JsonUserAgent {
+"""Field product in this API response."""
   product: String
+"""Field rawValue in this API response."""
   rawValue: String
+"""Field version in this API response."""
   version: String
 }
 
+"""API response type V1Privacy."""
 type V1Privacy {
+"""Field ccpa in this API response."""
   ccpa: V1PrivacyCcpa!
+"""Field content in this API response."""
   content: V1PrivacyContent!
+"""Field cookies in this API response."""
   cookies: V1PrivacyCookies!
+"""Field data in this API response."""
   data: V1PrivacyData!
+"""Field extension in this API response."""
   extension: String
+"""Field retention in this API response."""
   retention: V1PrivacyRetention!
+"""Field summary in this API response."""
   summary: V1PrivacySummary!
+"""Field thirdParty in this API response."""
   thirdParty: V1PrivacyThirdParty!
+"""Field tracking in this API response."""
   tracking: V1PrivacyTracking!
 }
 
+"""API response type V1PrivacyCcpa."""
 type V1PrivacyCcpa {
+"""Field applicable in this API response."""
   applicable: Boolean
+"""Field optOutUrl in this API response."""
   optOutUrl: String
+"""Field userOptedOut in this API response."""
   userOptedOut: Boolean
 }
 
+"""API response type V1PrivacyContent."""
 type V1PrivacyContent {
+"""Field consentMessage in this API response."""
   consentMessage: String
+"""Field dataUsage in this API response."""
   dataUsage: String
 }
 
+"""API response type V1PrivacyCookies."""
 type V1PrivacyCookies {
+"""Field analytics in this API response."""
   analytics: V1PrivacyCookiesAnalytics
+"""Field essential in this API response."""
   essential: V1PrivacyCookiesEssential
+"""Field preferences in this API response."""
   preferences: V1PrivacyCookiesPreferences
 }
 
+"""API response type V1PrivacyCookiesAnalytics."""
 type V1PrivacyCookiesAnalytics {
+"""Field description in this API response."""
   description: String
+"""Field enabled in this API response."""
   enabled: Boolean
 }
 
+"""API response type V1PrivacyCookiesEssential."""
 type V1PrivacyCookiesEssential {
+"""Field description in this API response."""
   description: String
+"""Field enabled in this API response."""
   enabled: Boolean
 }
 
+"""API response type V1PrivacyCookiesPreferences."""
 type V1PrivacyCookiesPreferences {
+"""Field description in this API response."""
   description: String
+"""Field enabled in this API response."""
   enabled: Boolean
 }
 
+"""API response type V1PrivacyData."""
 type V1PrivacyData {
+"""Field sharing in this API response."""
   sharing: [V1PrivacyDataSharingItem]
+"""Field sold in this API response."""
   sold: Boolean
+"""Field storedOnServer in this API response."""
   storedOnServer: Boolean
 }
 
+"""API response type V1PrivacyDataSharingItem."""
 type V1PrivacyDataSharingItem {
+"""Field condition in this API response."""
   condition: String
+"""Field data in this API response."""
   data: String
+"""Field when in this API response."""
   when: String
 }
 
+"""API response type V1PrivacyRetention."""
 type V1PrivacyRetention {
+"""Field deletionAvailable in this API response."""
   deletionAvailable: Boolean
+"""Field exportAvailable in this API response."""
   exportAvailable: Boolean
+"""Field period in this API response."""
   period: String
 }
 
+"""API response type V1PrivacySummary."""
 type V1PrivacySummary {
+"""Field dataSold in this API response."""
   dataSold: Boolean
+"""Field dataStoredOnServer in this API response."""
   dataStoredOnServer: Boolean
+"""Field userControl in this API response."""
   userControl: Boolean
 }
 
+"""API response type V1PrivacyThirdParty."""
 type V1PrivacyThirdParty {
+"""Field services in this API response."""
   services: [V1PrivacyThirdPartyServicesItem]
 }
 
+"""API response type V1PrivacyThirdPartyServicesItem."""
 type V1PrivacyThirdPartyServicesItem {
+"""Field dataSent in this API response."""
   dataSent: String
+"""Field name in this API response."""
   name: String
+"""Field policyUrl in this API response."""
   policyUrl: String
+"""Field purpose in this API response."""
   purpose: String
 }
 
+"""API response type V1PrivacyTracking."""
 type V1PrivacyTracking {
+"""Field enabled in this API response."""
   enabled: Boolean
+"""Field type in this API response."""
   type: String
+"""Field typeName in this API response."""
   typeName: String
 }
 
+"""API response type V1Security."""
 type V1Security {
+"""Field abuseReportUrl in this API response."""
   abuseReportUrl: String
+"""Field encryptionUrl in this API response."""
   encryptionUrl: String
+"""Field expires in this API response."""
   expires: String!
+"""Field fingerprint in this API response."""
   fingerprint: String
+"""Field policyUrl in this API response."""
   policyUrl: String!
+"""Field reportFormUrl in this API response."""
   reportFormUrl: String
+"""Field reportUrl in this API response."""
   reportUrl: String!
+"""Field reportingChannels in this API response."""
   reportingChannels: [V1SecurityReportingChannelsItem]!
+"""Field securityEmail in this API response."""
   securityEmail: String
+"""Field securityTxt in this API response."""
   securityTxt: String!
 }
 
+"""API response type V1SecurityPolicy."""
 type V1SecurityPolicy {
+"""Field disclosureWindow in this API response."""
   disclosureWindow: String!
+"""Field inScope in this API response."""
   inScope: [String]!
+"""Field outOfScope in this API response."""
   outOfScope: [String]!
+"""Field policyMarkdown in this API response."""
   policyMarkdown: String
+"""Field safeHarbor in this API response."""
   safeHarbor: String!
 }
 
+"""API response type V1SecurityReportingChannelsItem."""
 type V1SecurityReportingChannelsItem {
+"""Field type in this API response."""
   type: String
+"""Field url in this API response."""
   url: String
 }
 
+"""API response type V1SecurityThanks."""
 type V1SecurityThanks {
+"""Field entries in this API response."""
   entries: [V1SecurityThanksEntriesItem]!
 }
 
+"""API response type V1SecurityThanksEntriesItem."""
 type V1SecurityThanksEntriesItem {
+"""Field credit in this API response."""
   credit: String
+"""Field date in this API response."""
   date: String
+"""Field severity in this API response."""
   severity: String
 }
 
+"""API response type V1Terms."""
 type V1Terms {
+"""Field content in this API response."""
   content: String!
+"""Field format in this API response."""
   format: String!
+"""Field lastUpdated in this API response."""
   lastUpdated: String!
+"""Field sections in this API response."""
   sections: [V1TermsSectionsItem]!
+"""Field title in this API response."""
   title: String!
 }
 
+"""API response type V1TermsSectionsItem."""
 type V1TermsSectionsItem {
+"""Field content in this API response."""
   content: String
+"""Field title in this API response."""
   title: String
 }
 
+"""API response type V1Version."""
 type V1Version {
+"""Field commit in this API response."""
   commit: String!
+"""Field date in this API response."""
   date: String!
+"""Field version in this API response."""
   version: String!
 }

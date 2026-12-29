@@ -16,7 +16,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -50,6 +52,8 @@ const (
 	// AES-256
 	backupKeyLen = 32
 )
+
+var errBackupPasswordMismatch = errors.New("password_mismatch")
 
 // BackupRestoreLimits bounds archive memory and disk expansion during restore.
 type BackupRestoreLimits struct {
@@ -186,7 +190,7 @@ func decryptBackupArchive(data []byte, password string) ([]byte, error) {
 	}
 	key := deriveBackupKeyWithParams(password, header.salt, header.memory, header.iterations, header.threads)
 	if !hmac.Equal([]byte(backupKeyID(key)), []byte(header.keyID)) {
-		return nil, errors.New("decrypt: wrong password or corrupted archive")
+		return nil, fmt.Errorf("%w: archive key identifier does not match", errBackupPasswordMismatch)
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -218,6 +222,40 @@ func promptBackupPassword(prompt string) (string, error) {
 		return "", fmt.Errorf("read password: %w", err)
 	}
 	return string(pwBytes), nil
+}
+
+func backupPasswordFromEnvOrPrompt(envName, prompt string) (string, error) {
+	if password, ok := os.LookupEnv(envName); ok {
+		if password == "" {
+			return "", fmt.Errorf("%s is set but empty", envName)
+		}
+		return password, nil
+	}
+	return promptBackupPassword(prompt)
+}
+
+func newBackupPasswordFromEnvOrPrompt(envName string, prompt func(string) (string, error)) (string, error) {
+	if password, ok := os.LookupEnv(envName); ok {
+		if password == "" {
+			return "", fmt.Errorf("%s is set but empty", envName)
+		}
+		return password, nil
+	}
+	password, err := prompt("Enter new scheduled-backup password: ")
+	if err != nil {
+		return "", err
+	}
+	if password == "" {
+		return "", errors.New("new scheduled-backup password must not be empty")
+	}
+	confirmation, err := prompt("Confirm new scheduled-backup password: ")
+	if err != nil {
+		return "", err
+	}
+	if confirmation != password {
+		return "", errors.New("scheduled-backup password confirmation does not match")
+	}
+	return password, nil
 }
 
 // resolveBackupEncryptionPassword decides whether a backup should be
@@ -252,13 +290,15 @@ func resolveBackupEncryptionPassword(cfg *config.AppConfig, _ bool) (string, err
 // and the full data directory are excluded unless --include-ssl / --include-data
 // is set, and a local server.db is included only for the SQLite driver.
 type backupArchiveLayout struct {
-	configDir    string
-	dataDir      string
-	dbDir        string
-	cacheDBPath  string
-	sourceDriver string
-	includeSSL   bool
-	includeData  bool
+	configDir      string
+	dataDir        string
+	dbDir          string
+	dbSnapshotPath string
+	cacheDir       string
+	cacheDBPath    string
+	sourceDriver   string
+	includeSSL     bool
+	includeData    bool
 }
 
 // backupFileRecord describes one regular file in a full or incremental
@@ -266,12 +306,11 @@ type backupArchiveLayout struct {
 type backupFileRecord struct {
 	Path    string `json:"path"`
 	Size    int64  `json:"size"`
-	ModTime string `json:"mtime"`
+	ModTime int64  `json:"mtime"`
 	SHA256  string `json:"sha256"`
 	data    []byte `json:"-"`
 }
 
-// sslDir returns {config_dir}/ssl per AI.md PART 4/21.
 func (l backupArchiveLayout) sslDir() string {
 	return filepath.Join(l.configDir, "ssl")
 }
@@ -285,49 +324,29 @@ func (l backupArchiveLayout) dbNestedInData() bool {
 	return isUnderDir(l.dbDir, l.dataDir)
 }
 
-// configExcludes returns subtrees of configDir to skip when hashing/archiving
-// it: the ssl/ directory, unless --include-ssl was passed.
-func (l backupArchiveLayout) configExcludes() []string {
-	var excludes []string
-	if !l.includeSSL {
-		excludes = append(excludes, l.sslDir())
-	}
-	activeDropIns := config.ConfigDropInDirectory(l.configDir)
-	if filepath.Base(activeDropIns) == "server.d" {
-		excludes = append(excludes, filepath.Join(l.configDir, "yaml.d"))
-	}
-	return excludes
-}
-
 func (l backupArchiveLayout) connectionTLSFiles() []string {
 	if l.includeSSL {
 		return nil
 	}
+	if l.configDir == "" {
+		return nil
+	}
 	var candidates []string
-	_ = filepath.Walk(l.configDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info.IsDir() {
-			if path != l.configDir && (info.Mode()&os.ModeSymlink != 0 || filepath.Clean(path) == filepath.Clean(l.sslDir())) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if info.Mode()&os.ModeSymlink != 0 || (filepath.Ext(path) != ".yml" && filepath.Ext(path) != ".yaml") {
-			return nil
+	configFiles, _ := selectedBackupConfigFiles(l)
+	for _, path := range configFiles {
+		if filepath.Ext(path) != ".yml" && filepath.Ext(path) != ".yaml" {
+			continue
 		}
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
-			return nil
+			continue
 		}
 		var document yaml.Node
 		if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
-			return nil
+			continue
 		}
 		collectConnectionTLSPaths(document.Content[0], "", &candidates)
-		return nil
-	})
+	}
 	root, err := filepath.Abs(l.sslDir())
 	if err != nil {
 		return nil
@@ -454,37 +473,45 @@ func dirExists(p string) bool {
 // never a hardcoded list.
 func backupArchiveContents(layout backupArchiveLayout) []string {
 	contents := []string{"app_secrets.json"}
-	if fileExists(filepath.Join(layout.configDir, "server.yml")) {
+	if layout.configDir != "" && fileExists(filepath.Join(layout.configDir, "server.yml")) {
 		contents = append(contents, "server.yml")
 	}
-	if fileExists(filepath.Join(layout.configDir, "secrets.yml")) {
+	if layout.configDir != "" && fileExists(filepath.Join(layout.configDir, "secrets.yml")) {
 		contents = append(contents, "secrets.yml")
 	}
-	dropInDir := config.ConfigDropInDirectory(layout.configDir)
-	if dirExists(dropInDir) {
+	if layout.dataDir != "" && dirExists(filepath.Join(layout.dataDir, "assets")) {
+		contents = append(contents, "assets/")
+	}
+	dropInDir := ""
+	if layout.configDir != "" {
+		dropInDir = config.ConfigDropInDirectory(layout.configDir)
+	}
+	if dropInDir != "" && dirExists(dropInDir) {
 		contents = append(contents, filepath.Base(dropInDir)+"/")
 	}
-	if !layout.isRemoteDatabase() && fileExists(filepath.Join(layout.dbDir, "server.db")) {
+	if !layout.isRemoteDatabase() && fileExists(backupDatabaseSourcePath(layout)) {
 		contents = append(contents, "server.db")
 	}
-	if dirExists(filepath.Join(layout.configDir, "template")) {
+	if layout.configDir != "" && dirExists(filepath.Join(layout.configDir, "template")) {
 		contents = append(contents, "template/")
 	}
-	if dirExists(filepath.Join(layout.configDir, "theme")) {
-		contents = append(contents, "theme/")
-	}
-	if dirExists(filepath.Join(layout.configDir, "security")) {
+	if layout.configDir != "" && (fileExists(filepath.Join(layout.configDir, "security", "pgp.pub.asc")) ||
+		fileExists(filepath.Join(layout.configDir, "security", "pgp.priv.asc.enc")) ||
+		fileExists(filepath.Join(layout.configDir, "security", "keyservers.state"))) {
 		contents = append(contents, "security/")
 	}
-	if dirExists(filepath.Join(layout.configDir, "html")) {
-		contents = append(contents, "html/")
-	}
-	if layout.includeSSL && dirExists(layout.sslDir()) {
+	if layout.configDir != "" && layout.includeSSL && dirExists(layout.sslDir()) {
 		contents = append(contents, "ssl/")
-	} else if len(layout.connectionTLSFiles()) > 0 {
+	} else if layout.configDir != "" && len(layout.connectionTLSFiles()) > 0 {
 		contents = append(contents, "connection TLS files")
 	}
-	if layout.includeData && dirExists(layout.dataDir) {
+	if layout.configDir != "" {
+		var externalFiles []backupFileRecord
+		if err := addExternalTLSFiles(layout, filepath.Base(layout.configDir), &externalFiles); err == nil && len(externalFiles) > 0 {
+			contents = append(contents, "ssl-external/")
+		}
+	}
+	if layout.dataDir != "" && layout.includeData && dirExists(layout.dataDir) {
 		contents = append(contents, "data/")
 	}
 	return contents
@@ -513,10 +540,10 @@ func ensureBackupSourceDriver(manifest map[string]interface{}, layout backupArch
 	manifest["source_driver"] = driver
 }
 
-// computeBackupContentChecksum returns the "sha256:<hex>" digest of every
+// computeBackupContentChecksum returns the canonical SHA-256 hex digest of every
 // file this layout includes: configDir (minus ssl/ unless included), local
 // SQLite dbDir, then dataDir (minus dbDir's subtree) if includeData. Used both to
-// populate manifest.json's checksum field at backup time and to re-verify
+// populate manifest.json's sha256 field at backup time and to re-verify
 // content integrity after extraction (AI.md PART 21 verification: "Checksum
 // valid").
 func computeBackupContentChecksum(layout backupArchiveLayout) (string, error) {
@@ -530,6 +557,16 @@ func computeBackupContentChecksum(layout backupArchiveLayout) (string, error) {
 // collectBackupFiles reads the exact regular-file set represented by layout.
 // It keeps each file's data in memory so an incremental archive is built from
 // one captured state and never needs an unencrypted staging file on disk.
+func backupDatabaseSourcePath(layout backupArchiveLayout) string {
+	if layout.dbSnapshotPath != "" {
+		return layout.dbSnapshotPath
+	}
+	if layout.dbDir == "" {
+		return ""
+	}
+	return filepath.Join(layout.dbDir, "server.db")
+}
+
 func collectBackupFiles(layout backupArchiveLayout) ([]backupFileRecord, error) {
 	var files []backupFileRecord
 	walk := func(root, prefix string, excludes ...string) error {
@@ -567,59 +604,293 @@ func collectBackupFiles(layout backupArchiveLayout) ([]backupFileRecord, error) 
 			name = filepath.ToSlash(name)
 			data, err := os.ReadFile(path)
 			if err != nil {
-				return fmt.Errorf("read %s: %w", path, err)
-			}
-			if filepath.ToSlash(rel) == "secrets.yml" {
-				data, err = redactBackupSecrets(data)
-				if err != nil {
-					return fmt.Errorf("redact backup secrets: %w", err)
-				}
+				return backupSelectedReadError(path, fi, err)
 			}
 			digest := sha256.Sum256(data)
 			files = append(files, backupFileRecord{
-				Path: name, Size: int64(len(data)), ModTime: fi.ModTime().UTC().Truncate(time.Second).Format(time.RFC3339Nano),
+				Path: name, Size: int64(len(data)), ModTime: fi.ModTime().Unix(),
 				SHA256: hex.EncodeToString(digest[:]), data: data,
 			})
 			return nil
 		})
 	}
-	if err := walk(layout.configDir, filepath.Base(layout.configDir), layout.configExcludes()...); err != nil {
-		return nil, err
-	}
-	if !layout.includeSSL {
-		for _, path := range layout.connectionTLSFiles() {
-			rel, err := filepath.Rel(layout.configDir, path)
+	configPrefix := filepath.Base(layout.configDir)
+	if layout.configDir != "" {
+		for _, name := range []string{"server.yml", "secrets.yml"} {
+			path := filepath.Join(layout.configDir, name)
+			if err := addBackupSourceFile(path, filepath.ToSlash(filepath.Join(configPrefix, name)), name == "secrets.yml", &files); err != nil {
+				return nil, err
+			}
+		}
+		dropInDir := config.ConfigDropInDirectory(layout.configDir)
+		if err := walk(dropInDir, filepath.ToSlash(filepath.Join(configPrefix, filepath.Base(dropInDir)))); err != nil {
+			return nil, err
+		}
+		if err := walk(filepath.Join(layout.configDir, "template"), filepath.ToSlash(filepath.Join(configPrefix, "template"))); err != nil {
+			return nil, err
+		}
+		for _, name := range []string{"pgp.pub.asc", "pgp.priv.asc.enc", "keyservers.state"} {
+			path := filepath.Join(layout.configDir, "security", name)
+			if err := addBackupSourceFile(path, filepath.ToSlash(filepath.Join(configPrefix, "security", name)), false, &files); err != nil {
+				return nil, err
+			}
+		}
+		if layout.includeSSL {
+			if err := walk(layout.sslDir(), filepath.ToSlash(filepath.Join(configPrefix, "ssl"))); err != nil {
+				return nil, err
+			}
+		} else {
+			sslRoot, err := filepath.Abs(layout.sslDir())
 			if err != nil {
 				return nil, err
 			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return nil, fmt.Errorf("read connection TLS file: %w", err)
+			for _, path := range layout.connectionTLSFiles() {
+				relative, err := filepath.Rel(sslRoot, path)
+				if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+					return nil, fmt.Errorf("connection TLS file %q escapes config SSL directory", path)
+				}
+				archivePath := filepath.ToSlash(filepath.Join(configPrefix, "ssl", relative))
+				if err := addBackupSourceFile(path, archivePath, false, &files); err != nil {
+					return nil, err
+				}
 			}
-			info, err := os.Stat(path)
-			if err != nil {
-				return nil, fmt.Errorf("stat connection TLS file: %w", err)
-			}
-			digest := sha256.Sum256(data)
-			files = append(files, backupFileRecord{
-				Path: filepath.ToSlash(filepath.Join(filepath.Base(layout.configDir), rel)), Size: int64(len(data)),
-				ModTime: info.ModTime().UTC().Truncate(time.Second).Format(time.RFC3339Nano),
-				SHA256:  hex.EncodeToString(digest[:]), data: data,
-			})
 		}
-	}
-	if !layout.isRemoteDatabase() {
-		if err := walk(layout.dbDir, "db"); err != nil {
+		if err := addExternalTLSFiles(layout, configPrefix, &files); err != nil {
 			return nil, err
 		}
 	}
-	if layout.includeData {
-		if err := walk(layout.dataDir, filepath.Base(layout.dataDir), layout.dataExcludes()...); err != nil {
+	assetsDir := ""
+	if layout.dataDir != "" {
+		assetsDir = filepath.Join(layout.dataDir, "assets")
+		if err := walk(assetsDir, filepath.ToSlash(filepath.Join(filepath.Base(layout.dataDir), "assets"))); err != nil {
 			return nil, err
 		}
 	}
+	if databasePath := backupDatabaseSourcePath(layout); databasePath != "" && !layout.isRemoteDatabase() {
+		if err := addBackupSourceFile(databasePath, "db/server.db", false, &files); err != nil {
+			return nil, err
+		}
+	}
+	if layout.includeData && layout.dataDir != "" {
+		if err := walk(layout.dataDir, filepath.Base(layout.dataDir), append(layout.dataExcludes(), assetsDir)...); err != nil {
+			return nil, err
+		}
+	}
+
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, nil
+}
+
+type backupExternalTLSPath struct {
+	name string
+	path string
+}
+
+func addExternalTLSFiles(layout backupArchiveLayout, configPrefix string, files *[]backupFileRecord) error {
+	var candidates []backupExternalTLSPath
+	configPaths, err := selectedBackupConfigFiles(layout)
+	if err != nil {
+		return fmt.Errorf("select TLS config files: %w", err)
+	}
+	dropInDir := config.ConfigDropInDirectory(layout.configDir)
+	sort.SliceStable(configPaths, func(i, j int) bool {
+		rank := func(path string) int {
+			if filepath.Base(path) == "server.yml" {
+				return 0
+			}
+			if isUnderDir(path, dropInDir) {
+				return 1
+			}
+			return 2
+		}
+		left, right := rank(configPaths[i]), rank(configPaths[j])
+		if left != right {
+			return left < right
+		}
+		return configPaths[i] < configPaths[j]
+	})
+	for _, configPath := range configPaths {
+		if filepath.Ext(configPath) != ".yml" && filepath.Ext(configPath) != ".yaml" {
+			continue
+		}
+		data, err := os.ReadFile(configPath)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return backupSelectedReadError(configPath, nil, err)
+		}
+		var document yaml.Node
+		if err := yaml.Unmarshal(data, &document); err != nil {
+			return fmt.Errorf("parse selected TLS config %s: %w", configPath, err)
+		}
+		if len(document.Content) > 0 {
+			collectExternalTLSPaths(document.Content[0], "", &candidates)
+		}
+	}
+	sslRoot, err := filepath.Abs(layout.sslDir())
+	if err != nil {
+		return err
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(sslRoot); resolveErr == nil {
+		sslRoot = resolved
+	}
+	seen := make(map[string]bool)
+	seenName := make(map[string]bool)
+	for index := len(candidates) - 1; index >= 0; index-- {
+		candidate := candidates[index]
+		if strings.TrimSpace(candidate.path) == "" || seenName[candidate.name] {
+			continue
+		}
+		path := candidate.path
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(layout.configDir, path)
+		}
+		path, err = filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		if resolved, resolveErr := filepath.EvalSymlinks(path); resolveErr == nil {
+			path = resolved
+		}
+		if isUnderDir(path, sslRoot) || seen[path] {
+			continue
+		}
+		seen[path] = true
+		seenName[candidate.name] = true
+		archiveName := candidate.name + ".pem"
+		if err := addBackupSourceFile(path, filepath.ToSlash(filepath.Join(configPrefix, "ssl-external", archiveName)), false, files); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func collectExternalTLSPaths(node *yaml.Node, prefix string, paths *[]backupExternalTLSPath) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key, value := node.Content[index].Value, node.Content[index+1]
+		full := key
+		if prefix != "" {
+			full = prefix + "." + key
+		}
+		if (full == "ssl.cert" || full == "ssl.key" || full == "server.ssl.cert" || full == "server.ssl.key") && value.Kind == yaml.ScalarNode {
+			name := "cert"
+			if strings.HasSuffix(full, ".key") {
+				name = "key"
+			}
+			*paths = append(*paths, backupExternalTLSPath{name: name, path: strings.TrimSpace(value.Value)})
+			continue
+		}
+		collectExternalTLSPaths(value, full, paths)
+	}
+}
+
+func selectedBackupConfigFiles(layout backupArchiveLayout) ([]string, error) {
+	paths := make([]string, 0)
+	if layout.configDir == "" {
+		return paths, nil
+	}
+	for _, name := range []string{"server.yml", "secrets.yml"} {
+		path := filepath.Join(layout.configDir, name)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", path, err)
+		}
+		if info.Mode().IsRegular() {
+			paths = append(paths, path)
+		}
+	}
+	dropInDir := config.ConfigDropInDirectory(layout.configDir)
+	info, err := os.Lstat(dropInDir)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("stat %s: %w", dropInDir, err)
+	}
+	if err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		err = filepath.Walk(dropInDir, func(path string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if info.Mode().IsRegular() {
+				paths = append(paths, path)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("walk selected drop-in directory: %w", err)
+		}
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+func addBackupSourceFile(path, archivePath string, redactSecrets bool, files *[]backupFileRecord) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("selected backup path %s is not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return backupSelectedReadError(path, info, err)
+	}
+	if redactSecrets {
+		data, err = redactBackupSecrets(data)
+		if err != nil {
+			return fmt.Errorf("redact backup secrets: %w", err)
+		}
+	}
+	digest := sha256.Sum256(data)
+	*files = append(*files, backupFileRecord{
+		Path: filepath.ToSlash(archivePath), Size: int64(len(data)), ModTime: info.ModTime().Unix(),
+		SHA256: hex.EncodeToString(digest[:]), data: data,
+	})
+	return nil
+}
+
+func backupSelectedReadError(path string, info os.FileInfo, readErr error) error {
+	if info == nil {
+		info, _ = os.Lstat(path)
+	}
+	owner := "unknown"
+	mode := os.FileMode(0)
+	if info != nil {
+		mode = info.Mode().Perm()
+		value := reflect.ValueOf(info.Sys())
+		if value.IsValid() && value.Kind() == reflect.Pointer && !value.IsNil() {
+			value = value.Elem()
+		}
+		if value.IsValid() && value.Kind() == reflect.Struct {
+			uid := value.FieldByName("Uid")
+			if uid.IsValid() && uid.CanUint() {
+				owner = fmt.Sprint(uid.Uint())
+			}
+		}
+	}
+	runningAs := "unknown"
+	if current, err := user.Current(); err == nil && current.Uid != "" {
+		runningAs = current.Uid
+	}
+	return fmt.Errorf("open %s: %w (owner %s, mode %04o, running as %s)", path, readErr, owner, mode, runningAs)
 }
 
 // redactBackupSecrets blanks credentials that must remain local to the source
@@ -677,6 +948,109 @@ func redactBackupSecrets(data []byte) ([]byte, error) {
 	return output.Bytes(), nil
 }
 
+func restoreExternalTLSFiles(configDir, finalConfigDir string) error {
+	externalDir := filepath.Join(configDir, "ssl-external")
+	certSource, err := backupTempPath(configDir, "ssl-external/cert.pem")
+	if err != nil {
+		return err
+	}
+	keySource, err := backupTempPath(configDir, "ssl-external/key.pem")
+	if err != nil {
+		return err
+	}
+	certInfo, certErr := os.Lstat(certSource)
+	keyInfo, keyErr := os.Lstat(keySource)
+	if os.IsNotExist(certErr) && os.IsNotExist(keyErr) {
+		return nil
+	}
+	if certErr != nil && !os.IsNotExist(certErr) {
+		return fmt.Errorf("inspect archived external certificate: %w", certErr)
+	}
+	if keyErr != nil && !os.IsNotExist(keyErr) {
+		return fmt.Errorf("inspect archived external key: %w", keyErr)
+	}
+	sslDir := filepath.Join(configDir, "ssl")
+	if err := os.MkdirAll(sslDir, 0o700); err != nil {
+		return fmt.Errorf("create restored SSL directory: %w", err)
+	}
+	certTarget, err := backupTempPath(configDir, "ssl/external-cert.pem")
+	if err != nil {
+		return err
+	}
+	keyTarget, err := backupTempPath(configDir, "ssl/external-key.pem")
+	if err != nil {
+		return err
+	}
+	if certErr == nil {
+		if !certInfo.Mode().IsRegular() {
+			return errors.New("archived external certificate is not a regular file")
+		}
+		if err := restoreCopyFile(certSource, certTarget, 0o644); err != nil {
+			return err
+		}
+	}
+	if keyErr == nil {
+		if !keyInfo.Mode().IsRegular() {
+			return errors.New("archived external key is not a regular file")
+		}
+		if err := restoreCopyFile(keySource, keyTarget, 0o600); err != nil {
+			return err
+		}
+	}
+	serverPath, err := backupTempPath(configDir, "server.yml")
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(serverPath)
+	if err != nil {
+		return fmt.Errorf("read restored server.yml for external TLS paths: %w", err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("parse restored server.yml for external TLS paths: %w", err)
+	}
+	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
+		return errors.New("restored server.yml root must be a mapping")
+	}
+	root := document.Content[0]
+	ssl := yamlMappingValue(root, "ssl")
+	if ssl == nil {
+		ssl = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "ssl"}, ssl)
+	}
+	if ssl.Kind != yaml.MappingNode {
+		return errors.New("restored ssl settings must be a mapping")
+	}
+	if certErr == nil {
+		setYAMLMappingValue(ssl, "cert", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: filepath.Join(finalConfigDir, "ssl", "external-cert.pem")})
+	}
+	if keyErr == nil {
+		setYAMLMappingValue(ssl, "key", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: filepath.Join(finalConfigDir, "ssl", "external-key.pem")})
+	}
+	var output bytes.Buffer
+	encoder := yaml.NewEncoder(&output)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(&document); err != nil {
+		return fmt.Errorf("encode restored server.yml TLS paths: %w", err)
+	}
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("finish restored server.yml TLS paths: %w", err)
+	}
+	if err := os.WriteFile(serverPath, output.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write restored server.yml TLS paths: %w", err)
+	}
+	if err := os.Remove(certSource); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove staged external certificate: %w", err)
+	}
+	if err := os.Remove(keySource); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove staged external key: %w", err)
+	}
+	if err := os.Remove(externalDir); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove staged external TLS directory: %w", err)
+	}
+	return nil
+}
+
 func yamlMappingValue(mapping *yaml.Node, key string) *yaml.Node {
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		if mapping.Content[i].Value == key {
@@ -703,7 +1077,10 @@ func restoreBackupOperatorToken(configDir, token string) error {
 	if token == "" {
 		return errors.New("target operator token is empty")
 	}
-	path := filepath.Join(configDir, "secrets.yml")
+	path, err := backupTempPath(configDir, "secrets.yml")
+	if err != nil {
+		return err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read extracted secrets.yml: %w", err)
@@ -713,9 +1090,11 @@ func restoreBackupOperatorToken(configDir, token string) error {
 		if err := yaml.Unmarshal(data, &document); err != nil {
 			return fmt.Errorf("parse extracted secrets.yml: %w", err)
 		}
+	} else {
+		document = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
 	if len(document.Content) == 0 {
-		document.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+		return errors.New("extracted secrets.yml document is empty")
 	}
 	root := document.Content[0]
 	if root.Kind != yaml.MappingNode {
@@ -755,13 +1134,13 @@ func setYAMLMappingValue(mapping *yaml.Node, key string, value *yaml.Node) {
 }
 
 func checksumBackupFiles(files []backupFileRecord) string {
+	ordered := append([]backupFileRecord(nil), files...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Path < ordered[j].Path })
 	h := sha256.New()
-	for _, file := range files {
-		_, _ = io.WriteString(h, file.Path)
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write(file.data)
+	for _, file := range ordered {
+		_, _ = io.WriteString(h, file.SHA256+"  "+file.Path+"\n")
 	}
-	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func backupFileManifest(files []backupFileRecord) []backupFileRecord {
@@ -777,7 +1156,7 @@ func backupFileManifest(files []backupFileRecord) []backupFileRecord {
 // entry for layout.dbDir (always included per AI.md PART 21), and the data
 // directory only when layout.includeData is set. Building in memory (rather
 // than shelling out to tar against a disk file) lets the caller encrypt the
-// bytes before anything unencrypted touches disk. manifest["checksum"] and
+// bytes before anything unencrypted touches disk. manifest["sha256"] and
 // manifest["contents"] are populated from the layout actually archived.
 func buildBackupArchive(manifest map[string]interface{}, layout backupArchiveLayout) ([]byte, error) {
 	files, err := collectBackupFiles(layout)
@@ -790,7 +1169,6 @@ func buildBackupArchive(manifest map[string]interface{}, layout backupArchiveLay
 func buildBackupArchiveFromFiles(manifest map[string]interface{}, layout backupArchiveLayout, files []backupFileRecord) ([]byte, error) {
 	ensureBackupSourceDriver(manifest, layout)
 	checksum := checksumBackupFiles(files)
-	manifest["checksum"] = checksum
 	manifest["sha256"] = checksum
 	manifest["type"] = "full"
 	if _, ok := manifest["snapshot_at"]; !ok {
@@ -810,6 +1188,10 @@ func buildIncrementalBackupArchiveFromFiles(manifest map[string]interface{}, cur
 	}
 	if kind, _ := baseManifest["type"].(string); kind != "full" {
 		return nil, fmt.Errorf("incremental base %q is not a full backup", baseName)
+	}
+	canonicalBaseDigest, _ := baseManifest["sha256"].(string)
+	if len(canonicalBaseDigest) != 64 || baseSHA256 != canonicalBaseDigest {
+		return nil, fmt.Errorf("incremental base %q has an invalid sha256 reference", baseName)
 	}
 	if !backupManifestContentsCompatible(baseManifest, layout) {
 		return nil, fmt.Errorf("incremental base %q has different optional contents from the current backup layout", baseName)
@@ -846,8 +1228,7 @@ func buildIncrementalBackupArchiveFromFiles(manifest map[string]interface{}, cur
 	manifest["base_sha256"] = baseSHA256
 	manifest["deleted"] = deleted
 	manifest["files"] = backupFileManifest(changed)
-	manifest["checksum"] = checksumBackupFiles(changed)
-	manifest["sha256"] = manifest["checksum"]
+	manifest["sha256"] = checksumBackupFiles(changed)
 	manifest["contents"] = []string{"incremental"}
 	return encodeBackupFiles(manifest, changed)
 }
@@ -903,8 +1284,20 @@ func parseBackupFileManifest(value interface{}) ([]backupFileRecord, error) {
 		if !ok || size < 0 {
 			return nil, fmt.Errorf("invalid size for %q", path)
 		}
-		mtime, ok := fields["mtime"].(string)
-		if !ok {
+		var mtime int64
+		switch value := fields["mtime"].(type) {
+		case float64:
+			mtime = int64(value)
+			if value != float64(mtime) {
+				return nil, fmt.Errorf("invalid mtime for %q", path)
+			}
+		case string:
+			legacyTime, err := time.Parse(time.RFC3339Nano, value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid mtime for %q", path)
+			}
+			mtime = legacyTime.Unix()
+		default:
 			return nil, fmt.Errorf("invalid mtime for %q", path)
 		}
 		digest, ok := fields["sha256"].(string)
@@ -913,9 +1306,6 @@ func parseBackupFileManifest(value interface{}) ([]backupFileRecord, error) {
 		}
 		if _, err := hex.DecodeString(digest); err != nil {
 			return nil, fmt.Errorf("invalid SHA-256 for %q", path)
-		}
-		if _, err := time.Parse(time.RFC3339Nano, mtime); err != nil {
-			return nil, fmt.Errorf("invalid mtime for %q", path)
 		}
 		files = append(files, backupFileRecord{Path: path, Size: int64(size), ModTime: mtime, SHA256: digest})
 	}
@@ -953,11 +1343,7 @@ func encodeBackupFiles(manifest map[string]interface{}, files []backupFileRecord
 }
 
 func addBackupFileRecordToTar(tw *tar.Writer, file backupFileRecord) error {
-	modTime, err := time.Parse(time.RFC3339Nano, file.ModTime)
-	if err != nil {
-		return fmt.Errorf("parse mtime for %s: %w", file.Path, err)
-	}
-	hdr := &tar.Header{Name: file.Path, Mode: 0o600, Size: int64(len(file.data)), ModTime: modTime}
+	hdr := &tar.Header{Name: file.Path, Mode: 0o600, Size: int64(len(file.data)), ModTime: time.Unix(file.ModTime, 0).UTC()}
 	if err := tw.WriteHeader(hdr); err != nil {
 		return fmt.Errorf("write header %s: %w", file.Path, err)
 	}
@@ -1000,7 +1386,7 @@ func readBackupArchiveFiles(archiveBytes []byte) ([]backupFileRecord, error) {
 			return nil, fmt.Errorf("archive file %q size mismatch", hdr.Name)
 		}
 		digest := sha256.Sum256(data)
-		files = append(files, backupFileRecord{Path: name, Size: hdr.Size, ModTime: hdr.ModTime.UTC().Format(time.RFC3339Nano), SHA256: hex.EncodeToString(digest[:]), data: data})
+		files = append(files, backupFileRecord{Path: name, Size: hdr.Size, ModTime: hdr.ModTime.Unix(), SHA256: hex.EncodeToString(digest[:]), data: data})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files, nil
@@ -1043,7 +1429,10 @@ func applyBackupDeletions(root string, value interface{}) error {
 		if !ok || !validBackupArchivePath(name) {
 			return fmt.Errorf("invalid deleted path %q", raw)
 		}
-		target := filepath.Join(cleanRoot, filepath.FromSlash(name))
+		target, err := backupTempPath(cleanRoot, name)
+		if err != nil {
+			return fmt.Errorf("invalid deleted path %q: %w", name, err)
+		}
 		if target == cleanRoot || !strings.HasPrefix(target, cleanRoot+string(os.PathSeparator)) {
 			return fmt.Errorf("deleted path escapes restore directory: %q", name)
 		}
@@ -1054,9 +1443,25 @@ func applyBackupDeletions(root string, value interface{}) error {
 	return nil
 }
 
-func backupBytesSHA256(data []byte) string {
-	digest := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(digest[:])
+// backupTempPath maps an archive path to the prefixed filename used while
+// files live below the application's cache temporary directory.
+func backupTempPath(root, logicalPath string) (string, error) {
+	if !validBackupArchivePath(logicalPath) {
+		return "", fmt.Errorf("invalid backup path %q", logicalPath)
+	}
+	cleanRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	cleanName := filepath.Clean(filepath.FromSlash(logicalPath))
+	if cleanName == "." || cleanName == ".." || strings.HasPrefix(cleanName, ".."+string(os.PathSeparator)) || filepath.IsAbs(cleanName) {
+		return "", fmt.Errorf("backup path escapes temporary directory: %q", logicalPath)
+	}
+	target := filepath.Join(cleanRoot, filepath.Dir(cleanName), "ipgaze-"+filepath.Base(cleanName))
+	if !strings.HasPrefix(target, cleanRoot+string(os.PathSeparator)) {
+		return "", fmt.Errorf("backup path escapes temporary directory: %q", logicalPath)
+	}
+	return target, nil
 }
 
 // validateCombinedBackupLimits applies restore limits to all archives in an
@@ -1091,12 +1496,10 @@ func validateCombinedBackupLimits(archives [][]byte, limits BackupRestoreLimits)
 				_ = gr.Close()
 				return fmt.Errorf("archive entry %q size %d exceeds limit %d", hdr.Name, hdr.Size, limits.MaxFileSize)
 			}
-			if hdr.Typeflag == tar.TypeReg {
-				files++
-				if files > limits.MaxFiles {
-					_ = gr.Close()
-					return fmt.Errorf("archive file count exceeds limit %d", limits.MaxFiles)
-				}
+			files++
+			if files > limits.MaxFiles {
+				_ = gr.Close()
+				return fmt.Errorf("archive entry count exceeds limit %d", limits.MaxFiles)
 			}
 			if hdr.Size > 0 {
 				if expanded > limits.MaxExpandedSize-hdr.Size {
@@ -1161,11 +1564,9 @@ func extractBackupArchiveWithLimits(archiveBytes []byte, destDir string, limits 
 		if hdr.Size < 0 || limits.MaxFileSize > 0 && hdr.Size > limits.MaxFileSize {
 			return fmt.Errorf("archive entry %q size %d exceeds limit %d", hdr.Name, hdr.Size, limits.MaxFileSize)
 		}
-		if hdr.Typeflag == tar.TypeReg {
-			fileCount++
-			if fileCount > limits.MaxFiles {
-				return fmt.Errorf("archive file count exceeds limit %d", limits.MaxFiles)
-			}
+		fileCount++
+		if fileCount > limits.MaxFiles {
+			return fmt.Errorf("archive entry count exceeds limit %d", limits.MaxFiles)
 		}
 		if hdr.Size > 0 {
 			if expandedSize > limits.MaxExpandedSize-hdr.Size {
@@ -1190,6 +1591,10 @@ func extractBackupArchiveWithLimits(archiveBytes []byte, destDir string, limits 
 				return fmt.Errorf("mkdir %s: %w", target, err)
 			}
 		case tar.TypeReg:
+			target, err = backupTempPath(cleanDest, filepath.ToSlash(cleanName))
+			if err != nil {
+				return fmt.Errorf("map archive entry %q: %w", hdr.Name, err)
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 				return fmt.Errorf("mkdir parent of %s: %w", target, err)
 			}

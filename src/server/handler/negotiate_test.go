@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +28,31 @@ func TestSendAPIResponseErrorForRequestUsesRequestedLanguage(t *testing.T) {
 	}
 	if response.Error != "NOT_FOUND" || response.OK {
 		t.Errorf("error envelope = %#v, want NOT_FOUND failure", response)
+	}
+}
+
+func TestSendAPIResponseErrorForRequestLogsSafeContext(t *testing.T) {
+	previousOutput, previousFlags := log.Writer(), log.Flags()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(previousOutput)
+		log.SetFlags(previousFlags)
+	})
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/items?token=must-not-log", nil)
+	r.Header.Set("X-Request-ID", "request-log-123")
+	w := httptest.NewRecorder()
+	w.Header().Set("X-Request-ID", "request-log-123")
+	SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", map[string]any{"field": "name"})
+	line := output.String()
+	for _, want := range []string{"WARN:", "request-log-123", "VALIDATION_FAILED", "422", "POST", "/api/v1/items"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("error log %q does not contain %q", line, want)
+		}
+	}
+	if strings.Contains(line, "must-not-log") || strings.Contains(line, "name") {
+		t.Errorf("error log contains request query or structured details: %q", line)
 	}
 }
 

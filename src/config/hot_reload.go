@@ -162,7 +162,7 @@ func loadConfigFromFileMode(path string, rejectInvalidDropIns bool) (*AppConfig,
 		if readErr != nil {
 			return nil, readErr
 		}
-		if source.ignored || (rejectInvalidDropIns && source.invalidValue) {
+		if source.ignored {
 			return nil, fmt.Errorf("configuration drop-in %s is invalid; retaining last good configuration", dropin)
 		}
 	}
@@ -306,6 +306,12 @@ func compareConfigValue(old, new reflect.Value, path string, changed *[]string) 
 	}
 	if old.Type() != new.Type() {
 		if path != "" {
+			*changed = append(*changed, path)
+		}
+		return
+	}
+	if old.Type() == reflect.TypeOf(LocalizedText{}) {
+		if path != "" && !reflect.DeepEqual(old.Interface(), new.Interface()) {
 			*changed = append(*changed, path)
 		}
 		return

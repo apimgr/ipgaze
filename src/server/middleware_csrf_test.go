@@ -9,6 +9,53 @@ import (
 	"testing"
 )
 
+func TestCSRFMiddleware_SecFetchValidation(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       string
+		method     string
+		site       string
+		dest       string
+		frameNone  bool
+		compatible bool
+		wantStatus int
+	}{
+		{name: "cross-site state change blocked", path: "/server/contact", method: http.MethodPost, site: "cross-site", wantStatus: http.StatusForbidden},
+		{name: "absent metadata passes to handler", path: "/server/contact", method: http.MethodPost, wantStatus: http.StatusOK},
+		{name: "same-site state change passes metadata check", path: "/server/contact", method: http.MethodPost, site: "same-site", wantStatus: http.StatusOK},
+		{name: "API route excluded", path: "/api/v1/server/contact", method: http.MethodPost, site: "cross-site", wantStatus: http.StatusOK},
+		{name: "compatibility route excluded", path: "/ip", method: http.MethodPost, site: "cross-site", compatible: true, wantStatus: http.StatusOK},
+		{name: "configured exempt path excluded", path: "/server/consent", method: http.MethodPost, site: "cross-site", wantStatus: http.StatusOK},
+		{name: "iframe rejected only when CSP forbids framing", path: "/server/about", method: http.MethodGet, dest: "iframe", frameNone: true, wantStatus: http.StatusForbidden},
+		{name: "API iframe is outside frontend document validation", path: "/api/v1/server/about", method: http.MethodGet, dest: "iframe", frameNone: true, wantStatus: http.StatusOK},
+		{name: "frame destination checked for state-changing method too", path: "/server/contact", method: http.MethodPost, dest: "frame", frameNone: true, wantStatus: http.StatusForbidden},
+		{name: "iframe allowed when CSP permits framing", path: "/server/about", method: http.MethodGet, dest: "iframe", wantStatus: http.StatusOK},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := csrfTestConfig()
+			cfg.Enabled = false
+			cfg.FrameAncestorsNone = test.frameNone
+			cfg.IsCompatibilityRequest = func(*http.Request) bool { return test.compatible }
+			handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			request := httptest.NewRequest(test.method, test.path, nil)
+			if test.site != "" {
+				request.Header.Set("Sec-Fetch-Site", test.site)
+			}
+			if test.dest != "" {
+				request.Header.Set("Sec-Fetch-Dest", test.dest)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+		})
+	}
+}
+
 func TestCSRFMiddleware_SafeMethods_NoValidation(t *testing.T) {
 	cfg := csrfTestConfig()
 	handler := CSRFMiddleware(cfg, false, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -602,6 +602,13 @@ func TestPortCheckPageWorksWithoutJavaScript(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, `name="port"`) || !strings.Contains(body, "Check port") {
 		t.Fatalf("port form response: status=%d contains field=%t contains action=%t", status, strings.Contains(body, `name="port"`), strings.Contains(body, "Check port"))
 	}
+	body, status, err = httpGet(server.URL+"/port", jsonMediaType, "Mozilla/5.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusNotAcceptable || !strings.Contains(body, `"error": "NOT_ACCEPTABLE"`) {
+		t.Fatalf("unsubmitted port form JSON response: status=%d body=%s", status, body)
+	}
 
 	body, status, err = httpGet(server.URL+"/port/80", "text/html", "Mozilla/5.0")
 	if err != nil {
@@ -615,7 +622,7 @@ func TestPortCheckPageWorksWithoutJavaScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != http.StatusBadRequest || !strings.Contains(body, "Enter a valid port number") {
+	if status != http.StatusBadRequest || !strings.Contains(body, "Enter a valid port number") || !strings.Contains(body, `id="port-number"`) || !strings.Contains(body, `aria-invalid="true"`) || !strings.Contains(body, `aria-describedby="port-help port-number-error"`) || !strings.Contains(body, `aria-invalid="true" autofocus`) {
 		t.Fatalf("invalid port response: status=%d contains validation message=%t", status, strings.Contains(body, "Enter a valid port number"))
 	}
 
@@ -736,7 +743,7 @@ func TestCacheHandler(t *testing.T) {
 	}
 }
 
-func TestCacheResizeHandler(t *testing.T) {
+func TestUnlistedDebugCacheResizeRouteIsNotMounted(t *testing.T) {
 	t.Setenv("DEBUG", "true")
 	log.SetOutput(io.Discard)
 	srv := testServer()
@@ -744,13 +751,12 @@ func TestCacheResizeHandler(t *testing.T) {
 	srv.SetConfig(&config.AppConfig{Server: config.ServerConfig{Debug: config.DebugConfig{RuntimeEndpoints: true}}})
 	srv.SetOperatorToken("debug-token")
 	s := httptest.NewServer(srv.Handler())
-	_, got, err := httpPostBearer(s.URL+"/debug/cache/resize", "10", "debug-token")
+	res, got, err := httpPostBearer(s.URL+"/debug/cache/resize", "10", "debug-token")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "{\n  \"message\": \"Cache capacity updated\",\n  \"capacity\": 10\n}\n"
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+	if res.StatusCode != http.StatusNotFound {
+		t.Errorf("status = %d, want %d (body %q)", res.StatusCode, http.StatusNotFound, got)
 	}
 }
 

@@ -145,28 +145,59 @@ func TestCompatibilityRoutesRequireExactPaths(t *testing.T) {
 	t.Setenv("DOMAIN", "example.com")
 	srv := testServer()
 	srv.SetConfig(config.DefaultConfig())
-	for _, test := range []struct {
-		path string
-		want int
-	}{
-		{path: "/compat/ifconfig.me", want: http.StatusNotFound},
-		{path: "/compat/ifconfig.me/ip/", want: http.StatusNotFound},
-		{path: "/compat/ifconfig.me/ip/extra", want: http.StatusNotFound},
-		{path: "/compat/ipinfo.io/", want: http.StatusNotFound},
-		{path: "/compat/ipinfo.io/198.51.100.1/extra", want: http.StatusNotFound},
-		{path: "/compat/ipify/", want: http.StatusNotFound},
-		{path: "/compat/ipify/extra", want: http.StatusNotFound},
-		{path: "/ip/", want: http.StatusNotFound},
-		{path: "/192.0.2.1/", want: http.StatusNotFound},
+	for _, path := range []string{
+		"/compat/ifconfig.me",
+		"/compat/ifconfig.me/ip/extra",
+		"/compat/ipinfo.io/198.51.100.1/extra",
+		"/compat/ipify/extra",
 	} {
-		t.Run(test.path, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+		t.Run(path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, path, nil)
 			request.Host = "example.com"
 			response := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(response, request)
-			if response.Code != test.want {
-				t.Fatalf("status = %d, want %d; body=%q", response.Code, test.want, response.Body.String())
+			if response.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want %d; body=%q", response.Code, http.StatusNotFound, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestCompatibilityPathsPreserveTargetTrailingSlashes(t *testing.T) {
+	t.Setenv("DOMAIN", "example.com")
+	var receivedPath string
+	normalize := URLNormalizeMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedPath = r.URL.Path
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, test := range []struct{ host, path string }{
+		{"example.com", "/compat/ifconfig.me/ip/"},
+		{"example.com", "/compat/ipinfo.io/"},
+		{"example.com", "/compat/ipify/"},
+		{"example.com", "/ip/"},
+		{"example.com", "/192.0.2.1/"},
+		{"me.example.com", "/ip/"},
+	} {
+		t.Run(test.host+test.path, func(t *testing.T) {
+			receivedPath = ""
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			request.Host = test.host
+			response := httptest.NewRecorder()
+			normalize.ServeHTTP(response, request)
+			if response.Code != http.StatusNoContent || receivedPath != test.path {
+				t.Fatalf("compatibility target path = %q, status=%d; want exact %q passthrough", receivedPath, response.Code, test.path)
+			}
+		})
+	}
+}
+
+func TestURLNormalizationStillRedirectsNonCompatibilityPaths(t *testing.T) {
+	srv := testServer()
+	srv.SetConfig(config.DefaultConfig())
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/", nil)
+	response := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusMovedPermanently || response.Header().Get("Location") != "/api/v1" {
+		t.Fatalf("canonical route response = %d %q, want 301 to /api/v1", response.Code, response.Header().Get("Location"))
 	}
 }

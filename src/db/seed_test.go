@@ -44,6 +44,51 @@ func TestSeedFromSQLiteCopiesTablesIntoInitializedTarget(t *testing.T) {
 	}
 }
 
+func TestSeedFromSQLiteLeavesAppSecretsToSeparateImport(t *testing.T) {
+	backupPath := filepath.Join(t.TempDir(), "server.db")
+	source, err := OpenSQLite(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Exec(`INSERT INTO app_secrets(name,value,updated_at) VALUES('archive-only','archive','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	target, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+	if err := EnsureSchema(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.Exec(`INSERT INTO app_secrets(name,value,updated_at) VALUES('live-only','live','2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.SeedFromSQLite(context.Background(), backupPath); err != nil {
+		t.Fatalf("SeedFromSQLite: %v", err)
+	}
+	var count int
+	if err := target.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name = 'archive-only'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("remote seed copied app_secrets before the separate import-if-absent path")
+	}
+	if err := target.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name = 'live-only'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("remote seed changed live app_secrets rows")
+	}
+}
+
 func TestSQLiteIdentityColumnRecognizesIntegerPrimaryKey(t *testing.T) {
 	store, err := OpenSQLite(filepath.Join(t.TempDir(), "server.db"))
 	if err != nil {
@@ -110,5 +155,46 @@ func TestSeedFromSQLiteWritesImportsInBatches(t *testing.T) {
 	}
 	if count != 501 {
 		t.Fatalf("restored owner count = %d, want 501", count)
+	}
+}
+
+func TestSeedFromSQLiteRollsBackAllTablesOnLaterTableFailure(t *testing.T) {
+	backupPath := filepath.Join(t.TempDir(), "server.db")
+	source, err := OpenSQLite(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSchema(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Exec(`INSERT INTO owners(id) VALUES('must-rollback')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Exec(`DROP TABLE server_state`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Exec(`CREATE TABLE server_state (unsupported_column TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+	target, err := OpenSQLite(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+	if err := EnsureSchema(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.SeedFromSQLite(context.Background(), backupPath); err == nil {
+		t.Fatal("SeedFromSQLite succeeded despite incompatible later table")
+	}
+	var count int
+	if err := target.QueryRow(`SELECT COUNT(*) FROM owners WHERE id = 'must-rollback'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("owner inserted before failed table remained: count=%d", count)
 	}
 }

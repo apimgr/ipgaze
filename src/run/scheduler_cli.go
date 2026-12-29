@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -232,13 +233,13 @@ func maintenanceServerRunning(pidFile string, cfg *config.AppConfig, portFlag st
 	return port != "" && checkHealth(port) == nil
 }
 
-func checkSchedulerFeatureHealth(portFlag string, cfg *config.AppConfig, feature string) (retErr error) {
+func checkSchedulerFeatureHealth(ctx context.Context, portFlag string, cfg *config.AppConfig, feature string) (retErr error) {
 	port, _ := parsePortSpec(resolveServerPort(portFlag, cfg))
 	if port == "" {
 		return errors.New("server health endpoint is unavailable")
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
-	request, requestErr := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%s/server/healthz", port), nil)
+	request, requestErr := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%s/server/healthz", port), nil)
 	if requestErr != nil {
 		return requestErr
 	}

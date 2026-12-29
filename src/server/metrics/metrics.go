@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"runtime"
 	"strings"
@@ -82,7 +83,7 @@ func classifyDBStatement(query string) (string, string) {
 
 func isKnownDBTable(table string) bool {
 	switch strings.ToLower(table) {
-	case "rate_limits", "audit_log", "scheduler_tasks", "scheduler_history", "backups", "api_tokens", "app_secrets", "pgp_keypairs", "ip_blocks", "security_reports", "captcha_challenges":
+	case "rate_limits", "audit_log", "scheduler_tasks", "scheduler_history", "backups", "api_tokens", "app_secrets", "pgp_keypairs", "security_pgp_key_metadata", "ip_blocks", "security_reports", "captcha_challenges":
 		return true
 	default:
 		return false
@@ -130,6 +131,36 @@ func StartDBStatsProvider(provider func() sql.DBStats, stop <-chan struct{}) {
 	update()
 	go func() {
 		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				update()
+			}
+		}
+	}()
+}
+
+// StartOwnerTokenMetricsUpdater refreshes the active primary and linked token
+// counts until stop is closed. Query failures leave the last good gauges intact.
+func StartOwnerTokenMetricsUpdater(provider func() (int64, int64, error), stop <-chan struct{}) {
+	if provider == nil {
+		return
+	}
+	update := func() {
+		primary, linked, err := provider()
+		if err != nil {
+			slog.Warn("metrics: failed to refresh active owner token counts", "error", err)
+			return
+		}
+		OwnerTokensActive.WithLabelValues("primary").Set(float64(primary))
+		OwnerTokensActive.WithLabelValues("linked").Set(float64(linked))
+	}
+	update()
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -280,6 +311,11 @@ var (
 		Help: "Total number of authentication attempts.",
 	}, []string{"method", "status"})
 
+	OwnerTokensActive = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "ipgaze_owner_tokens_active",
+		Help: "Number of active owner tokens by kind.",
+	}, []string{"kind"})
+
 	// Rate limiting metrics (if rate limiting enabled)
 	RateLimitRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ipgaze_ratelimit_requests_total",
@@ -328,6 +364,11 @@ var (
 	GoGCRunsTotal   prometheus.Counter
 	GoGCPauseTotal  prometheus.Counter
 )
+
+func init() {
+	OwnerTokensActive.WithLabelValues("primary").Set(0)
+	OwnerTokensActive.WithLabelValues("linked").Set(0)
+}
 
 var httpBucketsMu sync.Mutex
 

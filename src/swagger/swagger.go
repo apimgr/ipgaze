@@ -159,7 +159,7 @@ func GenerateSpec(cfg SwaggerHandlerConfig, baseURL, lang string) *OpenAPISpec {
 func Handler(cfg SwaggerHandlerConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/theme.css") {
-			themeName := r.URL.Query().Get("theme")
+			themeName := strings.TrimSpace(r.URL.Query().Get("theme"))
 			switch themeName {
 			case "light", "dark", "auto":
 			default:
@@ -205,7 +205,7 @@ func serveSwaggerThemeCSS(w http.ResponseWriter, r *http.Request, cfg SwaggerHan
 	etag := `"` + stamp + "-" + themeName + `"`
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Header().Set("ETag", etag)
-	if r.URL.Query().Get("v") == stamp {
+	if strings.TrimSpace(r.URL.Query().Get("v")) == stamp {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")

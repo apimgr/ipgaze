@@ -361,17 +361,23 @@ func TestAPICachePoliciesSeparateRequestStateFromPublicVersion(t *testing.T) {
 	server.config.Server.APIVersion = "v2"
 	handler := server.Handler()
 	tests := []struct {
-		path string
-		want string
+		path   string
+		method string
+		want   string
 	}{
 		{path: "/api/v2/ip", want: "private, no-store"},
 		{path: "/api/v2/version", want: "public, max-age=30"},
-		{path: "/api/v2/server/graphql", want: "public, max-age=30"},
-		{path: "/api/graphql", want: "public, max-age=30"},
+		{path: "/api/v2/server/graphql", want: "private, no-store"},
+		{path: "/api/graphql", want: "private, no-store"},
+		{path: "/api/v2/server/graphql", method: http.MethodPost, want: "private, no-store"},
 	}
 	for _, test := range tests {
-		t.Run(test.path, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+		t.Run(test.path+"/"+test.method, func(t *testing.T) {
+			method := test.method
+			if method == "" {
+				method = http.MethodGet
+			}
+			request := httptest.NewRequest(method, test.path, nil)
 			request.Header.Set("User-Agent", "ipgaze-cli/1.0")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
@@ -785,6 +791,26 @@ func TestReportsHandlerRejectsUnsupportedMediaAndCountsMalformedAttempts(t *test
 	}
 }
 
+func TestReportsHandlerStopsReadingOversizedBodyAtLimit(t *testing.T) {
+	srv := testServer()
+	reader := strings.NewReader(strings.Repeat("x", maxReportBodyBytes*8))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/reports/default", nil)
+	request.Header.Set("Content-Type", "application/reports+json")
+	request.Body = io.NopCloser(reader)
+	response := httptest.NewRecorder()
+	srv.reportsHandler("default")(response, request)
+	if response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+		t.Fatalf("oversized report response = %d %q, want empty 204", response.Code, response.Body.String())
+	}
+	consumed := maxReportBodyBytes*8 - reader.Len()
+	if consumed > maxReportBodyBytes+1 {
+		t.Fatalf("oversized report consumed %d bytes, limit plus sentinel is %d", consumed, maxReportBodyBytes+1)
+	}
+	if reader.Len() == 0 {
+		t.Fatal("oversized request body was fully drained")
+	}
+}
+
 func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 	logDir := t.TempDir()
 	manager, err := applog.NewManager(logDir, applog.DefaultConfig())
@@ -873,7 +899,7 @@ func TestDefaultHandler(t *testing.T) {
 	if !strings.Contains(string(body), "html") {
 		t.Errorf("expected HTML response, got: %s", string(body)[:min(200, len(body))])
 	}
-	if !strings.Contains(string(body), `<main id="main-content" role="main" class="site-main page-home">`) {
+	if !strings.Contains(string(body), `<main id="main-content" role="main" class="site-main page-home" tabindex="-1">`) {
 		t.Errorf("landing page main must carry the site-main and page classes")
 	}
 	page := string(body)
@@ -981,8 +1007,8 @@ func TestDefaultHandlerUsesConfiguredBranding(t *testing.T) {
 	srv := testServer()
 	cfg := config.DefaultConfig()
 	cfg.Server.Branding.Title = "Example IP Service"
-	cfg.Server.Branding.Tagline = "Find your address"
-	cfg.Server.Branding.Description = "A branded public IP lookup service."
+	cfg.Server.Branding.Tagline = config.LocalizedText{Text: "Find your address"}
+	cfg.Server.Branding.Description = config.LocalizedText{Text: "A branded public IP lookup service."}
 	cfg.Server.SEO.TitleSeparator = " | "
 	srv.SetConfig(cfg)
 	ts := httptest.NewServer(srv.Handler())
@@ -1047,34 +1073,20 @@ func TestHomepageCommandRejectsMalformedRequestHost(t *testing.T) {
 	}
 }
 
-func TestLocaleHandler(t *testing.T) {
+func TestLocaleCatalogIsNotServed(t *testing.T) {
 	log.SetOutput(io.Discard)
 	ts := httptest.NewServer(testServer().Handler())
 	defer ts.Close()
 
-	out, status, err := httpGet(ts.URL+"/locales/en.json", jsonMediaType, "")
-	if err != nil {
-		t.Fatal(err)
+	for _, path := range []string{"/locales/en.json", "/locales/xx.json"} {
+		_, status, err := httpGet(ts.URL+path, jsonMediaType, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", path, status)
+		}
 	}
-	if status != http.StatusOK {
-		t.Errorf("status = %d, want 200 for /locales/en.json", status)
-	}
-	if len(out) == 0 {
-		t.Error("expected non-empty locale response")
-	}
-}
-
-func TestLocaleHandlerUnknown(t *testing.T) {
-	log.SetOutput(io.Discard)
-	ts := httptest.NewServer(testServer().Handler())
-	defer ts.Close()
-
-	_, status, err := httpGet(ts.URL+"/locales/xx.json", jsonMediaType, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// unknown locale may return 404 or fall through — just log the status
-	t.Logf("status = %d for unknown locale (behaviour depends on route matching)", status)
 }
 
 func TestVersionEndpoint(t *testing.T) {

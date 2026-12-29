@@ -85,6 +85,129 @@ func TestFullJSSecurityReportFormRenders(t *testing.T) {
 	assertSecurityReportFormBrowser(t, ctx)
 }
 
+func TestKeyboardSkipLinksAreFirstFocusableElements(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var firstHref, secondHref string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/"),
+		chromedp.KeyEvent("Tab"),
+		chromedp.Evaluate(`document.activeElement.getAttribute('href')`, &firstHref),
+		chromedp.KeyEvent("Tab"),
+		chromedp.Evaluate(`document.activeElement.getAttribute('href')`, &secondHref),
+	); err != nil {
+		t.Fatalf("checking keyboard skip-link order: %v", err)
+	}
+	if firstHref != "#main-content" || secondHref != "#navigation" {
+		t.Fatalf("skip links are not the first keyboard stops in order: first=%q second=%q", firstHref, secondHref)
+	}
+}
+
+func TestKeyboardFocusIndicatorIsVisibleAfterSkipLinks(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var focusState struct {
+		SiteBrandFocused bool   `json:"siteBrandFocused"`
+		BoxShadow        string `json:"boxShadow"`
+		OutlineStyle     string `json:"outlineStyle"`
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/server/about"),
+		chromedp.KeyEvent("Tab"),
+		chromedp.KeyEvent("Tab"),
+		chromedp.KeyEvent("Tab"),
+		chromedp.Evaluate(`({
+		  siteBrandFocused: document.activeElement?.matches('.site-brand') === true,
+		  boxShadow: getComputedStyle(document.activeElement).boxShadow,
+		  outlineStyle: getComputedStyle(document.activeElement).outlineStyle
+		})`, &focusState),
+	); err != nil {
+		t.Fatalf("checking keyboard focus indicator: %v", err)
+	}
+	if !focusState.SiteBrandFocused || (focusState.BoxShadow == "none" || focusState.BoxShadow == "") && (focusState.OutlineStyle == "none" || focusState.OutlineStyle == "") {
+		t.Fatalf("keyboard focus is missing a visible indicator: %+v", focusState)
+	}
+}
+
+func TestPageLoadFocusesMainContentUnlessFieldHasAutofocus(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var mainFocused bool
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/server/about"),
+		chromedp.Evaluate(`document.activeElement?.id === 'main-content'`, &mainFocused),
+	); err != nil {
+		t.Fatalf("checking main-content focus on page load: %v", err)
+	}
+	if !mainFocused {
+		t.Fatal("page load did not focus the main content landmark")
+	}
+
+	var invalidFieldFocused bool
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/server/preferences/tokens?status=invalid"),
+		chromedp.Evaluate(`document.activeElement?.hasAttribute('autofocus') === true`, &invalidFieldFocused),
+	); err != nil {
+		t.Fatalf("checking invalid-field focus precedence: %v", err)
+	}
+	if !invalidFieldFocused {
+		t.Fatal("page-load handling displaced the server-selected invalid field")
+	}
+}
+
+func TestToastAnnouncementsUseSeverityWithoutMovingFocus(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var announcementState struct {
+		MainStillFocused bool `json:"mainStillFocused"`
+		SuccessRole      string `json:"successRole"`
+		SuccessLive      string `json:"successLive"`
+		ErrorRole        string `json:"errorRole"`
+		ErrorLive        string `json:"errorLive"`
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/server/about"),
+		chromedp.Evaluate(`(() => {
+		  showToast('Saved', 'success');
+		  showToast('Failed', 'error');
+		  const success = document.querySelector('.toast-success');
+		  const error = document.querySelector('.toast-error');
+		  return {
+		    mainStillFocused: document.activeElement?.id === 'main-content',
+		    successRole: success?.getAttribute('role') || '',
+		    successLive: success?.getAttribute('aria-live') || '',
+		    errorRole: error?.getAttribute('role') || '',
+		    errorLive: error?.getAttribute('aria-live') || ''
+		  };
+		})()`, &announcementState),
+	); err != nil {
+		t.Fatalf("checking toast announcement behavior: %v", err)
+	}
+	if !announcementState.MainStillFocused || announcementState.SuccessRole != "status" || announcementState.SuccessLive != "polite" || announcementState.ErrorRole != "alert" || announcementState.ErrorLive != "assertive" {
+		t.Fatalf("toast announcement state = %+v", announcementState)
+	}
+}
+
+func TestPreferencesDialogTrapsAndReturnsKeyboardFocus(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var dialogOpen bool
+	var activeInsideDialog bool
+	var reverseTabTrapped bool
+	var activeTriggerAfterClose bool
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/server/preferences"),
+		chromedp.WaitVisible("main", chromedp.ByQuery),
+		chromedp.Click(`[data-confirm-dialog="preferences-reset-dialog"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelectorAll('.modal').length > 0 && [...document.querySelectorAll('.modal')].every(dialog => dialog.tagName === 'DIALOG')`, &dialogOpen),
+		chromedp.Evaluate(`document.activeElement?.closest('#preferences-reset-dialog') !== null`, &activeInsideDialog),
+		chromedp.KeyEvent("Shift+Tab"),
+		chromedp.Evaluate(`document.activeElement?.closest('#preferences-reset-dialog') !== null`, &reverseTabTrapped),
+		chromedp.KeyEvent("Escape"),
+		chromedp.Evaluate(`document.activeElement?.matches('[data-confirm-dialog="preferences-reset-dialog"]') === true`, &activeTriggerAfterClose),
+	); err != nil {
+		t.Fatalf("checking native dialog keyboard behavior: %v", err)
+	}
+	if !dialogOpen || !activeInsideDialog || !reverseTabTrapped || !activeTriggerAfterClose {
+		t.Fatalf("dialog keyboard behavior: allNative=%t focusInside=%t reverseTabTrapped=%t focusReturned=%t", dialogOpen, activeInsideDialog, reverseTabTrapped, activeTriggerAfterClose)
+	}
+}
+
 func TestFullJSGeoIPMapMarksFailedTileUnavailable(t *testing.T) {
 	appURL := newMapFixtureServer(t)
 	ctx := newBrowserContext(t)
@@ -635,8 +758,8 @@ func TestBrowserPageOverflowAcrossThemesAndViewports(t *testing.T) {
 				    if (!visible(control) || control.matches('.toggle input, .skip-link:not(:focus), .nav-checkbox, #graphiql textarea')) continue;
 					const hitArea = control.closest('.toggle, .check') || control;
 				    const box = hitArea.getBoundingClientRect();
-				    const small = window.innerWidth >= 768 && [...control.classList].some(name => name === 'sm' || name.endsWith('-sm'));
-					    const minimum = window.innerWidth < 768 ? 44 : 24;
+					    const small = window.innerWidth >= 768 && [...control.classList].some(name => name === 'sm' || name.endsWith('-sm'));
+					    const minimum = window.innerWidth < 768 || !small ? 44 : 24;
 				    if (box.width < minimum || box.height < minimum) {
 						issues.push(control.tagName.toLowerCase() + (control.id ? '#' + control.id : '') + (control.className && typeof control.className === 'string' ? '.' + control.className.trim().replace(/\s+/g, '.') : '') + ' hit area ' + Math.round(box.width) + 'x' + Math.round(box.height) + ' is smaller than ' + minimum + 'x' + minimum + ' CSS px (' + (control.innerText || control.getAttribute('aria-label') || control.getAttribute('href') || '') .trim().slice(0, 40) + '; parent ' + (control.parentElement?.className || control.parentElement?.tagName) + ')');
 				      break;
@@ -830,6 +953,36 @@ func TestBrowserLayoutReviewMatrix(t *testing.T) {
 						    issues.push('horizontal overflow ' + html.scrollWidth + 'px > ' + window.innerWidth + 'px; widest: ' + overflowNodes.join(' | ') + '; farthest edges: ' + edgeNodes.join(' | '));
 						  }
 						  if (html.getAttribute('dir') !== '`+direction.dir+`') issues.push('direction is ' + html.getAttribute('dir') + ', want `+direction.dir+`');
+						  const main = document.querySelector('main');
+						  const containers = main ? [...main.children].filter(element => [...element.classList].some(name => name === 'container' || /^container-(xs|sm|md|lg)$/.test(name))) : [];
+						  if (containers.length !== 1) issues.push('main contains ' + containers.length + ' page containers, want exactly one');
+						  else {
+						    const mainBox = main.getBoundingClientRect(), containerBox = containers[0].getBoundingClientRect();
+						    if (containerBox.left < mainBox.left - 1 || containerBox.right > mainBox.right + 1) issues.push('page container extends outside main');
+							for (const block of [...main.children]) {
+							  if (block === containers[0]) continue;
+							  const blockBox = block.getBoundingClientRect();
+							  if (blockBox.width > 0 && (blockBox.left < containerBox.left - 1 || blockBox.right > containerBox.right + 1)) issues.push('direct main block extends outside the page container: ' + block.tagName + '.' + block.className);
+							}
+						  }
+						  if (window.location.pathname === '/server/preferences' && viewport.width >= 768) {
+						    for (const section of document.querySelectorAll('#preferences-appearance, #preferences-privacy')) {
+						      const grid = section.parentElement.querySelector('.form-grid');
+						      if (!grid || getComputedStyle(grid).gridTemplateColumns.split(' ').length < 2) issues.push('preferences settings section is not a two-column form grid at md or wider');
+						    }
+						  }
+						  if (window.location.pathname === '/debug/components') {
+						    const matrix = document.querySelector('.component-gallery-matrix');
+						    const expected = viewport.width >= 1280 ? 4 : viewport.width >= 1024 ? 3 : viewport.width >= 768 ? 2 : 1;
+						    const actual = matrix ? getComputedStyle(matrix).gridTemplateColumns.split(' ').length : 0;
+						    if (actual !== expected) issues.push('component gallery has ' + actual + ' columns at ' + viewport.width + 'px, want ' + expected);
+						  }
+						  if (window.location.pathname === '/server/healthz' || window.location.pathname === '/healthz') {
+						    const matrix = document.querySelector('.site-main > .container > .grid');
+						    const expected = viewport.width >= 1280 ? 4 : viewport.width >= 1024 ? 3 : viewport.width >= 768 ? 2 : 1;
+						    const actual = matrix ? getComputedStyle(matrix).gridTemplateColumns.split(' ').length : 0;
+						    if (actual !== expected) issues.push('health panels have ' + actual + ' columns at ' + viewport.width + 'px, want ' + expected);
+						  }
 						  const expectedTheme = '`+storedTheme+`';
 						  if (!html.classList.contains('theme-' + expectedTheme)) issues.push('theme class is missing theme-' + expectedTheme);
 						  const headings = [...document.querySelectorAll('h1')].filter(element => element.getClientRects().length > 0);
@@ -875,7 +1028,8 @@ func TestBrowserLayoutReviewMatrix(t *testing.T) {
 						    .filter(element => visible(element) && !element.matches('.toggle input, .nav-checkbox, .skip-link:not(:focus), #graphiql textarea'));
 						  for (const target of targets) {
 						    const box = (target.closest('.toggle, .check') || target).getBoundingClientRect();
-						    const minimum = window.innerWidth < 768 ? 44 : 24;
+						    const small = window.innerWidth >= 768 && [...target.classList].some(name => name === 'sm' || name.endsWith('-sm'));
+						    const minimum = window.innerWidth < 768 || !small ? 44 : 24;
 						    if (box.width < minimum || box.height < minimum) {
 						      issues.push('interactive hit area is ' + Math.round(box.width) + 'x' + Math.round(box.height) + 'px, below ' + minimum + 'px');
 						      break;
@@ -1373,6 +1527,38 @@ func TestBrowserEveryThemeRendersDistinctly(t *testing.T) {
 	}
 }
 
+func TestBrowserAutoThemeTracksSystemColorScheme(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var darkClass, lightClass, darkBackground, lightBackground, darkColorScheme, lightColorScheme string
+	for _, state := range []struct {
+		name            string
+		class           *string
+		background      *string
+		colorScheme     *string
+	}{
+		{name: "dark", class: &darkClass, background: &darkBackground, colorScheme: &darkColorScheme},
+		{name: "light", class: &lightClass, background: &lightBackground, colorScheme: &lightColorScheme},
+	} {
+		if err := chromedp.Run(ctx,
+			network.SetCookie("theme", "auto").WithURL(baseURL),
+			emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: state.name}}),
+			chromedp.Navigate(baseURL+"/server/about?theme-check="+state.name),
+			chromedp.WaitVisible("main", chromedp.ByQuery),
+			chromedp.AttributeValue("html", "class", state.class, nil, chromedp.ByQuery),
+			chromedp.Evaluate(`getComputedStyle(document.body).backgroundColor`, state.background),
+			chromedp.Evaluate(`getComputedStyle(document.documentElement).colorScheme`, state.colorScheme),
+		); err != nil {
+			t.Fatalf("checking automatic theme with %s system preference: %v", state.name, err)
+		}
+	}
+	if !strings.Contains(darkClass, "theme-auto") || !strings.Contains(lightClass, "theme-auto") {
+		t.Errorf("automatic theme class changed with system preference: dark=%q light=%q", darkClass, lightClass)
+	}
+	if darkBackground == lightBackground || darkColorScheme != "dark" || lightColorScheme != "light" {
+		t.Errorf("auto theme did not follow system colors: backgrounds dark=%q light=%q, color-scheme dark=%q light=%q", darkBackground, lightBackground, darkColorScheme, lightColorScheme)
+	}
+}
+
 func TestBrowserLanguageSwitchingChangesRenderedStrings(t *testing.T) {
 	ctx := newBrowserContext(t)
 	setBrowserPreferenceConsent(t, ctx)
@@ -1463,6 +1649,24 @@ func TestBrowserHealthRuntimeSectionOrder(t *testing.T) {
 	}
 	if databaseInVersion || runtimeFieldOrder != "uptime,mode,database,timestamp" || lastCheckedCount != 1 || !lastUpdatedAfterStats {
 		t.Errorf("health fields are misplaced: version_database=%t runtime_order=%q last_checked_count=%d last_updated_after_stats=%t", databaseInVersion, runtimeFieldOrder, lastCheckedCount, lastUpdatedAfterStats)
+	}
+}
+
+func TestBrowserHealthRefreshCountdownPreservesLocaleOrder(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var initial string
+	var updated string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/server/healthz?lang=zh"),
+		chromedp.WaitVisible("#healthz-auto-refresh", chromedp.ByQuery),
+		chromedp.Text("#healthz-auto-refresh", &initial, chromedp.ByQuery),
+		chromedp.Sleep(1200*time.Millisecond),
+		chromedp.Text("#healthz-auto-refresh", &updated, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading localized health countdown: %v", err)
+	}
+	if initial != "30秒后自动刷新" || updated == initial || !strings.HasSuffix(updated, "秒后自动刷新") {
+		t.Fatalf("localized health countdown initial=%q updated=%q", initial, updated)
 	}
 }
 

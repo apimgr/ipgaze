@@ -245,7 +245,8 @@ in VMs, and in Incus/LXC system containers. Enable or disable it explicitly in
 ```yaml
 i2p:
   enabled: true
-  expose: false # Set true to advertise the address in /api/autodiscover
+  # Set true to advertise the address in /api/autodiscover
+  expose: false
 ```
 
 When enabled, IPGaze starts overlay setup in the background so it does not

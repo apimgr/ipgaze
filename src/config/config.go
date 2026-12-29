@@ -40,7 +40,7 @@ import (
 // brandingDefaultTitle is the fallback value for server.branding.title, which
 // AI.md PART 16 defines as `{project_name}` both as the shipped default and as
 // the fallback whenever an operator leaves the field empty.
-const brandingDefaultTitle = "ipgaze"
+const brandingDefaultTitle = "IPGaze"
 
 // AppConfig is the root of server.yml — the sole source of truth for all
 // operator configuration, grouping server, token, web, scheduler, data, cache,
@@ -210,7 +210,8 @@ func (cfg *AppConfig) UnmarshalYAML(node *yaml.Node) error {
 			Dir: cfg.Log.Dir, Level: logging.Level, Access: logging.Access, Server: logging.Server,
 			Error: logging.Error, App: logging.App, Auth: logging.Auth, Audit: logging.Audit,
 			Security: logging.Security, Debug: logging.Debug,
-			Custom: logging.Defaults.Custom, Rotate: logging.Defaults.Rotate, Keep: logging.Defaults.Keep,
+			Protocol: logging.Protocol,
+			Custom:   logging.Defaults.Custom, Rotate: logging.Defaults.Rotate, Keep: logging.Defaults.Keep,
 			IncludeDebug: logging.Remote.IncludeDebug,
 			Syslog: CanonicalSyslogConfig{
 				Enabled: logging.Remote.Syslog.Enabled, ForwardDebug: logging.Remote.Syslog.ForwardDebug,
@@ -231,6 +232,7 @@ func (cfg *AppConfig) UnmarshalYAML(node *yaml.Node) error {
 		logging.Access, logging.Server, logging.Error = logConfig.Access, logConfig.Server, logConfig.Error
 		logging.App, logging.Auth, logging.Audit = logConfig.App, logConfig.Auth, logConfig.Audit
 		logging.Security, logging.Debug = logConfig.Security, logConfig.Debug
+		logging.Protocol = logConfig.Protocol
 		logging.Defaults = LoggingDefaultsConfig{Custom: logConfig.Custom, Rotate: logConfig.Rotate, Keep: logConfig.Keep}
 		logging.Remote.IncludeDebug = logConfig.IncludeDebug
 		logging.Remote.Syslog = SyslogRemoteConfig{
@@ -350,21 +352,22 @@ type LogConfig struct {
 }
 
 type canonicalLogConfig struct {
-	Dir          string                `yaml:"dir"`
-	Level        string                `yaml:"level"`
-	Access       LogFileConfig         `yaml:"access"`
-	Server       LogFileConfig         `yaml:"server"`
-	Error        LogFileConfig         `yaml:"error"`
-	App          LogFileConfig         `yaml:"app"`
-	Auth         LogFileConfig         `yaml:"auth"`
-	Audit        AuditLogFileConfig    `yaml:"audit"`
-	Security     LogFileConfig         `yaml:"security"`
-	Debug        LogFileConfig         `yaml:"debug"`
-	Custom       string                `yaml:"custom"`
-	Rotate       string                `yaml:"rotate"`
-	Keep         string                `yaml:"keep"`
-	IncludeDebug bool                  `yaml:"include_debug"`
-	Syslog       CanonicalSyslogConfig `yaml:"syslog"`
+	Dir          string                                  `yaml:"dir"`
+	Level        string                                  `yaml:"level"`
+	Access       LogFileConfig                           `yaml:"access"`
+	Server       LogFileConfig                           `yaml:"server"`
+	Error        LogFileConfig                           `yaml:"error"`
+	App          LogFileConfig                           `yaml:"app"`
+	Auth         LogFileConfig                           `yaml:"auth"`
+	Audit        AuditLogFileConfig                      `yaml:"audit"`
+	Security     LogFileConfig                           `yaml:"security"`
+	Debug        LogFileConfig                           `yaml:"debug"`
+	Protocol     map[string]map[string]ProtocolLogConfig `yaml:"protocol"`
+	Custom       string                                  `yaml:"custom"`
+	Rotate       string                                  `yaml:"rotate"`
+	Keep         string                                  `yaml:"keep"`
+	IncludeDebug bool                                    `yaml:"include_debug"`
+	Syslog       CanonicalSyslogConfig                   `yaml:"syslog"`
 }
 
 type CanonicalSyslogConfig struct {
@@ -1423,6 +1426,30 @@ func (value LocalizedText) ForLanguage(language string) string {
 	return value.Values["default"]
 }
 
+// ForLanguageWithFallback resolves localized text by request language,
+// configured default, English, then the first locale in sorted order.
+func (value LocalizedText) ForLanguageWithFallback(language, defaultLanguage string) string {
+	if value.Values == nil {
+		return value.Text
+	}
+	for _, candidate := range []string{language, defaultLanguage, "en"} {
+		if text := value.Values[candidate]; text != "" {
+			return text
+		}
+	}
+	keys := make([]string, 0, len(value.Values))
+	for language := range value.Values {
+		if language != "default" {
+			keys = append(keys, language)
+		}
+	}
+	sort.Strings(keys)
+	if len(keys) > 0 {
+		return value.Values[keys[0]]
+	}
+	return ""
+}
+
 // ConsentConfig controls the cookie consent banner appearance and text.
 type ConsentConfig struct {
 	ShowUntilAcknowledged bool   `yaml:"show_until_acknowledged"`
@@ -1678,8 +1705,8 @@ type MaintenanceNotifyConfig struct {
 // BrandingConfig holds site identity and theme customisation values.
 type BrandingConfig struct {
 	Title       string                 `yaml:"title"`
-	Tagline     string                 `yaml:"tagline"`
-	Description string                 `yaml:"description"`
+	Tagline     LocalizedText          `yaml:"tagline"`
+	Description LocalizedText          `yaml:"description"`
 	LogoURL     string                 `yaml:"logo"`
 	FaviconURL  string                 `yaml:"favicon"`
 	Content     BrandingContentConfigs `yaml:"content"`
@@ -1978,8 +2005,8 @@ type I2PConfig struct {
 	// Binary is the path to the i2pd binary. Leave empty for auto-detection.
 	// When found, the app spawns/manages a dedicated i2pd process (Model A).
 	Binary string `yaml:"binary"`
-	// SAMAddress is the SAMv3 bridge address for Model B, used only when no
-	// i2pd binary is found. Default "127.0.0.1:7656".
+	// SAMAddress is the explicitly configured SAMv3 bridge address for Model B,
+	// used only when no i2pd binary is found. Empty disables Model B.
 	SAMAddress string `yaml:"sam_address"`
 	// VirtualPort is the port exposed on the .b32.i2p address (default 80).
 	VirtualPort int `yaml:"virtual_port"`
@@ -2147,6 +2174,7 @@ type ScheduleTasksConfig struct {
 	GeoIPUpdate          TaskScheduleConfig `yaml:"geoip_update"`
 	BlocklistUpdate      TaskScheduleConfig `yaml:"blocklist_update"`
 	SecurityCleanup      TaskScheduleConfig `yaml:"-"`
+	CookieKeyRotation    TaskScheduleConfig `yaml:"cookie_key_rotation"`
 	KeyserverRetry       TaskScheduleConfig `yaml:"keyserver_retry"`
 	TokenCleanup         TaskScheduleConfig `yaml:"token_cleanup"`
 	IPBlockCleanup       TaskScheduleConfig `yaml:"-"`
@@ -2297,15 +2325,23 @@ type LoggingConfig struct {
 	Level    string                `yaml:"level"`
 	Defaults LoggingDefaultsConfig `yaml:"defaults"`
 	// Per-file configuration
-	Access   LogFileConfig       `yaml:"access"`
-	Server   LogFileConfig       `yaml:"server"`
-	Error    LogFileConfig       `yaml:"error"`
-	App      LogFileConfig       `yaml:"app"`
-	Auth     LogFileConfig       `yaml:"auth"`
-	Audit    AuditLogFileConfig  `yaml:"audit"`
-	Security LogFileConfig       `yaml:"security"`
-	Debug    LogFileConfig       `yaml:"debug"`
-	Remote   RemoteLoggingConfig `yaml:"remote"`
+	Access   LogFileConfig                           `yaml:"access"`
+	Server   LogFileConfig                           `yaml:"server"`
+	Error    LogFileConfig                           `yaml:"error"`
+	App      LogFileConfig                           `yaml:"app"`
+	Auth     LogFileConfig                           `yaml:"auth"`
+	Audit    AuditLogFileConfig                      `yaml:"audit"`
+	Security LogFileConfig                           `yaml:"security"`
+	Debug    LogFileConfig                           `yaml:"debug"`
+	Protocol map[string]map[string]ProtocolLogConfig `yaml:"protocol"`
+	Remote   RemoteLoggingConfig                     `yaml:"remote"`
+}
+
+// ProtocolLogConfig selects the conventional file and format for one
+// declared protocol service stream.
+type ProtocolLogConfig struct {
+	Filename string `yaml:"file"`
+	Format   string `yaml:"type"`
 }
 
 type RemoteLoggingConfig struct {
@@ -2446,8 +2482,6 @@ type BlockedIPEntry struct {
 // AbuseDetectionConfig configures automatic request-flood response.
 type AbuseDetectionConfig struct {
 	RequestFlood RequestFloodConfig `yaml:"request_flood"`
-	AutoBlockIP  bool               `yaml:"auto_block_ip"`
-	AutoAlert    bool               `yaml:"auto_alert"`
 }
 
 // RequestFloodConfig sets the class-based request flood threshold and block duration.
@@ -3030,7 +3064,7 @@ func DefaultConfig() *AppConfig {
 			},
 			I2P: I2PConfig{
 				Enabled:          paths.IsRunningInContainer(),
-				SAMAddress:       "127.0.0.1:7656",
+				SAMAddress:       "",
 				VirtualPort:      80,
 				InboundLength:    3,
 				OutboundLength:   3,
@@ -3101,6 +3135,9 @@ func DefaultConfig() *AppConfig {
 					Enabled:  false,
 					Filename: "debug.log",
 					Format:   "text",
+				},
+				Protocol: map[string]map[string]ProtocolLogConfig{
+					"smtp": {"delivery": {Filename: "maillog", Format: "text"}},
 				},
 				Remote: RemoteLoggingConfig{
 					Loki: LokiRemoteConfig{
@@ -3185,7 +3222,6 @@ func DefaultConfig() *AppConfig {
 		},
 		Security: SecurityConfig{Blocklists: BlocklistsConfig{Enabled: true}, Reports: SecurityReportsConfig{RetentionDays: 365}, AbuseDetection: AbuseDetectionConfig{
 			RequestFlood: RequestFloodConfig{Multiplier: 10, Window: "60s", BlockDuration: "1h"},
-			AutoBlockIP:  true, AutoAlert: true,
 		}},
 		Privacy: PrivacyConfig{
 			Content: builtinPrivacy,
@@ -4242,14 +4278,10 @@ func seedFirstRunEnvironment(cfg *AppConfig) {
 		cfg.Server.Branding.Title = value
 	}
 	if value := strings.TrimSpace(os.Getenv("APPLICATION_TAGLINE")); value != "" {
-		cfg.Server.Branding.Tagline = value
+		cfg.Server.Branding.Tagline = LocalizedText{Text: value}
 	}
 	if value := strings.TrimSpace(os.Getenv("I2P_ENABLED")); value != "" {
-		if enabled, err := ParseBool(value, cfg.Server.I2P.Enabled); err == nil {
-			cfg.Server.I2P.Enabled = enabled
-		} else {
-			slog.Warn("invalid init-only environment value; using default", "variable", "I2P_ENABLED")
-		}
+		cfg.Server.I2P.Enabled = ParseBoolOrDefault("I2P_ENABLED", value, cfg.Server.I2P.Enabled)
 	}
 	smtp := &cfg.Notify.Email
 	if value := strings.TrimSpace(os.Getenv("SMTP_HOST")); value != "" {
@@ -4395,6 +4427,7 @@ func validateScheduleOverrides(tasks *ScheduleTasksConfig) {
 		{key: "geoip_update", task: &tasks.GeoIPUpdate},
 		{key: "blocklist_update", task: &tasks.BlocklistUpdate},
 		{key: "security_cleanup", task: &tasks.SecurityCleanup},
+		{key: "cookie_key_rotation", task: &tasks.CookieKeyRotation},
 		{key: "keyserver_retry", task: &tasks.KeyserverRetry},
 		{key: "token_cleanup", task: &tasks.TokenCleanup},
 		{key: "ip_block_cleanup", task: &tasks.IPBlockCleanup},
@@ -4498,6 +4531,8 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 	validateThirdPartyMapsConfig(&cfg.ThirdParty.Maps, def.ThirdParty.Maps)
 	validateCustomMapDisclosure(cfg)
 	validateI18nConfig(&cfg.Server.I18n, def.Server.I18n)
+	validateBrandingLocalizedText("server.branding.tagline", &cfg.Server.Branding.Tagline, cfg.Server.I18n.AvailableLanguages)
+	validateBrandingLocalizedText("server.branding.description", &cfg.Server.Branding.Description, cfg.Server.I18n.AvailableLanguages)
 	validateRestoreConfig(&cfg.Server.Restore, def.Server.Restore)
 	validateGeoIPConfig(&cfg.GeoIP, def.GeoIP)
 	validateContactWebhookURLs(cfg)
@@ -4511,6 +4546,7 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 		warnConfigReplaced("log.audit.group", cfg.Server.Logging.Audit.Group, "")
 		cfg.Server.Logging.Audit.Group = ""
 	}
+	validateProtocolLogging(&cfg.Server.Logging, def.Server.Logging)
 	for _, item := range []struct {
 		key    string
 		values *[]float64
@@ -4916,6 +4952,10 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 			cfg.Web.Headers.NELMaxAgeSeconds, def.Web.Headers.NELMaxAgeSeconds)
 		cfg.Web.Headers.NELMaxAgeSeconds = def.Web.Headers.NELMaxAgeSeconds
 	}
+	if !cfg.Web.Headers.OriginAgentCluster {
+		warnConfigReplaced("web.headers.origin_agent_cluster", false, true)
+		cfg.Web.Headers.OriginAgentCluster = true
+	}
 
 	// Sample rates are fractions in the 0.0..1.0 range.
 	if cfg.Web.Headers.NELSampleRate < 0 || cfg.Web.Headers.NELSampleRate > 1 {
@@ -4943,6 +4983,55 @@ func validateConfigValues(cfg *AppConfig, def *AppConfig) {
 
 	// Invalid and overly broad allowlist entries are skipped with warnings.
 	cfg.Security.Allowlist = validateAllowlist(cfg.Security.Allowlist)
+}
+
+func validateProtocolLogging(logging *LoggingConfig, defaults LoggingConfig) {
+	if logging.Protocol == nil {
+		logging.Protocol = map[string]map[string]ProtocolLogConfig{}
+	}
+	defaultSMTP := defaults.Protocol["smtp"]["delivery"]
+	streams, exists := logging.Protocol["smtp"]
+	if !exists || streams == nil {
+		streams = map[string]ProtocolLogConfig{}
+		logging.Protocol["smtp"] = streams
+	}
+	for service, serviceStreams := range logging.Protocol {
+		if service != "smtp" {
+			warnConfigReplaced("log.protocol."+service, "unsupported protocol service", "")
+			delete(logging.Protocol, service)
+			continue
+		}
+		for stream := range serviceStreams {
+			if stream != "delivery" {
+				warnConfigReplaced("log.protocol."+service+"."+stream, "unsupported protocol stream", "")
+				delete(serviceStreams, stream)
+			}
+		}
+	}
+	stream, ok := logging.Protocol["smtp"]["delivery"]
+	if !ok {
+		stream = defaultSMTP
+	}
+	validFilename := func(filename string) bool {
+		if filename == "" || filename == "." || filename == ".." || strings.ContainsAny(filename, `/\\`) {
+			return false
+		}
+		for _, char := range filename {
+			if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '.' || char == '_' || char == '-') {
+				return false
+			}
+		}
+		return true
+	}
+	if !validFilename(stream.Filename) {
+		warnConfigReplaced("log.protocol.smtp.delivery.file", stream.Filename, defaultSMTP.Filename)
+		stream.Filename = defaultSMTP.Filename
+	}
+	if stream.Format != "text" && stream.Format != "json" {
+		warnConfigReplaced("log.protocol.smtp.delivery.type", stream.Format, defaultSMTP.Format)
+		stream.Format = defaultSMTP.Format
+	}
+	logging.Protocol["smtp"]["delivery"] = stream
 }
 
 func validateCustomMapDisclosure(cfg *AppConfig) {
@@ -5222,6 +5311,28 @@ func validateI18nConfig(value *I18nConfig, defaults I18nConfig) {
 	value.AvailableLanguages = available
 }
 
+func validateBrandingLocalizedText(path string, value *LocalizedText, availableLanguages []string) {
+	if value == nil || value.Values == nil {
+		return
+	}
+	available := make(map[string]struct{}, len(availableLanguages))
+	for _, language := range availableLanguages {
+		available[language] = struct{}{}
+	}
+	keys := make([]string, 0, len(value.Values))
+	for language := range value.Values {
+		keys = append(keys, language)
+	}
+	sort.Strings(keys)
+	for _, language := range keys {
+		if _, exists := available[language]; exists {
+			continue
+		}
+		warnConfigEntrySkipped(path, fmt.Sprintf("unsupported language %q", language))
+		delete(value.Values, language)
+	}
+}
+
 func validateRestoreConfig(value *RestoreConfig, defaults RestoreConfig) {
 	if size, err := ParseByteSize(value.MaxArchiveSize); err != nil || size <= 0 {
 		warnConfigReplaced("restore.max_archive_size", value.MaxArchiveSize, defaults.MaxArchiveSize)
@@ -5261,22 +5372,7 @@ func validTrustedProxyEntry(entry string) bool {
 	if prefix, err := netip.ParsePrefix(entry); err == nil {
 		return prefix.Addr().Zone() == ""
 	}
-	name := strings.TrimSuffix(entry, ".")
-	if name == "" || len(name) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(name, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for _, char := range label {
-			if char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || char == '-' {
-				continue
-			}
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 func validatePrivacyConfig(value *PrivacyConfig, defaults PrivacyConfig) {
@@ -5816,6 +5912,67 @@ func SaveConfigToFile() error {
 		return fmt.Errorf("no configuration loaded")
 	}
 	return saveConfig(current, configPath)
+}
+
+// UpdateDNSCredentials applies imported DNS values to the in-memory config and
+// persists them through the encrypted credentials store. It returns changed
+// key names in stable order without exposing their values.
+func UpdateDNSCredentials(values map[string]string) ([]string, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if current == nil || configPath == "" {
+		return nil, fmt.Errorf("no configuration loaded")
+	}
+	credentials := current.Server.SSL.LetsEncrypt.DNSCredentials.Values
+	if credentials == nil {
+		credentials = make(map[string]string)
+	}
+	previous := make(map[string]string, len(credentials))
+	for name, value := range credentials {
+		previous[name] = value
+	}
+	changed := make([]string, 0, len(values))
+	for name, value := range values {
+		old, exists := credentials[name]
+		if exists && strings.HasPrefix(old, "enc:v1:") {
+			key, decodeErr := base64.StdEncoding.DecodeString(strings.TrimSpace(current.Security.EncryptionKey))
+			if decodeErr != nil {
+				return nil, fmt.Errorf("decode encryption key for DNS credential %s", name)
+			}
+			ciphertext, decodeErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(old, "enc:v1:"))
+			if decodeErr != nil {
+				return nil, fmt.Errorf("decode existing DNS credential %s", name)
+			}
+			plaintext, decryptErr := cryptoutil.DecryptWithSecret(key, ciphertext, "dns_credentials:"+name)
+			if decryptErr != nil {
+				return nil, fmt.Errorf("decrypt existing DNS credential %s", name)
+			}
+			old = string(plaintext)
+		}
+		if !exists || old != value {
+			changed = append(changed, name)
+		}
+		if !exists || old != value {
+			credentials[name] = value
+		}
+	}
+	pathRemoved := false
+	for _, name := range []string{"DNSUPDATE_TSIG_FILE", "RFC2136_TSIG_FILE"} {
+		if _, exists := credentials[name]; exists {
+			delete(credentials, name)
+			pathRemoved = true
+		}
+	}
+	if len(changed) == 0 && !pathRemoved {
+		return nil, nil
+	}
+	sort.Strings(changed)
+	current.Server.SSL.LetsEncrypt.DNSCredentials.Values = credentials
+	if err := saveConfig(current, configPath); err != nil {
+		current.Server.SSL.LetsEncrypt.DNSCredentials.Values = previous
+		return nil, err
+	}
+	return changed, nil
 }
 
 // SaveInitialConfigToFile creates the first-run file from explicitly seeded values.
@@ -6652,8 +6809,8 @@ func saveInitialConfig(cfg *AppConfig, path string) error {
 		{"APPLICATION_NAME", "server.branding.title", cfg.Server.Branding.Title},
 		{"APPLICATION_TAGLINE", "server.branding.tagline", cfg.Server.Branding.Tagline},
 		{"I2P_ENABLED", "server.i2p.enabled", cfg.Server.I2P.Enabled},
-		{"DATABASE_URL", "db.url", cfg.Database.URL},
-		{"CACHE_URL", "cache.url", cfg.Cache.URL},
+		{"DATABASE_URL", "db.url", initialConfigConnectionURL(cfg.Database.URL)},
+		{"CACHE_URL", "cache.url", initialConfigConnectionURL(cfg.Cache.URL)},
 		{"CACHE_TYPE", "cache.type", cfg.Cache.Type},
 		{"CACHE_HOST", "cache.host", cfg.Cache.Host},
 		{"CACHE_PORT", "cache.port", cfg.Cache.Port},
@@ -6723,6 +6880,29 @@ func saveInitialConfig(cfg *AppConfig, path string) error {
 		content += string(encoded)
 	}
 	return atomicPrivateWrite(path, []byte(content))
+}
+
+func initialConfigConnectionURL(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	if result, changed := normalizeLibSQLURL(raw, ""); changed {
+		return result.URL
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	parsed.User = nil
+	query := parsed.Query()
+	for key := range query {
+		switch strings.ToLower(key) {
+		case "password", "pwd", "token", "authtoken", "auth_token", "jwt":
+			query.Del(key)
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }
 
 func reorderGeneratedInitialConfig(content []byte) ([]byte, error) {
@@ -6967,12 +7147,15 @@ func isSecretConfigKey(path string) bool {
 	if path == "server.token" || path == "security.encryption_key" || path == "security.encryption_key_version" ||
 		path == "notify.email.smtp_password" || path == "server.notifications.email.smtp.password" || path == "cache.password" ||
 		path == "db.token" || path == "db.password" || path == "server.database.password" || path == "server.database.token" || path == "database.token" || path == "server.pages.contact.captcha_secret_key" ||
-		path == "server.ssl.letsencrypt.dns_credentials" || path == "ssl.letsencrypt.dns_credentials" || path == "data.cve.api_key" || path == "backup.encryption.password" ||
+		path == "data.cve.api_key" || path == "backup.encryption.password" ||
 		path == "server.backup.encryption_password" || path == "server.backup.encryption.password" || path == "server.backup.encryption.encryption_password" ||
 		path == "server.logs.remote.loki.auth.bearer_token" || path == "server.logs.remote.loki.auth.username" || path == "server.logs.remote.loki.auth.password" ||
 		path == "metrics.loki.token.push" || path == "metrics.loki.token.pull" || path == "metrics.loki.username" || path == "metrics.loki.password" ||
 		path == "metrics.prometheus.token" || path == "metrics.grafana.token" {
 		return true
+	}
+	if strings.HasPrefix(path, "server.ssl.letsencrypt.dns_credentials.") || strings.HasPrefix(path, "ssl.letsencrypt.dns_credentials.") {
+		return !strings.HasSuffix(path, ".DNSUPDATE_TSIG_FILE") && !strings.HasSuffix(path, ".RFC2136_TSIG_FILE")
 	}
 	if strings.HasPrefix(path, "server.metrics.auth.tokens.") || path == "server.metrics.auth.tokens" || strings.HasPrefix(path, "metrics.auth.tokens.") || path == "metrics.auth.tokens" {
 		return true
@@ -7077,7 +7260,13 @@ var nativeDatabasePasswordPattern = regexp.MustCompile(`(?i)((?:^|[;\s])(?:passw
 
 func persistDNSCredentialSecrets(cfg *AppConfig, configFile string) error {
 	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-	credentials := cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values
+	credentials := make(map[string]string, len(cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values))
+	for name, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values {
+		if name == "DNSUPDATE_TSIG_FILE" || name == "RFC2136_TSIG_FILE" {
+			continue
+		}
+		credentials[name] = value
+	}
 	content, err := os.ReadFile(secretPath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -7179,6 +7368,22 @@ func stripSecretConfigNodes(node *yaml.Node, prefix string) {
 			full := key.Value
 			if prefix != "" {
 				full = prefix + "." + full
+			}
+			if (full == "ssl.letsencrypt.dns_credentials" || full == "server.ssl.letsencrypt.dns_credentials") && value.Kind == yaml.MappingNode {
+				filtered := make([]*yaml.Node, 0, len(value.Content))
+				for child := 0; child+1 < len(value.Content); child += 2 {
+					name := value.Content[child].Value
+					if name == "DNSUPDATE_TSIG_FILE" || name == "RFC2136_TSIG_FILE" {
+						filtered = append(filtered, value.Content[child], value.Content[child+1])
+					}
+				}
+				value.Content = filtered
+				if len(filtered) == 0 {
+					node.Content = append(node.Content[:index], node.Content[index+2:]...)
+					continue
+				}
+				index += 2
+				continue
 			}
 			if isSecretConfigValue(full, value) {
 				node.Content = append(node.Content[:index], node.Content[index+2:]...)
@@ -7314,7 +7519,13 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 		credentials.ValidatedAt = ""
 		changed = true
 	}
-	if len(credentials.Values) == 0 {
+	credentialCount := 0
+	for name := range credentials.Values {
+		if name != "DNSUPDATE_TSIG_FILE" && name != "RFC2136_TSIG_FILE" {
+			credentialCount++
+		}
+	}
+	if credentialCount == 0 {
 		return changed, nil
 	}
 	keyText := strings.TrimSpace(cfg.Security.EncryptionKey)
@@ -7339,6 +7550,9 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 	for name, value := range credentials.Values {
 		if !regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`).MatchString(name) {
 			return false, fmt.Errorf("DNS credential name %q is not a valid environment variable name", name)
+		}
+		if name == "DNSUPDATE_TSIG_FILE" || name == "RFC2136_TSIG_FILE" {
+			continue
 		}
 		if strings.HasPrefix(value, "enc:v1:") {
 			continue
@@ -7409,6 +7623,25 @@ func ResolveBackupEncryptionPassword(cfg *AppConfig) (string, error) {
 		return "", ErrBackupPasswordUnreadable
 	}
 	return string(plaintext), nil
+}
+
+// SetBackupEncryptionPasswordSecret writes a scheduled-backup password to the
+// selected configuration's secrets.yml using its encryption key.
+func SetBackupEncryptionPasswordSecret(configDir, password, encryptionKey string) error {
+	return SetBackupEncryptionPasswordSecretFile(filepath.Join(configDir, "secrets.yml"), password, encryptionKey)
+}
+
+func SetBackupEncryptionPasswordSecretFile(secretPath, password, encryptionKey string) error {
+	if strings.TrimSpace(password) == "" {
+		return errors.New("backup encryption password must not be empty")
+	}
+	cfg := DefaultConfig()
+	cfg.Security.EncryptionKey = encryptionKey
+	cfg.Backup.Encryption.Password = password
+	if _, err := normalizeBackupEncryptionPassword(cfg); err != nil {
+		return err
+	}
+	return persistConfigSecret(secretPath, "backup.encryption.password", cfg.Backup.Encryption.Password)
 }
 
 // ReencryptBackupEncryptionPassword changes the at-rest key for a configured
@@ -7594,6 +7827,7 @@ func formatScheduleTasks(t ScheduleTasksConfig) string {
 	b.WriteString(formatTaskOverride("ssl_renewal", t.SSLRenewal))
 	b.WriteString(formatTaskOverride("geoip_update", t.GeoIPUpdate))
 	b.WriteString(formatTaskOverride("blocklist_update", t.BlocklistUpdate))
+	b.WriteString(formatTaskOverride("cookie_key_rotation", t.CookieKeyRotation))
 	b.WriteString(formatTaskOverride("keyserver_retry", t.KeyserverRetry))
 	b.WriteString(formatTaskOverride("token_cleanup", t.TokenCleanup))
 	b.WriteString(formatTaskOverride("cve_update", t.CVEUpdate))
@@ -8861,34 +9095,128 @@ func GetCORSMaxAge() int {
 	return GetCORSMaxAgeFor(getCurrentConfig())
 }
 
-// PeekServerPort reads only the server.port scalar from a YAML document without
-// loading or validating the rest of the application configuration.
+// PeekServerPort reads only server.port from the base config and ordered drop-ins.
 func PeekServerPort(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
+	value, found, err := peekConfigScalarWhere(path, func(value *yaml.Node) bool {
+		if value.Tag != "!!str" && value.Tag != "!!int" {
+			return false
+		}
+		return validServerPortSpec(strings.TrimSpace(value.Value))
+	}, "server", "port")
+	if err != nil || !found {
 		return "", err
 	}
-	var document yaml.Node
-	if err := yaml.Unmarshal(data, &document); err != nil {
-		return "", fmt.Errorf("parse server.port peek: %w", err)
+	return strings.TrimSpace(value.Value), nil
+}
+
+// PeekServerAddress reads only server.address from the base config and drop-ins.
+func PeekServerAddress(path string) (string, bool, error) {
+	value, found, err := peekConfigScalarWhere(path, func(value *yaml.Node) bool {
+		if value.Tag != "!!str" || strings.TrimSpace(value.Value) == "" {
+			return false
+		}
+		address := strings.TrimSpace(value.Value)
+		if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+			address = strings.TrimSuffix(strings.TrimPrefix(address, "["), "]")
+		}
+		return net.ParseIP(address) != nil
+	}, "server", "address")
+	if err != nil || !found {
+		return "", false, err
 	}
-	if len(document.Content) == 0 {
-		return "", nil
+	return strings.TrimSpace(value.Value), true, nil
+}
+
+// PeekServerDaemonize reads only server.daemonize from the base config and drop-ins.
+func PeekServerDaemonize(path string) (bool, bool, error) {
+	value, found, err := peekConfigScalarWhere(path, func(value *yaml.Node) bool {
+		_, parseErr := ParseBool(value.Value, false)
+		return parseErr == nil
+	}, "server", "daemonize")
+	if err != nil || !found {
+		return false, false, err
 	}
-	root := document.Content[0]
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value != "server" {
+	parsed, parseErr := ParseBool(value.Value, false)
+	if parseErr != nil {
+		return false, false, nil
+	}
+	return parsed, true, nil
+}
+
+// PeekDNSUpdateTSIGFile reads only the RFC 2136 key-file path from the merged
+// base configuration and ordered drop-ins.
+func PeekDNSUpdateTSIGFile(path string) (string, bool, error) {
+	value, found, err := peekConfigScalarWhere(path, func(value *yaml.Node) bool {
+		return value.Tag == "!!str" && strings.TrimSpace(value.Value) != ""
+	}, "ssl", "letsencrypt", "dns_credentials", "DNSUPDATE_TSIG_FILE")
+	if err != nil || !found {
+		return "", found, err
+	}
+	return strings.TrimSpace(value.Value), true, nil
+}
+
+// PeekUpdateBranch reads only update.branch from the base config and drop-ins.
+func PeekUpdateBranch(path string) (string, bool, error) {
+	value, found, err := peekConfigScalarWhere(path, func(value *yaml.Node) bool {
+		if value.Tag != "!!str" {
+			return false
+		}
+		_, ok := updatechannel.Normalize(strings.TrimSpace(value.Value))
+		return ok
+	}, "update", "branch")
+	if err != nil || !found {
+		return "", false, err
+	}
+	branch, _ := updatechannel.Normalize(strings.TrimSpace(value.Value))
+	return branch, true, nil
+}
+
+func peekConfigScalarWhere(path string, valid func(*yaml.Node) bool, keys ...string) (*yaml.Node, bool, error) {
+	files := []string{path}
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
+	if err != nil {
+		return nil, false, err
+	}
+	files = append(files, dropins...)
+	var selected *yaml.Node
+	for _, file := range files {
+		data, readErr := os.ReadFile(file)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return nil, false, readErr
+		}
+		var document yaml.Node
+		if yaml.Unmarshal(data, &document) != nil || len(document.Content) != 1 {
 			continue
 		}
-		server := root.Content[i+1]
-		for j := 0; j+1 < len(server.Content); j += 2 {
-			if server.Content[j].Value == "port" {
-				return strings.TrimSpace(server.Content[j+1].Value), nil
+		current := document.Content[0]
+		pathValid := true
+		for _, key := range keys {
+			if current.Kind != yaml.MappingNode {
+				pathValid = false
+				break
 			}
+			var child *yaml.Node
+			matches := 0
+			for index := 0; index+1 < len(current.Content); index += 2 {
+				if current.Content[index].Value == key {
+					matches++
+					child = current.Content[index+1]
+				}
+			}
+			if matches != 1 || child == nil {
+				pathValid = false
+				break
+			}
+			current = child
 		}
-		return "", nil
+		if pathValid && current.Kind == yaml.ScalarNode && valid(current) {
+			selected = current
+		}
 	}
-	return "", nil
+	return selected, selected != nil, nil
 }
 
 // PeekDataDir reads only data.dir from the base config and ordered drop-ins.
@@ -9044,7 +9372,7 @@ func PeekServerPIDFile(path string) (bool, error) {
 	return enabled, nil
 }
 
-// PeekAuditLogPermissions reads only the audit group and filename scalars from
+// PeekAuditLogPermissions reads only the audit group and file scalars from
 // the base file and ordered drop-ins. Invalid YAML documents are skipped so
 // the full configuration load can report them later.
 func PeekAuditLogPermissions(path string) (string, string, error) {
@@ -9073,11 +9401,42 @@ func PeekAuditLogPermissions(path string) (string, string, error) {
 		if value := yamlMappingValue(audit, "group"); value != nil {
 			group = strings.TrimSpace(value.Value)
 		}
-		if value := yamlMappingValue(audit, "filename"); value != nil {
+		if value := yamlMappingValue(audit, "file"); value != nil {
 			filename = strings.TrimSpace(value.Value)
 		}
 	}
 	return group, filename, nil
+}
+
+// PeekAuditLogFile reads only log.audit.file from the merged startup config.
+func PeekAuditLogFile(path string) (string, error) {
+	files := []string{path}
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(path)))
+	if err != nil {
+		return "", err
+	}
+	files = append(files, dropins...)
+	filename := ""
+	for _, file := range files {
+		data, readErr := os.ReadFile(file)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return "", readErr
+		}
+		var document yaml.Node
+		if yaml.Unmarshal(data, &document) != nil || len(document.Content) == 0 {
+			continue
+		}
+		server := yamlMappingValue(document.Content[0], "server")
+		logs := yamlMappingValue(server, "logs")
+		audit := yamlMappingValue(logs, "audit")
+		if value := yamlMappingValue(audit, "file"); value != nil && value.Tag == "!!str" {
+			filename = strings.TrimSpace(value.Value)
+		}
+	}
+	return filename, nil
 }
 
 func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {

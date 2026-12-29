@@ -125,6 +125,15 @@ var publicIPSources = []string{
 	"http://checkip.amazonaws.com",
 }
 
+var publicIPSourceIDs = []string{
+	"ifcfg_us",
+	"ifconfig_co",
+	"ifconfig_me",
+	"ipify",
+	"icanhazip",
+	"checkip_amazonaws",
+}
+
 var publicIPCache struct {
 	sync.RWMutex
 	ipv4 string
@@ -158,21 +167,36 @@ func PublicIPSourceURLs() []string {
 	return append([]string(nil), publicIPSources...)
 }
 
+// PublicIPSourceIDs returns stable identifiers aligned with PublicIPSourceURLs.
+func PublicIPSourceIDs() []string {
+	return append([]string(nil), publicIPSourceIDs...)
+}
+
 // FetchPublicIP fetches the server's own external public IP by querying
 // public IP echo services in priority order. Returns the first valid IPv4
 // response or an error if all sources fail. Used by the public_ip_refresh
 // scheduler task (AI.md PART 18).
 func FetchPublicIP() (string, error) {
-	return fetchPublicIP(tor.NewHTTPClient(10*time.Second), publicIPSources, 4)
+	return FetchPublicIPContext(context.Background())
+}
+
+// FetchPublicIPContext fetches an IPv4 address until ctx is cancelled.
+func FetchPublicIPContext(ctx context.Context) (string, error) {
+	return fetchPublicIPContext(ctx, tor.NewHTTPClient(10*time.Second), publicIPSources, 4)
 }
 
 // FetchPublicIPs queries the ordered services independently over IPv4 and
 // IPv6. Local global-unicast IPv6 is the fallback when external IPv6 lookup
 // fails, as required for hosts without a reachable IPv6 echo service.
 func FetchPublicIPs() (string, string, error) {
+	return FetchPublicIPsContext(context.Background())
+}
+
+// FetchPublicIPsContext queries public IP services while honoring ctx.
+func FetchPublicIPsContext(ctx context.Context) (string, string, error) {
 	client := tor.NewHTTPClient(10 * time.Second)
-	ipv4, err4 := fetchPublicIP(client, publicIPSources, 4)
-	ipv6, err6 := fetchPublicIP(client, publicIPSources, 6)
+	ipv4, err4 := fetchPublicIPContext(ctx, client, publicIPSources, 4)
+	ipv6, err6 := fetchPublicIPContext(ctx, client, publicIPSources, 6)
 	if err6 != nil {
 		ipv6 = getGlobalIPv6()
 	}
@@ -183,15 +207,25 @@ func FetchPublicIPs() (string, string, error) {
 }
 
 func fetchPublicIP(client *http.Client, sources []string, family int) (string, error) {
+	return fetchPublicIPContext(context.Background(), client, sources, family)
+}
+
+func fetchPublicIPContext(ctx context.Context, client *http.Client, sources []string, family int) (string, error) {
 	var lastErr error
 	for index, src := range sources {
-		id := fmt.Sprintf("public_ip_%d", index+1)
-		requestURL, host, err := publicIPSourceURL(src, family)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		id := "public_ip_source"
+		if index < len(publicIPSourceIDs) {
+			id = "public_ip_" + publicIPSourceIDs[index]
+		}
+		requestURL, host, err := publicIPSourceURLContext(ctx, src, family)
 		if err != nil {
 			lastErr = fmt.Errorf("source %s: resolve IPv%d endpoint: %w", src, family, err)
 			continue
 		}
-		request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, requestURL.String(), nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL.String(), nil)
 		if err != nil {
 			lastErr = fmt.Errorf("source %s: create request: %w", src, err)
 			continue
@@ -229,7 +263,7 @@ func fetchPublicIP(client *http.Client, sources []string, family int) (string, e
 	return "", fmt.Errorf("FetchPublicIP: all sources failed: %w", lastErr)
 }
 
-func publicIPSourceURL(source string, family int) (*url.URL, string, error) {
+func publicIPSourceURLContext(parent context.Context, source string, family int) (*url.URL, string, error) {
 	u, err := url.Parse(source)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, "", fmt.Errorf("invalid source URL")
@@ -239,7 +273,7 @@ func publicIPSourceURL(source string, family int) (*url.URL, string, error) {
 	if network == "" {
 		return nil, "", fmt.Errorf("unsupported IP family %d", family)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupIP(ctx, network, u.Hostname())
 	if err != nil {
@@ -259,12 +293,22 @@ func publicIPSourceURL(source string, family int) (*url.URL, string, error) {
 	return u, host, nil
 }
 
-// PublicIPHealthStatus reports a cached permanent failure for one echo source.
-func PublicIPHealthStatus(id string) string {
-	if status, ok := sourcehealth.Status(id); ok {
-		return status
+// PublicIPHealthStatus reports the aggregate state of the public-IP lookup dependency.
+func PublicIPHealthStatus() string {
+	return publicIPHealthStatus(sourcehealth.Status)
+}
+
+func publicIPHealthStatus(statusFor func(string) (string, bool)) string {
+	if len(publicIPSourceIDs) == 0 {
+		return "error"
 	}
-	return "ok"
+	for _, id := range publicIPSourceIDs {
+		status, ok := statusFor("public_ip_" + id)
+		if !ok || status != "error" {
+			return "ok"
+		}
+	}
+	return "error"
 }
 
 // isIPv6 checks if the given IP is IPv6

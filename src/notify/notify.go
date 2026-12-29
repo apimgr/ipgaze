@@ -14,11 +14,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/tor"
@@ -170,7 +172,10 @@ func postBytesWithHeaders(ctx context.Context, rawURL string, body []byte, conte
 	webhookClientFactoryState.RUnlock()
 	client, err := factory(ctx, rawURL)
 	if err != nil {
-		return fmt.Errorf("prepare outbound webhook: %w", err)
+		return &webhookTransportError{
+			err:       errors.New("prepare outbound webhook: failed"),
+			retryable: isTransientWebhookTransportError(err),
+		}
 	}
 	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
@@ -186,9 +191,18 @@ func postBytesWithHeaders(ctx context.Context, rawURL string, body []byte, conte
 	if len(sign) > 0 {
 		applySigningHeaders(req, sign[0], body)
 	}
+	var requestMayHaveReachedPeer atomic.Bool
+	trace := &httptrace.ClientTrace{WroteHeaders: func() {
+		requestMayHaveReachedPeer.Store(true)
+	}}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	resp, err := client.Do(req)
 	if err != nil {
-		return errors.New("do request: outbound connection failed")
+		return &webhookTransportError{
+			err:            errors.New("do request: outbound connection failed"),
+			requestWritten: requestMayHaveReachedPeer.Load(),
+			retryable:      isTransientWebhookTransportError(err),
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// Drain the body so the connection can be reused; a drain error is not actionable here.
@@ -281,7 +295,10 @@ func resolveWebhookTarget(ctx context.Context, rawURL string, lookup webhookIPRe
 			return nil, nil, errors.New("webhook DNS resolver is unavailable")
 		}
 		ips, err = lookup(ctx, host)
-		if err != nil || len(ips) == 0 {
+		if err != nil {
+			return nil, nil, fmt.Errorf("webhook destination lookup failed: %w", err)
+		}
+		if len(ips) == 0 {
 			return nil, nil, errors.New("webhook destination lookup failed")
 		}
 	}

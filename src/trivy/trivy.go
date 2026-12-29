@@ -53,6 +53,11 @@ func NewManager(dataDir, source string, enabled bool) *Manager {
 
 // Update refreshes the database unless its metadata says an update is not due.
 func (m *Manager) Update() (retErr error) {
+	return m.UpdateContext(context.Background())
+}
+
+// UpdateContext refreshes the database until its pull timeout or caller context expires.
+func (m *Manager) UpdateContext(parent context.Context) (retErr error) {
 	if !m.Enabled {
 		return nil
 	}
@@ -67,7 +72,7 @@ func (m *Manager) Update() (retErr error) {
 	if err != nil {
 		return fmt.Errorf("trivy: parse source: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultPullTimeout)
+	ctx, cancel := context.WithTimeout(parent, defaultPullTimeout)
 	defer cancel()
 	client := tor.NewHTTPClient(defaultPullTimeout)
 	options := []remote.Option{remote.WithContext(ctx)}
@@ -78,10 +83,13 @@ func (m *Manager) Update() (retErr error) {
 	if err != nil {
 		return fmt.Errorf("trivy: pull image: %w", err)
 	}
-	return m.replaceFromImage(img)
+	return m.replaceFromImage(ctx, img)
 }
 
-func (m *Manager) replaceFromImage(img v1.Image) error {
+func (m *Manager) replaceFromImage(ctx context.Context, img v1.Image) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(m.DataDir), 0o755); err != nil {
 		return fmt.Errorf("trivy: create data parent: %w", err)
 	}
@@ -121,7 +129,7 @@ func (m *Manager) replaceFromImage(img v1.Image) error {
 	if err != nil {
 		return fmt.Errorf("trivy: read compressed database layer: %w", err)
 	}
-	if err := extractLayer(compressed, stage); err != nil {
+	if err := extractLayerContext(ctx, compressed, stage); err != nil {
 		_ = compressed.Close()
 		return err
 	}
@@ -141,6 +149,9 @@ func (m *Manager) replaceFromImage(img v1.Image) error {
 	if err := os.WriteFile(filepath.Join(stage, ".last_updated"), marker, 0o644); err != nil {
 		return fmt.Errorf("trivy: write staged freshness marker: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := replaceDirectory(stage, m.DataDir); err != nil {
 		return fmt.Errorf("trivy: replace database: %w", err)
 	}
@@ -148,17 +159,33 @@ func (m *Manager) replaceFromImage(img v1.Image) error {
 }
 
 func extractLayer(compressed io.Reader, destination string) error {
+	return extractLayerContext(context.Background(), compressed, destination)
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
+}
+
+func extractLayerContext(ctx context.Context, compressed io.Reader, destination string) error {
 	gz, err := gzip.NewReader(compressed)
 	if err != nil {
 		return fmt.Errorf("trivy: open gzip layer: %w", err)
 	}
 	buffered := bufio.NewReader(gz)
-	reader := tar.NewReader(buffered)
+	reader := tar.NewReader(contextReader{ctx: ctx, reader: buffered})
 	seen := map[string]bool{}
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			if _, err := io.Copy(io.Discard, buffered); err != nil {
+			if _, err := io.Copy(io.Discard, contextReader{ctx: ctx, reader: buffered}); err != nil {
 				_ = gz.Close()
 				return fmt.Errorf("trivy: verify gzip layer: %w", err)
 			}

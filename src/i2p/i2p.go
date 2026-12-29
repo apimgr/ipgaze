@@ -37,8 +37,8 @@ type I2PServiceConfig struct {
 	Enabled bool
 	// Binary is the path to the i2pd binary; empty = auto-detect.
 	Binary string
-	// SAMAddress is the SAMv3 bridge address for Model B, used only when
-	// no i2pd binary is found. Default "127.0.0.1:7656".
+	// SAMAddress is the explicitly configured SAMv3 bridge address for Model B,
+	// used only when no i2pd binary is found. Empty disables Model B.
 	SAMAddress string
 	// VirtualPort is the port exposed on the .b32.i2p address (default 80).
 	VirtualPort int
@@ -116,6 +116,12 @@ var ErrNoProvider = errors.New("i2p enabled but no provider available")
 var ErrI2PDisabled = errors.New("i2p disabled (opt-in)")
 
 const i2pdSAMStartupTimeout = 60 * time.Second
+
+var errI2PModelARestartRequired = errors.New("I2P Model A restart policy required")
+var errI2PSessionTimeout = errors.New("I2P SAM session bootstrap timed out")
+var errI2PDuplicatedDestination = errors.New("I2P destination already has an active session")
+
+var i2pdRestartDelays = [...]time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
 
 func bootstrapTimeout(seconds int) (time.Duration, error) {
 	if seconds == 0 {
@@ -206,11 +212,7 @@ func (m *I2PManager) IsAvailable() bool {
 	if m.resolveI2PDBinary() != "" {
 		return true
 	}
-	samAddr := m.cfg.SAMAddress
-	if samAddr == "" {
-		samAddr = "127.0.0.1:7656"
-	}
-	return samReachable(samAddr)
+	return m.cfg.SAMAddress != "" && samReachable(m.cfg.SAMAddress)
 }
 
 // Start creates the eepsite when I2P is enabled and a provider is
@@ -320,7 +322,7 @@ func (m *I2PManager) finishStart(ctx context.Context, cancel context.CancelFunc,
 		close(done)
 		m.mu.Unlock()
 	}()
-	svc, err := m.startDedicated(ctx)
+	svc, err := m.startWithModelARestartPolicy(ctx)
 	wasCanceled := ctx.Err() != nil
 	cancel()
 	m.mu.Lock()
@@ -349,6 +351,9 @@ func (m *I2PManager) finishStart(ctx context.Context, cancel context.CancelFunc,
 		}
 		m.mu.Unlock()
 		log.Printf("WARN: I2P eepsite unavailable: %v", err)
+		if stopI2PRuntimeRecovery(err) || errors.Is(err, errI2PDuplicatedDestination) {
+			return err
+		}
 		return nil
 	}
 	m.startErr = nil
@@ -369,6 +374,62 @@ func (m *I2PManager) finishStart(ctx context.Context, cancel context.CancelFunc,
 	return nil
 }
 
+func (m *I2PManager) startWithModelARestartPolicy(ctx context.Context) (*service, error) {
+	return runI2PModelARestartPolicy(ctx, m.recoveryWait, func() (*service, error) {
+		return m.startDedicated(ctx)
+	})
+}
+
+func runI2PModelARestartPolicy(ctx context.Context, wait func(context.Context, time.Duration) bool, start func() (*service, error)) (*service, error) {
+	if wait == nil {
+		wait = waitForRecoveryDelay
+	}
+	svc, err := start()
+	if err == nil || !errors.Is(err, errI2PModelARestartRequired) {
+		return svc, err
+	}
+	for _, delay := range i2pdRestartDelays {
+		if !wait(ctx, delay) || ctx.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, context.Canceled
+		}
+		svc, err = start()
+		if err == nil || !errors.Is(err, errI2PModelARestartRequired) {
+			return svc, err
+		}
+	}
+	return nil, err
+}
+
+func startSAMSessionWithTimeoutRetry(start func() (string, error)) (string, error) {
+	address, err := start()
+	if !errors.Is(err, errI2PSessionTimeout) {
+		return address, err
+	}
+	return start()
+}
+
+func stopI2PRuntimeRecovery(err error) bool {
+	return errors.Is(err, errI2PModelARestartRequired)
+}
+
+func nextI2PRecoveryDelay(delay time.Duration, startErr error) time.Duration {
+	if errors.Is(startErr, errI2PDuplicatedDestination) {
+		return 60 * time.Second
+	}
+	return nextRecoveryDelay(delay)
+}
+
+func isSAMTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 func (m *I2PManager) monitorService(ctx context.Context, svc *service) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -382,7 +443,7 @@ func (m *I2PManager) probeSAM(ctx context.Context) error {
 	samAddr := m.cfg.SAMAddress
 	m.mu.RUnlock()
 	if samAddr == "" {
-		samAddr = "127.0.0.1:7656"
+		return errors.New("I2P Model B SAM address is not configured")
 	}
 	conn, _, err := samDial(probeCtx, samAddr)
 	if err != nil {
@@ -446,6 +507,18 @@ func (m *I2PManager) monitorServiceWithProbe(ctx context.Context, svc *service, 
 
 // HealthCheck probes the active provider and starts recovery after a failure.
 func (m *I2PManager) HealthCheck() {
+	_ = m.HealthCheckContext(context.Background())
+}
+
+// HealthCheckContext probes the active I2P provider with a bounded request
+// and honors the scheduler run context.
+func (m *I2PManager) HealthCheckContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.mu.RLock()
 	svc := m.svc
 	running := m.running
@@ -453,13 +526,13 @@ func (m *I2PManager) HealthCheck() {
 	starting := m.starting
 	m.mu.RUnlock()
 	if !enabled || starting {
-		return
+		return nil
 	}
 	if !running || svc == nil {
 		if m.IsAvailable() {
 			m.StartAsync()
 		}
-		return
+		return nil
 	}
 	var err error
 	if svc.provider == ProviderI2PD {
@@ -469,24 +542,30 @@ func (m *I2PManager) HealthCheck() {
 		default:
 		}
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 		samAddr := m.cfg.SAMAddress
 		if samAddr == "" {
-			samAddr = "127.0.0.1:7656"
-		}
-		conn, _, dialErr := samDial(ctx, samAddr)
-		if dialErr != nil {
-			err = dialErr
+			err = errors.New("I2P Model B SAM address is not configured")
 		} else {
-			_, _ = fmt.Fprintln(conn, "QUIT")
-			_ = conn.Close()
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			conn, _, dialErr := samDial(probeCtx, samAddr)
+			if dialErr != nil {
+				err = dialErr
+			} else {
+				_, _ = fmt.Fprintln(conn, "QUIT")
+				_ = conn.Close()
+			}
 		}
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		m.markUnavailable(svc, err)
 		go m.recoverAfterFailure(svc)
+		return err
 	}
+	return nil
 }
 
 // recoverAfterFailure recreates the provider session with the persisted key,
@@ -536,10 +615,13 @@ func (m *I2PManager) recoverAfterFailure(failed *service) {
 		if stopping || ctx.Err() != nil {
 			return
 		}
-		if err := m.Start(); err == nil && m.IsRunning() {
+		startErr := m.Start()
+		if startErr == nil && m.IsRunning() {
+			return
+		} else if stopI2PRuntimeRecovery(startErr) {
 			return
 		}
-		delay = nextRecoveryDelay(delay)
+		delay = nextI2PRecoveryDelay(delay, startErr)
 	}
 }
 
@@ -976,17 +1058,14 @@ func (m *I2PManager) startDedicated(ctx context.Context) (*service, error) {
 		return nil, fmt.Errorf("I2P bootstrap_timeout must be between 30 and 600 seconds")
 	}
 
-	samAddr := m.cfg.SAMAddress
-	if samAddr == "" {
-		samAddr = "127.0.0.1:7656"
-	}
-
 	i2pdBinary := m.resolveI2PDBinary()
 	provider := ProviderSAM
 	if i2pdBinary != "" {
 		provider = ProviderI2PD
-	} else if !samReachable(samAddr) {
-		return nil, fmt.Errorf("%w (no i2pd binary, SAM %s unreachable)", ErrNoProvider, samAddr)
+	} else if m.cfg.SAMAddress == "" {
+		return nil, fmt.Errorf("%w (no i2pd binary, i2p.sam_address is not configured)", ErrNoProvider)
+	} else if !samReachable(m.cfg.SAMAddress) {
+		return nil, fmt.Errorf("%w (no i2pd binary, SAM %s unreachable)", ErrNoProvider, m.cfg.SAMAddress)
 	}
 	m.mu.Lock()
 	m.provider = provider
@@ -1029,15 +1108,22 @@ func (m *I2PManager) startDedicated(ctx context.Context) (*service, error) {
 			_ = closeServiceLocked(svc)
 			return nil, err
 		}
-		addr, err := m.startSAMEepsite(ctx, samAddr, keysPath, i2pBackendPort, svc)
+		addr, err := startSAMSessionWithTimeoutRetry(func() (string, error) {
+			return m.startSAMEepsite(ctx, samAddr, keysPath, i2pBackendPort, svc)
+		})
 		if err != nil {
 			_ = closeServiceLocked(svc)
 			_ = rawLn.Close()
+			if errors.Is(err, errI2PSessionTimeout) {
+				return nil, errors.Join(errI2PModelARestartRequired, err)
+			}
 			return nil, err
 		}
 		svc.eepsiteAddress = addr
 	case ProviderSAM:
-		addr, err := m.startSAMEepsite(ctx, samAddr, keysPath, i2pBackendPort, svc)
+		addr, err := startSAMSessionWithTimeoutRetry(func() (string, error) {
+			return m.startSAMEepsite(ctx, m.cfg.SAMAddress, keysPath, i2pBackendPort, svc)
+		})
 		if err != nil {
 			_ = closeServiceLocked(svc)
 			return nil, err
@@ -1134,7 +1220,7 @@ func (m *I2PManager) startI2PD(ctx context.Context, binary, keysPath string, i2p
 		}
 	}
 	_ = stopI2PD(cmd, svc.i2pdExited)
-	return "", fmt.Errorf("i2pd SAM port not ready after %s; see %s", i2pdSAMStartupTimeout, filepath.Join(logDir, "i2pd.log"))
+	return "", fmt.Errorf("%w: i2pd SAM port not ready after %s; see %s", errI2PModelARestartRequired, i2pdSAMStartupTimeout, filepath.Join(logDir, "i2pd.log"))
 }
 
 func findI2PCertificatesDir(candidates []string) (string, error) {
@@ -1438,6 +1524,9 @@ func (m *I2PManager) startSAMEepsite(ctx context.Context, samAddr, keysPath stri
 		reply, err = samCommand(conn, r, bootstrap, cmd)
 		if err != nil {
 			_ = conn.Close()
+			if isSAMTimeout(err) {
+				return "", errors.Join(errI2PSessionTimeout, fmt.Errorf("SESSION CREATE timed out"))
+			}
 			return "", fmt.Errorf("SESSION CREATE: %w", err)
 		}
 		if strings.Contains(reply, "RESULT=DUPLICATED_ID") && attempt == 0 {
@@ -1445,6 +1534,9 @@ func (m *I2PManager) startSAMEepsite(ctx context.Context, samAddr, keysPath stri
 		}
 		if !strings.Contains(reply, "RESULT=OK") {
 			_ = conn.Close()
+			if samResult(reply) == "DUPLICATED_DEST" {
+				return "", fmt.Errorf("SESSION CREATE: %w", errI2PDuplicatedDestination)
+			}
 			return "", fmt.Errorf("SESSION CREATE rejected: %s", samResult(reply))
 		}
 		break
@@ -1457,7 +1549,7 @@ func (m *I2PManager) startSAMEepsite(ctx context.Context, samAddr, keysPath stri
 	}
 	stopForwardClose := context.AfterFunc(ctx, func() { _ = forward.Close() })
 	defer stopForwardClose()
-	reply, err = samCommand(forward, fr, 10*time.Second, fmt.Sprintf("STREAM FORWARD ID=%s PORT=%d SILENT=true", id, i2pBackendPort))
+	reply, err = samCommand(forward, fr, 10*time.Second, fmt.Sprintf("STREAM FORWARD ID=%s PORT=%d HOST=127.0.0.1 SILENT=true", id, i2pBackendPort))
 	if err != nil || !strings.Contains(reply, "RESULT=OK") {
 		_ = forward.Close()
 		_ = conn.Close()

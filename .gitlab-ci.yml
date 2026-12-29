@@ -61,6 +61,8 @@ build:
       if [ -d src/client ]; then
         go build -buildvcs=false -trimpath -o "$PROJECT_TMP_DIR/go/bin/ipgaze-cli" ./src/client
       fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE != "schedule"'
 lint:
   stage: lint
   image: casjaysdev/go:latest
@@ -96,6 +98,9 @@ test:
         printf 'ERROR: coverage %s%% < threshold 60%%\n' "${COVERAGE:-unknown}" >&2
         exit 1
       fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"'
+    - if: '$CI_PIPELINE_SOURCE != "schedule"'
 license-check:
   stage: test
   image: casjaysdev/go:latest
@@ -103,6 +108,17 @@ license-check:
     - mkdir -p "$GO_CACHE" "$GO_BUILD"
     - export GOMODCACHE="$GO_CACHE" GOCACHE="$GO_BUILD"
     - ./scripts/verify-licenses.sh
+  rules:
+    - if: '$CI_PIPELINE_SOURCE != "schedule"'
+
+database-compatibility:
+  stage: test
+  image: casjaysdev/go:latest
+  script:
+    - ./tests/database_compatibility.sh
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "database-compatibility"'
+    - when: never
 secret-scan:
   stage: security
   script:
@@ -137,15 +153,67 @@ workflow-policy:
         echo "ERROR: pull_request_target is forbidden for untrusted code"
         exit 1
       fi
-      if grep -nE '(trufflesecurity/trufflehog|aquasec/trivy):' .gitlab-ci.yml; then
-        echo "ERROR: security scanner images must use digest references"
-        exit 1
+      gitlab_files=".gitlab-ci.yml"
+      if [ -d .gitlab ]; then
+        gitlab_files="$gitlab_files $(find .gitlab -maxdepth 1 -type f -name '*.yml' -print)"
       fi
-      if grep -nE 'casjaysdev/go:' .gitlab-ci.yml | grep -v 'casjaysdev/go:latest'; then
-        echo "ERROR: Go jobs must use the AI.md toolchain image casjaysdev/go:latest"
-        exit 1
-      fi
-      echo "OK: action and scanner image pin policies pass; Go toolchain follows AI.md"
+      image_refs=$(awk '
+        function indentation(line, copy) {
+          copy = line
+          sub(/[^ ].*$/, "", copy)
+          return length(copy)
+        }
+        function emit(line) {
+          sub(/^[[:space:]]*/, "", line)
+          sub(/[[:space:]#].*$/, "", line)
+          if (line != "") print line
+        }
+        {
+          indent = indentation($0)
+          if ($0 ~ /^[[:space:]]*image:[[:space:]]*[^[:space:]#]+/) {
+            line = $0
+            sub(/^[[:space:]]*image:[[:space:]]*/, "", line)
+            emit(line)
+          } else if ($0 ~ /^[[:space:]]*name:[[:space:]]*[^[:space:]#]+/) {
+            line = $0
+            sub(/^[[:space:]]*name:[[:space:]]*/, "", line)
+            emit(line)
+          }
+          if ($0 ~ /^[[:space:]]*services:[[:space:]]*$/) {
+            in_services = 1
+            services_indent = indent
+            next
+          }
+          if (in_services && indent <= services_indent && $0 !~ /^[[:space:]]*$/) in_services = 0
+          if (in_services && $0 ~ /^[[:space:]]*-[[:space:]]*[^[:space:]#]/) {
+            line = $0
+            sub(/^[[:space:]]*-[[:space:]]*/, "", line)
+            if (line !~ /^name:[[:space:]]*/) emit(line)
+          }
+        }
+      ' $gitlab_files)
+      bad_image=0
+      while IFS= read -r image_ref; do
+        [ -n "$image_ref" ] || continue
+        case "$image_ref" in
+          casjaysdev/go:latest) ;;
+          *@sha256:*)
+            image_digest=${image_ref##*@sha256:}
+            if [ "${#image_digest}" -ne 64 ] || ! printf '%s' "$image_digest" | grep -qE '^[0-9a-f]{64}$'; then
+              echo "ERROR: invalid image digest for $image_ref"
+              bad_image=1
+            fi
+            ;;
+          *)
+            echo "ERROR: image is not pinned by digest: $image_ref"
+            bad_image=1
+            ;;
+        esac
+      done <<EOF
+$image_refs
+EOF
+      if [ "$bad_image" -ne 0 ]; then exit 1; fi
+      echo "OK: all GitLab images and services are digest-pinned; Go toolchain follows AI.md"
   rules:
     - when: always
 
@@ -206,7 +274,7 @@ docker:build:
         --label "org.opencontainers.image.title=ipgaze" \
         --label "org.opencontainers.image.base.name=ipgaze" \
         --label "org.opencontainers.image.description=IPGaze - standard image (alpine)" \
-        --label "org.opencontainers.image.licenses=MIT" \
+        --label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
         --label "org.opencontainers.image.version=${VERSION:-$SHORT_SHA}" \
         --label "org.opencontainers.image.created=$BUILD_DATE" \
         --label "org.opencontainers.image.revision=$SHORT_SHA" \
@@ -222,7 +290,7 @@ docker:build:
         --annotation "manifest:org.opencontainers.image.title=ipgaze" \
         --annotation "manifest:org.opencontainers.image.base.name=ipgaze" \
         --annotation "manifest:org.opencontainers.image.description=IPGaze - standard image (alpine)" \
-        --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+        --annotation "manifest:org.opencontainers.image.licenses=GPL-3.0-or-later" \
         --annotation "manifest:org.opencontainers.image.version=${VERSION:-$SHORT_SHA}" \
         --annotation "manifest:org.opencontainers.image.created=$BUILD_DATE" \
         --annotation "manifest:org.opencontainers.image.revision=$SHORT_SHA" \
@@ -237,8 +305,8 @@ docker:build:
       tests/image.sh "${CI_REGISTRY_IMAGE}:${SHORT_SHA}"
       docker logout "$CI_REGISTRY"
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
-    - if: '$CI_COMMIT_TAG =~ /^\d{14}-beta$/'
+    - if: '$CI_COMMIT_TAG =~ /^[vV]?[0-9]+\.[0-9]+\.[0-9]+$/'
+    - if: '$CI_COMMIT_TAG =~ /^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$/'
     - if: '$CI_COMMIT_BRANCH == "main"'
 
 docker:devel:
@@ -265,7 +333,7 @@ docker:devel:
         --label "org.opencontainers.image.title=ipgaze" \
         --label "org.opencontainers.image.base.name=ipgaze" \
         --label "org.opencontainers.image.description=IPGaze - development image (alpine, debug mode)" \
-        --label "org.opencontainers.image.licenses=MIT" \
+        --label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
         --label "org.opencontainers.image.version=$VERSION" \
         --label "org.opencontainers.image.created=$BUILD_DATE" \
         --label "org.opencontainers.image.revision=$SHORT_SHA" \
@@ -281,7 +349,7 @@ docker:devel:
         --annotation "manifest:org.opencontainers.image.title=ipgaze" \
         --annotation "manifest:org.opencontainers.image.base.name=ipgaze" \
         --annotation "manifest:org.opencontainers.image.description=IPGaze - development image (alpine, debug mode)" \
-        --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+        --annotation "manifest:org.opencontainers.image.licenses=GPL-3.0-or-later" \
         --annotation "manifest:org.opencontainers.image.version=$VERSION" \
         --annotation "manifest:org.opencontainers.image.created=$BUILD_DATE" \
         --annotation "manifest:org.opencontainers.image.revision=$SHORT_SHA" \
@@ -353,7 +421,7 @@ docker:devel:
       if printf '%s' "$SITE" | grep -q '[^A-Za-z0-9._~:/?#@!&()*+,;=%-]'; then echo "OFFICIAL_SITE has characters outside a URL" >&2; exit 1; fi
       OFFICIAL_SITE="$SITE"
       mkdir -p "$GO_CACHE" "$GO_BUILD"
-      export GOMODCACHE="$CI_PROJECT_DIR/$GO_CACHE" GOCACHE="$CI_PROJECT_DIR/$GO_BUILD" CGO_ENABLED=0 GOFLAGS=-buildvcs=false
+      export GOMODCACHE="$GO_CACHE" GOCACHE="$GO_BUILD" CGO_ENABLED=0 GOFLAGS=-buildvcs=false
       bash scripts/check-api-snapshots.sh
       LDFLAGS="-s -w -X main.Version=${VERSION} -X main.CommitID=${COMMIT_ID} -X main.BuildEpoch=${BUILD_EPOCH} -X main.OfficialSite=${OFFICIAL_SITE}"
       for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64 freebsd/arm64; do
@@ -511,7 +579,7 @@ release:
   variables:
     RELEASE_CHANNEL: stable
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
+    - if: '$CI_COMMIT_TAG =~ /^[vV]?[0-9]+\.[0-9]+\.[0-9]+$/'
       when: on_success
     - when: never
 
@@ -520,7 +588,7 @@ release:beta:
   variables:
     RELEASE_CHANNEL: beta
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^\d{14}-beta$/'
+    - if: '$CI_COMMIT_TAG =~ /^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$/'
       when: on_success
     - when: never
 

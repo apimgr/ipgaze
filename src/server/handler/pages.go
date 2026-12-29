@@ -493,7 +493,7 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		BaseURLPath:          netutil.BaseURLPath(r, h.Trust),
 		OverlayRequest:       netutil.IsTorRequest(r, h.Trust) || netutil.IsI2PRequest(r, h.Trust),
 		MapAllowed:           h.mapAllowed(r),
-		ConsentRequired:      r.URL.Query().Get("consent_required") == "1",
+		ConsentRequired:      normalizeTextInput(r.URL.Query().Get("consent_required")) == "1",
 		PageClass:            pageCSSClass(r.URL.Path),
 		ToastPosition:        "top-right",
 		ToastDuration:        3,
@@ -574,10 +574,11 @@ func (h *PagesHandler) NewPageData(r *http.Request) PageData {
 		// description falls back branding.description -> branding.tagline so a
 		// half-configured install still emits a meaningful og:description
 		// rather than an empty attribute.
-		data.Description = strings.TrimSpace(h.Config.Server.Branding.Description)
-		data.Tagline = strings.TrimSpace(h.Config.Server.Branding.Tagline)
+		defaultLanguage := h.Config.Server.I18n.DefaultLanguage
+		data.Description = strings.TrimSpace(h.Config.Server.Branding.Description.ForLanguageWithFallback(lang, defaultLanguage))
+		data.Tagline = strings.TrimSpace(h.Config.Server.Branding.Tagline.ForLanguageWithFallback(lang, defaultLanguage))
 		if data.Description == "" {
-			data.Description = strings.TrimSpace(h.Config.Server.Branding.Tagline)
+			data.Description = data.Tagline
 		}
 		seo := h.Config.Server.SEO
 		data.TitleSeparator = seo.TitleSeparator
@@ -660,10 +661,23 @@ func pageCSSClass(requestPath string) string {
 }
 
 func pageContainerWidthClass(path string) string {
+	if path == "/port" || strings.HasPrefix(path, "/port/") {
+		return "container-xs"
+	}
+	if path == "/debug/components" {
+		return ""
+	}
+	if path == "/healthz" || path == "/server/healthz" {
+		return ""
+	}
 	switch path {
-	case "/server/contact", "/server/preferences", "/server/preferences/sync":
-		return "container-sm"
-	case "/", "/server/preferences/tokens", "/server/help/mcp", "/server/api", "/server/openapi":
+	case "/server/preferences", "/server/preferences/sync":
+		return "container-md"
+	case "/server/contact":
+		return "container-md"
+	case "/server/preferences/tokens":
+		return ""
+	case "/":
 		return "container-lg"
 	default:
 		return "container-md"
@@ -1016,24 +1030,25 @@ type AboutResponse struct {
 }
 
 // buildAboutResponse creates about info from IDEA.md content
-func (h *PagesHandler) buildAboutResponse() AboutResponse {
+func (h *PagesHandler) buildAboutResponse(language string) AboutResponse {
 	version := h.Version
 	if version == "" {
 		version = "dev"
 	}
 	name := "IPGaze"
 	tagline := ""
-	description := "IPGaze is a self-hosted IP lookup service inspired by ifconfig.me, ipinfo.io, ipify, whatismyip.com, ipchicken.com, and iplocation.net. It returns the visitor's public IP address along with GeoIP information, VPN/proxy detection, Tor exit-node detection, and EU membership status."
+	description := i18n.Translate(language, "about.intro")
 	if h.Config != nil {
 		branding := h.Config.Server.Branding
+		defaultLanguage := h.Config.Server.I18n.DefaultLanguage
 		if branding.Title != "" {
 			name = branding.Title
 		}
-		if branding.Tagline != "" {
-			tagline = branding.Tagline
+		if resolved := branding.Tagline.ForLanguageWithFallback(language, defaultLanguage); resolved != "" {
+			tagline = resolved
 		}
-		if branding.Description != "" {
-			description = branding.Description
+		if resolved := branding.Description.ForLanguageWithFallback(language, defaultLanguage); resolved != "" {
+			description = resolved
 		}
 	}
 	response := AboutResponse{
@@ -1044,16 +1059,16 @@ func (h *PagesHandler) buildAboutResponse() AboutResponse {
 		Description: description,
 		Version:     version,
 		Features: []string{
-			"Full IPv4 and IPv6 support",
-			"GeoIP information (country, city, region, coordinates, timezone)",
-			"ASN lookup (autonomous system number and organization)",
-			"Multiple output formats (JSON, plain text, HTML)",
-			"CLI detection (curl, wget, HTTPie auto-detected)",
-			"Specific IP address lookup via /{ip} endpoint",
-			"PWA support (installable on mobile devices)",
-			"OpenAPI/Swagger documentation",
-			"GraphQL API support",
-			"Prometheus metrics endpoint",
+			i18n.Translate(language, "about.feature_ip_support"),
+			i18n.Translate(language, "about.feature_geoip"),
+			i18n.Translate(language, "about.feature_rest_api"),
+			i18n.Translate(language, "about.feature_network_detection"),
+			i18n.Translate(language, "about.feature_port_check"),
+			i18n.Translate(language, "about.feature_graphql"),
+			i18n.Translate(language, "about.feature_pwa"),
+			i18n.Translate(language, "about.feature_integrations"),
+			i18n.Translate(language, "about.feature_no_tracking"),
+			i18n.Translate(language, "about.feature_open_source"),
 		},
 		Links: struct {
 			Website    string `json:"website"`
@@ -1065,39 +1080,38 @@ func (h *PagesHandler) buildAboutResponse() AboutResponse {
 			Docs:       commonversion.DocsURL,
 		},
 	}
-	response.Content = buildAboutMarkdown(response)
+	response.Content = buildAboutMarkdown(response, language)
 	return response
 }
 
-func buildAboutMarkdown(about AboutResponse) string {
+func buildAboutMarkdown(about AboutResponse, language string) string {
 	var content strings.Builder
 	fmt.Fprintf(&content, "# %s\n\n", about.Name)
 	if about.Tagline != "" {
 		fmt.Fprintf(&content, "%s\n\n", about.Tagline)
 	}
-	content.WriteString("## Description\n\n")
 	fmt.Fprintf(&content, "%s\n\n", about.Description)
-	content.WriteString("## Features\n\n")
+	fmt.Fprintf(&content, "## %s\n\n", i18n.Translate(language, "about.features"))
 	for _, feature := range about.Features {
 		fmt.Fprintf(&content, "- %s\n", feature)
 	}
-	content.WriteString("\n## Version\n\n")
+	fmt.Fprintf(&content, "\n## %s\n\n", i18n.Translate(language, "about.version"))
 	fmt.Fprintf(&content, "%s\n", about.Version)
-	content.WriteString("\n## Links\n\n")
-	fmt.Fprintf(&content, "- Website: %s\n", about.Links.Website)
-	fmt.Fprintf(&content, "- Repository: %s\n", about.Links.Repository)
+	fmt.Fprintf(&content, "\n## %s\n\n", i18n.Translate(language, "about.links"))
+	fmt.Fprintf(&content, "- %s: %s\n", i18n.Translate(language, "about.website"), about.Links.Website)
+	fmt.Fprintf(&content, "- %s: %s\n", i18n.Translate(language, "about.repository"), about.Links.Repository)
 	if about.Links.Docs != "" {
-		fmt.Fprintf(&content, "- Documentation: %s\n", about.Links.Docs)
+		fmt.Fprintf(&content, "- %s: %s\n", i18n.Translate(language, "nav.docs"), about.Links.Docs)
 	}
-	content.WriteString("\n## Third-Party Attribution\n\n")
+	fmt.Fprintf(&content, "\n## %s\n\n", i18n.Translate(language, "about.attribution_heading"))
 	content.WriteString("- [IP Geolocation by DB-IP](https://db-ip.com/)\n")
 	return content.String()
 }
 
 // ServerAboutHandler serves /server/about under the PART 14 frontend dispatch.
 func (h *PagesHandler) ServerAboutHandler(w http.ResponseWriter, r *http.Request) {
-	about := h.buildAboutResponse()
 	page := h.NewPageData(r)
+	about := h.buildAboutResponse(page.Lang)
 	if source, format, ok := operatorSource(requestWithOperatorPageData(r, page), "about"); ok {
 		about.Content, about.Format = source, format
 	}
@@ -1108,8 +1122,9 @@ func (h *PagesHandler) ServerAboutHandler(w http.ResponseWriter, r *http.Request
 
 // APIV1ServerAboutHandler serves /api/v1/server/about (JSON)
 func (h *PagesHandler) APIV1ServerAboutHandler(w http.ResponseWriter, r *http.Request) {
-	about := h.buildAboutResponse()
-	if source, format, ok := operatorSource(requestWithOperatorPageData(r, h.NewPageData(r)), "about"); ok {
+	page := h.NewPageData(r)
+	about := h.buildAboutResponse(page.Lang)
+	if source, format, ok := operatorSource(requestWithOperatorPageData(r, page), "about"); ok {
 		about.Content, about.Format = source, format
 	}
 	SendAPIResponseOK(w, about, nil)
@@ -1507,7 +1522,7 @@ func (h *PagesHandler) processContactStep(r *http.Request, req ContactRequest) c
 		if h.logContactBlock(r, reason) {
 			return contactProcessResult{Kind: "error", Status: http.StatusTooManyRequests, Reason: reason, Message: contactRetryAfter(&contactRateLimitError{RetryAfter: time.Duration(h.contactAntispamConfig().BanHours) * time.Hour})}
 		}
-		return contactProcessResult{Kind: "error", Status: http.StatusBadRequest, Reason: reason, Message: "Please wait a moment and submit again", FormToken: h.newContactFormToken(now)}
+		return contactProcessResult{Kind: "error", Status: http.StatusBadRequest, Reason: reason, Message: i18n.T(r.Context(), "contact.wait_submit"), FormToken: h.newContactFormToken(now)}
 	}
 	if step == "edit" {
 		provider, question, challenge := h.newContactCaptcha(r, now)
@@ -1536,7 +1551,7 @@ func (h *PagesHandler) processContactStep(r *http.Request, req ContactRequest) c
 				if h.logContactBlock(r, reason) {
 					return contactProcessResult{Kind: "error", Status: http.StatusTooManyRequests, Reason: reason, Message: contactRetryAfter(&contactRateLimitError{RetryAfter: time.Duration(h.contactAntispamConfig().BanHours) * time.Hour})}
 				}
-				return contactProcessResult{Kind: "error", Status: http.StatusBadRequest, Reason: reason, Message: "Your message could not be sent"}
+				return contactProcessResult{Kind: "error", Status: http.StatusBadRequest, Reason: reason, Message: i18n.T(r.Context(), "contact.send_failed")}
 			}
 		}
 		if rateErr := h.checkContactRate(h.clientIP(r), req.Email, r, now); rateErr != nil {
@@ -1558,12 +1573,12 @@ func (h *PagesHandler) processContactStep(r *http.Request, req ContactRequest) c
 			return contactProcessResult{Kind: "error", Status: http.StatusTooManyRequests, Reason: reason, Message: contactRetryAfter(&contactRateLimitError{RetryAfter: time.Duration(h.contactAntispamConfig().BanHours) * time.Hour})}
 		}
 		result := h.prepareContactChallenge(r, req, "", now)
-		result.Message = "Please read the details and confirm"
+		result.Message = i18n.T(r.Context(), "contact.confirm_details")
 		return result
 	}
 	if !req.Confirmed {
 		result := h.prepareContactChallenge(r, req, flags, now)
-		result.Message = "Please read the details and confirm"
+		result.Message = i18n.T(r.Context(), "contact.confirm_details")
 		return result
 	}
 	if flags == "d" {
@@ -1620,7 +1635,7 @@ func (h *PagesHandler) ServerContactHandler(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-			result := contactProcessResult{Kind: "error", Status: http.StatusBadRequest, Message: "Please submit the form from this site", FormToken: h.newContactFormToken(time.Now())}
+			result := contactProcessResult{Kind: "error", Status: http.StatusBadRequest, Message: i18n.T(r.Context(), "contact.same_site"), FormToken: h.newContactFormToken(time.Now())}
 			h.renderContactProcessResult(w, r, ContactRequest{}, result)
 			return
 		}
@@ -1660,7 +1675,7 @@ func (h *PagesHandler) ServerContactHandler(w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	data := h.NewPageData(r)
-	securityID := strings.TrimSpace(r.URL.Query().Get("security_id"))
+	securityID := normalizeTextInput(r.URL.Query().Get("security_id"))
 	if valid, err := h.validSecurityID(securityID); err == nil && valid {
 		data.SecurityReportMode = true
 		data.SecurityID = securityID
@@ -1669,7 +1684,7 @@ func (h *PagesHandler) ServerContactHandler(w http.ResponseWriter, r *http.Reque
 	if data.SecurityReportMode {
 		data.ContactTypes = append(data.ContactTypes, "security")
 	}
-	contactType := strings.TrimSpace(r.URL.Query().Get("type"))
+	contactType := normalizeTextInput(r.URL.Query().Get("type"))
 	validContactType := false
 	switch contactType {
 	case "abuse", "dmca", "privacy":
@@ -1771,29 +1786,29 @@ func (h *PagesHandler) renderContactProcessResult(w http.ResponseWriter, r *http
 }
 
 func contactRequestFromForm(r *http.Request, provider string) ContactRequest {
-	captchaResponse := strings.TrimSpace(r.FormValue("captcha_response"))
+	captchaResponse := normalizeTextInput(r.FormValue("captcha_response"))
 	switch provider {
 	case "recaptcha":
-		captchaResponse = strings.TrimSpace(r.FormValue("g-recaptcha-response"))
+		captchaResponse = normalizeTextInput(r.FormValue("g-recaptcha-response"))
 	case "hcaptcha":
-		captchaResponse = strings.TrimSpace(r.FormValue("h-captcha-response"))
+		captchaResponse = normalizeTextInput(r.FormValue("h-captcha-response"))
 	}
 	return ContactRequest{
-		Name: strings.TrimSpace(r.FormValue("name")), Handle: strings.TrimSpace(r.FormValue("credit_handle")), Email: strings.TrimSpace(r.FormValue("email")),
-		Website: strings.TrimSpace(r.FormValue("website")), FormToken: strings.TrimSpace(r.FormValue("form_token")),
-		Subject: strings.TrimSpace(r.FormValue("subject")), Message: strings.TrimSpace(r.FormValue("message")),
-		Type: strings.TrimSpace(r.FormValue("type")), ReportedURL: strings.TrimSpace(r.FormValue("reported_url")), Reason: strings.TrimSpace(r.FormValue("reason")),
-		CopyrightedWork: strings.TrimSpace(r.FormValue("copyrighted_work")), GoodFaith: isCheckboxChecked(r.FormValue("good_faith")), Accuracy: isCheckboxChecked(r.FormValue("accuracy")),
-		Signature: strings.TrimSpace(r.FormValue("signature")), RequestKind: strings.TrimSpace(r.FormValue("request_kind")), Step: strings.TrimSpace(r.FormValue("step")),
-		ReviewToken: strings.TrimSpace(r.FormValue("review_token")), Confirmed: isCheckboxChecked(r.FormValue("confirmed")),
-		SecurityID: strings.TrimSpace(r.FormValue("security_id")), ResearcherGPG: strings.TrimSpace(r.FormValue("researcher_gpg")),
-		AffectedComponent: strings.TrimSpace(r.FormValue("affected_component")), AffectedEndpoint: strings.TrimSpace(r.FormValue("affected_endpoint")),
-		Severity: strings.TrimSpace(r.FormValue("severity")), Summary: strings.TrimSpace(r.FormValue("summary")),
-		StepsToReproduce: strings.TrimSpace(r.FormValue("steps_to_reproduce")), Impact: strings.TrimSpace(r.FormValue("impact")),
-		SuggestedFix: strings.TrimSpace(r.FormValue("suggested_fix")), CVERequested: isCheckboxChecked(r.FormValue("cve_requested")),
-		DisclosureDays: r.FormValue("disclosure_days"), CreditPreference: strings.TrimSpace(r.FormValue("credit_preference")),
+		Name: normalizeTextInput(r.FormValue("name")), Handle: normalizeTextInput(r.FormValue("credit_handle")), Email: normalizeTextInput(r.FormValue("email")),
+		Website: normalizeTextInput(r.FormValue("website")), FormToken: normalizeTextInput(r.FormValue("form_token")),
+		Subject: normalizeTextInput(r.FormValue("subject")), Message: normalizeTextInput(r.FormValue("message")),
+		Type: normalizeTextInput(r.FormValue("type")), ReportedURL: normalizeTextInput(r.FormValue("reported_url")), Reason: normalizeTextInput(r.FormValue("reason")),
+		CopyrightedWork: normalizeTextInput(r.FormValue("copyrighted_work")), GoodFaith: isCheckboxChecked(r.FormValue("good_faith")), Accuracy: isCheckboxChecked(r.FormValue("accuracy")),
+		Signature: normalizeTextInput(r.FormValue("signature")), RequestKind: normalizeTextInput(r.FormValue("request_kind")), Step: normalizeTextInput(r.FormValue("step")),
+		ReviewToken: normalizeTextInput(r.FormValue("review_token")), Confirmed: isCheckboxChecked(r.FormValue("confirmed")),
+		SecurityID: normalizeTextInput(r.FormValue("security_id")), ResearcherGPG: normalizeTextInput(r.FormValue("researcher_gpg")),
+		AffectedComponent: normalizeTextInput(r.FormValue("affected_component")), AffectedEndpoint: normalizeTextInput(r.FormValue("affected_endpoint")),
+		Severity: normalizeTextInput(r.FormValue("severity")), Summary: normalizeTextInput(r.FormValue("summary")),
+		StepsToReproduce: normalizeTextInput(r.FormValue("steps_to_reproduce")), Impact: normalizeTextInput(r.FormValue("impact")),
+		SuggestedFix: normalizeTextInput(r.FormValue("suggested_fix")), CVERequested: isCheckboxChecked(r.FormValue("cve_requested")),
+		DisclosureDays: normalizeTextInput(r.FormValue("disclosure_days")), CreditPreference: normalizeTextInput(r.FormValue("credit_preference")),
 		CoordinatedAgreement: isCheckboxChecked(r.FormValue("coordinated_disclosure_agreement")),
-		CaptchaAnswer:        strings.TrimSpace(r.FormValue("captcha_answer")), CaptchaID: strings.TrimSpace(r.FormValue("captcha_id")),
+		CaptchaAnswer:        normalizeTextInput(r.FormValue("captcha_answer")), CaptchaID: normalizeTextInput(r.FormValue("captcha_id")),
 		CaptchaResponse: captchaResponse,
 	}
 }
@@ -1956,7 +1971,7 @@ func (h *PagesHandler) ContactFormDefinition(r *http.Request) ContactFormRespons
 	form.SecurityURL = netutil.BuildURL(r, h.Trust, "/server/security")
 	form.AbuseEmail = data.AbuseEmail
 	form.Types = append([]string(nil), form.Types...)
-	if securityID := r.URL.Query().Get("security_id"); securityID != "" {
+	if securityID := normalizeTextInput(r.URL.Query().Get("security_id")); securityID != "" {
 		if valid, err := h.validSecurityID(securityID); err == nil && valid {
 			form.Fields = contactFieldsForNames(contactReportFieldNames(true))
 			form.Types = append(form.Types, "security")
@@ -2175,44 +2190,44 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
 		h.logContactBlock(r, "shape")
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 		return
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		h.logContactBlock(r, "shape")
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 		return
 	}
-	req.Website = strings.TrimSpace(req.Website)
-	req.FormToken = strings.TrimSpace(req.FormToken)
-	req.Name = strings.TrimSpace(req.Name)
-	req.Email = strings.TrimSpace(req.Email)
-	req.Subject = strings.TrimSpace(req.Subject)
-	req.Message = strings.TrimSpace(req.Message)
-	req.Type = strings.TrimSpace(req.Type)
-	req.ReportedURL = strings.TrimSpace(req.ReportedURL)
-	req.Reason = strings.TrimSpace(req.Reason)
-	req.CopyrightedWork = strings.TrimSpace(req.CopyrightedWork)
-	req.Signature = strings.TrimSpace(req.Signature)
-	req.RequestKind = strings.TrimSpace(req.RequestKind)
-	req.Step = strings.TrimSpace(req.Step)
-	req.ReviewToken = strings.TrimSpace(req.ReviewToken)
-	req.SecurityID = strings.TrimSpace(req.SecurityID)
-	req.Handle = strings.TrimSpace(req.Handle)
-	req.ResearcherGPG = strings.TrimSpace(req.ResearcherGPG)
-	req.AffectedComponent = strings.TrimSpace(req.AffectedComponent)
-	req.AffectedEndpoint = strings.TrimSpace(req.AffectedEndpoint)
-	req.Severity = strings.TrimSpace(req.Severity)
-	req.Summary = strings.TrimSpace(req.Summary)
-	req.StepsToReproduce = strings.TrimSpace(req.StepsToReproduce)
-	req.Impact = strings.TrimSpace(req.Impact)
-	req.SuggestedFix = strings.TrimSpace(req.SuggestedFix)
-	req.DisclosureDays = strings.TrimSpace(req.DisclosureDays)
-	req.CreditPreference = strings.TrimSpace(req.CreditPreference)
-	req.CaptchaAnswer = strings.TrimSpace(req.CaptchaAnswer)
-	req.CaptchaID = strings.TrimSpace(req.CaptchaID)
-	req.CaptchaResponse = strings.TrimSpace(req.CaptchaResponse)
+	req.Website = normalizeTextInput(req.Website)
+	req.FormToken = normalizeTextInput(req.FormToken)
+	req.Name = normalizeTextInput(req.Name)
+	req.Email = normalizeTextInput(req.Email)
+	req.Subject = normalizeTextInput(req.Subject)
+	req.Message = normalizeTextInput(req.Message)
+	req.Type = normalizeTextInput(req.Type)
+	req.ReportedURL = normalizeTextInput(req.ReportedURL)
+	req.Reason = normalizeTextInput(req.Reason)
+	req.CopyrightedWork = normalizeTextInput(req.CopyrightedWork)
+	req.Signature = normalizeTextInput(req.Signature)
+	req.RequestKind = normalizeTextInput(req.RequestKind)
+	req.Step = normalizeTextInput(req.Step)
+	req.ReviewToken = normalizeTextInput(req.ReviewToken)
+	req.SecurityID = normalizeTextInput(req.SecurityID)
+	req.Handle = normalizeTextInput(req.Handle)
+	req.ResearcherGPG = normalizeTextInput(req.ResearcherGPG)
+	req.AffectedComponent = normalizeTextInput(req.AffectedComponent)
+	req.AffectedEndpoint = normalizeTextInput(req.AffectedEndpoint)
+	req.Severity = normalizeTextInput(req.Severity)
+	req.Summary = normalizeTextInput(req.Summary)
+	req.StepsToReproduce = normalizeTextInput(req.StepsToReproduce)
+	req.Impact = normalizeTextInput(req.Impact)
+	req.SuggestedFix = normalizeTextInput(req.SuggestedFix)
+	req.DisclosureDays = normalizeTextInput(req.DisclosureDays)
+	req.CreditPreference = normalizeTextInput(req.CreditPreference)
+	req.CaptchaAnswer = normalizeTextInput(req.CaptchaAnswer)
+	req.CaptchaID = normalizeTextInput(req.CaptchaID)
+	req.CaptchaResponse = normalizeTextInput(req.CaptchaResponse)
 	securityMode := false
 	if req.SecurityID != "" && h.DB != nil {
 		valid, err := h.validSecurityID(req.SecurityID)
@@ -2226,7 +2241,7 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 	}
 	if violation := contactFieldLengthViolation(req, securityMode); violation != nil {
 		h.logContactBlock(r, "shape")
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", map[string]any{
+		SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", map[string]any{
 			"field": violation.Field, "rule": violation.Rule, "max_length": violation.MaxLength,
 		})
 		return
@@ -2278,7 +2293,11 @@ func (h *PagesHandler) APIV1ServerContactHandler(w http.ResponseWriter, r *http.
 		"form_token": result.FormToken,
 		"captcha":    h.contactCaptchaDescriptor(result.CaptchaProvider, result.CaptchaQuestion, result.CaptchaToken),
 	}
-	SendAPIResponseErrorForRequest(w, r, result.Status, "VALIDATION_FAILED", "errors.bad_request", details)
+	status := result.Status
+	if status == http.StatusBadRequest {
+		status = http.StatusUnprocessableEntity
+	}
+	SendAPIResponseErrorForRequest(w, r, status, "VALIDATION_FAILED", "errors.bad_request", details)
 }
 
 func (h *PagesHandler) contactSuccessMessage(ctx context.Context) string {
@@ -2488,7 +2507,9 @@ func (h *PagesHandler) verifyContactCaptcha(r *http.Request, captchaID, answer, 
 	switch provider {
 	case "recaptcha":
 		endpoint = "https://www.google.com/recaptcha/api/siteverify"
-		values.Set("remoteip", h.clientIP(r))
+		if remoteIP := h.captchaRemoteIP(r); remoteIP != "" {
+			values.Set("remoteip", remoteIP)
+		}
 	case "hcaptcha":
 		endpoint = "https://api.hcaptcha.com/siteverify"
 	default:
@@ -2618,19 +2639,16 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	}
 	var ciphertext []byte
 	encryption := "aes-256-gcm"
-	var publicKey []byte
+	usePGP := false
 	if h.PGPPublicKeyPath != "" {
-		if data, readErr := os.ReadFile(h.PGPPublicKeyPath); readErr == nil && len(data) > 0 {
-			publicKey = data
+		_, statErr := os.Lstat(h.PGPPublicKeyPath)
+		if statErr == nil {
+			usePGP = true
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return "", false, fmt.Errorf("security report PGP key is unavailable")
 		}
 	}
-	if len(publicKey) > 0 {
-		ciphertext, err = pgp.EncryptFor(string(publicKey), plain)
-		if err != nil {
-			return "", false, fmt.Errorf("encrypt security report with project PGP key: %w", err)
-		}
-		encryption = "pgp"
-	} else {
+	if !usePGP {
 		key, decodeErr := base64.StdEncoding.DecodeString(h.Config.Security.EncryptionKey)
 		if decodeErr != nil || len(key) != 32 {
 			return "", false, fmt.Errorf("security report encryption key is unavailable")
@@ -2664,14 +2682,21 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 		return "", false, rateErr
 	}
 	defer rateReservation.rollback()
-	if err := security.StoreSecurityReport(h.DB, security.SecurityReportMetadata{
+	report := security.SecurityReportMetadata{
 		TrackingID: trackingID, IDWindow: idWindow, Ciphertext: ciphertext, Encryption: encryption,
 		ContactCiphertext: contactCiphertext, ResearcherLanguage: researcherLanguage,
 		Severity: req.Severity, Component: req.AffectedComponent, AffectedComponent: req.AffectedComponent,
 		CVERequested:     req.CVERequested,
 		CreditPreference: req.CreditPreference, CreditName: creditName,
 		AccessTokenHash: accessTokenHash,
-	}); err != nil {
+	}
+	if usePGP {
+		ciphertext, err = pgp.EncryptAndStoreSecurityReport(r.Context(), h.DB, h.PGPPublicKeyPath, plain, report)
+		if err != nil {
+			return "", false, err
+		}
+		encryption = "pgp"
+	} else if err := security.StoreSecurityReport(h.DB, report); err != nil {
 		return "", false, err
 	}
 	rateReservation.commit()
@@ -2748,7 +2773,7 @@ func (h *PagesHandler) renderContactErrorMessage(w http.ResponseWriter, r *http.
 	data := h.NewPageData(r)
 	data.ContactFormToken = h.newContactFormToken(time.Now())
 	data.ContactError = message
-	if candidate := r.FormValue("security_id"); candidate != "" {
+	if candidate := normalizeTextInput(r.FormValue("security_id")); candidate != "" {
 		if valid, err := h.validSecurityID(candidate); err == nil && valid {
 			data.SecurityReportMode = true
 			data.SecurityID = candidate
@@ -2783,6 +2808,15 @@ func translateWithLocale(lang, key string, replacements ...string) string {
 
 // clientIP uses the canonical trusted-proxy resolver for contact throttling,
 // matching the identity used by the other per-client enforcement paths.
+// captchaRemoteIP sends a validated network address, never a Tor circuit ID.
+func (h *PagesHandler) captchaRemoteIP(r *http.Request) string {
+	clientIP := netutil.GetClientIPWithResolver(r, h.Trust)
+	if _, err := netip.ParseAddr(clientIP); err != nil {
+		return ""
+	}
+	return clientIP
+}
+
 func (h *PagesHandler) clientIP(r *http.Request) string {
 	return netutil.GetClientIdentifier(r, h.Trust)
 }
@@ -2880,7 +2914,7 @@ func (h *PagesHandler) dispatchContactSubmission(r *http.Request, req ContactReq
 // ServerTermsHandler serves /server/terms under the PART 14 frontend dispatch.
 func (h *PagesHandler) ServerTermsHandler(w http.ResponseWriter, r *http.Request) {
 	page := h.NewPageData(r)
-	terms := buildTermsResponse(h.BuildDate)
+	terms := buildTermsResponse(page.Lang, h.BuildDate)
 	if source, format, ok := operatorSource(requestWithOperatorPageData(r, page), "terms"); ok {
 		terms.Content, terms.Format = source, format
 	}
@@ -2901,27 +2935,25 @@ type TermsResponse struct {
 
 // buildTermsResponse returns the terms sections shared by the /server/terms
 // page dispatch and its /api/{api_version}/server/terms JSON twin.
-func buildTermsResponse(lastUpdated string) TermsResponse {
+func buildTermsResponse(lang, lastUpdated string) TermsResponse {
 	response := TermsResponse{
-		Title:       "Terms of Service",
+		Title:       i18n.Translate(lang, "terms.title"),
 		Format:      "markdown",
 		LastUpdated: lastUpdated,
 		Sections: []struct {
 			Title   string `json:"title"`
 			Content string `json:"content"`
 		}{
-			{Title: "Acceptance of Terms", Content: "By using IPGaze, you agree to these terms."},
-			{Title: "Service Description", Content: "IP address lookup including GeoIP and ASN information. Provided as-is."},
-			{Title: "Acceptable Use", Content: "No illegal use, no service disruption, no excessive automated requests."},
-			{Title: "Rate Limiting", Content: "Rate limiting may be applied to ensure fair access."},
-			{Title: "Data Accuracy", Content: "GeoIP data is informational only, accuracy not guaranteed."},
-			{Title: "Limitation of Liability", Content: "Not liable for damages from use or inability to use service."},
-			{Title: "Changes to Terms", Content: "Terms may be updated; continued use constitutes acceptance."},
-			{Title: "Open Source", Content: "Released under MIT license."},
+			{Title: i18n.Translate(lang, "terms.acceptance"), Content: i18n.Translate(lang, "terms.acceptance_body")},
+			{Title: i18n.Translate(lang, "terms.acceptable_use"), Content: i18n.Translate(lang, "terms.acceptable_use_body")},
+			{Title: i18n.Translate(lang, "terms.no_warranty_heading"), Content: i18n.Translate(lang, "terms.no_warranty_body")},
+			{Title: i18n.Translate(lang, "terms.rate_limiting_heading"), Content: i18n.Translate(lang, "terms.rate_limiting_body")},
+			{Title: i18n.Translate(lang, "terms.changes"), Content: i18n.Translate(lang, "terms.changes_body")},
+			{Title: i18n.Translate(lang, "terms.governing_law"), Content: i18n.Translate(lang, "terms.governing_law_body")},
 		},
 	}
 	var content strings.Builder
-	content.WriteString("# Terms of Service\n\n")
+	fmt.Fprintf(&content, "# %s\n\n", response.Title)
 	for _, section := range response.Sections {
 		fmt.Fprintf(&content, "## %s\n\n%s\n\n", section.Title, section.Content)
 	}
@@ -2931,7 +2963,7 @@ func buildTermsResponse(lastUpdated string) TermsResponse {
 
 // APIV1ServerTermsHandler serves /api/v1/server/terms (JSON)
 func (h *PagesHandler) APIV1ServerTermsHandler(w http.ResponseWriter, r *http.Request) {
-	terms := buildTermsResponse(h.BuildDate)
+	terms := buildTermsResponse(i18n.DetectLocale(r), h.BuildDate)
 	if source, format, ok := operatorSource(requestWithOperatorPageData(r, h.NewPageData(r)), "terms"); ok {
 		terms.Content, terms.Format = source, format
 	}
@@ -3156,6 +3188,9 @@ func (h *PagesHandler) APIV1ServerSecurityHandler(w http.ResponseWriter, r *http
 func (h *PagesHandler) ServerSecurityReportHandler(w http.ResponseWriter, r *http.Request, trackingID string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	if rejectJSONWithoutAPIPair(w, r) {
+		return
+	}
 	if h.DB == nil {
 		h.renderErrorPage(w, r, http.StatusNotFound, i18n.T(r.Context(), "errors.not_found"))
 		return
@@ -3163,9 +3198,9 @@ func (h *PagesHandler) ServerSecurityReportHandler(w http.ResponseWriter, r *htt
 	var status security.SecurityReportStatus
 	var err error
 	if r.Method == http.MethodHead {
-		status, err = security.ValidateSecurityAccessToken(h.DB, trackingID, r.URL.Query().Get("token"), time.Now())
+		status, err = security.ValidateSecurityAccessToken(h.DB, trackingID, normalizeTextInput(r.URL.Query().Get("token")), time.Now())
 	} else {
-		status, err = security.ConsumeSecurityAccessToken(h.DB, trackingID, r.URL.Query().Get("token"), time.Now())
+		status, err = security.ConsumeSecurityAccessToken(h.DB, trackingID, normalizeTextInput(r.URL.Query().Get("token")), time.Now())
 	}
 	if err != nil {
 		h.renderErrorPage(w, r, http.StatusNotFound, i18n.T(r.Context(), "errors.not_found"))
@@ -3207,9 +3242,9 @@ func safeRedirectTarget(r *http.Request, target string) string {
 }
 
 func preferencesRedirectTarget(r *http.Request, trust *netutil.TrustResolver) string {
-	requested := r.URL.Query().Get("redirect")
+	requested := normalizeTextInput(r.URL.Query().Get("redirect"))
 	if requested == "" && r.PostForm != nil {
-		requested = r.PostForm.Get("redirect")
+		requested = normalizeTextInput(r.PostForm.Get("redirect"))
 	}
 	if target, ok := validPreferencesRedirect(requested); ok {
 		return target
@@ -3268,11 +3303,11 @@ func (h *PagesHandler) ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	// itself keeps submitting the coarse accept/decline choice.
 	var preferences, analytics bool
 	declined := false
-	if r.FormValue("granular") != "" {
+	if normalizeTextInput(r.FormValue("granular")) != "" {
 		preferences = isCheckboxChecked(r.FormValue("preferences"))
 		analytics = isCheckboxChecked(r.FormValue("analytics"))
 	} else {
-		choice := r.FormValue("choice")
+		choice := normalizeTextInput(r.FormValue("choice"))
 		if choice != "accept" && choice != "decline" {
 			choice = "decline"
 		}
@@ -3317,7 +3352,7 @@ func (h *PagesHandler) ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		Value:    url.PathEscape(string(value)),
 		Path:     "/",
 		MaxAge:   365 * 24 * 60 * 60,
-		HttpOnly: false,
+		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isSecurePreferenceRequest(r, h.Trust),
 	})
@@ -3342,7 +3377,7 @@ func (h *PagesHandler) CCPAHandler(w http.ResponseWriter, r *http.Request) {
 		h.renderErrorPage(w, r, http.StatusMethodNotAllowed, i18n.T(r.Context(), "errors.method_not_allowed"))
 		return
 	}
-	choice := r.FormValue("choice")
+	choice := normalizeTextInput(r.FormValue("choice"))
 	optedOut := "false"
 	if choice == "opt-out" || privacysignal.FromRequest(r) == privacysignal.GPC {
 		optedOut = "true"
@@ -3392,12 +3427,12 @@ func (h *PagesHandler) ServerPreferencesUpdateHandler(w http.ResponseWriter, r *
 		w.WriteHeader(http.StatusSeeOther)
 		return
 	}
-	if r.FormValue("action") == "reset" {
+	if normalizeTextInput(r.FormValue("action")) == "reset" {
 		for _, cookie := range r.Cookies() {
 			if isCredentialPreferenceCookie(cookie.Name) {
 				continue
 			}
-			http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", MaxAge: -1, HttpOnly: isGuestPreferenceCookie(cookie.Name), SameSite: http.SameSiteLaxMode, Secure: isSecurePreferenceRequest(r, h.Trust)})
+			http.SetCookie(w, &http.Cookie{Name: cookie.Name, Value: "", Path: "/", MaxAge: -1, HttpOnly: isGuestPreferenceCookie(cookie.Name) || strings.EqualFold(cookie.Name, "cookie_consent") || strings.EqualFold(cookie.Name, "ccpa_opt_out"), SameSite: http.SameSiteLaxMode, Secure: isSecurePreferenceRequest(r, h.Trust)})
 		}
 		w.Header().Set("Clear-Site-Data", `"storage"`)
 		w.Header().Set("Cache-Control", "no-store")
@@ -3406,18 +3441,18 @@ func (h *PagesHandler) ServerPreferencesUpdateHandler(w http.ResponseWriter, r *
 		return
 	}
 	consentPreferences, _ := consentCategories(r)
-	if r.FormValue("consent_form") == "1" && !isCheckboxChecked(r.FormValue("consent_preferences")) {
+	if normalizeTextInput(r.FormValue("consent_form")) == "1" && !isCheckboxChecked(r.FormValue("consent_preferences")) {
 		consentPreferences = false
 	}
 	consentRequired := false
-	if submitted := r.FormValue("theme"); isValidTheme(submitted) {
+	if submitted := normalizeTextInput(r.FormValue("theme")); isValidTheme(submitted) {
 		if !consentPreferences {
 			consentRequired = true
 		} else {
 			setThemeCookie(w, r, h.Trust, normalizeThemeValue(submitted))
 		}
 	}
-	if submitted := r.FormValue("lang"); submitted != "" {
+	if submitted := normalizeTextInput(r.FormValue("lang")); submitted != "" {
 		if submitted == "auto" {
 			if consentPreferences {
 				clearLangPreferenceCookie(w, r, h.Trust)
@@ -3432,14 +3467,14 @@ func (h *PagesHandler) ServerPreferencesUpdateHandler(w http.ResponseWriter, r *
 			}
 		}
 	}
-	if submitted := r.FormValue(lookupWidgetPreferenceCookie); validLookupWidget(submitted) {
+	if submitted := normalizeTextInput(r.FormValue(lookupWidgetPreferenceCookie)); validLookupWidget(submitted) {
 		if consentPreferences {
 			setLookupWidgetPreference(w, r, h.Trust, submitted)
 		} else {
 			consentRequired = true
 		}
 	}
-	if r.FormValue("consent_form") == "1" {
+	if normalizeTextInput(r.FormValue("consent_form")) == "1" {
 		preferences := isCheckboxChecked(r.FormValue("consent_preferences"))
 		analytics := isCheckboxChecked(r.FormValue("consent_analytics"))
 		if privacysignal.OptedOut(r) {
@@ -3569,7 +3604,7 @@ func writeConsentPreferenceCookie(w http.ResponseWriter, r *http.Request, trust 
 	if err != nil {
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: url.PathEscape(string(value)), Path: "/", MaxAge: 31536000, SameSite: http.SameSiteLaxMode, Secure: isSecurePreferenceRequest(r, trust)})
+	http.SetCookie(w, &http.Cookie{Name: "cookie_consent", Value: url.PathEscape(string(value)), Path: "/", MaxAge: 31536000, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isSecurePreferenceRequest(r, trust)})
 }
 
 func setCCPAOptOutCookie(w http.ResponseWriter, r *http.Request, trust *netutil.TrustResolver, optedOut bool) {
@@ -3577,7 +3612,7 @@ func setCCPAOptOutCookie(w http.ResponseWriter, r *http.Request, trust *netutil.
 	if optedOut {
 		value = "true"
 	}
-	http.SetCookie(w, &http.Cookie{Name: "ccpa_opt_out", Value: value, Path: "/", MaxAge: 31536000, SameSite: http.SameSiteLaxMode, Secure: isSecurePreferenceRequest(r, trust)})
+	http.SetCookie(w, &http.Cookie{Name: "ccpa_opt_out", Value: value, Path: "/", MaxAge: 31536000, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isSecurePreferenceRequest(r, trust)})
 }
 
 // normalizeThemeValue validates a submitted theme against the allowed enum
@@ -3651,6 +3686,12 @@ func (h *PagesHandler) currentTheme(r *http.Request) string {
 	}
 	if h.DetectTheme != nil {
 		return h.DetectTheme(r)
+	}
+	if cookie, err := r.Cookie("theme"); err == nil {
+		switch cookie.Value {
+		case "light", "auto":
+			return cookie.Value
+		}
 	}
 	return "dark"
 }
@@ -3761,8 +3802,11 @@ type OwnerTokensPageData struct {
 
 func (h *PagesHandler) ServerPreferencesTokensHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if rejectJSONWithoutAPIPair(w, r) {
+		return
+	}
 	card := h.consumeOwnerTokenViewCookie(w, r)
-	action := r.URL.Query().Get("status")
+	action := normalizeTextInput(r.URL.Query().Get("status"))
 	if card != "" {
 		if token, err := h.ownerTokenForView(r, card); err == nil {
 			if card == "primary" {
@@ -3781,7 +3825,7 @@ func (h *PagesHandler) ServerPreferencesTokensHandler(w http.ResponseWriter, r *
 			return
 		}
 	}
-	h.renderOwnerTokensPageState(w, r, "", "", action, "", "", r.URL.Query().Get("token_id"))
+	h.renderOwnerTokensPageState(w, r, "", "", action, "", "", normalizeTextInput(r.URL.Query().Get("token_id")))
 }
 
 func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWriter, r *http.Request) {
@@ -3790,7 +3834,7 @@ func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWrite
 		http.Redirect(w, r, "/server/preferences/tokens?status=invalid", http.StatusSeeOther)
 		return
 	}
-	token := strings.TrimSpace(r.FormValue("token"))
+	token := normalizeTextInput(r.FormValue("token"))
 	operator := h.validOperatorOwnerToken(token)
 	if !operator && (!validOwnerPrimaryToken(token) || h.DB == nil) {
 		if !operator && !validOwnerPrimaryToken(token) && h.TokenRestoreFailed != nil {
@@ -3817,7 +3861,11 @@ func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWrite
 		h.TokenAuditLogger("token.restored", "web", identity.OwnerID, identity.Prefix)
 	}
 	h.setOwnerTokenCookie(w, r, token)
-	http.Redirect(w, r, "/server/preferences/tokens", http.StatusSeeOther)
+	destination := "/server/preferences/tokens?status=restored"
+	if referer := r.Referer(); referer != "" {
+		destination = safeRedirectTarget(r, referer)
+	}
+	http.Redirect(w, r, destination, http.StatusSeeOther)
 }
 
 func ownerTokenCookieMaxAge(cfg *config.AppConfig) int {
@@ -3913,6 +3961,7 @@ func (h *PagesHandler) APIV1ServerPreferencesUpdateHandler(w http.ResponseWriter
 						ignored = append(ignored, key)
 						continue
 					}
+					value = strings.TrimSpace(value)
 					if key == "theme" {
 						submitted.Theme = value
 					} else {
@@ -3931,20 +3980,20 @@ func (h *PagesHandler) APIV1ServerPreferencesUpdateHandler(w http.ResponseWriter
 							ignored = append(ignored, "ipgaze_pref_"+prefKey)
 							continue
 						}
-						submitted.Prefs[prefKey] = value
+						submitted.Prefs[prefKey] = strings.TrimSpace(value)
 					}
 				default:
 					ignored = append(ignored, key)
 				}
 			}
 		} else {
-			SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+			SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 			return
 		}
 	} else {
-		submitted.Theme = r.FormValue("theme")
-		submitted.Lang = r.FormValue("lang")
-		if value := r.FormValue(lookupWidgetPreferenceCookie); value != "" {
+		submitted.Theme = normalizeTextInput(r.FormValue("theme"))
+		submitted.Lang = normalizeTextInput(r.FormValue("lang"))
+		if value := normalizeTextInput(r.FormValue(lookupWidgetPreferenceCookie)); value != "" {
 			submitted.Prefs = map[string]string{"widget": value}
 		}
 	}
@@ -3996,7 +4045,7 @@ func (h *PagesHandler) APIV1ServerPreferencesUpdateHandler(w http.ResponseWriter
 		}
 	}
 	if len(appliedNames) == 0 && !consentRequired {
-		SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "errors.bad_request", nil)
+		SendAPIResponseErrorForRequest(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "errors.bad_request", nil)
 		return
 	}
 	SendAPIResponseOK(w, PreferencesResponse{
@@ -4087,7 +4136,7 @@ func decodePreferencesCode(code string) url.Values {
 // theme/lang the visitor didn't ask for.
 func (h *PagesHandler) resolvePreferencesImport(r *http.Request) (theme, lang string, prefs map[string]string, applied, ignored []string) {
 	q := r.URL.Query()
-	if code := strings.TrimSpace(q.Get("code")); code != "" {
+	if code := normalizeTextInput(q.Get("code")); code != "" {
 		if utf8.RuneCountInString(code) <= 2048 {
 			if idx := strings.Index(code, "?"); idx >= 0 {
 				code = code[idx+1:]
@@ -4209,7 +4258,7 @@ func (h *PagesHandler) ServerPreferencesSyncHandler(w http.ResponseWriter, r *ht
 	if r.Method == http.MethodPost {
 		if err := r.ParseForm(); err == nil {
 			query := r.URL.Query()
-			if code := strings.TrimSpace(r.FormValue("code")); code != "" {
+			if code := normalizeTextInput(r.FormValue("code")); code != "" {
 				query.Set("code", code)
 			}
 			r.URL.RawQuery = query.Encode()
@@ -4285,12 +4334,16 @@ type PreferencesImportResponse struct {
 // returns the resulting guest preference state as JSON.
 func (h *PagesHandler) APIV1ServerPreferencesSyncImportHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	currentTheme := h.currentTheme(r)
+	currentLang := i18n.DetectLocaleFromCookieOrHeader(r)
+	currentPrefs := currentLookupPreferences(r)
 	theme, lang, prefs, applied, ignored := h.resolvePreferencesImport(r)
 	consentPreferences, _ := consentCategories(r)
 	consentRequired := len(applied) > 0 && !consentPreferences
 	if consentRequired {
 		ignored = append(ignored, applied...)
 		applied = []string{}
+		theme, lang, prefs = currentTheme, currentLang, currentPrefs
 	}
 	mayWriteCookies := r.Method != http.MethodHead
 	if mayWriteCookies && consentPreferences && containsPreference(applied, "theme") {
@@ -4321,8 +4374,21 @@ func (h *PagesHandler) DismissAnnouncementHandler(w http.ResponseWriter, r *http
 		h.renderErrorPage(w, r, http.StatusMethodNotAllowed, i18n.T(r.Context(), "errors.method_not_allowed"))
 		return
 	}
-	id := strings.TrimSpace(r.FormValue("id"))
+	id := normalizeTextInput(r.FormValue("id"))
 	if id == "" {
+		h.renderErrorPage(w, r, http.StatusBadRequest, i18n.T(r.Context(), "errors.bad_request"))
+		return
+	}
+	validID := false
+	if h.WebUI != nil && h.WebUI.Announcements.Enabled {
+		for _, announcement := range h.WebUI.Announcements.Messages {
+			if announcement.ID == id && announcement.Dismissible {
+				validID = true
+				break
+			}
+		}
+	}
+	if !validID {
 		h.renderErrorPage(w, r, http.StatusBadRequest, i18n.T(r.Context(), "errors.bad_request"))
 		return
 	}

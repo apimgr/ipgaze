@@ -3,7 +3,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"fmt"
 	"html"
 	"log"
@@ -16,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	"github.com/apimgr/ipgaze/src/common/theme"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/netutil"
@@ -39,6 +40,9 @@ type SpecialHandler struct {
 	ContactFormDisabled bool
 	AvailableLanguages  []string
 	DefaultLanguage     string
+	BrandingTitle       string
+	BrandingTagline     config.LocalizedText
+	BrandingDescription config.LocalizedText
 	// SecurityID returns the current rotating security.txt token.
 	SecurityID func() (string, error)
 	// PGPPublicKeyPath is {config_dir}/security/pgp.pub.asc (AI.md PART 11
@@ -313,10 +317,24 @@ func (h *SpecialHandler) ManifestHandler(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("ETag", `"`+h.assetStampOrCommit()+`"`)
 	basePath := h.baseURLPath(r)
+	name := "IPGaze"
+	description := ""
+	if h.BrandingTitle != "" {
+		name = h.BrandingTitle
+	}
+	description = h.BrandingDescription.ForLanguageWithFallback(i18n.DetectLocale(r), h.DefaultLanguage)
+	if cfg := config.Get(); cfg != nil {
+		if h.BrandingTitle == "" && cfg.Server.Branding.Title != "" {
+			name = cfg.Server.Branding.Title
+		}
+		if h.BrandingDescription.Text == "" && len(h.BrandingDescription.Values) == 0 {
+			description = cfg.Server.Branding.Description.ForLanguageWithFallback(i18n.DetectLocale(r), cfg.Server.I18n.DefaultLanguage)
+		}
+	}
 	manifest := fmt.Sprintf(`{
-  "name": "IPGaze",
-  "short_name": "IPGaze",
-  "description": "Self-hosted public IP lookup with geolocation, VPN/proxy, and Tor detection.",
+  "name": %q,
+  "short_name": %q,
+  "description": %q,
   "start_url": "%s/?source=pwa",
   "scope": "%s/",
   "display": "standalone",
@@ -378,9 +396,14 @@ func (h *SpecialHandler) ManifestHandler(w http.ResponseWriter, r *http.Request)
       "purpose": "maskable"
     }
   ]
-	}`, basePath, basePath, theme.ThemePaletteDark.Background, theme.ThemePaletteDark.Primary)
+	}`, name, name, description, basePath, basePath, theme.ThemePaletteDark.Background, theme.ThemePaletteDark.Primary)
 	manifest = strings.ReplaceAll(manifest, `"/static/`, `"`+basePath+`/static/`)
-	_, _ = fmt.Fprintln(w, manifest)
+	encoded, err := publicjson.SanitizeDocument([]byte(manifest), false)
+	if err != nil {
+		http.Error(w, i18n.T(r.Context(), "errors.server_error"), http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(encoded)
 }
 
 // ServiceWorkerHandler serves the PWA service worker per AI.md PART 16.
@@ -440,8 +463,7 @@ const PRECACHE_ASSETS = [
 // an update waits for the user to accept it or for existing tabs to close.
 self.addEventListener('install', function(event) {
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then(function(cache) { return cache.addAll(PRECACHE_ASSETS); })
+    Promise.all(PRECACHE_ASSETS.map(function(url) { return fetchAndCacheStatic(url); }))
   );
 });
 
@@ -479,6 +501,41 @@ self.addEventListener('message', function(event) {
 
 // Navigation fetches are bounded so server restarts cannot leave a tab loading forever.
 const NAV_TIMEOUT_MS = 8000;
+const STATIC_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_CACHE_BYTES = 50 * 1024 * 1024;
+async function cacheResponseIfWithinLimits(cache, request, response) {
+  var bytes = await response.clone().arrayBuffer();
+  if (bytes.byteLength > MAX_CACHE_BYTES) return false;
+  var total = bytes.byteLength;
+  for (const key of await cache.keys()) {
+    if (key.url === new Request(request).url) continue;
+    const existing = await cache.match(key);
+    if (!existing) continue;
+    const storedBytesHeader = existing.headers.get('X-IPGaze-Cache-Bytes');
+    const storedBytes = Number(storedBytesHeader);
+    total += storedBytesHeader !== null && Number.isFinite(storedBytes) && storedBytes >= 0
+      ? storedBytes
+      : (await existing.clone().arrayBuffer()).byteLength;
+    if (total > MAX_CACHE_BYTES) return false;
+  }
+  if (self.navigator.storage && typeof self.navigator.storage.estimate === 'function') {
+    try {
+      const estimate = await self.navigator.storage.estimate();
+      if (Number.isFinite(estimate.quota) && Number.isFinite(estimate.usage)
+          && estimate.quota - estimate.usage < bytes.byteLength) return false;
+    } catch (error) {
+      // The explicit per-cache size limit still applies when quota is unavailable.
+    }
+  }
+  const headers = new Headers(response.headers);
+  headers.set('X-IPGaze-Cache-Bytes', String(bytes.byteLength));
+  await cache.put(request, new Response(bytes, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: headers
+  }));
+  return true;
+}
 function withTimeout(promise, ms) {
   return new Promise(function(resolve, reject) {
     var timer = setTimeout(function() { reject(new Error('navigation timeout')); }, ms);
@@ -526,7 +583,7 @@ self.addEventListener('fetch', function(event) {
             if (validVariant(variant)) {
               var copy = response.clone();
               event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
-                return cache.put(offlineKey(variant, url), copy);
+                return cacheResponseIfWithinLimits(cache, offlineKey(variant, url), copy);
               }).catch(function() {}));
             } else {
               event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
@@ -537,9 +594,6 @@ self.addEventListener('fetch', function(event) {
             event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
               return deleteOfflineCopies(cache, url);
             }).catch(function() {}));
-          }
-          if (response.redirected) {
-            throw new Error('redirected navigation');
           }
           return response;
         })
@@ -564,27 +618,47 @@ self.addEventListener('fetch', function(event) {
   }
   event.respondWith(
     caches.open(CACHE_NAME).then(function(cache) { return cache.match(event.request); }).then(function(cached) {
-      if (cached) { return cached; }
-      return fetch(event.request).then(function(response) {
-        if (response.ok && !response.redirected) {
-          var copy = response.clone();
-          event.waitUntil(caches.open(CACHE_NAME).then(function(cache) {
-            return cache.put(event.request, copy);
-          }).catch(function() {}));
-        }
-        return response;
-      });
+      if (cached) {
+        var cachedAt = Number(cached.headers.get('X-IPGaze-Cached-At'));
+        if (cachedAt > 0 && Date.now() - cachedAt < STATIC_CACHE_MAX_AGE_MS) { return cached; }
+        return caches.open(CACHE_NAME).then(function(cache) { return cache.delete(event.request); }).then(function() {
+          return fetchAndCacheStatic(event.request);
+        });
+      }
+      return fetchAndCacheStatic(event.request);
     }).catch(function() {
       return new Response('', { status: 504, statusText: 'Gateway Timeout' });
     })
   );
 });
 
+async function fetchAndCacheStatic(request) {
+  var response = await fetch(request);
+  if (response.ok && !response.redirected) {
+    var copy = response.clone();
+    var headers = new Headers(copy.headers);
+    headers.set('X-IPGaze-Cached-At', String(Date.now()));
+    var expiringCopy = new Response(copy.body, {
+      status: copy.status,
+      statusText: copy.statusText,
+      headers: headers
+    });
+    try {
+      await caches.open(CACHE_NAME).then(function(cache) {
+        return cacheResponseIfWithinLimits(cache, request, expiringCopy);
+      });
+    } catch (error) {
+      // Cache storage may be unavailable; keep the successful network response.
+    }
+  }
+  return response;
+}
+
 const DEFAULT_STRINGS = {
   lang: 'en', dir: 'ltr', title: 'Offline', heading: 'You are offline',
   message: 'This page could not be loaded and no cached copy is available. Check your connection and try again.',
   unavailable_title: 'Site unavailable', unavailable_heading: 'This page could not be loaded',
-  unavailable_message: 'The site did not respond. It may be restarting; this page tries again automatically.',
+  unavailable_message: 'The site did not respond. It may be restarting; use the link below to retry.',
   reload: 'Reload'
 };
 function escapeHtml(text) {
@@ -619,9 +693,9 @@ function offlineFallbackResponse(rawUrl) {
     var message = offline ? strings.message : strings.unavailable_message;
     return new Response(
       '<!doctype html><html lang="' + escapeHtml(strings.lang) + '" dir="' + escapeHtml(strings.dir) + '"><head><meta charset="utf-8">'
-        + '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><meta http-equiv="refresh" content="10"><title>' + escapeHtml(title) + '</title>'
+        + '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>' + escapeHtml(title) + '</title>'
         + '<link rel="stylesheet" href="/static/css/common.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/theme.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/components.css?v=` + cacheVersion + `"><link rel="stylesheet" href="/static/css/public.css?v=` + cacheVersion + `">'
-        + '</head><body class="offline-page"><main class="main-content"><div class="container container-sm"><div class="offline-card"><h1>' + escapeHtml(heading) + '</h1><p>' + escapeHtml(message) + '</p><a class="btn btn-primary" href="' + escapeHtml(target) + '">' + escapeHtml(strings.reload) + '</a></div></div></main></body></html>',
+        + '</head><body class="offline-page"><main id="main-content" role="main" class="main-content" tabindex="-1" autofocus><div class="container container-sm"><div class="offline-card"><h1>' + escapeHtml(heading) + '</h1><p>' + escapeHtml(message) + '</p><a class="btn btn-primary" href="' + escapeHtml(target) + '">' + escapeHtml(strings.reload) + '</a></div></div></main></body></html>',
       { status: 503, statusText: 'Service Unavailable', headers: { 'Content-Type': 'text/html; charset=utf-8' } }
     );
   })();
@@ -664,16 +738,32 @@ func (h *SpecialHandler) LLMsTxtHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	apiBaseURL := netutil.BuildURL(r, h.Trust, "/api/"+apiVersion)
 	spec := swagger.GenerateSpec(swagger.SwaggerHandlerConfig{}, apiBaseURL, "en")
-	content := `# IPGaze
-> Lightweight, fast IP address lookup service with GeoIP information.
-> echoip-compatible API — same routes, same response formats.
-
-## API
+	apiIntro := `## API
 Versioned API base URL: ` + apiBaseURL + `
 Echoip-compatible routes use the site root.
 Authentication: None required for public endpoints
 `
 	cfg := config.Get()
+	projectName := "IPGaze"
+	description := ""
+	if h.BrandingTitle != "" {
+		projectName = h.BrandingTitle
+	}
+	description = h.BrandingDescription.ForLanguageWithFallback(i18n.DetectLocale(r), h.DefaultLanguage)
+	if cfg != nil {
+		if h.BrandingTitle == "" && cfg.Server.Branding.Title != "" {
+			projectName = cfg.Server.Branding.Title
+		}
+		if h.BrandingDescription.Text == "" && len(h.BrandingDescription.Values) == 0 {
+			description = cfg.Server.Branding.Description.ForLanguageWithFallback(i18n.DetectLocale(r), cfg.Server.I18n.DefaultLanguage)
+		}
+	}
+	content := "# " + projectName + "\n"
+	if description != "" {
+		content += "> " + description + "\n"
+	}
+	content += "> echoip-compatible API — same routes, same response formats.\n\n" + apiIntro
+	content += "\n"
 	if cfg != nil {
 		apiContact := cfg.Server.Contact.General.Email
 		securityContact := config.ResolvePublicSecurityContact(cfg, RequestFQDN(r, h.Trust))
@@ -696,9 +786,9 @@ Authentication: None required for public endpoints
 			sort.Strings(names)
 			for _, name := range names {
 				schema := spec.Components.Schemas[name]
-				encoded, err := json.MarshalIndent(schema, "", "  ")
+				encoded, err := publicjson.Marshal(schema, false)
 				if err == nil {
-					content += "\n### " + name + "\n```json\n" + string(encoded) + "\n```\n"
+					content += "\n### " + name + "\n```json\n" + string(encoded) + "```\n"
 				}
 			}
 		}

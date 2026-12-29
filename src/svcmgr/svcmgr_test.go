@@ -150,19 +150,20 @@ func TestLaunchdSystemPlistUsesCanonicalLogDirectory(t *testing.T) {
 	}
 }
 
-func TestSystemdUserUnitPathUsesXDGConfigHome(t *testing.T) {
-	configHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", configHome)
+func TestSystemdUserUnitPathIgnoresXDGConfigHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
 	got := systemdUserUnitPath()
-	want := filepath.Join(configHome, "systemd", "user", appName+".service")
+	want := filepath.Join(home, ".config", "systemd", "user", appName+".service")
 	if got != want {
 		t.Fatalf("systemdUserUnitPath() = %q, want %q", got, want)
 	}
 }
 
-func TestSystemdUserUnitPathUsesHomeWhenXDGUnset(t *testing.T) {
+func TestSystemdUserUnitPathUsesFixedHomePath(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "xdg"))
 	t.Setenv("HOME", home)
 	got := systemdUserUnitPath()
 	want := filepath.Join(home, ".config", "systemd", "user", appName+".service")
@@ -209,6 +210,33 @@ func TestSystemdUnitGenerators(t *testing.T) {
 		if !strings.Contains(userUnit, expected) {
 			t.Errorf("user unit missing %q: %s", expected, userUnit)
 		}
+	}
+}
+
+func TestSystemdSystemUnitIncludesCustomDatabaseAndBackupPaths(t *testing.T) {
+	dirs := paths.Directories{
+		DB:     "/srv/ipgaze database",
+		Backup: "/mnt/secure backups/ipgaze",
+	}
+	unit := systemdSystemUnitContent("/usr/local/bin/ipgaze", dirs)
+	for _, expected := range []string{
+		`ExecStartPre=+/usr/bin/install -d -m 0755 "/srv/ipgaze database" "/mnt/secure backups/ipgaze"`,
+		`ReadWritePaths=-"/srv/ipgaze database"`,
+		`ReadWritePaths=-"/mnt/secure backups/ipgaze"`,
+	} {
+		if !strings.Contains(unit, expected) {
+			t.Errorf("systemd unit missing %q: %s", expected, unit)
+		}
+	}
+}
+
+func TestSystemdSystemUnitDoesNotDuplicateDefaultWritableDirectories(t *testing.T) {
+	dirs := paths.Directories{
+		DB:     "/var/lib/apimgr/ipgaze/db",
+		Backup: "/mnt/Backups/apimgr/ipgaze",
+	}
+	if extra := systemdAdditionalWritablePaths(dirs); len(extra) != 0 {
+		t.Fatalf("default paths added as extra writable directories: %v", extra)
 	}
 }
 
@@ -287,6 +315,20 @@ func TestS6ServicePathsUseServiceName(t *testing.T) {
 	}
 	if got, want := s6LogRunScript("/var/log/apimgr/ipgaze"), "#!/bin/sh\nexec s6-log n10 s1000000 '/var/log/apimgr/ipgaze'\n"; got != want {
 		t.Fatalf("s6LogRunScript() = %q, want %q", got, want)
+	}
+}
+
+func TestRunitScanDirectoryFromCommandLine(t *testing.T) {
+	scanDir := filepath.Join(t.TempDir(), "services")
+	if err := os.Mkdir(scanDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmdline := "/usr/bin/runsvdir\x00-P\x00" + scanDir + "\x00"
+	if got := runitScanDirectoryFromCommandLine(cmdline); got != scanDir {
+		t.Fatalf("runit scan directory = %q, want %q", got, scanDir)
+	}
+	if got := runitScanDirectoryFromCommandLine("/usr/bin/sv\x00" + scanDir + "\x00"); got != "" {
+		t.Fatalf("non-runsvdir command returned scan directory %q", got)
 	}
 }
 
@@ -544,10 +586,11 @@ func TestEnsureS6DirectoryRejectsSymlink(t *testing.T) {
 }
 
 func TestSystemdUserUnitPathDoesNotRequireExistingDirectory(t *testing.T) {
-	configHome := filepath.Join(os.TempDir(), "ipgaze-nonexistent-user-config")
-	t.Setenv("XDG_CONFIG_HOME", configHome)
+	home := filepath.Join(os.TempDir(), "ipgaze-nonexistent-user-home")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(os.TempDir(), "ipgaze-unrelated-xdg"))
 	if got := systemdUserUnitPath(); got == "" {
-		t.Fatal("systemdUserUnitPath() returned empty for configured XDG_CONFIG_HOME")
+		t.Fatal("systemdUserUnitPath() returned empty for a nonexistent home config directory")
 	}
 }
 
@@ -616,6 +659,24 @@ func TestNewSystemServiceManager_Idempotent(t *testing.T) {
 	s2 := NewSystemServiceManager()
 	if s1 == nil || s2 == nil {
 		t.Error("NewSystemServiceManager() returned nil on second call")
+	}
+}
+
+func TestServiceStatusOutputUsesSelectedLanguage(t *testing.T) {
+	service := NewSystemServiceManager()
+	service.SetLanguage("fr")
+	output := service.formatStatus(StatusInfo{Installed: true, State: "running", AutoStart: "enabled", PID: "42"})
+	for _, want := range []string{"État: en cours", "Démarrage automatique: activé", "PID: 42"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("localized status output %q does not contain %q", output, want)
+		}
+	}
+}
+
+func TestServiceInstallOutputUsesSelectedLanguage(t *testing.T) {
+	output := serviceText("fr", "cli.service_installed", "path", "/service/unit")
+	if !strings.Contains(output, "Service installé et démarré") || !strings.Contains(output, "/service/unit") {
+		t.Fatalf("localized install output = %q", output)
 	}
 }
 

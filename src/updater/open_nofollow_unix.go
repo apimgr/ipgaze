@@ -45,6 +45,31 @@ func openRegularFileNoFollow(path string) (*os.File, error) {
 	return file, nil
 }
 
+// VerifyExistingRegularFileAppendNoFollow checks that path names an existing
+// regular file that can be opened for append without following a symlink.
+func VerifyExistingRegularFileAppendNoFollow(path string) error {
+	dirFD, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	directory := os.NewFile(uintptr(dirFD), filepath.Dir(path))
+	defer func() { _ = directory.Close() }()
+	fd, err := unix.Openat(int(directory.Fd()), filepath.Base(path), unix.O_WRONLY|unix.O_APPEND|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("audit path is not a regular file")
+	}
+	return nil
+}
+
 func openAttemptMarkerNoFollow(path string) (*os.File, error) {
 	return openRegularFileNoFollow(path)
 }

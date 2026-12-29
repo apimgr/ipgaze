@@ -24,6 +24,27 @@ import (
 // WebhookTarget is one configured outbound webhook: its destination URL (in
 // the transport-specific format from AI.md PART 12's schema table) and the
 // HMAC-SHA256 secret auto-generated for it when the URL was first saved.
+// webhookTransportError records whether a failed POST may have reached its peer.
+type webhookTransportError struct {
+	err            error
+	requestWritten bool
+	retryable      bool
+}
+
+func (e *webhookTransportError) Error() string {
+	if e == nil || e.err == nil {
+		return "webhook transport failed"
+	}
+	return e.err.Error()
+}
+
+func (e *webhookTransportError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
 type WebhookTarget struct {
 	URL    string
 	Secret string
@@ -260,13 +281,21 @@ func retryableWebhookError(err error) bool {
 	if errors.As(err, &responseErr) {
 		return responseErr.StatusCode == 408 || responseErr.StatusCode == 429 || responseErr.StatusCode >= 500
 	}
+	var transportErr *webhookTransportError
+	if !errors.As(err, &transportErr) || transportErr.requestWritten {
+		return false
+	}
+	return transportErr.retryable
+}
+
+func isTransientWebhookTransportError(err error) bool {
+	cause := err
 	var requestErr *url.Error
-	if errors.As(err, &requestErr) {
-		var networkErr net.Error
-		return errors.As(requestErr.Err, &networkErr) || errors.Is(requestErr.Err, context.DeadlineExceeded) || errors.Is(requestErr.Err, io.EOF) || errors.Is(requestErr.Err, io.ErrUnexpectedEOF)
+	if errors.As(cause, &requestErr) {
+		cause = requestErr.Err
 	}
 	var networkErr net.Error
-	return errors.As(err, &networkErr) || errors.Is(err, context.DeadlineExceeded)
+	return errors.As(cause, &networkErr) || errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, io.EOF) || errors.Is(cause, io.ErrUnexpectedEOF)
 }
 
 func parseRetryAfter(value string, now time.Time) time.Duration {

@@ -46,3 +46,24 @@ func TestOpenRegularFileNoFollow(t *testing.T) {
 		t.Fatal("openRegularFileNoFollow() traversed a symlinked parent directory")
 	}
 }
+
+func TestVerifyExistingRegularFileAppendNoFollow(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "audit.log")
+	if err := os.WriteFile(target, []byte("entry\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyExistingRegularFileAppendNoFollow(target); err != nil {
+		t.Fatalf("append-open regular file: %v", err)
+	}
+	if err := VerifyExistingRegularFileAppendNoFollow(dir); err == nil {
+		t.Fatal("append-open check accepted a directory")
+	}
+	link := filepath.Join(dir, "audit-link.log")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink creation is unavailable: %v", err)
+	}
+	if err := VerifyExistingRegularFileAppendNoFollow(link); err == nil {
+		t.Fatal("append-open check followed an audit symlink")
+	}
+}

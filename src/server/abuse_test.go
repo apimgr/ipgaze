@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,78 @@ func TestAbuseMiddlewarePermanentBlockSupportsIPv4AndIPv6(t *testing.T) {
 	}
 }
 
+func TestConfiguredPolicyBlockNotifiesOncePerIP(t *testing.T) {
+	srv := &Server{}
+	alerts := 0
+	srv.SetIPBlockedAlertHandler(func(string) { alerts++ })
+	policy := AbusePolicy{
+		Permanent: []config.BlockedIPEntry{{CIDR: "198.51.100.0/24"}},
+		onIPBlock: srv.notifyConfiguredIPBlocked,
+	}
+	handler := AbuseMiddleware(nil, policy, nil, nil, nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for range 3 {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "198.51.100.12:1234"
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	if alerts != 1 {
+		t.Fatalf("configured policy block alerts = %d, want one per IP", alerts)
+	}
+}
+
+func TestConfiguredIPBlockDedupIsConcurrencySafe(t *testing.T) {
+	srv := &Server{}
+	var mu sync.Mutex
+	alerts := 0
+	srv.SetIPBlockedAlertHandler(func(string) {
+		mu.Lock()
+		alerts++
+		mu.Unlock()
+	})
+	const requests = 64
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			srv.notifyConfiguredIPBlocked("198.51.100.12", "configured_policy", "permanent")
+		}()
+	}
+	wg.Wait()
+	if alerts != 1 {
+		t.Fatalf("concurrent configured IP block alerts = %d, want one", alerts)
+	}
+}
+
+func TestConfiguredIPBlockDedupExpiresAndIsBounded(t *testing.T) {
+	srv := &Server{}
+	alerts := 0
+	srv.SetIPBlockedAlertHandler(func(string) { alerts++ })
+	srv.notifyConfiguredIPBlocked("198.51.100.12", "configured_policy", "permanent")
+	srv.ipBlockedAlertMu.Lock()
+	srv.ipBlockedAlerts["198.51.100.12"] = time.Now().Add(-ipBlockedAlertTTL)
+	srv.ipBlockedAlertMu.Unlock()
+	srv.notifyConfiguredIPBlocked("198.51.100.12", "configured_policy", "permanent")
+	if alerts != 2 {
+		t.Fatalf("expired configured IP block alerts = %d, want one new alert after TTL", alerts)
+	}
+
+	full := &Server{
+		ipBlockedAlertHandler: func(string) { alerts++ },
+		ipBlockedAlerts:       make(map[string]time.Time, ipBlockedAlertCapacity),
+	}
+	now := time.Now()
+	for i := range ipBlockedAlertCapacity {
+		full.ipBlockedAlerts[strconv.Itoa(i)] = now
+	}
+	full.notifyConfiguredIPBlocked("203.0.113.12", "configured_policy", "permanent")
+	if alerts != 2 || len(full.ipBlockedAlerts) != ipBlockedAlertCapacity {
+		t.Fatalf("full dedup cache dispatched or grew: alerts=%d size=%d", alerts, len(full.ipBlockedAlerts))
+	}
+}
+
 func TestAbuseMiddlewareFloodPersistsTemporaryBlock(t *testing.T) {
 	conn := newAbuseTestDB(t)
 	limits := DefaultRateLimitConfig()
@@ -98,7 +171,8 @@ func TestAbuseMiddlewareFloodPersistsTemporaryBlock(t *testing.T) {
 		Limits:        limits,
 	}
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	handler := AbuseMiddleware(conn, policy, nil, nil, nil, nil, nil)(next)
+	alerts := 0
+	handler := AbuseMiddleware(conn, policy, nil, nil, nil, func(string) { alerts++ }, nil)(next)
 	makeRequest := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/server/contact", nil)
 		req.RemoteAddr = "203.0.113.10:1234"
@@ -118,6 +192,16 @@ func TestAbuseMiddlewareFloodPersistsTemporaryBlock(t *testing.T) {
 	}
 	if autoBlocked != 1 {
 		t.Fatalf("auto_blocked = %d, want 1", autoBlocked)
+	}
+	if alerts != 1 {
+		t.Fatalf("automatic request flood alerts = %d, want 1", alerts)
+	}
+}
+
+func TestAbusePolicyUsesFixedAutomaticActions(t *testing.T) {
+	policy := AbusePolicyFromConfig(config.DefaultConfig(), DefaultRateLimitConfig())
+	if !policy.Enabled || !policy.AutoBlockIP {
+		t.Fatalf("abuse policy = %+v, want detection and automatic blocking enabled", policy)
 	}
 }
 
@@ -173,6 +257,87 @@ func TestAbuseMiddlewareDetectsTokenFloodWithoutBlockingSharedIP(t *testing.T) {
 	}
 	if blocks != 0 {
 		t.Fatalf("token-scoped abuse created %d IP blocks, want none", blocks)
+	}
+}
+
+func TestTokenAbuseAlertCooldownSurvivesWindowAndStateReset(t *testing.T) {
+	policy := AbusePolicy{
+		Multiplier: 1,
+		Window:     time.Minute,
+		Limits: RateLimitConfig{
+			Write: RateLimitBucket{Limit: 1, Window: time.Minute},
+		},
+	}
+	counter := &requestCounter{tokens: make(map[string]*requestCounts)}
+	subject := "token:digest-only"
+	start := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+
+	_, firstAlert, _ := counter.addToken(subject, rateClassWrite, policy, start)
+	if firstAlert {
+		t.Fatal("first request unexpectedly alerted")
+	}
+	_, firstAlert, _ = counter.addToken(subject, rateClassWrite, policy, start.Add(time.Second))
+	if !firstAlert {
+		t.Fatal("first token flood did not alert")
+	}
+
+	delete(counter.tokens, subject)
+	cooldownTime := start.Add(30 * time.Minute)
+	_, alertDuringCooldown, _ := counter.addToken(subject, rateClassWrite, policy, cooldownTime)
+	if alertDuringCooldown {
+		t.Fatal("first request after state reset unexpectedly alerted")
+	}
+	_, alertDuringCooldown, _ = counter.addToken(subject, rateClassWrite, policy, cooldownTime.Add(time.Second))
+	if alertDuringCooldown {
+		t.Fatal("token flood alerted again during one-hour cooldown after state reset")
+	}
+
+	delete(counter.tokens, subject)
+	afterCooldownTime := start.Add(time.Hour + time.Second)
+	_, alertAfterCooldown, _ := counter.addToken(subject, rateClassWrite, policy, afterCooldownTime)
+	if alertAfterCooldown {
+		t.Fatal("first request after cooldown unexpectedly alerted")
+	}
+	_, alertAfterCooldown, _ = counter.addToken(subject, rateClassWrite, policy, afterCooldownTime.Add(time.Second))
+	if !alertAfterCooldown {
+		t.Fatal("token flood did not alert after one-hour cooldown")
+	}
+}
+
+func TestTokenAbuseAlertCooldownIsConcurrencySafe(t *testing.T) {
+	policy := AbusePolicy{
+		Multiplier: 1,
+		Window:     time.Minute,
+		Limits: RateLimitConfig{
+			Write: RateLimitBucket{Limit: 1, Window: time.Minute},
+		},
+	}
+	counter := &requestCounter{tokens: make(map[string]*requestCounts)}
+	subject := "token:digest-only"
+	start := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	if _, alert, _ := counter.addToken(subject, rateClassWrite, policy, start); alert {
+		t.Fatal("first request unexpectedly alerted")
+	}
+
+	const requests = 64
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	alerts := 0
+	for range requests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, alert, _ := counter.addToken(subject, rateClassWrite, policy, start.Add(time.Second))
+			if alert {
+				mu.Lock()
+				alerts++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if alerts != 1 {
+		t.Fatalf("concurrent token flood alerts = %d, want 1", alerts)
 	}
 }
 

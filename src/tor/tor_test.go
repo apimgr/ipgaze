@@ -20,6 +20,15 @@ import (
 	"github.com/cretz/bine/control"
 )
 
+func TestHealthCheckContextHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	manager := &TorManager{}
+	if err := manager.HealthCheckContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("HealthCheckContext error = %v, want context.Canceled", err)
+	}
+}
+
 // makeTempDirs creates a temp config/data dir pair for testing.
 func makeTempDirs(t *testing.T) (configDir, dataDir string) {
 	t.Helper()
@@ -234,6 +243,69 @@ func TestStopCancelsTorMonitor(t *testing.T) {
 	m.mu.RUnlock()
 	if !monitorStopped {
 		t.Fatal("Stop() retained the monitor cancellation handle")
+	}
+}
+
+func TestRunTorRecoveryAttemptsUsesThreeScheduledRetries(t *testing.T) {
+	wantDelays := []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second}
+	var gotDelays []time.Duration
+	restarts := 0
+	recovered := runTorRecoveryAttempts(
+		context.Background(),
+		func(_ context.Context, delay time.Duration) bool {
+			gotDelays = append(gotDelays, delay)
+			return true
+		},
+		func() error {
+			restarts++
+			return errors.New("still unavailable")
+		},
+		func() bool { return false },
+	)
+	if recovered {
+		t.Fatal("runTorRecoveryAttempts() recovered after all retries failed")
+	}
+	if restarts != 3 {
+		t.Fatalf("restart attempts = %d, want 3", restarts)
+	}
+	if len(gotDelays) != len(wantDelays) {
+		t.Fatalf("retry delays = %v, want %v", gotDelays, wantDelays)
+	}
+	for i := range wantDelays {
+		if gotDelays[i] != wantDelays[i] {
+			t.Errorf("retry delay %d = %s, want %s", i+1, gotDelays[i], wantDelays[i])
+		}
+	}
+}
+
+func TestRunTorRecoveryAttemptsStopsAfterRecovery(t *testing.T) {
+	waits, restarts := 0, 0
+	recovered := runTorRecoveryAttempts(
+		context.Background(),
+		func(context.Context, time.Duration) bool { waits++; return true },
+		func() error { restarts++; return nil },
+		func() bool { return restarts == 2 },
+	)
+	if !recovered {
+		t.Fatal("runTorRecoveryAttempts() did not report successful recovery")
+	}
+	if waits != 2 || restarts != 2 {
+		t.Fatalf("waits/restarts = %d/%d, want 2/2", waits, restarts)
+	}
+}
+
+func TestRunTorRecoveryAttemptsHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	restarts := 0
+	recovered := runTorRecoveryAttempts(
+		ctx,
+		func(context.Context, time.Duration) bool { return false },
+		func() error { restarts++; return nil },
+		func() bool { return false },
+	)
+	if recovered || restarts != 0 {
+		t.Fatalf("recovered/restarts = %t/%d, want false/0", recovered, restarts)
 	}
 }
 

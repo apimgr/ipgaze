@@ -97,9 +97,6 @@
       "warning_toast": "Warn-Toast",
       "error_toast": "Fehler-Toast",
       "dialogs_heading": "Dialoge und Popovers",
-      "open_popover": "Popover öffnen",
-      "popover": "Popover",
-      "popover_description": "Popover-Fläche und Hintergrundzustand.",
       "open_dialog": "Dialog öffnen",
       "dialog_description": "Offene Modalfläche mit per Tastatur erreichbaren Inhalten.",
       "table_heading": "Tabellenzustände",
@@ -307,6 +304,7 @@
     "local": "Lokal",
     "remote": "Entfernt",
     "check": {
+      "public_ip": "🌐 Abfrage der öffentlichen IP",
       "unknown": "Prüfung: {key}"
     },
     "check_kind": {
@@ -352,6 +350,10 @@
     "report_received_body": "Wir haben Ihren Bericht erhalten. Ihre Tracking-ID lautet {tracking_id}.",
     "report_received_ack_body": "Wir haben Ihren Bericht erhalten. Ihre Tracking-ID lautet {tracking_id}. Eine Bestätigungs-E-Mail ist unterwegs.",
     "submit_error": "Das Formular konnte nicht gesendet werden. Prüfen Sie die Pflichtfelder und das Captcha und versuchen Sie es erneut.",
+    "wait_submit": "Bitte warten Sie einen Moment und senden Sie das Formular erneut",
+    "send_failed": "Ihre Nachricht konnte nicht gesendet werden",
+    "confirm_details": "Bitte lesen Sie die Details und bestätigen Sie",
+    "same_site": "Bitte senden Sie das Formular von dieser Website",
     "tracking_id": "Tracking-ID",
     "security_report_intro": "Melden Sie ein Sicherheitsproblem beim offiziellen IPGaze-Dienst. Geben Sie keine Zugangsdaten oder Daten anderer Personen an.",
     "captcha": "Captcha",
@@ -630,6 +632,8 @@
     "features": "Funktionen",
     "version": "Version",
     "links": "Links",
+    "website": "Website",
+    "repository": "Repository",
     "heading": "Über ipgaze",
     "intro": "ipgaze ist ein schneller, privater IP-Adress-Lookup-Dienst. Er liefert Ihre öffentliche IP-Adresse und Geolokalisierungsinformationen ohne jegliches Tracking.",
     "feature_ip_support": "IPv4- und IPv6-Unterstützung",
@@ -646,8 +650,7 @@
     "api_description_pre": "Die API ist verfügbar unter",
     "api_description_post": "Die vollständige Dokumentation ist verfügbar unter",
     "attribution_heading": "Namensnennung",
-    "dbip_attribution": "IP-Geolokalisierung von DB-IP",
-    "nro_attribution": "Länder- und ASN-Daten sind von der Number Resource Organization (NRO) unter CC BY 4.0 lizenziert."
+    "dbip_attribution": "IP-Geolokalisierung von DB-IP"
   },
   "preferences": {
     "title": "Preferences",
@@ -776,7 +779,7 @@
     "offline_page_message": "Diese Seite konnte nicht geladen werden und es ist keine zwischengespeicherte Kopie verfügbar. Überprüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
     "unavailable_title": "Website nicht verfügbar",
     "unavailable_heading": "Diese Seite konnte nicht geladen werden",
-    "unavailable_message": "Die Website hat nicht geantwortet. Möglicherweise wird sie neu gestartet; diese Seite versucht es automatisch erneut.",
+    "unavailable_message": "Die Website hat nicht geantwortet. Möglicherweise wird sie neu gestartet; verwenden Sie den Link unten, um es erneut zu versuchen.",
     "offline_try_again": "Erneut versuchen",
     "update_available": "Eine neue Version ist verfügbar.",
     "update_later": "Später",
@@ -807,6 +810,8 @@
     "rate_limited": "Zu viele Anfragen",
     "server_error": "Interner Serverfehler",
     "maintenance_mode": "Dienst nicht verfügbar",
+    "request_too_large": "Der Anfragetext überschreitet die maximal zulässige Größe",
+    "not_acceptable": "Keine Darstellung entspricht dem Accept-Header",
     "request_id_label": "Anfrage-ID",
     "details": "Fehlerdetails",
     "map_tile_unavailable": "Kartenkachel nicht verfügbar"
@@ -883,8 +888,7 @@
   "app": {
     "name": "IPGaze",
     "tagline": "IP-Adress-Nachschlagedienst",
-    "description": "Schnelle und genaue IP-Geolokalisierung und Netzwerkinformationen",
-    "cache_resized": "Cache-Kapazität aktualisiert"
+    "description": "Schnelle und genaue IP-Geolokalisierung und Netzwerkinformationen"
   },
   "ip": {
     "your": "Ihre IP-Adresse",
@@ -993,6 +997,7 @@
     "email_test_usage": "Verwendung: ipgaze --maintenance email test [--to ADDRESS] [--dry-run]",
     "email_auth_required": "Autorisierung erforderlich: als Administrator ausführen oder ein gültiges Betreiber-Token angeben.",
     "email_smtp_required": "E-Mail-Funktionen erfordern eine SMTP-Konfiguration",
+    "email_smtp_detected": "SMTP automatisch unter {host}:{port} erkannt",
     "email_sending": "Sende an {recipient} mit Vorlage test: {subject}",
     "email_sent": "Test-E-Mail gesendet.",
     "email_invalid_recipient": "Ungültige Empfängeradresse",
@@ -1052,6 +1057,20 @@
     "update_unknown_command": "Unbekannter Update-Befehl: {command}",
     "update_available_commands": "Verfügbare Befehle: check, yes, branch",
     "service_help": "Dienstverwaltungsbefehle:\n\nstart - Dienst starten\nstop - Dienst stoppen\nrestart - Dienst neu starten\nreload - Konfiguration ohne Neustart neu laden\n\n--install - Dienst installieren, aktivieren und starten\n--disable - Dienst stoppen und deaktivieren (Daten bleiben erhalten)\n--uninstall - Stoppen, deaktivieren und alles entfernen (Binärdatei bleibt erhalten)\n\nAktueller Status:",
+    "service_uninstall_confirm": "Alle Daten, Konfigurationen und der Systembenutzer werden gelöscht. Fortfahren? [j/N] ",
+    "service_operation_aborted": "Abgebrochen.",
+    "service_user_installed": "Benutzerdienst installiert und gestartet: {path}",
+    "service_user_uninstalled": "Benutzerdienst deinstalliert. Binärdatei und Benutzerdaten wurden entfernt.",
+    "service_user_launch_agent_installed": "Benutzer-LaunchAgent installiert und gestartet: {path}",
+    "service_user_launch_agent_uninstalled": "Benutzer-LaunchAgent deinstalliert. Binärdatei und Benutzerdaten wurden entfernt.",
+    "service_installed": "Dienst installiert und gestartet: {path}",
+    "service_binary_installed": "Binärdatei installiert unter: {path}",
+    "service_uninstalled_delete_binary": "Dienst deinstalliert. Entfernen Sie die Binärdatei manuell mit {command} {path}",
+    "service_windows_installed": "Windows-Dienst {name} installiert und gestartet.",
+    "service_delete_warning": "Warnung: {path} konnte nicht entfernt werden: {error}",
+    "service_error_detail": "Technische Details finden Sie im Anwendungsprotokoll.",
+    "windows_daemon_warning": "Warnung: --daemon wird unter Windows nicht unterstützt",
+    "windows_service_hint": "Verwenden Sie --service --install für den Windows-Dienst (dieser wird aktiviert und gestartet)",
     "exit_codes_heading": "Exit-Codes (0 Erfolg, 1 Fehler, 2 Verwendung):",
     "exit_code_invalid_input": "ungültige Eingabedaten",
     "exit_code_input_not_found": "Eingabe nicht gefunden",
@@ -1274,6 +1293,7 @@
     "boolean_true": "ja",
     "boolean_false": "nein",
     "email_template_validation_failed": "Validierung der E-Mail-Vorlage fehlgeschlagen: {error}",
+    "email_template_warning": "Warnung: E-Mail-Vorlage {name}: {warning}",
     "i2p_provider_missing": "Kein I2P-Anbieter gefunden; Adresse kann nicht {action} werden.",
     "banner_running_as_label": "ausgeführt als",
     "banner_shown_once": "einmal angezeigt"
@@ -1486,6 +1506,7 @@
     "update_flag": "Aktualisierungsbefehl (check, yes)",
     "usage_line": "Aufruf: {binary} [Optionen] [ip | port-check PORT]",
     "description": "Fragt IP-Adress- und Netzwerkinformationen ab oder prüft die Erreichbarkeit eines TCP-Ports über einen ipgaze-Server.",
+    "screen_reader_help": "Für Screenreader-Zugriff verwenden Sie die CLI-Befehle und Optionen; TUI und Desktop-GUI sind keine Screenreader-Zugänge.",
     "options_header": "Optionen:",
     "formats_header": "Formate: {formats}",
     "fields_header": "Felder: {fields}",
@@ -1509,6 +1530,7 @@
     "example_update_install": "Lädt die Aktualisierung herunter und installiert sie",
     "err_config_path": "Der Konfigurationspfad kann nicht aufgelöst werden: {error}",
     "warn_create_config": "Warnung: Die Konfigurationsdatei kann nicht erstellt werden: {error}",
+    "warn_invalid_output_emoji": "Warnung: IPGAZE_OUTPUT_EMOJI ist ungültig; die Einstellung aus cli.yml wird verwendet.",
     "err_invalid_output": "Ungültiges Ausgabeformat \"{format}\". Gültige Formate: {formats}",
     "err_no_server": "Kein Server konfiguriert. Verwenden Sie --server URL oder setzen Sie server.primary in der Konfigurationsdatei.",
     "version_server_label": "Server",
@@ -1597,6 +1619,14 @@
     "token_label": "API-Token (optional)",
     "token_placeholder": "leer lassen für anonymen Zugriff",
     "save_option": "In Konfiguration speichern (empfohlen)",
+    "default_option": "Als Standardserver festlegen",
+    "inline_server_prompt": "Server-URL: ",
+    "inline_token_prompt": "API-Token (optional): ",
+    "inline_save_prompt": "In Konfiguration speichern? [Y/n]: ",
+    "inline_default_prompt": "Als Standardserver festlegen? [y/N]: ",
+    "inline_testing": "Serververbindung wird getestet…",
+    "inline_retry_prompt": "Andere Server-URL testen? [Y/n]: ",
+    "inline_invalid_answer": "Geben Sie y oder n ein.",
     "test_connection": "Verbindung testen",
     "testing": "Verbindung zu {server} wird getestet…",
     "connected": "Verbunden mit {server} (Version {version})",
@@ -2208,6 +2238,18 @@
     }
   },
   "graphql": {
+    "scalars": {
+      "int64": {
+        "description": "Vorzeichenbehaftete 64-Bit-Ganzzahl, als JSON-Zahl serialisiert"
+      },
+      "uint64": {
+        "description": "Vorzeichenlose 64-Bit-Ganzzahl, als JSON-Zahl serialisiert"
+      }
+    },
+    "generated": {
+      "field_description": "Feld {field} in dieser API-Antwort.",
+      "type_description": "API-Antworttyp {type}."
+    },
     "args": {
       "checkPort": {
         "port": "Zu prüfende Portnummer (1-65535)"
@@ -2433,6 +2475,11 @@
     "setup_close_hint": "Schließen Sie das Einrichtungsfenster nach erfolgreicher Verbindung.",
     "save_enabled": "Konfiguration speichern",
     "save_disabled": "Konfiguration nicht speichern",
+    "default_enabled": "[x] Als Standardserver festlegen",
+    "default_disabled": "[ ] Als Standardserver festlegen",
+    "autostart_enabled": "[x] Beim Anmelden automatisch starten",
+    "autostart_disabled": "[ ] Beim Anmelden automatisch starten",
+    "autostart_warning": "Automatischen Start bei der Anmeldung konnte nicht geändert werden: {error}",
     "setup_intro": "Kein Server konfiguriert. Geben Sie zum Fortfahren eine Server-URL ein.",
     "invalid_server": "Grafische Oberfläche konnte nicht geöffnet werden: {error}",
     "err_launch": "Der Grafikmodus ist nicht verfügbar. Erstellen Sie einen Build mit GUI-Unterstützung und starten Sie ihn in einer lokalen Sitzung.",

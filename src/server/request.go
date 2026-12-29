@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	"github.com/apimgr/ipgaze/src/netutil"
@@ -16,7 +17,7 @@ import (
 func ipFromRequestWithResolver(r *http.Request, customIP bool, resolver *netutil.TrustResolver) (net.IP, error) {
 	if customIP && r.URL != nil {
 		if values, ok := r.URL.Query()["ip"]; ok && len(values) > 0 {
-			addr, valid := netutil.ParseClientIP(values[0])
+			addr, valid := netutil.ParseClientIP(strings.TrimSpace(values[0]))
 			if !valid {
 				return nil, fmt.Errorf("could not parse IP")
 			}

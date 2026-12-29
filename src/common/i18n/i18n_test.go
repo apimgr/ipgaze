@@ -345,7 +345,7 @@ func TestDetectLocale_Default(t *testing.T) {
 
 func TestDetectLocaleUsesConfiguredLanguagesAndQuality(t *testing.T) {
 	i18n.SetLanguageConfig("ar", []string{"en", "ar"})
-	t.Cleanup(func() { i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"}) })
+	t.Cleanup(func() { i18n.SetLanguageConfig("en", i18n.DefaultLocales()) })
 
 	r := httptest.NewRequest("GET", "/?lang=es", nil)
 	r.Header.Set("Accept-Language", "en;q=0.2, ar;q=0.9")
@@ -450,7 +450,7 @@ func TestLanguageMiddleware_Cookie(t *testing.T) {
 
 func TestLanguageMiddleware_AcceptLanguage(t *testing.T) {
 	i18n.SetLanguageConfig("en", i18n.SupportedLocales)
-	t.Cleanup(func() { i18n.SetLanguageConfig("en", []string{"en", "es", "fr", "de", "it", "ar"}) })
+	t.Cleanup(func() { i18n.SetLanguageConfig("en", i18n.DefaultLocales()) })
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lang := i18n.LangFromContext(r.Context())
 		w.Header().Set("X-Lang", lang)
@@ -607,6 +607,32 @@ func TestTranslatePlural_Italian(t *testing.T) {
 	}
 	if got := i18n.TranslatePlural("it", "plurals.items", 0); got != "0 elementi" {
 		t.Errorf("TranslatePlural(it, plurals.items, 0) = %q, want %q", got, "0 elementi")
+	}
+}
+
+func TestTranslatePlural_UsesCLDRCategories(t *testing.T) {
+	tests := []struct {
+		locale   string
+		count    int
+		category string
+	}{
+		{locale: "en", count: 1, category: "one"},
+		{locale: "en", count: 0, category: "other"},
+		{locale: "fr", count: 0, category: "one"},
+		{locale: "it", count: 1_000_000, category: "many"},
+		{locale: "ar", count: 0, category: "zero"},
+		{locale: "ar", count: 2, category: "two"},
+		{locale: "ar", count: 7, category: "few"},
+		{locale: "ar", count: 11, category: "many"},
+		{locale: "zh", count: 1, category: "other"},
+		{locale: "ja", count: 1, category: "other"},
+	}
+	for _, test := range tests {
+		key := "plurals.items." + test.category
+		want := strings.ReplaceAll(i18n.Translate(test.locale, key), "{count}", fmt.Sprintf("%d", test.count))
+		if got := i18n.TranslatePlural(test.locale, "plurals.items", test.count); got != want {
+			t.Errorf("TranslatePlural(%s, %d) = %q, want category %s text %q", test.locale, test.count, got, test.category, want)
+		}
 	}
 }
 

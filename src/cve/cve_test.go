@@ -1,7 +1,9 @@
 package cve
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,15 @@ import (
 	"testing"
 	"time"
 )
+
+func TestUpdateContextStopsBeforeStartingAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m := NewCVEManager(t.TempDir(), "https://example.test/cves")
+	if err := m.UpdateContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpdateContext error = %v, want context.Canceled", err)
+	}
+}
 
 // nvdPage renders one NVD CVE API 2.0 response envelope for tests.
 func nvdPage(startIndex, total int, ids ...string) string {

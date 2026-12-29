@@ -10,14 +10,16 @@ func TestDetectPrivacySignal(t *testing.T) {
 		name     string
 		gpc      string
 		dnt      string
+		honorGPC bool
 		honorDNT bool
 		want     Signal
 	}{
-		{name: "gpc always honored", gpc: "1", want: GPC},
+		{name: "gpc default honored", gpc: "1", honorGPC: true, want: GPC},
+		{name: "gpc operator override ignored", gpc: "1"},
 		{name: "dnt opt-in", dnt: "1", honorDNT: true, want: DNT},
 		{name: "dnt default ignored", dnt: "1"},
 		{name: "other gpc value ignored", gpc: "0"},
-		{name: "gpc takes precedence", gpc: "1", dnt: "1", honorDNT: true, want: GPC},
+		{name: "gpc takes precedence", gpc: "1", dnt: "1", honorGPC: true, honorDNT: true, want: GPC},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", "/", nil)
@@ -27,7 +29,7 @@ func TestDetectPrivacySignal(t *testing.T) {
 			if tt.dnt != "" {
 				r.Header.Set("DNT", tt.dnt)
 			}
-			if got := Detect(r, tt.honorDNT); got != tt.want {
+			if got := Detect(r, tt.honorGPC, tt.honorDNT); got != tt.want {
 				t.Fatalf("Detect() = %q, want %q", got, tt.want)
 			}
 		})

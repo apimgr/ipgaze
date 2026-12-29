@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -23,7 +24,7 @@ func newTestScheduler(t *testing.T) *Scheduler {
 	return s
 }
 
-func runningTask(id, name, schedule string, fn func() error) *Task {
+func runningTask(id, name, schedule string, fn func(context.Context) error) *Task {
 	return &Task{ID: id, Name: name, Schedule: schedule, Fn: fn, Enabled: true}
 }
 
@@ -36,6 +37,27 @@ func TestDefaultConfig(t *testing.T) {
 	}
 	if cfg.CatchUpWindow <= 0 {
 		t.Error("CatchUpWindow must be positive")
+	}
+}
+
+func TestDefaultTaskTimeoutUsesHalfScheduleInterval(t *testing.T) {
+	tests := []struct {
+		schedule string
+		want     time.Duration
+	}{
+		{"@every 30s", 15 * time.Second},
+		{"@every 10m", 5 * time.Minute},
+		{"@every 15m", 7*time.Minute + 30*time.Second},
+		{"0 * * * *", 30 * time.Minute},
+		{"@daily", time.Hour},
+		{"@every 10s", 10 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.schedule, func(t *testing.T) {
+			if got := DefaultTaskTimeout(tt.schedule); got != tt.want {
+				t.Fatalf("DefaultTaskTimeout(%q) = %s, want %s", tt.schedule, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -143,7 +165,7 @@ func TestStop_Idempotent(t *testing.T) {
 func TestAddTask_HappyPath(t *testing.T) {
 	s := newTestScheduler(t)
 
-	task := runningTask("t1", "Test Task", "@every 1h", func() error { return nil })
+	task := runningTask("t1", "Test Task", "@every 1h", func(context.Context) error { return nil })
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -158,7 +180,7 @@ func TestAddTask_HappyPath(t *testing.T) {
 
 func TestAddTask_MissingID_ReturnsError(t *testing.T) {
 	s := newTestScheduler(t)
-	err := s.AddTask(&Task{Schedule: "@hourly", Fn: func() error { return nil }})
+	err := s.AddTask(&Task{Schedule: "@hourly", Fn: func(ctx context.Context) error { return nil }})
 	if err == nil {
 		t.Error("expected error for missing task ID")
 	}
@@ -166,7 +188,7 @@ func TestAddTask_MissingID_ReturnsError(t *testing.T) {
 
 func TestAddTask_MissingSchedule_ReturnsError(t *testing.T) {
 	s := newTestScheduler(t)
-	err := s.AddTask(&Task{ID: "t1", Fn: func() error { return nil }})
+	err := s.AddTask(&Task{ID: "t1", Fn: func(ctx context.Context) error { return nil }})
 	if err == nil {
 		t.Error("expected error for missing schedule")
 	}
@@ -186,7 +208,7 @@ func TestAddTask_DisabledTask_NotScheduled(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	task := &Task{ID: "disabled", Schedule: "@hourly", Fn: func() error { return nil }, Enabled: false}
+	task := &Task{ID: "disabled", Schedule: "@hourly", Fn: func(ctx context.Context) error { return nil }, Enabled: false}
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -205,7 +227,7 @@ func TestAddTask_EnabledAfterStart_Scheduled(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	task := runningTask("enabled-at-start", "Enabled", "@every 1h", func() error { return nil })
+	task := runningTask("enabled-at-start", "Enabled", "@every 1h", func(context.Context) error { return nil })
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -220,7 +242,7 @@ func TestAddTask_EnabledAfterStart_Scheduled(t *testing.T) {
 
 func TestConfigureTaskUpdatesSettingsAndSchedule(t *testing.T) {
 	s := newTestScheduler(t)
-	task := runningTask("reloadable", "Reloadable Task", "@every 1h", func() error { return nil })
+	task := runningTask("reloadable", "Reloadable Task", "@every 1h", func(context.Context) error { return nil })
 	task.Timeout = time.Hour
 	task.RetryDelay = 5 * time.Minute
 	if err := s.AddTask(task); err != nil {
@@ -258,7 +280,7 @@ func TestConfigureTaskUpdatesSettingsAndSchedule(t *testing.T) {
 
 func TestConfigureTaskRejectsInvalidScheduleWithoutChangingTask(t *testing.T) {
 	s := newTestScheduler(t)
-	if err := s.AddTask(runningTask("reloadable", "Reloadable Task", "@every 1h", func() error { return nil })); err != nil {
+	if err := s.AddTask(runningTask("reloadable", "Reloadable Task", "@every 1h", func(context.Context) error { return nil })); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
 	found, err := s.ConfigureTask("reloadable", "not a schedule", false, time.Hour, false, 5*time.Minute)
@@ -273,7 +295,7 @@ func TestConfigureTaskRejectsInvalidScheduleWithoutChangingTask(t *testing.T) {
 
 func TestUpdateRunConfigChangesTimezoneAndCatchUpWindow(t *testing.T) {
 	s := newTestScheduler(t)
-	if err := s.AddTask(runningTask("timezone", "Timezone Task", "0 8 * * *", func() error { return nil })); err != nil {
+	if err := s.AddTask(runningTask("timezone", "Timezone Task", "0 8 * * *", func(context.Context) error { return nil })); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
 	if err := s.UpdateRunConfig(SchedulerRunConfig{Timezone: "America/Los_Angeles", CatchUpWindow: 2 * time.Hour}); err != nil {
@@ -295,7 +317,7 @@ func TestTaskTimezoneOverridesSchedulerTimezone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewScheduler: %v", err)
 	}
-	if err := s.AddTask(&Task{ID: "utc", Name: "UTC Task", Schedule: "0 0 * * *", Timezone: "UTC", Enabled: true, Fn: func() error { return nil }}); err != nil {
+	if err := s.AddTask(&Task{ID: "utc", Name: "UTC Task", Schedule: "0 0 * * *", Timezone: "UTC", Enabled: true, Fn: func(ctx context.Context) error { return nil }}); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
 	if err := s.UpdateRunConfig(SchedulerRunConfig{Timezone: "America/Los_Angeles", CatchUpWindow: time.Hour}); err != nil {
@@ -377,7 +399,7 @@ func TestStatus_EmptyScheduler(t *testing.T) {
 
 func TestSchedulerHeartbeatTracksLoop(t *testing.T) {
 	s := newTestScheduler(t)
-	if err := s.AddTask(runningTask("health_probe", "Health Probe", "@every 30s", func() error { return nil })); err != nil {
+	if err := s.AddTask(runningTask("health_probe", "Health Probe", "@every 30s", func(context.Context) error { return nil })); err != nil {
 		t.Fatalf("AddTask(health_probe): %v", err)
 	}
 	if got := s.HeartbeatMaxAge(); got != time.Minute {
@@ -402,8 +424,8 @@ func TestStatus_ReturnsRegisteredTasks(t *testing.T) {
 	s := newTestScheduler(t)
 
 	tasks := []*Task{
-		runningTask("a", "Alpha", "@every 1h", func() error { return nil }),
-		runningTask("b", "Beta", "@every 2h", func() error { return nil }),
+		runningTask("a", "Alpha", "@every 1h", func(context.Context) error { return nil }),
+		runningTask("b", "Beta", "@every 2h", func(context.Context) error { return nil }),
 	}
 	for _, task := range tasks {
 		if err := s.AddTask(task); err != nil {
@@ -464,7 +486,7 @@ func TestDisableTask_UnknownID_ReturnsError(t *testing.T) {
 
 func TestDisableTask_RequiredTaskReturnsError(t *testing.T) {
 	s := newTestScheduler(t)
-	task := runningTask("required", "Required", "@daily", func() error { return nil })
+	task := runningTask("required", "Required", "@daily", func(context.Context) error { return nil })
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -479,7 +501,7 @@ func TestDisableTask_RequiredTaskReturnsError(t *testing.T) {
 func TestEnableDisableTask_ToggleEnabled(t *testing.T) {
 	s := newTestScheduler(t)
 
-	task := &Task{ID: "tog", Name: "Toggle", Schedule: "@every 1h", Fn: func() error { return nil }, Enabled: false, Skippable: true}
+	task := &Task{ID: "tog", Name: "Toggle", Schedule: "@every 1h", Fn: func(ctx context.Context) error { return nil }, Enabled: false, Skippable: true}
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -509,7 +531,7 @@ func TestDisableTask_RemovesNextRun(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	task := runningTask("rem", "Remove Me", "@every 1h", func() error { return nil })
+	task := runningTask("rem", "Remove Me", "@every 1h", func(context.Context) error { return nil })
 	task.Skippable = true
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
@@ -540,7 +562,7 @@ func TestEnableTask_AlreadyInJobs_DoesNotDuplicate(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	task := runningTask("dup", "Dup", "@every 1h", func() error { return nil })
+	task := runningTask("dup", "Dup", "@every 1h", func(context.Context) error { return nil })
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -562,7 +584,7 @@ func TestRunNow_UnknownID_ReturnsError(t *testing.T) {
 
 func TestRunNow_DisabledTaskReturnsError(t *testing.T) {
 	s := newTestScheduler(t)
-	task := &Task{ID: "disabled", Name: "Disabled", Schedule: "@daily", Enabled: false, Fn: func() error { return nil }}
+	task := &Task{ID: "disabled", Name: "Disabled", Schedule: "@daily", Enabled: false, Fn: func(ctx context.Context) error { return nil }}
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -577,7 +599,7 @@ func TestRunTaskRetriesFailuresThenSucceeds(t *testing.T) {
 	task := &Task{
 		ID: "retry", Name: "Retry", Schedule: "@daily", Enabled: true,
 		RetryOnFail: true, RetryDelay: time.Millisecond,
-		Fn: func() error {
+		Fn: func(ctx context.Context) error {
 			if calls.Add(1) < 4 {
 				return errors.New("temporary failure")
 			}
@@ -595,7 +617,7 @@ func TestRunNow_ExecutesFnAsynchronously(t *testing.T) {
 
 	var ran atomic.Bool
 	done := make(chan struct{})
-	task := runningTask("rn", "RunNow", "@every 1h", func() error {
+	task := runningTask("rn", "RunNow", "@every 1h", func(context.Context) error {
 		ran.Store(true)
 		close(done)
 		return nil
@@ -623,11 +645,11 @@ func TestRunNow_UsesManualFnWhenConfigured(t *testing.T) {
 	s := newTestScheduler(t)
 	regularRan := atomic.Bool{}
 	manualDone := make(chan struct{})
-	task := runningTask("manual", "Manual", "@every 1h", func() error {
+	task := runningTask("manual", "Manual", "@every 1h", func(context.Context) error {
 		regularRan.Store(true)
 		return nil
 	})
-	task.ManualFn = func() error {
+	task.ManualFn = func(context.Context) error {
 		close(manualDone)
 		return nil
 	}
@@ -651,7 +673,7 @@ func TestRunNow_TaskReturnsError_DoesNotPanic(t *testing.T) {
 	s := newTestScheduler(t)
 
 	done := make(chan struct{})
-	task := runningTask("fail", "Fail", "@every 1h", func() error {
+	task := runningTask("fail", "Fail", "@every 1h", func(context.Context) error {
 		defer close(done)
 		return errors.New("expected task error")
 	})
@@ -682,7 +704,7 @@ func TestRunNow_TaskFails_InvokesOnFailure(t *testing.T) {
 		close(done)
 	}
 
-	task := runningTask("fail-hook", "FailHook", "@every 1h", func() error {
+	task := runningTask("fail-hook", "FailHook", "@every 1h", func(context.Context) error {
 		return errors.New("expected task error")
 	})
 	if err := s.AddTask(task); err != nil {
@@ -725,7 +747,7 @@ func TestRunNow_TaskSucceeds_DoesNotInvokeOnFailure(t *testing.T) {
 		called = true
 	}
 
-	task := runningTask("ok-hook", "OKHook", "@every 1h", func() error {
+	task := runningTask("ok-hook", "OKHook", "@every 1h", func(context.Context) error {
 		defer close(done)
 		return nil
 	})
@@ -765,7 +787,7 @@ func TestAddTask_ConcurrentCalls_NoPanic(t *testing.T) {
 				time.Now().String()+string(rune('A'+id)),
 				"concurrent",
 				"@every 1h",
-				func() error { return nil },
+				func(context.Context) error { return nil },
 			)
 			_ = s.AddTask(task)
 		}()
@@ -775,7 +797,7 @@ func TestAddTask_ConcurrentCalls_NoPanic(t *testing.T) {
 
 func TestStatus_ConcurrentReads_NoPanic(t *testing.T) {
 	s := newTestScheduler(t)
-	if err := s.AddTask(runningTask("c", "C", "@every 1h", func() error { return nil })); err != nil {
+	if err := s.AddTask(runningTask("c", "C", "@every 1h", func(context.Context) error { return nil })); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
 

@@ -71,10 +71,29 @@ EOF
 
 __cleanup() {
   local status=$?
-  if [ -n "$IPGAZE_PERF_CONTAINER" ] && docker container inspect "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1; then
-    docker stop --time 10 "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1
-    docker rm -v "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1
+  local cleanup_status=0
+  if [ -n "$IPGAZE_PERF_CONTAINER" ] && command -v docker >/dev/null 2>&1 && docker container inspect "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1; then
+    docker stop --time 10 "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to stop performance container %s\n' "$IPGAZE_PERF_CONTAINER" >&2
+      cleanup_status=1
+    }
+    docker rm -v "$IPGAZE_PERF_CONTAINER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to remove performance container %s\n' "$IPGAZE_PERF_CONTAINER" >&2
+      cleanup_status=1
+    }
   fi
+  if [ -n "$IPGAZE_PERF_RUN_DIR" ] && [ -d "$IPGAZE_PERF_RUN_DIR" ] && [ ! -L "$IPGAZE_PERF_RUN_DIR" ]; then
+    case "$IPGAZE_PERF_RUN_DIR" in
+      "$IPGAZE_PERF_PROJECT_TMP/runs/$IPGAZE_PERF_INTERNAL-"*)
+        rm -r -- "$IPGAZE_PERF_RUN_DIR" || cleanup_status=1
+        ;;
+      *)
+        printf 'ERROR: refusing to clean unexpected performance-test path %s\n' "$IPGAZE_PERF_RUN_DIR" >&2
+        cleanup_status=1
+        ;;
+    esac
+  fi
+  if [ "$status" -eq 0 ] && [ "$cleanup_status" -ne 0 ]; then status=$cleanup_status; fi
   exit "$status"
 }
 trap __cleanup EXIT
@@ -126,13 +145,15 @@ else
   IPGAZE_PERF_ACCEPTANCE_SOAK="${IPGAZE_PERF_ACCEPTANCE_SOAK:-2m}"
   printf 'Starting external production-server capacity run for %s connections.\n' "$IPGAZE_PERF_CONNECTIONS"
 fi
-printf 'Acceptance report: %s/report.txt\n' "$IPGAZE_PERF_RUN_DIR"
+printf 'Acceptance report will be printed at the end of the run.\n'
+mkdir -p "$IPGAZE_PERF_RUN_DIR/tmp"
 timeout -k 30 "$IPGAZE_PERF_TIMEOUT" docker run --rm --name "$IPGAZE_PERF_CONTAINER" --network "$IPGAZE_PERF_NETWORK" --cap-add NET_ADMIN \
   --memory="${IPGAZE_PERF_MEMORY:-32g}" --cpus="${IPGAZE_PERF_CPUS:-16}" \
   --ulimit nofile=1048576:1048576 \
-  -v "$IPGAZE_PERF_ROOT:/app" -v "$IPGAZE_PERF_RUN_DIR:/run-report" \
+  -v "$IPGAZE_PERF_ROOT:/app:ro" -v "$IPGAZE_PERF_RUN_DIR:/run-report" \
   -v "$SSH_AUTH_SOCK:/run/ssh-agent:ro" -v "$HOME/.ssh/known_hosts:/root/.ssh/known_hosts:ro" -w /app \
   -e SSH_AUTH_SOCK=/run/ssh-agent \
+  -e TMPDIR=/run-report/tmp \
   -e IPGAZE_PERF_CONNECTIONS="$IPGAZE_PERF_CONNECTIONS" \
   -e IPGAZE_PERF_IDLE_TIMEOUT="${IPGAZE_PERF_IDLE_TIMEOUT:-120s}" \
   -e IPGAZE_PERF_HOLD="$IPGAZE_PERF_HOLD" \

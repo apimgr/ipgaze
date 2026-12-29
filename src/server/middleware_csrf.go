@@ -39,6 +39,12 @@ type CSRFConfig struct {
 	ExemptPaths []string
 	// Secret is the persistent 32-byte HMAC key from app_secrets.
 	Secret []byte
+	// SecFetchValidation enables the independent Fetch Metadata defense layer.
+	SecFetchValidation bool
+	// FrameAncestorsNone indicates the enforced CSP forbids all embedding.
+	FrameAncestorsNone bool
+	// IsCompatibilityRequest identifies routes exempt from browser-only checks.
+	IsCompatibilityRequest func(*http.Request) bool
 	// OwnerCookieName binds tokens to the current owner-token cookie.
 	OwnerCookieName string
 }
@@ -52,7 +58,8 @@ func DefaultCSRFConfig() CSRFConfig {
 		FormField:       "csrf_token",
 		Secure:          nil,
 		SameSite:        http.SameSiteStrictMode,
-		OwnerCookieName: handler.OwnerTokenCookieName,
+		OwnerCookieName:     handler.OwnerTokenCookieName,
+		SecFetchValidation:  true,
 		ExemptPaths: []string{
 			// Webhook callbacks — third-party services send these without browser context.
 			"/api/v1/webhooks/*",
@@ -90,7 +97,25 @@ type csrfContextKey struct{}
 func CSRFMiddleware(cfg CSRFConfig, sslEnabled bool, lm *applog.Manager) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Skip if CSRF is disabled
+			if cfg.SecFetchValidation && !isCSRFBackendPath(r.URL.Path) &&
+				(cfg.IsCompatibilityRequest == nil || !cfg.IsCompatibilityRequest(r)) {
+				method := strings.ToUpper(r.Method)
+				stateChanging := method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete
+				if stateChanging && !hasBearerAuth(r) && !isExemptPath(r.URL.Path, cfg.ExemptPaths) &&
+					strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+					csrfError(w, r, lm, "sec_fetch_site_cross_site", time.Now())
+					return
+				}
+				destination := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")))
+				if cfg.FrameAncestorsNone && !isCSRFBackendPath(r.URL.Path) &&
+					(destination == "iframe" || destination == "frame") {
+					csrfError(w, r, lm, "sec_fetch_dest_frame", time.Now())
+					return
+				}
+			}
+
+			// Skip CSRF token validation when it is disabled. Fetch Metadata
+			// validation above remains an independent defense layer.
 			if !cfg.Enabled {
 				next.ServeHTTP(w, r)
 				return
@@ -176,11 +201,11 @@ func CSRFMiddleware(cfg CSRFConfig, sslEnabled bool, lm *applog.Manager) func(ht
 			}
 
 			// Get token from header or form
-			submittedToken := r.Header.Get(cfg.HeaderName)
+			submittedToken := strings.TrimSpace(r.Header.Get(cfg.HeaderName))
 			if submittedToken == "" {
 				// Try form field (ParseForm is idempotent)
 				if err := r.ParseForm(); err == nil {
-					submittedToken = r.FormValue(cfg.FormField)
+					submittedToken = strings.TrimSpace(r.FormValue(cfg.FormField))
 				}
 			}
 

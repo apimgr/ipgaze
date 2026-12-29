@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/server/model"
 )
@@ -85,5 +86,31 @@ func TestCacheResize(t *testing.T) {
 	c.Set(r.IP, r)
 	if got, want := len(c.entries), 5; got != want {
 		t.Errorf("want %d entries, got %d", want, got)
+	}
+}
+
+func TestCacheExpiresAndClearsDerivedResponses(t *testing.T) {
+	c := NewCache(10)
+	ip := net.ParseIP("192.0.2.1")
+	c.Set(ip, model.IPLookupResponse{IP: ip, Country: "Old"})
+
+	c.mu.Lock()
+	entry := c.entries[key(ip)]
+	entry.Value = cachedIPLookupResponse{
+		response: model.IPLookupResponse{IP: ip, Country: "Old"},
+		storedAt: time.Now().Add(-ipLookupCacheTTL - time.Second),
+	}
+	c.mu.Unlock()
+
+	if _, ok := c.Get(ip); ok {
+		t.Fatal("expired lookup response was returned from cache")
+	}
+	if got := len(c.entries); got != 0 {
+		t.Fatalf("expired cache size = %d, want 0", got)
+	}
+	c.Set(ip, model.IPLookupResponse{IP: ip, Country: "Current"})
+	c.Clear()
+	if _, ok := c.Get(ip); ok {
+		t.Fatal("lookup response remained cached after dataset invalidation")
 	}
 }

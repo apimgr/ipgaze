@@ -62,28 +62,24 @@ func TestCalculateMode(t *testing.T) {
 	}
 }
 
-// TestSizeModeCapabilityHelpers verifies the ShowASCIIArt / ShowBorders /
-// ShowSidebar / ShowIcons helpers against each SizeMode tier.
+// TestSizeModeCapabilityHelpers verifies the ShowBorders / ShowSidebar /
+// ShowIcons helpers against each SizeMode tier.
 func TestSizeModeCapabilityHelpers(t *testing.T) {
 	tests := []struct {
 		mode        SizeMode
-		wantASCII   bool
 		wantBorders bool
 		wantSidebar bool
 		wantIcons   bool
 	}{
-		{SizeModeMicro, false, false, false, false},
-		{SizeModeMinimal, false, false, false, true},
-		{SizeModeCompact, false, true, false, true},
-		{SizeModeStandard, true, true, false, true},
-		{SizeModeWide, true, true, true, true},
-		{SizeModeUltrawide, true, true, true, true},
-		{SizeModeMassive, true, true, true, true},
+		{SizeModeMicro, false, false, false},
+		{SizeModeMinimal, false, false, true},
+		{SizeModeCompact, true, false, true},
+		{SizeModeStandard, true, false, true},
+		{SizeModeWide, true, true, true},
+		{SizeModeUltrawide, true, true, true},
+		{SizeModeMassive, true, true, true},
 	}
 	for _, tt := range tests {
-		if got := tt.mode.ShowASCIIArt(); got != tt.wantASCII {
-			t.Errorf("SizeMode(%d).ShowASCIIArt() = %v, want %v", tt.mode, got, tt.wantASCII)
-		}
 		if got := tt.mode.ShowBorders(); got != tt.wantBorders {
 			t.Errorf("SizeMode(%d).ShowBorders() = %v, want %v", tt.mode, got, tt.wantBorders)
 		}

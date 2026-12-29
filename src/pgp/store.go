@@ -71,7 +71,11 @@ func SaveKeypair(configDir string, kp *Keypair, installationSecret []byte) error
 // LoadPublic returns the ASCII-armored public key, or ("", os.ErrNotExist)
 // if no keypair has been generated.
 func LoadPublic(configDir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(configDir, SecurityDirName, publicKeyFile))
+	return LoadPublicFile(filepath.Join(configDir, SecurityDirName, publicKeyFile))
+}
+
+func LoadPublicFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
@@ -80,7 +84,11 @@ func LoadPublic(configDir string) (string, error) {
 
 // LoadPrivateArmor decrypts and returns the ASCII-armored private key.
 func LoadPrivateArmor(configDir string, installationSecret []byte) (string, error) {
-	sealed, err := os.ReadFile(filepath.Join(configDir, SecurityDirName, privateKeyFile))
+	return LoadPrivateArmorFile(filepath.Join(configDir, SecurityDirName, privateKeyFile), installationSecret)
+}
+
+func LoadPrivateArmorFile(path string, installationSecret []byte) (string, error) {
+	sealed, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
@@ -110,10 +118,16 @@ func ArchiveCurrentKeypair(configDir, fingerprint string, expiresAt time.Time) e
 	if err := os.MkdirAll(archiveDir, 0o700); err != nil {
 		return fmt.Errorf("pgp: create key archive: %w", err)
 	}
+	if err := syncDirectory(dir); err != nil {
+		return fmt.Errorf("pgp: sync key archive directory: %w", err)
+	}
 	for _, name := range []string{publicKeyFile, privateKeyFile} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := readRegularIfPresent(filepath.Join(dir, name))
 		if err != nil {
 			return fmt.Errorf("pgp: read active key for archive: %w", err)
+		}
+		if len(data) == 0 {
+			return errors.New("pgp: active key is missing during archive")
 		}
 		extension := strings.TrimPrefix(name, "pgp")
 		archivePath := filepath.Join(archiveDir, fingerprint+"."+strconv.FormatInt(expires, 10)+extension)
@@ -121,12 +135,12 @@ func ArchiveCurrentKeypair(configDir, fingerprint string, expiresAt time.Time) e
 		if name == privateKeyFile {
 			mode = 0o600
 		}
-		if err := os.WriteFile(archivePath, data, mode); err != nil {
+		if err := writeKeyFileAtomic(archiveDir, archivePath, data, mode); err != nil {
 			return fmt.Errorf("pgp: archive active key: %w", err)
 		}
 		if name == privateKeyFile {
 			retiredPath := filepath.Join(dir, retiredPrivateKeyFile)
-			if err := os.WriteFile(retiredPath, data, 0o600); err != nil {
+			if err := writeKeyFileAtomic(dir, retiredPath, data, 0o600); err != nil {
 				return fmt.Errorf("pgp: retain previous private key: %w", err)
 			}
 			if err := os.Chmod(retiredPath, 0o600); err != nil {
@@ -207,30 +221,102 @@ func PruneArchivedKeypairs(configDir string, now time.Time) error {
 	return nil
 }
 
-// ReencryptPrivateKey decrypts the on-disk private key with oldSecret and
-// re-writes it encrypted with newSecret, leaving the public key and DB
-// records untouched. Used by `--maintenance secret rotate installation_secret`
-// (AI.md PART 11 "Secret Rotation": "Rotation re-encrypts the PGP private key").
-// A no-op (returns nil) if no keypair exists on disk yet.
+// ReencryptPrivateKey decrypts active, retired, and archived on-disk private
+// keys with oldSecret and re-writes them encrypted with newSecret, leaving the
+// public key and DB records untouched. Used by `--maintenance secret rotate
+// installation_secret` (AI.md PART 11 "Secret Rotation"). A no-op if no keys
+// exist on disk yet.
 func ReencryptPrivateKey(configDir string, oldSecret, newSecret []byte) error {
+	dir := filepath.Join(configDir, SecurityDirName)
 	if Exists(configDir) {
-		armor, err := LoadPrivateArmor(configDir, oldSecret)
-		if err != nil {
-			return fmt.Errorf("pgp: load private key for re-encryption: %w", err)
-		}
-		dir, err := SecurityDir(configDir)
+		securityDir, err := SecurityDir(configDir)
 		if err != nil {
 			return err
 		}
-		sealed, err := security.EncryptWithSecret(newSecret, []byte(armor), privateKeyKDFInfo)
-		if err != nil {
+		if err := reencryptPrivateKeyFile(filepath.Join(securityDir, privateKeyFile), oldSecret, newSecret); err != nil {
 			return fmt.Errorf("pgp: re-encrypt private key: %w", err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, privateKeyFile), sealed, 0o600); err != nil {
-			return fmt.Errorf("pgp: write re-encrypted private key: %w", err)
-		}
+	}
+	if err := reencryptPrivateKeyFileIfPresent(filepath.Join(dir, retiredPrivateKeyFile), oldSecret, newSecret); err != nil {
+		return fmt.Errorf("pgp: re-encrypt retired private key: %w", err)
 	}
 	return ReencryptArchivedPrivateKeys(configDir, oldSecret, newSecret)
+}
+
+func reencryptPrivateKeyFileIfPresent(path string, oldSecret, newSecret []byte) error {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return reencryptPrivateKeyFile(path, oldSecret, newSecret)
+}
+
+func reencryptPrivateKeyFile(path string, oldSecret, newSecret []byte) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("private key path is not a regular file")
+	}
+	sealed, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if _, err := security.DecryptWithSecret(newSecret, sealed, privateKeyKDFInfo); err == nil {
+		return nil
+	}
+	plain, err := security.DecryptWithSecret(oldSecret, sealed, privateKeyKDFInfo)
+	if err != nil {
+		return errors.New("private key is unreadable with current and previous installation secrets")
+	}
+	resealed, err := security.EncryptWithSecret(newSecret, plain, privateKeyKDFInfo)
+	if err != nil {
+		return fmt.Errorf("encrypt private key: %w", err)
+	}
+	return writePrivateKeyAtomic(filepath.Dir(path), path, resealed)
+}
+
+func writePrivateKeyAtomic(dir, path string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, ".pgp-rotation-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create private-key temp file: %w", err)
+	}
+	name := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("secure private-key temp file: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return fmt.Errorf("write private-key temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("sync private-key temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("close private-key temp file: %w", err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("replace private-key file: %w", err)
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open private-key directory for sync: %w", err)
+	}
+	defer parent.Close()
+	if err := parent.Sync(); err != nil {
+		return fmt.Errorf("sync private-key directory: %w", err)
+	}
+	return nil
 }
 
 // ReencryptArchivedPrivateKeys preserves the report-key grace archive when
@@ -249,20 +335,8 @@ func ReencryptArchivedPrivateKeys(configDir string, oldSecret, newSecret []byte)
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		sealed, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("pgp: read archived private key: %w", err)
-		}
-		plain, err := security.DecryptWithSecret(oldSecret, sealed, privateKeyKDFInfo)
-		if err != nil {
-			return fmt.Errorf("pgp: decrypt archived private key: %w", err)
-		}
-		resealed, err := security.EncryptWithSecret(newSecret, plain, privateKeyKDFInfo)
-		if err != nil {
+		if err := reencryptPrivateKeyFile(path, oldSecret, newSecret); err != nil {
 			return fmt.Errorf("pgp: re-encrypt archived private key: %w", err)
-		}
-		if err := os.WriteFile(path, resealed, 0o600); err != nil {
-			return fmt.Errorf("pgp: save re-encrypted archived private key: %w", err)
 		}
 	}
 	return nil
@@ -308,16 +382,20 @@ type Record struct {
 func InsertRecord(db *dbstore.Store, fingerprint string, createdAt, expiresAt time.Time) error {
 	ctx, cancel := context.WithTimeout(context.Background(), storeWriteTimeout)
 	defer cancel()
-
-	_, err := db.ExecContext(ctx,
-		`INSERT INTO pgp_keypairs (fingerprint, created_at, expires_at, keyservers_published, revoked)
-		 VALUES (?, ?, ?, '{}', 0)`,
-		fingerprint, createdAt.Unix(), expiresAt.Unix(),
-	)
-	if err != nil {
-		return fmt.Errorf("pgp: insert keypair record: %w", err)
-	}
-	return nil
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO pgp_keypairs (fingerprint, created_at, expires_at, keyservers_published, revoked)
+			 VALUES (?, ?, ?, '{}', 0)`, fingerprint, createdAt.Unix(), expiresAt.Unix()); err != nil {
+			return fmt.Errorf("pgp: insert keypair history: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM security_pgp_key_metadata WHERE id = 1`); err != nil {
+			return fmt.Errorf("pgp: replace active key metadata: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO security_pgp_key_metadata (id, fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked) VALUES (1, ?, ?, ?, NULL, '[]', FALSE)`, fingerprint, createdAt.UTC(), expiresAt.UTC()); err != nil {
+			return fmt.Errorf("pgp: insert active key metadata: %w", err)
+		}
+		return nil
+	})
 }
 
 // MarkRotated stamps last_rotated_at on the active (non-revoked) keypair row
@@ -325,15 +403,16 @@ func InsertRecord(db *dbstore.Store, fingerprint string, createdAt, expiresAt ti
 func MarkRotated(db *dbstore.Store, fingerprint string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), storeWriteTimeout)
 	defer cancel()
-
-	_, err := db.ExecContext(ctx,
-		`UPDATE pgp_keypairs SET last_rotated_at = strftime('%s', 'now') WHERE fingerprint = ?`,
-		fingerprint,
-	)
-	if err != nil {
-		return fmt.Errorf("pgp: mark rotated: %w", err)
-	}
-	return nil
+	rotatedAt := time.Now().UTC()
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE pgp_keypairs SET last_rotated_at = ? WHERE fingerprint = ?`, rotatedAt.Unix(), fingerprint); err != nil {
+			return fmt.Errorf("pgp: mark rotated: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE security_pgp_key_metadata SET last_rotated_at = ? WHERE id = 1 AND fingerprint = ?`, rotatedAt, fingerprint); err != nil {
+			return fmt.Errorf("pgp: mark active key metadata rotated: %w", err)
+		}
+		return nil
+	})
 }
 
 // MarkRevoked sets revoked = 1 on the given fingerprint's row (AI.md PART 11
@@ -341,12 +420,15 @@ func MarkRotated(db *dbstore.Store, fingerprint string) error {
 func MarkRevoked(db *dbstore.Store, fingerprint string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), storeWriteTimeout)
 	defer cancel()
-
-	_, err := db.ExecContext(ctx, `UPDATE pgp_keypairs SET revoked = 1 WHERE fingerprint = ?`, fingerprint)
-	if err != nil {
-		return fmt.Errorf("pgp: mark revoked: %w", err)
-	}
-	return nil
+	return db.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE pgp_keypairs SET revoked = 1 WHERE fingerprint = ?`, fingerprint); err != nil {
+			return fmt.Errorf("pgp: mark revoked: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE security_pgp_key_metadata SET revoked = TRUE WHERE id = 1 AND fingerprint = ?`, fingerprint); err != nil {
+			return fmt.Errorf("pgp: revoke active key metadata: %w", err)
+		}
+		return nil
+	})
 }
 
 // ActiveRecord returns the most recent non-revoked keypair record, or
@@ -354,54 +436,60 @@ func MarkRevoked(db *dbstore.Store, fingerprint string) error {
 func ActiveRecord(db *dbstore.Store) (*Record, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), storeReadTimeout)
 	defer cancel()
-
-	row := db.QueryRowContext(ctx,
-		`SELECT id, fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked
-		 FROM pgp_keypairs WHERE revoked = 0 ORDER BY created_at DESC LIMIT 1`,
-	)
-	return scanRecord(row)
-}
-
-func scanRecord(row interface{ Scan(...any) error }) (*Record, error) {
 	var (
-		id            int64
-		fingerprint   string
-		createdAt     int64
-		expiresAt     int64
-		lastRotatedAt sql.NullInt64
-		keyserversRaw string
-		revoked       int
+		fingerprint string
+		createdAt   time.Time
+		expiresAt   sql.NullTime
+		lastRotated sql.NullTime
+		published   string
+		revoked     bool
 	)
-	err := row.Scan(&id, &fingerprint, &createdAt, &expiresAt, &lastRotatedAt, &keyserversRaw, &revoked)
+	err := db.QueryRowContext(ctx, `SELECT fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked FROM security_pgp_key_metadata WHERE id = 1`).Scan(&fingerprint, &createdAt, &expiresAt, &lastRotated, &published, &revoked)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && revoked {
+		return nil, nil
+	}
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+		return nil, fmt.Errorf("pgp: read active key metadata: %w", err)
+	}
+	var keyservers map[string]int64
+	if err := json.Unmarshal([]byte(published), &keyservers); err != nil {
+		var hosts []struct {
+			Host      string `json:"host"`
+			Published int64  `json:"published_at"`
 		}
-		return nil, fmt.Errorf("pgp: scan keypair record: %w", err)
+		if listErr := json.Unmarshal([]byte(published), &hosts); listErr != nil {
+			return nil, fmt.Errorf("pgp: parse active keyserver metadata: %w", err)
+		}
+		keyservers = make(map[string]int64, len(hosts))
+		for _, host := range hosts {
+			if host.Host != "" && host.Published > 0 {
+				keyservers[host.Host] = host.Published
+			}
+		}
 	}
-
-	published := map[string]int64{}
-	_ = json.Unmarshal([]byte(keyserversRaw), &published)
-
-	rec := &Record{
-		ID:                  id,
-		Fingerprint:         fingerprint,
-		CreatedAt:           time.Unix(createdAt, 0),
-		ExpiresAt:           time.Unix(expiresAt, 0),
-		KeyserversPublished: published,
-		Revoked:             revoked != 0,
+	if keyservers == nil {
+		keyservers = map[string]int64{}
 	}
-	if lastRotatedAt.Valid {
-		t := time.Unix(lastRotatedAt.Int64, 0)
-		rec.LastRotatedAt = &t
+	record := &Record{ID: 1, Fingerprint: fingerprint, CreatedAt: createdAt.UTC(), KeyserversPublished: keyservers}
+	if expiresAt.Valid {
+		record.ExpiresAt = expiresAt.Time.UTC()
 	}
-	return rec, nil
+	if lastRotated.Valid {
+		rotated := lastRotated.Time.UTC()
+		record.LastRotatedAt = &rotated
+	}
+	return record, nil
 }
 
 // RecordKeyserverPublish updates keyservers_published for fingerprint with
 // the given host and publish timestamp.
 func RecordKeyserverPublish(db *dbstore.Store, fingerprint, host string, publishedAt time.Time) error {
-	readCtx, cancelRead := context.WithTimeout(context.Background(), storeReadTimeout)
+	return RecordKeyserverPublishContext(context.Background(), db, fingerprint, host, publishedAt)
+}
+
+// RecordKeyserverPublishContext persists a successful publish under ctx.
+func RecordKeyserverPublishContext(ctx context.Context, db *dbstore.Store, fingerprint, host string, publishedAt time.Time) error {
+	readCtx, cancelRead := context.WithTimeout(ctx, storeReadTimeout)
 	defer cancelRead()
 	return db.Write(readCtx, func(tx *sql.Tx) error {
 		var raw string
@@ -417,6 +505,9 @@ func RecordKeyserverPublish(db *dbstore.Store, fingerprint, host string, publish
 		}
 		if _, err := tx.ExecContext(readCtx, `UPDATE pgp_keypairs SET keyservers_published = ? WHERE fingerprint = ?`, string(encoded), fingerprint); err != nil {
 			return fmt.Errorf("pgp: persist keyservers_published: %w", err)
+		}
+		if _, err := tx.ExecContext(readCtx, `UPDATE security_pgp_key_metadata SET keyservers_published = ? WHERE id = 1 AND fingerprint = ?`, string(encoded), fingerprint); err != nil {
+			return fmt.Errorf("pgp: persist active keyserver metadata: %w", err)
 		}
 		return nil
 	})

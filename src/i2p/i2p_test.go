@@ -19,6 +19,138 @@ import (
 	"time"
 )
 
+func TestHealthCheckContextHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	manager := &I2PManager{}
+	if err := manager.HealthCheckContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("HealthCheckContext error = %v, want context.Canceled", err)
+	}
+}
+
+func TestRunI2PModelARestartPolicyUsesThreeBackoffs(t *testing.T) {
+	wantDelays := []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
+	var gotDelays []time.Duration
+	starts := 0
+	_, err := runI2PModelARestartPolicy(context.Background(), func(_ context.Context, delay time.Duration) bool {
+		gotDelays = append(gotDelays, delay)
+		return true
+	}, func() (*service, error) {
+		starts++
+		return nil, errI2PModelARestartRequired
+	})
+	if !errors.Is(err, errI2PModelARestartRequired) {
+		t.Fatalf("restart policy error = %v, want Model A retry sentinel", err)
+	}
+	if starts != 4 {
+		t.Fatalf("start attempts = %d, want initial attempt plus 3 retries", starts)
+	}
+	if len(gotDelays) != len(wantDelays) {
+		t.Fatalf("backoffs = %v, want %v", gotDelays, wantDelays)
+	}
+	for i := range wantDelays {
+		if gotDelays[i] != wantDelays[i] {
+			t.Errorf("backoff %d = %s, want %s", i+1, gotDelays[i], wantDelays[i])
+		}
+	}
+}
+
+func TestRunI2PModelARestartPolicyReturnsOnSuccess(t *testing.T) {
+	waits, starts := 0, 0
+	want := &service{provider: ProviderI2PD}
+	got, err := runI2PModelARestartPolicy(context.Background(), func(context.Context, time.Duration) bool {
+		waits++
+		return true
+	}, func() (*service, error) {
+		starts++
+		if starts < 3 {
+			return nil, errI2PModelARestartRequired
+		}
+		return want, nil
+	})
+	if err != nil || got != want {
+		t.Fatalf("service/error = %p/%v, want %p/nil", got, err, want)
+	}
+	if waits != 2 || starts != 3 {
+		t.Fatalf("waits/starts = %d/%d, want 2/3", waits, starts)
+	}
+}
+
+func TestRunI2PModelARestartPolicyStopsOnNonTimeoutFailure(t *testing.T) {
+	starts, waits := 0, 0
+	wantErr := errors.New("i2pd exited during startup")
+	_, err := runI2PModelARestartPolicy(context.Background(), func(context.Context, time.Duration) bool {
+		waits++
+		return true
+	}, func() (*service, error) {
+		starts++
+		return nil, wantErr
+	})
+	if !errors.Is(err, wantErr) || starts != 1 || waits != 0 {
+		t.Fatalf("error/starts/waits = %v/%d/%d, want i2pd exit/1/0", err, starts, waits)
+	}
+}
+
+func TestRunI2PModelARestartPolicyHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	starts := 0
+	_, err := runI2PModelARestartPolicy(ctx, func(context.Context, time.Duration) bool { return false }, func() (*service, error) {
+		starts++
+		return nil, errI2PModelARestartRequired
+	})
+	if !errors.Is(err, context.Canceled) || starts != 1 {
+		t.Fatalf("error/starts = %v/%d, want context.Canceled/1", err, starts)
+	}
+}
+
+func TestStartSAMSessionWithTimeoutRetry(t *testing.T) {
+	calls := 0
+	want := "test.b32.i2p"
+	got, err := startSAMSessionWithTimeoutRetry(func() (string, error) {
+		calls++
+		if calls == 1 {
+			return "", errors.Join(errI2PSessionTimeout, os.ErrDeadlineExceeded)
+		}
+		return want, nil
+	})
+	if err != nil || got != want || calls != 2 {
+		t.Fatalf("address/error/calls = %q/%v/%d, want %q/nil/2", got, err, calls, want)
+	}
+}
+
+func TestStartSAMSessionWithTimeoutRetryDoesNotRetryOtherErrors(t *testing.T) {
+	wantErr := errors.New("invalid destination key")
+	calls := 0
+	_, err := startSAMSessionWithTimeoutRetry(func() (string, error) {
+		calls++
+		return "", wantErr
+	})
+	if !errors.Is(err, wantErr) || calls != 1 {
+		t.Fatalf("error/calls = %v/%d, want invalid key/1", err, calls)
+	}
+}
+
+func TestStopI2PRuntimeRecoveryAfterModelARestartExhaustion(t *testing.T) {
+	if !stopI2PRuntimeRecovery(errors.Join(errI2PModelARestartRequired, errors.New("SAM timeout"))) {
+		t.Fatal("Model A restart exhaustion should stop runtime recovery until scheduled health")
+	}
+	if stopI2PRuntimeRecovery(errors.New("ordinary session failure")) {
+		t.Fatal("ordinary session failures should keep the existing runtime recovery policy")
+	}
+}
+
+func TestNextI2PRecoveryDelayBacksOffDuplicatedDestination(t *testing.T) {
+	for _, delay := range []time.Duration{5 * time.Second, 10 * time.Second, 300 * time.Second} {
+		if got := nextI2PRecoveryDelay(delay, errI2PDuplicatedDestination); got != 60*time.Second {
+			t.Errorf("nextI2PRecoveryDelay(%s, DUPLICATED_DEST) = %s, want 60s", delay, got)
+		}
+	}
+	if got := nextI2PRecoveryDelay(5*time.Second, errors.New("ordinary session failure")); got != 10*time.Second {
+		t.Errorf("ordinary recovery delay = %s, want 10s", got)
+	}
+}
+
 func checkTestConnClose(t *testing.T, conn interface{ Close() error }) {
 	t.Helper()
 	if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
@@ -233,6 +365,45 @@ func TestIsAvailable_EnabledNoProvider(t *testing.T) {
 	})
 	if m.IsAvailable() {
 		t.Error("IsAvailable() = true with no i2pd binary and unreachable SAM, want false")
+	}
+}
+
+func TestIsAvailableRequiresExplicitSAMAddress(t *testing.T) {
+	m := NewI2PManager(I2PServiceConfig{Enabled: true, Binary: filepath.Join(t.TempDir(), "missing-i2pd")})
+	if m.IsAvailable() {
+		t.Fatal("IsAvailable() = true without i2pd or an explicitly configured SAM address")
+	}
+	if err := m.probeSAM(context.Background()); err == nil {
+		t.Fatal("probeSAM() succeeded without an explicitly configured SAM address")
+	}
+	if _, err := m.startDedicated(context.Background()); !errors.Is(err, ErrNoProvider) {
+		t.Fatalf("startDedicated() error = %v, want ErrNoProvider when SAM address is unset", err)
+	}
+}
+
+func TestIsAvailableUsesConfiguredSAMAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkTestConnClose(t, ln)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer checkTestConnClose(t, conn)
+		reader := bufio.NewReader(conn)
+		if _, readErr := reader.ReadString('\n'); readErr != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("HELLO REPLY RESULT=OK VERSION=3.3\n"))
+	}()
+	m := NewI2PManager(I2PServiceConfig{
+		Enabled: true, Binary: filepath.Join(t.TempDir(), "missing-i2pd"), SAMAddress: ln.Addr().String(),
+	})
+	if !m.IsAvailable() {
+		t.Fatal("IsAvailable() = false for an explicitly configured reachable SAM address")
 	}
 }
 
@@ -736,8 +907,8 @@ func TestStartSAMEepsite_UsesSAM31AndSeparateSilentForwardSocket(t *testing.T) {
 	if len(control) == 4 && (!strings.Contains(control[2], "DESTINATION="+priv) || !strings.Contains(control[3], "DESTINATION="+priv)) {
 		t.Errorf("DUPLICATED_ID retry did not reuse the persisted destination key: %v", control)
 	}
-	if len(forward) != 2 || !strings.HasPrefix(forward[0], "HELLO VERSION MIN=3.1 MAX=3.3") || !strings.Contains(forward[1], "SILENT=true") || !strings.Contains(forward[1], fmt.Sprintf("PORT=%d", backendPort)) || strings.Contains(forward[1], "HOST=") {
-		t.Errorf("forward socket did not use only the backend port with SILENT=true: %v", forward)
+	if len(forward) != 2 || !strings.HasPrefix(forward[0], "HELLO VERSION MIN=3.1 MAX=3.3") || !strings.Contains(forward[1], "SILENT=true") || !strings.Contains(forward[1], fmt.Sprintf("PORT=%d", backendPort)) || !strings.Contains(forward[1], "HOST=127.0.0.1") {
+		t.Errorf("forward socket did not use the loopback backend with SILENT=true: %v", forward)
 	}
 	if svc.samConn == nil || svc.forwardConn == nil || svc.samConn == svc.forwardConn {
 		t.Error("control and forward connections must be distinct and retained")
@@ -906,6 +1077,7 @@ func TestHealthCheckRetriesFailedStartupWhenProviderReturns(t *testing.T) {
 	}()
 	m := NewI2PManager(I2PServiceConfig{
 		Enabled: true, Binary: "/nonexistent/i2pd", SAMAddress: ln.Addr().String(),
+		ConfigDir: t.TempDir(), DataDir: t.TempDir(),
 	})
 	if err := m.Start(); err != nil {
 		t.Fatalf("initial Start(): %v", err)
@@ -1252,6 +1424,13 @@ func TestSAMHealthProbeUsesSeparateHelloAndQuitOnly(t *testing.T) {
 	got := <-commands
 	if len(got) != 2 || !strings.HasPrefix(got[0], "HELLO VERSION MIN=3.1 MAX=3.3") || got[1] != "QUIT" {
 		t.Fatalf("SAM probe commands = %v, want only HELLO and QUIT", got)
+	}
+}
+
+func TestSAMHealthProbeRequiresConfiguredAddress(t *testing.T) {
+	m := NewI2PManager(I2PServiceConfig{})
+	if err := m.probeSAM(context.Background()); err == nil {
+		t.Fatal("probeSAM() succeeded without an explicitly configured SAM address")
 	}
 }
 

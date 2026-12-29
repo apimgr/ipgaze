@@ -2,7 +2,6 @@ package sourcecheck
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -41,8 +40,11 @@ func builtInSourceURLs() []sourceURL {
 	for _, source := range geoip.DefaultDatabaseSourceURLs() {
 		sources = append(sources, sourceURL{id: source.ID, url: source.URL})
 	}
+	publicIPIDs := netutil.PublicIPSourceIDs()
 	for index, source := range netutil.PublicIPSourceURLs() {
-		sources = append(sources, sourceURL{id: fmt.Sprintf("public_ip_%d", index+1), url: source})
+		if index < len(publicIPIDs) {
+			sources = append(sources, sourceURL{id: "public_ip_" + publicIPIDs[index], url: source})
+		}
 	}
 	sources = append(sources,
 		sourceURL{id: "cve_nvd", url: cve.NVDAPIURL + "?resultsPerPage=1&startIndex=0"},

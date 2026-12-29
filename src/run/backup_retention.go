@@ -21,10 +21,11 @@ var backupIncrementalFileRe = regexp.MustCompile(`^ipgaze-(daily|hourly)\.tar\.g
 var backupFullFileRe = regexp.MustCompile(`^ipgaze_backup_(\d{4}-\d{2}-\d{2})(?:_\d{6}(?:-\d+)?)?\.tar\.gz(\.enc)?$`)
 
 type backupFileInfo struct {
-	path string
-	name string
-	mod  time.Time
-	size int64
+	path       string
+	name       string
+	mod        time.Time
+	backupDate time.Time
+	size       int64
 }
 
 // listFullBackups returns the timestamped full backups in backupDir, newest first.
@@ -46,21 +47,102 @@ func listFullBackups(backupDir string) ([]backupFileInfo, error) {
 			continue
 		}
 		out = append(out, backupFileInfo{
-			path: filepath.Join(backupDir, e.Name()),
-			name: e.Name(),
-			mod:  info.ModTime(),
-			size: info.Size(),
+			path:       filepath.Join(backupDir, e.Name()),
+			name:       e.Name(),
+			mod:        info.ModTime(),
+			backupDate: backupFilenameDate(e.Name()),
+			size:       info.Size(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		left := backupFullFileRe.FindStringSubmatch(out[i].name)[1]
-		right := backupFullFileRe.FindStringSubmatch(out[j].name)[1]
-		if left != right {
-			return left > right
+		if !out[i].backupDate.Equal(out[j].backupDate) {
+			return out[i].backupDate.After(out[j].backupDate)
 		}
 		return out[i].mod.After(out[j].mod)
 	})
 	return out, nil
+}
+
+func backupFilenameDate(name string) time.Time {
+	match := backupFullFileRe.FindStringSubmatch(name)
+	if len(match) != 3 {
+		return time.Time{}
+	}
+	date, err := time.ParseInLocation("2006-01-02", match[1], time.UTC)
+	if err != nil {
+		return time.Time{}
+	}
+	return date
+}
+
+func listRetentionFullBackups(backupDir string) ([]backupFileInfo, error) {
+	fulls, err := listFullBackups(backupDir)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[string]bool, len(fulls))
+	for _, full := range fulls {
+		known[full.name] = true
+	}
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fulls, nil
+		}
+		return nil, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if known[name] || entry.IsDir() || !strings.HasPrefix(name, "ipgaze_backup_") || !strings.Contains(name, ".tar.gz") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		fulls = append(fulls, backupFileInfo{path: filepath.Join(backupDir, name), name: name, mod: info.ModTime(), size: info.Size()})
+	}
+	sort.Slice(fulls, func(i, j int) bool {
+		left := fulls[i].backupDate
+		if left.IsZero() {
+			left = fulls[i].mod.UTC()
+		}
+		right := fulls[j].backupDate
+		if right.IsZero() {
+			right = fulls[j].mod.UTC()
+		}
+		if !left.Equal(right) {
+			return left.After(right)
+		}
+		return fulls[i].mod.After(fulls[j].mod)
+	})
+	return fulls, nil
+}
+
+func removeUnverifiedBackupArtifacts(backupDir string) error {
+	entries, err := os.ReadDir(backupDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), ".ipgaze-backup-") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return fmt.Errorf("inspect backup artifact %s: %w", entry.Name(), infoErr)
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(backupDir, entry.Name())); err != nil {
+			return fmt.Errorf("remove unverified backup artifact %s: %w", entry.Name(), err)
+		}
+	}
+	return nil
 }
 
 func newestFullBackup(backupDir string) (string, error) {
@@ -72,6 +154,40 @@ func newestFullBackup(backupDir string) (string, error) {
 		return "", fmt.Errorf("no full backup archive found in %s", backupDir)
 	}
 	return fulls[0].path, nil
+}
+
+func backupTestArchivePaths(backupDir, namedArchive string) ([]string, error) {
+	if namedArchive != "" {
+		return []string{namedArchive}, nil
+	}
+	full, err := newestFullBackup(backupDir)
+	if err != nil {
+		return nil, err
+	}
+	archives := []string{full}
+	for _, slot := range []string{"daily", "hourly"} {
+		var selected string
+		var selectedMod time.Time
+		for _, suffix := range []string{".tar.gz", ".tar.gz.enc"} {
+			path := filepath.Join(backupDir, "ipgaze-"+slot+suffix)
+			info, err := os.Lstat(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				selected = path
+				break
+			}
+			if selected == "" || info.ModTime().After(selectedMod) {
+				selected = path
+				selectedMod = info.ModTime()
+			}
+		}
+		if selected != "" {
+			archives = append(archives, selected)
+		}
+	}
+	return archives, nil
 }
 
 func listAllBackupFiles(backupDir string) ([]backupFileInfo, error) {
@@ -252,6 +368,42 @@ func keepPeriodic(fulls []backupFileInfo, keep map[string]bool, n int, matches f
 	}
 }
 
+func retainedBackupFulls(fulls []backupFileInfo, retention config.BackupRetentionConfig) map[string]bool {
+	keep := make(map[string]bool, len(fulls))
+	var daily, weekly, monthly, yearly int
+	for _, full := range fulls {
+		date := full.backupDate
+		if date.IsZero() {
+			date = full.mod.UTC()
+		}
+		category := "daily"
+		switch {
+		case retention.KeepYearly > 0 && date.Month() == time.January && date.Day() == 1:
+			category = "yearly"
+		case retention.KeepMonthly > 0 && date.Day() == 1:
+			category = "monthly"
+		case retention.KeepWeekly > 0 && date.Weekday() == time.Sunday:
+			category = "weekly"
+		}
+		var count, limit *int
+		switch category {
+		case "yearly":
+			count, limit = &yearly, &retention.KeepYearly
+		case "monthly":
+			count, limit = &monthly, &retention.KeepMonthly
+		case "weekly":
+			count, limit = &weekly, &retention.KeepWeekly
+		default:
+			count, limit = &daily, &retention.MaxBackups
+		}
+		if *count < *limit {
+			keep[full.path] = true
+			*count = *count + 1
+		}
+	}
+	return keep
+}
+
 // applyBackupRetention enforces AI.md PART 21's backup retention policy
 // (max_backups, keep_weekly, keep_monthly, keep_yearly, max_total_size) on
 // the timestamped full backups in backupDir. Only called after a successful
@@ -261,7 +413,7 @@ func applyBackupRetention(backupDir string, retention config.BackupRetentionConf
 	if len(backupPasswords) > 0 {
 		password = backupPasswords[0]
 	}
-	fulls, err := listFullBackups(backupDir)
+	fulls, err := listRetentionFullBackups(backupDir)
 	if err != nil {
 		log.Printf("backup retention: list backups: %v", err)
 		return
@@ -280,15 +432,8 @@ func applyBackupRetention(backupDir string, retention config.BackupRetentionConf
 		maxBackups = 1
 	}
 
-	keep := make(map[string]bool, len(fulls))
-	for i, f := range fulls {
-		if i < maxBackups {
-			keep[f.path] = true
-		}
-	}
-	keepPeriodic(fulls, keep, retention.KeepWeekly, func(t time.Time) bool { return t.Weekday() == time.Sunday })
-	keepPeriodic(fulls, keep, retention.KeepMonthly, func(t time.Time) bool { return t.Day() == 1 })
-	keepPeriodic(fulls, keep, retention.KeepYearly, func(t time.Time) bool { return t.YearDay() == 1 })
+	retention.MaxBackups = maxBackups
+	keep := retainedBackupFulls(fulls, retention)
 
 	baseReferences, referencesOK := backupIncrementalBaseReferences(backupDir, password)
 	if !referencesOK {
@@ -333,7 +478,7 @@ func applyBackupRetention(backupDir string, retention config.BackupRetentionConf
 				removed := false
 				for i := len(remaining) - 1; i >= 0; i-- {
 					f := remaining[i]
-					if refs[f.name] {
+					if keep[f.path] || refs[f.name] || backupIncrementalFileRe.MatchString(f.name) {
 						continue
 					}
 					if rmErr := os.Remove(f.path); rmErr != nil {
@@ -346,7 +491,7 @@ func applyBackupRetention(backupDir string, retention config.BackupRetentionConf
 					break
 				}
 				if !removed {
-					log.Printf("backup retention: size cap cannot be met without deleting a retained incremental base")
+					log.Printf("WARN backup.cap_exceeded_protected_restore_set: size target cannot be met while preserving rolling incrementals and their full bases")
 					break
 				}
 			}
@@ -402,13 +547,10 @@ func backupIncrementalBaseReferences(backupDir, password string) (map[string]boo
 		archive := raw
 		manifest, err := readBackupManifest(archive)
 		if err != nil {
-			if strings.HasSuffix(path, ".enc") {
-				return nil, false
-			}
-			continue
+			return nil, false
 		}
 		kind, _ := manifest["type"].(string)
-		if kind == "" || kind == "full" {
+		if kind == "full" {
 			continue
 		}
 		if kind != "incremental" {

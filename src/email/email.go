@@ -36,6 +36,7 @@ type SMTPConfig struct {
 	Username string
 	Password string
 	From     string
+	FQDN     string
 	// FromName is the optional display name for the From header
 	// (maps to notifications.email.from.name / SMTP_FROM_NAME, AI.md PART 17).
 	FromName string
@@ -49,6 +50,7 @@ type EmailManager struct {
 	mu              sync.RWMutex
 	configDir       string
 	templateGlobals map[string]string
+	deliveryRecorder func(success bool, recipientCount int, stage string)
 }
 
 // Message represents an email message.
@@ -102,6 +104,23 @@ func (m *EmailManager) SetTemplateGlobal(key, value string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.templateGlobals[key] = value
+}
+
+// SetDeliveryRecorder installs a redacted protocol-outcome callback. The
+// callback receives no recipient, message, host, or credential values.
+func (m *EmailManager) SetDeliveryRecorder(recorder func(success bool, recipientCount int, stage string)) {
+	m.mu.Lock()
+	m.deliveryRecorder = recorder
+	m.mu.Unlock()
+}
+
+func (m *EmailManager) recordDelivery(success bool, recipientCount int, stage string) {
+	m.mu.RLock()
+	recorder := m.deliveryRecorder
+	m.mu.RUnlock()
+	if recorder != nil {
+		recorder(success, recipientCount, stage)
+	}
 }
 
 func (m *EmailManager) templateVars(vars map[string]string) map[string]string {
@@ -176,23 +195,54 @@ func (m *EmailManager) SendDirect(msg *Message) error {
 		return fmt.Errorf("email: at least one recipient is required")
 	}
 	for _, recipient := range msg.To {
-		body, err := buildMultipartBodyWithAttachments(msg.Subject, msg.Body, headerFrom, []string{recipient}, msg.Attachments, msg.ReplyTo)
+		body, err := buildMultipartBodyWithAttachments(msg.Subject, msg.Body, headerFrom, []string{recipient}, msg.Attachments, msg.ReplyTo, cfg.FQDN)
 		if err != nil {
 			return fmt.Errorf("email: failed to build message body: %w", err)
 		}
 		if err := sendWithTLSMode(cfg, []string{recipient}, body); err != nil {
+			m.recordDelivery(false, 1, smtpDeliveryFailureStage(err))
 			return err
 		}
+		m.recordDelivery(true, 1, "")
 	}
 	return nil
 }
 
-func buildPlainTextBody(subject, plainText, from string, to []string, replyTo string) ([]byte, error) {
+func smtpDeliveryFailureStage(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "dial:"):
+		return "dial"
+	case strings.Contains(message, "starttls"):
+		return "starttls"
+	case strings.Contains(message, "ehlo:") || strings.Contains(message, "new client:"):
+		return "ehlo"
+	case strings.Contains(message, "auth:") || strings.Contains(message, "authentication"):
+		return "auth"
+	case strings.Contains(message, "mail from:"):
+		return "mail_from"
+	case strings.Contains(message, "rcpt to"):
+		return "recipient"
+	case strings.Contains(message, "data:"):
+		return "data"
+	case strings.Contains(message, "write:"):
+		return "write"
+	case strings.Contains(message, "quit:"):
+		return "quit"
+	default:
+		return "delivery"
+	}
+}
+
+func buildPlainTextBody(subject, plainText, from string, to []string, replyTo string, fqdn ...string) ([]byte, error) {
 	if err := validateMessageHeaders(subject, plainText, from, to, replyTo); err != nil {
 		return nil, err
 	}
 	fromAddress, _ := mail.ParseAddress(from)
-	messageID, err := newMessageID(fromAddress.Address)
+	messageID, err := newMessageID(messageIDDomain(fromAddress.Address, fqdn))
 	if err != nil {
 		return nil, err
 	}
@@ -270,14 +320,25 @@ func formatFromHeader(from, name string) (string, error) {
 	return (&mail.Address{Name: name, Address: from}).String(), nil
 }
 
-func newMessageID(from string) (string, error) {
+func messageIDDomain(from string, fqdn []string) string {
+	if len(fqdn) > 0 && strings.TrimSpace(fqdn[0]) != "" {
+		return fqdn[0]
+	}
 	address, err := mail.ParseAddress(from)
 	if err != nil {
-		return "", fmt.Errorf("email: invalid message sender")
+		return ""
 	}
-	_, domain, ok := strings.Cut(address.Address, "@")
-	if !ok || domain == "" || strings.ContainsAny(domain, "<> \t\r\n") {
-		return "", fmt.Errorf("email: sender must have a valid domain for Message-ID")
+	_, domain, _ := strings.Cut(address.Address, "@")
+	return domain
+}
+
+func newMessageID(domain string) (string, error) {
+	if domain == "" || strings.ContainsAny(domain, "<> \t\r\n/@") {
+		return "", fmt.Errorf("email: application FQDN must be valid for Message-ID")
+	}
+	address, err := mail.ParseAddress("ipgaze@" + domain)
+	if err != nil || address.Address != "ipgaze@"+domain {
+		return "", fmt.Errorf("email: application FQDN must be valid for Message-ID")
 	}
 	var randomID [16]byte
 	if _, err := rand.Read(randomID[:]); err != nil {
@@ -360,23 +421,26 @@ func sendWithTLSMode(cfg SMTPConfig, to []string, body []byte) error {
 		return fmt.Errorf("email: close data: %w", err)
 	}
 
-	return client.Quit()
+	if err := client.Quit(); err != nil {
+		return fmt.Errorf("email: quit: %w", err)
+	}
+	return nil
 }
 
 // buildMultipartBody constructs a multipart/alternative MIME message with plain text and HTML parts.
-func buildMultipartBody(subject, plainText, from string, to []string) ([]byte, error) {
-	return buildMultipartBodyWithAttachments(subject, plainText, from, to, nil, "")
+func buildMultipartBody(subject, plainText, from string, to []string, fqdn ...string) ([]byte, error) {
+	return buildMultipartBodyWithAttachments(subject, plainText, from, to, nil, "", fqdn...)
 }
 
-func buildMultipartBodyWithAttachments(subject, plainText, from string, to []string, attachments []Attachment, replyTo string) ([]byte, error) {
+func buildMultipartBodyWithAttachments(subject, plainText, from string, to []string, attachments []Attachment, replyTo string, fqdn ...string) ([]byte, error) {
 	if err := validateMessageHeaders(subject, plainText, from, to, replyTo); err != nil {
 		return nil, err
 	}
 	if len(attachments) > 0 {
-		return buildMultipartMixedBody(subject, plainText, from, to, attachments, replyTo)
+		return buildMultipartMixedBody(subject, plainText, from, to, attachments, replyTo, fqdn...)
 	}
 	fromAddress, _ := mail.ParseAddress(from)
-	messageID, err := newMessageID(fromAddress.Address)
+	messageID, err := newMessageID(messageIDDomain(fromAddress.Address, fqdn))
 	if err != nil {
 		return nil, err
 	}
@@ -439,12 +503,12 @@ func buildMultipartBodyWithAttachments(subject, plainText, from string, to []str
 	return foldMessageHeaders(buf.Bytes())
 }
 
-func buildMultipartMixedBody(subject, plainText, from string, to []string, attachments []Attachment, replyTo string) ([]byte, error) {
+func buildMultipartMixedBody(subject, plainText, from string, to []string, attachments []Attachment, replyTo string, fqdn ...string) ([]byte, error) {
 	if err := validateMessageHeaders(subject, plainText, from, to, replyTo); err != nil {
 		return nil, err
 	}
 	fromAddress, _ := mail.ParseAddress(from)
-	messageID, err := newMessageID(fromAddress.Address)
+	messageID, err := newMessageID(messageIDDomain(fromAddress.Address, fqdn))
 	if err != nil {
 		return nil, err
 	}

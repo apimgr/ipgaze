@@ -144,6 +144,7 @@ type APIClient struct {
 	userAgent  string
 	lang       string
 	httpClient *http.Client
+	retry      retryPolicy
 	cacheMu    sync.RWMutex
 	cache      *responseCache
 }
@@ -152,11 +153,11 @@ type APIClient struct {
 // identity values override the default user agent and set the output language.
 func NewAPIClient(baseURL, token string, identity ...string) *APIClient {
 	userAgent := commonversion.GetUserAgent()
-	lang := ""
+	lang := "en"
 	if len(identity) > 0 {
 		userAgent = identity[0]
 	}
-	if len(identity) > 1 {
+	if len(identity) > 1 && strings.TrimSpace(identity[1]) != "" {
 		lang = identity[1]
 	}
 	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
@@ -171,6 +172,7 @@ func NewAPIClient(baseURL, token string, identity ...string) *APIClient {
 		httpClient: &http.Client{
 			Timeout: defaultTimeout,
 		},
+		retry: retryPolicy{attempts: defaultRetryAttempts, delay: defaultRetryDelay},
 	}
 }
 
@@ -429,7 +431,7 @@ func (c *APIClient) DownloadBinary(ctx context.Context, filename, dst string) (w
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.doWithRetry(ctx, req, true)
 	if err != nil {
 		return 0, &ConnectionError{URL: url, Err: err}
 	}
@@ -465,8 +467,12 @@ func (c *APIClient) DownloadBinary(ctx context.Context, filename, dst string) (w
 // doAPIRequest performs an HTTP GET request and returns the response body.
 func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body []byte, retErr error) {
 	requestURL := c.baseURL + path
+	var stale *cachedResponse
 	if cached, ok := c.cachedResponse(requestURL, accept); ok {
-		return cached, nil
+		if !cached.MustRevalidate && cached.ExpiresAt.After(time.Now()) {
+			return cached.Body, nil
+		}
+		stale = &cached
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
@@ -482,7 +488,14 @@ func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	resp, err := c.httpClient.Do(req)
+	if stale != nil {
+		if stale.ETag != "" {
+			req.Header.Set("If-None-Match", stale.ETag)
+		} else if stale.LastModified != "" {
+			req.Header.Set("If-Modified-Since", stale.LastModified)
+		}
+	}
+	resp, err := c.doWithRetry(ctx, req, true)
 	if err != nil {
 		return nil, &ConnectionError{URL: requestURL, Err: err}
 	}
@@ -491,17 +504,58 @@ func (c *APIClient) doAPIRequest(ctx context.Context, path, accept string) (body
 			retErr = errors.Join(retErr, fmt.Errorf("close API response: %w", err))
 		}
 	}()
+	if resp.StatusCode == http.StatusNotModified {
+		if stale == nil {
+			return nil, &APIError{StatusCode: resp.StatusCode, URL: requestURL, Body: "unexpected not-modified response"}
+		}
+		cache := c.cacheForRequest()
+		if cache == nil {
+			return nil, &APIError{StatusCode: resp.StatusCode, URL: requestURL, Body: "cache disabled during revalidation"}
+		}
+		now := time.Now()
+		expiresAt, noStore, mustRevalidate, hasFreshness := cacheFreshness(resp.Header, now, cache.ttl)
+		if noStore {
+			c.removeCachedResponse(requestURL, accept)
+			return stale.Body, nil
+		}
+		if hasFreshness {
+			stale.ExpiresAt = expiresAt
+			stale.MustRevalidate = mustRevalidate
+		}
+		if value := resp.Header.Get("ETag"); value != "" {
+			stale.ETag = value
+		}
+		if value := resp.Header.Get("Last-Modified"); value != "" {
+			stale.LastModified = value
+		}
+		c.storeResponse(requestURL, accept, *stale)
+		return stale.Body, nil
+	}
 	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, &APIError{
 			StatusCode: resp.StatusCode,
 			URL:        requestURL,
 			Body:       strings.TrimSpace(string(body)),
 		}
 	}
-	c.storeResponse(requestURL, accept, body)
+	cache := c.cacheForRequest()
+	if cache != nil {
+		expiresAt, noStore, mustRevalidate, _ := cacheFreshness(resp.Header, time.Now(), cache.ttl)
+		if noStore {
+			c.removeCachedResponse(requestURL, accept)
+		} else if resp.StatusCode == http.StatusOK {
+			c.storeResponse(requestURL, accept, cachedResponse{
+				ExpiresAt:      expiresAt,
+				MustRevalidate: mustRevalidate,
+				Body:           body,
+				ETag:           resp.Header.Get("ETag"),
+				LastModified:   resp.Header.Get("Last-Modified"),
+			})
+		}
+	}
 	return body, nil
 }

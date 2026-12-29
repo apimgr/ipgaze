@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/apimgr/ipgaze/src/common/privacysignal"
 )
@@ -22,7 +23,7 @@ func LanguageMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lang := DetectLocale(r)
 		if r.Method != http.MethodHead && hasPreferencesConsent(r) {
-			if queryLang := r.URL.Query().Get("lang"); IsEnabled(queryLang) {
+			if queryLang := strings.TrimSpace(r.URL.Query().Get("lang")); IsEnabled(queryLang) {
 				SetLangCookie(w, r, queryLang)
 			}
 		}

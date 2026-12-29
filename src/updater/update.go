@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -66,14 +67,29 @@ func HealthStatus() string {
 // because it only ever fetches a small JSON payload.
 const apiRequestTimeout = 30 * time.Second
 
+var strictReleaseSemVer = regexp.MustCompile(`^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+var strictBetaSemVer = regexp.MustCompile(`^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta$`)
+
 // binaryDownloadTimeout bounds the release binary/checksum download. It is
 // longer than apiRequestTimeout since it transfers the actual binary, but an
 // explicit ceiling still guards against a hung connection blocking the
 // updater forever — the caller's ctx remains the primary cancellation path.
 const binaryDownloadTimeout = 10 * time.Minute
 
+func updateCacheDir(configured []string) string {
+	if len(configured) > 0 && strings.TrimSpace(configured[0]) != "" {
+		return configured[0]
+	}
+	return paths.GetDirectories().Cache
+}
+
 const installedUpdateFilename = "update_installed.json"
 const updateAttemptEnv = "IPGAZE_UPDATE_ATTEMPT"
+const updateCacheTempPrefix = "ipgaze-update-"
+
+func updateCacheTempPath(dir, name string) string {
+	return filepath.Join(dir, updateCacheTempPrefix+name)
+}
 
 type pendingUpdate struct {
 	PreviousVersion  string `json:"previous_version"`
@@ -136,25 +152,7 @@ func CheckForUpdate(ctx context.Context, currentVersion, branch string, buildEpo
 	}
 	sourcehealth.Clear("updater_github_releases")
 
-	for i := range releases {
-		r := &releases[i]
-		if !matchesBranch(*r, branch) {
-			continue
-		}
-		// Rolling tag: the tag name never changes, so a newer nightly exists
-		// only when the release was published after this binary was built
-		if r.TagName == "devel" {
-			if publishedAfter(r, buildEpoch) {
-				return r, nil
-			}
-			continue
-		}
-		if r.TagName == currentVersion || strings.TrimPrefix(r.TagName, "v") == currentVersion {
-			return nil, nil
-		}
-		return r, nil
-	}
-	return nil, nil
+	return selectUpdateRelease(releases, currentVersion, branch, buildEpoch, 0)
 }
 
 // CheckForScheduledUpdate selects the newest eligible release newer than the
@@ -190,31 +188,210 @@ func CheckForScheduledUpdate(ctx context.Context, currentVersion, branch string,
 		return nil, err
 	}
 	sourcehealth.Clear("updater_github_releases")
-	for i := range releases {
-		release := &releases[i]
-		if !matchesBranch(*release, branch) {
+	return selectUpdateRelease(releases, currentVersion, branch, buildEpoch, deferDays)
+}
+
+func selectUpdateRelease(releases []Release, currentVersion, branch string, buildEpoch int64, deferDays int) (*Release, error) {
+	if canonical, ok := updatechannel.Normalize(branch); ok {
+		branch = canonical
+	} else {
+		branch = "stable"
+	}
+	candidates := make([]Release, 0, len(releases))
+	for _, release := range releases {
+		kind := releaseVersionKind(release.TagName)
+		if !matchesBranch(release, branch) || kind == "" {
 			continue
 		}
-		if release.TagName == "devel" {
-			if publishedAfter(release, buildEpoch) {
-				return release, nil
+		if branch != "stable" {
+			if _, ok := releasePublishedAt(release); !ok {
+				continue
 			}
+		}
+		if branch != "devel" && deferDays > 0 && !IsEligible(release, deferDays) {
 			continue
 		}
-		if release.TagName == currentVersion || strings.TrimPrefix(release.TagName, "v") == currentVersion {
-			return nil, nil
-		}
-		if IsEligible(*release, deferDays) {
-			return release, nil
+		candidates = append(candidates, release)
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	var candidate *Release
+	switch branch {
+	case "stable":
+		candidate = newestStableRelease(candidates)
+	case "beta":
+		candidate = newestBetaChannelRelease(candidates)
+	case "devel":
+		candidate = newestPublishedRelease(candidates)
+	}
+	if candidate == nil || !releaseIsNewer(*candidate, currentVersion, releases, buildEpoch) {
+		return nil, nil
+	}
+	return candidate, nil
+}
+
+func releaseVersionKind(tag string) string {
+	normalized := strings.TrimPrefix(strings.TrimPrefix(tag, "v"), "V")
+	if normalized == "devel" {
+		return "devel"
+	}
+	if strictReleaseSemVer.MatchString(tag) {
+		return "stable"
+	}
+	if strictBetaSemVer.MatchString(tag) {
+		return "beta-semver"
+	}
+	if strings.HasSuffix(normalized, "-beta") {
+		stamp := strings.TrimSuffix(normalized, "-beta")
+		if len(stamp) == 14 {
+			if _, err := time.Parse("20060102150405", stamp); err == nil {
+				return "beta-timestamp"
+			}
 		}
 	}
-	return nil, nil
+	return ""
+}
+
+func newestStableRelease(releases []Release) *Release {
+	var newest *Release
+	for i := range releases {
+		if releaseVersionKind(releases[i].TagName) != "stable" {
+			continue
+		}
+		if newest == nil || commonversion.IsOlder(stripVersionPrefix(newest.TagName), stripVersionPrefix(releases[i].TagName)) {
+			newest = &releases[i]
+		}
+	}
+	return newest
+}
+
+func newestBetaChannelRelease(releases []Release) *Release {
+	stable := newestStableRelease(releases)
+	var beta *Release
+	for i := range releases {
+		kind := releaseVersionKind(releases[i].TagName)
+		if kind != "beta-semver" && kind != "beta-timestamp" {
+			continue
+		}
+		if beta == nil || betaReleaseOlder(*beta, releases[i]) {
+			beta = &releases[i]
+		}
+	}
+	if stable == nil {
+		return beta
+	}
+	if beta == nil {
+		return stable
+	}
+	stableAt, stableOK := releasePublishedAt(*stable)
+	betaAt, betaOK := releasePublishedAt(*beta)
+	if !stableOK || !betaOK || !betaAt.After(stableAt) {
+		return stable
+	}
+	return beta
+}
+
+func betaReleaseOlder(a, b Release) bool {
+	kindA, kindB := releaseVersionKind(a.TagName), releaseVersionKind(b.TagName)
+	if kindA != kindB {
+		atA, okA := releasePublishedAt(a)
+		atB, okB := releasePublishedAt(b)
+		return okB && (!okA || atB.After(atA))
+	}
+	versionA, versionB := stripVersionPrefix(a.TagName), stripVersionPrefix(b.TagName)
+	if kindA == "beta-timestamp" {
+		return strings.TrimSuffix(versionA, "-beta") < strings.TrimSuffix(versionB, "-beta")
+	}
+	return commonversion.IsOlder(strings.TrimSuffix(versionA, "-beta"), strings.TrimSuffix(versionB, "-beta"))
+}
+
+func newestPublishedRelease(releases []Release) *Release {
+	var newest *Release
+	for i := range releases {
+		publishedAt, ok := releasePublishedAt(releases[i])
+		if !ok {
+			continue
+		}
+		if newest == nil {
+			newest = &releases[i]
+			continue
+		}
+		currentAt, currentOK := releasePublishedAt(*newest)
+		if !currentOK || publishedAt.After(currentAt) {
+			newest = &releases[i]
+		}
+	}
+	return newest
+}
+
+func releaseIsNewer(candidate Release, currentVersion string, releases []Release, buildEpoch int64) bool {
+	candidateTag := stripVersionPrefix(candidate.TagName)
+	currentTag := stripVersionPrefix(currentVersion)
+	candidateKind, currentKind := releaseVersionKind(candidate.TagName), releaseVersionKind(currentVersion)
+	if candidateKind == "devel" {
+		baseTime, ok := time.Time{}, false
+		if currentKind != "devel" {
+			baseTime, ok = currentReleasePublishedAt(currentVersion, releases)
+		}
+		if !ok && buildEpoch > 0 {
+			baseTime = time.Unix(buildEpoch, 0).UTC()
+			ok = true
+		}
+		candidateAt, candidateOK := releasePublishedAt(candidate)
+		return ok && candidateOK && candidateAt.After(baseTime.Add(time.Hour))
+	}
+	if candidateTag == currentTag {
+		return false
+	}
+	if candidateKind == currentKind {
+		switch candidateKind {
+		case "stable":
+			return commonversion.IsOlder(currentTag, candidateTag)
+		case "beta-semver":
+			return commonversion.IsOlder(strings.TrimSuffix(currentTag, "-beta"), strings.TrimSuffix(candidateTag, "-beta"))
+		case "beta-timestamp":
+			return strings.TrimSuffix(currentTag, "-beta") < strings.TrimSuffix(candidateTag, "-beta")
+		}
+	}
+	baseTime, ok := currentReleasePublishedAt(currentVersion, releases)
+	if !ok && buildEpoch > 0 {
+		baseTime = time.Unix(buildEpoch, 0).UTC()
+		ok = true
+	}
+	candidateAt, candidateOK := releasePublishedAt(candidate)
+	return ok && candidateOK && candidateAt.After(baseTime)
+}
+
+func currentReleasePublishedAt(currentVersion string, releases []Release) (time.Time, bool) {
+	want := stripVersionPrefix(currentVersion)
+	for _, release := range releases {
+		if stripVersionPrefix(release.TagName) == want {
+			return releasePublishedAt(release)
+		}
+	}
+	if releaseVersionKind(currentVersion) == "beta-timestamp" {
+		stamp := strings.TrimSuffix(want, "-beta")
+		published, err := time.Parse("20060102150405", stamp)
+		return published.UTC(), err == nil
+	}
+	return time.Time{}, false
+}
+
+func releasePublishedAt(release Release) (time.Time, bool) {
+	published, err := time.Parse(time.RFC3339, release.PublishedAt)
+	return published, err == nil
+}
+
+func stripVersionPrefix(version string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(version, "v"), "V")
 }
 
 // DoUpdate downloads and verifies the release, then records readiness state
 // before atomically replacing the installed executable. The caller restarts it.
-func DoUpdate(ctx context.Context, release *Release, dataDir, currentVersion string) (retErr error) {
-	return doUpdate(ctx, release, dataDir, currentVersion, nil)
+func DoUpdate(ctx context.Context, release *Release, dataDir, currentVersion string, cacheDirs ...string) (retErr error) {
+	return doUpdate(ctx, release, dataDir, currentVersion, nil, cacheDirs...)
 }
 
 // DoUpdateWithService stops, replaces, restarts, and supervises a service
@@ -225,14 +402,14 @@ func DoUpdateWithService(ctx context.Context, release *Release, dataDir, current
 
 // DoUpdateWithServiceReporting is the Windows service updater with a callback
 // for recording rollback audit events after the restored service starts.
-func DoUpdateWithServiceReporting(ctx context.Context, release *Release, dataDir, currentVersion string, stopService, startService func() error, reportRollback func(UpdateRollback) error) error {
+func DoUpdateWithServiceReporting(ctx context.Context, release *Release, dataDir, currentVersion string, stopService, startService func() error, reportRollback func(UpdateRollback) error, cacheDirs ...string) error {
 	if runtime.GOOS != "windows" {
 		return errors.New("service-managed manual update workflow is only available on Windows")
 	}
 	if stopService == nil || startService == nil {
 		return errors.New("service update requires stop and start operations")
 	}
-	return doUpdate(ctx, release, dataDir, currentVersion, &manualUpdateService{stop: stopService, start: startService, reportRollback: reportRollback})
+	return doUpdate(ctx, release, dataDir, currentVersion, &manualUpdateService{stop: stopService, start: startService, reportRollback: reportRollback}, cacheDirs...)
 }
 
 type manualUpdateService struct {
@@ -241,7 +418,7 @@ type manualUpdateService struct {
 	reportRollback func(UpdateRollback) error
 }
 
-func doUpdate(ctx context.Context, release *Release, dataDir, currentVersion string, service *manualUpdateService) (retErr error) {
+func doUpdate(ctx context.Context, release *Release, dataDir, currentVersion string, service *manualUpdateService, cacheDirs ...string) (retErr error) {
 	currentPath, err := executablePath()
 	if err != nil {
 		return fmt.Errorf("cannot resolve executable path: %w", err)
@@ -273,7 +450,7 @@ func doUpdate(ctx context.Context, release *Release, dataDir, currentVersion str
 	}
 
 	// Download new binary to temp file while simultaneously hashing.
-	tmpDir, err := paths.CreateProjectTempDir()
+	tmpDir, err := paths.CreateCacheTempDir(updateCacheDir(cacheDirs))
 	if err != nil {
 		return fmt.Errorf("cannot create update temp directory: %w", err)
 	}
@@ -378,7 +555,7 @@ func closeFileWithContext(file *os.File, operation string) error {
 
 // StageUpdate downloads a verified release into dataDir/update for the root
 // startup phase to install. The running executable is never modified here.
-func StageUpdate(ctx context.Context, release *Release, dataDir string) (string, error) {
+func StageUpdate(ctx context.Context, release *Release, dataDir string, cacheDirs ...string) (string, error) {
 	currentPath, err := executablePath()
 	if err != nil {
 		return "", err
@@ -408,12 +585,12 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string) (string,
 	if err != nil {
 		return "", fmt.Errorf("failed to fetch checksum: %w", err)
 	}
-	tmpDir, err := paths.CreateProjectTempDir()
+	tmpDir, err := paths.CreateCacheTempDir(updateCacheDir(cacheDirs))
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
-	tmpBinary := filepath.Join(tmpDir, "ipgaze.new")
+	tmpBinary := updateCacheTempPath(tmpDir, "new")
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return "", err
@@ -536,27 +713,25 @@ func ApplyStagedUpdateWithAutoInstall(dataDir, currentVersion string, currentBui
 	}
 	replacementDir, err := createProtectedReplacementDir(currentPath)
 	if err != nil {
-		_ = clearPendingUpdate(currentPath, stagedVersion)
-		return false, errors.Join(err, removeStagedFiles(updateDir))
+		return false, errors.Join(err, clearPendingUpdate(currentPath, stagedVersion), removeStagedFiles(updateDir))
 	}
-	defer func() { _ = os.RemoveAll(replacementDir) }()
+	defer func() {
+		if err := os.RemoveAll(replacementDir); err != nil {
+			fmt.Fprintf(os.Stderr, "Updater: failed to remove temporary replacement directory: %v\n", err)
+		}
+	}()
 	verifiedBinary, err := copyTrustedStagedBinary(dataDir, stagedVersion, currentVersion, currentBuildEpoch, replacementDir, activeBranch)
 	if err != nil {
-		_ = clearPendingUpdate(currentPath, stagedVersion)
-		return false, errors.Join(err, removeStagedFiles(updateDir))
+		return false, errors.Join(err, clearPendingUpdate(currentPath, stagedVersion), removeStagedFiles(updateDir))
 	}
 	if err := removeStagedFiles(updateDir); err != nil {
-		_ = clearPendingUpdate(currentPath, stagedVersion)
-		return false, err
+		return false, errors.Join(err, clearPendingUpdate(currentPath, stagedVersion))
 	}
 	if err := os.Setenv(updateAttemptEnv, stagedVersion); err != nil {
-		_ = clearPendingUpdate(currentPath, stagedVersion)
-		return false, fmt.Errorf("set update attempt marker: %w", err)
+		return false, errors.Join(fmt.Errorf("set update attempt marker: %w", err), clearPendingUpdate(currentPath, stagedVersion))
 	}
 	if err := replaceBinary(currentPath, verifiedBinary); err != nil {
-		_ = clearPendingUpdate(currentPath, stagedVersion)
-		_ = os.Unsetenv(updateAttemptEnv)
-		return false, err
+		return false, errors.Join(err, clearPendingUpdate(currentPath, stagedVersion), os.Unsetenv(updateAttemptEnv))
 	}
 	return true, restartSelf()
 }
@@ -1681,21 +1856,6 @@ func IsEligible(r Release, deferDays int) bool {
 		return false
 	}
 	return time.Since(published) >= time.Duration(deferDays)*24*time.Hour
-}
-
-// publishedAfter reports whether a release was published after the given build
-// epoch (Unix seconds, UTC). A zero or unparseable epoch, or a release with no
-// published_at, is treated as "not newer" so an unstamped binary never
-// re-downloads the same rolling nightly on every check.
-func publishedAfter(r *Release, buildEpoch int64) bool {
-	if buildEpoch <= 0 || r.PublishedAt == "" {
-		return false
-	}
-	published, err := time.Parse(time.RFC3339, r.PublishedAt)
-	if err != nil {
-		return false
-	}
-	return published.Unix() > buildEpoch
 }
 
 // matchesBranch reports whether a release belongs to the requested update channel.

@@ -286,6 +286,7 @@ This software includes the following third-party libraries:
 | github.com/alibabacloud-go/tea | v1.5.3 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
 | github.com/alibabacloud-go/tea-utils/v2 | v2.0.9 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
 | github.com/aliyun/credentials-go | v1.4.7 | Apache-2.0 | Copyright (c) 2009-present, Alibaba Cloud All rights reserved. |
+| github.com/andybalholm/brotli | v1.3.0 | MIT | Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors. |
 | github.com/antlr4-go/antlr/v4 | v4.13.0 | BSD-3-Clause | Copyright (c) 2012-2023 The ANTLR Project. All rights reserved. |
 | github.com/aws/aws-sdk-go-v2 | v1.47.5 | Apache-2.0 / BSD-3-Clause | Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.; Copyright 2014-2015 Stripe, Inc.; Copyright (c) 2009 The Go Authors. All rights reserved. |
 | github.com/aws/aws-sdk-go-v2/config | v1.33.12 | Apache-2.0 | No separate copyright notice in upstream license/source files |

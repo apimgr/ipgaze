@@ -20,7 +20,7 @@ token records; operator settings do not live in the database.
 |-------------------|------|
 | Linux root | `/etc/apimgr/ipgaze/server.yml` |
 | BSD root | `/usr/local/etc/apimgr/ipgaze/server.yml` |
-| Linux/BSD regular user | `~/.config/apimgr/ipgaze/server.yml` (XDG `$XDG_CONFIG_HOME` honored) |
+| Linux/BSD regular user | `~/.config/apimgr/ipgaze/server.yml` |
 | macOS root | `/Library/Application Support/apimgr/ipgaze/server.yml` |
 | macOS regular user | `~/Library/Application Support/apimgr/ipgaze/server.yml` |
 | Windows service | `%ProgramData%\apimgr\ipgaze\config\server.yml` |
@@ -190,9 +190,12 @@ Configure placement and durations under `notify.webui`:
 ```yaml
 notify:
   webui:
-    position: top-right # top-right, top-left, bottom-right, bottom-left
-    duration: 3 # success and information; 0 disables auto-dismiss
-    warning_duration: 5 # warnings; 0 disables auto-dismiss
+    # top-right, top-left, bottom-right, bottom-left
+    position: top-right
+    # Success and information; 0 disables auto-dismiss
+    duration: 3
+    # Warnings; 0 disables auto-dismiss
+    warning_duration: 5
 ```
 
 ## Search Crawling and Sitemap
@@ -445,14 +448,20 @@ back to a direct connection.
 
 ```yaml
 tor:
-  binary: ""          # Empty means auto-detect
-  expose: false        # Publish the onion address in /api/autodiscover
-  use_network: false  # Route supported server-originated HTTP requests via Tor
-  startup_timeout: 60  # Control-port file wait, 10-300 seconds
-  contact_email: ""   # Optional address shown only in Tor responses
+  # Empty means auto-detect
+  binary: ""
+  # Publish the onion address in /api/autodiscover
+  expose: false
+  # Route supported server-originated HTTP requests via Tor
+  use_network: false
+  # Control-port file wait, 10-300 seconds
+  startup_timeout: 60
+  # Optional address shown only in Tor responses
+  contact_email: ""
 
 update:
-  cli_min_version: "" # Empty means no minimum CLI version is enforced
+  # Empty means no minimum CLI version is enforced
+  cli_min_version: ""
 ```
 
 The Tor contact address is `tor.contact_email`. If it is empty, Tor
@@ -561,16 +570,20 @@ Set `i2p.expose: true` to publish the active `.b32.i2p` address in
 ```yaml
 i2p:
   enabled: false
-  expose: false               # Publish the .b32.i2p address in autodiscover
-  binary: ""                   # Empty means auto-detect i2pd
-  sam_address: ""                # Set an address to opt in to an external SAMv3 bridge
+  # Publish the .b32.i2p address in autodiscover
+  expose: false
+  # Empty means auto-detect i2pd
+  binary: ""
+  # Set an address to opt in to an external SAMv3 bridge
+  sam_address: ""
   virtual_port: 80
   inbound_length: 3
   outbound_length: 3
   inbound_quantity: 5
   outbound_quantity: 5
   signature_type: 7
-  bootstrap_timeout: 300         # Seconds; 5 minutes
+  # Seconds; 5 minutes
+  bootstrap_timeout: 300
 ```
 
 The I2P data directory and keys are stored under
@@ -887,7 +900,8 @@ page:
   contact:
     enabled: true
     success_message: "Thank you for your message. We'll respond soon."
-    captcha: simple # simple, recaptcha, or hcaptcha
+    # simple, recaptcha, or hcaptcha
+    captcha: simple
     captcha_site_key: ""
     captcha_secret_key: ""
     antispam:
@@ -934,7 +948,8 @@ page:
 
 web:
   security:
-    policy: "" # Optional public disclosure policy in Markdown
+    # Optional public disclosure policy in Markdown
+    policy: ""
 
 ```
 
@@ -1749,8 +1764,8 @@ suffix selected by `privacy.data.sold`.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `branding.title` | `"{project_name}"` | Display name (e.g., "Jokes API") |
-| `branding.tagline` | `""` | Short slogan: one string, or a map of language tag to string |
-| `branding.description` | `""` | Longer description for SEO/about |
+| `branding.tagline` | `""` | Short slogan: one string for all languages, or a language-tag map resolved by request language, `i18n.default_language`, `en`, then the first available entry |
+| `branding.description` | `""` | Longer description for page metadata, health, manifest, and `llms.txt`; one string for all languages or the same request-localized map format as `branding.tagline` |
 | `branding.favicon` | `""` | https URL, data |
 | `branding.logo` | `""` | https URL, data |
 | `branding.content.{name}.format` | `md` | `md` (default), `html` or `txt`; header and footer are HTML only |

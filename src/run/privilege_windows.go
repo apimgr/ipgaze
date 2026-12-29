@@ -3,9 +3,11 @@
 package run
 
 import (
+	"errors"
 	"os"
 	"strings"
 
+	"github.com/apimgr/ipgaze/src/common/display"
 	"golang.org/x/sys/windows"
 )
 
@@ -34,7 +36,11 @@ func canEscalate() bool {
 	if isElevated() {
 		return true
 	}
-	return isInAdminGroup()
+	return isInAdminGroup() && windowsUACAvailable(display.DetectDisplayEnv())
+}
+
+func windowsUACAvailable(env display.DisplayEnv) bool {
+	return env.HasDisplay && !env.IsSSH && !env.IsMosh
 }
 
 // isInAdminGroup checks if the current user is a member of the Administrators group.
@@ -67,9 +73,18 @@ func isInAdminGroup() bool {
 
 // execElevated re-executes the current process with elevated privileges via UAC (Windows).
 func execElevated(args []string) error {
+	if !windowsUACAvailable(display.DetectDisplayEnv()) {
+		return errors.New("Windows UAC requires an interactive desktop")
+	}
 	verb := "runas"
-	exe, _ := os.Executable()
-	cwd, _ := os.Getwd()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
 	argStr := strings.Join(args[1:], " ")
 	return windows.ShellExecute(
 		0,

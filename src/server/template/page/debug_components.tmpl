@@ -19,11 +19,12 @@
 {{end}}
 
 {{define "gallery-components"}}
-<section class="section-card" aria-labelledby="{{.VariantID}}-buttons">
-  <h2 id="{{.VariantID}}-buttons">{{t .Lang "debug.components.buttons_heading"}}</h2>
+<section class="panel" aria-labelledby="{{.VariantID}}-buttons">
+  <header class="panel-header"><h2 id="{{.VariantID}}-buttons">{{t .Lang "debug.components.buttons_heading"}}</h2></header>
+  <div class="panel-body">
   <div class="cluster">
     <button class="btn" type="button">{{t .Lang "debug.components.default"}}</button>
-    <button class="btn" type="button" autofocus>{{t .Lang "debug.components.focus"}}</button>
+    <button class="btn" type="button">{{t .Lang "debug.components.focus"}}</button>
     <button class="btn" type="button" aria-pressed="true">{{t .Lang "debug.components.active"}}</button>
     <button class="btn btn-primary" type="button">{{t .Lang "debug.components.primary"}}</button>
     <button class="btn btn-secondary" type="button">{{t .Lang "debug.components.secondary"}}</button>
@@ -36,6 +37,7 @@
     <span id="{{.VariantID}}-disabled-help">{{t .Lang "debug.components.unavailable"}}</span>
     <button class="btn btn-primary" type="button" aria-busy="true" disabled><span class="spinner" aria-hidden="true"></span>{{t .Lang "debug.components.loading"}}</button>
     <button class="btn btn-primary btn--block" type="button">{{t .Lang "debug.components.block"}}</button>
+  </div>
   </div>
 </section>
 
@@ -130,20 +132,20 @@
 
 <section class="section-card" aria-labelledby="{{.VariantID}}-dialogs">
   <h2 id="{{.VariantID}}-dialogs">{{t .Lang "debug.components.dialogs_heading"}}</h2>
-  <button class="btn btn-secondary" type="button" popovertarget="{{.VariantID}}-popover">{{t .Lang "debug.components.open_popover"}}</button>
-  <div class="modal" id="{{.VariantID}}-popover" popover>
-    <h3>{{t .Lang "debug.components.popover"}}</h3>
-    <p>{{t .Lang "debug.components.popover_description"}}</p>
-    <button class="btn btn-secondary" type="button" popovertarget="{{.VariantID}}-popover" popovertargetaction="hide">{{t .Lang "common.close"}}</button>
-  </div>
+  <button class="btn btn-secondary" type="button" data-confirm-dialog="{{.VariantID}}-modal-example">{{t .Lang "debug.components.open_dialog"}}</button>
+  <dialog class="modal" id="{{.VariantID}}-modal-example" aria-labelledby="{{.VariantID}}-modal-example-title">
+    <h3 id="{{.VariantID}}-modal-example-title">{{t .Lang "debug.components.open_dialog"}}</h3>
+    <p>{{t .Lang "debug.components.dialog_description"}}</p>
+    <form method="dialog"><button class="btn btn-secondary" type="submit">{{t .Lang "common.close"}}</button></form>
+  </dialog>
 </section>
 
 <section class="section-card" aria-labelledby="{{.VariantID}}-search-form">
   <h2 id="{{.VariantID}}-search-form">{{t .Lang "common.search"}}</h2>
   <form class="search-form search-form--lead" role="search" aria-label="{{t .Lang "index.widget_check_ip_label"}}" method="get" action="{{path "/"}}">
     <div class="search-form-row">
-      <label class="visually-hidden" for="{{.VariantID}}-ip-query">{{t .Lang "index.widget_check_ip_label"}}</label>
-      <input class="input search-form-input" id="{{.VariantID}}-ip-query" name="ip" type="search" value="203.0.113.42" placeholder="{{t .Lang "index.widget_ip_placeholder"}}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <label class="visually-hidden" for="{{.VariantID}}-ip-query">{{t .Lang "index.widget_check_ip_label"}} ({{t .Lang "common.required"}})</label>
+      <input class="input search-form-input" id="{{.VariantID}}-ip-query" name="ip" type="search" value="203.0.113.42" placeholder="{{t .Lang "index.widget_ip_placeholder"}}" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-required="true">
       <button class="btn btn-primary" type="submit" data-loading-text="{{t .Lang "common.search"}}">{{t .Lang "common.search"}}</button>
     </div>
   </form>
@@ -207,7 +209,8 @@
   <span class="icon icon-lg" aria-hidden="true">●</span>
   <span class="icon icon-xl" aria-hidden="true">●</span>
 </section>
-<dialog class="modal" id="{{.VariantID}}-dialog" aria-labelledby="{{.VariantID}}-dialog-title" open>
+<button class="btn btn-secondary" type="button" data-confirm-dialog="{{.VariantID}}-dialog">{{t .Lang "debug.components.open_dialog"}}</button>
+<dialog class="modal" id="{{.VariantID}}-dialog" aria-labelledby="{{.VariantID}}-dialog-title">
   <div class="dialog-header"><h2 id="{{.VariantID}}-dialog-title">{{t .Lang "debug.components.open_dialog"}}</h2></div>
   <div class="dialog-body"><p>{{t .Lang "debug.components.dialog_description"}}</p></div>
   <div class="dialog-actions"><form method="dialog"><button class="btn btn-secondary" type="submit">{{t .Lang "common.close"}}</button></form></div>

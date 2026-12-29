@@ -464,6 +464,15 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	return s.writeWithTimeout(ctx, fn, s.transactionWriteTimeout())
 }
 
+// WriteWithTimeout runs one write transaction with an explicit deadline while
+// preserving the standard writer serialization and retry behavior.
+func (s *Store) WriteWithTimeout(ctx context.Context, timeout time.Duration, fn func(*sql.Tx) error) error {
+	if timeout <= 0 {
+		return errors.New("db: write timeout must be positive")
+	}
+	return s.writeWithTimeout(ctx, fn, timeout)
+}
+
 func (s *Store) writeBulk(ctx context.Context, fn func(*sql.Tx) error) error {
 	return s.writeWithTimeout(ctx, fn, s.bulkWriteTimeout())
 }
@@ -487,10 +496,7 @@ func (s *Store) bulkWriteTimeout() time.Duration {
 }
 
 func (s *Store) migrationWriteTimeout() time.Duration {
-	if s != nil && s.remoteDB {
-		return migrationTimeout
-	}
-	return writeTimeout
+	return migrationTimeout
 }
 
 func (s *Store) writeWithTimeout(ctx context.Context, fn func(*sql.Tx) error, timeout time.Duration) error {

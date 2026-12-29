@@ -60,7 +60,7 @@ func TestPersistCLIFlags_NoFlags_NoChange(t *testing.T) {
 
 func TestPersistCLIFlags_EmptyCurrent_FlagSaved(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
 	cfg := &setup.CLIConfig{}
 	persistCLIFlags(cfg, "https://example.com", "mytoken", paths.ConfigFile())
 	if cfg.Server.Primary != "https://example.com" {
@@ -73,7 +73,7 @@ func TestPersistCLIFlags_EmptyCurrent_FlagSaved(t *testing.T) {
 
 func TestPersistCLIFlags_ValidCurrent_NotOverwritten(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
 	cfg := &setup.CLIConfig{
 		Server: setup.ServerConfig{Primary: "https://existing.example.com"},
 		Auth:   setup.AuthConfig{Token: "existing-token"},
@@ -89,7 +89,7 @@ func TestPersistCLIFlags_ValidCurrent_NotOverwritten(t *testing.T) {
 
 func TestPersistCLIFlags_InvalidCurrent_FlagReplacesIt(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
 	cfg := &setup.CLIConfig{
 		Server: setup.ServerConfig{Primary: "not-a-url"},
 	}
@@ -101,7 +101,7 @@ func TestPersistCLIFlags_InvalidCurrent_FlagReplacesIt(t *testing.T) {
 
 func TestPersistCLIFlags_InvalidFlag_NotSaved(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
 	cfg := &setup.CLIConfig{}
 	persistCLIFlags(cfg, "not-a-valid-url", "", paths.ConfigFile())
 	if cfg.Server.Primary != "" {
@@ -111,7 +111,8 @@ func TestPersistCLIFlags_InvalidFlag_NotSaved(t *testing.T) {
 
 func TestPersistCLIFlags_WritesToExplicitConfigPath(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "work.yml")
+	t.Setenv("HOME", dir)
+	target := filepath.Join(paths.ConfigDir(), "work.yml")
 	cfg := &setup.CLIConfig{}
 	persistCLIFlags(cfg, "https://example.com", "", target)
 	if _, err := os.Stat(target); err != nil {
@@ -503,7 +504,8 @@ func TestPrintVersionWarnsOnlyWhenServerMajorDiffers(t *testing.T) {
 
 func TestResolveVersionServerURLDoesNotCreateFirstRunConfig(t *testing.T) {
 	configRoot := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", configRoot)
+	t.Setenv("HOME", configRoot)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "ignored-xdg"))
 	t.Setenv("IPGAZE_SERVER_PRIMARY", "")
 	t.Setenv("DOMAIN", "")
 	t.Setenv("PORT", "")
@@ -546,7 +548,7 @@ func captureClientVersionOutput(t *testing.T, run func()) string {
 
 func TestClientTranslationsExistForEveryLocale(t *testing.T) {
 	for _, locale := range i18n.SupportedLocales {
-		for _, key := range []string{"client.format_flag", "client.err_headless", "client.err_invalid_color", "client.warn_create_dirs", "client.warn_file_permissions", "client.warn_save_config", "client.shell_init_no_completion",
+		for _, key := range []string{"client.format_flag", "client.screen_reader_help", "client.err_headless", "client.err_invalid_color", "client.warn_create_dirs", "client.warn_file_permissions", "client.warn_save_config", "client.shell_init_no_completion",
 			"client.warn_version_major_mismatch", "client.prefix_ok", "client.prefix_error", "client.prefix_warning", "client.prefix_info",
 			"client.example_port_check", "client.err_port_usage", "client.err_invalid_port", "client.port_ip_label", "client.port_number_label", "client.port_status_label", "client.port_reachable", "client.port_unreachable"} {
 			if got := i18n.Translate(locale, key); got == key {
@@ -604,7 +606,7 @@ func TestClientHelpUsesCanonicalFormatFlag(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), "--format FORMAT") || !strings.Contains(string(contents), "port-check PORT") || strings.Contains(string(contents), "--output") {
+	if !strings.Contains(string(contents), "--format FORMAT") || !strings.Contains(string(contents), "port-check PORT") || !strings.Contains(string(contents), "Screen-reader access: use the CLI commands and options") || strings.Contains(string(contents), "--output") {
 		t.Fatalf("client help does not use the canonical --format flag:\n%s", contents)
 	}
 	if !strings.Contains(string(contents), "Exit Codes (0 success, 1 error, 2 usage):") ||
@@ -643,5 +645,38 @@ func TestValidClientColorMode(t *testing.T) {
 		if validClientColorMode(value) {
 			t.Errorf("validClientColorMode(%q) = true", value)
 		}
+	}
+}
+
+func TestInvalidOutputEmojiWarningIsLocalized(t *testing.T) {
+	for _, locale := range i18n.SupportedLocales {
+		message := i18n.Translate(locale, "client.warn_invalid_output_emoji")
+		if message == "client.warn_invalid_output_emoji" || strings.TrimSpace(message) == "" {
+			t.Errorf("locale %q has no invalid output emoji warning", locale)
+		}
+	}
+}
+
+func TestPrintVersionHeaderUsesRequestedLanguage(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := os.Stdout
+	os.Stdout = write
+	printVersionHeader("ipgaze-cli", "fr")
+	os.Stdout = previous
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
+	output, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := read.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(output), i18n.TranslateFormat("fr", "version.built", "build_date", BuildDate)) {
+		t.Fatalf("version header did not use French labels: %q", output)
 	}
 }

@@ -50,8 +50,8 @@ type Task struct {
 	Name        string
 	Schedule    string
 	Timezone    string
-	Fn          func() error
-	ManualFn    func() error
+	Fn          func(context.Context) error
+	ManualFn    func(context.Context) error
 	OnSuccess   func()
 	OnFailure   func(error)
 	Enabled     bool
@@ -199,30 +199,103 @@ func nextScheduled(schedule string, after time.Time, loc *time.Location) (time.T
 	dowWildcard := fields[4] == "*"
 	fields[3] = scheduleutil.NormalizeNames(fields[3], false)
 	fields[4] = scheduleutil.NormalizeNames(fields[4], true)
-	sets := make([]map[int]bool, 5)
+	sets := make([][]bool, 5)
 	for i, limits := range [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}} {
-		sets[i], _ = scheduleutil.ParseField(fields[i], limits[0], limits[1])
+		parsed, parseErr := scheduleutil.ParseField(fields[i], limits[0], limits[1])
+		if parseErr != nil {
+			return time.Time{}, parseErr
+		}
+		sets[i] = make([]bool, limits[1]+1)
+		for value := range parsed {
+			if value >= 0 && value < len(sets[i]) {
+				sets[i][value] = true
+			}
+		}
 	}
 	candidate := after.In(loc).Truncate(time.Minute).Add(time.Minute)
 	for i := 0; i < 366*5*24*60; i++ {
 		local := candidate.In(loc)
-		weekday := int(local.Weekday())
-		dayMatch := sets[2][local.Day()]
-		weekdayMatch := sets[4][weekday] || weekday == 0 && sets[4][7]
-		if domWildcard && dowWildcard {
-			dayMatch = true
-		} else if domWildcard {
-			dayMatch = weekdayMatch
-		} else if dowWildcard { /* keep day-of-month match */
-		} else {
-			dayMatch = dayMatch || weekdayMatch
-		}
-		if sets[0][local.Minute()] && sets[1][local.Hour()] && dayMatch && sets[3][int(local.Month())] {
+		if scheduleFieldsMatch(sets, local, domWildcard, dowWildcard) {
+			if repeatedLocalMinute(candidate, loc) {
+				candidate = candidate.Add(time.Minute)
+				continue
+			}
 			return candidate, nil
+		}
+		previousLocal := candidate.Add(-time.Minute).In(loc)
+		previousWall := wallMinute(previousLocal)
+		currentWall := wallMinute(local)
+		if gap := currentWall.Sub(previousWall); gap > time.Minute {
+			for skipped := previousWall.Add(time.Minute); skipped.Before(currentWall); skipped = skipped.Add(time.Minute) {
+				if scheduleFieldsMatch(sets, skipped, domWildcard, dowWildcard) {
+					return candidate, nil
+				}
+			}
 		}
 		candidate = candidate.Add(time.Minute)
 	}
 	return time.Time{}, fmt.Errorf("no occurrence found for schedule %q", schedule)
+}
+
+func scheduleFieldsMatch(sets [][]bool, local time.Time, domWildcard, dowWildcard bool) bool {
+	weekday := int(local.Weekday())
+	dayMatch := sets[2][local.Day()]
+	weekdayMatch := sets[4][weekday] || weekday == 0 && sets[4][7]
+	if domWildcard && dowWildcard {
+		dayMatch = true
+	} else if domWildcard {
+		dayMatch = weekdayMatch
+	} else if !dowWildcard {
+		dayMatch = dayMatch || weekdayMatch
+	}
+	return sets[0][local.Minute()] && sets[1][local.Hour()] && dayMatch && sets[3][int(local.Month())]
+}
+
+func wallMinute(value time.Time) time.Time {
+	return time.Date(value.Year(), value.Month(), value.Day(), value.Hour(), value.Minute(), 0, 0, time.UTC)
+}
+
+func repeatedLocalMinute(candidate time.Time, location *time.Location) bool {
+	wall := wallMinute(candidate.In(location))
+	for delta := time.Minute; delta <= 3*time.Hour; delta += time.Minute {
+		if wallMinute(candidate.Add(-delta).In(location)).Equal(wall) {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultTaskTimeout returns half the gap between the next two scheduled runs,
+// capped at one hour and floored at ten seconds in the local timezone.
+func DefaultTaskTimeout(schedule string) time.Duration {
+	return DefaultTaskTimeoutInLocation(schedule, time.Local)
+}
+
+// DefaultTaskTimeoutInLocation calculates the default deadline in the schedule timezone.
+func DefaultTaskTimeoutInLocation(schedule string, location *time.Location) time.Duration {
+	return defaultTaskTimeoutAt(schedule, location, time.Now())
+}
+
+func defaultTaskTimeoutAt(schedule string, location *time.Location, now time.Time) time.Duration {
+	if location == nil {
+		location = time.Local
+	}
+	first, err := nextScheduled(schedule, now, location)
+	if err != nil {
+		return time.Hour
+	}
+	second, err := nextScheduled(schedule, first, location)
+	if err != nil || !second.After(first) {
+		return time.Hour
+	}
+	timeout := second.Sub(first) / 2
+	if timeout > time.Hour {
+		return time.Hour
+	}
+	if timeout < 10*time.Second {
+		return 10 * time.Second
+	}
+	return timeout
 }
 
 // scheduleTask initializes the next run using the standard library.
@@ -540,10 +613,14 @@ func (s *Scheduler) refreshTaskControls() {
 		controls = append(controls, item)
 	}
 	rowsErr := rows.Err()
-	_ = rows.Close()
+	closeErr := rows.Close()
 	cancel()
 	if rowsErr != nil {
 		log.Printf("Scheduler: failed to finish reading persisted task controls: %v", rowsErr)
+		return
+	}
+	if closeErr != nil {
+		log.Printf("Scheduler: failed to close persisted task controls: %v", closeErr)
 		return
 	}
 	s.mu.Lock()
@@ -581,7 +658,11 @@ func (s *Scheduler) recoverInterruptedTasks() {
 		return
 	}
 	now := time.Now().Unix()
-	host, _ := os.Hostname()
+	host, err := os.Hostname()
+	if err != nil {
+		log.Printf("Scheduler: failed to determine hostname while recovering interrupted tasks: %v", err)
+		host = ""
+	}
 	for _, task := range s.tasks {
 		timeout := task.Timeout
 		if timeout <= 0 {
@@ -598,7 +679,13 @@ func (s *Scheduler) recoverInterruptedTasks() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err := db.QueryRowContext(ctx, `SELECT locked_by, locked_at, last_status FROM scheduler_tasks WHERE id = ?`, task.ID).Scan(&lockedBy, &lockedAt, &status)
 		cancel()
-		if err != nil || !status.Valid || status.String != string(TaskStatusRunning) {
+		if err != nil {
+			if err != sql.ErrNoRows {
+				log.Printf("Scheduler: failed to inspect interrupted task %s: %v", task.ID, err)
+			}
+			continue
+		}
+		if !status.Valid || status.String != string(TaskStatusRunning) {
 			continue
 		}
 		deadOwner := !lockedBy.Valid
@@ -859,12 +946,16 @@ func (s *Scheduler) runTask(task *Task) {
 		timeout = time.Hour
 	}
 	deadline := startTime.Add(timeout)
+	runCtx, cancelRun := context.WithDeadline(context.Background(), deadline)
+	defer cancelRun()
 	timedOut := false
 	var timedOutResult <-chan error
 	for attempt := 0; ; attempt++ {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			err = fmt.Errorf("task exceeded overall timeout %s", timeout)
+			err = fmt.Errorf("task exceeded its %s deadline", timeout)
+			timedOut = true
+			cancelRun()
 			break
 		}
 		result := make(chan error, 1)
@@ -877,16 +968,15 @@ func (s *Scheduler) runTask(task *Task) {
 				}
 				result <- attemptErr
 			}()
-			attemptErr = task.Fn()
+			attemptErr = task.Fn(runCtx)
 		}()
-		timer := time.NewTimer(remaining)
 		select {
 		case err = <-result:
-			timer.Stop()
-		case <-timer.C:
-			err = fmt.Errorf("task exceeded overall timeout %s", timeout)
+		case <-runCtx.Done():
+			err = fmt.Errorf("task exceeded its %s deadline", timeout)
 			timedOut = true
 			timedOutResult = result
+			cancelRun()
 		}
 		if timedOut {
 			break
@@ -897,10 +987,20 @@ func (s *Scheduler) runTask(task *Task) {
 		delay := retryDelay * time.Duration(1<<attempt)
 		log.Printf("WARN scheduler task retry: %s attempt %d/%d in %s: %v", task.ID, attempt+1, maxRetries, delay, err)
 		if delay >= time.Until(deadline) {
-			err = fmt.Errorf("task deadline exceeded before retry: %w", err)
 			break
 		}
-		time.Sleep(delay)
+		retryTimer := time.NewTimer(delay)
+		select {
+		case <-retryTimer.C:
+		case <-runCtx.Done():
+			retryTimer.Stop()
+			err = fmt.Errorf("task exceeded its %s deadline", timeout)
+			timedOut = true
+			cancelRun()
+		}
+		if timedOut {
+			break
+		}
 	}
 
 	duration := time.Since(startTime)
@@ -1113,7 +1213,9 @@ func (s *Scheduler) EnableTask(taskID string) error {
 	if s.database() != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		s.database().ExecContext(ctx, "UPDATE scheduler_tasks SET enabled = 1 WHERE id = ?", taskID) //nolint:errcheck
+		if _, err := s.database().ExecContext(ctx, "UPDATE scheduler_tasks SET enabled = 1 WHERE id = ?", taskID); err != nil {
+			log.Printf("Scheduler: failed to persist enabled task %s: %v", taskID, err)
+		}
 	}
 
 	return nil
@@ -1140,7 +1242,9 @@ func (s *Scheduler) DisableTask(taskID string) error {
 	if s.database() != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		s.database().ExecContext(ctx, "UPDATE scheduler_tasks SET enabled = 0 WHERE id = ?", taskID) //nolint:errcheck
+		if _, err := s.database().ExecContext(ctx, "UPDATE scheduler_tasks SET enabled = 0 WHERE id = ?", taskID); err != nil {
+			log.Printf("Scheduler: failed to persist disabled task %s: %v", taskID, err)
+		}
 	}
 
 	return nil

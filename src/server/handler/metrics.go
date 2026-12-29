@@ -2,7 +2,6 @@ package handler
 
 import (
 	"crypto/subtle"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -10,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/metrics"
@@ -64,13 +63,16 @@ func MetricsAuth(cfg config.MetricsConfig, token string, h http.Handler, onRejec
 				}
 				onRejected[0](r, rejected)
 			}
-			metrics.RecordAuthAttempt("metrics", "failure")
+			metrics.RecordAuthAttempt("metrics", "failed")
 			padMetricsAuth(start)
-			lang := i18n.DetectLocale(r)
 			// Metrics clients are scrapers, never browsers, so the rejection is
 			// the canonical AI.md PART 9 JSON envelope rather than http.Error's
 			// bare text/plain body.
-			WriteAPIError(w, http.StatusUnauthorized, "", i18n.T(i18n.WithLang(r.Context(), lang), "errors.unauthorized"))
+			code, key := "UNAUTHORIZED", "errors.unauthorized"
+			if strings.TrimSpace(auth) != "" {
+				code, key = "TOKEN_INVALID", "errors.token_invalid"
+			}
+			SendAPIResponseErrorForRequest(w, r, http.StatusUnauthorized, code, key, nil)
 			return
 		}
 		metrics.RecordAuthAttempt("metrics", "success")
@@ -192,8 +194,9 @@ func LokiDeliveryStatusHandler(status ...func() applog.LokiDeliveryStatus) http.
 			payload = status[0]()
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		// Write errors are unrecoverable once the header has been written.
-		json.NewEncoder(w).Encode(payload) //nolint:errcheck
+		if err := writeFormattedJSON(w, payload); err != nil {
+			slog.Debug("metrics Loki status response write failed", "error", err)
+		}
 	})
 }
 
@@ -203,9 +206,19 @@ func LokiDeliveryStatusHandler(status ...func() applog.LokiDeliveryStatus) http.
 func GrafanaDashboardHandler(appName string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		// Write errors are unrecoverable once the header has been written.
-		json.NewEncoder(w).Encode(grafanaDashboard(appName)) //nolint:errcheck
+		if err := writeFormattedJSON(w, grafanaDashboard(appName)); err != nil {
+			slog.Debug("metrics Grafana dashboard response write failed", "error", err)
+		}
 	})
+}
+
+func writeFormattedJSON(w http.ResponseWriter, value any) error {
+	data, err := publicjson.Marshal(value, false)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(data)
+	return err
 }
 
 // grafanaDatasource points a panel at the dashboard's datasource variable.
@@ -298,19 +311,50 @@ type grafanaPanelSpec struct {
 // PART 20: HTTP, database, cache, scheduler, system, and business.
 func grafanaPanelSpecs(prefix string) []grafanaPanelSpec {
 	return []grafanaPanelSpec{
+		{"Application Info", "stat", prefix + "_app_info", "{{version}}", "short"},
+		{"Application Start", "stat", prefix + "_app_start_timestamp", "start", "dateTimeAsIso"},
 		{"HTTP Request Rate", "timeseries", "sum(rate(" + prefix + "_http_requests_total[5m])) by (status)", "{{status}}", "reqps"},
 		{"HTTP Request Duration (p95)", "timeseries", "histogram_quantile(0.95, sum(rate(" + prefix + "_http_request_duration_seconds_bucket[5m])) by (le, path))", "{{path}}", "s"},
 		{"HTTP Request Size", "timeseries", "sum(rate(" + prefix + "_http_request_size_bytes_sum[5m]))", "request bytes/s", "Bps"},
+		{"HTTP Response Size", "timeseries", "sum(rate(" + prefix + "_http_response_size_bytes_sum[5m]))", "response bytes/s", "Bps"},
+		{"HTTP Active Requests", "timeseries", prefix + "_http_active_requests", "active", "short"},
 		{"Database Queries", "timeseries", "sum(rate(" + prefix + "_db_queries_total[5m])) by (operation)", "{{operation}}", "ops"},
+		{"Database Query Duration (p95)", "timeseries", "histogram_quantile(0.95, sum(rate(" + prefix + "_db_query_duration_seconds_bucket[5m])) by (le, operation))", "{{operation}}", "s"},
 		{"Database Connections Open", "stat", prefix + "_db_connections_open", "open connections", "short"},
+		{"Database Connections In Use", "stat", prefix + "_db_connections_in_use", "in use", "short"},
+		{"Database Errors", "timeseries", "sum(rate(" + prefix + "_db_errors_total[5m])) by (operation, error_type)", "{{operation}} {{error_type}}", "ops"},
+		{"SQLite Busy Retries", "timeseries", prefix + "_db_busy_total", "retries", "short"},
+		{"SQLite Write Wait (p95)", "timeseries", "histogram_quantile(0.95, sum(rate(" + prefix + "_db_write_wait_seconds_bucket[5m])) by (le))", "write wait", "s"},
 		{"Cache Hit Ratio", "gauge", "sum(rate(" + prefix + "_cache_hits_total[5m])) / clamp_min(sum(rate(" + prefix + "_cache_hits_total[5m])) + sum(rate(" + prefix + "_cache_misses_total[5m])), 1)", "hit ratio", "percentunit"},
+		{"Cache Evictions", "timeseries", "sum(rate(" + prefix + "_cache_evictions_total[5m])) by (cache)", "{{cache}}", "ops"},
+		{"Cache Size", "timeseries", prefix + "_cache_size", "{{cache}}", "short"},
+		{"Cache Bytes", "timeseries", prefix + "_cache_bytes", "{{cache}}", "bytes"},
 		{"Scheduler Task Runs", "timeseries", "sum(rate(" + prefix + "_scheduler_tasks_total[5m])) by (task)", "{{task}}", "ops"},
 		{"Scheduler Task Failures", "timeseries", "sum(rate(" + prefix + "_scheduler_tasks_total{status=\"error\"}[5m])) by (task)", "{{task}}", "ops"},
+		{"Scheduler Task Duration (p95)", "timeseries", "histogram_quantile(0.95, sum(rate(" + prefix + "_scheduler_task_duration_seconds_bucket[5m])) by (le, task))", "{{task}}", "s"},
+		{"Scheduler Tasks Running", "timeseries", prefix + "_scheduler_tasks_running", "{{task}}", "short"},
+		{"Scheduler Last Run", "timeseries", prefix + "_scheduler_last_run_timestamp", "{{task}}", "dateTimeAsIso"},
+		{"Rate Limited Requests", "timeseries", "sum(rate(" + prefix + "_ratelimit_requests_total[5m])) by (limit, status)", "{{limit}} {{status}}", "reqps"},
+		{"Rate Limited Blocks", "timeseries", "sum(rate(" + prefix + "_ratelimit_blocked_total[5m])) by (limit)", "{{limit}}", "reqps"},
 		{"System CPU Usage", "gauge", prefix + "_system_cpu_usage_percent", "cpu", "percent"},
+		{"System Memory Usage", "gauge", prefix + "_system_memory_usage_percent", "memory", "percent"},
 		{"System Memory Used", "gauge", prefix + "_system_memory_used_bytes", "memory used", "bytes"},
+		{"System Memory Total", "gauge", prefix + "_system_memory_total_bytes", "memory total", "bytes"},
 		{"System Disk Usage", "gauge", prefix + "_system_disk_usage_percent", "{{path}}", "percent"},
+		{"System Disk Used", "gauge", prefix + "_system_disk_used_bytes", "{{path}}", "bytes"},
+		{"System Disk Total", "gauge", prefix + "_system_disk_total_bytes", "{{path}}", "bytes"},
 		{"Goroutines", "timeseries", prefix + "_go_goroutines", "goroutines", "short"},
+		{"Go Heap Allocation", "timeseries", prefix + "_go_mem_alloc_bytes", "heap", "bytes"},
+		{"Go System Memory", "timeseries", prefix + "_go_mem_sys_bytes", "system", "bytes"},
+		{"Go Garbage Collection Runs", "timeseries", prefix + "_go_gc_runs_total", "runs", "short"},
+		{"Go Garbage Collection Pause", "timeseries", prefix + "_go_gc_pause_total_seconds", "pause", "s"},
 		{"Application Uptime", "stat", prefix + "_app_uptime_seconds", "uptime", "s"},
+		{"Owner Tokens Active", "timeseries", prefix + "_owner_tokens_active", "{{kind}}", "short"},
+		{"Authentication Attempts", "timeseries", "sum(rate(" + prefix + "_auth_attempts_total[5m])) by (method, status)", "{{method}} {{status}}", "ops"},
+		{"Tor Enabled", "stat", prefix + "_tor_enabled", "enabled", "short"},
+		{"Tor Running", "stat", prefix + "_tor_running", "running", "short"},
+		{"Tor Circuit Established", "stat", prefix + "_tor_circuit_established", "established", "short"},
+		{"Tor Requests", "timeseries", "sum(rate(" + prefix + "_tor_requests_total[5m]))", "requests/s", "reqps"},
 		{"API Calls", "timeseries", "sum(rate(" + prefix + "_http_requests_total{path=~\"/api/.*\"}[5m]))", "api calls/s", "reqps"},
 	}
 }

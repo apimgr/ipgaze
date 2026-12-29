@@ -24,16 +24,30 @@ IMAGE_TEST_TEMP=""
 # shellcheck disable=SC2329
 __cleanup() {
   local status=$?
+  local cleanup_status=0
   set +e
-  if [ -n "$IMAGE_TEST_SERVER" ]; then
-    docker stop --time 10 "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || true
-    docker rm -v "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || true
+  if [ -n "$IMAGE_TEST_SERVER" ] && command -v docker >/dev/null 2>&1 && docker container inspect "$IMAGE_TEST_SERVER" >/dev/null 2>&1; then
+    docker stop --time 10 "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to stop image-test container %s\n' "$IMAGE_TEST_SERVER" >&2
+      cleanup_status=1
+    }
+    docker rm -v "$IMAGE_TEST_SERVER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to remove image-test container %s\n' "$IMAGE_TEST_SERVER" >&2
+      cleanup_status=1
+    }
   fi
   if [ -n "$IMAGE_TEST_TEMP" ] && [ -d "$IMAGE_TEST_TEMP" ] && [ ! -L "$IMAGE_TEST_TEMP" ]; then
     case "$IMAGE_TEST_TEMP" in
-      "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-"*) rm -r -- "$IMAGE_TEST_TEMP" ;;
+      "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-"*)
+        rm -r -- "$IMAGE_TEST_TEMP" || cleanup_status=1
+        ;;
+      *)
+        printf 'ERROR: refusing to clean unexpected image-test path %s\n' "$IMAGE_TEST_TEMP" >&2
+        cleanup_status=1
+        ;;
     esac
   fi
+  if [ "$status" -eq 0 ] && [ "$cleanup_status" -ne 0 ]; then status=$cleanup_status; fi
   exit "$status"
 }
 
@@ -90,7 +104,7 @@ if [ -z "$IMAGE_TEST_PORT" ]; then
   printf 'ERROR: could not determine the image health endpoint port\n' >&2
   exit 1
 fi
-IMAGE_TEST_HEALTH_URL="http://127.0.0.1:${IMAGE_TEST_PORT}/server/healthz"
+IMAGE_TEST_HEALTH_URL="http://127.0.0.1:${IMAGE_TEST_PORT}/api/v1/server/healthz"
 
 IMAGE_TEST_LAST_STATUS=""
 IMAGE_TEST_STARTED=$SECONDS

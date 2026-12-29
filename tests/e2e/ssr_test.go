@@ -11,11 +11,13 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"sort"
@@ -123,10 +125,14 @@ func ownerTokenResponseField(t *testing.T, body []byte, field string) string {
 }
 
 func mcpLookupStatus(t *testing.T, token string) int {
+	return mcpLookupStatusAt(t, "/api/v1/server/mcp", token)
+}
+
+func mcpLookupStatusAt(t *testing.T, path, token string) int {
 	t.Helper()
 	requestID := strconv.FormatUint(mcpRequestSequence.Add(1), 10)
 	requestBody := strings.Replace(`{"jsonrpc":"2.0","id":0,"method":"tools/call","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"v1IpLookup","arguments":{"ip":"8.8.8.8"}}}`, `"id":0`, `"id":`+requestID, 1)
-	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/server/mcp", strings.NewReader(requestBody))
+	req, err := http.NewRequest(http.MethodPost, baseURL+path, strings.NewReader(requestBody))
 	if err != nil {
 		t.Fatalf("building MCP lookup request: %v", err)
 	}
@@ -180,8 +186,33 @@ func mcpLookupStatus(t *testing.T, token string) int {
 
 func TestSSROwnerTokenIssueAndManagementAPI(t *testing.T) {
 	const base = "/api/v1/server/preferences/tokens"
+	for _, route := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/server/auth/check", nil},
+		{http.MethodGet, base, nil},
+		{http.MethodPost, base, map[string]string{"name": "e2e-client", "expires": "7d"}},
+		{http.MethodDelete, base + "/primary", map[string]string{"confirm": "0000"}},
+		{http.MethodPost, base + "/primary/reveal", nil},
+		{http.MethodPost, base + "/primary/rotate", nil},
+		{http.MethodDelete, base + "/00000000-0000-7000-8000-000000000000", nil},
+		{http.MethodPatch, base + "/00000000-0000-7000-8000-000000000000", map[string]string{"name": "e2e-client"}},
+		{http.MethodPost, base + "/00000000-0000-7000-8000-000000000000/reveal", nil},
+		{http.MethodPost, base + "/00000000-0000-7000-8000-000000000000/rotate", nil},
+	} {
+		if status, _ := ownerTokenAPICall(t, route.method, route.path, "", route.body); status != http.StatusUnauthorized {
+			t.Errorf("%s %s without a bearer token returned %d, want 401", route.method, route.path, status)
+		}
+	}
 	if status := mcpLookupStatus(t, ""); status != http.StatusUnauthorized {
 		t.Errorf("MCP lookup without a token returned %d, want 401", status)
+	}
+	for _, path := range []string{"/api/mcp", "/mcp"} {
+		if status := mcpLookupStatusAt(t, path, ""); status != http.StatusUnauthorized {
+			t.Errorf("MCP lookup %s without a token returned %d, want 401", path, status)
+		}
 	}
 	if status := mcpLookupStatus(t, "own_00000000000000000000000000000000"); status != http.StatusUnauthorized {
 		t.Errorf("MCP lookup with an unknown owner token returned %d, want 401", status)
@@ -191,8 +222,23 @@ func TestSSROwnerTokenIssueAndManagementAPI(t *testing.T) {
 		t.Fatalf("issuing an anonymous owner token returned %d: %s", status, body)
 	}
 	primary := ownerTokenResponseField(t, body, "owner_token")
+	if status, _ := ownerTokenAPICall(t, http.MethodGet, "/api/v1/server/auth/check", primary, nil); status != http.StatusOK {
+		t.Errorf("auth check with primary owner token returned %d, want 200", status)
+	}
+	status, body = ownerTokenAPICall(t, http.MethodPost, base+"/primary/reveal", primary, nil)
+	if status != http.StatusOK || ownerTokenResponseField(t, body, "owner_token") != primary {
+		t.Fatalf("revealing the primary token returned %d or a different token: %s", status, body)
+	}
+	for _, path := range []string{"/api/mcp", "/mcp"} {
+		if status := mcpLookupStatusAt(t, path, primary); status != http.StatusOK {
+			t.Errorf("MCP lookup %s with primary owner token returned %d, want 200", path, status)
+		}
+	}
 	if status := mcpLookupStatus(t, primary); status != http.StatusOK {
 		t.Errorf("MCP lookup with the primary owner token returned %d, want 200", status)
+	}
+	if status, body := ownerTokenAPICall(t, http.MethodPost, base, primary, map[string]string{"name": "invalid-expiry", "expires": "not-a-duration"}); status != http.StatusUnprocessableEntity {
+		t.Errorf("creating a linked token with an invalid expiry returned %d, want 422: %s", status, body)
 	}
 
 	status, _ = ownerTokenAPICall(t, http.MethodPost, base+"/primary", primary, nil)
@@ -319,6 +365,14 @@ func TestSSROwnerTokenIssueAndManagementAPI(t *testing.T) {
 	ownedPage, ownedBody, _ := getBody(t, "/server/preferences/tokens", http.Header{"Cookie": []string{restoredCookie}})
 	if ownedPage != http.StatusOK || !strings.Contains(ownedBody, "e2e-client-renamed") {
 		t.Errorf("restored owner cookie did not unlock the token list (status %d)", ownedPage)
+	}
+	confirm := rotatedPrimary[len(rotatedPrimary)-4:]
+	status, body = ownerTokenAPICall(t, http.MethodDelete, base+"/primary", rotatedPrimary, map[string]string{"confirm": confirm})
+	if status != http.StatusOK {
+		t.Fatalf("revoking the primary token returned %d: %s", status, body)
+	}
+	if status, _ := ownerTokenAPICall(t, http.MethodGet, base, rotatedPrimary, nil); status != http.StatusUnauthorized {
+		t.Errorf("revoked primary token remained valid for token management (status %d)", status)
 	}
 
 	anonymousPageStatus, anonymousPageBody, _ := getBody(t, "/server/preferences/tokens", nil)
@@ -833,6 +887,9 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 	var doc struct {
 		OpenAPI string                    `json:"openapi"`
 		Paths   map[string]map[string]any `json:"paths"`
+		Components struct {
+			Schemas map[string]any `json:"schemas"`
+		} `json:"components"`
 	}
 	if err := json.Unmarshal([]byte(spec), &doc); err != nil {
 		t.Fatalf("GET /api/swagger is not valid JSON: %v", err)
@@ -874,29 +931,627 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 		"/country-iso.txt":         true,
 		"/country.txt":             true,
 	}
-	for _, path := range documented {
-		method := http.MethodGet
-		for _, candidate := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-			if _, ok := doc.Paths[path][strings.ToLower(candidate)]; ok {
-				method = candidate
-				break
+	pathValues := map[string]string{
+		"field": "ip", "filename": "ipgaze-cli-linux-amd64", "id": "00000000-0000-7000-8000-000000000000",
+		"ip": "8.8.8.8", "name": "default", "n": "1", "path": "missing-asset",
+		"port": "443", "tracking_id": "invalid-tracking-id", "x": "0", "y": "0", "z": "1",
+	}
+	pathParameter := regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
+	skipReasons := map[string]string{
+		"apiMcp":                   "Bearer route is covered by the MCP authentication lifecycle test",
+		"mcpRootAlias":             "Bearer route is covered by the MCP authentication lifecycle test",
+		"v1Mcp":                    "Bearer route is covered by the MCP authentication lifecycle test",
+		"v1AuthCheck":              "Bearer route is covered by the owner-token authentication lifecycle test",
+		"v1TokensList":             "requires an owner bearer token; covered by owner-token lifecycle tests",
+		"v1TokensLinkedCreate":     "requires an owner bearer token; covered by owner-token lifecycle tests",
+		"v1TokensPrimaryRevoke":    "requires seeded owner-token state; covered by owner-token lifecycle tests",
+		"v1TokensPrimaryReveal":    "requires seeded owner-token state; covered by owner-token lifecycle tests",
+		"v1TokensPrimaryRotate":    "requires seeded owner-token state; covered by owner-token lifecycle tests",
+		"v1TokensLinkedRevoke":     "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
+		"v1TokensLinkedUpdate":     "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
+		"v1TokensLinkedReveal":     "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
+		"v1TokensLinkedRotate":     "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
+		"v1TokensIssue":            "creates durable primary-token state; covered by owner-token lifecycle tests",
+	}
+	for _, documentedPath := range documented {
+		path := pathParameter.ReplaceAllStringFunc(documentedPath, func(parameter string) string {
+			name := strings.TrimSuffix(strings.TrimPrefix(parameter, "{"), "}")
+			if value, ok := pathValues[name]; ok {
+				return value
 			}
-		}
+			return parameter
+		})
 		if strings.Contains(path, "{") {
-			path = strings.NewReplacer("{ip}", "8.8.8.8", "{field}", "ip").Replace(path)
-			if strings.Contains(path, "{") {
+			t.Errorf("OpenAPI path %q has an E2E parameter without a sample value", documentedPath)
+			continue
+		}
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			operationValue, ok := doc.Paths[documentedPath][strings.ToLower(method)]
+			if !ok {
 				continue
 			}
-		}
-		res := browserRequest(t, method, path, nil)
-		res.Body.Close()
-		if res.StatusCode == http.StatusNotFound && !optionalWhenUnconfigured[path] {
-			t.Errorf("OpenAPI spec documents %s but the server returns 404 for it", path)
+			operation, ok := operationValue.(map[string]any)
+			if !ok {
+				t.Errorf("OpenAPI %s %s operation has unexpected shape %T", method, documentedPath, operationValue)
+				continue
+			}
+			operationID, _ := operation["operationId"].(string)
+			if reason := skipReasons[operationID]; reason != "" {
+				t.Logf("SKIP OpenAPI %s %s: %s", method, documentedPath, reason)
+				continue
+			}
+			if optionalWhenUnconfigured[path] {
+				t.Logf("SKIP OpenAPI %s %s: optional data/provider is not configured in the E2E instance", method, documentedPath)
+				continue
+			}
+			responses, ok := operation["responses"].(map[string]any)
+			if !ok || len(responses) == 0 {
+				t.Errorf("OpenAPI %s %s operation has no documented responses", method, documentedPath)
+				continue
+			}
+			query := url.Values{}
+			invalidRequiredParameter := false
+			if params, ok := operation["parameters"].([]any); ok {
+				for _, rawParameter := range params {
+					parameter, ok := rawParameter.(map[string]any)
+					if !ok || parameter["in"] != "query" {
+						continue
+					}
+					name, _ := parameter["name"].(string)
+					if name == "" {
+						continue
+					}
+					sample := openAPIParameterSample(name, parameter["schema"], doc.Components.Schemas)
+					if parameter["required"] == true && sample == "" {
+						t.Errorf("OpenAPI %s %s has no fixture mapping for required query parameter %q", method, documentedPath, name)
+						invalidRequiredParameter = true
+						continue
+					}
+					if sample != "" {
+						query.Set(name, sample)
+					}
+				}
+			}
+			if invalidRequiredParameter {
+				continue
+			}
+			requestBody, hasBody := operation["requestBody"].(map[string]any)
+			var body []byte
+			contentType := ""
+			if hasBody {
+				content, ok := requestBody["content"].(map[string]any)
+				if !ok || len(content) == 0 {
+					t.Errorf("OpenAPI %s %s request body has no media type", method, documentedPath)
+					continue
+				}
+				for _, media := range openAPIMediaTypes(content) {
+					rawMedia := content[media]
+					contentType = media
+					mediaObject, _ := rawMedia.(map[string]any)
+					sample, sampleErr := openAPIBodySample(operationID, mediaObject["schema"], doc.Components.Schemas)
+					if sampleErr != nil {
+						t.Errorf("OpenAPI %s %s has no usable request fixture: %v", method, documentedPath, sampleErr)
+						continue
+					}
+					encoded, encodeErr := encodeOpenAPIBody(media, sample)
+					if encodeErr != nil {
+						t.Errorf("OpenAPI %s %s fixture encoding failed: %v", method, documentedPath, encodeErr)
+						continue
+					}
+					body = encoded
+					break
+				}
+			}
+			if operationID == "reportBrowser" {
+				contentType = "application/reports+json"
+				body = []byte(`[{"type":"test","body":{}}]`)
+			}
+			requestPath := path
+			if encoded := query.Encode(); encoded != "" {
+				requestPath += "?" + encoded
+			}
+			var res *http.Response
+			if operationID == "v1Contact" {
+				res = submitContactAPIRequest(t)
+			} else {
+				res = openAPIRouteRequest(t, method, requestPath, contentType, body)
+			}
+			responseBody, readErr := io.ReadAll(res.Body)
+			res.Body.Close()
+			if readErr != nil {
+				t.Errorf("OpenAPI %s %s response body read failed: %v", method, path, readErr)
+				continue
+			}
+			statusKey := strconv.Itoa(res.StatusCode)
+			if _, explicitlyDocumented := responses[statusKey]; !explicitlyDocumented {
+				t.Errorf("OpenAPI %s %s returned undocumented status %d (responses: %v)", method, path, res.StatusCode, responseStatusKeys(responses))
+				continue
+			}
+			successDocumented := false
+			for code := range responses {
+				status, parseErr := strconv.Atoi(code)
+				if parseErr == nil && status >= 200 && status < 300 {
+					successDocumented = true
+					if status == res.StatusCode {
+						break
+					}
+				}
+			}
+			if !successDocumented || res.StatusCode < 200 || res.StatusCode >= 300 {
+				t.Errorf("OpenAPI %s %s returned %d for a valid fixture; documented success statuses: %v", method, path, res.StatusCode, documentedSuccessStatusKeys(responses))
+			}
+			if bodyErr := openAPIResponseBodyError(responses[statusKey], res.Header.Get("Content-Type"), responseBody); bodyErr != nil {
+				t.Errorf("OpenAPI %s %s response body violates its documented content: %v", method, path, bodyErr)
+			}
 		}
 	}
 	status, _, _ = getBody(t, "/security.txt", nil)
 	if status != http.StatusNotFound {
 		t.Errorf("GET /security.txt returned %d, want 404", status)
+	}
+}
+
+func responseStatusKeys(responses map[string]any) []string {
+	keys := make([]string, 0, len(responses))
+	for key := range responses {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func documentedSuccessStatusKeys(responses map[string]any) []string {
+	var keys []string
+	for key := range responses {
+		status, err := strconv.Atoi(key)
+		if err == nil && status >= 200 && status < 300 {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func openAPIResponseBodyError(responseSpec any, contentType string, body []byte) error {
+	response, ok := responseSpec.(map[string]any)
+	if !ok {
+		return nil
+	}
+	content, ok := response["content"].(map[string]any)
+	if !ok || len(content) == 0 {
+		return nil
+	}
+	actualMediaType := strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
+	documented := false
+	for mediaType := range content {
+		mediaType = strings.ToLower(mediaType)
+		if mediaType == actualMediaType || strings.HasSuffix(mediaType, "/*") && strings.HasPrefix(actualMediaType, strings.TrimSuffix(mediaType, "*")) {
+			documented = true
+			break
+		}
+	}
+	if !documented {
+		return fmt.Errorf("Content-Type %q is not among documented types %v", actualMediaType, responseContentTypes(content))
+	}
+	switch {
+	case actualMediaType == "application/json" || strings.HasSuffix(actualMediaType, "+json"):
+		if !json.Valid(body) {
+			return fmt.Errorf("Content-Type %q body is not valid JSON", actualMediaType)
+		}
+	case actualMediaType == "text/html":
+		if !regexp.MustCompile(`(?i)<(?:!doctype|/?html(?:[[:space:]>]))`).Match(body) {
+			return fmt.Errorf("Content-Type text/html body has no HTML document marker")
+		}
+	case actualMediaType == "text/plain":
+		if regexp.MustCompile(`(?i)<(?:!doctype|/?(?:html|body|head)(?:[[:space:]>]))`).Match(body) {
+			return fmt.Errorf("Content-Type text/plain body contains HTML document markup")
+		}
+	}
+	return nil
+}
+
+func responseContentTypes(content map[string]any) []string {
+	types := make([]string, 0, len(content))
+	for mediaType := range content {
+		types = append(types, mediaType)
+	}
+	sort.Strings(types)
+	return types
+}
+
+func openAPIRouteRequest(t *testing.T, method, path, contentType string, body []byte) *http.Response {
+	t.Helper()
+	request, err := http.NewRequest(method, baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("building OpenAPI fixture request for %s %s: %v", method, path, err)
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", browserUserAgent)
+	if method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch || method == http.MethodDelete {
+		if !strings.Contains(request.URL.Path, "/api/") {
+			csrfToken := openAPICSRFToken(t)
+			request.AddCookie(&http.Cookie{Name: "csrf_token", Value: csrfToken})
+			request.Header.Set("X-CSRF-Token", csrfToken)
+		}
+	}
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+	response, err := openAPIRouteClient().Do(request)
+	if err != nil {
+		t.Fatalf("requesting OpenAPI fixture %s %s: %v", method, path, err)
+	}
+	return response
+}
+
+func openAPIRouteClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func openAPICSRFToken(t *testing.T) string {
+	t.Helper()
+	serverURL, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parsing E2E server URL for CSRF fixture: %v", err)
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("creating E2E CSRF cookie jar: %v", err)
+	}
+	client := &http.Client{Jar: jar}
+	request, err := http.NewRequest(http.MethodGet, baseURL+"/", nil)
+	if err != nil {
+		t.Fatalf("building E2E CSRF bootstrap request: %v", err)
+	}
+	request.Header.Set("User-Agent", browserUserAgent)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("requesting E2E CSRF bootstrap page: %v", err)
+	}
+	response.Body.Close()
+	for _, cookie := range jar.Cookies(serverURL) {
+		if cookie.Name == "csrf_token" && cookie.Value != "" {
+			return cookie.Value
+		}
+	}
+	t.Fatal("E2E bootstrap page did not set a CSRF cookie")
+	return ""
+}
+
+func submitContactAPIRequest(t *testing.T) *http.Response {
+	t.Helper()
+	definition := openAPIRouteRequest(t, http.MethodGet, "/api/v1/server/contact", "", nil)
+	var response struct {
+		Data struct {
+			FormToken string `json:"form_token"`
+			Captcha   struct {
+				Provider string `json:"provider"`
+				CaptchaID string `json:"captcha_id"`
+				Question string `json:"question"`
+			} `json:"captcha"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(definition.Body).Decode(&response); err != nil {
+		definition.Body.Close()
+		t.Fatalf("decoding contact API form definition: %v", err)
+	}
+	definition.Body.Close()
+	if response.Data.FormToken == "" || response.Data.Captcha.Provider != "simple" || response.Data.Captcha.CaptchaID == "" || response.Data.Captcha.Question == "" {
+		t.Fatalf("contact API form definition lacks its simple CAPTCHA fixture: %#v", response.Data)
+	}
+	answer, err := solveSimpleCaptcha(response.Data.Captcha.Question)
+	if err != nil {
+		t.Fatalf("solving contact API CAPTCHA: %v", err)
+	}
+	time.Sleep(5 * time.Second)
+	payload, err := json.Marshal(map[string]any{
+		"form_token": response.Data.FormToken,
+		"step": "submit",
+		"name": "E2E Contact",
+		"email": "contact@example.test",
+		"subject": "API route contract",
+		"message": "Valid deterministic contact fixture.",
+		"type": "abuse",
+		"captcha_id": response.Data.Captcha.CaptchaID,
+		"captcha_answer": answer,
+	})
+	if err != nil {
+		t.Fatalf("encoding contact API fixture: %v", err)
+	}
+	request, err := http.NewRequest(http.MethodPost, baseURL+"/api/v1/server/contact", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("building contact API fixture request: %v", err)
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("User-Agent", browserUserAgent)
+	request.Header.Set("Origin", canonicalE2EOrigin())
+	request.Header.Set("Referer", canonicalE2EOrigin()+"/server/contact")
+	result, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("submitting contact API fixture: %v", err)
+	}
+	return result
+}
+
+func openAPIBodySample(operationID string, schema any, components map[string]any) (any, bool) {
+	if operationID == "reportBrowser" {
+		return []any{map[string]any{"type": "test", "body": map[string]any{}}}, true
+	}
+	return openAPISchemaSample(schema, "", components)
+}
+
+func openAPIMediaTypes(content map[string]any) []string {
+	mediaTypes := make([]string, 0, len(content))
+	for mediaType := range content {
+		mediaTypes = append(mediaTypes, mediaType)
+	}
+	sort.Strings(mediaTypes)
+	for i, mediaType := range mediaTypes {
+		if mediaType == "application/json" {
+			copy(mediaTypes[1:i+1], mediaTypes[:i])
+			mediaTypes[0] = mediaType
+			break
+		}
+	}
+	return mediaTypes
+}
+
+func encodeOpenAPIBody(mediaType string, sample any) ([]byte, error) {
+	if strings.EqualFold(mediaType, "application/x-www-form-urlencoded") {
+		fields, ok := sample.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("form fixture has type %T, want object", sample)
+		}
+		values := url.Values{}
+		for key, value := range fields {
+			values.Set(key, fmt.Sprint(value))
+		}
+		return []byte(values.Encode()), nil
+	}
+	if strings.Contains(strings.ToLower(mediaType), "json") {
+		return json.Marshal(sample)
+	}
+	return nil, fmt.Errorf("unsupported request fixture media type %q", mediaType)
+}
+
+func openAPIParameterSample(name string, schema any, components map[string]any) string {
+	if name == "query" {
+		return "query test { v1Ip { ip } }"
+	}
+	if name == "variables" {
+		return "{}"
+	}
+	sample, ok := openAPISchemaSample(schema, name, components)
+	if !ok {
+		return ""
+	}
+	if value, ok := sample.(string); ok {
+		return value
+	}
+	encoded, err := json.Marshal(sample)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+func openAPISchemaSample(raw any, property string, components map[string]any) (any, bool) {
+	schema, ok := raw.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	if ref, ok := schema["$ref"].(string); ok {
+		const prefix = "#/components/schemas/"
+		if !strings.HasPrefix(ref, prefix) {
+			return nil, false
+		}
+		resolved, ok := components[strings.TrimPrefix(ref, prefix)]
+		if !ok {
+			return nil, false
+		}
+		return openAPISchemaSample(resolved, property, components)
+	}
+	if example, ok := schema["example"]; ok {
+		return example, true
+	}
+	switch schema["type"] {
+	case "string":
+		if values, ok := schema["enum"].([]any); ok && len(values) > 0 {
+			return values[0], true
+		}
+		switch property {
+		case "email":
+			return "ada@example.test", true
+		case "name":
+			return "Ada Lovelace", true
+		case "subject":
+			return "E2E route contract", true
+		case "message":
+			return "Valid route fixture.", true
+		case "query":
+			return "query test { v1Ip { ip } }", true
+		case "theme":
+			return "dark", true
+		case "lang":
+			return "en", true
+		case "type":
+			return "feedback", true
+		default:
+			return "test", true
+		}
+	case "boolean":
+		return false, true
+	case "integer", "number":
+		return 1, true
+	case "array":
+		items, ok := schema["items"]
+		if !ok {
+			return []any{}, true
+		}
+		item, ok := openAPISchemaSample(items, property, components)
+		if !ok {
+			return nil, false
+		}
+		return []any{item}, true
+	case "object":
+		properties, ok := schema["properties"].(map[string]any)
+		if !ok {
+			return map[string]any{}, true
+		}
+		object := make(map[string]any, len(properties))
+		for name, child := range properties {
+			value, ok := openAPISchemaSample(child, name, components)
+			if !ok {
+				return nil, false
+			}
+			object[name] = value
+		}
+		return object, true
+	default:
+		return nil, false
+	}
+}
+
+func TestOpenAPIBodyFixtureFailsWithoutSchemaMapping(t *testing.T) {
+	if _, ok := openAPIBodySample("unmappedOperation", nil, nil); ok {
+		t.Fatal("OpenAPI body fixture accepted an operation without a schema mapping")
+	}
+	if sample := openAPIParameterSample("unknown", map[string]any{"type": "custom"}, nil); sample != "" {
+		t.Fatalf("unknown required query parameter fixture = %q, want no mapping", sample)
+	}
+}
+
+func TestOpenAPIBodyFixtureUsesDocumentedMediaType(t *testing.T) {
+	content := map[string]any{
+		"application/x-www-form-urlencoded": map[string]any{},
+		"application/json":                 map[string]any{},
+	}
+	if got := openAPIMediaTypes(content); len(got) != 2 || got[0] != "application/json" {
+		t.Fatalf("preferred request media types = %v, want JSON first", got)
+	}
+	form, err := encodeOpenAPIBody("application/x-www-form-urlencoded", map[string]any{"theme": "dark", "enabled": true})
+	if err != nil || string(form) != "enabled=true&theme=dark" {
+		t.Fatalf("form fixture = %q, %v; want URL-encoded fields", form, err)
+	}
+	jsonBody, err := encodeOpenAPIBody("application/json", map[string]any{"theme": "dark"})
+	if err != nil || string(jsonBody) != `{"theme":"dark"}` {
+		t.Fatalf("JSON fixture = %q, %v", jsonBody, err)
+	}
+}
+
+func TestOpenAPIRouteClientPreservesDocumentedRedirectStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/after-submit", http.StatusSeeOther)
+	}))
+	defer server.Close()
+	response, err := openAPIRouteClient().Get(server.URL)
+	if err != nil {
+		t.Fatalf("requesting redirect fixture: %v", err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusSeeOther {
+		t.Fatalf("OpenAPI route client followed redirect and returned %d, want 303", response.StatusCode)
+	}
+}
+
+func TestOpenAPIResponseBodyMatchesDocumentedMediaType(t *testing.T) {
+	response := map[string]any{"content": map[string]any{"application/json": map[string]any{}}}
+	if err := openAPIResponseBodyError(response, "application/json; charset=utf-8", []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("valid documented JSON response: %v", err)
+	}
+	if err := openAPIResponseBodyError(response, "application/json", []byte(`{"ok":`)); err == nil {
+		t.Fatal("malformed JSON response passed the documented response check")
+	}
+	if err := openAPIResponseBodyError(response, "text/plain", []byte("plain response")); err == nil {
+		t.Fatal("undocumented response media type passed the check")
+	}
+	htmlResponse := map[string]any{"content": map[string]any{"text/html": map[string]any{}}}
+	if err := openAPIResponseBodyError(htmlResponse, "text/html; charset=utf-8", []byte("<html><body>page</body></html>")); err != nil {
+		t.Fatalf("valid documented HTML response: %v", err)
+	}
+	if err := openAPIResponseBodyError(htmlResponse, "text/html", []byte("not markup")); err == nil {
+		t.Fatal("HTML response without document markup passed the check")
+	}
+}
+
+func TestSSROpenAPIRouteErrors(t *testing.T) {
+	for _, test := range []struct {
+		method string
+		path   string
+		status int
+		code   string
+	}{
+		{http.MethodGet, "/api/v1/route-that-does-not-exist", http.StatusNotFound, "NOT_FOUND"},
+		{http.MethodPost, "/api/v1/ip/8.8.8.8", http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED"},
+	} {
+		res := browserRequest(t, test.method, test.path, http.Header{"Accept": []string{"application/json"}})
+		var response struct {
+			OK    bool   `json:"ok"`
+			Error string `json:"error"`
+		}
+		if res.StatusCode != test.status {
+			t.Errorf("%s %s returned %d, want %d", test.method, test.path, res.StatusCode, test.status)
+		}
+		if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+			t.Errorf("%s %s error response is not JSON: %v", test.method, test.path, err)
+		}
+		res.Body.Close()
+		if response.OK || response.Error != test.code {
+			t.Errorf("%s %s error envelope = %#v, want ok=false and %s", test.method, test.path, response, test.code)
+		}
+	}
+}
+
+func TestSSRMetricsServicesRequireTheirOwnBearerTokens(t *testing.T) {
+	for _, prefix := range []string{"/server/metrics", "/api/v1/server/metrics", "/api/metrics", "/metrics"} {
+		for _, service := range []struct {
+			name  string
+			token string
+		}{
+			{name: "prometheus", token: e2ePrometheusToken},
+			{name: "grafana", token: e2eGrafanaToken},
+			{name: "loki", token: e2eLokiToken},
+		} {
+			path := prefix + "/" + service.name
+			missing := browserRequest(t, http.MethodGet, path, nil)
+			missingStatus := missing.StatusCode
+			_ = missing.Body.Close()
+			if missingStatus != http.StatusUnauthorized {
+				t.Errorf("GET %s without a token returned %d, want 401", path, missingStatus)
+			}
+
+			header := http.Header{"Authorization": []string{"Bearer " + service.token}}
+			valid := browserRequest(t, http.MethodGet, path, header)
+			validStatus := valid.StatusCode
+			_ = valid.Body.Close()
+			if validStatus != http.StatusOK {
+				t.Errorf("GET %s with its service token returned %d, want 200", path, validStatus)
+			}
+		}
+	}
+}
+
+func TestSSRInvalidAPIInputReturnsBadRequest(t *testing.T) {
+	res := browserRequest(t, http.MethodGet, "/api/v1/port/not-a-port", http.Header{"Accept": []string{"application/json"}})
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		body, _ := io.ReadAll(res.Body)
+		t.Fatalf("GET /api/v1/port/not-a-port returned %d, want 400: %s", res.StatusCode, body)
+	}
+	var response struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+		t.Fatalf("400 response is not JSON: %v", err)
+	}
+	if response.OK || response.Error != "BAD_REQUEST" {
+		t.Errorf("400 error envelope = %#v, want ok=false and BAD_REQUEST", response)
 	}
 }
 

@@ -2,6 +2,9 @@ package i18n
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +13,59 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestHTTPErrorMessagesUseTranslationKeys(t *testing.T) {
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("locate translation validation test")
+	}
+	root := filepath.Clean(filepath.Join(filepath.Dir(source), "..", "..", ".."))
+	var violations []string
+	err := filepath.WalkDir(filepath.Join(root, "src"), func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if entry.Name() == "vendor" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || len(call.Args) < 2 {
+				return true
+			}
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || selector.Sel.Name != "Error" {
+				return true
+			}
+			packageName, ok := selector.X.(*ast.Ident)
+			if !ok || packageName.Name != "http" {
+				return true
+			}
+			if literal, ok := call.Args[1].(*ast.BasicLit); ok && literal.Kind == token.STRING {
+				violations = append(violations, filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator))))
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("scan source for hardcoded http.Error messages: %v", err)
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Errorf("http.Error messages must use translated text; hardcoded literals found in %s", strings.Join(violations, ", "))
+	}
+}
 
 var (
 	templateTranslationKeyPattern = regexp.MustCompile(`\{\{\s*t(?:f|p)?\s+[^\n]*?"([a-z0-9_]+(?:\.[a-z0-9_]+)+)"`)

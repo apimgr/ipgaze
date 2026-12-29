@@ -97,9 +97,6 @@
       "warning_toast": "警告トースト通知",
       "error_toast": "エラートースト通知",
       "dialogs_heading": "モーダルとポップオーバー",
-      "open_popover": "ポップオーバーを開く",
-      "popover": "ポップオーバー",
-      "popover_description": "ポップオーバーの表示面と背景の状態です。",
       "open_dialog": "ダイアログを開く",
       "dialog_description": "キーボードで操作できるコンテンツを含むモーダルです。",
       "table_heading": "テーブルの状態",
@@ -307,6 +304,7 @@
     "local": "ローカル",
     "remote": "リモート",
     "check": {
+      "public_ip": "🌐 パブリック IP の確認",
       "unknown": "チェック: {key}"
     },
     "check_kind": {
@@ -352,6 +350,10 @@
     "report_received_body": "報告を受け付けました。追跡 ID は {tracking_id} です。",
     "report_received_ack_body": "報告を受け付けました。追跡 ID は {tracking_id} です。確認メールを送信しました。",
     "submit_error": "フォームを送信できませんでした。必須項目と CAPTCHA を確認して、もう一度お試しください。",
+    "wait_submit": "少し待ってから、もう一度フォームを送信してください",
+    "send_failed": "メッセージを送信できませんでした",
+    "confirm_details": "詳細を読んで確認してください",
+    "same_site": "このサイトからフォームを送信してください",
     "tracking_id": "追跡 ID",
     "security_report_intro": "IPGaze 公式サービスのセキュリティ報告を送信してください。他人の認証情報やデータは含めないでください。",
     "captcha": "CAPTCHA",
@@ -630,6 +632,8 @@
     "features": "機能",
     "version": "バージョン",
     "links": "リンク",
+    "website": "ウェブサイト",
+    "repository": "リポジトリ",
     "heading": "ipgazeについて",
     "intro": "ipgazeは高速でプライバシーに配慮したIPアドレス検索サービスです。トラッキングなしで、あなたのパブリックIPアドレスと位置情報を返します。",
     "feature_ip_support": "IPv4とIPv6に対応",
@@ -646,8 +650,7 @@
     "api_description_pre": "APIは次の場所で利用できます：",
     "api_description_post": "完全なドキュメントは次の場所で利用できます：",
     "attribution_heading": "クレジット表記",
-    "dbip_attribution": "DB-IP による IP ジオロケーション",
-    "nro_attribution": "国および ASN のデータは Number Resource Organization (NRO) により CC BY 4.0 でライセンスされています。"
+    "dbip_attribution": "DB-IP による IP ジオロケーション"
   },
   "preferences": {
     "title": "Preferences",
@@ -776,7 +779,7 @@
     "offline_page_message": "このページを読み込めず、キャッシュされたコピーもありません。接続を確認してもう一度お試しください。",
     "unavailable_title": "サイトを利用できません",
     "unavailable_heading": "このページを読み込めませんでした",
-    "unavailable_message": "サイトから応答がありません。再起動中の可能性があります。このページは自動的に再試行します。",
+    "unavailable_message": "サイトから応答がありません。再起動中の可能性があります。下のリンクから再試行してください。",
     "offline_try_again": "再試行",
     "update_available": "新しいバージョンが利用可能です。",
     "update_later": "後で",
@@ -807,6 +810,8 @@
     "rate_limited": "リクエストが多すぎます",
     "server_error": "内部サーバーエラー",
     "maintenance_mode": "サービスは利用できません",
+    "request_too_large": "リクエスト本文が許容される最大サイズを超えています",
+    "not_acceptable": "Accept ヘッダーに一致する表現がありません",
     "request_id_label": "リクエストID",
     "details": "エラーの詳細",
     "map_tile_unavailable": "地図タイルを利用できません"
@@ -868,8 +873,7 @@
   "app": {
     "name": "IPGaze",
     "tagline": "IP アドレス検索サービス",
-    "description": "高速かつ正確な IP ジオロケーションとネットワーク情報",
-    "cache_resized": "キャッシュ容量が更新されました"
+    "description": "高速かつ正確な IP ジオロケーションとネットワーク情報"
   },
   "ip": {
     "your": "あなたの IP アドレス",
@@ -978,6 +982,7 @@
     "email_test_usage": "使用方法: ipgaze --maintenance email test [--to ADDRESS] [--dry-run]",
     "email_auth_required": "認証が必要です: 管理者として実行するか、有効なオペレータートークンを指定してください。",
     "email_smtp_required": "メール機能には SMTP 設定が必要です",
+    "email_smtp_detected": "{host}:{port} で SMTP を自動検出しました",
     "email_sending": "{recipient} にテンプレート test を使用して送信しています: {subject}",
     "email_sent": "テストメールを送信しました。",
     "email_invalid_recipient": "受信者アドレスが無効です",
@@ -1037,6 +1042,20 @@
     "update_unknown_command": "不明な更新コマンド: {command}",
     "update_available_commands": "使用可能なコマンド: check, yes, branch",
     "service_help": "サービス管理コマンド:\n\nstart - サービスを開始\nstop - サービスを停止\nrestart - サービスを再起動\nreload - 再起動せずに設定を再読み込み\n\n--install - サービスをインストール、有効化、開始\n--disable - サービスを停止して無効化（データは保持）\n--uninstall - 停止、無効化してすべて削除（バイナリは保持）\n\n現在の状態:",
+    "service_uninstall_confirm": "すべてのデータ、設定、システムユーザーを削除します。続行しますか？[y/N] ",
+    "service_operation_aborted": "中止しました。",
+    "service_user_installed": "ユーザーサービスをインストールして起動しました: {path}",
+    "service_user_uninstalled": "ユーザーサービスをアンインストールしました。バイナリとユーザーデータを削除しました。",
+    "service_user_launch_agent_installed": "ユーザー LaunchAgent をインストールして起動しました: {path}",
+    "service_user_launch_agent_uninstalled": "ユーザー LaunchAgent をアンインストールしました。バイナリとユーザーデータを削除しました。",
+    "service_installed": "サービスをインストールして起動しました: {path}",
+    "service_binary_installed": "バイナリをインストールしました: {path}",
+    "service_uninstalled_delete_binary": "サービスをアンインストールしました。{command} {path} でバイナリを手動で削除してください",
+    "service_windows_installed": "Windows サービス {name} をインストールして起動しました。",
+    "service_delete_warning": "警告: {path} を削除できませんでした: {error}",
+    "service_error_detail": "技術的な詳細はアプリケーションログを確認してください。",
+    "windows_daemon_warning": "警告: Windows では --daemon はサポートされていません",
+    "windows_service_hint": "--service --install を使用して Windows サービスをインストールしてください（有効化して起動します）",
     "exit_codes_heading": "終了コード（0 成功、1 エラー、2 使用方法）：",
     "exit_code_invalid_input": "入力データが無効",
     "exit_code_input_not_found": "入力が見つからない",
@@ -1259,6 +1278,7 @@
     "boolean_true": "はい",
     "boolean_false": "いいえ",
     "email_template_validation_failed": "メールテンプレートの検証に失敗しました: {error}",
+    "email_template_warning": "警告: メールテンプレート {name}: {warning}",
     "i2p_provider_missing": "I2P プロバイダーが見つからないため、アドレスを{action}できません。",
     "banner_running_as_label": "実行ユーザー",
     "banner_shown_once": "一度だけ表示"
@@ -1471,6 +1491,7 @@
     "update_flag": "更新コマンド（check、yes）",
     "usage_line": "使い方: {binary} [オプション] [ip | port-check PORT]",
     "description": "ipgaze サーバーから IP アドレスとネットワーク情報を取得するか、TCP ポートへの到達性を確認します。",
+    "screen_reader_help": "スクリーンリーダーを使う場合は、CLI コマンドとオプションを使用してください。TUI とデスクトップ GUI はスクリーンリーダー向けではありません。",
     "options_header": "オプション:",
     "formats_header": "形式: {formats}",
     "fields_header": "フィールド: {fields}",
@@ -1494,6 +1515,7 @@
     "example_update_install": "更新をダウンロードしてインストールします",
     "err_config_path": "設定ファイルのパスを解決できません: {error}",
     "warn_create_config": "警告: 設定ファイルを作成できません: {error}",
+    "warn_invalid_output_emoji": "警告: IPGAZE_OUTPUT_EMOJI が無効です。cli.yml の設定を使用します。",
     "err_invalid_output": "無効な出力形式「{format}」です。有効な形式: {formats}",
     "err_no_server": "サーバーが設定されていません。--server URL を使用するか、設定ファイルで server.primary を指定してください。",
     "version_server_label": "サーバー",
@@ -1582,6 +1604,14 @@
     "token_label": "API トークン（任意）",
     "token_placeholder": "匿名アクセスの場合は空のまま",
     "save_option": "設定に保存（推奨）",
+    "default_option": "既定のサーバーに設定",
+    "inline_server_prompt": "サーバー URL: ",
+    "inline_token_prompt": "API トークン（任意）: ",
+    "inline_save_prompt": "設定に保存しますか？[Y/n]: ",
+    "inline_default_prompt": "既定のサーバーに設定しますか？[y/N]: ",
+    "inline_testing": "サーバーへの接続をテスト中…",
+    "inline_retry_prompt": "別のサーバー URL を試しますか？[Y/n]: ",
+    "inline_invalid_answer": "y または n を入力してください。",
     "test_connection": "接続テスト",
     "testing": "{server} への接続をテストしています…",
     "connected": "{server} に接続しました（バージョン {version}）",
@@ -2193,6 +2223,18 @@
     }
   },
   "graphql": {
+    "scalars": {
+      "int64": {
+        "description": "JSON 数値としてシリアル化される符号付き 64 ビット整数"
+      },
+      "uint64": {
+        "description": "JSON 数値としてシリアル化される符号なし 64 ビット整数"
+      }
+    },
+    "generated": {
+      "field_description": "このAPI応答のフィールド {field}。",
+      "type_description": "API応答型 {type}。"
+    },
     "args": {
       "checkPort": {
         "port": "確認するポート番号 (1-65535)"
@@ -2418,6 +2460,11 @@
     "setup_close_hint": "接続の確認後に設定ウィンドウを閉じてください。",
     "save_enabled": "設定を保存",
     "save_disabled": "設定を保存しない",
+    "default_enabled": "[x] 既定のサーバーに設定",
+    "default_disabled": "[ ] 既定のサーバーに設定",
+    "autostart_enabled": "[x] ログイン時に自動起動",
+    "autostart_disabled": "[ ] ログイン時に自動起動",
+    "autostart_warning": "ログイン時の自動起動設定を更新できませんでした: {error}",
     "setup_intro": "サーバーが設定されていません。続行するには URL を入力してください。",
     "invalid_server": "グラフィカルインターフェースを開けません: {error}",
     "err_launch": "GUI モードは利用できません。GUI 対応でビルドし、ローカルのグラフィカルセッションで実行してください。",

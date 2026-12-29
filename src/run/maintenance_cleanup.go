@@ -13,13 +13,13 @@ import (
 	"github.com/apimgr/ipgaze/src/paths"
 )
 
-func cleanupDiskPressure(logDir, backupDir string, logRetentionDays int, retention config.BackupRetentionConfig, backupPassword string, logManager *applog.Manager, now time.Time) (uint64, error) {
+func cleanupDiskPressure(logDir, cacheDir, backupDir string, logRetentionDays int, retention config.BackupRetentionConfig, backupPassword string, logManager *applog.Manager, now time.Time) (uint64, error) {
 	if logRetentionDays < 1 {
 		return 0, fmt.Errorf("maintenance log retention must be positive")
 	}
 	cutoff := now.Add(-time.Duration(logRetentionDays) * 24 * time.Hour)
 	freed, logErr := removeExpiredRotatedLogs(logDir, cutoff)
-	tempFreed, tempErr := paths.CleanupProjectTempFiles(now, 24*time.Hour)
+	tempFreed, tempErr := paths.CleanupCacheTempFiles(cacheDir, now, 24*time.Hour)
 	freed += tempFreed
 
 	backupBefore, backupErr := backupBytes(backupDir)

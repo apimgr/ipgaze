@@ -183,6 +183,30 @@ func TestRenderIPInfo_MicroHidesHeaderAndAbbreviates(t *testing.T) {
 	}
 }
 
+func TestRenderInfoRowWidth_FitsSmallAndUnicodeTerminals(t *testing.T) {
+	row := infoRow{label: "Coordinates 世界", value: "51.5072, -0.1276 / long value"}
+	for _, width := range []int{1, 2, 3, 10, 30, 39, 60} {
+		for _, selected := range []bool{false, true} {
+			got := renderInfoRowWidth(row, GetLayoutConfig(terminal.SizeModeMicro), selected, width)
+			if rendered := lipgloss.Width(got); rendered > width {
+				t.Errorf("renderInfoRowWidth(width=%d, selected=%v) uses %d columns: %q", width, selected, rendered, got)
+			}
+		}
+	}
+}
+
+func TestModelView_MicroRowsAndExpandedValueFitTerminalWidth(t *testing.T) {
+	m := resultModel()
+	m.data.City = "A very long city name 世界"
+	m.resize(30, 8)
+	m.expanded = true
+	for _, line := range strings.Split(m.View().Content, "\n") {
+		if width := lipgloss.Width(line); width > m.width {
+			t.Errorf("micro view line uses %d columns in a %d-column terminal: %q", width, m.width, line)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // newModel
 // ---------------------------------------------------------------------------

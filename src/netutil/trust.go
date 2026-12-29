@@ -6,27 +6,22 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
-	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
 )
 
-// TrustResolver caches DNS resolutions for additional trusted proxy entries and
-// auto-trusts the /24 (IPv4) or /64 (IPv6) subnet containing the server's listen
-// address, covering the containerised sidecar reverse-proxy pattern per AI.md PART 12.
-// DNS names in cfg.Trusted are resolved at construction and refreshed every 5 minutes.
+// TrustResolver checks IP and CIDR proxy entries and auto-trusts the /24 (IPv4)
+// or /64 (IPv6) subnet containing the server's listen address per AI.md PART 12.
 type TrustResolver struct {
 	clientIPHeader string
 	// listenCIDR is the /24 (IPv4) or /64 (IPv6) derived from the server's bind address.
 	listenCIDR netip.Prefix
-	// additional holds the raw config entries: IPs, CIDRs, and DNS names.
+	// additional holds validated IP and CIDR entries from proxy.trusted.
 	additional []string
 	// BaseURLPath is the configured mount prefix used when no trusted proxy provides one.
 	BaseURLPath string
 	mu          sync.RWMutex
 	urlResolver *URLResolver
-	// dnsCache maps DNS names to their last-resolved IPs.
-	dnsCache map[string][]net.IP
 	// OnionAddress is the live .onion hostname published by the Tor manager (AI.md PART 12).
 	// When non-empty, requests whose Host header matches this value are Tor requests (priority 0).
 	OnionAddress string
@@ -40,12 +35,11 @@ type urlObservationContextKey struct{}
 
 // NewTrustResolver creates a resolver from TrustedProxiesConfig and the server's listen address.
 // listenAddr must be a bare IP (not host:port). Pass "" or "0.0.0.0" or "::" to skip /24 auto-trust.
-// DNS names in cfg.Trusted are resolved immediately. Call Start(ctx) to keep them fresh.
+// Only IP and CIDR entries are accepted in cfg.Trusted.
 func NewTrustResolver(cfg config.TrustedProxiesConfig, listenAddr string) *TrustResolver {
 	tr := &TrustResolver{
 		additional:     cfg.Trusted,
 		clientIPHeader: cfg.IPHeader,
-		dnsCache:       make(map[string][]net.IP),
 		urlResolver:    NewURLResolver(config.Get()),
 	}
 	if tr.clientIPHeader == "" {
@@ -66,7 +60,6 @@ func NewTrustResolver(cfg config.TrustedProxiesConfig, listenAddr string) *Trust
 			tr.listenCIDR, _ = netip.ParsePrefix(cidrStr)
 		}
 	}
-	tr.refreshDNS()
 	return tr
 }
 
@@ -119,23 +112,6 @@ func (tr *TrustResolver) SetBaseURLPath(path string) {
 	tr.mu.Lock()
 	tr.BaseURLPath = path
 	tr.mu.Unlock()
-}
-
-// Start begins the 5-minute DNS refresh goroutine per AI.md PART 12.
-// Returns when ctx is cancelled.
-func (tr *TrustResolver) Start(ctx context.Context) {
-	go func() {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				tr.refreshDNS()
-			}
-		}
-	}()
 }
 
 // SetOnionAddress updates the live hidden-service identity used by request
@@ -228,15 +204,6 @@ func (tr *TrustResolver) isTrustedIP(ipAddr netip.Addr) bool {
 			}
 			continue
 		}
-		// Use cached DNS results.
-		if resolved, ok := tr.dnsCache[entry]; ok {
-			for _, a := range resolved {
-				resolvedAddr, ok := ParseClientIP(a.String())
-				if ok && resolvedAddr == ipAddr {
-					return true
-				}
-			}
-		}
 	}
 	return false
 }
@@ -250,35 +217,4 @@ func normalizedPrefix(value string) (netip.Prefix, error) {
 		return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96).Masked(), nil
 	}
 	return prefix.Masked(), nil
-}
-
-// refreshDNS resolves all DNS-name entries in additional and updates dnsCache.
-// IPs and CIDRs are skipped — they are evaluated directly in IsTrustedPeer.
-func (tr *TrustResolver) refreshDNS() {
-	fresh := make(map[string][]net.IP)
-	for _, entry := range tr.additional {
-		// Skip entries that are already bare IPs.
-		if net.ParseIP(entry) != nil {
-			continue
-		}
-		// Skip CIDR entries.
-		if _, _, err := net.ParseCIDR(entry); err == nil {
-			continue
-		}
-		// Resolve DNS name.
-		if addrs, err := net.LookupHost(entry); err == nil {
-			ips := make([]net.IP, 0, len(addrs))
-			for _, a := range addrs {
-				if ip := net.ParseIP(a); ip != nil {
-					ips = append(ips, ip)
-				}
-			}
-			if len(ips) > 0 {
-				fresh[entry] = ips
-			}
-		}
-	}
-	tr.mu.Lock()
-	tr.dnsCache = fresh
-	tr.mu.Unlock()
 }

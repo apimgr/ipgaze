@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -98,7 +100,7 @@ type remoteSink struct {
 	done          chan struct{}
 	batchSize     int
 	flushInterval time.Duration
-	deliver       func([]remoteLogEvent) error
+	deliver       func(context.Context, []remoteLogEvent) error
 	statusMu      sync.RWMutex
 	state         string
 	lastSuccess   *time.Time
@@ -186,7 +188,7 @@ func (d *remoteDelivery) lokiStatus() LokiDeliveryStatus {
 	return d.loki.lokiStatus()
 }
 
-func newRemoteSink(name string, capacity, batchSize int, flush time.Duration, deliver func([]remoteLogEvent) error) *remoteSink {
+func newRemoteSink(name string, capacity, batchSize int, flush time.Duration, deliver func(context.Context, []remoteLogEvent) error) *remoteSink {
 	if capacity < 1 {
 		capacity = 1
 	}
@@ -235,11 +237,13 @@ func (s *remoteSink) run() {
 			return
 		}
 		s.setSending()
-		if err := s.deliverWithRetry(batch); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		if err := s.deliverWithRetry(ctx, batch); err != nil {
 			s.setFailure(remoteFailureCode(err))
 		} else {
 			s.setSuccess()
 		}
+		cancel()
 		batch = batch[:0]
 	}
 	for {
@@ -268,17 +272,37 @@ func (s *remoteSink) run() {
 	}
 }
 
-func (s *remoteSink) deliverWithRetry(events []remoteLogEvent) error {
+func (s *remoteSink) deliverWithRetry(ctx context.Context, events []remoteLogEvent) error {
 	var lastErr error
 	for attempt := 0; attempt < 4; attempt++ {
-		if err := s.deliver(events); err == nil {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return lastErr
+			}
+			return err
+		}
+		if err := s.deliver(ctx, events); err == nil {
 			return nil
 		} else {
 			lastErr = err
 			if !isRetryableRemoteError(err) || attempt == 3 {
 				break
 			}
-			time.Sleep(time.Duration(1<<attempt) * time.Second)
+			wait := time.Second << attempt
+			if wait > 30*time.Second {
+				wait = 30 * time.Second
+			}
+			wait = wait/2 + time.Duration(rand.Int63n(int64(wait/2)+1))
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
+				return lastErr
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
 		}
 	}
 	return lastErr
@@ -351,12 +375,17 @@ func remoteFailureCode(err error) string {
 }
 
 func isRetryableRemoteError(err error) bool {
-	var status remoteHTTPError
-	if !errors.As(err, &status) {
-		return true
-	}
-	return status.status == http.StatusRequestTimeout || status.status == http.StatusTooManyRequests || status.status >= 500
+	var network remoteNetworkError
+	return errors.As(err, &network) && !network.requestWritten
 }
+
+type remoteNetworkError struct {
+	err            error
+	requestWritten bool
+}
+
+func (e remoteNetworkError) Error() string { return e.err.Error() }
+func (e remoteNetworkError) Unwrap() error { return e.err }
 
 type lokiPush struct {
 	Streams []lokiStream `json:"streams"`
@@ -470,7 +499,7 @@ func newLokiSink(cfg RemoteLokiConfig, redact func(string) string) (*remoteSink,
 	if cfg.testTransport != nil {
 		client = &http.Client{Timeout: 10 * time.Second, Transport: cfg.testTransport}
 	}
-	return newRemoteSink("loki", remoteQueueCapacity, lokiBatchSize, lokiFlushInterval, func(events []remoteLogEvent) error {
+	return newRemoteSink("loki", remoteQueueCapacity, lokiBatchSize, lokiFlushInterval, func(ctx context.Context, events []remoteLogEvent) error {
 		streams := make(map[string]*lokiStream)
 		for _, event := range events {
 			labels := map[string]string{"service": cfg.Service, "level": event.level}
@@ -493,7 +522,7 @@ func newLokiSink(cfg RemoteLokiConfig, redact func(string) string) (*remoteSink,
 		if err != nil {
 			return err
 		}
-		request, err := http.NewRequest(http.MethodPost, cfg.PushURL, strings.NewReader(string(body)))
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.PushURL, strings.NewReader(string(body)))
 		if err != nil {
 			return err
 		}
@@ -508,9 +537,12 @@ func newLokiSink(cfg RemoteLokiConfig, redact func(string) string) (*remoteSink,
 		case "basic":
 			request.SetBasicAuth(cfg.Username, cfg.Password)
 		}
+		var requestWritten atomic.Bool
+		trace := &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { requestWritten.Store(true) }}
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
 		response, err := client.Do(request)
 		if err != nil {
-			return err
+			return remoteNetworkError{err: err, requestWritten: requestWritten.Load()}
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		_ = response.Body.Close()
@@ -589,7 +621,7 @@ func newSyslogSink(cfg RemoteConfig, redact func(string) string) (*remoteSink, e
 		return nil, errors.New("invalid syslog facility")
 	}
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	return newRemoteSink("syslog", remoteQueueCapacity, 1, time.Second, func(events []remoteLogEvent) error {
+	return newRemoteSink("syslog", remoteQueueCapacity, 1, time.Second, func(ctx context.Context, events []remoteLogEvent) error {
 		for _, event := range events {
 			message := formatRFC5424(event, facility, appName, cfg.Program)
 			message = redact(message)
@@ -597,14 +629,27 @@ func newSyslogSink(cfg RemoteConfig, redact func(string) string) (*remoteSink, e
 			var dialErr error
 			switch remote.Transport {
 			case "udp":
-				conn, dialErr = dialer.Dial("udp", address)
+				conn, dialErr = dialer.DialContext(ctx, "udp", address)
 			case "tcp":
-				conn, dialErr = dialer.Dial("tcp", address)
+				conn, dialErr = dialer.DialContext(ctx, "tcp", address)
 			case "tls":
-				conn, dialErr = tls.DialWithDialer(dialer, "tcp", address, tlsConfig.Clone())
+				var raw net.Conn
+				raw, dialErr = dialer.DialContext(ctx, "tcp", address)
+				if dialErr == nil {
+					secureConn := tls.Client(raw, tlsConfig.Clone())
+					dialErr = secureConn.HandshakeContext(ctx)
+					if dialErr != nil {
+						_ = raw.Close()
+					} else {
+						conn = secureConn
+					}
+				}
 			}
 			if dialErr != nil {
-				return dialErr
+				return remoteNetworkError{err: dialErr}
+			}
+			if deadline, ok := ctx.Deadline(); ok {
+				_ = conn.SetDeadline(deadline)
 			}
 			payload := []byte(message)
 			if remote.Transport == "tcp" || remote.Transport == "tls" {
@@ -612,7 +657,7 @@ func newSyslogSink(cfg RemoteConfig, redact func(string) string) (*remoteSink, e
 			}
 			if _, err := conn.Write(payload); err != nil {
 				_ = conn.Close()
-				return err
+				return remoteNetworkError{err: err, requestWritten: true}
 			}
 			if err := conn.Close(); err != nil {
 				return err

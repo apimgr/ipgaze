@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/security"
+	"github.com/go-acme/lego/v5/challenge"
 	"github.com/go-acme/lego/v5/lego"
 	"github.com/miekg/dns"
 )
@@ -931,6 +932,24 @@ func TestRenewIfExpiring_NoCert(t *testing.T) {
 	}
 }
 
+func TestRenewIfExpiringContextHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var manager SSLManager
+	if err := manager.RenewIfExpiringContext(ctx, []string{"example.test"}, 7); !errors.Is(err, context.Canceled) {
+		t.Fatalf("RenewIfExpiringContext error = %v, want context.Canceled", err)
+	}
+}
+
+func TestIssueCertificateContextHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var manager SSLManager
+	if err := manager.IssueCertificateContext(ctx, []string{"old.example.test"}, []string{"new.example.test"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("IssueCertificateContext error = %v, want context.Canceled", err)
+	}
+}
+
 func TestCertExpiry_NoCert(t *testing.T) {
 	dir := tempDir(t)
 	m := NewSSLManager(SSLManagerConfig{Enabled: true, CertPath: dir})
@@ -1626,50 +1645,46 @@ func TestRFC2136CredentialAliasConflictDoesNotExposeValues(t *testing.T) {
 	}
 }
 
-func TestRFC2136TSIGFileMustStayUnderSSLDirectory(t *testing.T) {
-	root := t.TempDir()
-	sslDir := filepath.Join(root, "ssl")
-	if err := os.MkdirAll(sslDir, 0700); err != nil {
-		t.Fatalf("create ssl dir: %v", err)
-	}
-	keyFile := filepath.Join(sslDir, "acme.key")
-	if err := os.WriteFile(keyFile, []byte("key \"acme\" { algorithm hmac-sha256; secret \"YWJj\"; };\n"), 0600); err != nil {
-		t.Fatalf("write TSIG key file: %v", err)
-	}
-	resolved, err := resolveRFC2136TSIGFile(sslDir, "acme.key")
-	if err != nil || resolved != keyFile {
-		t.Fatalf("resolve in-directory key = %q, %v; want %q", resolved, err, keyFile)
-	}
-	if _, err := resolveRFC2136TSIGFile(sslDir, keyFile); err == nil {
-		t.Fatal("absolute TSIG key path was accepted")
-	}
-	if _, err := resolveRFC2136TSIGFile(sslDir, "../outside.key"); err == nil {
-		t.Fatal("TSIG key traversal was accepted")
-	}
-	outside := filepath.Join(root, "outside.key")
-	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
-		t.Fatalf("write outside file: %v", err)
-	}
-	link := filepath.Join(sslDir, "outside.key")
-	if err := os.Symlink(outside, link); err == nil {
-		if _, err := resolveRFC2136TSIGFile(sslDir, "outside.key"); err == nil {
-			t.Fatal("symlink escaping ssl directory was accepted")
-		}
-	}
+func TestRFC2136ProviderNeverReceivesTSIGFilePath(t *testing.T) {
+	t.Setenv("DNSUPDATE_TSIG_FILE", "inherited-dnsupdate-path")
+	t.Setenv("RFC2136_TSIG_FILE", "inherited-rfc2136-path")
 	keyB64, encrypted := encryptDNSCredentialsForTest(t, map[string]string{
-		"DNSUPDATE_NAMESERVER": "127.0.0.1:53",
-		"DNSUPDATE_TSIG_FILE":  outside,
+		"DNSUPDATE_NAMESERVER":  "127.0.0.1:53",
+		"DNSUPDATE_TSIG_KEY":    "acme",
+		"DNSUPDATE_TSIG_SECRET": "secret",
+		"DNSUPDATE_TSIG_FILE":   "/etc/certbot/dns.conf",
 	})
 	manager := NewSSLManager(SSLManagerConfig{
-		CertPath:      sslDir,
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
 			DNSProvider:             "rfc2136",
 			DNSCredentialsEncrypted: encrypted,
 		},
 	})
-	if _, err := manager.dnsProvider(); err == nil || !strings.Contains(err.Error(), "DNSUPDATE_TSIG_FILE") || strings.Contains(err.Error(), outside) {
-		t.Fatalf("absolute TSIG path error = %v, want safe DNSUPDATE_TSIG_FILE validation error", err)
+	originalConstructor := dnsProviderConstructor
+	t.Cleanup(func() { dnsProviderConstructor = originalConstructor })
+	dnsProviderConstructor = func(name string) (challenge.Provider, error) {
+		if name != "rfc2136" {
+			t.Errorf("provider name = %q, want rfc2136", name)
+		}
+		for _, key := range []string{"DNSUPDATE_TSIG_FILE", "RFC2136_TSIG_FILE"} {
+			if value, exists := os.LookupEnv(key); exists {
+				t.Errorf("lego constructor saw %s=%q", key, value)
+			}
+		}
+		if os.Getenv("DNSUPDATE_TSIG_KEY") != "acme" || os.Getenv("RFC2136_TSIG_SECRET") != "secret" {
+			t.Error("lego constructor did not receive imported TSIG credentials")
+		}
+		return nil, nil
+	}
+	if _, err := manager.dnsProvider(); err != nil {
+		t.Fatalf("construct provider: %v", err)
+	}
+	if got := os.Getenv("DNSUPDATE_TSIG_FILE"); got != "inherited-dnsupdate-path" {
+		t.Errorf("restored DNSUPDATE_TSIG_FILE = %q", got)
+	}
+	if got := os.Getenv("RFC2136_TSIG_FILE"); got != "inherited-rfc2136-path" {
+		t.Errorf("restored RFC2136_TSIG_FILE = %q", got)
 	}
 }
 

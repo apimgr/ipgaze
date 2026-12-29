@@ -78,10 +78,14 @@ func (s *Server) faviconHandler() http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "image/x-icon")
-		// The favicon changes only with the build, so it is safe to cache for
-		// a day while still letting a redeploy replace it within a day.
-		w.Header().Set("Cache-Control", "public, max-age=86400")
+		etag := `"` + s.AssetStamp() + `"`
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", etag)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(ico)))
 		// net/http discards the body for HEAD, so the same write path serves
 		// both methods.

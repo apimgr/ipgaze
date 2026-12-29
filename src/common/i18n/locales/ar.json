@@ -97,9 +97,6 @@
       "warning_toast": "إشعار تحذير منبثق",
       "error_toast": "إشعار خطأ منبثق",
       "dialogs_heading": "النوافذ المنبثقة والحوارات",
-      "open_popover": "فتح نافذة منبثقة",
-      "popover": "نافذة منبثقة",
-      "popover_description": "سطح النافذة المنبثقة وحالة الخلفية.",
       "open_dialog": "فتح مربع حوار",
       "dialog_description": "سطح حوار مفتوح بمحتوى يمكن الوصول إليه بلوحة المفاتيح.",
       "table_heading": "حالات الجدول",
@@ -307,6 +304,7 @@
     "local": "محلي",
     "remote": "بعيد",
     "check": {
+      "public_ip": "🌐 فحص عنوان IP العام",
       "unknown": "فحص: {key}"
     },
     "check_kind": {
@@ -352,6 +350,10 @@
     "report_received_body": "لقد استلمنا بلاغك. رقم التتبع هو {tracking_id}.",
     "report_received_ack_body": "لقد استلمنا بلاغك. رقم التتبع هو {tracking_id}. أُرسل إليك بريد تأكيد.",
     "submit_error": "تعذر إرسال النموذج. تحقق من الحقول المطلوبة واختبار التحقق، ثم حاول مرة أخرى.",
+    "wait_submit": "يرجى الانتظار قليلًا ثم إرسال النموذج مرة أخرى",
+    "send_failed": "تعذر إرسال رسالتك",
+    "confirm_details": "يرجى قراءة التفاصيل والتأكيد",
+    "same_site": "يرجى إرسال النموذج من هذا الموقع",
     "tracking_id": "معرّف التتبع",
     "security_report_intro": "أرسل بلاغًا أمنيًا عن خدمة IPGaze الرسمية. يُرجى عدم تضمين بيانات اعتماد أو بيانات تخص أشخاصًا آخرين.",
     "captcha": "اختبار التحقق",
@@ -630,6 +632,8 @@
     "features": "الميزات",
     "version": "الإصدار",
     "links": "الروابط",
+    "website": "الموقع الإلكتروني",
+    "repository": "المستودع",
     "heading": "حول ipgaze",
     "intro": "ipgaze هي خدمة سريعة وخاصة للبحث عن عناوين IP. تُرجع عنوان IP العام الخاص بك ومعلومات تحديد الموقع الجغرافي دون أي تتبع.",
     "feature_ip_support": "دعم IPv4 و IPv6",
@@ -646,8 +650,7 @@
     "api_description_pre": "واجهة API متاحة على",
     "api_description_post": "التوثيق الكامل متاح على",
     "attribution_heading": "الإسناد",
-    "dbip_attribution": "تحديد الموقع الجغرافي لعنوان IP بواسطة DB-IP",
-    "nro_attribution": "بيانات الدولة وASN مرخصة بموجب CC BY 4.0 من Number Resource Organization (NRO)."
+    "dbip_attribution": "تحديد الموقع الجغرافي لعنوان IP بواسطة DB-IP"
   },
   "preferences": {
     "title": "Preferences",
@@ -776,7 +779,7 @@
     "offline_page_message": "تعذر تحميل هذه الصفحة ولا توجد نسخة مخزنة مؤقتاً. تحقق من اتصالك وحاول مرة أخرى.",
     "unavailable_title": "الموقع غير متاح",
     "unavailable_heading": "تعذر تحميل هذه الصفحة",
-    "unavailable_message": "لم يستجب الموقع. قد يكون قيد إعادة التشغيل؛ ستعيد هذه الصفحة المحاولة تلقائياً.",
+    "unavailable_message": "لم يستجب الموقع. قد يكون قيد إعادة التشغيل؛ استخدم الرابط أدناه للمحاولة مرة أخرى.",
     "offline_try_again": "حاول مرة أخرى",
     "update_available": "يتوفر إصدار جديد.",
     "update_later": "لاحقًا",
@@ -807,6 +810,8 @@
     "rate_limited": "طلبات كثيرة جداً",
     "server_error": "خطأ داخلي في الخادم",
     "maintenance_mode": "الخدمة غير متاحة",
+    "request_too_large": "يتجاوز نص الطلب الحد الأقصى المسموح به",
+    "not_acceptable": "لا يوجد تمثيل يطابق ترويسة Accept",
     "request_id_label": "معرّف الطلب",
     "details": "تفاصيل الخطأ",
     "map_tile_unavailable": "بلاطة الخريطة غير متاحة"
@@ -940,8 +945,7 @@
   "app": {
     "name": "IPGaze",
     "tagline": "خدمة البحث عن عناوين IP",
-    "description": "تحديد موقع IP سريع ودقيق ومعلومات الشبكة",
-    "cache_resized": "تم تحديث سعة ذاكرة التخزين المؤقت"
+    "description": "تحديد موقع IP سريع ودقيق ومعلومات الشبكة"
   },
   "ip": {
     "your": "عنوان IP الخاص بك",
@@ -1050,6 +1054,7 @@
     "email_test_usage": "الاستخدام: ipgaze --maintenance email test [--to ADDRESS] [--dry-run]",
     "email_auth_required": "مطلوب التفويض: شغّل كمسؤول أو قدّم رمز مشغّل صالحًا.",
     "email_smtp_required": "تتطلب ميزات البريد الإلكتروني إعداد SMTP",
+    "email_smtp_detected": "تم اكتشاف SMTP تلقائيًا على {host}:{port}",
     "email_sending": "جارٍ الإرسال إلى {recipient} باستخدام القالب test: {subject}",
     "email_sent": "تم إرسال رسالة الاختبار.",
     "email_invalid_recipient": "عنوان المستلم غير صالح",
@@ -1109,6 +1114,20 @@
     "update_unknown_command": "أمر تحديث غير معروف: {command}",
     "update_available_commands": "الأوامر المتاحة: check, yes, branch",
     "service_help": "أوامر إدارة الخدمة:\n\nstart - بدء الخدمة\nstop - إيقاف الخدمة\nrestart - إعادة تشغيل الخدمة\nreload - إعادة تحميل الإعدادات دون إعادة التشغيل\n\n--install - تثبيت الخدمة وتمكينها وبدؤها\n--disable - إيقاف الخدمة وتعطيلها (مع الاحتفاظ بالبيانات)\n--uninstall - إيقاف الخدمة وتعطيلها وإزالة كل شيء (مع الاحتفاظ بالملف التنفيذي)\n\nالحالة الحالية:",
+    "service_uninstall_confirm": "سيؤدي ذلك إلى حذف جميع البيانات والإعدادات ومستخدم النظام. هل تريد المتابعة؟ [ن/لا] ",
+    "service_operation_aborted": "تم الإلغاء.",
+    "service_user_installed": "تم تثبيت خدمة المستخدم وتشغيلها: {path}",
+    "service_user_uninstalled": "تم إلغاء تثبيت خدمة المستخدم وإزالة الملف التنفيذي وبيانات المستخدم.",
+    "service_user_launch_agent_installed": "تم تثبيت LaunchAgent للمستخدم وتشغيله: {path}",
+    "service_user_launch_agent_uninstalled": "تم إلغاء تثبيت LaunchAgent للمستخدم وإزالة الملف التنفيذي وبيانات المستخدم.",
+    "service_installed": "تم تثبيت الخدمة وتشغيلها: {path}",
+    "service_binary_installed": "تم تثبيت الملف التنفيذي في: {path}",
+    "service_uninstalled_delete_binary": "تم إلغاء تثبيت الخدمة. احذف الملف التنفيذي يدويًا باستخدام {command} {path}",
+    "service_windows_installed": "تم تثبيت خدمة Windows ‏{name} وتشغيلها.",
+    "service_delete_warning": "تحذير: تعذرت إزالة {path}: {error}",
+    "service_error_detail": "راجع سجل التطبيق للاطلاع على التفاصيل الفنية.",
+    "windows_daemon_warning": "تحذير: --daemon غير مدعوم على Windows",
+    "windows_service_hint": "استخدم --service --install لخدمة Windows (يقوم أيضًا بتمكينها وتشغيلها)",
     "exit_codes_heading": "رموز الخروج (0 نجاح، 1 خطأ، 2 استخدام):",
     "exit_code_invalid_input": "بيانات إدخال غير صالحة",
     "exit_code_input_not_found": "الإدخال غير موجود",
@@ -1331,6 +1350,7 @@
     "boolean_true": "نعم",
     "boolean_false": "لا",
     "email_template_validation_failed": "فشل التحقق من قالب البريد الإلكتروني: {error}",
+    "email_template_warning": "تحذير: قالب البريد الإلكتروني {name}: {warning}",
     "i2p_provider_missing": "لم يتم العثور على موفر I2P؛ يتعذر {action} العنوان.",
     "banner_running_as_label": "يعمل باسم",
     "banner_shown_once": "يُعرض مرة واحدة"
@@ -1543,6 +1563,7 @@
     "update_flag": "أمر التحديث (check، yes)",
     "usage_line": "الاستخدام: {binary} [خيارات] [ip | port-check PORT]",
     "description": "الاستعلام عن معلومات IP والشبكة أو التحقق من إمكانية الوصول إلى منفذ TCP عبر خادم ipgaze.",
+    "screen_reader_help": "للوصول باستخدام قارئ الشاشة، استخدم أوامر CLI وخياراته؛ واجهة TUI وواجهة سطح المكتب الرسومية ليستا مسارين لقارئات الشاشة.",
     "options_header": "الخيارات:",
     "formats_header": "التنسيقات: {formats}",
     "fields_header": "الحقول: {fields}",
@@ -1566,6 +1587,7 @@
     "example_update_install": "تنزيل التحديث وتثبيته",
     "err_config_path": "تعذر تحديد مسار ملف الإعدادات: {error}",
     "warn_create_config": "تحذير: تعذر إنشاء ملف الإعدادات: {error}",
+    "warn_invalid_output_emoji": "تحذير: قيمة IPGAZE_OUTPUT_EMOJI غير صالحة؛ سيتم استخدام التفضيل من cli.yml.",
     "err_invalid_output": "تنسيق مخرجات غير صالح \"{format}\". التنسيقات الصالحة: {formats}",
     "err_no_server": "لم يتم ضبط أي خادم. استخدم ‎--server URL أو اضبط server.primary في ملف الإعدادات.",
     "version_server_label": "الخادم",
@@ -1654,6 +1676,14 @@
     "token_label": "رمز API (اختياري)",
     "token_placeholder": "اتركه فارغًا للوصول المجهول",
     "save_option": "الحفظ في الإعدادات (موصى به)",
+    "default_option": "تعيين كخادم افتراضي",
+    "inline_server_prompt": "عنوان الخادم: ",
+    "inline_token_prompt": "رمز API (اختياري): ",
+    "inline_save_prompt": "حفظ الإعدادات؟ [Y/n]: ",
+    "inline_default_prompt": "تعيين كخادم افتراضي؟ [y/N]: ",
+    "inline_testing": "جارٍ اختبار اتصال الخادم…",
+    "inline_retry_prompt": "تجربة عنوان خادم آخر؟ [Y/n]: ",
+    "inline_invalid_answer": "أدخل y أو n.",
     "test_connection": "اختبار الاتصال",
     "testing": "جارٍ اختبار الاتصال بـ {server}…",
     "connected": "تم الاتصال بـ {server} (الإصدار {version})",
@@ -2265,6 +2295,18 @@
     }
   },
   "graphql": {
+    "scalars": {
+      "int64": {
+        "description": "عدد صحيح موقّع من 64 بت مُسلسل كرقم JSON"
+      },
+      "uint64": {
+        "description": "عدد صحيح غير موقّع من 64 بت مُسلسل كرقم JSON"
+      }
+    },
+    "generated": {
+      "field_description": "الحقل {field} في استجابة API هذه.",
+      "type_description": "نوع استجابة API {type}."
+    },
     "args": {
       "checkPort": {
         "port": "رقم المنفذ المراد فحصه (1-65535)"
@@ -2490,6 +2532,11 @@
     "setup_close_hint": "أغلق نافذة الإعداد بعد نجاح الاتصال.",
     "save_enabled": "حفظ الإعدادات",
     "save_disabled": "عدم حفظ الإعدادات",
+    "default_enabled": "[x] تعيين كخادم افتراضي",
+    "default_disabled": "[ ] تعيين كخادم افتراضي",
+    "autostart_enabled": "[x] البدء تلقائيًا عند تسجيل الدخول",
+    "autostart_disabled": "[ ] البدء تلقائيًا عند تسجيل الدخول",
+    "autostart_warning": "تعذر تحديث بدء التشغيل التلقائي عند تسجيل الدخول: {error}",
     "setup_intro": "لم يتم إعداد خادم. أدخل عنوان الخادم للمتابعة.",
     "invalid_server": "تعذر فتح الواجهة الرسومية: {error}",
     "err_launch": "الوضع الرسومي غير متاح. أنشئ البرنامج بدعم رسومي وشغّله في جلسة عرض محلية.",

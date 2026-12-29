@@ -142,6 +142,36 @@ func TestBlocklistMiddlewareBlockedIP(t *testing.T) {
 	}
 }
 
+func TestConfiguredBlocklistIPNotifiesOncePerIP(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "test.txt"), []byte("1.2.3.4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bl := &blocklist.Lookup{}
+	if err := bl.LoadDir(dir); err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+	srv := &Server{}
+	alerts := 0
+	srv.SetIPBlockedAlertHandler(func(ip string) {
+		alerts++
+		if ip != "1.2.3.4" {
+			t.Errorf("blocked IP notification = %q, want 1.2.3.4", ip)
+		}
+	})
+	handler := blocklistMiddleware(bl, nil, maxBlocklistInspectionBody, srv.notifyConfiguredIPBlocked)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for range 3 {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "1.2.3.4:1234"
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	if alerts != 1 {
+		t.Fatalf("configured blocklist alerts = %d, want one per IP", alerts)
+	}
+}
+
 func TestBlocklistMiddlewareUnmapsIPv4MappedRemoteAddress(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "test.txt"), []byte("192.0.2.1\n"), 0o600); err != nil {

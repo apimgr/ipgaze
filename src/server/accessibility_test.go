@@ -62,6 +62,12 @@ func assertAccessibleDocument(t *testing.T, page, body string) {
 			t.Errorf("%s: missing %s [%s]", page, marker.name, marker.snippet)
 		}
 	}
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		t.Errorf("%s: parse accessible document: %v", page, err)
+	} else if main := findElementByID(doc, "main-content"); main != nil && elementAttribute(main, "tabindex") != "-1" {
+		t.Errorf("%s: main content must be programmatically focusable for page-load focus", page)
+	}
 
 	// The skip links must precede the navigation they skip past, otherwise
 	// they are not the first focusable elements in the document.
@@ -228,6 +234,9 @@ func assertPageConformanceWithServer(t *testing.T, page, source string, server *
 			}
 			if isFormControl(node) && elementAttribute(node, "type") != "hidden" && !hasAssociatedLabel(doc, node) {
 				t.Errorf("%s: form control %q has no associated label", page, elementAttribute(node, "id"))
+			}
+			if isFormControl(node) && elementAttribute(node, "type") != "hidden" && hasAttribute(node, "required") && elementAttribute(node, "aria-required") != "true" {
+				t.Errorf("%s: required form control %q is missing aria-required=true", page, elementAttribute(node, "id"))
 			}
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -633,6 +642,9 @@ func TestDebugComponentsPageConformance(t *testing.T) {
 		t.Fatalf("render debug component gallery: %v", err)
 	}
 	assertAccessibleDocument(t, "debug_components.tmpl", response.Body.String())
+	if strings.Contains(response.Body.String(), `type="button" autofocus`) {
+		t.Error("debug component example must not override page-load main-content focus")
+	}
 	assertLayoutStructure(t, "debug_components.tmpl", response.Body.String())
 	assertPageConformanceWithServer(t, "/debug/components", response.Body.String(), server)
 }
@@ -901,7 +913,10 @@ func TestErrorAndHealthFallbackPagesConform(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handler.WriteErrorHTML(rec, req, http.StatusInternalServerError, "Translated server error", "1.0-abc1234")
 		body := rec.Body.String()
-		if !strings.Contains(body, "<!doctype html>") || !strings.Contains(body, "<title>500 Internal Server Error</title>") || !strings.Contains(body, "<h1>500 Internal Server Error</h1>") || !strings.Contains(body, `<a href="/">Home</a>`) {
+		if !strings.HasSuffix(body, "\n") || strings.HasSuffix(strings.TrimSuffix(body, "\n"), "\n") || !strings.Contains(body, "\n  <head>\n") {
+			t.Fatalf("500 fallback HTML must use two-space indentation and exactly one trailing newline: %q", body)
+		}
+		if !strings.Contains(body, "<!doctype html>") || !strings.Contains(body, "<title>500 Internal Server Error</title>") || !strings.Contains(body, `<main id="main-content" role="main" tabindex="-1" autofocus>`) || !strings.Contains(body, "<h1>500 Internal Server Error</h1>") || !strings.Contains(body, `<a href="/">Home</a>`) {
 			t.Fatalf("500 fallback omitted its minimal error document: %s", body)
 		}
 		doc, err := html.Parse(strings.NewReader(body))
@@ -911,7 +926,7 @@ func TestErrorAndHealthFallbackPagesConform(t *testing.T) {
 		fallbackServer := testServer()
 		fallbackServer.Handler()
 		assertInternalLinksResolve(t, "/broken", doc, fallbackServer)
-		if strings.Contains(body, "Translated server error") || strings.Contains(body, "site-header") || strings.Contains(body, "site-footer") || strings.Contains(body, "/static/") || strings.Contains(body, "theme-") || strings.Count(body, "<main>") != 1 || strings.Count(body, "<h1>") != 1 {
+		if strings.Contains(body, "Translated server error") || strings.Contains(body, "site-header") || strings.Contains(body, "site-footer") || strings.Contains(body, "/static/") || strings.Contains(body, "theme-") || strings.Count(body, `<main id="main-content"`) != 1 || strings.Count(body, "<h1>") != 1 {
 			t.Fatalf("500 fallback must not depend on translated content or shared chrome: %s", body)
 		}
 		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
@@ -926,6 +941,7 @@ func TestErrorAndHealthFallbackPagesConform(t *testing.T) {
 		req.Header.Set("Accept", "text/html")
 		rec := httptest.NewRecorder()
 		(&handler.HealthHandler{}).HealthzHandler(rec, req)
+		assertAccessibleDocument(t, "healthz fallback", rec.Body.String())
 		assertPageConformance(t, "healthz fallback", rec.Body.String())
 	})
 }
@@ -1077,10 +1093,10 @@ func countLayoutHeadings(node *html.Node, h1Count, cardCount *int, t *testing.T,
 		if node.Data == "h1" {
 			*h1Count++
 		}
-		if hasClass(node, "section-card") {
+		if hasClass(node, "section-card") || hasClass(node, "panel") {
 			count := countDescendantHeadings(node, "h2")
 			if count != 1 {
-				t.Errorf("%s: section card contains %d h2 headings, want exactly one", page, count)
+				t.Errorf("%s: section card or panel contains %d h2 headings, want exactly one", page, count)
 			}
 			*cardCount++
 		}
@@ -1535,7 +1551,7 @@ func TestAccessibility(t *testing.T) {
 				}
 				body := restoreRec.Body.String()
 				for _, marker := range []string{
-					`id="owner-primary-token" name="token" type="password" autocomplete="off" required aria-invalid="true" aria-describedby="owner-primary-token-error"`,
+					`id="owner-primary-token" name="token" type="password" autocomplete="off" required aria-invalid="true" aria-describedby="owner-primary-token-error" autofocus`,
 					`id="owner-primary-token-error" role="alert" aria-live="assertive"`,
 				} {
 					if !strings.Contains(body, marker) {
@@ -1555,7 +1571,7 @@ func TestAccessibility(t *testing.T) {
 				}
 				revokeBody := revokeRec.Body.String()
 				for _, marker := range []string{
-					`id="revoke-primary-confirm-input" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required aria-invalid="true" aria-describedby="revoke-primary-confirm-error"`,
+					`id="revoke-primary-confirm-input" name="confirm" type="text" autocomplete="off" minlength="4" maxlength="4" required aria-invalid="true" aria-describedby="revoke-primary-confirm-error" autofocus`,
 					`id="revoke-primary-confirm-error" role="alert" aria-live="assertive"`,
 				} {
 					if !strings.Contains(revokeBody, marker) {
@@ -1690,7 +1706,7 @@ func TestAccessibility(t *testing.T) {
 		if got := strings.Count(body, `method="POST"`); got != 1 {
 			t.Errorf("preferences page POST forms = %d, want 1", got)
 		}
-		for _, required := range []string{`name="consent_form"`, `name="consent_preferences"`, `name="consent_analytics"`, `name="action" value="reset"`, `preferences-reset-popover`, `more-preferences`, `/server/preferences/sync`} {
+		for _, required := range []string{`name="consent_form"`, `name="consent_preferences"`, `name="consent_analytics"`, `name="action" value="reset"`, `preferences-reset-dialog`, `more-preferences`, `/server/preferences/sync`} {
 			if !strings.Contains(body, required) {
 				t.Errorf("preferences page missing %q", required)
 			}

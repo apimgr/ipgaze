@@ -36,9 +36,9 @@ COMMIT_ID := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 # Sources in order of precedence: site.txt > OFFICIAL_SITE env var > empty
 OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "${OFFICIAL_SITE:-}")
 
-# Linker flags to embed build info and strip debug symbols.
+# Linker flags to embed build info. Release recipes add stripping explicitly.
 # -trimpath is a go build flag (not an ldflag) and is passed directly on each go build invocation below.
-LDFLAGS := -s -w \
+LDFLAGS := \
 	-X 'main.Version=$(VERSION)' \
 	-X 'main.CommitID=$(COMMIT_ID)' \
 	-X 'main.BuildEpoch=$(BUILD_EPOCH)' \
@@ -56,11 +56,12 @@ BUILD_OUTPUT_MOUNT := -v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR)
 PLATFORMS ?= linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64,freebsd/amd64,freebsd/arm64
 
 # Docker - Set REGISTRY based on your platform (ghcr.io, registry.gitlab.com, git.example.com)
-REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
+REGISTRY ?= ghcr.io/$(shell printf '%s' '$(PROJECT_ORG)/$(INTERNAL_NAME)' | tr '[:upper:]' '[:lower:]')
 
 # Go cache directories (persistent across builds, bind-mounted into Docker)
 GO_CACHE  ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD  ?= $(PROJECT_TMP_DIR)/go/build
+GO_BUILD_MAX_MB ?= 20480
 
 # Resource limits for build containers
 # 8g leaves room for govulncheck while GOMEMLIMIT bounds the Go heap at 4 GiB.
@@ -74,7 +75,7 @@ GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthchec
 	--name $(PROJECT_NAME)-$$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n' | cut -c1-8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) --cpu-shares=$(DOCKER_CPU_SHARES) \
 	$(BUILD_OUTPUT_MOUNT) \
-	-v $(PWD):/app \
+	-v $(PWD):/app:ro \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \
 	-v $(GO_BUILD):/usr/local/share/go/cache \
 	-w /app \
@@ -102,7 +103,8 @@ build: clean
 	@echo "Building version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" casjaysdev/go:latest sh -c ' \
 		set -e; \
-		go mod tidy; \
+		BUILD_CACHE_MB=$$(du -sm "$$GOCACHE" | cut -f1); \
+		if [ "$$BUILD_CACHE_MB" -ge "$(GO_BUILD_MAX_MB)" ]; then go clean -cache; fi; \
 		go mod download; \
 		bash scripts/check-api-snapshots.sh; \
 		echo "Building $(PROJECT_NAME) (local platform)..."; \
@@ -140,7 +142,10 @@ release:
 	@mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD)
 	@echo "Building production artifacts for $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="-s -w $(LDFLAGS)" casjaysdev/go:latest sh -c ' \
-		set -e; go mod tidy; go mod download; \
+		set -e; \
+		BUILD_CACHE_MB=$$(du -sm "$$GOCACHE" | cut -f1); \
+		if [ "$$BUILD_CACHE_MB" -ge "$(GO_BUILD_MAX_MB)" ]; then go clean -cache; fi; \
+		go mod download; \
 		for platform in $$(echo "$(PLATFORMS)" | tr "," " "); do \
 			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; [ "$$OS" != windows ] || EXT=.exe; \
 			GOOS=$$OS GOARCH=$$ARCH go build -buildvcs=false -trimpath -ldflags "$$BUILD_LDFLAGS" -o $(RELDIR)/$(PROJECT_NAME)-$$OS-$$ARCH$$EXT ./src; \
@@ -209,6 +214,8 @@ test:
 		mkdir -p \"\$$TEST_BASE\" && \
 		TEST_ROOT=\$$(mktemp -d \"\$$TEST_BASE/$(INTERNAL_NAME)-XXXXXX\") && \
 		export TMPDIR=\$$TEST_ROOT && \
+		BUILD_CACHE_MB=\$$(du -sm "\$$GOCACHE" | cut -f1) && \
+		if [ "\$$BUILD_CACHE_MB" -ge "$(GO_BUILD_MAX_MB)" ]; then go clean -cache; fi && \
 		go mod download && \
 		bash scripts/check-api-snapshots.sh && \
 		go vet ./... && \

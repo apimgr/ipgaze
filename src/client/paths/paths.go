@@ -17,55 +17,42 @@ const (
 )
 
 // ConfigDir returns the platform-appropriate config directory.
-// Linux/macOS/BSD: $XDG_CONFIG_HOME/apimgr/ipgaze or ~/.config/apimgr/ipgaze
+// Linux/macOS/BSD: ~/.config/apimgr/ipgaze
 // Windows:         %APPDATA%\apimgr\ipgaze
 func ConfigDir() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(windowsRoaming(), projectOrg, projectName)
 	}
-	base := os.Getenv("XDG_CONFIG_HOME")
-	if base == "" {
-		home, _ := os.UserHomeDir()
-		base = filepath.Join(home, ".config")
-	}
-	return filepath.Join(base, projectOrg, projectName)
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", projectOrg, projectName)
 }
 
 // DataDir returns the platform-appropriate data directory.
-// Linux/macOS/BSD: $XDG_DATA_HOME/apimgr/ipgaze or ~/.local/share/apimgr/ipgaze
+// Linux/macOS/BSD: ~/.local/share/apimgr/ipgaze
 // Windows:         %LOCALAPPDATA%\apimgr\ipgaze\data
 func DataDir() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(windowsLocal(), projectOrg, projectName, "data")
 	}
-	base := os.Getenv("XDG_DATA_HOME")
-	if base == "" {
-		home, _ := os.UserHomeDir()
-		base = filepath.Join(home, ".local", "share")
-	}
-	return filepath.Join(base, projectOrg, projectName)
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "share", projectOrg, projectName)
 }
 
 // CacheDir returns the platform-appropriate cache directory.
-// Linux/macOS/BSD: $XDG_CACHE_HOME/apimgr/ipgaze or ~/.cache/apimgr/ipgaze
+// Linux/macOS/BSD: ~/.cache/apimgr/ipgaze
 // Windows:         %LOCALAPPDATA%\apimgr\ipgaze\cache
 func CacheDir() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(windowsLocal(), projectOrg, projectName, "cache")
 	}
-	base := os.Getenv("XDG_CACHE_HOME")
-	if base == "" {
-		home, _ := os.UserHomeDir()
-		base = filepath.Join(home, ".cache")
-	}
-	return filepath.Join(base, projectOrg, projectName)
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".cache", projectOrg, projectName)
 }
 
 // LogDir returns the platform-appropriate log directory.
 // Linux/macOS/BSD: ~/.local/log/apimgr/ipgaze
 // Windows:         %LOCALAPPDATA%\apimgr\ipgaze\log
-// There is no XDG variable for logs, so the home-relative path from AI.md
-// PART 32 is used verbatim.
+// The home-relative path from AI.md PART 32 is used verbatim.
 func LogDir() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(windowsLocal(), projectOrg, projectName, "log")

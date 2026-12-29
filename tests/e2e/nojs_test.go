@@ -196,6 +196,21 @@ func TestNoJSPreferencesImportFormAppliesThemeAndLanguage(t *testing.T) {
 	}
 }
 
+func TestNoJSPortCheckFormUsesNativeGET(t *testing.T) {
+	ctx := noJSTab(t)
+	var formHTML string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/port"),
+		chromedp.WaitVisible("#port-number", chromedp.ByQuery),
+		chromedp.OuterHTML("form", &formHTML, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading the port check form without JavaScript: %v", err)
+	}
+	if !strings.Contains(formHTML, `method="get"`) || !strings.Contains(formHTML, `action="/port"`) || !strings.Contains(formHTML, `name="port"`) {
+		t.Errorf("port check form lacks its native GET contract: %s", formHTML)
+	}
+}
+
 func TestNoJSSpecificIPLookupRoutesAreReachable(t *testing.T) {
 	ctx := noJSTab(t)
 

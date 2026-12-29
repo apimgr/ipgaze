@@ -149,6 +149,10 @@ func openChildNoFollow(parent windows.Handle, name string, directory bool) (wind
 }
 
 func openChildNoFollowWithShare(parent windows.Handle, name string, directory bool, shareMode uint32) (windows.Handle, error) {
+	return openChildNoFollowWithAccess(parent, name, directory, shareMode, windows.FILE_GENERIC_READ)
+}
+
+func openChildNoFollowWithAccess(parent windows.Handle, name string, directory bool, shareMode, access uint32) (windows.Handle, error) {
 	objectName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return 0, err
@@ -170,7 +174,7 @@ func openChildNoFollowWithShare(parent windows.Handle, name string, directory bo
 	var allocationSize int64
 	if err := windows.NtCreateFile(
 		&handle,
-		windows.FILE_GENERIC_READ,
+		access,
 		attributes,
 		&status,
 		&allocationSize,
@@ -197,6 +201,57 @@ func openChildNoFollowWithShare(parent windows.Handle, name string, directory bo
 		return 0, errors.New("staged update parent is not a directory")
 	}
 	return handle, nil
+}
+
+// VerifyExistingRegularFileAppendNoFollow checks that path names an existing
+// regular file that can be opened for append without following a reparse point.
+func VerifyExistingRegularFileAppendNoFollow(path string) error {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	volume := filepath.VolumeName(absolute)
+	if volume == "" {
+		return errors.New("audit path has no volume")
+	}
+	volumeRoot := volume + string(filepath.Separator)
+	relativeParent, err := filepath.Rel(volumeRoot, filepath.Dir(absolute))
+	if err != nil || relativeParent == ".." || strings.HasPrefix(relativeParent, ".."+string(filepath.Separator)) {
+		return errors.New("audit parent escapes its volume")
+	}
+	parent, err := openDirectoryNoFollow(volumeRoot)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = windows.CloseHandle(parent) }()
+	if relativeParent != "." {
+		for _, component := range strings.Split(relativeParent, string(filepath.Separator)) {
+			if component == "" || component == "." {
+				continue
+			}
+			next, openErr := openChildNoFollow(parent, component, true)
+			if openErr != nil {
+				return openErr
+			}
+			_ = windows.CloseHandle(parent)
+			parent = next
+		}
+	}
+	file, err := openChildNoFollowWithAccess(parent, filepath.Base(absolute), false,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_APPEND_DATA|windows.FILE_READ_ATTRIBUTES)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = windows.CloseHandle(file) }()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(file, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+		return errors.New("audit path is not a regular file")
+	}
+	return nil
 }
 
 func validateDirectoryHandle(handle windows.Handle) error {

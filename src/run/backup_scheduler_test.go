@@ -11,6 +11,28 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestCreateBackupTempDirUsesCacheTmp(t *testing.T) {
+	cacheDir := t.TempDir()
+	tmpDir, err := createBackupTempDir(cacheDir)
+	if err != nil {
+		t.Fatalf("createBackupTempDir: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	if filepath.Dir(tmpDir) != filepath.Join(cacheDir, "tmp") {
+		t.Fatalf("backup temp dir = %q, want under %q", tmpDir, filepath.Join(cacheDir, "tmp"))
+	}
+	info, err := os.Stat(tmpDir)
+	if err != nil {
+		t.Fatalf("stat backup temp dir: %v", err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Errorf("backup temp dir permissions = %04o, want 0700", info.Mode().Perm())
+	}
+	if _, err := createBackupTempDir(""); err == nil {
+		t.Fatal("createBackupTempDir accepted an empty cache path")
+	}
+}
+
 func TestScheduledBackupCreatesVerifiedFullAndIncremental(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
@@ -81,7 +103,7 @@ func TestScheduledBackupCreatesVerifiedFullAndIncremental(t *testing.T) {
 	if err := extractBackupArchive(fullRaw, restoredFiles); err != nil {
 		t.Fatalf("extract full backup: %v", err)
 	}
-	if _, err := readBackupAppSecrets(filepath.Join(restoredFiles, "app_secrets.json")); err != nil {
+	if _, err := readBackupAppSecrets(stagedBackupPath(t, restoredFiles, "app_secrets.json")); err != nil {
 		t.Fatalf("read backed-up app secrets: %v", err)
 	}
 

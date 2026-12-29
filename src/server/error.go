@@ -11,6 +11,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/server/handler"
 )
@@ -197,11 +198,21 @@ func (fn appHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Message string         `json:"message"`
 			Debug   map[string]any `json:"_debug,omitempty"`
 		}{false, e.jsonErrorCode(), msg, handler.DebugErrorContext(w, e.Code)}
-		b, err := json.MarshalIndent(data, "", "  ")
+		b, err := publicjson.Marshal(data, data.Debug != nil)
 		if err != nil {
 			log.Printf("error response serialization failed: request_id=%s http_status=%d err=%v",
 				RequestIDFromContext(r.Context()), e.Code, err)
-			msg = `{"ok":false,"error":"SERVER_ERROR","message":"Internal server error"}` + "\n"
+			fallback := struct {
+				OK      bool   `json:"ok"`
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			}{false, "SERVER_ERROR", i18n.T(r.Context(), "errors.server_error")}
+			fallbackJSON, fallbackErr := json.MarshalIndent(fallback, "", "  ")
+			if fallbackErr != nil {
+				msg = i18n.T(r.Context(), "errors.server_error") + "\n"
+			} else {
+				msg = string(fallbackJSON) + "\n"
+			}
 		} else {
 			msg = string(b) + "\n"
 		}

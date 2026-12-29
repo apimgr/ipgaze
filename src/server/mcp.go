@@ -37,7 +37,7 @@ func (s *Server) MCPHandler() http.Handler {
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.validMCPOrigin(r) {
-			handler.WriteAPIError(w, http.StatusForbidden, "FORBIDDEN", handler.ErrorMessageForStatus(r, http.StatusForbidden))
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusForbidden, "FORBIDDEN", "errors.forbidden", nil)
 			return
 		}
 		authStart := time.Now()
@@ -59,7 +59,7 @@ func (s *Server) MCPHandler() http.Handler {
 		padAuthResponse(authStart)
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
-			handler.WriteAPIError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", handler.ErrorMessageForStatus(r, http.StatusMethodNotAllowed))
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "errors.method_not_allowed", nil)
 			return
 		}
 		if !s.validMCPRequestHeaders(w, r) {
@@ -75,11 +75,11 @@ func (s *Server) MCPHandler() http.Handler {
 
 func (s *Server) writeMCPInsufficientScope(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
-	ctx := i18n.WithLang(r.Context(), i18n.DetectLocale(r))
-	handler.WriteAPIError(w, http.StatusForbidden, "FORBIDDEN", i18n.T(ctx, "errors.forbidden"))
+	handler.SendAPIResponseErrorForRequest(w, r, http.StatusForbidden, "FORBIDDEN", "errors.forbidden", nil)
 }
 
 func (s *Server) writeMCPUnauthorized(w http.ResponseWriter, r *http.Request, invalid bool) {
+	w.Header().Set("Cache-Control", "no-store")
 	challenge := `Bearer realm="ipgaze"`
 	ctx := i18n.WithLang(r.Context(), i18n.DetectLocale(r))
 	message := i18n.T(ctx, "errors.unauthorized")
@@ -88,7 +88,7 @@ func (s *Server) writeMCPUnauthorized(w http.ResponseWriter, r *http.Request, in
 		message = i18n.T(ctx, "errors.token_invalid")
 	}
 	w.Header().Set("WWW-Authenticate", challenge)
-	respondJSON(w, http.StatusUnauthorized, map[string]any{
+	respondJSON(w, r, http.StatusUnauthorized, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      nil,
 		"error": map[string]any{
@@ -120,24 +120,24 @@ func (s *Server) validMCPRequestHeaders(w http.ResponseWriter, r *http.Request) 
 		if requested == "" {
 			requested = envelope.Params.ProtocolVersion
 		}
-		return s.writeMCPHeaderError(w, "unsupported protocol version", mcp.CodeUnsupportedProtocolVersion,
+		return s.writeMCPHeaderError(w, r, "unsupported protocol version", mcp.CodeUnsupportedProtocolVersion,
 			mcp.UnsupportedProtocolVersionData{Supported: []string{mcpProtocolVersion}, Requested: requested})
 	}
 	if version != "" && version != mcpProtocolVersion {
-		return s.writeMCPHeaderError(w, "unsupported protocol version", mcp.CodeUnsupportedProtocolVersion,
+		return s.writeMCPHeaderError(w, r, "unsupported protocol version", mcp.CodeUnsupportedProtocolVersion,
 			mcp.UnsupportedProtocolVersionData{Supported: []string{mcpProtocolVersion}, Requested: version})
 	}
 	if parsed && envelope.ID == nil {
-		return s.writeMCPHeaderError(w, "Invalid Request", -32600, nil)
+		return s.writeMCPHeaderError(w, r, "Invalid Request", -32600, nil)
 	}
 	if version == "" {
-		return s.writeMCPHeaderError(w, "MCP-Protocol-Version header is required", mcp.CodeHeaderMismatch, nil)
+		return s.writeMCPHeaderError(w, r, "MCP-Protocol-Version header is required", mcp.CodeHeaderMismatch, nil)
 	}
 	if !parsed {
-		return s.writeMCPHeaderError(w, "request body metadata is malformed", mcp.CodeHeaderMismatch, nil)
+		return s.writeMCPHeaderError(w, r, "request body metadata is malformed", mcp.CodeHeaderMismatch, nil)
 	}
 	if method := r.Header.Get("Mcp-Method"); method == "" || method != envelope.Method {
-		return s.writeMCPHeaderError(w, "Mcp-Method header does not match request method", mcp.CodeHeaderMismatch, nil)
+		return s.writeMCPHeaderError(w, r, "Mcp-Method header does not match request method", mcp.CodeHeaderMismatch, nil)
 	}
 	var name string
 	switch envelope.Method {
@@ -152,22 +152,22 @@ func (s *Server) validMCPRequestHeaders(w http.ResponseWriter, r *http.Request) 
 			encoded := strings.TrimSuffix(strings.TrimPrefix(headerName, "=?base64?"), "?=")
 			decoded, decodeErr := base64.StdEncoding.DecodeString(encoded)
 			if decodeErr != nil {
-				return s.writeMCPHeaderError(w, "Mcp-Name header is malformed", mcp.CodeHeaderMismatch, nil)
+				return s.writeMCPHeaderError(w, r, "Mcp-Name header is malformed", mcp.CodeHeaderMismatch, nil)
 			}
 			headerName = string(decoded)
 		}
 		if headerName == "" || headerName != name {
-			return s.writeMCPHeaderError(w, "Mcp-Name header does not match request name", mcp.CodeHeaderMismatch, nil)
+			return s.writeMCPHeaderError(w, r, "Mcp-Name header does not match request name", mcp.CodeHeaderMismatch, nil)
 		}
 	}
 	bodyVersion, ok := envelope.Meta["io.modelcontextprotocol/protocolVersion"].(string)
 	if !ok || bodyVersion != mcpProtocolVersion {
-		return s.writeMCPHeaderError(w, "MCP-Protocol-Version header does not match request metadata", mcp.CodeHeaderMismatch, nil)
+		return s.writeMCPHeaderError(w, r, "MCP-Protocol-Version header does not match request metadata", mcp.CodeHeaderMismatch, nil)
 	}
 	return true
 }
 
-func (s *Server) writeMCPHeaderError(w http.ResponseWriter, message string, code int, data any) bool {
+func (s *Server) writeMCPHeaderError(w http.ResponseWriter, r *http.Request, message string, code int, data any) bool {
 	response := struct {
 		JSONRPC string `json:"jsonrpc"`
 		ID      any    `json:"id"`
@@ -180,7 +180,7 @@ func (s *Server) writeMCPHeaderError(w http.ResponseWriter, message string, code
 	response.Error.Code = code
 	response.Error.Message = message
 	response.Error.Data = data
-	respondJSON(w, http.StatusBadRequest, response)
+	respondJSON(w, r, http.StatusBadRequest, response)
 	return false
 }
 

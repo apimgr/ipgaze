@@ -8,9 +8,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
+	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/terminal"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
+	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/paths"
+	"github.com/apimgr/ipgaze/src/serviceaccount"
 )
 
 const (
@@ -37,10 +42,19 @@ const (
 )
 
 // Service provides service management operations.
-type Service struct{}
+type Service struct {
+	language string
+}
 
 // NewSystemServiceManager returns a ready-to-use Service.
 func NewSystemServiceManager() *Service { return &Service{} }
+
+// SetLanguage selects the locale used by service-manager CLI output.
+func (s *Service) SetLanguage(language string) { s.language = language }
+
+func serviceText(language, key string, values ...string) string {
+	return i18n.TranslateFormat(language, key, values...)
+}
 
 // StartCommand reports the command an operator can use to start this service.
 func StartCommand() string {
@@ -55,7 +69,7 @@ func StartCommand() string {
 	case ServiceSysVinit, ServiceBSDRC:
 		return "service ipgaze start"
 	case ServiceRunit:
-		return "sv up ipgaze"
+		return fmt.Sprintf("sv up %s", shellQuote(runitServiceLinkPath()))
 	case ServiceS6:
 		return fmt.Sprintf("s6-svc -u %s", shellQuote(filepath.Join(s6ScanDirectory(), appName)))
 	case ServiceLaunchd:
@@ -182,31 +196,36 @@ func isStatOK(path string) bool {
 
 // Install installs, enables, and starts the service.
 func (s *Service) Install() error {
+	return s.InstallWithDirectories(paths.GetDirectories())
+}
+
+// InstallWithDirectories installs, enables, and starts a service using resolved application paths.
+func (s *Service) InstallWithDirectories(dirs paths.Directories) error {
 	serviceType := DetectServiceManager()
 
 	switch serviceType {
 	case ServiceSystemd:
 		if shouldUseUserSystemd() {
-			return installSystemdUser()
+			return installSystemdUser(s.language, dirs)
 		}
-		return installSystemd()
+		return installSystemd(dirs, s.language)
 	case ServiceOpenRC:
-		return installOpenRC()
+		return installOpenRC(s.language)
 	case ServiceSysVinit:
-		return installSysVinit()
+		return installSysVinit(s.language)
 	case ServiceRunit:
-		return installRunit()
+		return installRunit(s.language)
 	case ServiceLaunchd:
 		if shouldUseUserLaunchAgent() {
-			return installLaunchAgent()
+			return installLaunchAgent(s.language)
 		}
-		return installLaunchd()
+		return installLaunchd(s.language)
 	case ServiceS6:
-		return installS6()
+		return installS6(s.language)
 	case ServiceWindows:
-		return installWindows()
+		return installWindows(s.language)
 	case ServiceBSDRC:
-		return installBSDRC()
+		return installBSDRC(s.language)
 	default:
 		return fmt.Errorf("unsupported service manager")
 	}
@@ -214,7 +233,11 @@ func (s *Service) Install() error {
 
 // RefreshInstalledDefinition updates an installed service definition without
 // restarting its running process.
-func (s *Service) RefreshInstalledDefinition() error {
+func (s *Service) RefreshInstalledDefinition(directories ...paths.Directories) error {
+	dirs := paths.GetDirectories()
+	if len(directories) > 0 {
+		dirs = directories[0]
+	}
 	switch DetectServiceManager() {
 	case ServiceS6:
 		return refreshS6Definition()
@@ -225,7 +248,7 @@ func (s *Service) RefreshInstalledDefinition() error {
 	case ServiceBSDRC:
 		return refreshScriptDefinition(bsdRCPath(), bsdRCContent(GetBinaryPath()))
 	case ServiceRunit:
-		return refreshRunitDefinitionAt(runitServiceDir(), GetBinaryPath(), paths.GetDirectories().Logs)
+		return refreshRunitDefinitionAt(runitServiceDir(), GetBinaryPath(), dirs.Logs)
 	case ServiceWindows:
 		return refreshWindowsDefinition()
 	case ServiceSystemd:
@@ -243,11 +266,11 @@ func (s *Service) RefreshInstalledDefinition() error {
 		if err != nil {
 			return err
 		}
-		content = systemdUserUnitContent(binaryPath, paths.GetAllDirs(appName))
+		content = systemdUserUnitContent(binaryPath, dirs)
 		reloadArgs = []string{"--user", "daemon-reload"}
 	} else {
 		path = filepath.Join("/etc/systemd/system", appName+".service")
-		content = systemdSystemUnitContent(GetBinaryPath())
+		content = systemdSystemUnitContent(GetBinaryPath(), dirs)
 		reloadArgs = []string{"daemon-reload"}
 	}
 	changed, err := writeDefinitionIfDifferent(path, content)
@@ -447,41 +470,53 @@ func (s *Service) Uninstall() error {
 func (s *Service) UninstallWithDirectories(dirs paths.Directories) error {
 	serviceType := DetectServiceManager()
 
-	fmt.Print("This will delete ALL data, configs, and the system user. Continue? [y/N] ")
-	reader := bufio.NewReader(os.Stdin)
-	answer, err := reader.ReadString('\n')
+	confirmed, err := terminal.PromptBoolean(
+		bufio.NewReader(os.Stdin), os.Stdout,
+		i18n.Translate(s.language, "cli.service_uninstall_confirm"),
+		i18n.Translate(s.language, "errors.invalid_format"), config.ParseBool,
+	)
 	if err != nil {
 		return fmt.Errorf("failed to read confirmation: %w", err)
 	}
-	answer = strings.TrimSpace(strings.ToLower(answer))
-	if answer != "y" && answer != "yes" {
-		fmt.Println("Aborted.")
+	if !confirmed {
+		fmt.Println(i18n.Translate(s.language, "cli.service_operation_aborted"))
 		return nil
+	}
+	status, err := s.StatusDetails()
+	if err != nil {
+		return fmt.Errorf("inspect service before uninstall: %w", err)
+	}
+	stop := s.Stop
+	if serviceType == ServiceLaunchd && !shouldUseUserLaunchAgent() {
+		stop = func() error { return nil }
+	}
+	if err := prepareServiceUninstall(status, stop, s.Disable); err != nil {
+		return fmt.Errorf("prepare service uninstall: %w", err)
 	}
 
 	switch serviceType {
 	case ServiceSystemd:
 		if shouldUseUserSystemd() {
-			return uninstallSystemdUser(dirs)
+			return uninstallSystemdUser(dirs, s.language)
 		}
-		return uninstallSystemd(dirs)
+		return uninstallSystemd(dirs, s.language)
 	case ServiceOpenRC:
-		return uninstallOpenRC(dirs)
+		return uninstallOpenRC(dirs, s.language)
 	case ServiceSysVinit:
-		return uninstallSysVinit(dirs)
+		return uninstallSysVinit(dirs, s.language)
 	case ServiceRunit:
-		return uninstallRunit(dirs)
+		return uninstallRunit(dirs, s.language)
 	case ServiceLaunchd:
 		if shouldUseUserLaunchAgent() {
-			return uninstallLaunchAgent(dirs)
+			return uninstallLaunchAgent(dirs, s.language)
 		}
-		return uninstallLaunchd(dirs)
+		return uninstallLaunchd(dirs, s.language)
 	case ServiceS6:
-		return uninstallS6(dirs)
+		return uninstallS6(dirs, s.language)
 	case ServiceWindows:
-		return uninstallWindows(dirs)
+		return uninstallWindows(dirs, s.language)
 	case ServiceBSDRC:
-		return uninstallBSDRC(dirs)
+		return uninstallBSDRC(dirs, s.language)
 	default:
 		return fmt.Errorf("unsupported service manager")
 	}
@@ -489,46 +524,49 @@ func (s *Service) UninstallWithDirectories(dirs paths.Directories) error {
 
 // Disable stops and disables the service, keeping all data and config.
 func (s *Service) Disable() error {
+	status, err := s.StatusDetails()
+	if err != nil {
+		return fmt.Errorf("inspect service before disable: %w", err)
+	}
 	serviceType := DetectServiceManager()
+	if (serviceType != ServiceLaunchd && serviceType != ServiceRunit && serviceType != ServiceS6) ||
+		(serviceType == ServiceLaunchd && shouldUseUserLaunchAgent()) {
+		if err := stopRunningService(status, s.Stop); err != nil {
+			return fmt.Errorf("stop service before disable: %w", err)
+		}
+	}
 
 	switch serviceType {
 	case ServiceSystemd:
 		if shouldUseUserSystemd() {
-			_ = exec.Command("systemctl", "--user", "stop", appName).Run()
 			return exec.Command("systemctl", "--user", "disable", appName).Run()
 		}
-		// Stop errors are non-fatal; best-effort before disable.
-		exec.Command("systemctl", "stop", appName).Run() //nolint:errcheck
 		return exec.Command("systemctl", "disable", appName).Run()
 	case ServiceOpenRC:
-		// Stop errors are non-fatal; best-effort before disable.
-		exec.Command("rc-service", appName, "stop").Run() //nolint:errcheck
 		return exec.Command("rc-update", "del", appName, "default").Run()
 	case ServiceSysVinit:
-		// Stop errors are non-fatal; best-effort before disable.
-		exec.Command("service", appName, "stop").Run() //nolint:errcheck
 		// Debian-style first; fall back to RHEL-style
 		if err := exec.Command("update-rc.d", appName, "disable").Run(); err != nil {
 			return exec.Command("chkconfig", appName, "off").Run()
 		}
 		return nil
 	case ServiceRunit:
-		return exec.Command("sv", "down", appName).Run()
+		return disableRunitService(runitServiceLinkPath(), func(args ...string) error {
+			return exec.Command("sv", args...).Run()
+		})
 	case ServiceS6:
 		return disableS6()
 	case ServiceLaunchd:
 		if shouldUseUserLaunchAgent() {
 			return disableLaunchAgent()
 		}
-		plistPath := launchdPlistPath()
-		return exec.Command("launchctl", "unload", plistPath).Run()
+		if !shouldUnloadLaunchd(status) {
+			return nil
+		}
+		return exec.Command("launchctl", "unload", launchdPlistPath()).Run()
 	case ServiceWindows:
-		// Stop errors are non-fatal; best-effort before disable.
-		exec.Command("sc.exe", "stop", appName).Run() //nolint:errcheck
 		return exec.Command("sc.exe", "config", appName, "start=", "disabled").Run()
 	case ServiceBSDRC:
-		// Stop errors are non-fatal; best-effort before disable.
-		exec.Command("service", appName, "stop").Run() //nolint:errcheck
 		return exec.Command("sysrc", appName+"_enable=NO").Run()
 	default:
 		return fmt.Errorf("unsupported service manager")
@@ -550,7 +588,7 @@ func (s *Service) Start() error {
 	case ServiceSysVinit:
 		return exec.Command("service", appName, "start").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "start", appName).Run()
+		return exec.Command("sv", "up", runitServiceLinkPath()).Run()
 	case ServiceS6:
 		return exec.Command("s6-svc", "-u", filepath.Join(s6ScanDirectory(), appName)).Run()
 	case ServiceLaunchd:
@@ -582,7 +620,7 @@ func (s *Service) Stop() error {
 	case ServiceSysVinit:
 		return exec.Command("service", appName, "stop").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "stop", appName).Run()
+		return exec.Command("sv", "down", runitServiceLinkPath()).Run()
 	case ServiceS6:
 		return exec.Command("s6-svc", "-d", filepath.Join(s6ScanDirectory(), appName)).Run()
 	case ServiceLaunchd:
@@ -614,7 +652,7 @@ func (s *Service) Restart() error {
 	case ServiceSysVinit:
 		return exec.Command("service", appName, "restart").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "restart", appName).Run()
+		return exec.Command("sv", "restart", runitServiceLinkPath()).Run()
 	case ServiceS6:
 		return exec.Command("s6-svc", "-r", filepath.Join(s6ScanDirectory(), appName)).Run()
 	case ServiceLaunchd:
@@ -649,7 +687,7 @@ func (s *Service) Reload() error {
 	case ServiceOpenRC:
 		return exec.Command("rc-service", appName, "reload").Run()
 	case ServiceRunit:
-		return exec.Command("sv", "hup", appName).Run()
+		return exec.Command("sv", "hup", runitServiceLinkPath()).Run()
 	case ServiceS6:
 		return s.Restart()
 	case ServiceLaunchd:
@@ -773,10 +811,10 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 	case ServiceRunit:
 		svDir := fmt.Sprintf("/etc/sv/%s", appName)
 		installed = isStatOK(svDir)
-		if out, err := exec.Command("sv", "status", appName).Output(); err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "run:") {
+		if out, err := exec.Command("sv", "status", runitServiceLinkPath()).Output(); err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "run:") {
 			state = "running"
 		}
-		if isStatOK(fmt.Sprintf("/var/service/%s", appName)) {
+		if isStatOK(runitServiceLinkPath()) {
 			autostart = "enabled"
 		}
 	case ServiceS6:
@@ -805,18 +843,7 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		}
 		installed = isStatOK(launchdPlistPath())
 		if out, err := exec.Command("launchctl", "list", launchdLabel()).Output(); err == nil {
-			state = "running"
-			autostart = "enabled"
-			for _, line := range strings.Split(string(out), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, `"PID"`) {
-					parts := strings.SplitN(line, "=", 2)
-					if len(parts) == 2 {
-						pid = strings.Trim(strings.TrimSpace(parts[1]), ";")
-					}
-				}
-			}
-		} else if installed {
+			state, pid = launchdProcessStatus(string(out))
 			autostart = "enabled"
 		}
 	case ServiceWindows:
@@ -843,7 +870,6 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 	return StatusInfo{Available: true, Installed: installed, State: state, AutoStart: autostart, PID: pid}, nil
 }
 
-
 // Status prints current service status to stdout in the canonical format
 // from AI.md PART 23 "Service Help Output": Service/State/Auto-start/PID.
 func (s *Service) Status() error {
@@ -851,17 +877,31 @@ func (s *Service) Status() error {
 	if err != nil {
 		return err
 	}
-	installedText := "not installed"
-	if status.Installed {
-		installedText = "installed"
-	}
-	fmt.Printf("Service:    %s\n", installedText)
-	fmt.Printf("State:      %s\n", status.State)
-	fmt.Printf("Auto-start: %s\n", status.AutoStart)
-	if status.PID != "" {
-		fmt.Printf("PID:        %s\n", status.PID)
-	}
+	fmt.Print(s.formatStatus(status))
 	return nil
+}
+
+func (s *Service) formatStatus(status StatusInfo) string {
+	installedText := i18n.Translate(s.language, "cli.service_status_not_installed")
+	if status.Installed {
+		installedText = i18n.Translate(s.language, "cli.service_status_installed")
+	}
+	stateKey := "cli.service_status_stopped"
+	if status.State == "running" {
+		stateKey = "cli.service_status_running"
+	}
+	autostartKey := "cli.service_status_disabled"
+	if status.AutoStart == "enabled" {
+		autostartKey = "cli.service_status_enabled"
+	}
+	var output strings.Builder
+	fmt.Fprintf(&output, "%s: %s\n", i18n.Translate(s.language, "cli.service_status_service"), installedText)
+	fmt.Fprintf(&output, "%s: %s\n", i18n.Translate(s.language, "cli.service_status_state"), i18n.Translate(s.language, stateKey))
+	fmt.Fprintf(&output, "%s: %s\n", i18n.Translate(s.language, "cli.service_status_auto_start"), i18n.Translate(s.language, autostartKey))
+	if status.PID != "" {
+		fmt.Fprintf(&output, "%s: %s\n", i18n.Translate(s.language, "cli.service_status_pid"), status.PID)
+	}
+	return output.String()
 }
 
 // readPIDFile reads and trims a PID file's content, returning "" if the file
@@ -887,7 +927,7 @@ func GetBinaryPath() string {
 // deleteAllData removes the OS-specific config, data, cache, log, and backup
 // directories plus the PID file resolved by the paths package. This follows
 // AI.md PART 23 "Service Uninstall Logic".
-func deleteAllData(dirs paths.Directories) {
+func deleteAllData(dirs paths.Directories) error {
 	dirsToRemove := []string{
 		dirs.Config,
 		dirs.Data,
@@ -895,31 +935,17 @@ func deleteAllData(dirs paths.Directories) {
 		dirs.Logs,
 		dirs.Backup,
 	}
-	for _, d := range dirsToRemove {
-		if err := os.RemoveAll(d); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to remove %s: %v\n", d, err)
-		}
-	}
-
-	if err := os.Remove(dirs.PID); err != nil && !os.IsNotExist(err) {
-		fmt.Fprintf(os.Stderr, "Warning: failed to remove %s: %v\n", dirs.PID, err)
-	}
+	return removeServiceData(dirsToRemove, dirs.PID, os.RemoveAll, os.Remove)
 }
 
 // removeSystemUser removes the OS user and group created during
 // installation, per AI.md PART 23 "Service Uninstall Logic" step 5
 // ("Delete system user and group").
-func removeSystemUser() {
-	switch runtime.GOOS {
-	case "darwin":
-		// Best-effort removal; missing user/group is not an error during uninstall.
-		exec.Command("dscl", ".", "-delete", "/Users/"+appName).Run()  //nolint:errcheck
-		exec.Command("dscl", ".", "-delete", "/Groups/"+appName).Run() //nolint:errcheck
-	default:
-		// Best-effort removal; missing user/group is not an error during uninstall.
-		exec.Command("userdel", "-r", appName).Run() //nolint:errcheck
-		exec.Command("groupdel", appName).Run()      //nolint:errcheck
-	}
+func removeSystemUser() error {
+	return removeOwnedSystemAccount(
+		serviceaccount.MarkerPath(orgName, appName), appName, runtime.GOOS,
+		lookupSystemAccount, runAccountRemovalCommand,
+	)
 }
 
 // launchdLabel returns the launchd label for this service.
@@ -946,18 +972,14 @@ func shouldUseUserSystemd() bool {
 }
 
 func systemdUserUnitPath() string {
-	base := os.Getenv("XDG_CONFIG_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		base = filepath.Join(home, ".config")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
 	}
-	return filepath.Join(base, "systemd", "user", appName+".service")
+	return filepath.Join(home, ".config", "systemd", "user", appName+".service")
 }
 
-func installSystemdUser() error {
+func installSystemdUser(language string, resolved ...paths.Directories) error {
 	unitPath := systemdUserUnitPath()
 	if unitPath == "" {
 		return fmt.Errorf("cannot determine the current user's systemd unit directory")
@@ -967,6 +989,9 @@ func installSystemdUser() error {
 		return err
 	}
 	dirs := paths.GetAllDirs(appName)
+	if len(resolved) > 0 {
+		dirs = resolved[0]
+	}
 	if err := os.MkdirAll(filepath.Dir(unitPath), 0o700); err != nil {
 		return fmt.Errorf("create user systemd directory: %w", err)
 	}
@@ -980,11 +1005,21 @@ func installSystemdUser() error {
 	if err := exec.Command("systemctl", "--user", "enable", "--now", appName).Run(); err != nil {
 		return fmt.Errorf("enable and start user service: %w", err)
 	}
-	fmt.Printf("User service installed and started: %s\n", unitPath)
+	fmt.Println(serviceText(language, "cli.service_user_installed", "path", unitPath))
 	return nil
 }
 
 func systemdUserUnitContent(binaryPath string, dirs paths.Directories) string {
+	readWritePaths := []string{
+		systemdEscape(dirs.Config),
+		systemdEscape(dirs.Data),
+		systemdEscape(dirs.Cache),
+		systemdEscape(dirs.Logs),
+		systemdEscape(dirs.Backup),
+	}
+	if dirs.DB != "" {
+		readWritePaths = append(readWritePaths, "-"+systemdEscape(dirs.DB))
+	}
 	return fmt.Sprintf(`[Unit]
 Description=%s user service
 Documentation=%s
@@ -1001,12 +1036,12 @@ StandardError=journal
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
-ReadWritePaths=%s %s %s %s %s
+ReadWritePaths=%s
 
 [Install]
 WantedBy=default.target
 `, appName, commonversion.DocsURL, systemdEscape(binaryPath),
-		systemdEscape(dirs.Config), systemdEscape(dirs.Data), systemdEscape(dirs.Cache), systemdEscape(dirs.Logs), systemdEscape(dirs.Backup))
+		strings.Join(readWritePaths, " "))
 }
 
 func systemdEscape(value string) string {
@@ -1025,9 +1060,8 @@ func currentBinaryPath() (string, error) {
 	return resolved, nil
 }
 
-func uninstallSystemdUser(dirs paths.Directories) error {
+func uninstallSystemdUser(dirs paths.Directories, language string) error {
 	unitPath := systemdUserUnitPath()
-	_ = exec.Command("systemctl", "--user", "disable", "--now", appName).Run()
 	if unitPath != "" {
 		if err := os.Remove(unitPath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove user systemd unit: %w", err)
@@ -1036,8 +1070,10 @@ func uninstallSystemdUser(dirs paths.Directories) error {
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
 		return fmt.Errorf("reload user systemd units: %w", err)
 	}
-	deleteAllData(dirs)
-	fmt.Println("User service uninstalled. Binary and user data removed.")
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	fmt.Println(i18n.Translate(language, "cli.service_user_uninstalled"))
 	return nil
 }
 
@@ -1061,7 +1097,7 @@ func launchAgentDomain() string {
 	return "gui/" + strings.TrimSpace(string(out))
 }
 
-func installLaunchAgent() error {
+func installLaunchAgent(language string) error {
 	plistPath := launchAgentPlistPath()
 	if plistPath == "" {
 		return fmt.Errorf("cannot determine the current user's LaunchAgents directory")
@@ -1094,7 +1130,7 @@ func installLaunchAgent() error {
 	if err := startLaunchAgent(); err != nil {
 		return err
 	}
-	fmt.Printf("User LaunchAgent installed and started: %s\n", plistPath)
+	fmt.Println(serviceText(language, "cli.service_user_launch_agent_installed", "path", plistPath))
 	return nil
 }
 
@@ -1127,7 +1163,6 @@ func stopLaunchAgent() error {
 }
 
 func disableLaunchAgent() error {
-	_ = stopLaunchAgent()
 	if err := exec.Command("launchctl", "disable", launchAgentDomain()+"/"+launchdLabel()).Run(); err != nil {
 		return fmt.Errorf("disable user launch agent: %w", err)
 	}
@@ -1166,22 +1201,65 @@ func launchAgentEnabled(output, label string) bool {
 	return false
 }
 
-func uninstallLaunchAgent(dirs paths.Directories) error {
-	if err := disableLaunchAgent(); err != nil {
-		return err
-	}
+func uninstallLaunchAgent(dirs paths.Directories, language string) error {
 	plistPath := launchAgentPlistPath()
 	if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove user launch agent: %w", err)
 	}
-	deleteAllData(dirs)
-	fmt.Println("User LaunchAgent uninstalled. Binary and user data removed.")
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	fmt.Println(i18n.Translate(language, "cli.service_user_launch_agent_uninstalled"))
 	return nil
 }
 
 const (
 	s6ServiceRoot = "/etc/s6/sv"
 )
+
+func runitScanDirectory() string {
+	entries, err := os.ReadDir("/proc")
+	if err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() || !decimalString(entry.Name()) {
+				continue
+			}
+			procDir := filepath.Join("/proc", entry.Name())
+			comm, err := os.ReadFile(filepath.Join(procDir, "comm"))
+			if err != nil || strings.TrimSpace(string(comm)) != "runsvdir" {
+				continue
+			}
+			cmdline, err := os.ReadFile(filepath.Join(procDir, "cmdline"))
+			if err == nil {
+				if scanDir := runitScanDirectoryFromCommandLine(string(cmdline)); scanDir != "" {
+					return scanDir
+				}
+			}
+		}
+	}
+	for _, candidate := range []string{"/var/service", "/etc/service", "/service"} {
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			return candidate
+		}
+	}
+	return "/var/service"
+}
+
+func runitScanDirectoryFromCommandLine(cmdline string) string {
+	args := strings.Split(strings.TrimRight(cmdline, "\x00"), "\x00")
+	if len(args) < 2 || filepath.Base(args[0]) != "runsvdir" {
+		return ""
+	}
+	for _, arg := range args[1:] {
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if info, err := os.Stat(arg); err == nil && info.IsDir() {
+			return filepath.Clean(arg)
+		}
+	}
+	return ""
+}
 
 func s6ServiceDir() string { return filepath.Join(s6ServiceRoot, appName) }
 
@@ -1361,7 +1439,7 @@ func writeServiceDefinitionFile(path, content string, mode os.FileMode) (bool, e
 	return changed, nil
 }
 
-func installS6() error {
+func installS6(language string) error {
 	if err := ensureS6Directory(s6ServiceRoot); err != nil {
 		return fmt.Errorf("prepare s6 service root: %w", err)
 	}
@@ -1402,7 +1480,7 @@ func installS6() error {
 	if err := exec.Command("s6-svscanctl", "-a", scanDir).Run(); err != nil {
 		return fmt.Errorf("refresh s6 scan directory: %w", err)
 	}
-	fmt.Printf("s6 service installed and started: %s\n", s6ServiceDir())
+	fmt.Println(serviceText(language, "cli.service_installed", "path", s6ServiceDir()))
 	return nil
 }
 
@@ -1427,25 +1505,26 @@ func disableS6() error {
 	return nil
 }
 
-func uninstallS6(dirs paths.Directories) error {
-	if err := disableS6(); err != nil {
-		return err
-	}
+func uninstallS6(dirs paths.Directories, language string) error {
 	if err := os.RemoveAll(s6ServiceDir()); err != nil {
 		return fmt.Errorf("remove s6 service definition: %w", err)
 	}
-	deleteAllData(dirs)
-	removeSystemUser()
-	fmt.Printf("s6 service uninstalled. Delete binary manually: rm %s\n", GetBinaryPath())
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	if err := removeSystemUser(); err != nil {
+		return err
+	}
+	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "rm", "path", GetBinaryPath()))
 	return nil
 }
 
 // installSystemd creates and activates a systemd service.
 // Per AI.md PART 24: no User= directive — binary drops privileges after port binding.
-func installSystemd() error {
+func installSystemd(dirs paths.Directories, language string) error {
 	binaryPath := GetBinaryPath()
 	servicePath := fmt.Sprintf("/etc/systemd/system/%s.service", appName)
-	serviceContent := systemdSystemUnitContent(binaryPath)
+	serviceContent := systemdSystemUnitContent(binaryPath, dirs)
 
 	if err := os.WriteFile(servicePath, []byte(serviceContent), 0o644); err != nil {
 		return fmt.Errorf("failed to write service file: %w", err)
@@ -1467,12 +1546,27 @@ func installSystemd() error {
 		return fmt.Errorf("failed to start service: %w", err)
 	}
 
-	fmt.Printf("Service installed and started: %s\n", servicePath)
-	fmt.Printf("Binary installed at: %s\n", binaryPath)
+	fmt.Println(serviceText(language, "cli.service_installed", "path", servicePath))
+	fmt.Println(serviceText(language, "cli.service_binary_installed", "path", binaryPath))
 	return nil
 }
 
-func systemdSystemUnitContent(binaryPath string) string {
+func systemdSystemUnitContent(binaryPath string, directories ...paths.Directories) string {
+	var additionalPaths []string
+	if len(directories) > 0 {
+		additionalPaths = systemdAdditionalWritablePaths(directories[0])
+	}
+	var additionalLines string
+	if len(additionalPaths) > 0 {
+		arguments := make([]string, 0, len(additionalPaths))
+		for _, directory := range additionalPaths {
+			arguments = append(arguments, systemdEscape(directory))
+		}
+		additionalLines = "ExecStartPre=+/usr/bin/install -d -m 0755 " + strings.Join(arguments, " ") + "\n"
+		for _, directory := range additionalPaths {
+			additionalLines += "ReadWritePaths=-" + systemdEscape(directory) + "\n"
+		}
+	}
 	return fmt.Sprintf(`[Unit]
 Description=%s service
 Documentation=%s
@@ -1501,6 +1595,7 @@ ReadWritePaths=-/var/run/%s/%s
 ReadWritePaths=-/mnt/Backups/%s/%s
 # The update flow replaces the binary in place
 ReadWritePaths=-/usr/local/bin
+%s
 
 [Install]
 WantedBy=multi-user.target
@@ -1519,33 +1614,71 @@ WantedBy=multi-user.target
 		orgName, appName,
 		orgName, appName,
 		orgName, appName,
-		orgName, appName)
+		orgName, appName,
+		additionalLines)
+}
+
+func systemdAdditionalWritablePaths(dirs paths.Directories) []string {
+	allowedRoots := []string{
+		filepath.Join("/etc", orgName, appName),
+		filepath.Join("/var/lib", orgName, appName),
+		filepath.Join("/var/cache", orgName, appName),
+		filepath.Join("/var/log", orgName, appName),
+		filepath.Join("/var/run", orgName, appName),
+		filepath.Join("/mnt/Backups", orgName, appName),
+		"/usr/local/bin",
+	}
+	seen := make(map[string]struct{}, 2)
+	var additional []string
+	for _, candidate := range []string{dirs.DB, dirs.Backup} {
+		if !filepath.IsAbs(candidate) {
+			continue
+		}
+		candidate = filepath.Clean(candidate)
+		if _, ok := seen[candidate]; ok {
+			continue
+		}
+		seen[candidate] = struct{}{}
+		covered := false
+		for _, root := range allowedRoots {
+			rel, err := filepath.Rel(root, candidate)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			additional = append(additional, candidate)
+		}
+	}
+	return additional
 }
 
 // uninstallSystemd stops, disables, removes the service file, deletes all data, and removes the OS user.
-func uninstallSystemd(dirs paths.Directories) error {
+func uninstallSystemd(dirs paths.Directories, language string) error {
 	servicePath := fmt.Sprintf("/etc/systemd/system/%s.service", appName)
 	binaryPath := GetBinaryPath()
-
-	// Stop/disable errors are non-fatal during uninstall; removal is the critical step.
-	exec.Command("systemctl", "stop", appName).Run()    //nolint:errcheck
-	exec.Command("systemctl", "disable", appName).Run() //nolint:errcheck
 
 	if err := os.Remove(servicePath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove service file: %w", err)
 	}
-	// daemon-reload is best-effort; systemd will reload on next operation if this fails.
-	exec.Command("systemctl", "daemon-reload").Run() //nolint:errcheck
+	if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
+		return fmt.Errorf("reload systemd units after uninstall: %w", err)
+	}
 
-	deleteAllData(dirs)
-	removeSystemUser()
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	if err := removeSystemUser(); err != nil {
+		return err
+	}
 
-	fmt.Printf("Service uninstalled. Delete binary manually: rm %s\n", binaryPath)
+	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "rm", "path", binaryPath))
 	return nil
 }
 
 // installOpenRC creates and enables an OpenRC service.
-func installOpenRC() error {
+func installOpenRC(language string) error {
 	binaryPath := GetBinaryPath()
 	initPath := fmt.Sprintf("/etc/init.d/%s", appName)
 	if _, err := writeServiceDefinitionFile(initPath, openRCInitScriptContent(binaryPath), 0o755); err != nil {
@@ -1566,7 +1699,7 @@ func installOpenRC() error {
 		return fmt.Errorf("failed to start service: %w", err)
 	}
 
-	fmt.Printf("OpenRC service installed and started: %s\n", initPath)
+	fmt.Println(serviceText(language, "cli.service_installed", "path", initPath))
 	return nil
 }
 
@@ -1609,27 +1742,27 @@ start_pre() {
 }
 
 // uninstallOpenRC removes an OpenRC service and all its data.
-func uninstallOpenRC(dirs paths.Directories) error {
+func uninstallOpenRC(dirs paths.Directories, language string) error {
 	initPath := fmt.Sprintf("/etc/init.d/%s", appName)
 	binaryPath := GetBinaryPath()
-
-	// Stop/remove errors are non-fatal during uninstall; removal is the critical step.
-	exec.Command("rc-service", appName, "stop").Run()          //nolint:errcheck
-	exec.Command("rc-update", "del", appName, "default").Run() //nolint:errcheck
 
 	if err := os.Remove(initPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove init script: %w", err)
 	}
 
-	deleteAllData(dirs)
-	removeSystemUser()
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	if err := removeSystemUser(); err != nil {
+		return err
+	}
 
-	fmt.Printf("Service uninstalled. Delete binary manually: rm %s\n", binaryPath)
+	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "rm", "path", binaryPath))
 	return nil
 }
 
 // installSysVinit creates and enables a SysVinit service.
-func installSysVinit() error {
+func installSysVinit(language string) error {
 	binaryPath := GetBinaryPath()
 	initPath := fmt.Sprintf("/etc/init.d/%s", appName)
 
@@ -1655,33 +1788,32 @@ func installSysVinit() error {
 		return fmt.Errorf("failed to start service: %w", err)
 	}
 
-	fmt.Printf("SysVinit service installed and started: %s\n", initPath)
+	fmt.Println(serviceText(language, "cli.service_installed", "path", initPath))
 	return nil
 }
 
 // uninstallSysVinit removes a SysVinit service and all its data.
-func uninstallSysVinit(dirs paths.Directories) error {
+func uninstallSysVinit(dirs paths.Directories, language string) error {
 	initPath := fmt.Sprintf("/etc/init.d/%s", appName)
 	binaryPath := GetBinaryPath()
-
-	// Stop/deregister errors are non-fatal during uninstall; removal is the critical step.
-	exec.Command("service", appName, "stop").Run()       //nolint:errcheck
-	exec.Command("update-rc.d", appName, "remove").Run() //nolint:errcheck
-	exec.Command("chkconfig", "--del", appName).Run()    //nolint:errcheck
 
 	if err := os.Remove(initPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove init script: %w", err)
 	}
 
-	deleteAllData(dirs)
-	removeSystemUser()
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	if err := removeSystemUser(); err != nil {
+		return err
+	}
 
-	fmt.Printf("Service uninstalled. Delete binary manually: rm %s\n", binaryPath)
+	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "rm", "path", binaryPath))
 	return nil
 }
 
 // installRunit creates a runit service directory.
-func installRunit() error {
+func installRunit(language string) error {
 	svDir := fmt.Sprintf("/etc/sv/%s", appName)
 	binaryPath := GetBinaryPath()
 
@@ -1707,41 +1839,59 @@ func installRunit() error {
 		}
 	}
 
-	// Link to active service directory to enable auto-start; symlink failure is non-fatal.
-	linkPath := fmt.Sprintf("/var/service/%s", appName)
-	os.Symlink(svDir, linkPath) //nolint:errcheck
-
-	// Per spec: --install installs, enables, AND starts the service.
-	if err := exec.Command("sv", "start", appName).Run(); err != nil {
+	scanDir := runitScanDirectory()
+	linkPath := filepath.Join(scanDir, appName)
+	if info, err := os.Lstat(linkPath); os.IsNotExist(err) {
+		if err := os.Symlink(svDir, linkPath); err != nil {
+			return fmt.Errorf("enable runit service in %s: %w", scanDir, err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("inspect runit service link: %w", err)
+	} else if info.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("runit service path %s is not a symlink", linkPath)
+	} else if target, err := os.Readlink(linkPath); err != nil || filepath.Clean(target) != filepath.Clean(svDir) {
+		return fmt.Errorf("runit service path %s points to an unexpected target", linkPath)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(linkPath, "supervise", "ok")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("runit did not create supervise/ok in %s within 10 seconds", linkPath)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if err := exec.Command("sv", "up", linkPath).Run(); err != nil {
 		return fmt.Errorf("failed to start service: %w", err)
 	}
 
-	fmt.Printf("Runit service installed and started: %s\n", svDir)
+	fmt.Println(serviceText(language, "cli.service_installed", "path", svDir))
 	return nil
 }
 
 // uninstallRunit removes a runit service and all its data.
-func uninstallRunit(dirs paths.Directories) error {
+func uninstallRunit(dirs paths.Directories, language string) error {
 	svDir := fmt.Sprintf("/etc/sv/%s", appName)
-	linkPath := fmt.Sprintf("/var/service/%s", appName)
 	binaryPath := GetBinaryPath()
 
-	// Stop errors are non-fatal during uninstall; removal is the critical step.
-	exec.Command("sv", "stop", appName).Run() //nolint:errcheck
+	if err := os.RemoveAll(svDir); err != nil {
+		return fmt.Errorf("remove runit service definition: %w", err)
+	}
 
-	// Best-effort cleanup of symlink and service dir during uninstall.
-	os.Remove(linkPath) //nolint:errcheck
-	os.RemoveAll(svDir) //nolint:errcheck
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	if err := removeSystemUser(); err != nil {
+		return err
+	}
 
-	deleteAllData(dirs)
-	removeSystemUser()
-
-	fmt.Printf("Service uninstalled. Delete binary manually: rm %s\n", binaryPath)
+	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "rm", "path", binaryPath))
 	return nil
 }
 
 // installLaunchd creates and loads a macOS launchd plist.
-func installLaunchd() error {
+func installLaunchd(language string) error {
 	binaryPath := GetBinaryPath()
 	plistPath := launchdPlistPath()
 	label := launchdLabel()
@@ -1776,7 +1926,7 @@ func installLaunchd() error {
 		return fmt.Errorf("failed to load service: %w", err)
 	}
 
-	fmt.Printf("LaunchDaemon installed and started: %s\n", plistPath)
+	fmt.Println(serviceText(language, "cli.service_installed", "path", plistPath))
 	return nil
 }
 
@@ -1805,26 +1955,27 @@ func launchdSystemPlist(label, binaryPath, logDir string) string {
 }
 
 // uninstallLaunchd removes a macOS launchd service and all its data.
-func uninstallLaunchd(dirs paths.Directories) error {
+func uninstallLaunchd(dirs paths.Directories, language string) error {
 	plistPath := launchdPlistPath()
 	binaryPath := GetBinaryPath()
-
-	// Unload errors are non-fatal during uninstall; plist removal is the critical step.
-	exec.Command("launchctl", "unload", plistPath).Run() //nolint:errcheck
 
 	if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove plist file: %w", err)
 	}
 
-	deleteAllData(dirs)
-	removeSystemUser()
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	if err := removeSystemUser(); err != nil {
+		return err
+	}
 
-	fmt.Printf("Service uninstalled. Delete binary manually: rm %s\n", binaryPath)
+	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "rm", "path", binaryPath))
 	return nil
 }
 
 // installWindows creates and starts a Windows service.
-func installWindows() error {
+func installWindows(language string) error {
 	binaryPath := GetBinaryPath()
 
 	binDir := filepath.Dir(binaryPath)
@@ -1860,7 +2011,7 @@ func installWindows() error {
 		return fmt.Errorf("failed to start service: %w", err)
 	}
 
-	fmt.Printf("Windows service '%s' installed and started\n", appName)
+	fmt.Println(serviceText(language, "cli.service_windows_installed", "name", appName))
 	return nil
 }
 
@@ -1942,23 +2093,22 @@ func addWindowsServiceControlACE(sddl, serviceSID string) (string, error) {
 }
 
 // uninstallWindows removes a Windows service and all its data.
-func uninstallWindows(dirs paths.Directories) error {
+func uninstallWindows(dirs paths.Directories, language string) error {
 	binaryPath := GetBinaryPath()
-
-	// Stop errors are non-fatal during uninstall; sc.exe delete is the critical step.
-	exec.Command("sc.exe", "stop", appName).Run() //nolint:errcheck
 	if err := exec.Command("sc.exe", "delete", appName).Run(); err != nil {
 		return fmt.Errorf("failed to delete Windows service: %w", err)
 	}
 
-	deleteAllData(dirs)
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
 
-	fmt.Printf("Service uninstalled. Delete binary manually: del \"%s\"\n", binaryPath)
+	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "del", "path", `"`+binaryPath+`"`))
 	return nil
 }
 
 // installBSDRC creates and enables a BSD rc.d service.
-func installBSDRC() error {
+func installBSDRC(language string) error {
 	binaryPath := GetBinaryPath()
 	rcPath := bsdRCPath()
 	if _, err := writeServiceDefinitionFile(rcPath, bsdRCContent(binaryPath), 0o755); err != nil {
@@ -1980,27 +2130,27 @@ func installBSDRC() error {
 		return fmt.Errorf("failed to start service: %w", err)
 	}
 
-	fmt.Printf("BSD rc.d service installed and started: %s\n", rcPath)
+	fmt.Println(serviceText(language, "cli.service_installed", "path", rcPath))
 	return nil
 }
 
 // uninstallBSDRC removes a BSD rc.d service and all its data.
-func uninstallBSDRC(dirs paths.Directories) error {
+func uninstallBSDRC(dirs paths.Directories, language string) error {
 	rcPath := fmt.Sprintf("/usr/local/etc/rc.d/%s", appName)
 	binaryPath := GetBinaryPath()
-
-	// Stop/deregister errors are non-fatal during uninstall; removal is the critical step.
-	exec.Command("service", appName, "stop").Run()       //nolint:errcheck
-	exec.Command("sysrc", "-x", appName+"_enable").Run() //nolint:errcheck
 
 	if err := os.Remove(rcPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove rc.d script: %w", err)
 	}
 
-	deleteAllData(dirs)
-	removeSystemUser()
+	if err := deleteAllData(dirs); err != nil {
+		return err
+	}
+	if err := removeSystemUser(); err != nil {
+		return err
+	}
 
-	fmt.Printf("Service uninstalled. Delete binary manually: rm %s\n", binaryPath)
+	fmt.Println(serviceText(language, "cli.service_uninstalled_delete_binary", "command", "rm", "path", binaryPath))
 	return nil
 }
 

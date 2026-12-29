@@ -1,6 +1,7 @@
 package run
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,6 +97,193 @@ func TestImportBackupAppSecretsIfAbsentImportsEmptyTable(t *testing.T) {
 	}
 }
 
+func TestRestoreRemoteBackupStatePreparesProviderBeforeFileSwap(t *testing.T) {
+	root := t.TempDir()
+	backupPath := filepath.Join(root, "backup.db")
+	backup, err := db.OpenSQLite(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureSchema(backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backup.Exec(`INSERT INTO owners(id) VALUES('archive-owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	secretsPath := filepath.Join(root, "app_secrets.json")
+	secrets, err := json.Marshal([]backupSecretRecord{{Name: "installation_secret", Value: "archive-secret", UpdatedAt: "2026-01-01T00:00:00Z"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretsPath, secrets, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := db.OpenSQLite(filepath.Join(root, "target.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = target.Close() }()
+	if err := db.EnsureSchema(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreRemoteBackupState(target, "sqlite", backupPath, secretsPath, false); err != nil {
+		t.Fatalf("restoreRemoteBackupState: %v", err)
+	}
+	var ownerCount, secretCount int
+	if err := target.QueryRow(`SELECT COUNT(*) FROM owners WHERE id = 'archive-owner'`).Scan(&ownerCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.QueryRow(`SELECT COUNT(*) FROM app_secrets WHERE name = 'installation_secret'`).Scan(&secretCount); err != nil {
+		t.Fatal(err)
+	}
+	if ownerCount != 1 || secretCount != 1 {
+		t.Fatalf("restored owner/secrets counts = %d/%d, want 1/1", ownerCount, secretCount)
+	}
+}
+
+func TestRestoreRemoteBackupStatePreservesLiveRowsAndKeyMaterial(t *testing.T) {
+	root := t.TempDir()
+	backupPath := filepath.Join(root, "backup.db")
+	backup, err := db.OpenSQLite(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureSchema(backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backup.Exec(`INSERT INTO owners(id) VALUES('archive-owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	secretsPath := filepath.Join(root, "app_secrets.json")
+	if err := os.WriteFile(secretsPath, []byte(`[{"name":"installation_secret","value":"archive-secret","updated_at":"2026-01-01T00:00:00Z"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := db.OpenSQLite(filepath.Join(root, "target.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = target.Close() }()
+	if err := db.EnsureSchema(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.Exec(`INSERT INTO owners(id) VALUES('live-owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := importBackupAppSecrets(target, []backupSecretRecord{{Name: "installation_secret", Value: "live-secret", UpdatedAt: "2026-01-02T00:00:00Z"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreRemoteBackupState(target, "sqlite", backupPath, secretsPath, true); err != nil {
+		t.Fatalf("restoreRemoteBackupState: %v", err)
+	}
+	var ownerCount int
+	if err := target.QueryRow(`SELECT COUNT(*) FROM owners WHERE id <> 'system'`).Scan(&ownerCount); err != nil {
+		t.Fatal(err)
+	}
+	var liveSecret string
+	if err := target.QueryRow(`SELECT value FROM app_secrets WHERE name = 'installation_secret'`).Scan(&liveSecret); err != nil {
+		t.Fatal(err)
+	}
+	if ownerCount != 1 || liveSecret != "live-secret" {
+		t.Fatalf("live owner count/secret = %d/%q, want 1/live-secret", ownerCount, liveSecret)
+	}
+}
+
+func TestRestoreRemoteBackupStateSeedsDataWhileKeepingExistingSecrets(t *testing.T) {
+	root := t.TempDir()
+	backupPath := filepath.Join(root, "backup.db")
+	backup, err := db.OpenSQLite(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureSchema(backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backup.Exec(`INSERT INTO owners(id) VALUES('archive-owner')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	secretsPath := filepath.Join(root, "app_secrets.json")
+	if err := os.WriteFile(secretsPath, []byte(`[{"name":"installation_secret","value":"archive-secret","updated_at":"2026-01-01T00:00:00Z"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target, err := db.OpenSQLite(filepath.Join(root, "target.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = target.Close() }()
+	if err := db.EnsureSchema(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := importBackupAppSecrets(target, []backupSecretRecord{{Name: "installation_secret", Value: "live-secret", UpdatedAt: "2026-01-02T00:00:00Z"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreRemoteBackupState(target, "sqlite", backupPath, secretsPath, true); err != nil {
+		t.Fatalf("restoreRemoteBackupState: %v", err)
+	}
+	var ownerCount int
+	if err := target.QueryRow(`SELECT COUNT(*) FROM owners WHERE id = 'archive-owner'`).Scan(&ownerCount); err != nil {
+		t.Fatal(err)
+	}
+	var liveSecret string
+	if err := target.QueryRow(`SELECT value FROM app_secrets WHERE name = 'installation_secret'`).Scan(&liveSecret); err != nil {
+		t.Fatal(err)
+	}
+	if ownerCount != 1 || liveSecret != "live-secret" {
+		t.Fatalf("archive owner count/live secret = %d/%q, want 1/live-secret", ownerCount, liveSecret)
+	}
+}
+
+func TestRestorePendingMarkerRequiresMatchingArchiveAndIsPrivate(t *testing.T) {
+	root := t.TempDir()
+	archive := filepath.Join(root, "backup.tar.gz.enc")
+	marker := filepath.Join(root, "cache", "restore.pending")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, []byte("encrypted archive bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := beginRestorePending(marker, archive); err != nil {
+		t.Fatalf("beginRestorePending: %v", err)
+	}
+	if err := checkRestorePending(marker, false); err == nil {
+		t.Fatal("normal startup allowed an interrupted restore")
+	}
+	if err := checkRestorePending(marker, true); err != nil {
+		t.Fatalf("restore command could not resume pending restore: %v", err)
+	}
+	info, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("restore marker mode = %04o, want 0600", info.Mode().Perm())
+	}
+	if err := beginRestorePending(marker, archive); err != nil {
+		t.Fatalf("resume same archive: %v", err)
+	}
+	if err := os.WriteFile(archive, []byte("different archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := beginRestorePending(marker, archive); err == nil {
+		t.Fatal("different archive replaced an interrupted restore")
+	}
+	if err := completeRestorePending(marker); err != nil {
+		t.Fatalf("completeRestorePending: %v", err)
+	}
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("restore marker remains after completion: %v", err)
+	}
+}
+
 func TestRestoredDatabaseSourcePrefersTopLevelAndFindsLegacyDataDatabase(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
@@ -103,7 +291,7 @@ func TestRestoredDatabaseSourcePrefersTopLevelAndFindsLegacyDataDatabase(t *test
 	if err := os.MkdirAll(legacyDB, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	legacyFile := filepath.Join(legacyDB, "server.db")
+	legacyFile := stagedBackupPath(t, filepath.Join(root, "extract"), "data/db/server.db")
 	if err := os.WriteFile(legacyFile, []byte("legacy"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +303,7 @@ func TestRestoredDatabaseSourcePrefersTopLevelAndFindsLegacyDataDatabase(t *test
 	if err := os.MkdirAll(topLevelDB, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(topLevelDB, "server.db"), []byte("current"), 0o600); err != nil {
+	if err := os.WriteFile(stagedBackupPath(t, filepath.Join(root, "extract"), "db/server.db"), []byte("current"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, legacy = restoredDatabaseSource(filepath.Join(root, "extract"), dataDir)
@@ -301,5 +489,51 @@ func TestRestoreDataDirPreservesDatabaseDirectoryLink(t *testing.T) {
 	}
 	if string(got) != "live" {
 		t.Fatalf("database directory target contents = %q, want live", got)
+	}
+}
+
+func TestRestoreDataDirStagesArchiveAndPreservesLiveDatabaseMode(t *testing.T) {
+	root := t.TempDir()
+	archiveData := filepath.Join(root, "archive", "data")
+	if err := os.MkdirAll(archiveData, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archiveData, "restored.txt"), []byte("restored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(archiveData, "db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archiveData, "db", "server.db"), []byte("archive-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveData := filepath.Join(root, "live", "data")
+	liveDB := filepath.Join(liveData, "db", "server.db")
+	if err := os.MkdirAll(filepath.Dir(liveDB), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(liveDB, []byte("live-db"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreDataDirPreservingDatabase(archiveData, liveData); err != nil {
+		t.Fatalf("restoreDataDirPreservingDatabase: %v", err)
+	}
+	if got, err := os.ReadFile(liveDB); err != nil || string(got) != "live-db" {
+		t.Fatalf("live database = %q, err=%v", got, err)
+	}
+	info, err := os.Stat(liveDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("live database mode = %04o, want 0640", info.Mode().Perm())
+	}
+	if info, err := os.Stat(liveData); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("restored data directory mode = %04o, want private permissions", info.Mode().Perm())
+	}
+	if got, err := os.ReadFile(filepath.Join(liveData, "restored.txt")); err != nil || string(got) != "restored" {
+		t.Fatalf("restored file = %q, err=%v", got, err)
 	}
 }

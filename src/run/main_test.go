@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +64,33 @@ func TestMaintenanceUsageErrorOutputIncludesHintAndOnlyFirstUsageLine(t *testing
 	want := "Usage: ipgaze command\nAvailable: one, two\nRun ipgaze --help for usage."
 	if got != want {
 		t.Fatalf("maintenanceUsageErrorOutput() = %q, want %q", got, want)
+	}
+}
+
+func TestCheckSchedulerSelfHealthUsesVersionedHealthRouteAndAcceptsMaintenance(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/server/healthz" {
+			t.Errorf("health path = %q, want /api/v2/server/healthz", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	if err := checkSchedulerSelfHealth(context.Background(), server.Listener, false, "v2"); err != nil {
+		t.Fatalf("maintenance health response should succeed: %v", err)
+	}
+}
+
+func TestCheckSchedulerSelfHealthHonorsCanceledContext(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := checkSchedulerSelfHealth(ctx, listener, false, "v1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("checkSchedulerSelfHealth() error = %v, want context.Canceled", err)
 	}
 }
 
@@ -525,6 +553,37 @@ func TestDefaultServerPortForApplicationContainer(t *testing.T) {
 	if got := defaultServerPort(true); got != "80" {
 		t.Fatalf("defaultServerPort(true) = %q, want 80", got)
 	}
+	if got := defaultServerPortForMode(true, true); got != "80" {
+		t.Fatalf("system container default port = %q, want 80", got)
+	}
+	userPort, err := strconv.Atoi(defaultServerPortForMode(true, false))
+	if err != nil || userPort < 64000 || userPort > 64999 {
+		t.Fatalf("user container default port = %d, %v; want 64000-64999", userPort, err)
+	}
+}
+
+func TestValidateUnprivilegedPortSelection(t *testing.T) {
+	tests := []struct {
+		name       string
+		port       string
+		goos       string
+		systemMode bool
+		wantErr    bool
+	}{
+		{name: "user low port rejected", port: "80", goos: "linux", wantErr: true},
+		{name: "user dual port rejected", port: "8080,443", goos: "linux", wantErr: true},
+		{name: "user high port accepted", port: "8080", goos: "linux"},
+		{name: "system low port accepted", port: "80", goos: "linux", systemMode: true},
+		{name: "windows low port accepted", port: "80", goos: "windows"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateUnprivilegedPortSelection(test.port, test.goos, test.systemMode)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("validateUnprivilegedPortSelection() error = %v, wantErr %t", err, test.wantErr)
+			}
+		})
+	}
 }
 
 func TestShouldDaemonizeManualStart(t *testing.T) {
@@ -789,6 +848,40 @@ func TestValidateLang_WhitespaceTrimmed(t *testing.T) {
 // scheduleFor
 // ---------------------------------------------------------------------------
 
+func TestRunDatasetUpdateWithRefreshAlwaysRefreshesAndOnlyInvalidatesOnSuccess(t *testing.T) {
+	tests := []struct {
+		name      string
+		updateErr error
+		wantCalls []string
+	}{
+		{name: "success", wantCalls: []string{"update", "invalidate", "refresh"}},
+		{name: "failure", updateErr: errors.New("update failed"), wantCalls: []string{"update", "refresh"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.WithValue(context.Background(), struct{ purpose string }{"dataset refresh"}, "expected")
+			var calls []string
+			gotErr := runDatasetUpdateWithRefresh(ctx,
+				func(gotCtx context.Context) error {
+					calls = append(calls, "update")
+					if gotCtx != ctx {
+						t.Fatal("update context was not preserved")
+					}
+					return test.updateErr
+				},
+				func() { calls = append(calls, "invalidate") },
+				func() { calls = append(calls, "refresh") },
+			)
+			if !errors.Is(gotErr, test.updateErr) {
+				t.Fatalf("update error = %v, want %v", gotErr, test.updateErr)
+			}
+			if !reflect.DeepEqual(calls, test.wantCalls) {
+				t.Fatalf("calls = %v, want %v", calls, test.wantCalls)
+			}
+		})
+	}
+}
+
 func TestScheduleFor_EmptyOverride_ReturnsDefault(t *testing.T) {
 	cfg := config.TaskScheduleConfig{}
 	got := scheduleFor("0 3 * * *", cfg)
@@ -1052,6 +1145,13 @@ func TestVersionHeaderIncludesShortCommit(t *testing.T) {
 	}
 }
 
+func TestVersionInfoLinesUseRequestedLanguage(t *testing.T) {
+	lines := versionInfoLines("fr", "2026-12-29", "go1.25.0", "linux", "amd64")
+	if len(lines) != 3 || lines[0] != "Compilé le : 2026-12-29" || lines[1] != "Go : go1.25.0" || lines[2] != "SE/Arch : linux/amd64" {
+		t.Fatalf("French version info = %#v", lines)
+	}
+}
+
 func TestEarlyUsageErrorIncludesLocalizedHint(t *testing.T) {
 	err := &ExitCodeError{Code: exUsage, Err: fmt.Errorf("unknown shell: zshx")}
 	got := earlyUsageErrorMessage("ipgaze", "en", err)
@@ -1147,6 +1247,60 @@ func TestOperatorEmailUsesAdminOnlyAndResolvedApplicationHost(t *testing.T) {
 		if _, ok := vars[key]; !ok {
 			t.Errorf("operator email vars omit global template variable %q", key)
 		}
+	}
+}
+
+func TestAbuseDetectionEmailIgnoresIPBlockedSettingAndRedactsIdentity(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Notify.Email.Events.IPBlocked = false
+	called := 0
+	if !sendAbuseDetectionEmail(cfg, func(template string, vars map[string]string) bool {
+		called++
+		if template != "security_alert" {
+			t.Errorf("template = %q, want security_alert", template)
+		}
+		if vars["event"] != "Abuse Detection" {
+			t.Errorf("event title = %q, want Abuse Detection", vars["event"])
+		}
+		if vars["ip"] != "" || strings.Contains(vars["details"], "203.0.113.") || strings.Contains(vars["details"], "token") {
+			t.Errorf("abuse email exposes request identity: %+v", vars)
+		}
+		return true
+	}) {
+		t.Fatal("abuse detection email was not dispatched")
+	}
+	if called != 1 {
+		t.Fatalf("abuse email dispatch count = %d, want 1", called)
+	}
+}
+
+func TestConfiguredIPBlockEmailRespectsIPBlockedSetting(t *testing.T) {
+	cfg := config.DefaultConfig()
+	called := 0
+	if sendConfiguredIPBlockedEmail(cfg, "198.51.100.12", func(string, map[string]string) bool {
+		called++
+		return true
+	}) {
+		t.Fatal("disabled events.ip_blocked sent an email")
+	}
+	if called != 0 {
+		t.Fatalf("sender called %d times while events.ip_blocked is disabled", called)
+	}
+	cfg.Notify.Email.Events.IPBlocked = true
+	if !sendConfiguredIPBlockedEmail(cfg, "198.51.100.12", func(template string, vars map[string]string) bool {
+		called++
+		if template != "security_alert" || vars["event"] != "IP blocked" || vars["ip"] != "198.51.100.12" {
+			t.Errorf("configured IP block email = template %q vars %+v", template, vars)
+		}
+		if vars["details"] != "A configured IP block prevented a request." {
+			t.Errorf("configured IP block details = %q", vars["details"])
+		}
+		return true
+	}) {
+		t.Fatal("enabled events.ip_blocked did not send an email")
+	}
+	if called != 1 {
+		t.Fatalf("sender called %d times, want one enabled dispatch", called)
 	}
 }
 
@@ -1335,6 +1489,90 @@ func TestHandleCommandHelpDoesNotLoadOrCreateConfig(t *testing.T) {
 	}
 }
 
+func TestHandleEarlyFlagsDoNotCreateConfigOrDataDirectories(t *testing.T) {
+	previousLanguage := activeOutputLanguage
+	t.Cleanup(func() { activeOutputLanguage = previousLanguage })
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "help", args: []string{"--lang", "fr", "--help"}},
+		{name: "version", args: []string{"--lang", "fr", "--version"}},
+		{name: "completions", args: []string{"--lang", "fr", "--shell", "completions", "bash"}},
+		{name: "shell init", args: []string{"--lang", "fr", "--shell", "init", "bash"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			configDir := filepath.Join(root, "config-not-created")
+			dataDir := filepath.Join(root, "data-not-created")
+			t.Setenv("CONFIG_DIR", configDir)
+			t.Setenv("DATA_DIR", dataDir)
+
+			flags := flag.NewFlagSet("ipgaze", flag.ContinueOnError)
+			flags.SetOutput(io.Discard)
+			RegisterFlags(flags)
+			previousFlags := flag.CommandLine
+			flag.CommandLine = flags
+			t.Cleanup(func() { flag.CommandLine = previousFlags })
+			if err := flags.Parse(tt.args); err != nil {
+				t.Fatalf("parse flags: %v", err)
+			}
+			captureStdout(func() {
+				if !HandleEarlyFlags("ipgaze") {
+					t.Fatal("HandleEarlyFlags returned false")
+				}
+			})
+
+			for _, path := range []string{configDir, dataDir} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Errorf("early flag created directory %s: %v", path, err)
+				}
+			}
+			if got := activeOutputLanguage; got != "fr" {
+				t.Errorf("early flag output language = %q, want fr", got)
+			}
+		})
+	}
+}
+
+func TestEarlyHelpReadsConfiguredLanguageWithoutCreatingDataDirectory(t *testing.T) {
+	previousLanguage := activeOutputLanguage
+	t.Cleanup(func() { activeOutputLanguage = previousLanguage })
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data-not-created")
+	if err := os.Mkdir(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("lang: de\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATA_DIR", dataDir)
+
+	flags := flag.NewFlagSet("ipgaze", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	RegisterFlags(flags)
+	previousFlags := flag.CommandLine
+	flag.CommandLine = flags
+	t.Cleanup(func() { flag.CommandLine = previousFlags })
+	if err := flags.Parse([]string{"--help"}); err != nil {
+		t.Fatalf("parse flags: %v", err)
+	}
+	output := captureStdout(func() {
+		if !HandleEarlyFlags("ipgaze") {
+			t.Fatal("HandleEarlyFlags returned false")
+		}
+	})
+	if activeOutputLanguage != "de" || !strings.Contains(output, i18n.Translate("de", "cli.exit_codes_heading")) {
+		t.Fatalf("help language = %q, output = %q", activeOutputLanguage, output)
+	}
+	if _, err := os.Lstat(dataDir); !os.IsNotExist(err) {
+		t.Fatalf("early help created data directory: %v", err)
+	}
+}
+
 func TestCommandExitCodeHelpListsOnlyApplicableCodes(t *testing.T) {
 	allCodes := []int{65, 66, 69, 74, 75, 77, 78}
 	tests := []struct {
@@ -1382,6 +1620,13 @@ func TestFormatUpdateCommandHelpIncludesCurrentAndLatestDetails(t *testing.T) {
 	}
 	if !strings.HasSuffix(output, "\n") {
 		t.Fatalf("update help does not end with a newline: %q", output)
+	}
+}
+
+func TestServiceCommandErrorsKeepDetailsOutOfLocalizedOutput(t *testing.T) {
+	message := serviceCommandErrorOutput("fr", "start")
+	if !strings.Contains(message, i18n.Translate("fr", "cli.service_error_detail")) || strings.Contains(message, "systemctl") {
+		t.Fatalf("localized service error output leaked diagnostic details: %q", message)
 	}
 }
 
@@ -1481,6 +1726,11 @@ func TestServerCLITranslationsExistForEveryLocale(t *testing.T) {
 		"cli.service_status_auto_start", "cli.service_status_pid", "cli.service_status_installed",
 		"cli.service_status_not_installed", "cli.service_status_running", "cli.service_status_stopped",
 		"cli.service_status_disabled", "cli.service_status_enabled", "cli.service_status_unknown",
+		"cli.service_uninstall_confirm", "cli.service_operation_aborted", "cli.windows_daemon_warning",
+		"cli.windows_service_hint", "cli.service_user_installed", "cli.service_user_uninstalled",
+		"cli.service_user_launch_agent_installed", "cli.service_user_launch_agent_uninstalled",
+		"cli.service_installed", "cli.service_binary_installed", "cli.service_uninstalled_delete_binary",
+		"cli.service_windows_installed", "cli.service_delete_warning", "cli.service_error_detail",
 	}
 	for _, locale := range i18n.SupportedLocales {
 		for _, key := range keys {
@@ -1819,12 +2069,16 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewScheduler: %v", err)
 	}
-	sslTask := &scheduler.Task{ID: "ssl_renewal", Name: "SSL Renewal", Schedule: "0 3 * * *", Enabled: true, Fn: func() error { return nil }}
-	hourlyTask := &scheduler.Task{ID: "backup_hourly", Name: "Hourly Backup", Schedule: "@hourly", Skippable: true, Fn: func() error { return nil }}
-	geoIPTask := &scheduler.Task{ID: "geoip_update", Name: "GeoIP Update", Schedule: "0 3 * * 0", Enabled: true, Skippable: true, Fn: func() error { return nil }}
-	healthProbeTask := &scheduler.Task{ID: "health_probe", Name: "Health Probe", Schedule: "@every 30s", Enabled: true, Fn: func() error { return nil }}
+	sslTask := &scheduler.Task{ID: "ssl_renewal", Name: "SSL Renewal", Schedule: "0 3 * * *", Enabled: true, Fn: func(ctx context.Context) error { return nil }}
+	cookieKeyTask := &scheduler.Task{ID: "cookie_key_rotation", Name: "Cookie Key Rotation", Schedule: "20 3 * * *", Enabled: true, Fn: func(ctx context.Context) error { return nil }}
+	hourlyTask := &scheduler.Task{ID: "backup_hourly", Name: "Hourly Backup", Schedule: "@hourly", Skippable: true, Fn: func(ctx context.Context) error { return nil }}
+	geoIPTask := &scheduler.Task{ID: "geoip_update", Name: "GeoIP Update", Schedule: "0 3 * * 0", Enabled: true, Skippable: true, Fn: func(ctx context.Context) error { return nil }}
+	healthProbeTask := &scheduler.Task{ID: "health_probe", Name: "Health Probe", Schedule: "@every 30s", Enabled: true, Fn: func(ctx context.Context) error { return nil }}
 	if err := sched.AddTask(sslTask); err != nil {
 		t.Fatalf("AddTask ssl_renewal: %v", err)
+	}
+	if err := sched.AddTask(cookieKeyTask); err != nil {
+		t.Fatalf("AddTask cookie_key_rotation: %v", err)
 	}
 	if err := sched.AddTask(hourlyTask); err != nil {
 		t.Fatalf("AddTask backup_hourly: %v", err)
@@ -1843,6 +2097,7 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	cfg.Scheduler.SSLRenewal = config.TaskScheduleConfig{
 		Schedule: "@every 45m", Enabled: &sslEnabled, RetryOnFail: &sslRetry, RetryDelay: "7m", Timeout: "2h",
 	}
+	cfg.Scheduler.CookieKeyRotation = config.TaskScheduleConfig{Schedule: "@every 2h", Enabled: &sslEnabled}
 	cfg.Scheduler.BackupHourly = config.TaskScheduleConfig{Schedule: "@every 2h", Enabled: &hourlyEnabled}
 	cfg.Scheduler.GeoIPUpdate = config.TaskScheduleConfig{Enabled: &geoIPEnabled}
 	healthProbeEnabled := false
@@ -1853,6 +2108,9 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	states := sched.Status()
 	if state := states["ssl_renewal"]; state.Schedule != "@every 45m" || !state.Enabled || sslTask.Timeout != 2*time.Hour {
 		t.Fatalf("SSL renewal state = %+v with timeout %s, want custom schedule, required enabled state, and 2h timeout", state, sslTask.Timeout)
+	}
+	if state := states["cookie_key_rotation"]; state.Schedule != "@every 2h" || state.Enabled {
+		t.Fatalf("cookie key rotation state = %+v, want custom schedule and disabled override", state)
 	}
 	if state := states["backup_hourly"]; state.Schedule != "@every 2h" || !state.Enabled {
 		t.Fatalf("hourly backup state = %+v, want custom enabled schedule", state)
@@ -1871,6 +2129,9 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	if state := states["ssl_renewal"]; state.Schedule != "0 3 * * *" || !state.Enabled {
 		t.Fatalf("SSL renewal after reset = %+v, want built-in defaults", state)
 	}
+	if state := states["cookie_key_rotation"]; state.Schedule != "20 3 * * *" || !state.Enabled {
+		t.Fatalf("cookie key rotation after reset = %+v, want built-in defaults", state)
+	}
 	if state := states["backup_hourly"]; state.Schedule != "@hourly" || state.Enabled {
 		t.Fatalf("hourly backup after reset = %+v, want built-in disabled default", state)
 	}
@@ -1879,6 +2140,28 @@ func TestConfigureSchedulerTasksAppliesAndResetsOverrides(t *testing.T) {
 	}
 	if state := states["health_probe"]; state.Schedule != "@every 30s" || !state.Enabled {
 		t.Fatalf("health probe after reset = %+v, want built-in required schedule", state)
+	}
+}
+
+func TestTaskTimeoutUsesScheduleDerivedDefaults(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  config.TaskScheduleConfig
+		want time.Duration
+	}{
+		{"tor_health", config.TaskScheduleConfig{}, 5 * time.Minute},
+		{"health_probe", config.TaskScheduleConfig{}, 15 * time.Second},
+		{"token_cleanup", config.TaskScheduleConfig{}, 7*time.Minute + 30*time.Second},
+		{"ssl_renewal", config.TaskScheduleConfig{}, time.Hour},
+		{"cookie_key_rotation", config.TaskScheduleConfig{}, time.Hour},
+		{"custom", config.TaskScheduleConfig{Schedule: "@every 40s"}, 20 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := taskTimeout(tt.name, tt.cfg); got != tt.want {
+				t.Fatalf("taskTimeout(%q) = %s, want %s", tt.name, got, tt.want)
+			}
+		})
 	}
 }
 

@@ -37,3 +37,14 @@ func TestAcceptsMediaType(t *testing.T) {
 		})
 	}
 }
+
+func TestAPIResponseIsTextForHTTPToolsAndTextBrowsers(t *testing.T) {
+	for _, userAgent := range []string{"curl/8.5.0", "Lynx/2.9.0", "w3m/0.5.3", "Links/2.29"} {
+		if !APIResponseIsText(make(http.Header), "/api/v1/items", userAgent) {
+			t.Errorf("APIResponseIsText(..., %q) = false, want true", userAgent)
+		}
+	}
+	if APIResponseIsText(make(http.Header), "/api/v1/items", "") {
+		t.Fatal("missing User-Agent must keep the API JSON default")
+	}
+}

@@ -54,17 +54,42 @@ INCUS_INSTALL_TIMEOUT="${INCUS_INSTALL_TIMEOUT:-900}"
 INCUS_RUN_TIMEOUT="${INCUS_RUN_TIMEOUT:-3600}"
 
 __cleanup() {
+  local status=$?
+  local cleanup_status=0
   local c
-  if [ -n "$DOCKER_BUILD_CONTAINER" ]; then
-    docker stop --time 10 "$DOCKER_BUILD_CONTAINER" >/dev/null 2>&1 || true
-    docker rm -v "$DOCKER_BUILD_CONTAINER" >/dev/null 2>&1 || true
+  if [ -n "$DOCKER_BUILD_CONTAINER" ] && command -v docker >/dev/null 2>&1 && docker container inspect "$DOCKER_BUILD_CONTAINER" >/dev/null 2>&1; then
+    docker stop --time 10 "$DOCKER_BUILD_CONTAINER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to stop build container %s\n' "$DOCKER_BUILD_CONTAINER" >&2
+      cleanup_status=1
+    }
+    docker rm -v "$DOCKER_BUILD_CONTAINER" >/dev/null 2>&1 || {
+      printf 'ERROR: failed to remove build container %s\n' "$DOCKER_BUILD_CONTAINER" >&2
+      cleanup_status=1
+    }
   fi
-  for c in "${CONTAINERS[@]}"; do timeout "$INCUS_OP_TIMEOUT" incus delete "$c" --force 2>/dev/null || true; done
+  if command -v incus >/dev/null 2>&1; then
+    for c in "${CONTAINERS[@]}"; do
+      if timeout "$INCUS_OP_TIMEOUT" incus info "$c" >/dev/null 2>&1; then
+        timeout "$INCUS_OP_TIMEOUT" incus delete "$c" --force >/dev/null 2>&1 || {
+          printf 'ERROR: failed to delete Incus test instance %s\n' "$c" >&2
+          cleanup_status=1
+        }
+      fi
+    done
+  fi
   if [ -n "$TEST_TEMP" ] && [ -d "$TEST_TEMP" ] && [ ! -L "$TEST_TEMP" ]; then
     case "$TEST_TEMP" in
-      "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-"*) rm -r -- "$TEST_TEMP" ;;
+      "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-"*)
+        rm -r -- "$TEST_TEMP" || cleanup_status=1
+        ;;
+      *)
+        printf 'ERROR: refusing to clean unexpected Incus test path %s\n' "$TEST_TEMP" >&2
+        cleanup_status=1
+        ;;
     esac
   fi
+  if [ "$status" -eq 0 ] && [ "$cleanup_status" -ne 0 ]; then status=$cleanup_status; fi
+  exit "$status"
 }
 trap __cleanup EXIT INT TERM
 trap 'exit 130' INT
@@ -86,7 +111,7 @@ DOCKER_BUILD_CONTAINER="${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d '
 timeout -k 30 "${DOCKER_TIMEOUT:-3600}" docker run --rm --no-healthcheck \
   --name "$DOCKER_BUILD_CONTAINER" \
   --memory="${DOCKER_MEM:-4g}" --cpus="${DOCKER_CPUS:-2}" --cpu-shares="${DOCKER_CPU_SHARES:-256}" \
-  -v "$PWD:/app" \
+  -v "$PWD:/app:ro" \
   -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" \
   -v "$GO_CACHE:/usr/local/share/go/pkg/mod" \
   -v "$GO_BUILD:/usr/local/share/go/cache" \

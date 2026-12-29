@@ -42,8 +42,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,8 +73,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,6 +86,7 @@ jobs:
           COVDIR="$(mktemp -d "$PROJECT_TMP_DIR/runs/$INTERNAL_NAME-XXXXXX")"
           chmod 700 "$COVDIR"
           trap 'rm -r -- "$COVDIR"' EXIT
+          export TMPDIR="$COVDIR"
           mkdir -p "$COVDIR/data"
           go test -cover ./... -args -test.gocoverdir="$COVDIR/data"
           go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
@@ -115,8 +116,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,8 +140,8 @@ jobs:
           mkdir -p "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
           {
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
-            echo "GOMODCACHE=/usr/local/share/go/pkg/mod"
-            echo "GOCACHE=/usr/local/share/go/cache"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
           } >> "$GITHUB_ENV"
           echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

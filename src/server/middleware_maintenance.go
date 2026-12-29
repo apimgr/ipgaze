@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/server/model"
 )
@@ -177,7 +178,7 @@ func (s *Server) ExitMaintenance() {
 		})
 	}
 	if s.hasMaintenanceExhaustionMarker() {
-		s.notifyMaintenanceRecovered()
+		s.notifyMaintenanceRecovered(true)
 	} else {
 		s.sendMaintenanceRecoveredEmail("self_healing")
 	}
@@ -221,8 +222,11 @@ func (s *Server) probeAndUpdateMaintenance() {
 		}
 		return
 	}
+	wasActive := s.MaintenanceActive()
 	s.ExitMaintenance()
-	s.notifyMaintenanceRecovered()
+	if !wasActive {
+		s.notifyMaintenanceRecovered(false)
+	}
 }
 
 func (s *Server) recordMaintenanceFailure() {
@@ -254,7 +258,7 @@ func (s *Server) recordMaintenanceFailure() {
 	if s.logManager != nil {
 		s.logManager.WriteAuditEvent("server.self_healing_exhausted", "server.self_healing_exhausted", "server", "error", "failed", "", map[string]any{"reason": exhaustionReason, "attempts": attempts})
 	}
-	s.markMaintenanceExhausted(attempts)
+	s.markMaintenanceExhausted(attempts, maintenanceSince)
 	s.notifyMaintenanceTemplate("self_healing_exhausted", map[string]string{
 		"reason":   exhaustionReason,
 		"attempts": fmt.Sprintf("%d", attempts),
@@ -450,15 +454,23 @@ func isReadOnlyMethod(method string) bool {
 // coarse reason code reaches the client, per AI.md PART 12.
 func writeMaintenanceRejection(w http.ResponseWriter, r *http.Request, code string) {
 	if detectClientType(r) == "html" {
-		writeNegotiatedError(w, r, http.StatusServiceUnavailable, "MAINTENANCE", "The server is in read-only maintenance mode. Please retry shortly.")
+		writeNegotiatedError(w, r, http.StatusServiceUnavailable, "MAINTENANCE", i18n.T(r.Context(), "errors.maintenance_mode"))
 		return
 	}
 	w.Header().Set("Content-Type", jsonMediaType)
-	w.WriteHeader(http.StatusServiceUnavailable)
-	body := `{"ok":false,"error":"MAINTENANCE",` +
-		`"message":"Server is in read-only maintenance mode"`
-	if code != "" {
-		body += fmt.Sprintf(`,"details":{"reason":%q,"self_healing":true}`, code)
+	response := map[string]any{
+		"ok": false,
+		"error": "MAINTENANCE",
+		"message": i18n.T(r.Context(), "errors.maintenance_mode"),
 	}
-	_, _ = fmt.Fprint(w, body+"}\n")
+	if code != "" {
+		response["details"] = map[string]any{"reason": code, "self_healing": true}
+	}
+	body, err := publicjson.Marshal(response, false)
+	if err != nil {
+		http.Error(w, i18n.T(r.Context(), "errors.maintenance_mode"), http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write(body)
 }

@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
@@ -71,7 +72,7 @@ func newDBScheduler(t *testing.T) *Scheduler {
 
 func TestRunTaskPanicIsRecordedAndDoesNotPreventLaterTask(t *testing.T) {
 	s := newDBScheduler(t)
-	panicking := &Task{ID: "panic", Name: "Panic", Schedule: "@daily", Enabled: true, Fn: func() error { panic("test panic") }}
+	panicking := &Task{ID: "panic", Name: "Panic", Schedule: "@daily", Enabled: true, Fn: func(ctx context.Context) error { panic("test panic") }}
 	if err := s.AddTask(panicking); err != nil {
 		t.Fatalf("AddTask(panic): %v", err)
 	}
@@ -87,7 +88,7 @@ func TestRunTaskPanicIsRecordedAndDoesNotPreventLaterTask(t *testing.T) {
 	}
 
 	ran := false
-	later := &Task{ID: "later", Name: "Later", Schedule: "@daily", Enabled: true, Fn: func() error { ran = true; return nil }}
+	later := &Task{ID: "later", Name: "Later", Schedule: "@daily", Enabled: true, Fn: func(ctx context.Context) error { ran = true; return nil }}
 	if err := s.AddTask(later); err != nil {
 		t.Fatalf("AddTask(later): %v", err)
 	}
@@ -108,7 +109,7 @@ func TestRunTaskLockPreventsConcurrentRuns(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	runs := make(chan struct{}, 2)
-	fn := func() error {
+	fn := func(context.Context) error {
 		runs <- struct{}{}
 		close(started)
 		<-release
@@ -147,8 +148,12 @@ func TestRunTaskLockPreventsConcurrentRuns(t *testing.T) {
 
 func TestRunTaskTimeoutRecordsFailure(t *testing.T) {
 	s := newDBScheduler(t)
-	blocked := make(chan struct{})
-	task := &Task{ID: "timeout", Name: "Timeout", Schedule: "@daily", Enabled: true, Timeout: 20 * time.Millisecond, Fn: func() error { <-blocked; return nil }}
+	canceled := make(chan struct{})
+	task := &Task{ID: "timeout", Name: "Timeout", Schedule: "@daily", Enabled: true, Timeout: 20 * time.Millisecond, Fn: func(ctx context.Context) error {
+		<-ctx.Done()
+		close(canceled)
+		return ctx.Err()
+	}}
 	if err := s.AddTask(task); err != nil {
 		t.Fatal(err)
 	}
@@ -157,10 +162,11 @@ func TestRunTaskTimeoutRecordsFailure(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT locked_by FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&lock); err != nil {
 		t.Fatal(err)
 	}
-	if !lock.Valid || lock.String != s.nodeID {
-		t.Fatalf("timed-out task lock = %v, want it retained until function exits", lock)
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("task run context was not cancelled at the deadline")
 	}
-	close(blocked)
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if err := s.db.QueryRow(`SELECT locked_by FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&lock); err != nil {
@@ -178,15 +184,15 @@ func TestRunTaskTimeoutRecordsFailure(t *testing.T) {
 	if err := s.db.QueryRow(`SELECT last_status,last_error FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&status, &lastError); err != nil {
 		t.Fatal(err)
 	}
-	if status != string(TaskStatusFailed) || !strings.Contains(lastError, "timeout") {
-		t.Fatalf("timeout state = (%q, %q), want failed timeout", status, lastError)
+	if status != string(TaskStatusFailed) || !strings.Contains(lastError, "task exceeded its 20ms deadline") {
+		t.Fatalf("timeout state = (%q, %q), want failed with the configured deadline", status, lastError)
 	}
 }
 
 func TestRunTaskTakesOverExpiredLock(t *testing.T) {
 	s := newDBScheduler(t)
 	ran := false
-	task := &Task{ID: "stale", Name: "Stale", Schedule: "@daily", Enabled: true, Fn: func() error { ran = true; return nil }}
+	task := &Task{ID: "stale", Name: "Stale", Schedule: "@daily", Enabled: true, Fn: func(ctx context.Context) error { ran = true; return nil }}
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -227,7 +233,7 @@ func TestSaveTaskState_InsertsRow(t *testing.T) {
 
 func TestScheduleTaskPersistsNextRun(t *testing.T) {
 	s := newDBScheduler(t)
-	task := runningTask("next-run", "Next Run", "@every 1h", func() error { return nil })
+	task := runningTask("next-run", "Next Run", "@every 1h", func(context.Context) error { return nil })
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
 	}
@@ -282,7 +288,7 @@ func TestSaveTaskState_NilDB_NoError(t *testing.T) {
 func TestLoadTaskStates_UpdatesEnabledFlag(t *testing.T) {
 	s := newDBScheduler(t)
 
-	task := &Task{ID: "load1", Name: "Load Test", Schedule: "@daily", Fn: func() error { return nil }, Enabled: true}
+	task := &Task{ID: "load1", Name: "Load Test", Schedule: "@daily", Fn: func(ctx context.Context) error { return nil }, Enabled: true}
 	s.tasks[task.ID] = task
 
 	if _, err := s.db.Exec(
@@ -464,7 +470,7 @@ func TestCheckMissedTasks_RunsMissedTask(t *testing.T) {
 	var ran bool
 	task := &Task{
 		ID: "missed1", Name: "Missed Task", Schedule: "@daily", Enabled: true,
-		Fn: func() error { ran = true; return nil },
+		Fn: func(ctx context.Context) error { ran = true; return nil },
 	}
 	s.tasks[task.ID] = task
 
@@ -494,7 +500,7 @@ func TestStartRunsMissedTaskOnceAndAdvancesNextRun(t *testing.T) {
 	ran := make(chan struct{}, 4)
 	task := &Task{
 		ID: "missed-on-start", Name: "Missed On Start", Schedule: "@every 10s", Enabled: true,
-		Fn: func() error { ran <- struct{}{}; return nil },
+		Fn: func(ctx context.Context) error { ran <- struct{}{}; return nil },
 	}
 	if err := s.AddTask(task); err != nil {
 		t.Fatalf("AddTask: %v", err)
@@ -533,7 +539,7 @@ func TestStartRunsMissedTaskOnceAndAdvancesNextRun(t *testing.T) {
 func TestCheckMissedTasks_IgnoresTasksOutsideCatchUpWindow(t *testing.T) {
 	s := newDBScheduler(t)
 	ran := make(chan struct{}, 1)
-	task := &Task{ID: "old-missed", Name: "Old Missed", Schedule: "@daily", Enabled: true, Fn: func() error { ran <- struct{}{}; return nil }}
+	task := &Task{ID: "old-missed", Name: "Old Missed", Schedule: "@daily", Enabled: true, Fn: func(ctx context.Context) error { ran <- struct{}{}; return nil }}
 	s.tasks[task.ID] = task
 	oldDue := time.Now().Add(-2 * s.CatchUpWindow).Unix()
 	if _, err := s.db.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, enabled, next_run) VALUES(?, ?, ?, 1, ?)`, task.ID, task.Name, task.Schedule, oldDue); err != nil {
@@ -549,7 +555,7 @@ func TestCheckMissedTasks_IgnoresTasksOutsideCatchUpWindow(t *testing.T) {
 
 func TestRecoverInterruptedTasksMarksStaleRunWithoutFailure(t *testing.T) {
 	s := newDBScheduler(t)
-	task := runningTask("interrupted", "Interrupted", "@daily", func() error { return nil })
+	task := runningTask("interrupted", "Interrupted", "@daily", func(context.Context) error { return nil })
 	s.tasks[task.ID] = task
 	if _, err := s.db.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, last_status, fail_count, locked_by, locked_at) VALUES(?, ?, ?, 'running', 2, 'dead-node', ?)`, task.ID, task.Name, task.Schedule, time.Now().Add(-3*time.Hour).Unix()); err != nil {
 		t.Fatal(err)
@@ -568,7 +574,7 @@ func TestRecoverInterruptedTasksMarksStaleRunWithoutFailure(t *testing.T) {
 
 func TestRecoverInterruptedTasksMarksRunWithNullOwner(t *testing.T) {
 	s := newDBScheduler(t)
-	task := runningTask("null-owner", "Null Owner", "@daily", func() error { return nil })
+	task := runningTask("null-owner", "Null Owner", "@daily", func(context.Context) error { return nil })
 	s.tasks[task.ID] = task
 	if _, err := s.db.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, last_status, locked_by, locked_at) VALUES(?, ?, ?, 'running', NULL, ?)`, task.ID, task.Name, task.Schedule, time.Now().Add(-3*time.Hour).Unix()); err != nil {
 		t.Fatal(err)
@@ -602,7 +608,7 @@ func TestInterruptedTaskRecoveryUpdateUsesPortablePredicates(t *testing.T) {
 
 func TestRecoverInterruptedTasksMarksDeadCLIRun(t *testing.T) {
 	s := newDBScheduler(t)
-	task := runningTask("dead-cli", "Dead CLI", "@daily", func() error { return nil })
+	task := runningTask("dead-cli", "Dead CLI", "@daily", func(context.Context) error { return nil })
 	s.tasks[task.ID] = task
 	if _, err := s.db.Exec(`INSERT INTO scheduler_tasks(id, name, schedule, last_status, fail_count, locked_by, locked_at) VALUES(?, ?, ?, 'running', 3, 'cli:2147483647', ?)`, task.ID, task.Name, task.Schedule, time.Now().Unix()); err != nil {
 		t.Fatal(err)
@@ -635,7 +641,7 @@ func TestStart_LoadsStateFromDB(t *testing.T) {
 
 	task := &Task{
 		ID: "start1", Name: "Start Task", Schedule: "@daily",
-		Fn: func() error { return nil }, Enabled: true,
+		Fn: func(ctx context.Context) error { return nil }, Enabled: true,
 	}
 
 	// Bypass AddTask (which upserts enabled=true) so the DB row remains disabled.

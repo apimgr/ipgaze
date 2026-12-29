@@ -333,7 +333,7 @@ The CLI reads/writes `cli.yml` (created automatically on first run, `0600` permi
 
 | OS | Path |
 |----|------|
-| Linux/macOS | `~/.config/apimgr/ipgaze/cli.yml` (`$XDG_CONFIG_HOME` honored) |
+| Linux/macOS | `~/.config/apimgr/ipgaze/cli.yml` |
 | Windows | `%APPDATA%\apimgr\ipgaze\cli.yml` |
 
 The CLI checks server candidates with `/api/autodiscover` and accepts only an `ok: true` response whose `name` is `ipgaze`. Candidates are tried in this order: `--server`, `IPGAZE_SERVER_PRIMARY`, `DOMAIN` (with `PORT` when set), `server.primary` in `cli.yml`, then the compiled-in `OfficialSite`. A bare `DOMAIN` uses HTTPS, except `PORT=80` uses HTTP. A failed explicit flag or environment variable is an error; failed config and default candidates are skipped. If none pass, an interactive CLI opens setup and noninteractive use prints configuration instructions. A `--server` flag is saved only when `server.primary` is empty or invalid.
@@ -358,7 +358,7 @@ ipgaze creates `server.yml` as the base configuration on first run. Optional, by
 | User Type | Path |
 |-----------|------|
 | Root | `/etc/apimgr/ipgaze/server.yml` |
-| Regular user | `~/.config/apimgr/ipgaze/server.yml` (`$XDG_CONFIG_HOME` honored) |
+| Regular user | `~/.config/apimgr/ipgaze/server.yml` |
 | Docker container | `/config/ipgaze/server.yml` |
 
 `secrets.yml` stores credentials. Optional files in `server.d/` can override
@@ -562,6 +562,8 @@ On the public instance, please keep automated use to
 - Report product issues at the [GitHub issue tracker](https://github.com/apimgr/ipgaze/issues).
 
 ## Development
+
+Translation contributions are documented in [docs/translating.md](docs/translating.md).
 
 ### Requirements
 

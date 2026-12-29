@@ -63,7 +63,7 @@ func DetectDisplayEnv() DisplayEnv {
 	env.TerminalType = os.Getenv("TERM")
 
 	// Detect SSH/Mosh/screen
-	env.IsSSH = os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CLIENT") != ""
+	env.IsSSH = os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CLIENT") != "" || os.Getenv("SSH_CONNECTION") != ""
 	env.IsMosh = os.Getenv("MOSH") != "" || strings.Contains(os.Getenv("TERM"), "mosh")
 	env.IsScreen = os.Getenv("STY") != "" || os.Getenv("TMUX") != ""
 
@@ -215,7 +215,7 @@ func windowsDisplayState(sessionID uint32, sessionKnown, hasConsole bool, sessio
 	if sessionKnown && sessionID == 0 {
 		return false, "none"
 	}
-	if sessionName != "" {
+	if strings.HasPrefix(sessionName, "RDP-Tcp") {
 		return true, "windows-rdp"
 	}
 	if hasConsole {

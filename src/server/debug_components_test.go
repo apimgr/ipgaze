@@ -34,6 +34,13 @@ func TestDebugComponentsRequiresOperatorTokenAndUsesSharedPageShell(t *testing.T
 	if status != http.StatusOK {
 		t.Fatalf("authenticated component gallery status = %d, want %d; body=%q", status, http.StatusOK, body)
 	}
+	trimmedBody, trimmedStatus, err := httpGetBearer(ts.URL+"/debug/components?theme=%20light%20&dir=%20rtl%20&lang=es", "text/html", "", "debug-components-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trimmedStatus != http.StatusOK || !strings.Contains(trimmedBody, `<html lang="es" dir="rtl" class="theme-light"`) {
+		t.Fatalf("trimmed component settings = (%d, %q), want a light RTL page", trimmedStatus, trimmedBody)
+	}
 	for _, want := range []string{
 		`<html lang="es" dir="rtl" class="theme-light"`,
 		`<main id="main-content" role="main" class="site-main`,

@@ -6,12 +6,20 @@ import (
 	"hash/fnv"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/apimgr/ipgaze/src/server/model"
 )
 
 // Cache is a bounded, concurrency-safe LRU-style cache of IP lookup
 // responses keyed by a hash of the address. A zero capacity disables it.
+const ipLookupCacheTTL = 7 * 24 * time.Hour
+
+type cachedIPLookupResponse struct {
+	response model.IPLookupResponse
+	storedAt time.Time
+}
+
 type Cache struct {
 	capacity  int
 	mu        sync.RWMutex
@@ -61,8 +69,8 @@ func (c *Cache) Set(ip net.IP, resp model.IPLookupResponse) {
 	if minEvictions > 0 {
 		evicted := 0
 		for el := c.values.Front(); el != nil && evicted < minEvictions; {
-			value := el.Value.(model.IPLookupResponse)
-			delete(c.entries, key(value.IP))
+			value := el.Value.(cachedIPLookupResponse)
+			delete(c.entries, key(value.response.IP))
 			next := el.Next()
 			c.values.Remove(el)
 			el = next
@@ -74,19 +82,33 @@ func (c *Cache) Set(ip net.IP, resp model.IPLookupResponse) {
 	if ok {
 		c.values.Remove(current)
 	}
-	c.entries[k] = c.values.PushBack(resp)
+	c.entries[k] = c.values.PushBack(cachedIPLookupResponse{response: resp, storedAt: time.Now()})
 }
 
 // Get returns the cached response for ip and whether one was present.
 func (c *Cache) Get(ip net.IP) (model.IPLookupResponse, bool) {
 	k := key(ip)
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	r, ok := c.entries[k]
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	element, ok := c.entries[k]
 	if !ok {
 		return model.IPLookupResponse{}, false
 	}
-	return r.Value.(model.IPLookupResponse), true
+	entry := element.Value.(cachedIPLookupResponse)
+	if time.Since(entry.storedAt) >= ipLookupCacheTTL {
+		delete(c.entries, k)
+		c.values.Remove(element)
+		return model.IPLookupResponse{}, false
+	}
+	return entry.response, true
+}
+
+// Clear removes all cached IP lookup responses after a source dataset changes.
+func (c *Cache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = make(map[uint64]*list.Element)
+	c.values.Init()
 }
 
 // Resize changes the cache's capacity and resets its eviction counter.

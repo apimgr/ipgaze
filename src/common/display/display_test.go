@@ -324,7 +324,8 @@ func TestWindowsDisplayState(t *testing.T) {
 	}{
 		{name: "service session", sessionID: 0, sessionKnown: true, hasConsole: true, wantType: "none"},
 		{name: "remote desktop", sessionID: 2, sessionKnown: true, sessionName: "RDP-Tcp#0", wantDisplay: true, wantType: "windows-rdp"},
-		{name: "named remote session", sessionID: 2, sessionKnown: true, sessionName: "Console", wantDisplay: true, wantType: "windows-rdp"},
+		{name: "console session name", sessionID: 2, sessionKnown: true, hasConsole: true, sessionName: "Console", wantDisplay: true, wantType: "windows"},
+		{name: "unrecognized session name without console", sessionID: 2, sessionKnown: true, sessionName: "Other", wantDisplay: false, wantType: "none"},
 		{name: "interactive console", sessionID: 1, sessionKnown: true, hasConsole: true, wantDisplay: true, wantType: "windows"},
 		{name: "no console", sessionID: 1, sessionKnown: true, wantType: "none"},
 	}
@@ -523,9 +524,20 @@ func TestDetectDisplayEnv_Smoke(t *testing.T) {
 func TestDetectDisplayEnv_SSHVarsRecognised(t *testing.T) {
 	t.Setenv("SSH_TTY", "/dev/pts/0")
 	t.Setenv("SSH_CLIENT", "")
+	t.Setenv("SSH_CONNECTION", "")
 	got := DetectDisplayEnv()
 	if !got.IsSSH {
 		t.Error("IsSSH = false, want true when SSH_TTY is set")
+	}
+}
+
+func TestDetectDisplayEnv_SSHConnectionRecognised(t *testing.T) {
+	t.Setenv("SSH_TTY", "")
+	t.Setenv("SSH_CLIENT", "")
+	t.Setenv("SSH_CONNECTION", "192.0.2.1 4242 192.0.2.2 22")
+	got := DetectDisplayEnv()
+	if !got.IsSSH {
+		t.Error("IsSSH = false, want true when SSH_CONNECTION is set")
 	}
 }
 

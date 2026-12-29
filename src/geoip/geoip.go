@@ -1,6 +1,7 @@
 package geoip
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -249,6 +250,10 @@ func (m *GeoIPManager) databasesExist() bool {
 // open readers are closed once the new ones are confirmed open, so a
 // weekly refresh never leaks the old mmap'd file descriptors.
 func (m *GeoIPManager) loadDatabases() error {
+	return m.loadDatabasesContext(context.Background())
+}
+
+func (m *GeoIPManager) loadDatabasesContext(ctx context.Context) error {
 	oldASN, oldCountry, oldCityV4, oldCityV6 := m.asnDB, m.countryDB, m.cityV4DB, m.cityV6DB
 
 	var loadErrs []error
@@ -275,6 +280,16 @@ func (m *GeoIPManager) loadDatabases() error {
 	if err != nil {
 		loadErrs = append(loadErrs, fmt.Errorf("load city (IPv6) database: %w", err))
 		newCityV6 = nil
+	}
+	if err := ctx.Err(); err != nil {
+		for _, reader := range []*maxminddb.Reader{newASN, newCountry, newCityV4, newCityV6} {
+			if reader != nil {
+				if closeErr := reader.Close(); closeErr != nil {
+					err = errors.Join(err, closeErr)
+				}
+			}
+		}
+		return err
 	}
 
 	if newASN == nil && newCountry == nil && newCityV4 == nil && newCityV6 == nil {
@@ -363,6 +378,11 @@ func (m *GeoIPManager) refreshLiveReader() {
 // others from being fetched and used. These sources provide no WHOIS or
 // RDAP registrant data.
 func (m *GeoIPManager) DownloadDatabases() error {
+	return m.DownloadDatabasesContext(context.Background())
+}
+
+// DownloadDatabasesContext downloads independent GeoIP files until ctx is cancelled.
+func (m *GeoIPManager) DownloadDatabasesContext(ctx context.Context) error {
 	type dbSpec struct {
 		url      string
 		filepath string
@@ -379,8 +399,11 @@ func (m *GeoIPManager) DownloadDatabases() error {
 
 	var errs []error
 	for _, s := range specs {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errors.Join(errs...), err)
+		}
 		log.Printf("  Downloading %s.mmdb...", s.name)
-		if err := m.downloadFile(s.url, s.filepath); err != nil {
+		if err := m.downloadFileContext(ctx, s.url, s.filepath); err != nil {
 			ids := map[string]string{asnDownloadURL: "geoip_asn", countryDownloadURL: "geoip_country", cityV4DownloadURL: "geoip_city_ipv4", cityV6DownloadURL: "geoip_city_ipv6"}
 			if _, gone := sourcehealth.Status(ids[s.url]); !gone {
 				log.Printf("  Download %s.mmdb failed: %v (continuing with remaining databases)", s.name, err)
@@ -398,6 +421,10 @@ func (m *GeoIPManager) DownloadDatabases() error {
 
 // downloadFile downloads a file from URL to local path
 func (m *GeoIPManager) downloadFile(url, localPath string) (resultErr error) {
+	return m.downloadFileContext(context.Background(), url, localPath)
+}
+
+func (m *GeoIPManager) downloadFileContext(ctx context.Context, url, localPath string) (resultErr error) {
 	healthID := databaseHealthID(localPath)
 	defer func() {
 		if resultErr != nil {
@@ -406,7 +433,7 @@ func (m *GeoIPManager) downloadFile(url, localPath string) (resultErr error) {
 	}()
 	// 5-minute timeout for large GeoIP database downloads (~50 MB each)
 	client := tor.NewHTTPClient(5 * time.Minute)
-	request, err := http.NewRequest(http.MethodGet, url, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
@@ -536,13 +563,18 @@ func (m *GeoIPManager) LastUpdate() time.Time {
 // ForceUpdate forces immediate database update (bypasses ShouldUpdate check)
 // Per AI.md PART 20: Admin Panel "Update now" button
 func (m *GeoIPManager) ForceUpdate() error {
+	return m.ForceUpdateContext(context.Background())
+}
+
+// ForceUpdateContext forces an update while honoring ctx cancellation.
+func (m *GeoIPManager) ForceUpdateContext(ctx context.Context) error {
 	log.Println("Force updating GeoIP databases...")
-	if err := m.DownloadDatabases(); err != nil {
+	if err := m.DownloadDatabasesContext(ctx); err != nil {
 		return err
 	}
 
 	// Reload databases
-	if err := m.loadDatabases(); err != nil {
+	if err := m.loadDatabasesContext(ctx); err != nil {
 		return err
 	}
 
@@ -639,17 +671,25 @@ func (m *GeoIPManager) HealthChecks() map[string]string {
 
 // Update updates the databases if needed
 func (m *GeoIPManager) Update() error {
+	return m.UpdateContext(context.Background())
+}
+
+// UpdateContext updates the databases if needed and honors task cancellation.
+func (m *GeoIPManager) UpdateContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if !m.ShouldUpdate() {
 		return nil
 	}
 
 	log.Println("Updating GeoIP databases...")
-	if err := m.DownloadDatabases(); err != nil {
+	if err := m.DownloadDatabasesContext(ctx); err != nil {
 		return err
 	}
 
 	// Reload databases
-	if err := m.loadDatabases(); err != nil {
+	if err := m.loadDatabasesContext(ctx); err != nil {
 		return err
 	}
 

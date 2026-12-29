@@ -209,6 +209,8 @@ type Deps struct {
 	// render, so the GraphQL health query is functionally equivalent to REST
 	// instead of reporting a reduced view of the server's state.
 	Health func() model.HealthResponse
+	// HealthForRequest resolves locale-sensitive branding and other request data.
+	HealthForRequest func(r *http.Request) model.HealthResponse
 }
 
 // resolverDeps holds the dependencies wired in by Handler(). It is package-level
@@ -345,6 +347,11 @@ func resolveV1PortCheck(p gql.ResolveParams) (interface{}, error) {
 // resolveHealth resolves the health query from the same model.HealthResponse
 // the REST health endpoints render, so both interfaces report identical state.
 func resolveHealth(p gql.ResolveParams) (interface{}, error) {
+	if resolverDeps.HealthForRequest != nil {
+		if request := requestFromContext(p.Context); request != nil {
+			return healthResponseToMap(resolverDeps.HealthForRequest(request)), nil
+		}
+	}
 	if resolverDeps.Health == nil {
 		return nil, graphQLError(errors.New("health is unavailable: GraphQL server dependencies are not configured"), "SERVER_ERROR", http.StatusInternalServerError)
 	}

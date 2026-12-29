@@ -344,14 +344,40 @@ type RouteDefinition = Route
 // catalogue used to generate OpenAPI, MCP tools, and llms.txt.
 
 func APIRouteDefinitions(handlers ...APIHandlers) []RouteDefinition {
+	return APIRouteDefinitionsForLocale("en", handlers...)
+}
+
+// APIRouteDefinitionsForLocale returns public API routes with localized
+// summaries, descriptions, and parameter text for schema consumers.
+func APIRouteDefinitionsForLocale(lang string, handlers ...APIHandlers) []RouteDefinition {
 	var definitions []RouteDefinition
-	for _, doc := range routeRegistry("en", handlers...) {
+	for _, doc := range routeRegistry(lang, handlers...) {
 		if doc.Kind != "api" || doc.Internal {
 			continue
 		}
 		definitions = append(definitions, doc)
 	}
 	return definitions
+}
+
+// LocalizeRouteDefinitions overlays translated text from the route catalog
+// while preserving the mounted handlers and runtime metadata of the input.
+func LocalizeRouteDefinitions(lang string, routes []Route) []Route {
+	localizedByID := make(map[string]Route)
+	for _, route := range routeRegistry(lang) {
+		localizedByID[route.OperationID] = route
+	}
+	localized := append([]Route(nil), routes...)
+	for index, route := range localized {
+		catalogRoute, exists := localizedByID[route.OperationID]
+		if !exists {
+			continue
+		}
+		route.Description = catalogRoute.Description
+		route.Parameters = append([]Parameter(nil), catalogRoute.Parameters...)
+		localized[index] = route
+	}
+	return localized
 }
 
 func APIV1RouteDefinitions(handlers ...APIHandlers) []RouteDefinition {
@@ -670,7 +696,6 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/api/healthz", method: "get", id: "api_healthz", tagSlug: "system", okSlug: "health", content: jsonRef("HealthResponse"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, GraphQLField: "health", Handler: h.Healthz},
 		{path: "/api/healthz.txt", method: "get", id: "api_healthz_txt", descKey: txtVariantKey, tagSlug: "system", okSlug: "health", content: textPlain("healthy"), errs: []apiErr{{"503", "unavailable"}}, Response: model.HealthResponse{}, GraphQLField: "health", Handler: h.HealthzText},
 
-		{path: "/locales/{lang}.json", method: "get", id: "locales", tagSlug: "system", params: []Parameter{param(lang, "lang", "path", "lang_path", true, stringSchema())}, okSlug: "json_object", content: jsonObject(), errs: []apiErr{{"404", "not_found"}}, Handler: h.Locales},
 		{path: "/static/{path}", runtimePath: "/static/*", method: "get", id: "static", tagSlug: "assets", params: []Parameter{param(lang, "path", "path", "asset_path", true, stringSchema())}, okSlug: "asset", content: assetContent(), errs: []apiErr{{"404", "not_found"}}, Handler: h.Static},
 		{path: "/theme.css", method: "get", id: "theme_css", tagSlug: "assets", okSlug: "asset", content: textPlain(""), Handler: h.ThemeCSS, listedSet: true},
 		{path: "/branding/logo", method: "get", id: "branding_logo", tagSlug: "assets", okSlug: "asset", content: assetContent(), Handler: h.BrandingLogo},
@@ -800,6 +825,15 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 
 	var registry Registry
 	for _, route := range docs {
+		descriptionKey := route.descKey
+		if descriptionKey == "" {
+			descriptionID := route.id
+			if route.summaryKey != "" {
+				descriptionID = route.summaryKey
+			}
+			descriptionKey = "swagger.paths." + descriptionID + ".description"
+		}
+		route.Description = tr(lang, descriptionKey)
 		registry.Add(route)
 	}
 	return registry.Routes()

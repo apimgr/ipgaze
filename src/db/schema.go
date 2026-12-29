@@ -195,6 +195,18 @@ var createStatements = []string{
 
 	`CREATE INDEX IF NOT EXISTS idx_pgp_keypairs_revoked ON pgp_keypairs(revoked)`,
 
+	// The active PGP metadata row is the commit marker for report re-encryption
+	// and staged-key recovery (AI.md PART 11 "Rotate").
+	`CREATE TABLE IF NOT EXISTS security_pgp_key_metadata (
+    id                   INTEGER PRIMARY KEY CHECK (id = 1),
+    fingerprint          VARCHAR(40) NOT NULL,
+    created_at           TIMESTAMP NOT NULL,
+    expires_at           TIMESTAMP,
+    last_rotated_at      TIMESTAMP,
+    keyservers_published TEXT NOT NULL DEFAULT '[]',
+    revoked              BOOLEAN NOT NULL DEFAULT FALSE
+)`,
+
 	// ----------------------------------------------------------------------------
 	// ip_blocks — temporary abuse blocks survive server restarts. Permanent
 	// blocks remain operator-managed config entries (AI.md PART 11).

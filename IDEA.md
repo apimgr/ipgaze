@@ -68,6 +68,7 @@ repository:        https://github.com/apimgr/ipgaze
 - Automatic maintenance that keeps lookup data, threat data, certificates, tokens, logs, backups, and service health current
 - During maintenance, the JSON health API retains operator guidance; public text and HTML health views show a localized summary, reason, and recovery state without internal paths
 - Integrity-checked self-updates retain the prior binary until the replacement passes local readiness; Windows service installs use an elevated updater to coordinate SCM restarts, while per-user installs stay unelevated and finalize after readiness; a failed startup restores the prior version and alerts the operator
+- System service installation reuses an existing qualifying service account without changing it, and user-level installs create no system account. Uninstall removes a system account only when IPGaze recorded that it created the account; failed data cleanup leaves the account for a safe retry.
 - Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available; the internal recipient defaults to `webmaster@{fqdn}` when a public FQDN resolves, remains private, and is skipped when no FQDN resolves
 - Contact and operator webhook delivery through the built-in Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic HTTPS transports; IPGaze defines no additional custom webhook transports
 - IPv4/IPv6 allowlists and permanent blocks, with temporary protections against request floods and optional security alerts

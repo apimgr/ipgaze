@@ -249,6 +249,38 @@ func TestPublicIPSourceURLsMatchSpecification(t *testing.T) {
 	}
 }
 
+func TestPublicIPSourceIDsAreStableAndAligned(t *testing.T) {
+	want := []string{"ifcfg_us", "ifconfig_co", "ifconfig_me", "ipify", "icanhazip", "checkip_amazonaws"}
+	got := PublicIPSourceIDs()
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("PublicIPSourceIDs() = %v, want %v", got, want)
+	}
+	if len(got) != len(PublicIPSourceURLs()) {
+		t.Fatalf("source IDs = %d, URLs = %d; want one stable ID per configured source", len(got), len(PublicIPSourceURLs()))
+	}
+}
+
+func TestPublicIPHealthStatusAggregatesSourcesIntoOneDependency(t *testing.T) {
+	states := map[string]string{}
+	statusFor := func(id string) (string, bool) {
+		status, ok := states[id]
+		return status, ok
+	}
+	if got := publicIPHealthStatus(statusFor); got != "ok" {
+		t.Fatalf("no recorded source failures = %q, want ok", got)
+	}
+	for _, id := range PublicIPSourceIDs() {
+		states["public_ip_"+id] = "error"
+	}
+	if got := publicIPHealthStatus(statusFor); got != "error" {
+		t.Fatalf("all sources gone = %q, want error", got)
+	}
+	states["public_ip_"+PublicIPSourceIDs()[0]] = "ok"
+	if got := publicIPHealthStatus(statusFor); got != "ok" {
+		t.Fatalf("one available source = %q, want ok", got)
+	}
+}
+
 func TestFetchPublicIPFallsThroughToFirst200BareAddress(t *testing.T) {
 	responses := []struct {
 		status int

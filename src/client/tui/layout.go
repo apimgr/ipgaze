@@ -222,16 +222,83 @@ func renderIPInfo(lang string, layout LayoutConfig, d IPData) string {
 // renderInfoRow renders one label/value row. selected rows are highlighted
 // with a cursor marker; values are truncated to the layout's TruncateAt.
 func renderInfoRow(row infoRow, layout LayoutConfig, selected bool) string {
+	return renderInfoRowWidth(row, layout, selected, 0)
+}
+
+// renderInfoRowWidth also budgets the label and value against the actual
+// available terminal width, so small tiers cannot overflow horizontally.
+func renderInfoRowWidth(row infoRow, layout LayoutConfig, selected bool, width int) string {
 	marker := "  "
 	if selected {
 		marker = "> "
 	}
-	value := truncate(row.value, layout.TruncateAt)
-	line := marker + labelStyle.Render(row.label+":") + " " + valueStyle.Render(value)
+	label := row.label + ":"
+	labelWidth := 16
+	separator := " "
+	if width > 0 {
+		if width < 4 {
+			marker = ""
+		}
+		if width < lipgloss.Width(marker)+2 {
+			separator = ""
+		}
+		markerWidth := lipgloss.Width(marker)
+		labelWidth = width - markerWidth - lipgloss.Width(separator)
+		if labelWidth < 1 {
+			labelWidth = 1
+		}
+		if labelWidth > 16 {
+			labelWidth = 16
+		}
+		label = truncateDisplay(label, labelWidth)
+	}
+	valueWidth := layout.TruncateAt
+	if width > 0 {
+		available := width - lipgloss.Width(marker) - labelWidth - lipgloss.Width(separator)
+		if available < 0 {
+			available = 0
+		}
+		if valueWidth <= 0 || valueWidth > available {
+			valueWidth = available
+		}
+	}
+	value := row.value
+	if width > 0 && valueWidth == 0 {
+		value = ""
+	} else {
+		value = truncateDisplay(value, valueWidth)
+	}
+	line := marker + labelStyle.Width(labelWidth).Render(label) + separator + valueStyle.Render(value)
 	if selected {
 		return selectedStyle.Render(line)
 	}
 	return line
+}
+
+func truncateDisplay(s string, maxWidth int) string {
+	if maxWidth <= 0 || lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	ellipsis := "..."
+	if maxWidth <= lipgloss.Width(ellipsis) {
+		ellipsis = strings.Repeat(".", maxWidth)
+		maxWidth = 0
+	} else {
+		maxWidth -= lipgloss.Width(ellipsis)
+	}
+	var b strings.Builder
+	used := 0
+	for _, r := range s {
+		part := string(r)
+		partWidth := lipgloss.Width(part)
+		if used+partWidth > maxWidth {
+			break
+		}
+		b.WriteString(part)
+		used += partWidth
+	}
+	b.WriteString(ellipsis)
+	return b.String()
 }
 
 // renderError renders an error message.

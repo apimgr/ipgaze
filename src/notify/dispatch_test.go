@@ -2,10 +2,10 @@ package notify
 
 import (
 	"context"
-	"io"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -217,11 +217,17 @@ func TestRetryableWebhookError(t *testing.T) {
 			t.Errorf("retryableWebhookError(HTTP %d) = %t, want %t", tc.status, got, tc.want)
 		}
 	}
-	if !retryableWebhookError(&url.Error{Op: "Post", URL: "https://hooks.example.test", Err: context.DeadlineExceeded}) {
-		t.Error("network timeout should be retryable")
+	if !retryableWebhookError(&webhookTransportError{err: context.DeadlineExceeded, retryable: true}) {
+		t.Error("pre-write network timeout should be retryable")
 	}
-	if !retryableWebhookError(&url.Error{Op: "Post", URL: "https://hooks.example.test", Err: io.EOF}) {
-		t.Error("connection close should be retryable")
+	if retryableWebhookError(&webhookTransportError{err: context.DeadlineExceeded, requestWritten: true, retryable: true}) {
+		t.Error("post-write timeout must not be retried")
+	}
+	if !isTransientWebhookTransportError(&net.DNSError{Err: "lookup failed", IsTimeout: true}) {
+		t.Error("DNS timeout should be recognized as a transient transport error")
+	}
+	if isTransientWebhookTransportError(errors.New("invalid webhook URL")) {
+		t.Error("configuration error must not be recognized as a transient transport error")
 	}
 }
 

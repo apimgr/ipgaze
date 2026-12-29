@@ -64,14 +64,13 @@ func TestResolveDirectoriesCachesAppLinkTarget(t *testing.T) {
 	}
 }
 
-func TestCreateProjectTempDirUsesFrozenNamespace(t *testing.T) {
-	tmpBase := t.TempDir()
-	t.Setenv("TMPDIR", tmpBase)
-	t.Setenv("PROJECT_TMP_DIR", "")
+func TestCreateCacheTempDirUsesConfiguredCache(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("PROJECT_TMP_DIR", t.TempDir())
 
-	dir, err := CreateProjectTempDir()
+	dir, err := CreateCacheTempDir(cacheDir)
 	if err != nil {
-		t.Fatalf("CreateProjectTempDir: %v", err)
+		t.Fatalf("CreateCacheTempDir: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := os.RemoveAll(dir); err != nil {
@@ -79,37 +78,45 @@ func TestCreateProjectTempDirUsesFrozenNamespace(t *testing.T) {
 		}
 	})
 
-	wantParent := filepath.Join(tmpBase, OrgName, internalName, "runs")
+	wantParent := filepath.Join(cacheDir, "tmp")
 	if filepath.Dir(dir) != wantParent {
-		t.Errorf("CreateProjectTempDir() parent = %q, want %q", filepath.Dir(dir), wantParent)
+		t.Errorf("CreateCacheTempDir() parent = %q, want %q", filepath.Dir(dir), wantParent)
 	}
 	if !strings.HasPrefix(filepath.Base(dir), internalName+"-") {
-		t.Errorf("CreateProjectTempDir() base = %q, want prefix %q", filepath.Base(dir), internalName+"-")
+		t.Errorf("CreateCacheTempDir() base = %q, want prefix %q", filepath.Base(dir), internalName+"-")
 	}
 	info, err := os.Stat(dir)
 	if err != nil {
 		t.Fatalf("stat project temp dir: %v", err)
 	}
 	if got := info.Mode().Perm(); got != 0o700 {
-		t.Errorf("CreateProjectTempDir() permissions = %04o, want 0700", got)
+		t.Errorf("CreateCacheTempDir() permissions = %04o, want 0700", got)
 	}
 }
 
-func TestCleanupProjectTempFilesRemovesOnlyExpiredFiles(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("PROJECT_TMP_DIR", root)
+func TestCleanupCacheTempFilesRemovesOnlyExpiredPrefixedFiles(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("PROJECT_TMP_DIR", t.TempDir())
 	now := time.Now().UTC()
-	runs := filepath.Join(root, "runs")
-	oldDir := filepath.Join(runs, "ipgaze-old")
+	tmpRoot := filepath.Join(cacheDir, "tmp")
+	oldDir := filepath.Join(tmpRoot, "ipgaze-old")
 	if err := os.MkdirAll(oldDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldFile := filepath.Join(oldDir, "payload")
+	oldFile := filepath.Join(oldDir, "ipgaze-payload")
 	if err := os.WriteFile(oldFile, []byte("expired"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	newFile := filepath.Join(oldDir, "recent")
+	newFile := filepath.Join(oldDir, "ipgaze-recent")
 	if err := os.WriteFile(newFile, []byte("recent"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherAppFile := filepath.Join(oldDir, "other-app-payload")
+	if err := os.WriteFile(otherAppFile, []byte("other app"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	operatorFile := filepath.Join(oldDir, "operator-notes")
+	if err := os.WriteFile(operatorFile, []byte("operator data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(oldFile, now.Add(-25*time.Hour), now.Add(-25*time.Hour)); err != nil {
@@ -118,10 +125,15 @@ func TestCleanupProjectTempFilesRemovesOnlyExpiredFiles(t *testing.T) {
 	if err := os.Chtimes(newFile, now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	for _, path := range []string{otherAppFile, operatorFile} {
+		if err := os.Chtimes(path, now.Add(-25*time.Hour), now.Add(-25*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	freed, err := CleanupProjectTempFiles(now, 24*time.Hour)
+	freed, err := CleanupCacheTempFiles(cacheDir, now, 24*time.Hour)
 	if err != nil {
-		t.Fatalf("CleanupProjectTempFiles: %v", err)
+		t.Fatalf("CleanupCacheTempFiles: %v", err)
 	}
 	if freed != uint64(len("expired")) {
 		t.Fatalf("freed bytes = %d, want %d", freed, len("expired"))
@@ -131,6 +143,11 @@ func TestCleanupProjectTempFilesRemovesOnlyExpiredFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(newFile); err != nil {
 		t.Fatalf("recent temp file was removed: %v", err)
+	}
+	for _, path := range []string{otherAppFile, operatorFile} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("unowned temp file %q was removed: %v", path, err)
+		}
 	}
 }
 
@@ -438,15 +455,14 @@ func TestGetDefaultBackupDirIgnoresEnvironment(t *testing.T) {
 	}
 }
 
-func TestGetAllDirs_XDGOverride(t *testing.T) {
+func TestGetAllDirs_IgnoresXDGOverrides(t *testing.T) {
 	base := newTempProjectDir(t)
-
+	t.Setenv("HOME", base)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "data"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 
-	// GetAllDirs respects XDG env vars when not in a container.
-	// In container mode the container paths are used and Config is still non-empty.
+	// Container mode may use container paths; both modes must return a config path.
 	dirs := GetAllDirs("xdgtest")
 	if dirs.Config == "" {
 		t.Error("Config should not be empty")
@@ -914,7 +930,7 @@ func TestGetFullDirs_NonContainerNonRoot(t *testing.T) {
 	}
 }
 
-func TestGetFullDirs_NonContainerNonRootXDG(t *testing.T) {
+func TestGetFullDirs_NonContainerNonRootIgnoresXDG(t *testing.T) {
 	testForceNonContainer = true
 	testForceNonRoot = true
 	defer func() {
@@ -923,17 +939,18 @@ func TestGetFullDirs_NonContainerNonRootXDG(t *testing.T) {
 	}()
 
 	base := newTempProjectDir(t)
+	t.Setenv("HOME", base)
 
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "share"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 
 	dirs := GetAllDirs("xdgapp")
-	if !strings.Contains(dirs.Config, "xdgapp") {
-		t.Errorf("XDG config path %q does not contain project name", dirs.Config)
+	if want := filepath.Join(base, ".config", "apimgr", "xdgapp"); dirs.Config != want {
+		t.Errorf("config path = %q, want fixed home path %q", dirs.Config, want)
 	}
-	if !strings.Contains(dirs.Data, "xdgapp") {
-		t.Errorf("XDG data path %q does not contain project name", dirs.Data)
+	if want := filepath.Join(base, ".local", "share", "apimgr", "xdgapp"); dirs.Data != want {
+		t.Errorf("data path = %q, want fixed home path %q", dirs.Data, want)
 	}
 }
 
@@ -1027,19 +1044,19 @@ func TestUserDirs_Linux(t *testing.T) {
 	}
 }
 
-func TestUserDirs_LinuxXDG(t *testing.T) {
+func TestUserDirs_LinuxIgnoresXDG(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/custom/cfg")
 	t.Setenv("XDG_DATA_HOME", "/custom/data")
 	t.Setenv("XDG_CACHE_HOME", "/custom/cache")
 	cfg, data, _, cache, _, _, _, _, _ := userDirs("linux", "myapp", "/home/user")
-	if !strings.Contains(cfg, "/custom/cfg") {
-		t.Errorf("userDirs(linux, XDG) config = %q, want /custom/cfg prefix", cfg)
+	if want := filepath.Join("/home/user", ".config", "apimgr", "myapp"); cfg != want {
+		t.Errorf("userDirs(linux) config = %q, want %q", cfg, want)
 	}
-	if !strings.Contains(data, "/custom/data") {
-		t.Errorf("userDirs(linux, XDG) data = %q, want /custom/data prefix", data)
+	if want := filepath.Join("/home/user", ".local", "share", "apimgr", "myapp"); data != want {
+		t.Errorf("userDirs(linux) data = %q, want %q", data, want)
 	}
-	if !strings.Contains(cache, "/custom/cache") {
-		t.Errorf("userDirs(linux, XDG) cache = %q, want /custom/cache prefix", cache)
+	if want := filepath.Join("/home/user", ".cache", "apimgr", "myapp"); cache != want {
+		t.Errorf("userDirs(linux) cache = %q, want %q", cache, want)
 	}
 }
 
@@ -1106,15 +1123,15 @@ func TestUserDirsLegacy_Linux(t *testing.T) {
 	}
 }
 
-func TestUserDirsLegacy_Linux_XDG(t *testing.T) {
+func TestUserDirsLegacy_LinuxIgnoresXDG(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/xdg/cfg")
 	t.Setenv("XDG_DATA_HOME", "/xdg/data")
 	cfg, data, _ := userDirsLegacy("linux", "myapp", "/home/user")
-	if !strings.Contains(cfg, "/xdg/cfg") {
-		t.Errorf("userDirsLegacy(linux XDG) cfg = %q", cfg)
+	if want := filepath.Join("/home/user", ".config", "apimgr", "myapp"); cfg != want {
+		t.Errorf("userDirsLegacy(linux) cfg = %q, want %q", cfg, want)
 	}
-	if !strings.Contains(data, "/xdg/data") {
-		t.Errorf("userDirsLegacy(linux XDG) data = %q", data)
+	if want := filepath.Join("/home/user", ".local", "share", "apimgr", "myapp"); data != want {
+		t.Errorf("userDirsLegacy(linux) data = %q, want %q", data, want)
 	}
 }
 
@@ -1143,21 +1160,22 @@ func TestUserDirsLegacy_Windows_NoEnv(t *testing.T) {
 	}
 }
 
-func TestGetDefaultDirsLegacy_NonRootXDG(t *testing.T) {
+func TestGetDefaultDirsLegacy_NonRootIgnoresXDG(t *testing.T) {
 	testForceNonRoot = true
 	defer func() { testForceNonRoot = false }()
 
 	base := newTempProjectDir(t)
+	t.Setenv("HOME", base)
 
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "cfg"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "share"))
 
 	configDir, dataDir, logsDir := GetDefaultDirsLegacy("legacyapp")
-	if !strings.Contains(configDir, "legacyapp") {
-		t.Errorf("XDG legacy config path %q does not contain project name", configDir)
+	if want := filepath.Join(base, ".config", "apimgr", "legacyapp"); configDir != want {
+		t.Errorf("legacy config path = %q, want %q", configDir, want)
 	}
-	if !strings.Contains(dataDir, "legacyapp") {
-		t.Errorf("XDG legacy data path %q does not contain project name", dataDir)
+	if want := filepath.Join(base, ".local", "share", "apimgr", "legacyapp"); dataDir != want {
+		t.Errorf("legacy data path = %q, want %q", dataDir, want)
 	}
 	if !strings.Contains(logsDir, "legacyapp") {
 		t.Errorf("XDG legacy logs path %q does not contain project name", logsDir)

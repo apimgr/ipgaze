@@ -18,20 +18,26 @@ type portPageData struct {
 	Checked   bool
 	Reachable bool
 	Error     string
+	Invalid   bool
 }
 
 func (h *PagesHandler) PortCheckPageHandler(w http.ResponseWriter, r *http.Request, rawPort string, check portCheckFunc) {
 	data := portPageData{PageData: h.NewPageData(r)}
 	if rawPort == "" {
-		rawPort = r.URL.Query().Get("port")
+		rawPort = normalizeTextInput(r.URL.Query().Get("port"))
 	}
+	rawPort = normalizeTextInput(rawPort)
 	if rawPort == "" {
+		if rejectJSONWithoutAPIPair(w, r) {
+			return
+		}
 		h.renderNegotiated(w, r, "port.tmpl", data, nil)
 		return
 	}
 	port, parseErr := strconv.ParseUint(rawPort, 10, 16)
 	if parseErr != nil || port < 1 || port > 65535 {
 		data.Error = i18n.T(r.Context(), "port_page.invalid_port")
+		data.Invalid = true
 		if httputil.AcceptsMediaType(r.Header, jsonMediaType) || httputil.IsOurCliClient(r.UserAgent()) {
 			SendAPIResponseErrorForRequest(w, r, http.StatusBadRequest, "BAD_REQUEST", "errors.bad_request", nil)
 			return

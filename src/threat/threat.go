@@ -5,6 +5,7 @@ package threat
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -136,6 +137,14 @@ func (m *Manager) HealthStatus(id string) string {
 // Update downloads all configured sources unconditionally and reloads the given Lookup.
 // Called by the scheduler task (threat_update).
 func (m *Manager) Update(lk *Lookup) error {
+	return m.UpdateContext(context.Background(), lk)
+}
+
+// UpdateContext downloads configured sources until the caller's run context expires.
+func (m *Manager) UpdateContext(ctx context.Context, lk *Lookup) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(m.dataDir, 0o755); err != nil {
 		return fmt.Errorf("threat: create dir: %w", err)
 	}
@@ -143,8 +152,11 @@ func (m *Manager) Update(lk *Lookup) error {
 	client := tor.NewHTTPClient(downloadTimeout)
 	var lastErr error
 	for _, src := range m.sources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		dest := filepath.Join(m.dataDir, src.File)
-		if err := download(client, src.Name, src.URL, dest); err != nil {
+		if err := downloadContext(ctx, client, src.Name, src.URL, dest); err != nil {
 			if _, gone := sourcehealth.Status("threat_" + src.Name); !gone {
 				log.Printf("threat: failed to download %s: %v", src.Name, err)
 			}
@@ -155,9 +167,14 @@ func (m *Manager) Update(lk *Lookup) error {
 	}
 
 	tsPath := filepath.Join(m.dataDir, ".last_updated")
-	_ = os.WriteFile(tsPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.WriteFile(tsPath, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		return fmt.Errorf("threat: write update marker: %w", err)
+	}
 
-	if err := lk.LoadDir(m.dataDir, m.sources); err != nil {
+	if err := lk.LoadDirContext(ctx, m.dataDir, m.sources); err != nil {
 		return fmt.Errorf("threat: reload after update: %w", err)
 	}
 	return lastErr
@@ -165,7 +182,11 @@ func (m *Manager) Update(lk *Lookup) error {
 
 // download fetches url and writes it atomically to dest (write to temp then rename).
 func download(client *http.Client, id, url, dest string) error {
-	request, err := http.NewRequest(http.MethodGet, url, nil)
+	return downloadContext(context.Background(), client, id, url, dest)
+}
+
+func downloadContext(ctx context.Context, client *http.Client, id, url, dest string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
@@ -183,6 +204,9 @@ func download(client *http.Client, id, url, dest string) error {
 	limited := io.LimitReader(resp.Body, 50*1024*1024)
 	data, err := io.ReadAll(limited)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// Write atomically via a temp file in the same directory.
@@ -230,11 +254,19 @@ type Lookup struct {
 // LoadDir reads all source files from dir and rebuilds the in-memory tables.
 // sources controls which file maps to which kind; the map is replaced atomically.
 func (l *Lookup) LoadDir(dir string, sources []Source) error {
+	return l.LoadDirContext(context.Background(), dir, sources)
+}
+
+// LoadDirContext rebuilds lookup data while honoring the caller's deadline.
+func (l *Lookup) LoadDirContext(ctx context.Context, dir string, sources []Source) error {
 	var tor, vpn, proxy kindSet
 
 	for _, src := range sources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		path := filepath.Join(dir, src.File)
-		if err := parseFile(path, src.Kind, &tor, &vpn, &proxy); err != nil {
+		if err := parseFileContext(ctx, path, src.Kind, &tor, &vpn, &proxy); err != nil {
 			// Non-fatal: log and continue — partial data beats no data.
 			log.Printf("threat: load %s: %v", src.File, err)
 		}
@@ -248,8 +280,7 @@ func (l *Lookup) LoadDir(dir string, sources []Source) error {
 	return nil
 }
 
-// parseFile reads one IP list file and appends entries to the appropriate kindSet.
-func parseFile(path, kind string, tor, vpn, proxy *kindSet) (retErr error) {
+func parseFileContext(ctx context.Context, path, kind string, tor, vpn, proxy *kindSet) (retErr error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -275,6 +306,9 @@ func parseFile(path, kind string, tor, vpn, proxy *kindSet) (retErr error) {
 
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue

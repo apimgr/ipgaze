@@ -2,6 +2,7 @@ package swagger
 
 import (
 	"net/http"
+	"sort"
 	"strings"
 )
 
@@ -17,6 +18,7 @@ type Route struct {
 	PathParams    any
 	OperationID   string
 	Summary       string
+	Description   string
 	Auth          string
 	Listed        bool
 	Internal      bool
@@ -65,7 +67,7 @@ type APIHandlers struct {
 	Static, ThemeCSS, BrandingLogo, CLIBinary                                                                         http.HandlerFunc
 	Robots, Sitemap, SitemapFile, AtomFeed, RSSFeed, Favicon                                                          http.HandlerFunc
 	SecurityTxt, PGPKey, LLMsTxt, WellKnownLLMsTxt                                                                    http.HandlerFunc
-	Manifest, ServiceWorker, Locales                                                                                  http.HandlerFunc
+	Manifest, ServiceWorker                                                                                           http.HandlerFunc
 	Root, JSONRoot, IPRoot, IPTxtRoot, IPLookupRoot                                                                   http.HandlerFunc
 	CountryRoot, CountryTxtRoot, CountryISORoot, CountryISOTxtRoot                                                    http.HandlerFunc
 	CityRoot, CityTxtRoot, CoordinatesRoot, CoordinatesTxtRoot                                                        http.HandlerFunc
@@ -194,10 +196,19 @@ func (r *Registry) Add(route Route) {
 		validatePathParams(path, route.PathParams)
 	}
 	if route.Response == nil {
-		for _, media := range route.content {
-			if media.Schema != nil {
-				route.Response = media.Schema
-				break
+		if media, ok := route.content["application/json"]; ok && media.Schema != nil {
+			route.Response = media.Schema
+		} else {
+			mediaTypes := make([]string, 0, len(route.content))
+			for mediaType := range route.content {
+				mediaTypes = append(mediaTypes, mediaType)
+			}
+			sort.Strings(mediaTypes)
+			for _, mediaType := range mediaTypes {
+				if media := route.content[mediaType]; media.Schema != nil {
+					route.Response = media.Schema
+					break
+				}
 			}
 		}
 		if route.Response == nil {

@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"net/smtp"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -160,48 +159,4 @@ func openSMTPClient(cfg SMTPConfig, timeout time.Duration) (*smtp.Client, error)
 		}
 	}
 	return client, nil
-}
-
-// ApplyEnvOverrides copies SMTP_* env vars onto cfg in place.
-// Env vars override config file settings (AI.md PART 17).
-func ApplyEnvOverrides(cfg *SMTPConfig) {
-	if v, ok := os.LookupEnv("SMTP_HOST"); ok {
-		cfg.Host = v
-	}
-	if v, ok := os.LookupEnv("SMTP_PORT"); ok {
-		if p, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && p > 0 && p <= 65535 {
-			cfg.Port = p
-		} else {
-			log.Printf("Warning: invalid SMTP_PORT; using default 587")
-			cfg.Port = 587
-		}
-	}
-	if v, ok := os.LookupEnv("SMTP_USERNAME"); ok {
-		cfg.Username = v
-	}
-	if v, ok := os.LookupEnv("SMTP_PASSWORD"); ok {
-		cfg.Password = v
-	}
-	// TLS mode: auto | starttls | tls | none (AI.md PART 17).
-	if v, ok := os.LookupEnv("SMTP_TLS"); ok {
-		mode := strings.ToLower(strings.TrimSpace(v))
-		switch mode {
-		case "auto", "starttls", "tls", "none":
-			cfg.TLS = mode
-		default:
-			log.Printf("Warning: invalid SMTP_TLS; using default auto")
-			cfg.TLS = "auto"
-		}
-	}
-	// SMTP_FROM_EMAIL is the spec name (AI.md PART 17 → from.email);
-	// SMTP_FROM is accepted as a backward-compatible alias.
-	if v, ok := os.LookupEnv("SMTP_FROM_EMAIL"); ok {
-		cfg.From = v
-	} else if v, ok := os.LookupEnv("SMTP_FROM"); ok {
-		cfg.From = v
-	}
-	// SMTP_FROM_NAME sets the From header display name (AI.md PART 17 → from.name).
-	if v, ok := os.LookupEnv("SMTP_FROM_NAME"); ok {
-		cfg.FromName = v
-	}
 }

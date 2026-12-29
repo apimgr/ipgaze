@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -20,8 +19,10 @@ import (
 	"time"
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	applog "github.com/apimgr/ipgaze/src/log"
+	servermetrics "github.com/apimgr/ipgaze/src/server/metrics"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/handler"
 	"golang.org/x/time/rate"
@@ -36,7 +37,7 @@ const (
 	rateClassWrite  rateClass = "write"
 	rateClassHealth rateClass = "health"
 	rateClassStrict rateClass = "strict"
-	// rateClassGlobal is the absolute per-IP ceiling across all classes.
+	// rateClassGlobal is the absolute per-client ceiling across all classes.
 	rateClassGlobal rateClass = "global"
 )
 
@@ -77,7 +78,7 @@ func (b RateLimitBucket) configured() bool {
 }
 
 // RateLimitConfig holds per-class rate limiter configuration per AI.md PART 12.
-// All callers are anonymous; there is no authenticated vs unauthenticated distinction.
+// Anonymous callers use IP identity; valid Bearer callers use token identity.
 type RateLimitConfig struct {
 	// Read applies to GET and HEAD requests.
 	Read RateLimitBucket
@@ -91,7 +92,7 @@ type RateLimitConfig struct {
 	AuthFailures              RateLimitBucket
 	AuthFailurePrefixRequests int
 	AuthFailureGlobalRequests int
-	// Global is the absolute per-IP ceiling across all classes.
+	// Global is the absolute per-client ceiling across all classes.
 	Global RateLimitBucket
 }
 
@@ -126,7 +127,7 @@ func (c RateLimitConfig) bucketFor(class rateClass) RateLimitBucket {
 	}
 }
 
-// RateLimiter manages per-IP, per-class rate limiting with trusted proxy support.
+// RateLimiter manages per-client, per-class limits with trusted proxy support.
 type RateLimiter struct {
 	limiters                  map[string]*clientLimiter
 	lru                       *list.List
@@ -515,7 +516,13 @@ func (rl *RateLimiter) allowPersisted(class rateClass, subject string) bool {
 	allowed := true
 	for _, key := range keys {
 		count, _, err := rl.countWindow(key.name+"|"+subject, now, key.bucket.effectiveWindow(), key.bucket.Limit+1, true)
-		if err != nil || count > int64(key.bucket.Limit) {
+		keyAllowed := err == nil && count <= int64(key.bucket.Limit)
+		if key.name == string(rateClassGlobal) {
+			servermetrics.RecordRateLimitDecision("global", keyAllowed)
+		} else {
+			servermetrics.RecordRateLimitDecision("per_endpoint", keyAllowed)
+		}
+		if !keyAllowed {
 			allowed = false
 		}
 	}
@@ -866,10 +873,14 @@ func (rl *RateLimiter) Allow(clientIP string) bool {
 // bucket is only charged when the class bucket admitted the request, so a
 // rejected request never eats the caller's overall allowance twice.
 func (rl *RateLimiter) AllowClass(clientIP string, class rateClass) bool {
-	if !rl.getLimiter(clientIP, class).Allow() {
+	endpointAllowed := rl.getLimiter(clientIP, class).Allow()
+	servermetrics.RecordRateLimitDecision("per_endpoint", endpointAllowed)
+	if !endpointAllowed {
 		return false
 	}
-	return rl.getLimiter(clientIP, rateClassGlobal).Allow()
+	globalAllowed := rl.getLimiter(clientIP, rateClassGlobal).Allow()
+	servermetrics.RecordRateLimitDecision("global", globalAllowed)
+	return globalAllowed
 }
 
 // classifyRequest maps a request to its endpoint class per AI.md PART 12.
@@ -905,6 +916,7 @@ func RateLimitMiddleware(rl *RateLimiter) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			clientIP := rl.getClientIP(r)
 			if blocked, retryAfter := rl.AuthFailureBlocked(clientIP); blocked {
+				servermetrics.RecordRateLimitDecision("per_ip", false)
 				writeRateLimitResponse(w, r, retryAfter)
 				return
 			}
@@ -923,10 +935,18 @@ func RateLimitMiddleware(rl *RateLimiter) func(http.Handler) http.Handler {
 			var allowed bool
 			if isI2P {
 				allowed = rl.getLimiter(clientIP, rateClassGlobal).Allow()
+				servermetrics.RecordRateLimitDecision("global", allowed)
 			} else if rl.hasWindowBackend() {
-				allowed = rl.allowPersisted(class, rl.requestSubject(r, class))
+				subject := rl.requestSubject(r, class)
+				allowed = rl.allowPersisted(class, subject)
+				identityLimit := "per_ip"
+				if !strings.HasPrefix(subject, "ip:") {
+					identityLimit = "per_user"
+				}
+				servermetrics.RecordRateLimitDecision(identityLimit, allowed)
 			} else {
 				allowed = rl.AllowClass(clientIP, class)
+				servermetrics.RecordRateLimitDecision("per_ip", allowed)
 			}
 			if !allowed {
 				if rl.OnBlocked != nil {
@@ -968,12 +988,11 @@ func writeRateLimitedBody(w http.ResponseWriter, msg string) {
 		Error   string `json:"error"`
 		Message string `json:"message"`
 	}{false, "RATE_LIMITED", msg}
-	b, err := json.MarshalIndent(body, "", "  ")
+	b, err := publicjson.Marshal(body, false)
 	if err != nil {
 		return
 	}
-	w.Write(b)            //nolint:errcheck
-	w.Write([]byte("\n")) //nolint:errcheck
+	w.Write(b) //nolint:errcheck
 }
 
 // getClientIP extracts the real client IP, honoring proxy headers only when the peer is trusted.

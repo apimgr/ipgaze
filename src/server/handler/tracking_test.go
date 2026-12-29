@@ -59,6 +59,9 @@ func TestAnalyticsTrackingConsentAndPolicy(t *testing.T) {
 			}
 			if tt.gpc != "" {
 				r.Header.Set("Sec-GPC", tt.gpc)
+				if signal := privacysignal.Detect(r, h.Config.Web.Headers.HonorSecGPC, h.Config.Web.Headers.HonorDNT); signal != "" {
+					r = privacysignal.WithSignal(r, signal)
+				}
 			}
 			gotEnabled, gotURL := h.analyticsTracking(r)
 			if gotEnabled != tt.wantEnable {
@@ -68,6 +71,17 @@ func TestAnalyticsTrackingConsentAndPolicy(t *testing.T) {
 				t.Fatalf("analyticsTracking URL = %q", gotURL)
 			}
 		})
+	}
+}
+
+func TestAnalyticsTrackingRespectsSecGPCOverride(t *testing.T) {
+	h := analyticsTestHandler()
+	h.Config.Web.Headers.HonorSecGPC = false
+	r := httptest.NewRequest(http.MethodGet, "https://ipgaze.example/", nil)
+	r.Header.Set("Sec-GPC", "1")
+	r.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.PathEscape(`{"analytics":true}`)})
+	if enabled, _ := h.analyticsTracking(r); !enabled {
+		t.Fatal("analytics tracking was disabled by Sec-GPC after the operator disabled honor_sec_gpc")
 	}
 }
 
@@ -185,6 +199,7 @@ func TestSimpleAnalyticsNoScriptPixelHonorsConsentCSPAndTor(t *testing.T) {
 		t.Fatal("clearnet pixel must not load for an onion request")
 	}
 	r.Header.Set("Sec-GPC", "1")
+	r = privacysignal.WithSignal(r, privacysignal.GPC)
 	if enabled, _ := h.analyticsTracking(r); enabled {
 		t.Fatal("global privacy control must disable tracking despite stored consent")
 	}

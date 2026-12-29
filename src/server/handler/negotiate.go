@@ -3,7 +3,6 @@ package handler
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
+	"github.com/apimgr/ipgaze/src/common/publicjson"
 )
 
 // ErrorMessageForStatus returns the localized user-facing message associated
@@ -164,6 +164,18 @@ func (h *PagesHandler) renderNegotiated(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
+func rejectJSONWithoutAPIPair(w http.ResponseWriter, r *http.Request) bool {
+	if !httputil.AcceptsMediaType(r.Header, jsonMediaType) {
+		return false
+	}
+	const status = http.StatusNotAcceptable
+	const code = "NOT_ACCEPTABLE"
+	logAPIError(w, r, status, code)
+	ctx := i18n.WithLang(r.Context(), i18n.DetectLocale(r))
+	writeAPIError(w, status, code, i18n.T(ctx, "errors.not_acceptable"), nil)
+	return true
+}
+
 // offlineVariant returns only the rendering inputs that distinguish an
 // eligible public page. It never includes a cookie value or visitor identity.
 func offlineVariant(data interface{}) (string, bool) {
@@ -265,15 +277,15 @@ func writeHandlerFallback(w http.ResponseWriter, r *http.Request, status int, ms
 	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
 	apiWantsText := isAPI && httputil.APIResponseIsText(r.Header, r.URL.Path, r.Header.Get("User-Agent"))
 	if isAPI && !apiWantsText || !isAPI && httputil.AcceptsMediaType(r.Header, jsonMediaType) {
-		body, err := json.MarshalIndent(struct {
+		body, err := publicjson.Marshal(struct {
 			OK      bool   `json:"ok"`
 			Error   string `json:"error"`
 			Message string `json:"message"`
-		}{false, ErrorCodeForStatus(status), msg}, "", "  ")
+		}{false, ErrorCodeForStatus(status), msg}, false)
 		if err == nil {
 			w.Header().Set("Content-Type", jsonMediaType)
 			w.WriteHeader(status)
-			_, _ = w.Write(append(body, '\n'))
+			_, _ = w.Write(body)
 			return
 		}
 	}
@@ -299,7 +311,7 @@ func WriteErrorHTML(w http.ResponseWriter, _ *http.Request, status int, _ string
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = fmt.Fprintf(w, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>%d %s</title></head><body><main><h1>%d %s</h1><p><a href=\"/\">Home</a></p></main></body></html>", status, http.StatusText(status), status, http.StatusText(status))
+	_, _ = fmt.Fprintf(w, "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n    <title>%d %s</title>\n  </head>\n  <body>\n    <main id=\"main-content\" role=\"main\" tabindex=\"-1\" autofocus>\n      <h1>%d %s</h1>\n      <p><a href=\"/\">Home</a></p>\n    </main>\n  </body>\n</html>\n", status, http.StatusText(status), status, http.StatusText(status))
 }
 
 // ErrorCodeForStatus maps an HTTP status to the UPPERCASE_SNAKE_CASE error code
@@ -322,10 +334,14 @@ func ErrorCodeForStatus(code int) string {
 		return "NOT_FOUND"
 	case http.StatusMethodNotAllowed:
 		return "METHOD_NOT_ALLOWED"
+	case http.StatusNotAcceptable:
+		return "NOT_ACCEPTABLE"
+	case http.StatusRequestTimeout:
+		return "REQUEST_TIMEOUT"
 	case http.StatusConflict:
 		return "CONFLICT"
 	case http.StatusUnprocessableEntity:
-		return "UNPROCESSABLE_ENTITY"
+		return "VALIDATION_FAILED"
 	case http.StatusUnsupportedMediaType:
 		return "UNSUPPORTED_MEDIA_TYPE"
 	case http.StatusTooManyRequests:
@@ -341,41 +357,6 @@ func ErrorCodeForStatus(code int) string {
 	default:
 		return "SERVER_ERROR"
 	}
-}
-
-// WriteAPIError writes the canonical AI.md PART 9 error envelope
-// {"ok": false, "error": "CODE", "message": "..."} with the given status.
-//
-// For API-only endpoints that have no page to render — a handler whose every
-// client is a tool or script rather than a browser. Frontend handlers use
-// PagesHandler.renderErrorPage instead, which negotiates the themed page.
-//
-// errorCode may be empty to take the status-derived default.
-func WriteAPIError(w http.ResponseWriter, code int, errorCode, msg string) {
-	if msg == "" {
-		msg = errorMessageForStatus(context.Background(), code)
-	}
-	if errorCode == "" {
-		errorCode = ErrorCodeForStatus(code)
-	}
-	body, err := json.MarshalIndent(struct {
-		OK      bool           `json:"ok"`
-		Error   string         `json:"error"`
-		Message string         `json:"message"`
-		Debug   map[string]any `json:"_debug,omitempty"`
-	}{false, errorCode, msg, DebugErrorContext(w, code)}, "", "  ")
-	if err != nil {
-		// Marshalling three plain strings cannot realistically fail, but the
-		// request must still terminate in a response rather than a blank body
-		// (AI.md 24426).
-		w.Header().Set("Content-Type", jsonMediaType)
-		w.WriteHeader(code)
-		_, _ = w.Write([]byte(`{"ok":false,"error":"SERVER_ERROR","message":"Internal server error"}` + "\n"))
-		return
-	}
-	w.Header().Set("Content-Type", jsonMediaType)
-	w.WriteHeader(code)
-	w.Write(append(body, '\n')) //nolint:errcheck
 }
 
 // renderErrorPage terminates a frontend request with a content-negotiated
@@ -402,12 +383,13 @@ func (h *PagesHandler) renderErrorPage(w http.ResponseWriter, r *http.Request, c
 	wantsJSON := isAPI && !httputil.APIResponseIsText(r.Header, r.URL.Path, r.Header.Get("User-Agent")) ||
 		!isAPI && httputil.FrontendResponseType(r.Header, r.Header.Get("User-Agent")) == "json"
 	if wantsJSON {
-		body, err := json.MarshalIndent(struct {
+		debug := DebugErrorContext(w, code)
+		body, err := publicjson.Marshal(struct {
 			OK      bool           `json:"ok"`
 			Error   string         `json:"error"`
 			Message string         `json:"message"`
 			Debug   map[string]any `json:"_debug,omitempty"`
-		}{false, ErrorCodeForStatus(code), msg, DebugErrorContext(w, code)}, "", "  ")
+		}{false, ErrorCodeForStatus(code), msg, debug}, debug != nil)
 		if err == nil {
 			w.Header().Set("Content-Type", jsonMediaType)
 			w.WriteHeader(code)

@@ -161,18 +161,23 @@ func TestFindAvailableMacOSSystemID_ReturnsIDInSafeRange(t *testing.T) {
 	}
 }
 
-func TestEnsureSystemUser_ExistingUserRequiresMatchingIDs(t *testing.T) {
+func TestEnsureSystemUser_ExistingUserPreservesIDs(t *testing.T) {
 	current, err := user.Current()
 	if err != nil {
 		t.Skipf("user.Current() unavailable: %v", err)
 	}
 	wantUID, _ := strconv.Atoi(current.Uid)
 	wantGID, _ := strconv.Atoi(current.Gid)
+	shell, shellErr := lookupAccountShell(current.Username)
+	if shellErr != nil {
+		t.Skipf("cannot inspect current account shell: %v", shellErr)
+	}
 
 	uid, gid, err := ensureSystemUser(current.Username, current.HomeDir)
-	if wantUID != wantGID {
+	policyErr := validateExistingServiceAccount(current.Username, wantUID, wantGID, shell)
+	if policyErr != nil {
 		if err == nil {
-			t.Fatalf("ensureSystemUser(%q) = (%d, %d), want mismatch error for current account IDs (%d, %d)", current.Username, uid, gid, wantUID, wantGID)
+			t.Fatalf("ensureSystemUser(%q) unexpectedly accepted account: %v", current.Username, policyErr)
 		}
 		return
 	}
@@ -181,6 +186,32 @@ func TestEnsureSystemUser_ExistingUserRequiresMatchingIDs(t *testing.T) {
 	}
 	if uid != wantUID || gid != wantGID {
 		t.Errorf("ensureSystemUser(%q) = (%d, %d), want (%d, %d)", current.Username, uid, gid, wantUID, wantGID)
+	}
+}
+
+func TestValidateExistingServiceAccount(t *testing.T) {
+	tests := []struct {
+		name string
+		uid  int
+		gid  int
+		shell string
+		wantErr bool
+	}{
+		{name: "different system IDs are preserved", uid: 200, gid: 201, shell: "/usr/sbin/nologin"},
+		{name: "false shell accepted", uid: 200, gid: 200, shell: "/usr/bin/false"},
+		{name: "root UID rejected", uid: 0, gid: 0, shell: "/usr/sbin/nologin", wantErr: true},
+		{name: "root group rejected", uid: 200, gid: 0, shell: "/usr/sbin/nologin", wantErr: true},
+		{name: "human UID rejected", uid: 1000, gid: 100, shell: "/usr/sbin/nologin", wantErr: true},
+		{name: "human GID rejected", uid: 200, gid: 1000, shell: "/usr/sbin/nologin", wantErr: true},
+		{name: "login shell rejected", uid: 200, gid: 200, shell: "/bin/sh", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateExistingServiceAccount("example", test.uid, test.gid, test.shell)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("validateExistingServiceAccount() error = %v, wantErr %t", err, test.wantErr)
+			}
+		})
 	}
 }
 

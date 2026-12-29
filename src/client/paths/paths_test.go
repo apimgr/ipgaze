@@ -40,26 +40,26 @@ func withEnv(t *testing.T, kvs map[string]string) {
 }
 
 // ---------------------------------------------------------------------------
-// ConfigDir — Linux/default (XDG_CONFIG_HOME)
+// ConfigDir — Linux/default fixed home path
 // ---------------------------------------------------------------------------
 
-func TestConfigDir_XDGSet(t *testing.T) {
+func TestConfigDir_IgnoresXDG(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("XDG test only runs on Linux/BSD")
+		t.Skip("Linux/BSD path test")
 	}
-	tmp := t.TempDir()
-	withEnv(t, map[string]string{"XDG_CONFIG_HOME": tmp})
+	home := t.TempDir()
+	withEnv(t, map[string]string{"HOME": home, "XDG_CONFIG_HOME": filepath.Join(t.TempDir(), "xdg")})
 
 	got := ConfigDir()
-	want := filepath.Join(tmp, "apimgr", "ipgaze")
+	want := filepath.Join(home, ".config", "apimgr", "ipgaze")
 	if got != want {
 		t.Errorf("ConfigDir() = %q, want %q", got, want)
 	}
 }
 
-func TestConfigDir_XDGUnset_FallsBackToHome(t *testing.T) {
+func TestConfigDir_UsesFixedHomePath(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("XDG fallback test only runs on Linux/BSD")
+		t.Skip("Linux/BSD path test")
 	}
 	withEnv(t, map[string]string{"XDG_CONFIG_HOME": ""})
 
@@ -92,23 +92,23 @@ func TestConfigDir_IsAbsolute(t *testing.T) {
 // DataDir
 // ---------------------------------------------------------------------------
 
-func TestDataDir_XDGSet(t *testing.T) {
+func TestDataDir_IgnoresXDG(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("XDG test only runs on Linux/BSD")
+		t.Skip("Linux/BSD path test")
 	}
-	tmp := t.TempDir()
-	withEnv(t, map[string]string{"XDG_DATA_HOME": tmp})
+	home := t.TempDir()
+	withEnv(t, map[string]string{"HOME": home, "XDG_DATA_HOME": filepath.Join(t.TempDir(), "xdg")})
 
 	got := DataDir()
-	want := filepath.Join(tmp, "apimgr", "ipgaze")
+	want := filepath.Join(home, ".local", "share", "apimgr", "ipgaze")
 	if got != want {
 		t.Errorf("DataDir() = %q, want %q", got, want)
 	}
 }
 
-func TestDataDir_XDGUnset_FallsBackToHome(t *testing.T) {
+func TestDataDir_UsesFixedHomePath(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("XDG fallback test only runs on Linux/BSD")
+		t.Skip("Linux/BSD path test")
 	}
 	withEnv(t, map[string]string{"XDG_DATA_HOME": ""})
 
@@ -135,8 +135,8 @@ func TestDataDir_IsAbsolute(t *testing.T) {
 }
 
 // AI.md PART 32's client table groups Linux and macOS together, so darwin uses
-// the same XDG-style layout and must NOT use ~/Library/Application Support.
-func TestDataDir_MacOS_UsesXDGLayout(t *testing.T) {
+// the same ~/.local/share layout and must NOT use ~/Library/Application Support.
+func TestDataDir_MacOS_UsesLocalShareLayout(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("darwin-only test")
 	}
@@ -164,23 +164,23 @@ func TestDataDir_WindowsHasDataSuffix(t *testing.T) {
 // CacheDir
 // ---------------------------------------------------------------------------
 
-func TestCacheDir_XDGSet(t *testing.T) {
+func TestCacheDir_IgnoresXDG(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("XDG test only runs on Linux/BSD")
+		t.Skip("Linux/BSD path test")
 	}
-	tmp := t.TempDir()
-	withEnv(t, map[string]string{"XDG_CACHE_HOME": tmp})
+	home := t.TempDir()
+	withEnv(t, map[string]string{"HOME": home, "XDG_CACHE_HOME": filepath.Join(t.TempDir(), "xdg")})
 
 	got := CacheDir()
-	want := filepath.Join(tmp, "apimgr", "ipgaze")
+	want := filepath.Join(home, ".cache", "apimgr", "ipgaze")
 	if got != want {
 		t.Errorf("CacheDir() = %q, want %q", got, want)
 	}
 }
 
-func TestCacheDir_XDGUnset_FallsBackToHome(t *testing.T) {
+func TestCacheDir_UsesFixedHomePath(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("XDG fallback test only runs on Linux/BSD")
+		t.Skip("Linux/BSD path test")
 	}
 	withEnv(t, map[string]string{"XDG_CACHE_HOME": ""})
 
@@ -396,9 +396,8 @@ func TestConfigDir_Platform(t *testing.T) {
 			t.Errorf("ConfigDir() on Windows = %q, want suffix apimgr\\ipgaze", got)
 		}
 	default:
-		// Linux / BSD: must use .config or XDG_CONFIG_HOME
-		if !strings.Contains(got, ".config") && os.Getenv("XDG_CONFIG_HOME") == "" {
-			// XDG_CONFIG_HOME was not set so we expect the ~/.config fallback
+		// Linux / BSD: must use the fixed .config path.
+		if !strings.Contains(got, ".config") {
 			t.Errorf("ConfigDir() on Linux = %q, want .config fallback", got)
 		}
 	}
@@ -420,16 +419,16 @@ func TestResolveConfigPath_Unspecified(t *testing.T) {
 
 func TestResolveConfigPath_BareName(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("XDG test only runs on Linux/BSD")
+		t.Skip("Linux/BSD path test")
 	}
-	tmp := t.TempDir()
-	withEnv(t, map[string]string{"XDG_CONFIG_HOME": tmp})
+	home := t.TempDir()
+	withEnv(t, map[string]string{"HOME": home, "XDG_CONFIG_HOME": filepath.Join(t.TempDir(), "xdg")})
 
 	got, err := ResolveConfigPath("test")
 	if err != nil {
 		t.Fatalf("ResolveConfigPath: %v", err)
 	}
-	want := filepath.Join(tmp, "apimgr", "ipgaze", "test.yml")
+	want := filepath.Join(home, ".config", "apimgr", "ipgaze", "test.yml")
 	if got != want {
 		t.Errorf("ResolveConfigPath(test) = %q, want %q", got, want)
 	}
@@ -437,16 +436,16 @@ func TestResolveConfigPath_BareName(t *testing.T) {
 
 func TestResolveConfigPath_NameWithExtension(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
-		t.Skip("XDG test only runs on Linux/BSD")
+		t.Skip("Linux/BSD path test")
 	}
-	tmp := t.TempDir()
-	withEnv(t, map[string]string{"XDG_CONFIG_HOME": tmp})
+	home := t.TempDir()
+	withEnv(t, map[string]string{"HOME": home, "XDG_CONFIG_HOME": filepath.Join(t.TempDir(), "xdg")})
 
 	got, err := ResolveConfigPath("dev.yml")
 	if err != nil {
 		t.Fatalf("ResolveConfigPath: %v", err)
 	}
-	want := filepath.Join(tmp, "apimgr", "ipgaze", "dev.yml")
+	want := filepath.Join(home, ".config", "apimgr", "ipgaze", "dev.yml")
 	if got != want {
 		t.Errorf("ResolveConfigPath(dev.yml) = %q, want %q", got, want)
 	}

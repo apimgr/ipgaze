@@ -62,7 +62,7 @@ func APIResponseIsText(header http.Header, path, userAgent string) bool {
 	if AcceptsMediaType(header, "text/plain") {
 		return true
 	}
-	return IsNonInteractiveClient(userAgent)
+	return IsNonInteractiveClient(userAgent) || IsTextBrowser(userAgent)
 }
 
 func splitMediaRanges(value string) []string {

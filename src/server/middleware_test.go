@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -20,10 +21,12 @@ func TestPrivacySignalMiddlewareAddsRequestWideOptOut(t *testing.T) {
 		name     string
 		gpc      string
 		dnt      string
+		honorGPC bool
 		honorDNT bool
 		want     privacysignal.Signal
 	}{
-		{name: "gpc", gpc: "1", want: privacysignal.GPC},
+		{name: "gpc honored", gpc: "1", honorGPC: true, want: privacysignal.GPC},
+		{name: "gpc operator override", gpc: "1"},
 		{name: "honored dnt", dnt: "1", honorDNT: true, want: privacysignal.DNT},
 		{name: "default dnt ignored", dnt: "1"},
 	} {
@@ -36,7 +39,7 @@ func TestPrivacySignalMiddlewareAddsRequestWideOptOut(t *testing.T) {
 				r.Header.Set("DNT", tt.dnt)
 			}
 			called := false
-			handler := PrivacySignalMiddleware(tt.honorDNT, nil, nil)(http.HandlerFunc(func(_ http.ResponseWriter, got *http.Request) {
+			handler := PrivacySignalMiddleware(tt.honorGPC, tt.honorDNT, nil, nil)(http.HandlerFunc(func(_ http.ResponseWriter, got *http.Request) {
 				called = true
 				if signal := privacysignal.FromRequest(got); signal != tt.want {
 					t.Errorf("request signal = %q, want %q", signal, tt.want)
@@ -62,7 +65,7 @@ func TestPrivacySignalMiddlewareAuditsSignalWithoutHeaderValues(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
 	r.RemoteAddr = "192.0.2.9:1234"
 	r.Header.Set("Sec-GPC", "1")
-	PrivacySignalMiddleware(false, logger, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), r)
+	PrivacySignalMiddleware(true, false, logger, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), r)
 	logger.Close()
 	content, err := os.ReadFile(filepath.Join(dir, "audit.log"))
 	if err != nil {
@@ -73,6 +76,29 @@ func TestPrivacySignalMiddlewareAuditsSignalWithoutHeaderValues(t *testing.T) {
 	}
 	if strings.Contains(string(content), `"header"`) || strings.Contains(string(content), `"value":"1"`) {
 		t.Fatalf("audit log contains raw signal-header data: %s", content)
+	}
+}
+
+func TestPrivacySignalMiddlewareDoesNotAuditDisabledGPC(t *testing.T) {
+	dir := t.TempDir()
+	logger, err := applog.NewManager(dir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
+	r.Header.Set("Sec-GPC", "1")
+	PrivacySignalMiddleware(false, false, logger, nil)(http.HandlerFunc(func(_ http.ResponseWriter, got *http.Request) {
+		if signal := privacysignal.FromRequest(got); signal != "" {
+			t.Errorf("disabled GPC attached signal %q", signal)
+		}
+	})).ServeHTTP(httptest.NewRecorder(), r)
+	logger.Close()
+	content, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	if err != nil {
+		t.Fatalf("ReadFile audit log: %v", err)
+	}
+	if strings.Contains(string(content), "compliance.gpc_honored") {
+		t.Fatalf("disabled GPC wrote an audit event: %s", content)
 	}
 }
 
@@ -89,12 +115,25 @@ func TestWriteUnauthorizedUsesCanonicalJSONErrorShape(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode unauthorized response: %v", err)
 	}
-	details, ok := response["details"].(map[string]any)
-	if !ok || len(details) != 0 {
-		t.Errorf("details = %#v, want empty object", response["details"])
+	if _, ok := response["details"]; ok {
+		t.Errorf("error without structured context includes details: %#v", response["details"])
 	}
 	if !strings.Contains(recorder.Body.String(), "\n  \"ok\"") || !strings.HasSuffix(recorder.Body.String(), "\n") {
 		t.Errorf("unauthorized JSON is not indented with a trailing newline: %q", recorder.Body.String())
+	}
+}
+
+func TestWriteTokenInvalidUsesSpecificCode(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/private", nil)
+	request.Header.Set("Accept", "application/json")
+	recorder := httptest.NewRecorder()
+	writeTokenInvalid(recorder, request)
+	var response map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode invalid-token response: %v", err)
+	}
+	if response["error"] != "TOKEN_INVALID" || response["message"] != "Invalid token" {
+		t.Fatalf("invalid-token response = %#v", response)
 	}
 }
 
@@ -256,6 +295,28 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 
+	t.Run("report endpoints ignore an untrusted Host", func(t *testing.T) {
+		t.Setenv("DOMAIN", "reports.example.com")
+		appConfig := config.DefaultConfig()
+		trust := netutil.NewTrustResolver(appConfig.Proxy, "")
+		trust.SetURLConfig(appConfig)
+		headerConfig := DefaultSecurityHeaderConfig()
+		headerConfig.Trust = trust
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "http://attacker.example.net/", nil)
+		SecurityHeadersMiddleware(headerConfig, false, false)(handler).ServeHTTP(recorder, request)
+
+		for _, header := range []string{"Reporting-Endpoints", "Report-To"} {
+			value := recorder.Header().Get(header)
+			if strings.Contains(value, "attacker.example.test") {
+				t.Errorf("%s contains untrusted Host: %q", header, value)
+			}
+			if !strings.Contains(value, "reports.example.com") {
+				t.Errorf("%s does not contain configured host: %q", header, value)
+			}
+		}
+	})
+
 	t.Run("development mode defaults CSP to report-only", func(t *testing.T) {
 		appConfig := config.DefaultConfig()
 		appConfig.Server.Mode = "development"
@@ -288,7 +349,9 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 	})
 
 	t.Run("without SSL", func(t *testing.T) {
-		middleware := SecurityHeadersMiddleware(DefaultSecurityHeaderConfig(), false, false)
+		headerConfig := DefaultSecurityHeaderConfig()
+		headerConfig.Headers.OriginAgentCluster = false
+		middleware := SecurityHeadersMiddleware(headerConfig, false, false)
 		wrapped := middleware(handler)
 
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -302,6 +365,7 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 			"X-Frame-Options":        "SAMEORIGIN",
 			"X-XSS-Protection":       "1; mode=block",
 			"Referrer-Policy":        "strict-origin-when-cross-origin",
+			"Origin-Agent-Cluster":   "?1",
 		}
 
 		for header, expected := range expectedHeaders {
@@ -377,6 +441,55 @@ func TestSecurityHeadersMiddleware(t *testing.T) {
 			t.Fatalf("Server-Timing = %q, want absent when disabled", got)
 		}
 	})
+}
+
+func TestCSPForbidsFramingUsesEffectiveDirective(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		mode      string
+		directive CSPDirective
+		want      bool
+	}{
+		{name: "default none", mode: "enforce", directive: CSPDirective{Name: "frame-ancestors", Value: "'none'"}, want: true},
+		{name: "override none", mode: "enforce", directive: CSPDirective{Name: "frame-ancestors", Value: "*", Override: "'none'"}, want: true},
+		{name: "extra permits ancestor", mode: "enforce", directive: CSPDirective{Name: "frame-ancestors", Value: "'none'", Extra: "https://embed.example"}},
+		{name: "report only", mode: "report-only", directive: CSPDirective{Name: "frame-ancestors", Value: "'none'"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := cspForbidsFraming(CSPHeaderConfig{Enabled: true, Mode: tt.mode, Directives: []CSPDirective{tt.directive}}, "production", false)
+			if got != tt.want {
+				t.Fatalf("cspForbidsFraming() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNELHeaderIncludesConfiguredFailureFraction(t *testing.T) {
+	for _, sampleRate := range []float64{1.0, 0.1, 0.0} {
+		value := (NELHeaderConfig{Enabled: true, MaxAgeSeconds: 2592000, IncludeSubdomains: true, SampleRate: sampleRate}).nelHeaderValue()
+		if !strings.Contains(value, `"failure_fraction":`+strconv.FormatFloat(sampleRate, 'f', -1, 64)) {
+			t.Errorf("NEL header %q does not contain failure_fraction %v", value, sampleRate)
+		}
+		if strings.Contains(value, "success_fraction") {
+			t.Errorf("NEL header %q unexpectedly contains success_fraction", value)
+		}
+	}
+}
+
+func TestBuildStampMiddleware(t *testing.T) {
+	for _, path := range []string{"/api/v1/healthz", "/server/events"} {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		if strings.HasSuffix(path, "events") {
+			request.Header.Set("Accept", "text/event-stream")
+		}
+		BuildStampMiddleware("1.2.3-abcdef0")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})).ServeHTTP(recorder, request)
+		if got := recorder.Header().Get("X-Build"); got != "1.2.3-abcdef0" {
+			t.Errorf("%s X-Build = %q, want current build stamp", path, got)
+		}
+	}
 }
 
 func TestCSPUpgradeInsecureRequestsFollowsResolvedScheme(t *testing.T) {
@@ -569,6 +682,25 @@ func TestPathSecurityMiddleware(t *testing.T) {
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("Status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestURLNormalizeMiddlewareLeavesTraversalForSecurityRejection(t *testing.T) {
+	handler := URLNormalizeMiddleware(PathSecurityMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+	for _, rawPath := range []string{"/api/../etc/passwd", "/api/%2e%2e/etc/passwd"} {
+		t.Run(rawPath, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, rawPath, nil)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("traversal response = %d, want 400", response.Code)
+			}
+			if response.Header().Get("Location") != "" {
+				t.Fatalf("traversal request redirected to %q", response.Header().Get("Location"))
 			}
 		})
 	}

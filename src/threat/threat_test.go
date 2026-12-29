@@ -1,6 +1,8 @@
 package threat
 
 import (
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,15 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestUpdateContextStopsBeforeDownloadAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	manager := NewManager(t.TempDir(), []Source{{Name: "test", URL: "https://example.test/list", File: "list.txt", Kind: "vpn"}})
+	if err := manager.UpdateContext(ctx, &Lookup{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpdateContext error = %v, want context.Canceled", err)
+	}
+}
 
 // writeFile creates a file with the given content under dir.
 func writeFile(t *testing.T, dir, name, content string) {

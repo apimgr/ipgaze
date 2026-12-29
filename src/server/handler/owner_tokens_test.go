@@ -63,6 +63,20 @@ func TestPrimaryBearerAuthInternalFailureUsesServerErrorCode(t *testing.T) {
 	}
 }
 
+func TestPrimaryBearerAuthUnknownTokenUsesTokenInvalidCode(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/tokens", nil)
+	request.Header.Set("Authorization", "Bearer own_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	response := httptest.NewRecorder()
+	writePrimaryBearerAuthError(response, request, sql.ErrNoRows)
+	var envelope APIResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if response.Code != http.StatusUnauthorized || envelope.Error != "TOKEN_INVALID" {
+		t.Fatalf("response = %d %#v, want 401 TOKEN_INVALID", response.Code, envelope)
+	}
+}
+
 func TestLinkedTokenRevealRendersOnlyItsLinkedCard(t *testing.T) {
 	database, err := db.OpenSQLite(":memory:")
 	if err != nil {
@@ -200,6 +214,46 @@ func TestOwnerTokenViewCookieRevealsStoredTokenOnce(t *testing.T) {
 	}
 }
 
+func TestTokenManagementPageRejectsJSONBeforeConsumingViewCookie(t *testing.T) {
+	handler := newTestPagesHandler()
+	req := httptest.NewRequest(http.MethodGet, "/server/preferences/tokens", nil)
+	req.Header.Set("Accept", "application/json")
+	req.AddCookie(&http.Cookie{Name: ownerTokenViewCookieName, Value: "primary"})
+	recorder := httptest.NewRecorder()
+	handler.ServerPreferencesTokensHandler(recorder, req)
+	if recorder.Code != http.StatusNotAcceptable {
+		t.Fatalf("status = %d, want 406", recorder.Code)
+	}
+	var response APIResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.OK || response.Error != "NOT_ACCEPTABLE" {
+		t.Fatalf("response = %+v, want canonical NOT_ACCEPTABLE error", response)
+	}
+	if len(recorder.Result().Cookies()) != 0 {
+		t.Fatalf("JSON rejection consumed or rewrote one-time view cookie: %v", recorder.Result().Cookies())
+	}
+}
+
+func TestSecurityReportStatusPageRejectsJSONWithoutConsumingToken(t *testing.T) {
+	handler := newTestPagesHandler()
+	req := httptest.NewRequest(http.MethodGet, "/server/security/report/tracking-id?token=secret", nil)
+	req.Header.Set("Accept", "application/json")
+	recorder := httptest.NewRecorder()
+	handler.ServerSecurityReportHandler(recorder, req, "tracking-id")
+	if recorder.Code != http.StatusNotAcceptable {
+		t.Fatalf("status = %d, want 406", recorder.Code)
+	}
+	var response APIResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.OK || response.Error != "NOT_ACCEPTABLE" || strings.Contains(recorder.Body.String(), "secret") {
+		t.Fatalf("response = %s, want safe canonical NOT_ACCEPTABLE envelope", recorder.Body.String())
+	}
+}
+
 func TestRestorePrimaryTokenDoesNotChangeTokenOrOwnerRecords(t *testing.T) {
 	database, err := db.OpenSQLite(":memory:")
 	if err != nil {
@@ -270,6 +324,31 @@ func TestRestorePrimaryTokenDoesNotChangeTokenOrOwnerRecords(t *testing.T) {
 	}
 	if afterHash != tokenHash || afterExpiry != tokenExpiry || afterLastUsed != lastUsed || afterOwnerLastSeen != ownerLastSeen {
 		t.Fatalf("restore changed token or owner records: token hash/expiry/last-used %q/%#v/%#v -> %q/%#v/%#v; owner last-seen %#v -> %#v", tokenHash, tokenExpiry, lastUsed, afterHash, afterExpiry, afterLastUsed, ownerLastSeen, afterOwnerLastSeen)
+	}
+}
+
+func TestRestorePrimaryTokenTrimsOuterWhitespace(t *testing.T) {
+	handler := newTestPagesHandler()
+	const token = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	handler.ValidateOperatorToken = func(candidate string) bool { return candidate == token }
+	request := httptest.NewRequest(http.MethodPost, "/server/preferences/token/restore", strings.NewReader(url.Values{"token": {" " + token}}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServerPreferencesTokenRestoreHandler(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("restore status = %d, want %d", response.Code, http.StatusSeeOther)
+	}
+	if got := response.Header().Get("Location"); got != "/server/preferences/tokens?status=restored" {
+		t.Fatalf("restore redirect = %q, want restored-token destination", got)
+	}
+	found := false
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == OwnerTokenCookieName {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("whitespace-padded token did not restore the owner cookie")
 	}
 }
 
@@ -535,12 +614,34 @@ func TestPrimaryTokenBearerDistinguishesLinkedFromInvalidTokens(t *testing.T) {
 				request.Header.Set("Authorization", "Bearer "+test.token)
 			}
 			response := httptest.NewRecorder()
+			started := time.Now()
 			handler.APIV1ServerTokensListHandler(response, request)
+			if elapsed := time.Since(started); elapsed < ownerTokenAuthResponseFloor {
+				t.Errorf("%s bearer response took %v, below %v floor", test.name, elapsed, ownerTokenAuthResponseFloor)
+			}
 			if response.Code != test.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", response.Code, test.wantStatus, response.Body.String())
 			}
 			if test.name == "linked" && response.Header().Get("WWW-Authenticate") != `Bearer error="insufficient_scope"` {
 				t.Fatalf("linked token challenge = %q, want insufficient_scope", response.Header().Get("WWW-Authenticate"))
+			}
+			if test.name == "invalid" {
+				var envelope APIResponse
+				if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+					t.Fatalf("decode invalid-token response: %v", err)
+				}
+				if envelope.Error != "TOKEN_INVALID" {
+					t.Fatalf("invalid-token error = %q, want TOKEN_INVALID", envelope.Error)
+				}
+			}
+			if test.name == "missing" {
+				var envelope APIResponse
+				if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+					t.Fatalf("decode missing-token response: %v", err)
+				}
+				if envelope.Error != "UNAUTHORIZED" {
+					t.Fatalf("missing-token error = %q, want UNAUTHORIZED", envelope.Error)
+				}
 			}
 			if test.name == "primary" {
 				var envelope struct {
@@ -643,8 +744,8 @@ func TestPrimaryTokenRevokeRequiresConfirmationAndDeletesOwner(t *testing.T) {
 	}
 
 	invalid := revoke(primaryToken, "xxxx")
-	if invalid.Code != http.StatusBadRequest {
-		t.Fatalf("invalid confirmation status = %d, want %d: %s", invalid.Code, http.StatusBadRequest, invalid.Body.String())
+	if invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid confirmation status = %d, want %d: %s", invalid.Code, http.StatusUnprocessableEntity, invalid.Body.String())
 	}
 	var owners, tokens int
 	if err := database.QueryRow(`SELECT COUNT(*) FROM owners WHERE id = ?`, identity.OwnerID).Scan(&owners); err != nil {

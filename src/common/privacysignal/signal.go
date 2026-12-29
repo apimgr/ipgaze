@@ -33,13 +33,12 @@ func WithSignal(r *http.Request, signal Signal) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), contextKey{}, signal))
 }
 
-// Detect returns the signal applicable to a request. GPC is always honored;
-// DNT is honored only when explicitly enabled by the operator.
-func Detect(r *http.Request, honorDNT bool) Signal {
+// Detect returns the signal applicable to a request when the operator enables it.
+func Detect(r *http.Request, honorGPC, honorDNT bool) Signal {
 	if r == nil {
 		return ""
 	}
-	if strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1" {
+	if honorGPC && strings.TrimSpace(r.Header.Get("Sec-GPC")) == "1" {
 		return GPC
 	}
 	if honorDNT && strings.TrimSpace(r.Header.Get("DNT")) == "1" {

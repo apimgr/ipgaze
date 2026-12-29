@@ -55,6 +55,26 @@ func TestLongAddressCSSUsesAccessibleScrollBoxes(t *testing.T) {
 	}
 }
 
+func TestFormActionRowUsesViewportBreakpoint(t *testing.T) {
+	content, err := staticFS.ReadFile("static/css/components.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssText := string(content)
+	if !strings.Contains(cssText, "@media (min-width: 768px) {\n  .form-actions {") {
+		t.Fatal("form action row must switch to inline layout at the 768px breakpoint")
+	}
+	if strings.Contains(cssText, "@container (min-width: 30rem) {\n  .form-actions {") {
+		t.Fatal("form action row must not switch based on a container width")
+	}
+	if !strings.Contains(cssText, ".form-actions > :has(.btn-danger) { margin-block-start: var(--space-0); margin-inline-start: auto; }") {
+		t.Fatal("desktop destructive form actions must sit at the inline end")
+	}
+	if !strings.Contains(cssText, "column-gap: var(--space-4);") {
+		t.Fatal("desktop form actions must preserve the required gap before destructive actions")
+	}
+}
+
 func readCSSClassCatalog(t *testing.T) map[string]struct{} {
 	t.Helper()
 	ai, err := os.ReadFile("../../AI.md")

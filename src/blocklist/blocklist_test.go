@@ -2,6 +2,7 @@ package blocklist
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,15 @@ func newTestBlocklistManager(t *testing.T, dir string, sources []Source) *blockl
 	manager := NewBlocklistManager(dir, sources)
 	manager.testHTTPClient = &http.Client{Transport: http.DefaultTransport}
 	return manager
+}
+
+func TestUpdateContextStopsBeforeStartingDownload(t *testing.T) {
+	manager := newTestBlocklistManager(t, t.TempDir(), []Source{{Name: "test", Type: "ip", URL: "https://example.test/list", File: "test.txt"}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := manager.UpdateContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpdateContext error = %v, want context cancellation", err)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -180,6 +190,14 @@ func writeTxt(t *testing.T, dir, name, content string) {
 	}
 }
 
+func writeUpdatedMarker(t *testing.T, dir, id string, updated time.Time) {
+	t.Helper()
+	path := filepath.Join(dir, id+".last_updated")
+	if err := os.WriteFile(path, []byte(updated.UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		t.Fatalf("write marker %q: %v", id, err)
+	}
+}
+
 func TestLookup_LoadDir_EmptyDir_NoError(t *testing.T) {
 	var l Lookup
 	dir := t.TempDir()
@@ -192,6 +210,8 @@ func TestLookupSummaryContainsCountsWithoutRules(t *testing.T) {
 	dir := t.TempDir()
 	writeTxt(t, dir, "zeta.txt", "192.0.2.1\ninvalid\n192.0.2.0/24\n")
 	writeTxt(t, dir, "alpha.txt", "198.51.100.1\n")
+	writeUpdatedMarker(t, dir, "alpha", time.Now())
+	writeUpdatedMarker(t, dir, "zeta", time.Now())
 	var lookup Lookup
 	if err := lookup.LoadDir(dir); err != nil {
 		t.Fatal(err)
@@ -220,15 +240,14 @@ func TestLookup_HealthStatus(t *testing.T) {
 	writeTxt(t, dir, "fresh.txt", "203.0.113.1\n")
 	writeTxt(t, dir, "empty.txt", "# no entries\n")
 	old := time.Now().Add(-(maxBlocklistAge + time.Hour))
-	if err := os.Chtimes(filepath.Join(dir, "fresh.txt"), old, old); err != nil {
-		t.Fatal(err)
-	}
+	writeUpdatedMarker(t, dir, "fresh", old)
+	writeUpdatedMarker(t, dir, "empty", time.Now())
 	if err := os.Chtimes(filepath.Join(dir, "empty.txt"), time.Now(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	var l Lookup
-	if got := l.HealthStatus("missing"); got != "error" {
-		t.Fatalf("missing list status = %q", got)
+	if got := l.HealthStatus("missing"); got != "degraded" {
+		t.Fatalf("missing list status = %q, want degraded fail-open state", got)
 	}
 	if err := l.LoadDir(dir); err != nil {
 		t.Fatal(err)
@@ -239,10 +258,11 @@ func TestLookup_HealthStatus(t *testing.T) {
 	if got := l.HealthStatus("fresh"); got != "degraded" {
 		t.Errorf("stale list status = %q, want degraded", got)
 	}
-	if got := l.HealthStatus("empty"); got != "error" {
-		t.Errorf("empty list status = %q, want error", got)
+	if got := l.HealthStatus("empty"); got != "degraded" {
+		t.Errorf("empty list status = %q, want degraded fail-open state", got)
 	}
 	writeTxt(t, dir, "fresh.txt", "203.0.113.1\n")
+	writeUpdatedMarker(t, dir, "fresh", time.Now())
 	if err := l.LoadDir(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -255,9 +275,7 @@ func TestLookup_HealthStatusFreshnessThreshold(t *testing.T) {
 	dir := t.TempDir()
 	writeTxt(t, dir, "recent.txt", "203.0.113.2\n")
 	justFresh := time.Now().Add(-maxBlocklistAge + time.Minute)
-	if err := os.Chtimes(filepath.Join(dir, "recent.txt"), justFresh, justFresh); err != nil {
-		t.Fatal(err)
-	}
+	writeUpdatedMarker(t, dir, "recent", justFresh)
 	var l Lookup
 	if err := l.LoadDir(dir); err != nil {
 		t.Fatal(err)
@@ -271,6 +289,18 @@ func TestLookup_HealthStatusFreshnessThreshold(t *testing.T) {
 	l.mu.Unlock()
 	if got := l.HealthStatus("recent"); got != "degraded" {
 		t.Fatalf("list older than 72 hours status = %q, want degraded", got)
+	}
+}
+
+func TestLookup_HealthStatusRequiresPerSourceMarker(t *testing.T) {
+	dir := t.TempDir()
+	writeTxt(t, dir, "source.txt", "203.0.113.3\n")
+	var lookup Lookup
+	if err := lookup.LoadDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := lookup.HealthStatus("source"); got != "degraded" {
+		t.Fatalf("source without its own freshness marker = %q, want degraded", got)
 	}
 }
 
@@ -590,7 +620,7 @@ func TestCountValidEntries_Formats(t *testing.T) {
 	}
 }
 
-func TestUpdate_WritesTimestampFile(t *testing.T) {
+func TestUpdate_WritesPerSourceTimestampFile(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("1.1.1.1\n")) //nolint:errcheck
@@ -605,12 +635,58 @@ func TestUpdate_WritesTimestampFile(t *testing.T) {
 		t.Fatalf("Update() error: %v", err)
 	}
 
-	ts, err := os.ReadFile(filepath.Join(dir, ".last_updated"))
+	ts, err := os.ReadFile(filepath.Join(dir, "s.last_updated"))
 	if err != nil {
-		t.Fatalf(".last_updated not written: %v", err)
+		t.Fatalf("source marker not written: %v", err)
 	}
-	if strings.TrimSpace(string(ts)) == "" {
-		t.Error(".last_updated is empty")
+	if _, err := time.Parse(time.RFC3339, strings.TrimSpace(string(ts))); err != nil {
+		t.Errorf("source marker is not UTC RFC3339: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".last_updated")); !os.IsNotExist(err) {
+		t.Errorf("legacy shared marker unexpectedly written: stat error = %v", err)
+	}
+}
+
+func TestUpdateKeepsFreshnessMarkersIndependentPerSource(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("1.1.1.1\n"))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	writeTxt(t, dir, "bad.txt", "8.8.8.8\n")
+	old := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
+	writeUpdatedMarker(t, dir, "bad", old)
+	sources := []Source{
+		{Name: "bad", Type: "ip", URL: srv.URL + "/bad", File: "bad.txt"},
+		{Name: "good", Type: "ip", URL: srv.URL + "/good", File: "good.txt"},
+	}
+	manager := newTestBlocklistManager(t, dir, sources)
+	if err := manager.Update(true); err == nil {
+		t.Fatal("Update() error = nil, want failed source error")
+	}
+
+	badMarker, err := os.ReadFile(filepath.Join(dir, "bad.last_updated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(badMarker)) != old.Format(time.RFC3339) {
+		t.Fatalf("failed source marker changed: %q", badMarker)
+	}
+	goodMarker, err := os.ReadFile(filepath.Join(dir, "good.last_updated"))
+	if err != nil {
+		t.Fatalf("successful source marker missing: %v", err)
+	}
+	if _, err := time.Parse(time.RFC3339, strings.TrimSpace(string(goodMarker))); err != nil {
+		t.Fatalf("successful source marker is not RFC3339: %v", err)
+	}
+	badData, err := os.ReadFile(filepath.Join(dir, "bad.txt"))
+	if err != nil || string(badData) != "8.8.8.8\n" {
+		t.Fatalf("failed source data changed: data=%q err=%v", badData, err)
 	}
 }
 

@@ -36,7 +36,7 @@ var databaseObjectNames = func() map[string]struct{} {
 	names := []string{
 		"rate_limits", "audit_log", "server_state", "scheduler_tasks", "scheduler_history", "backups",
 		"owners", "api_tokens", "app_secrets", "app_secrets_legacy", "pgp_keypairs", "ip_blocks",
-		"security_reports", "security_reports_adoption", "security_reports_adopted", "security_thanks", "captcha_challenges", "token_view_nonces",
+		"security_reports", "security_reports_adoption", "security_reports_adopted", "security_pgp_key_metadata", "security_thanks", "captcha_challenges", "token_view_nonces",
 		"idx_rate_limits_window", "idx_audit_timestamp", "idx_audit_category", "idx_audit_actor_ip", "idx_audit_target",
 		"idx_scheduler_next_run", "idx_scheduler_enabled", "idx_scheduler_history_task", "idx_scheduler_history_started",
 		"idx_backups_created", "idx_api_tokens_primary", "idx_api_tokens_linked_name", "idx_api_tokens_hash",
@@ -661,6 +661,7 @@ func mapDialectDDL(query, dialect string) string {
 			query = regexp.MustCompile(`(?i)\bBLOB\b`).ReplaceAllString(query, "BYTEA")
 		}
 		if dialect == "mysql" {
+			query = regexp.MustCompile(`(?i)\bTIMESTAMP\b`).ReplaceAllString(query, "DATETIME")
 			query = regexp.MustCompile(`(?i)\bBLOB\b`).ReplaceAllString(query, "LONGBLOB")
 			query = strings.ReplaceAll(query, "TEXT PRIMARY KEY", "VARCHAR(255) PRIMARY KEY")
 			query = strings.ReplaceAll(query, "TEXT NOT NULL UNIQUE", "VARCHAR(191) NOT NULL UNIQUE")
