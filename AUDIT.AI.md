@@ -3,6 +3,8 @@
 Started: 2026-12-28
 
 ## Pass 5: Spec Compliance
+- [ ] Part 10 “Year 2038 regression coverage” and “DATE/TIME AND DATABASE COMPATIBILITY CHECKLIST”: added no-database signed epoch and `app_secrets.updated_at` parser round-trips for all four specified values, a build-tagged manual compatibility suite for SQLite/libSQL/PostgreSQL/MySQL/MSSQL, the opt-in shell wrapper, local-endpoint checks, and quarterly provider scheduling. Fixed MySQL/MariaDB DDL to map `TIMESTAMP` to `DATETIME` and added a mapping regression. Primary validation is pending; live remote drivers were not exercised in this audit pass.
+- [ ] Part 11 “Protocol Service Logs”: the declared SMTP delivery stream now has `maillog`/text defaults, text/JSON selection, shared rotation, redacted connection/delivery outcomes, validation, docs, and focused tests. Full broader Part 11 mapping and primary validation remain.
 - [ ] `cookie_key_rotation` (AI.md Parts 11 and 18): the daily scheduler task, config registration, context-aware rotation, timestamp handling, audit event, and regression coverage have been added; primary validation and commit are still pending.
 - [ ] Randomized scheduler defaults (AI.md Part 18, “Randomized start time”): GeoIP, blocklist, CVE, and update-check schedules now receive independent cryptographic 03:00–05:59 times persisted to config, replacing missing or former fixed defaults; primary validation and commit are still pending.
 - [ ] `csrf_token_secret` (AI.md Part 11): the daily scheduler path now checks the 180-day lifetime, and generated `server.token` paths request immediate rotation with the prior-key guard; no CSRF-specific audit event is defined by AI.md, so none was added. Primary validation and commit are pending.

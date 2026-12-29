@@ -175,6 +175,28 @@ cache. It leaves the standard application schema in place, so never point these
 variables at a database containing production or other valuable data. With no
 variables set, the remote cases are skipped.
 
+The date/time compatibility suite is separate from `make test` and ordinary
+push or pull-request jobs. Run it at least quarterly and whenever a SQL
+driver, schema, or date/time mapping changes. Run it manually against
+disposable local database instances with:
+
+```bash
+./tests/database_compatibility.sh
+```
+
+Set any of `IPGAZE_DB_COMPAT_LIBSQL_URL`, `IPGAZE_DB_COMPAT_POSTGRES_URL`,
+`IPGAZE_DB_COMPAT_MYSQL_URL`, or `IPGAZE_DB_COMPAT_MSSQL_URL` to a local
+loopback endpoint to include that remote driver. The suite rejects non-local
+hosts. It always checks SQLite, prints `SKIP` for unavailable remote endpoints,
+and fails for a missing endpoint when its matching
+`IPGAZE_DB_COMPAT_REQUIRE_LIBSQL`, `IPGAZE_DB_COMPAT_REQUIRE_POSTGRES`,
+`IPGAZE_DB_COMPAT_REQUIRE_MYSQL`, or `IPGAZE_DB_COMPAT_REQUIRE_MSSQL` variable
+is set. Connection URLs are read from the environment and are never included
+in test output. Do not point these variables at managed or production data.
+The GitHub, Gitea, and Forgejo workflows schedule this suite quarterly;
+GitLab schedules use `SCHEDULE_TARGET=database-compatibility`, and Jenkins
+runs it from its timer trigger.
+
 ### Docker Tests
 
 ```bash
