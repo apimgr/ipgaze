@@ -75,8 +75,10 @@ repository:        https://github.com/apimgr/ipgaze
 - Blocklist health degrades after 72 hours without a successful source update;
   the last good entries remain active, and never-loaded sources report degraded
 - Health reports show localized component labels, using category labels for
-  dynamic blocklist and data-source IDs; preserved legacy credentials that
-  cannot be migrated appear as a degraded reason
+  dynamic blocklist and data-source IDs; public-IP lookup is one aggregate
+  dependency check regardless of the number of upstream echo services;
+  preserved legacy credentials that cannot be migrated appear as a degraded
+  reason
 - Current vulnerability information for security reporting
 - Optional Trivy vulnerability database updates for container scanning
 - Installable web app support with offline access to static assets
@@ -170,6 +172,8 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 | Show the configured map preview directly on the homepage without a separate homepage notice | The map is an expected GeoIP feature; the service and data sent are listed on `/server/privacy`, its map tile is lazy-loaded, and overlay visitors receive the coordinate fallback unless proxy mode is enabled |
 | Accept forwarded client addresses only from configured trusted proxies | Untrusted request headers must not let callers impersonate another address |
 | Keep security reports private and support coordinated disclosure | Researchers can report vulnerabilities without publishing sensitive details prematurely |
+
+**PGP rotation audit event:** after `--maintenance pgp rotate` activates the replacement key, the server appends `security.pgp_key_rotated` to `audit.log` with category `security`, severity `info`, result `success`, and a system actor. The event records the new `fingerprint` and `previous_key_fp`; startup recovery records the new fingerprint and `recovered: true`. It records no key material and sends no notification. Audit append is separate from the database commit and key-file activation, so a process crash after activation but before the append may leave a completed rotation without this event.
 
 ### Homepage content
 

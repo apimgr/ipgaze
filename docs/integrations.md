@@ -24,7 +24,6 @@ ipgaze implements the documented lookup routes and response formats used by echo
 | `GET /coordinates` | `latitude,longitude` |
 | `GET /asn` | ASN number |
 | `GET /asn-org` | ASN organization name |
-| `GET /coordinates` | Latitude and longitude |
 | `GET /port/{port}` | Browser page showing whether the port is reachable from the server; not an echoip compatibility alias |
 
 The documented `?ip={address}` selector is accepted on lookup routes except

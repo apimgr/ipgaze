@@ -219,7 +219,8 @@ Every health route reports the status code from the health state: healthy,
 degraded, and restart-required return `200`; unhealthy, maintenance, and
 shutting-down return `503`. The public response reports version/build/runtime
 information, enabled features, subsystem checks, and aggregate statistics. It
-includes cached per-database GeoIP and per-list blocklist checks.
+includes cached per-database GeoIP and per-list blocklist checks, plus one
+stable `public_ip` aggregate check for the configured echo-service set.
 Frontend text translates cache and remote-database fallback state to
 enabled/disabled values; API text retains the raw dot-notation fields.
 The frontend JSON and API JSON views use the same health snapshot, refreshed

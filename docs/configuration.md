@@ -1094,7 +1094,9 @@ db:
 ```
 
 Use `postgresql://`, `mysql://`/`mariadb://`, or `sqlserver://`/`mssql://`
-URLs for those drivers. MSSQL database names use the `database` query option;
+URLs for those drivers. For libSQL, `authToken`, `auth_token`, `jwt`, and
+`token` URL values migrate to `db.token` in `secrets.yml`; every libSQL URL
+query parameter is removed from the saved URL. MSSQL database names use the `database` query option;
 for example, `sqlserver://user:password@db.example:1433?database=ipgaze&encrypt=true`.
 Connection credentials are kept in `secrets.yml`. TLS CA and client certificate
 files belong under `{config_dir}/ssl/` and use `db.ssl_ca`, `db.ssl_cert`, and
@@ -1239,7 +1241,7 @@ schedule refreshes.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql`/`mariadb`, or `mssql`; empty keeps the SQLite default |
-| `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment. A libSQL URL's `authToken`, `auth_token`, `jwt`, or `token` query value moves to `db.token` in `secrets.yml`; all libSQL URL query parameters are removed |
 | `db.host` | `localhost` | Remote database host or supported Unix socket, used when `db.url` is empty |
 | `db.port` | `""` | Driver default port when empty: PostgreSQL 5432, MySQL/MariaDB 3306, MSSQL 1433 |
 | `db.name` | `ipgaze` | Remote database name |
@@ -1852,7 +1854,7 @@ empty an explicit meaning. These are the current keys whose definitions do so:
 | `server.baseurl` | `/` | Path prefix when served below a sub-path; empty or `/` serves from the root |
 | `server.token` | `(generated)` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
 | `db.driver` | `sqlite` | `sqlite`, `libsql`, `postgres`, `mysql`/`mariadb`, or `mssql`; empty keeps the SQLite default |
-| `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `db.url` | `""` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment. A libSQL URL's `authToken`, `auth_token`, `jwt`, or `token` query value moves to `db.token` in `secrets.yml`; all libSQL URL query parameters are removed |
 | `db.host` | `localhost` | Remote database host or supported Unix socket, used when `db.url` is empty |
 | `db.port` | `""` | Driver default port when empty: PostgreSQL 5432, MySQL/MariaDB 3306, MSSQL 1433 |
 | `db.name` | `ipgaze` | Remote database name |
@@ -1916,10 +1918,11 @@ by the API.
 For RFC 2136, use `rfc2136` (or its `dnsupdate` alias) with
 `DNSUPDATE_NAMESERVER`; lego v5 also accepts the legacy `RFC2136_*` variable
 prefix. TSIG credentials use `DNSUPDATE_TSIG_KEY`,
-`DNSUPDATE_TSIG_SECRET`, and optionally `DNSUPDATE_TSIG_ALGORITHM`. A TSIG key
-file must be named relative to `{config_dir}/ssl/` with
-`DNSUPDATE_TSIG_FILE`; absolute paths and paths outside that directory are
-rejected. Without TSIG credentials, the update is unsigned and accepted only
+`DNSUPDATE_TSIG_SECRET`, and optionally `DNSUPDATE_TSIG_ALGORITHM`. A relative
+TSIG key file path is resolved under `{config_dir}/ssl/` and cannot traverse
+outside that directory; an absolute path is read as given with
+`DNSUPDATE_TSIG_FILE`. Startup requires a regular non-symlink file and never
+passes the path to lego. Without TSIG credentials, the update is unsigned and accepted only
 by a DNS server configured to trust the sender. The provider removes only the
 TXT record it created after challenge validation. App-managed ACME account
 state and certificates are stored under `{config_dir}/ssl/`.
