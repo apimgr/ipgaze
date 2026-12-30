@@ -155,6 +155,60 @@ func TestReferencedTranslationKeysExistInEnglish(t *testing.T) {
 	}
 }
 
+func TestWebInterfaceMessagesDoNotFallBackToEnglish(t *testing.T) {
+	keys := []string{
+		"preferences.title",
+		"preferences.heading",
+		"preferences.intro",
+		"preferences.current_theme_label",
+		"preferences.current_lang_label",
+		"preferences.export_heading",
+		"preferences.export_url_label",
+		"preferences.export_code_label",
+		"preferences.copy_url_aria",
+		"preferences.copy_code_aria",
+		"preferences.import_intro",
+		"preferences.import_paste_label",
+		"common.copy_failed",
+		"common.error_prefix",
+		"theme.toast_prefix",
+		"cookie_consent.accepted_toast",
+		"cookie_consent.declined_toast",
+	}
+	locales := []string{"es", "fr", "de", "ar", "zh", "ja"}
+	englishData, err := localeFS.ReadFile("locales/en.json")
+	if err != nil {
+		t.Fatalf("read embedded English locale: %v", err)
+	}
+	var englishNested map[string]any
+	if err := json.Unmarshal(englishData, &englishNested); err != nil {
+		t.Fatalf("decode embedded English locale: %v", err)
+	}
+	english := flattenJSON("", englishNested)
+	for _, locale := range locales {
+		data, err := localeFS.ReadFile("locales/" + locale + ".json")
+		if err != nil {
+			t.Fatalf("read embedded %s locale: %v", locale, err)
+		}
+		var nested map[string]any
+		if err := json.Unmarshal(data, &nested); err != nil {
+			t.Fatalf("decode embedded %s locale: %v", locale, err)
+		}
+		translated := flattenJSON("", nested)
+		for _, key := range keys {
+			source, sourceOK := english[key].(string)
+			value, valueOK := translated[key].(string)
+			if !sourceOK || !valueOK {
+				t.Errorf("%s: missing string translation for %s", locale, key)
+				continue
+			}
+			if value == source && !(locale == "es" && key == "common.error_prefix") {
+				t.Errorf("%s: %s still uses its English value", locale, key)
+			}
+		}
+	}
+}
+
 func camelKeyToKebab(value string) string {
 	var builder strings.Builder
 	for index, current := range value {

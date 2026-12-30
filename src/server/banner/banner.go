@@ -2,10 +2,12 @@ package banner
 
 import (
 	"net"
+	"os"
 	"strings"
 
 	common "github.com/apimgr/ipgaze/src/common/banner"
 	"github.com/apimgr/ipgaze/src/common/i18n"
+	applog "github.com/apimgr/ipgaze/src/log"
 )
 
 // ServerBannerInfo contains the resolved values shown in the server startup banner.
@@ -110,5 +112,22 @@ func serverBanner(info ServerBannerInfo) common.Banner {
 
 // PrintServerStartupBanner writes the resolved server banner once through the shared renderer.
 func PrintServerStartupBanner(info ServerBannerInfo) {
-	common.Print(serverBanner(info))
+	PrintServerStartupConsole(info, nil, nil)
+}
+
+// PrintServerStartupConsole writes startup events and the banner as one ordered console block.
+func PrintServerStartupConsole(info ServerBannerInfo, before, after []string) {
+	var output strings.Builder
+	for _, line := range before {
+		output.WriteString(line)
+		output.WriteByte('\n')
+	}
+	output.WriteString(common.Render(serverBanner(info)))
+	for _, line := range after {
+		output.WriteString(line)
+		output.WriteByte('\n')
+	}
+	applog.ConsoleMu.Lock()
+	defer applog.ConsoleMu.Unlock()
+	_, _ = os.Stdout.Write([]byte(output.String()))
 }

@@ -3601,12 +3601,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			httpServer = newHTTPServer(readTimeout, writeTimeout, idleTimeout)
 		}
 		if httpListenAddr == "" {
-			log.Printf("Listening on HTTPS %s", httpsListenAddr)
 			if logMgr != nil {
 				logMgr.WriteServer("info", fmt.Sprintf("listening on HTTPS %s", httpsListenAddr))
 			}
 		} else {
-			log.Printf("Listening on HTTPS %s (HTTP %s)", httpsListenAddr, httpListenAddr)
 			if logMgr != nil {
 				logMgr.WriteServer("info", fmt.Sprintf("listening on HTTPS %s (HTTP %s)", httpsListenAddr, httpListenAddr))
 			}
@@ -3758,7 +3756,8 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			}
 			hostname, _ := os.Hostname()
 			fqdn := applicationFQDN(cfg)
-			log.Printf("INFO: startup event version=%s mode=%s", Version, cfg.Server.Mode)
+			startupEvent := fmt.Sprintf("INFO: startup event version=%s mode=%s", Version, cfg.Server.Mode)
+			log.Print(startupEvent)
 			if emailMgr != nil && emailMgr.IsEnabled() && cfg.Notify.Email.Events.Startup {
 				sendOperatorEmail(cfg, emailMgr, "startup", map[string]string{
 					"app_name": projectName, "app_url": applicationURL(cfg), "fqdn": fqdn,
@@ -3798,7 +3797,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			runUser, runGroup := effectiveProcessIdentity()
 			listenerPorts := serverListenerPorts(httpListener, httpsListener)
 			startupTime := i18n.FormatTimeInZone(time.Now(), cfg.Server.I18n.DefaultLanguage, i18n.ServerTimeZone())
-			serverbanner.PrintServerStartupBanner(serverbanner.ServerBannerInfo{
+			startupBanner := serverbanner.ServerBannerInfo{
 				AppName:         binaryName,
 				Version:         Version,
 				AppMode:         cfg.GetAppModeString(),
@@ -3814,7 +3813,37 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				ListenerPorts:   listenerPorts,
 				Lang:            cfg.Server.I18n.DefaultLanguage,
 				ColorFlag:       *colorMode,
-			})
+			}
+			startupLines := make([]string, 0, 5)
+			if httpListener != nil {
+				line := fmt.Sprintf("Listening on %s", httpListenAddr)
+				log.Print(line)
+				startupLines = append(startupLines, line)
+			}
+			if httpsListener != nil {
+				line := fmt.Sprintf("Listening on %s", httpsListenAddr)
+				log.Print(line)
+				startupLines = append(startupLines, line)
+			}
+			modeLine := fmt.Sprintf("Mode: %s", cfg.GetAppModeString())
+			log.Print(modeLine)
+			startupLines = append(startupLines, modeLine)
+			if torURL != "" {
+				line := "Tor: " + torURL
+				log.Print(line)
+				startupLines = append(startupLines, line)
+			}
+			if i2pURL != "" {
+				line := "I2P: " + i2pURL
+				log.Print(line)
+				startupLines = append(startupLines, line)
+			}
+			if firstStartToken != "" {
+				line := "Generated server.yml: " + configPath
+				log.Print(line)
+				startupLines = append(startupLines, line)
+			}
+			serverbanner.PrintServerStartupConsole(startupBanner, []string{startupEvent}, startupLines)
 			_ = svc.CloseDaemonStartupOutput()
 		},
 		onLogReopen: func() {

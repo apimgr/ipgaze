@@ -375,6 +375,49 @@ for attempt in $(seq 1 60); do
 	sleep 1
 done
 __check 'server becomes healthy' test "$DOCKER_TEST_READY" = 1
+__check 'startup console order matches the banner contract' sh -c '
+	log=$1
+	project=$2
+	version=$3
+	attempt=0
+	while [ "$attempt" -lt 15 ]; do
+		if grep -Fq "startup event version=" "$log" &&
+			grep -Fq "$project: $version" "$log" && grep -Fq "Mode: " "$log"; then
+			break
+		fi
+		sleep 1
+		attempt=$((attempt + 1))
+	done
+	startup_event=$(grep -n -m1 "startup event version=" "$log" | cut -d: -f1)
+	banner_start=$(awk -v header="$project: $version" "index(\$0, header) == 1 { print NR; exit }" "$log")
+	banner_end=$(awk -v start="$banner_start" "NR > start && /started on / { print NR; exit }" "$log")
+	listen=$(grep -n -m1 "Listening on " "$log" | cut -d: -f1)
+	mode=$(grep -n -m1 "Mode: " "$log" | cut -d: -f1)
+	if [ -n "$startup_event" ] && [ -n "$banner_start" ] && [ -n "$banner_end" ] &&
+		[ -n "$listen" ] && [ -n "$mode" ] &&
+		[ "$startup_event" -lt "$banner_start" ] &&
+		[ "$banner_start" -lt "$banner_end" ] &&
+		[ "$banner_end" -lt "$listen" ] && [ "$listen" -lt "$mode" ]; then
+		exit 0
+	fi
+	printf "startup positions: event=%s banner=%s banner_end=%s listen=%s mode=%s\n" \
+		"$startup_event" "$banner_start" "$banner_end" "$listen" "$mode" >&2
+	while IFS= read -r line; do
+		case $line in
+			*token:*) printf '%s\n' "${line%%token:*}token: xxxxx (redacted)" >&2 ;;
+			*ipgaze*|*started*|*Listening*|*Mode*|*startup*) printf '%s\n' "$line" >&2 ;;
+		esac
+	done <"$log"
+	exit 1
+' sh "$DOCKER_TEST_ROOT/server.log" "$DOCKER_TEST_PROJECT_NAME" "$("$DOCKER_TEST_SERVER" --version | awk 'NR == 1 { print $2; exit }')"
+__check 'startup operator token appears only in the banner' sh -c '
+	count=$(grep -c "token: .* (shown once)" "$1" || true)
+	if [ "$count" -eq 1 ]; then
+		exit 0
+	fi
+	printf "startup operator token line count: %s\n" "$count" >&2
+	exit 1
+' sh "$DOCKER_TEST_ROOT/server.log"
 
 echo '=== Health, metadata, and content negotiation ==='
 __check 'health route' __expect_status 200 "$DOCKER_TEST_URL/server/healthz"
