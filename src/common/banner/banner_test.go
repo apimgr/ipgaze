@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 )
 
@@ -19,6 +20,57 @@ func TestMicroBannerPrintsFirstStartTokenWithoutLabel(t *testing.T) {
 	}
 	if strings.Contains(got, "token:") || strings.Contains(got, "shown once") {
 		t.Errorf("micro banner token contains the boxed-layout label: %q", got)
+	}
+}
+
+func TestResponsiveBannerLayouts(t *testing.T) {
+	banner := Banner{
+		Groups: [][]Line{{
+			{Plain: "ipgaze: 1.2.3", Fancy: "🚀 ipgaze: 📦 1.2.3"},
+			{Plain: "https://example.test", Fancy: "🌐 https://example.test"},
+		}},
+		Micro:      "ipgaze https://example.test",
+		MicroToken: "adm_once",
+	}
+	for _, test := range []struct {
+		name       string
+		width      int
+		plain      bool
+		box        bool
+		want       []string
+		unwant     []string
+		maxLineLen int
+	}{
+		{name: "plain", width: 100, plain: true, want: []string{"ipgaze: 1.2.3", "https://example.test"}, unwant: []string{"🚀", "🌐", "╭"}, maxLineLen: 100},
+		{name: "boxed", width: 100, box: true, want: []string{"╭", "🚀 ipgaze: 📦 1.2.3", "🌐 https://example.test"}, maxLineLen: 100},
+		{name: "lines", width: 70, want: []string{"🚀 ipgaze: 📦 1.2.3", "🌐 https://example.test"}, unwant: []string{"╭"}, maxLineLen: 70},
+		{name: "small", width: 50, want: []string{"ipgaze: 1.2.3", "https://example.test"}, unwant: []string{"🚀", "🌐", "╭"}, maxLineLen: 50},
+		{name: "micro", width: 30, want: []string{"ipgaze https://example.test", "adm_once"}, unwant: []string{"1.2.3", "╭"}, maxLineLen: 30},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := render(banner, test.width, test.plain, false)
+			for _, value := range test.want {
+				if !strings.Contains(got, value) {
+					t.Errorf("layout omitted %q: %q", value, got)
+				}
+			}
+			for _, value := range test.unwant {
+				if strings.Contains(got, value) {
+					t.Errorf("layout unexpectedly contains %q: %q", value, got)
+				}
+			}
+			for _, line := range strings.Split(strings.TrimSuffix(got, "\n"), "\n") {
+				if width := lipgloss.Width(line); width > test.maxLineLen {
+					t.Errorf("layout line width = %d, exceeds %d: %q", width, test.maxLineLen, line)
+				}
+			}
+			if test.box && !strings.Contains(got, "╭") {
+				t.Errorf("boxed layout has no box border: %q", got)
+			}
+			if test.name == "micro" && !strings.HasSuffix(got, "adm_once\n") {
+				t.Errorf("micro layout token is not the final line: %q", got)
+			}
+		})
 	}
 }
 

@@ -2591,6 +2591,19 @@ func TestValidateConfigGeoIPBehaviorValues(t *testing.T) {
 	}
 }
 
+func TestValidateConfigGeoIPBlockBehaviorValues(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.GeoIP.UnknownBehavior = " BLOCK "
+	cfg.GeoIP.TorBehavior = "block"
+	validateConfig(cfg)
+	if cfg.GeoIP.UnknownBehavior != "block" {
+		t.Errorf("unknown_behavior = %q, want block", cfg.GeoIP.UnknownBehavior)
+	}
+	if cfg.GeoIP.TorBehavior != "block" {
+		t.Errorf("tor_behavior = %q, want block", cfg.GeoIP.TorBehavior)
+	}
+}
+
 func TestSanitized_EmptyTokensLeftAlone(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Server.Token = ""
@@ -3394,6 +3407,62 @@ server:
 	}
 	if cfg.Server.Branding.Title != "PersistedTitle" {
 		t.Errorf("Branding.Title: got %q, want %q (APPLICATION_NAME is Init-Only, must not override an existing file)", cfg.Server.Branding.Title, "PersistedTitle")
+	}
+}
+
+func TestLoadConfigExpandsEnvironmentReferencesWithoutWritingThemBack(t *testing.T) {
+	resetGlobals()
+	t.Setenv("IPGAZE_TEST_CONFIG_PRESENT", "from-environment")
+	t.Setenv("IPGAZE_TEST_CONFIG_EMPTY", "")
+	t.Setenv("IPGAZE_TEST_CONFIG_UNSET", "")
+	path := writeTempYAML(t, `server:
+  branding:
+    title: "${IPGAZE_TEST_CONFIG_PRESENT}"
+    tagline: "${IPGAZE_TEST_CONFIG_EMPTY:-fallback}"
+    description: "prefix-${IPGAZE_TEST_CONFIG_UNSET}-suffix"
+`)
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	if cfg.Server.Branding.Title != "from-environment" {
+		t.Errorf("expanded title = %q, want from-environment", cfg.Server.Branding.Title)
+	}
+	if cfg.Server.Branding.Tagline.Text != "fallback" {
+		t.Errorf("empty-variable fallback = %q, want fallback", cfg.Server.Branding.Tagline.Text)
+	}
+	if cfg.Server.Branding.Description.Text != "prefix--suffix" {
+		t.Errorf("unset variable expansion = %q, want prefix--suffix", cfg.Server.Branding.Description.Text)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `${IPGAZE_TEST_CONFIG_PRESENT}`) ||
+		!strings.Contains(string(got), `${IPGAZE_TEST_CONFIG_EMPTY:-fallback}`) ||
+		!strings.Contains(string(got), `${IPGAZE_TEST_CONFIG_UNSET}`) {
+		t.Fatalf("environment references were not preserved in server.yml: %q", got)
+	}
+	for _, expanded := range []string{"from-environment", "prefix--suffix"} {
+		if strings.Contains(string(got), expanded) {
+			t.Fatalf("expanded value %q was written back to server.yml: %q", expanded, got)
+		}
+	}
+}
+
+func TestPersistConnectionURLSecretsPreservesEnvironmentReference(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("db:\n  url: ${IPGAZE_TEST_DATABASE_URL}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.Database.URL = "postgres://operator:resolved-secret@db.example/app"
+	if err := persistConnectionURLSecrets(cfg, path); err != nil {
+		t.Fatalf("persistConnectionURLSecrets: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets.yml")); !os.IsNotExist(err) {
+		t.Fatalf("secrets.yml was created for an environment reference: %v", err)
 	}
 }
 
@@ -4240,9 +4309,12 @@ func TestConfigManagerReloadsDropInAdditions(t *testing.T) {
 func TestLoadConfigFromFile_InvalidYAML(t *testing.T) {
 	resetGlobals()
 	path := writeTempYAML(t, `server: {bad yaml: [unclosed`)
-	_, err := LoadConfigFromFile(path)
-	if err == nil {
-		t.Error("LoadConfigFromFile: want error on invalid YAML, got nil")
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	if want := DefaultConfig().Server.Port; cfg.Server.Port != want {
+		t.Errorf("invalid primary YAML port = %q, want default %q", cfg.Server.Port, want)
 	}
 }
 

@@ -287,7 +287,7 @@ func addSchemaColumn(ctx context.Context, execer schemaExecer, statement string)
 		if isAlreadyExistsError(err) {
 			return nil
 		}
-		markSchemaMigrationDegraded(statement, err)
+		markSchemaMigrationDegraded()
 		return fmt.Errorf("db: schema migration statement %q failed: %w", statement, err)
 	}
 	return nil

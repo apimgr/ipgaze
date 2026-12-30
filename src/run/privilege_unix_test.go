@@ -33,7 +33,7 @@ func TestEscalationMethods_PerGOOS(t *testing.T) {
 	case "freebsd", "netbsd", "openbsd", "dragonfly":
 		want = []string{"doas", "sudo", "su"}
 	default:
-		want = []string{"sudo", "su", "pkexec", "doas"}
+		want = []string{"sudo", "doas", "pkexec", "su"}
 	}
 
 	if len(methods) != len(want) {
@@ -113,6 +113,20 @@ func TestCanEscalate_DoesNotPanic(t *testing.T) {
 	// result depends on the host running the test, so only assert it
 	// completes without panicking and returns a bool.
 	_ = canEscalate()
+}
+
+func TestBusyBoxAddUserArgs_UsesResolvedHomeDirectory(t *testing.T) {
+	args := busyBoxAddUserArgs(877, "ipgaze", "/srv/ipgaze data")
+	want := []string{"-S", "-D", "-H", "-u", "877", "-G", "ipgaze", "-h", "/srv/ipgaze data",
+		"-s", "/sbin/nologin", "-g", "ipgaze service account", "ipgaze"}
+	if len(args) != len(want) {
+		t.Fatalf("busyBoxAddUserArgs() = %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("busyBoxAddUserArgs()[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
 }
 
 func TestReservedSystemIDs_ContainsDocumentedRanges(t *testing.T) {

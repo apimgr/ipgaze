@@ -216,6 +216,9 @@ func TestCleanupSecurityDataRetentionAndRetiredKeys(t *testing.T) {
 	if _, err := conn.Exec(`CREATE TABLE security_reports (tracking_id TEXT PRIMARY KEY, id_window INTEGER NOT NULL, closed_at TIMESTAMP)`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn.Exec(`CREATE TABLE audit_log (timestamp INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
 	for _, report := range []struct {
 		id       string
 		closedAt any
@@ -249,7 +252,7 @@ func TestCleanupSecurityDataRetentionAndRetiredKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := cleanupSecurityData(context.Background(), conn, configDir, 1, now); err != nil {
+	if err := cleanupSecurityData(context.Background(), conn, configDir, 1, config.DefaultConfig(), now); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := conn.Query(`SELECT tracking_id FROM security_reports ORDER BY tracking_id`)
@@ -2276,4 +2279,169 @@ func TestContactWebhookSecretsUsesCanonicalConfigKey(t *testing.T) {
 		return
 	}
 	t.Fatal("configured Telegram webhook secret was not returned")
+}
+
+type maintenanceConfigFailWriter struct {
+	err error
+}
+
+func (writer maintenanceConfigFailWriter) Write([]byte) (int, error) {
+	return 0, writer.err
+}
+
+func TestWriteMaintenanceConfigShowsSanitizedConfigAndSources(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  port: \"8080\"\n  token: secret-token-value\n  branding:\n    title: appxxxxxname\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := writeMaintenanceConfig([]string{"show"}, cfg, paths.Directories{}, &output); err != nil {
+		t.Fatalf("writeMaintenanceConfig: %v", err)
+	}
+	got := output.String()
+	if !strings.Contains(got, "source: file (") || !strings.Contains(got, "source: default") {
+		t.Fatalf("configuration source labels missing: %s", got)
+	}
+	if !strings.Contains(got, "token: '********'") || strings.Contains(got, "secret-token-value") {
+		t.Fatalf("configuration secret was not sanitized: %s", got)
+	}
+	if !strings.Contains(got, "title: appxxxxxname") {
+		t.Fatalf("non-secret value was changed during masking: %s", got)
+	}
+}
+
+func TestWriteMaintenanceConfigListsPerStartEnvironment(t *testing.T) {
+	t.Setenv("DATABASE_DIR", "/srv/ipgaze/database")
+	var output bytes.Buffer
+	dirs := paths.Directories{DB: "/srv/ipgaze/database"}
+	if err := writeMaintenanceConfig([]string{"show"}, config.DefaultConfig(), dirs, &output); err != nil {
+		t.Fatalf("writeMaintenanceConfig: %v", err)
+	}
+	got := output.String()
+	if !strings.Contains(got, "environment:") || !strings.Contains(got, "source: environment") || !strings.Contains(got, "DATABASE_DIR: /srv/ipgaze/database") {
+		t.Fatalf("per-start environment value missing: %s", got)
+	}
+}
+
+func TestWriteMaintenanceConfigReturnsOutputError(t *testing.T) {
+	wantErr := io.ErrClosedPipe
+	err := writeMaintenanceConfig([]string{"show"}, config.DefaultConfig(), paths.Directories{}, maintenanceConfigFailWriter{err: wantErr})
+	if err == nil || !strings.Contains(err.Error(), wantErr.Error()) {
+		t.Fatalf("writeMaintenanceConfig error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestWriteMaintenanceConfigRequiresShowSubcommand(t *testing.T) {
+	if err := writeMaintenanceConfig(nil, config.DefaultConfig(), paths.Directories{}, io.Discard); err == nil {
+		t.Fatal("writeMaintenanceConfig accepted missing show subcommand")
+	}
+}
+
+func TestHelpAndShellWritersReturnStdoutErrors(t *testing.T) {
+	previous := standardOutput
+	standardOutput = func() io.Writer { return maintenanceConfigFailWriter{err: io.ErrClosedPipe} }
+	defer func() { standardOutput = previous }()
+
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{"top-level help", func() error { return printHelp("ipgaze", "en") }},
+		{"version", func() error { return printVersion("ipgaze", "en") }},
+		{"command help", func() error { return writeCommandHelp("maintenance", "ipgaze", "en") }},
+		{"maintenance help", func() error { return writeMaintenanceHelp("en", "ipgaze") }},
+		{"exit code help", func() error { return printExitCodeHelp("en", commandExitCodeHelp("shell")) }},
+		{"shell completions", func() error { return printShellCompletions("ipgaze", "bash", "en") }},
+		{"shell init", func() error { return printShellInit("ipgaze", "bash", "en") }},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.call(); !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("writer error = %v, want %v", err, io.ErrClosedPipe)
+			}
+		})
+	}
+}
+
+func TestShellOutputErrorsUseEXIOERR(t *testing.T) {
+	t.Setenv("SHELL", "/bin/bash")
+	previousOutput := standardOutput
+	previousFlags := flag.CommandLine
+	standardOutput = func() io.Writer { return maintenanceConfigFailWriter{err: io.ErrClosedPipe} }
+	flag.CommandLine = flag.NewFlagSet("test", flag.ContinueOnError)
+	defer func() {
+		standardOutput = previousOutput
+		flag.CommandLine = previousFlags
+	}()
+	for _, command := range []string{"completions", "init"} {
+		err := handleShellCommand(command, "ipgaze", "en")
+		if ExitCode(err, 0) != exIoErr || !errors.Is(err, io.ErrClosedPipe) {
+			t.Errorf("handleShellCommand(%q) = %v, want EX_IOERR wrapping closed pipe", command, err)
+		}
+	}
+}
+
+func TestStdoutFailureMessage(t *testing.T) {
+	var stderr bytes.Buffer
+	if err := writeStdoutFailure(&stderr, io.ErrClosedPipe); err != nil {
+		t.Fatalf("writeStdoutFailure: %v", err)
+	}
+	if got, want := stderr.String(), "Error: cannot write to standard output: io: read/write on closed pipe\n"; got != want {
+		t.Fatalf("stderr = %q, want %q", got, want)
+	}
+}
+
+func TestConfigSourceHonorsFlagAndEnvironmentPrecedence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  port: \"8000\"\noutput:\n  color: false\n  emoji: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PORT", "8080")
+	t.Setenv("IPGAZE_OUTPUT_COLOR", "true")
+	t.Setenv("IPGAZE_OUTPUT_EMOJI", "true")
+
+	previousFlags := flag.CommandLine
+	flag.CommandLine = flag.NewFlagSet("precedence", flag.ContinueOnError)
+	defer func() { flag.CommandLine = previousFlags }()
+	for _, path := range []string{"server.port", "output.color", "output.emoji"} {
+		layer, source := configLayerForKey(cfg, path)
+		if layer != "environment" {
+			t.Errorf("configLayerForKey(%q) = (%q, %q), want environment source", path, layer, source)
+		}
+	}
+
+	flag.CommandLine.String("port", "", "")
+	flag.CommandLine.String("color", "", "")
+	if err := flag.CommandLine.Set("port", "9090"); err != nil {
+		t.Fatal(err)
+	}
+	if err := flag.CommandLine.Set("color", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if layer, source := configLayerForKey(cfg, "server.port"); layer != "flag" || source != "port" {
+		t.Errorf("port source = (%q, %q), want (flag, port)", layer, source)
+	}
+	if layer, source := configLayerForKey(cfg, "output.color"); layer != "flag" || source != "color" {
+		t.Errorf("color source = (%q, %q), want (flag, color)", layer, source)
+	}
+	if layer, source := configLayerForKey(cfg, "output.emoji"); layer != "environment" || source != "IPGAZE_OUTPUT_EMOJI" {
+		t.Errorf("emoji source = (%q, %q), want environment source", layer, source)
+	}
+}
+
+func TestUpdateHelpReturnsStdoutWriteErrors(t *testing.T) {
+	previous := standardOutput
+	standardOutput = func() io.Writer { return maintenanceConfigFailWriter{err: io.ErrClosedPipe} }
+	defer func() { standardOutput = previous }()
+	if err := writeUpdateHelpText("en", "Update help"); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("writeUpdateHelpText error = %v, want %v", err, io.ErrClosedPipe)
+	}
 }

@@ -101,10 +101,45 @@ func TestDebugVarsReturnsIndentedJSON(t *testing.T) {
 	if !json.Valid(body) {
 		t.Fatalf("debug vars body is invalid JSON: %q", body)
 	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(body, &values); err != nil {
+		t.Fatalf("decode debug vars: %v", err)
+	}
+	if _, exists := values["cmdline"]; exists {
+		t.Fatal("debug vars must omit the cmdline entry")
+	}
 	if !strings.Contains(string(body), "\n  ") {
 		t.Fatalf("debug vars JSON is not indented: %q", body)
 	}
 	if len(body) == 0 || body[len(body)-1] != '\n' || (len(body) > 1 && body[len(body)-2] == '\n') {
 		t.Fatalf("debug vars body must end with exactly one newline: %q", body)
+	}
+}
+
+func TestDebugPprofSymbolRegistersGetAndPost(t *testing.T) {
+	t.Setenv("DEBUG", "true")
+	srv := testServer()
+	srv.SetConfig(&config.AppConfig{Server: config.ServerConfig{Debug: config.DebugConfig{Pprof: true}}})
+	srv.SetOperatorToken("debug-symbol-token")
+	handler := srv.Handler()
+
+	methods := make(map[string]bool)
+	for _, route := range srv.RegisteredAPIRoutes() {
+		if route.Path == "/debug/pprof/symbol" {
+			methods[route.Method] = true
+		}
+	}
+	if !methods[http.MethodGet] || !methods[http.MethodPost] {
+		t.Fatalf("registered pprof symbol methods = %v, want GET and POST", methods)
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		request := httptest.NewRequest(method, "/debug/pprof/symbol", strings.NewReader("0x0\n"))
+		request.Header.Set("Authorization", "Bearer debug-symbol-token")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Errorf("%s /debug/pprof/symbol status = %d, want %d", method, recorder.Code, http.StatusOK)
+		}
 	}
 }

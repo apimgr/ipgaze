@@ -758,7 +758,7 @@ func mapSQLiteMetadataQuery(query, dialect string) string {
 		case "mysql":
 			return fmt.Sprintf(`SELECT ordinal_position - 1, column_name, data_type, CASE WHEN is_nullable='NO' THEN 1 ELSE 0 END, column_default, CASE WHEN column_key='PRI' THEN 1 ELSE 0 END FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='%s' ORDER BY ordinal_position`, table)
 		case "mssql":
-			return fmt.Sprintf(`SELECT c.column_id - 1, c.name, t.name, CAST(c.is_nullable AS INT), dc.definition, CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END FROM sys.columns c JOIN sys.types t ON c.user_type_id=t.user_type_id LEFT JOIN sys.default_constraints dc ON c.default_object_id=dc.object_id LEFT JOIN (SELECT ic.object_id, ic.column_id FROM sys.indexes i JOIN sys.index_columns ic ON i.object_id=ic.object_id AND i.index_id=ic.index_id WHERE i.is_primary_key=1) pk ON pk.object_id=c.object_id AND pk.column_id=c.column_id WHERE c.object_id=OBJECT_ID(N'dbo.%s') ORDER BY c.column_id`, table)
+			return fmt.Sprintf(`SELECT c.column_id - 1, c.name, t.name, CAST(1 - c.is_nullable AS INT), dc.definition, CASE WHEN pk.column_id IS NULL THEN 0 ELSE 1 END FROM sys.columns c JOIN sys.types t ON c.user_type_id=t.user_type_id LEFT JOIN sys.default_constraints dc ON c.default_object_id=dc.object_id LEFT JOIN (SELECT ic.object_id, ic.column_id FROM sys.indexes i JOIN sys.index_columns ic ON i.object_id=ic.object_id AND i.index_id=ic.index_id WHERE i.is_primary_key=1) pk ON pk.object_id=c.object_id AND pk.column_id=c.column_id WHERE c.object_id=OBJECT_ID(N'dbo.%s') ORDER BY c.column_id`, table)
 		}
 	}
 	if strings.Contains(lower, "from sqlite_master") {

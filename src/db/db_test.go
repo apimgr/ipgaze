@@ -429,6 +429,24 @@ func TestApplyPool_SQLiteStaysSingleWriter(t *testing.T) {
 	}
 }
 
+func TestStoreCloseWithCanceledShutdownContextStillClosesHandles(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "shutdown.db"))
+	if err != nil {
+		t.Fatalf("open SQLite store: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := store.CloseWithContext(ctx); err == nil {
+		t.Fatal("CloseWithContext() returned nil after its deadline was canceled")
+	}
+	if err := store.readDB.PingContext(context.Background()); err == nil {
+		t.Fatal("read handle remained open after shutdown deadline")
+	}
+	if err := store.writeDB.PingContext(context.Background()); err == nil {
+		t.Fatal("write handle remained open after shutdown deadline")
+	}
+}
+
 func TestApplyPool_ZeroValuesUseDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
 	sqlDB, err := OpenSQLite(filepath.Join(tmpDir, "pool.db"))

@@ -52,11 +52,24 @@ jobs:
         run: |
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
           echo "YYMM=$(date +"%y%m")" >> "$GITHUB_ENV"
-          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF" != refs/tags/*-beta ]]; then
-            VERSION="${GITHUB_REF#refs/tags/}"
-            VERSION="${VERSION#[vV]}"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            if [[ "$TAG" == *-beta ]]; then
+              if [[ ! "$TAG" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ ]]; then
+                echo "::error::Invalid beta image tag '$TAG'."
+                exit 1
+              fi
+              VERSION="${TAG#[vV]}"
+              echo "IS_TAG=false" >> "$GITHUB_ENV"
+            else
+              if [[ ! "$TAG" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "::error::Invalid stable image tag '$TAG'."
+                exit 1
+              fi
+              VERSION="${TAG#[vV]}"
+              echo "IS_TAG=true" >> "$GITHUB_ENV"
+            fi
             echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-            echo "IS_TAG=true" >> "$GITHUB_ENV"
           else
             echo "VERSION=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_ENV"
             echo "IS_TAG=false" >> "$GITHUB_ENV"

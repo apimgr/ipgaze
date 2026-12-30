@@ -194,6 +194,13 @@ func isStatOK(path string) bool {
 	return err == nil
 }
 
+func resolvedServiceDirectories(resolved []paths.Directories) paths.Directories {
+	if len(resolved) > 0 {
+		return resolved[0]
+	}
+	return paths.GetDirectories()
+}
+
 // Install installs, enables, and starts the service.
 func (s *Service) Install() error {
 	return s.InstallWithDirectories(paths.GetDirectories())
@@ -210,20 +217,20 @@ func (s *Service) InstallWithDirectories(dirs paths.Directories) error {
 		}
 		return installSystemd(dirs, s.language)
 	case ServiceOpenRC:
-		return installOpenRC(s.language)
+		return installOpenRC(s.language, dirs)
 	case ServiceSysVinit:
 		return installSysVinit(s.language)
 	case ServiceRunit:
-		return installRunit(s.language)
+		return installRunit(s.language, dirs)
 	case ServiceLaunchd:
 		if shouldUseUserLaunchAgent() {
-			return installLaunchAgent(s.language)
+			return installLaunchAgent(s.language, dirs)
 		}
 		return installLaunchd(s.language)
 	case ServiceS6:
-		return installS6(s.language)
+		return installS6(s.language, dirs)
 	case ServiceWindows:
-		return installWindows(s.language)
+		return installWindows(s.language, dirs)
 	case ServiceBSDRC:
 		return installBSDRC(s.language)
 	default:
@@ -240,9 +247,9 @@ func (s *Service) RefreshInstalledDefinition(directories ...paths.Directories) e
 	}
 	switch DetectServiceManager() {
 	case ServiceS6:
-		return refreshS6Definition()
+		return refreshS6Definition(dirs)
 	case ServiceOpenRC:
-		return refreshScriptDefinition(fmt.Sprintf("/etc/init.d/%s", appName), openRCInitScriptContent(GetBinaryPath()))
+		return refreshScriptDefinition(fmt.Sprintf("/etc/init.d/%s", appName), openRCInitScriptContent(GetBinaryPath(), dirs))
 	case ServiceSysVinit:
 		return refreshSysVinitDefinitionAt(sysVInitScriptPath(), GetBinaryPath())
 	case ServiceBSDRC:
@@ -1097,7 +1104,7 @@ func launchAgentDomain() string {
 	return "gui/" + strings.TrimSpace(string(out))
 }
 
-func installLaunchAgent(language string) error {
+func installLaunchAgent(language string, resolved ...paths.Directories) error {
 	plistPath := launchAgentPlistPath()
 	if plistPath == "" {
 		return fmt.Errorf("cannot determine the current user's LaunchAgents directory")
@@ -1107,12 +1114,27 @@ func installLaunchAgent(language string) error {
 		return err
 	}
 	dirs := paths.GetAllDirs(appName)
+	if len(resolved) > 0 {
+		dirs = resolved[0]
+	}
 	for _, dir := range []string{filepath.Dir(plistPath), dirs.Logs} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create user service directory %s: %w", dir, err)
 		}
 	}
-	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	plist := launchAgentPlistContent(binaryPath, dirs)
+	if err := os.WriteFile(plistPath, []byte(plist), 0o600); err != nil {
+		return fmt.Errorf("write user launch agent: %w", err)
+	}
+	if err := startLaunchAgent(); err != nil {
+		return err
+	}
+	fmt.Println(serviceText(language, "cli.service_user_launch_agent_installed", "path", plistPath))
+	return nil
+}
+
+func launchAgentPlistContent(binaryPath string, dirs paths.Directories) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>%s</string>
@@ -1124,14 +1146,6 @@ func installLaunchAgent(language string) error {
 </dict></plist>
 `, xmlEscape(launchdLabel()), xmlEscape(binaryPath),
 		xmlEscape(filepath.Join(dirs.Logs, "stdout.log")), xmlEscape(filepath.Join(dirs.Logs, "stderr.log")))
-	if err := os.WriteFile(plistPath, []byte(plist), 0o600); err != nil {
-		return fmt.Errorf("write user launch agent: %w", err)
-	}
-	if err := startLaunchAgent(); err != nil {
-		return err
-	}
-	fmt.Println(serviceText(language, "cli.service_user_launch_agent_installed", "path", plistPath))
-	return nil
 }
 
 func xmlEscape(value string) string {
@@ -1339,8 +1353,11 @@ func s6LogRunScript(logDir string) string {
 	return "#!/bin/sh\nexec s6-log n10 s1000000 " + shellQuote(logDir) + "\n"
 }
 
-func refreshS6Definition() error {
+func refreshS6Definition(directories ...paths.Directories) error {
 	dirs := paths.GetDirectories()
+	if len(directories) > 0 {
+		dirs = directories[0]
+	}
 	return refreshS6DefinitionAt(s6ServiceDir(), filepath.Join(s6ScanDirectory(), appName), GetBinaryPath(), dirs.Logs, func(scanDir string) error {
 		return exec.Command("s6-svscanctl", "-a", scanDir).Run()
 	})
@@ -1439,11 +1456,12 @@ func writeServiceDefinitionFile(path, content string, mode os.FileMode) (bool, e
 	return changed, nil
 }
 
-func installS6(language string) error {
+func installS6(language string, resolved ...paths.Directories) error {
 	if err := ensureS6Directory(s6ServiceRoot); err != nil {
 		return fmt.Errorf("prepare s6 service root: %w", err)
 	}
-	logDir := paths.GetDirectories().Logs
+	dirs := resolvedServiceDirectories(resolved)
+	logDir := dirs.Logs
 	if err := ensureS6Directory(s6ServiceDir()); err != nil {
 		return fmt.Errorf("prepare s6 service definition: %w", err)
 	}
@@ -1552,8 +1570,12 @@ func installSystemd(dirs paths.Directories, language string) error {
 }
 
 func systemdSystemUnitContent(binaryPath string, directories ...paths.Directories) string {
+	dataDir := filepath.Join("/var/lib", orgName, appName)
 	var additionalPaths []string
 	if len(directories) > 0 {
+		if directories[0].Data != "" {
+			dataDir = directories[0].Data
+		}
 		additionalPaths = systemdAdditionalWritablePaths(directories[0])
 	}
 	var additionalLines string
@@ -1580,7 +1602,7 @@ Restart=on-failure
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
-Environment="HOME=/var/lib/%s/%s"
+Environment=%s
 # /etc remains writable for account creation and configuration updates.
 # Do not tighten this to full or strict; both make /etc read-only.
 ProtectSystem=true
@@ -1602,7 +1624,7 @@ WantedBy=multi-user.target
 	`, appName,
 		commonversion.DocsURL,
 		binaryPath,
-		orgName, appName,
+		systemdEscape("HOME=" + dataDir),
 		orgName, appName,
 		orgName, appName,
 		orgName, appName,
@@ -1678,10 +1700,11 @@ func uninstallSystemd(dirs paths.Directories, language string) error {
 }
 
 // installOpenRC creates and enables an OpenRC service.
-func installOpenRC(language string) error {
+func installOpenRC(language string, resolved ...paths.Directories) error {
+	dirs := resolvedServiceDirectories(resolved)
 	binaryPath := GetBinaryPath()
 	initPath := fmt.Sprintf("/etc/init.d/%s", appName)
-	if _, err := writeServiceDefinitionFile(initPath, openRCInitScriptContent(binaryPath), 0o755); err != nil {
+	if _, err := writeServiceDefinitionFile(initPath, openRCInitScriptContent(binaryPath, dirs), 0o755); err != nil {
 		return fmt.Errorf("failed to write OpenRC init script: %w", err)
 	}
 
@@ -1703,13 +1726,17 @@ func installOpenRC(language string) error {
 	return nil
 }
 
-func openRCInitScriptContent(binaryPath string) string {
+func openRCInitScriptContent(binaryPath string, resolved ...paths.Directories) string {
+	dataDir := filepath.Join("/var/lib", orgName, appName)
+	if len(resolved) > 0 && resolved[0].Data != "" {
+		dataDir = resolved[0].Data
+	}
 	return fmt.Sprintf(`#!/sbin/openrc-run
 name="%s"
 description="%s"
 command="%s"
 command_args=""
-export HOME="/var/lib/%s/%s"
+export HOME=%s
 pidfile="/var/run/%s-%s.pid"
 command_background=true
 output_log="/var/log/%s/%s/server.log"
@@ -1729,7 +1756,7 @@ start_pre() {
 }
 `,
 		appName, appName, binaryPath,
-		orgName, appName,
+		shellQuote(dataDir),
 		orgName, appName,
 		orgName, appName,
 		orgName, appName,
@@ -1813,9 +1840,10 @@ func uninstallSysVinit(dirs paths.Directories, language string) error {
 }
 
 // installRunit creates a runit service directory.
-func installRunit(language string) error {
+func installRunit(language string, resolved ...paths.Directories) error {
 	svDir := fmt.Sprintf("/etc/sv/%s", appName)
 	binaryPath := GetBinaryPath()
+	dirs := resolvedServiceDirectories(resolved)
 
 	if err := os.MkdirAll(svDir, 0755); err != nil {
 		return fmt.Errorf("failed to create service directory: %w", err)
@@ -1829,7 +1857,7 @@ func installRunit(language string) error {
 	if err := os.MkdirAll(logDir, 0755); err != nil {
 		return fmt.Errorf("failed to create log directory: %w", err)
 	}
-	if _, err := writeServiceDefinitionFile(filepath.Join(logDir, "run"), runitLogRunScript(paths.GetDirectories().Logs), 0o755); err != nil {
+	if _, err := writeServiceDefinitionFile(filepath.Join(logDir, "run"), runitLogRunScript(dirs.Logs), 0o755); err != nil {
 		return fmt.Errorf("failed to write log run script: %w", err)
 	}
 
@@ -1975,8 +2003,9 @@ func uninstallLaunchd(dirs paths.Directories, language string) error {
 }
 
 // installWindows creates and starts a Windows service.
-func installWindows(language string) error {
+func installWindows(language string, resolved ...paths.Directories) error {
 	binaryPath := GetBinaryPath()
+	dirs := resolvedServiceDirectories(resolved)
 
 	binDir := filepath.Dir(binaryPath)
 	if err := os.MkdirAll(binDir, 0755); err != nil {
@@ -2001,7 +2030,7 @@ func installWindows(language string) error {
 		_ = exec.Command("sc.exe", "delete", appName).Run()
 		return fmt.Errorf("grant Windows service restart rights: %w", err)
 	}
-	if err := prepareServiceDirectories(paths.GetDirectories(), binDir); err != nil {
+	if err := prepareServiceDirectories(dirs, binDir); err != nil {
 		_ = exec.Command("sc.exe", "delete", appName).Run()
 		return fmt.Errorf("prepare Windows service directories: %w", err)
 	}

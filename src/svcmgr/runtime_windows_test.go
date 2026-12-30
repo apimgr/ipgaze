@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/paths"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -34,6 +36,27 @@ func TestWindowsDaemonizeWarnsWithInstallCommand(t *testing.T) {
 	}
 	if !strings.Contains(string(output), "--service --install") || !strings.Contains(string(output), "it also enables and starts it") {
 		t.Fatalf("Daemonize() warning = %q, want the documented service-install command", output)
+	}
+}
+
+func TestWindowsServiceDirectoriesUseResolvedPaths(t *testing.T) {
+	dirs := paths.Directories{
+		Config:   `C:\Custom\Config`,
+		Data:     `D:\Custom\Data`,
+		Logs:     `E:\Custom\Logs`,
+		Cache:    `F:\Custom\Cache`,
+		SSL:      `C:\Custom\Config\ssl`,
+		Security: `C:\Custom\Config\security`,
+		DB:       `G:\Custom\Database`,
+		Backup:   `H:\Custom\Backups`,
+		PID:      `D:\Custom\Run\ipgaze.pid`,
+	}
+	want := []string{
+		dirs.Config, dirs.Data, dirs.Logs, dirs.Cache,
+		dirs.SSL, dirs.Security, dirs.DB, dirs.Backup, `D:\Custom\Run`,
+	}
+	if got := windowsServiceDirectories(dirs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("windowsServiceDirectories() = %#v, want %#v", got, want)
 	}
 }
 

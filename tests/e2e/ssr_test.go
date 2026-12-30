@@ -885,8 +885,8 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 		t.Fatalf("GET /api/swagger returned %d, want 200", status)
 	}
 	var doc struct {
-		OpenAPI string                    `json:"openapi"`
-		Paths   map[string]map[string]any `json:"paths"`
+		OpenAPI    string                    `json:"openapi"`
+		Paths      map[string]map[string]any `json:"paths"`
 		Components struct {
 			Schemas map[string]any `json:"schemas"`
 		} `json:"components"`
@@ -938,20 +938,20 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 	}
 	pathParameter := regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
 	skipReasons := map[string]string{
-		"apiMcp":                   "Bearer route is covered by the MCP authentication lifecycle test",
-		"mcpRootAlias":             "Bearer route is covered by the MCP authentication lifecycle test",
-		"v1Mcp":                    "Bearer route is covered by the MCP authentication lifecycle test",
-		"v1AuthCheck":              "Bearer route is covered by the owner-token authentication lifecycle test",
-		"v1TokensList":             "requires an owner bearer token; covered by owner-token lifecycle tests",
-		"v1TokensLinkedCreate":     "requires an owner bearer token; covered by owner-token lifecycle tests",
-		"v1TokensPrimaryRevoke":    "requires seeded owner-token state; covered by owner-token lifecycle tests",
-		"v1TokensPrimaryReveal":    "requires seeded owner-token state; covered by owner-token lifecycle tests",
-		"v1TokensPrimaryRotate":    "requires seeded owner-token state; covered by owner-token lifecycle tests",
-		"v1TokensLinkedRevoke":     "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
-		"v1TokensLinkedUpdate":     "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
-		"v1TokensLinkedReveal":     "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
-		"v1TokensLinkedRotate":     "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
-		"v1TokensIssue":            "creates durable primary-token state; covered by owner-token lifecycle tests",
+		"apiMcp":                "Bearer route is covered by the MCP authentication lifecycle test",
+		"mcpRootAlias":          "Bearer route is covered by the MCP authentication lifecycle test",
+		"v1Mcp":                 "Bearer route is covered by the MCP authentication lifecycle test",
+		"v1AuthCheck":           "Bearer route is covered by the owner-token authentication lifecycle test",
+		"v1TokensList":          "requires an owner bearer token; covered by owner-token lifecycle tests",
+		"v1TokensLinkedCreate":  "requires an owner bearer token; covered by owner-token lifecycle tests",
+		"v1TokensPrimaryRevoke": "requires seeded owner-token state; covered by owner-token lifecycle tests",
+		"v1TokensPrimaryReveal": "requires seeded owner-token state; covered by owner-token lifecycle tests",
+		"v1TokensPrimaryRotate": "requires seeded owner-token state; covered by owner-token lifecycle tests",
+		"v1TokensLinkedRevoke":  "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
+		"v1TokensLinkedUpdate":  "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
+		"v1TokensLinkedReveal":  "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
+		"v1TokensLinkedRotate":  "requires a seeded linked-token ID; covered by owner-token lifecycle tests",
+		"v1TokensIssue":         "creates durable primary-token state; covered by owner-token lifecycle tests",
 	}
 	for _, documentedPath := range documented {
 		path := pathParameter.ReplaceAllStringFunc(documentedPath, func(parameter string) string {
@@ -1229,9 +1229,9 @@ func submitContactAPIRequest(t *testing.T) *http.Response {
 		Data struct {
 			FormToken string `json:"form_token"`
 			Captcha   struct {
-				Provider string `json:"provider"`
+				Provider  string `json:"provider"`
 				CaptchaID string `json:"captcha_id"`
-				Question string `json:"question"`
+				Question  string `json:"question"`
 			} `json:"captcha"`
 		} `json:"data"`
 	}
@@ -1249,14 +1249,14 @@ func submitContactAPIRequest(t *testing.T) *http.Response {
 	}
 	time.Sleep(5 * time.Second)
 	payload, err := json.Marshal(map[string]any{
-		"form_token": response.Data.FormToken,
-		"step": "submit",
-		"name": "E2E Contact",
-		"email": "contact@example.test",
-		"subject": "API route contract",
-		"message": "Valid deterministic contact fixture.",
-		"type": "abuse",
-		"captcha_id": response.Data.Captcha.CaptchaID,
+		"form_token":     response.Data.FormToken,
+		"step":           "submit",
+		"name":           "E2E Contact",
+		"email":          "contact@example.test",
+		"subject":        "API route contract",
+		"message":        "Valid deterministic contact fixture.",
+		"type":           "abuse",
+		"captcha_id":     response.Data.Captcha.CaptchaID,
 		"captcha_answer": answer,
 	})
 	if err != nil {
@@ -1429,7 +1429,7 @@ func TestOpenAPIBodyFixtureFailsWithoutSchemaMapping(t *testing.T) {
 func TestOpenAPIBodyFixtureUsesDocumentedMediaType(t *testing.T) {
 	content := map[string]any{
 		"application/x-www-form-urlencoded": map[string]any{},
-		"application/json":                 map[string]any{},
+		"application/json":                  map[string]any{},
 	}
 	if got := openAPIMediaTypes(content); len(got) != 2 || got[0] != "application/json" {
 		t.Fatalf("preferred request media types = %v, want JSON first", got)
@@ -1661,7 +1661,7 @@ func crawlableTarget(raw string) (string, bool) {
 	if raw == "" {
 		return "", false
 	}
-	for _, skip := range []string{"/static/", "/cli/binaries/", "/locales/", "/branding/", "/sw.js", "/manifest.json"} {
+	for _, skip := range []string{"/static/", "/cli/binaries/", "/branding/", "/sw.js", "/manifest.json"} {
 		if strings.HasPrefix(raw, skip) {
 			return "", false
 		}

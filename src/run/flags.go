@@ -75,7 +75,7 @@ func RegisterFlags(flags *flag.FlagSet) {
 	colorMode = flags.String("color", "auto", "Color output: auto, on, off (any truthy/falsey value)")
 	langFlag = flags.String("lang", "", "Language for output (default: auto-detect from LANG env)")
 	serviceCmd = flags.String("service", "", "Service commands: start, stop, restart, reload, --install, --uninstall, --disable, --help")
-	maintenanceCmd = flags.String("maintenance", "", "Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, email, tor")
+	maintenanceCmd = flags.String("maintenance", "", "Maintenance commands: backup, restore, update, mode, setup, pgp, secret, security, token, data, compliance, scheduler, config, email, tor")
 	includeSSLFlag = new(bool)
 	includeDataFlag = new(bool)
 	shellCmd = flags.String("shell", "", "Shell integration: completions, init, --help")

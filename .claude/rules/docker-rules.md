@@ -44,7 +44,7 @@
 - Container detection and application initialization belong to the binary; entrypoint only sets defaults/flags, starts optional helpers, then execs.
 - The Docker health check is `{binary} --status`; image contract verification additionally checks Tor healthy when network access is available.
 
-<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
+<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
 
 ---
 For complete details, see AI.md PART 26

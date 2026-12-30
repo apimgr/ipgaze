@@ -72,6 +72,7 @@ import (
 	"github.com/apimgr/ipgaze/src/tor"
 	"github.com/apimgr/ipgaze/src/trivy"
 	"github.com/apimgr/ipgaze/src/updater"
+	"gopkg.in/yaml.v3"
 	_ "modernc.org/sqlite"
 )
 
@@ -145,7 +146,7 @@ func configuredBlocklistIDs(cfg *config.AppConfig) []string {
 	return ids
 }
 
-func cleanupSecurityData(ctx context.Context, conn *db.Store, configDir string, retentionDays int, now time.Time) error {
+func cleanupSecurityData(ctx context.Context, conn *db.Store, configDir string, retentionDays int, cfg *config.AppConfig, now time.Time) error {
 	if retentionDays <= 0 {
 		retentionDays = 365
 	}
@@ -154,6 +155,11 @@ func cleanupSecurityData(ctx context.Context, conn *db.Store, configDir string, 
 		cutoff := now.UTC().Add(-time.Duration(retentionDays) * 24 * time.Hour)
 		if err := deleteExpiredSecurityReports(ctx, conn, cutoff); err != nil {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("delete expired security reports: %w", err))
+		}
+		if days, keepForever := auditMirrorRetentionDays(cfg); !keepForever {
+			if err := deleteExpiredAuditMirrorRows(ctx, conn, now, days); err != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("delete expired audit mirror rows: %w", err))
+			}
 		}
 	}
 	if err := pgp.PruneArchivedKeypairs(configDir, now); err != nil {
@@ -170,6 +176,51 @@ func cleanupSecurityData(ctx context.Context, conn *db.Store, configDir string, 
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("inspect retired PGP key: %w", err))
 	}
 	return cleanupErr
+}
+
+func auditMirrorRetentionDays(cfg *config.AppConfig) (int, bool) {
+	keep := ""
+	minimumMonths := 0
+	if cfg != nil {
+		keep = strings.TrimSpace(cfg.Server.Logging.Audit.Keep)
+		if keep == "" {
+			keep = cfg.Server.Logging.Defaults.Keep
+		}
+		minimumMonths = cfg.Compliance.MinimumAuditRetentionMonths()
+	}
+	keep = strings.ToLower(strings.TrimSpace(keep))
+	if keep == "forever" || keep == "always" {
+		return 0, true
+	}
+
+	days := 90
+	if len(keep) > 1 {
+		amount, err := strconv.Atoi(keep[:len(keep)-1])
+		if err == nil && amount > 0 {
+			switch keep[len(keep)-1] {
+			case 'd':
+				days = amount
+			case 'w':
+				days = amount * 7
+			case 'm':
+				days = amount * 30
+			}
+		}
+	}
+	minimumDays := minimumMonths * 30
+	if days < minimumDays {
+		days = minimumDays
+	}
+	return days, false
+}
+
+func deleteExpiredAuditMirrorRows(ctx context.Context, conn *db.Store, now time.Time, retentionDays int) error {
+	if conn == nil || retentionDays <= 0 {
+		return nil
+	}
+	cutoff := now.UTC().Add(-time.Duration(retentionDays) * 24 * time.Hour).Unix()
+	_, err := conn.ExecContext(ctx, `DELETE FROM audit_log WHERE timestamp < ?`, cutoff)
+	return err
 }
 
 func deleteExpiredSecurityReports(ctx context.Context, conn *db.Store, cutoff time.Time) error {
@@ -470,22 +521,30 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 
 	// Handle -h/--help
 	if *showHelp || *showHelpShort {
-		printHelp(binaryName, lang)
+		if err := printHelp(binaryName, lang); err != nil {
+			writeStdoutFailure(os.Stderr, err)
+			os.Exit(exIoErr)
+		}
 		return nil
 	}
 
 	// Handle -v/--version with the stable first-line format required by AI.md PART 13.
 	if *showVersion || *showVersionShort {
-		fmt.Printf("%s\n", versionHeader(binaryName, Version, CommitID))
-		for _, line := range versionInfoLines(lang, BuildDate, runtime.Version(), runtime.GOOS, runtime.GOARCH) {
-			fmt.Println(line)
+		if err := printVersion(binaryName, lang); err != nil {
+			writeStdoutFailure(os.Stderr, err)
+			os.Exit(exIoErr)
 		}
 		return nil
 	}
 
 	// Handle --shell command
 	if *shellCmd != "" {
-		return handleShellCommand(*shellCmd, binaryName, lang)
+		err := handleShellCommand(*shellCmd, binaryName, lang)
+		if ExitCode(err, 0) == exIoErr {
+			writeStdoutFailure(os.Stderr, err)
+			os.Exit(exIoErr)
+		}
+		return err
 	}
 
 	// Handle --debug flag: propagate to env so s.config.IsDebug() works everywhere.
@@ -1790,7 +1849,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				if currentCfg == nil {
 					currentCfg = cfg
 				}
-				return cleanupSecurityData(ctx, activeServerDB.Load(), configDir, currentCfg.Security.Reports.RetentionDays, time.Now())
+				return cleanupSecurityData(ctx, activeServerDB.Load(), configDir, currentCfg.Security.Reports.RetentionDays, currentCfg, time.Now())
 			},
 		}); err != nil {
 			log.Printf("Warning: Failed to add security_cleanup task: %v", err)
@@ -3813,9 +3872,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 			stopConfigWatch()
 			trustCancel()
 			var cleanupErr error
-			if statsErr := srv.StopRequestStats(ctx); statsErr != nil {
-				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("flush request statistics: %w", statsErr))
-			}
 			if stopErr := torMgr.Stop(); stopErr != nil {
 				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("stop Tor: %w", stopErr))
 			}
@@ -3823,17 +3879,28 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("stop I2P: %w", stopErr))
 			}
 			sched.Stop()
-			srv.StopRateLimiter()
+			databaseShutdownCtx, cancelDatabaseShutdown := context.WithTimeout(ctx, 5*time.Second)
+			if stopErr := srv.StopRateLimiterWithContext(databaseShutdownCtx); stopErr != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("flush rate-limit counters: %w", stopErr))
+			}
+			if statsErr := srv.StopRequestStats(databaseShutdownCtx); statsErr != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("flush request statistics: %w", statsErr))
+			}
+			if active := activeServerDB.Load(); active != nil {
+				if closeErr := active.CloseWithContext(databaseShutdownCtx); closeErr != nil {
+					cleanupErr = errors.Join(cleanupErr, fmt.Errorf("close server database: %w", closeErr))
+				}
+				activeServerDB.CompareAndSwap(active, nil)
+			}
+			cancelDatabaseShutdown()
 			close(metricsStop)
-			removePIDFile(pidFile)
 			log.Println("Graceful shutdown complete")
 			if logMgr != nil {
 				logMgr.WriteServer("info", "graceful shutdown complete")
+				logMgr.Close()
 			}
+			removePIDFile(pidFile)
 			if updateRestartRequested.Load() {
-				if logMgr != nil {
-					logMgr.Close()
-				}
 				return &ExitCodeError{Code: exTempFail}
 			}
 			return cleanupErr
@@ -3996,10 +4063,35 @@ func parseDurationOrDefault(s string, fallback time.Duration) time.Duration {
 	return d
 }
 
-func printHelp(binaryName, lang string) {
+func printHelp(binaryName, lang string) error {
 	locales := i18n.DefaultLocales()
-	fmt.Println(i18n.TranslateFormat(lang, "cli.main_help", "binary", binaryName, "version", Version, "locales", strings.Join(locales, ", ")))
-	printExitCodeHelp(lang, commandExitCodeHelp("binary"))
+	if err := writeStandardOutput("%s\n", i18n.TranslateFormat(lang, "cli.main_help", "binary", binaryName, "version", Version, "locales", strings.Join(locales, ", "))); err != nil {
+		return err
+	}
+	return printExitCodeHelp(lang, commandExitCodeHelp("binary"))
+}
+
+func printVersion(binaryName, lang string) error {
+	if err := writeStandardOutput("%s\n", versionHeader(binaryName, Version, CommitID)); err != nil {
+		return err
+	}
+	for _, line := range versionInfoLines(lang, BuildDate, runtime.Version(), runtime.GOOS, runtime.GOARCH) {
+		if err := writeStandardOutput("%s\n", line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeStandardOutput(format string, values ...any) error {
+	output := standardOutput()
+	_, err := fmt.Fprintf(output, format, values...)
+	return err
+}
+
+func writeStdoutFailure(stderr io.Writer, err error) error {
+	_, writeErr := fmt.Fprintf(stderr, "Error: cannot write to standard output: %v\n", err)
+	return writeErr
 }
 
 // applyModeString parses a mode string (from the MODE env var or the --mode
@@ -4077,11 +4169,25 @@ func handleShellCommand(cmd, binaryName, lang string) error {
 
 	switch cmd {
 	case "completions":
-		return printShellCompletions(binaryName, shell, lang)
+		if err := printShellCompletions(binaryName, shell, lang); err != nil {
+			if ExitCode(err, 0) == exUsage {
+				return err
+			}
+			return &ExitCodeError{Code: exIoErr, Err: err}
+		}
+		return nil
 	case "init":
-		return printShellInit(binaryName, shell, lang)
+		if err := printShellInit(binaryName, shell, lang); err != nil {
+			if ExitCode(err, 0) == exUsage {
+				return err
+			}
+			return &ExitCodeError{Code: exIoErr, Err: err}
+		}
+		return nil
 	case "--help", "-h", "help":
-		fmt.Println(i18n.TranslateFormat(lang, "cli.shell_help", "binary", binaryName))
+		if err := writeStandardOutput("%s\n", i18n.TranslateFormat(lang, "cli.shell_help", "binary", binaryName)); err != nil {
+			return &ExitCodeError{Code: exIoErr, Err: err}
+		}
 		return nil
 	default:
 		return &ExitCodeError{Code: exUsage, Err: errors.New(i18n.TranslateFormat(lang, "cli.shell_unknown", "shell", cmd))}
@@ -4091,7 +4197,7 @@ func handleShellCommand(cmd, binaryName, lang string) error {
 func printShellCompletions(binaryName, shell, lang string) error {
 	switch shell {
 	case "bash":
-		fmt.Printf(`_%s_completions() {
+		if err := writeStandardOutput(`_%s_completions() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local opts="-h -v --help --version --status --config --data --cache --log --backup --pid --port --address --baseurl --mode --service --maintenance --update --shell --debug --color --lang --daemon"
     local index
@@ -4122,9 +4228,11 @@ func printShellCompletions(binaryName, shell, lang string) error {
     COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
 }
 complete -F _%s_completions %s
-`, binaryName, binaryName, binaryName)
+`, binaryName, binaryName, binaryName); err != nil {
+			return err
+		}
 	case "zsh":
-		fmt.Printf(`#compdef %s
+		if err := writeStandardOutput(`#compdef %s
 _arguments \
     '-h' \
     '--help' \
@@ -4140,7 +4248,7 @@ _arguments \
     '--daemon' \
     '--color:(auto on off)' \
 		    '--service:(start stop restart reload --install --uninstall --disable --help)' \
-		    '--maintenance:(backup restore update mode setup pgp secret security token data compliance scheduler email tor --help)' \
+		    '--maintenance:(backup restore update mode setup pgp secret security token data compliance scheduler config email tor --help)' \
     '--update:(check yes branch --help)' \
     '--shell:(completions init --help)' \
     '--cache:directory:_files -/' \
@@ -4172,9 +4280,11 @@ for ((i=1; i<CURRENT; i++)); do
         fi
         break
 done
-`, binaryName)
+`, binaryName); err != nil {
+			return err
+		}
 	case "fish":
-		fmt.Print(strings.ReplaceAll(`complete -c %s -l help
+		if err := writeStandardOutput("%s", strings.ReplaceAll(`complete -c %s -l help
 complete -c %s -l version
 complete -c %s -l status
 complete -c %s -l config -ra '(__fish_complete_directories)'
@@ -4192,7 +4302,7 @@ complete -c %s -l daemon
 complete -c %s -l color -xa 'auto on off'
 complete -c %s -l lang -r
 complete -c %s -l service -xa 'start stop restart reload --install --uninstall --disable --help'
-complete -c %s -l maintenance -xa 'backup restore update mode setup pgp secret security token data compliance scheduler email tor --help'
+complete -c %s -l maintenance -xa 'backup restore update mode setup pgp secret security token data compliance scheduler config email tor --help'
 complete -c %s -l update -xa 'check yes branch --help'
 complete -c %s -l shell -xa 'completions init --help'
 function __ipgaze_maintenance_backup_creation
@@ -4233,11 +4343,13 @@ function __ipgaze_maintenance_backup_creation
 end
 complete -c %s -n '__ipgaze_maintenance_backup_creation' -l include-ssl
 complete -c %s -n '__ipgaze_maintenance_backup_creation' -l include-data
-`, "%s", binaryName))
+`, "%s", binaryName)); err != nil {
+			return err
+		}
 	case "sh", "dash", "ksh":
 		return &ExitCodeError{Code: 2, Err: errors.New(i18n.TranslateFormat(lang, "cli.error_no_completion_shell", "shell", shell))}
 	case "powershell", "pwsh":
-		fmt.Printf(`Register-ArgumentCompleter -Native -CommandName %s -ScriptBlock {
+		if err := writeStandardOutput(`Register-ArgumentCompleter -Native -CommandName %s -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
     $options = @('-h','--help','-v','--version','--status','--config','--data','--cache','--log','--backup','--pid','--port','--address','--baseurl','--mode','--service','--maintenance','--update','--shell','--debug','--color','--lang','--daemon')
     $elements = @($commandAst.CommandElements | ForEach-Object { $_.ToString() })
@@ -4263,7 +4375,9 @@ complete -c %s -n '__ipgaze_maintenance_backup_creation' -l include-data
         Where-Object { $_ -like "$wordToComplete*" } |
         ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }
 }
-`, binaryName)
+`, binaryName); err != nil {
+			return err
+		}
 	default:
 		return &ExitCodeError{Code: exUsage, Err: errors.New(i18n.TranslateFormat(lang, "cli.shell_unknown", "shell", shell))}
 	}
@@ -4273,23 +4387,18 @@ complete -c %s -n '__ipgaze_maintenance_backup_creation' -l include-data
 func printShellInit(binaryName, shell, lang string) error {
 	switch shell {
 	case "bash":
-		fmt.Printf(`source <(%s --shell completions bash)
-`, binaryName)
+		return writeStandardOutput("source <(%s --shell completions bash)\n", binaryName)
 	case "zsh":
-		fmt.Printf(`eval "$(%s --shell completions zsh)"
-`, binaryName)
+		return writeStandardOutput("eval \"$(%s --shell completions zsh)\"\n", binaryName)
 	case "fish":
-		fmt.Printf(`%s --shell completions fish | source
-`, binaryName)
+		return writeStandardOutput("%s --shell completions fish | source\n", binaryName)
 	case "sh", "dash", "ksh":
-		fmt.Printf("# %s\n", i18n.TranslateFormat(lang, "cli.shell_init_no_completion", "shell", shell))
+		return writeStandardOutput("# %s\n", i18n.TranslateFormat(lang, "cli.shell_init_no_completion", "shell", shell))
 	case "powershell", "pwsh":
-		fmt.Printf(`Invoke-Expression (& %s --shell completions %s)
-`, binaryName, shell)
+		return writeStandardOutput("Invoke-Expression (& %s --shell completions %s)\n", binaryName, shell)
 	default:
 		return &ExitCodeError{Code: exUsage, Err: errors.New(i18n.TranslateFormat(lang, "cli.shell_unknown", "shell", shell))}
 	}
-	return nil
 }
 
 func fetchHealthReport(port, lang string) (model.HealthResponse, []byte, error) {
@@ -6337,7 +6446,10 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 
 	switch cmd {
 	case "--help", "-h", "help":
-		fmt.Println(i18n.TranslateFormat(lang, "cli.maintenance_help", "binary", projectName))
+		if err := writeMaintenanceHelp(lang, projectName); err != nil {
+			writeStdoutFailure(os.Stderr, err)
+			os.Exit(exIoErr)
+		}
 		return
 	case "backup":
 		if len(args) > 0 && args[0] == "test" {
@@ -6468,6 +6580,15 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 		maintenanceCompliance(args, cfg, logsDir, conn)
 	case "scheduler":
 		handleSchedulerMaintenance(args, configDir, logsDir, pidFile, cfg, portFlag, lang)
+	case "config":
+		if len(args) != 1 || args[0] != "show" {
+			fmt.Fprintln(os.Stderr, "Usage: --maintenance config show")
+			os.Exit(exUsage)
+		}
+		if err := writeMaintenanceConfig(args, cfg, dirs, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: cannot write to standard output: %v\n", err)
+			os.Exit(exIoErr)
+		}
 	case "email":
 		handleEmailMaintenance(args, configDir, logsDir, cfg, lang)
 	case "tor":
@@ -6484,6 +6605,178 @@ func handleMaintenanceCommand(cmd, configDir, dataDir, logsDir, configPath strin
 		)
 		os.Exit(exUsage)
 	}
+}
+
+func writeMaintenanceHelp(lang, binaryName string) error {
+	return writeStandardOutput("%s\n", i18n.TranslateFormat(lang, "cli.maintenance_help", "binary", binaryName))
+}
+
+func writeMaintenanceConfig(args []string, cfg *config.AppConfig, dirs paths.Directories, output io.Writer) error {
+	if len(args) != 1 || args[0] != "show" {
+		return fmt.Errorf("usage: --maintenance config show")
+	}
+	if cfg == nil {
+		return errors.New("configuration is unavailable")
+	}
+	data, err := yaml.Marshal(cfg.Sanitized())
+	if err != nil {
+		return fmt.Errorf("marshal sanitized configuration: %w", err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("parse sanitized configuration: %w", err)
+	}
+	if len(document.Content) == 0 {
+		return errors.New("sanitized configuration is empty")
+	}
+	maskConfigShowSentinels(document.Content[0], "")
+	annotateConfigSources(document.Content[0], "", cfg)
+	appendRuntimeEnvironment(document.Content[0], dirs)
+	encoder := yaml.NewEncoder(output)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(&document); err != nil {
+		return err
+	}
+	return encoder.Close()
+}
+
+func maskConfigShowSentinels(node *yaml.Node, prefix string) {
+	if node.Kind != yaml.MappingNode {
+		return
+	}
+	secretPaths := map[string]struct{}{
+		"server.token":                          {},
+		"server.metrics.auth.tokens.prometheus": {}, "server.metrics.auth.tokens.grafana": {}, "server.metrics.auth.tokens.loki": {},
+		"db.token": {}, "db.password": {}, "db.url": {}, "cache.password": {}, "cache.url": {},
+		"security.encryption_key": {}, "security.previous_encryption_key": {},
+		"backup.encryption.password": {}, "server.pages.contact.captcha_secret_key": {},
+		"server.ssl.letsencrypt.dns_credentials.credentials_encrypted": {},
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key := node.Content[index]
+		value := node.Content[index+1]
+		path := key.Value
+		if prefix != "" {
+			path = prefix + "." + path
+		}
+		if _, secret := secretPaths[path]; secret && value.Kind == yaml.ScalarNode && value.Tag == "!!str" {
+			value.Value = strings.ReplaceAll(value.Value, "xxxxx", "********")
+		}
+		maskConfigShowSentinels(value, path)
+	}
+}
+
+func annotateConfigSources(node *yaml.Node, prefix string, cfg *config.AppConfig) {
+	if node.Kind != yaml.MappingNode {
+		return
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key := node.Content[index]
+		value := node.Content[index+1]
+		path := key.Value
+		if prefix != "" {
+			path = prefix + "." + path
+		}
+		layer, source := configLayerForKey(cfg, path)
+		if source != "" {
+			key.HeadComment = fmt.Sprintf("source: %s (%s)", layer, source)
+		} else {
+			key.HeadComment = "source: " + layer
+		}
+		annotateConfigSources(value, path, cfg)
+	}
+}
+
+func outputPreferenceEnvironment(path string) string {
+	switch path {
+	case "output.color":
+		return "IPGAZE_OUTPUT_COLOR"
+	case "output.emoji":
+		return "IPGAZE_OUTPUT_EMOJI"
+	default:
+		return ""
+	}
+}
+
+func configLayerForKey(cfg *config.AppConfig, path string) (string, string) {
+	flags := map[string]string{
+		"data.dir": "data", "log.dir": "log", "cache.dir": "cache", "backup.dir": "backup",
+		"server.port": "port", "server.address": "address", "server.mode": "mode",
+		"server.i2p.enabled": "i2p", "server.baseurl": "baseurl", "server.daemonize": "daemon",
+		"output.color": "color",
+	}
+	if name := flags[path]; name != "" && commandFlagWasSet(name) {
+		return "flag", name
+	}
+	if variable := configEnvironmentSource(path); variable != "" && strings.TrimSpace(os.Getenv(variable)) != "" {
+		return "environment", variable
+	}
+	if cfg == nil {
+		return "default", ""
+	}
+	layer, source := cfg.ConfigSource(path)
+	if layer == "override" {
+		return "flag", flags[path]
+	}
+	return layer, source
+}
+
+func commandFlagWasSet(name string) bool {
+	if flag.CommandLine == nil {
+		return false
+	}
+	found := false
+	flag.CommandLine.Visit(func(item *flag.Flag) {
+		if item.Name == name {
+			found = true
+		}
+	})
+	return found
+}
+
+func configEnvironmentSource(path string) string {
+	if variable := outputPreferenceEnvironment(path); variable != "" {
+		return variable
+	}
+	environment := map[string]string{
+		"data.dir": "DATA_DIR", "log.dir": "LOG_DIR", "cache.dir": "CACHE_DIR",
+		"backup.dir": "BACKUP_DIR", "server.port": "PORT", "server.address": "LISTEN",
+		"server.mode": "MODE",
+	}
+	return environment[path]
+}
+
+func appendRuntimeEnvironment(root *yaml.Node, dirs paths.Directories) {
+	values := map[string]string{}
+	for _, name := range []string{"NO_COLOR", "TERM", "DOMAIN", "HOSTNAME", "TZ"} {
+		if value, exists := os.LookupEnv(name); exists && value != "" {
+			values[name] = value
+		}
+	}
+	if value, exists := os.LookupEnv("CONFIG_DIR"); exists && value != "" && !commandFlagWasSet("config") {
+		values["CONFIG_DIR"] = dirs.Config
+	}
+	if value, exists := os.LookupEnv("DATABASE_DIR"); exists && value != "" && dirs.DB != "" {
+		values["DATABASE_DIR"] = dirs.DB
+	}
+	if len(values) == 0 {
+		return
+	}
+	group := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name, HeadComment: "source: environment"}
+		value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: values[name]}
+		group.Content = append(group.Content, key, value)
+	}
+	root.Content = append(root.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "environment", HeadComment: "Environment values without configuration keys"},
+		group,
+	)
 }
 
 type emailTestOptions struct {
@@ -8440,6 +8733,14 @@ func readBackupManifest(archiveBytes []byte) (map[string]interface{}, error) {
 	return nil, errors.New("manifest.json is missing")
 }
 
+func restoreBackupType(manifest map[string]interface{}) string {
+	backupType, _ := manifest["type"].(string)
+	if backupType == "" {
+		return "full"
+	}
+	return backupType
+}
+
 func backupManifestSourceDriver(manifest map[string]interface{}) string {
 	if value, exists := manifest["source_driver"]; exists {
 		driver, ok := value.(string)
@@ -8820,11 +9121,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 		log.Printf("Restore: manifest secret check failed: %v", err)
 		os.Exit(exIoErr)
 	}
-	backupType, _ := manifest["type"].(string)
-	if backupType == "" {
-		// Archives predating the incremental contract are full backups.
-		backupType = "full"
-	}
+	backupType := restoreBackupType(manifest)
 	if backupType != "full" && backupType != "incremental" {
 		log.Printf("Restore: unsupported backup type %q", backupType)
 		os.Exit(exIoErr)
@@ -8877,7 +9174,7 @@ func maintenanceRestore(backupFile, configDir, dataDir, dbDir string, cfg *confi
 			sourceDriver = backupManifestSourceDriver(baseManifest)
 		}
 	}
-	if backupType == "incremental" || manifest["type"] == "full" {
+	if backupType == "full" || backupType == "incremental" {
 		layout := backupArchiveLayout{configDir: configDir, dataDir: dataDir, dbDir: dbDir, cacheDir: cfg.Cache.Dir, cacheDBPath: configuredCacheDBPath(cfg, dbDir), sourceDriver: cfg.Database.NormalizedDriver(), includeSSL: true, includeData: true}
 		if verifyErr := verifyBackupWithLimits(backupFile, backupPassword, layout, restoreLimits); verifyErr != nil {
 			log.Printf("Restore: backup verification failed: %v", verifyErr)
@@ -11067,8 +11364,10 @@ func handleUpdateCommand(cmd string, cfg *config.AppConfig, dataDir, configDir, 
 
 	switch cmd {
 	case "--help", "-h", "help":
-		printUpdateCommandHelp(activeOutputLanguage)
-		printExitCodeHelp(activeOutputLanguage, commandExitCodeHelp("update"))
+		if err := writeUpdateHelp(activeOutputLanguage); err != nil {
+			writeStdoutFailure(os.Stderr, err)
+			os.Exit(exIoErr)
+		}
 	case "check":
 		release, err := updater.CheckForUpdate(ctx, Version, branch, buildEpoch())
 		if err != nil {

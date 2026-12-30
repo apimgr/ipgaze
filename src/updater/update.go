@@ -555,7 +555,7 @@ func closeFileWithContext(file *os.File, operation string) error {
 
 // StageUpdate downloads a verified release into dataDir/update for the root
 // startup phase to install. The running executable is never modified here.
-func StageUpdate(ctx context.Context, release *Release, dataDir string, cacheDirs ...string) (string, error) {
+func StageUpdate(ctx context.Context, release *Release, dataDir string, cacheDirs ...string) (stagedVersion string, retErr error) {
 	currentPath, err := executablePath()
 	if err != nil {
 		return "", err
@@ -589,7 +589,11 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string, cacheDir
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
+	defer func() {
+		if err := os.RemoveAll(tmpDir); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("remove temporary staged update directory: %w", err))
+		}
+	}()
 	tmpBinary := updateCacheTempPath(tmpDir, "new")
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {

@@ -14,7 +14,6 @@ project_name:      ipgaze
 project_org:       apimgr
 internal_org:      apimgr
 internal_name:     ipgaze
-owner_token:       ipgaze_owner_token_qzmtkvha
 resource_label_plural: items
 app_name:          IPGaze
 official_site:     https://ifcfg.us
@@ -161,7 +160,7 @@ The product has no user accounts, passwords, or login sessions. Public lookup en
 - Specific IP lookups do not contact the submitted address or trigger outbound connections.
 
 **Intentional non-defenses (documented):**
-- GeoIP data is inherently approximate; it is not used for access control
+- GeoIP data is inherently approximate; it is never an authentication factor or sole access gate
 - Country blocking is a risk signal that can deny requests but never grants access or replaces authentication and authorization; GeoIP lookup failures fail open
 
 ### Security decisions & exceptions

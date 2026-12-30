@@ -1,13 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
+	"github.com/apimgr/ipgaze/src/netutil"
 )
 
 func TestIsPrivateIP(t *testing.T) {
@@ -202,6 +207,62 @@ func (countryUnavailableGeoReader) City(net.IP) (geo.City, error)       { return
 func (countryUnavailableGeoReader) ASN(net.IP) (geo.ASN, error)         { return geo.ASN{}, nil }
 func (countryUnavailableGeoReader) IsEmpty() bool                       { return false }
 func (countryUnavailableGeoReader) HasCountryDatabase() bool            { return false }
+
+type unknownCountryGeoReader struct{}
+
+func (unknownCountryGeoReader) Country(net.IP) (geo.Country, error) { return geo.Country{}, nil }
+func (unknownCountryGeoReader) City(net.IP) (geo.City, error)       { return geo.City{}, nil }
+func (unknownCountryGeoReader) ASN(net.IP) (geo.ASN, error)         { return geo.ASN{}, nil }
+func (unknownCountryGeoReader) IsEmpty() bool                       { return false }
+func (unknownCountryGeoReader) HasCountryDatabase() bool            { return true }
+
+func TestGeoIPMiddlewareBlockBehaviorValue(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := GeoIPMiddleware(unknownCountryGeoReader{}, nil, nil, "block")(next)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "8.8.8.8:1234"
+	rec := httptest.NewRecorder()
+	var logOutput bytes.Buffer
+	previousLogger := log.Writer()
+	log.SetOutput(&logOutput)
+	defer log.SetOutput(previousLogger)
+	handler.ServeHTTP(rec, req)
+	if called || rec.Code != http.StatusForbidden {
+		t.Fatalf("unknown country behavior = called %v, status %d; want blocked with 403", called, rec.Code)
+	}
+	if !strings.Contains(logOutput.String(), "8.8.8.8") || !strings.Contains(logOutput.String(), "unknown country") {
+		t.Fatalf("unknown country denial was not logged with its source IP: %q", logOutput.String())
+	}
+}
+
+func TestGeoIPMiddlewareBlocksTorWithBlockBehaviorValue(t *testing.T) {
+	called := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+	trust := netutil.NewTrustResolver(config.TrustedProxiesConfig{}, "")
+	trust.SetOnionAddress("abc123.onion")
+	handler := GeoIPMiddleware(nil, nil, nil, "allow", "block", trust)(next)
+	req := httptest.NewRequest(http.MethodGet, "http://abc123.onion/", nil)
+	req.RemoteAddr = "8.8.8.8:1234"
+	rec := httptest.NewRecorder()
+	var logOutput bytes.Buffer
+	previousLogger := log.Writer()
+	log.SetOutput(&logOutput)
+	defer log.SetOutput(previousLogger)
+	handler.ServeHTTP(rec, req)
+	if called || rec.Code != http.StatusForbidden {
+		t.Fatalf("Tor behavior = called %v, status %d; want blocked with 403", called, rec.Code)
+	}
+	if !strings.Contains(logOutput.String(), "8.8.8.8") || !strings.Contains(logOutput.String(), "tor") {
+		t.Fatalf("Tor denial was not logged with its source IP: %q", logOutput.String())
+	}
+}
 
 func TestGeoIPMiddlewareMissingCountryDatabaseFailsOpen(t *testing.T) {
 	called := false

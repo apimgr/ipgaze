@@ -22,9 +22,9 @@ import (
 	"github.com/apimgr/ipgaze/src/common/publicjson"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	applog "github.com/apimgr/ipgaze/src/log"
-	servermetrics "github.com/apimgr/ipgaze/src/server/metrics"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/server/handler"
+	servermetrics "github.com/apimgr/ipgaze/src/server/metrics"
 	"golang.org/x/time/rate"
 )
 
@@ -147,6 +147,9 @@ type RateLimiter struct {
 	cleanupInterval           time.Duration
 	stopCleanup               chan struct{}
 	stopOnce                  sync.Once
+	stopErr                   error
+	flushContext              context.Context
+	flushCancel               context.CancelFunc
 	flushDone                 sync.WaitGroup
 	windowMu                  sync.Mutex
 	windows                   map[string]rateLimitWindow
@@ -216,6 +219,7 @@ func NewRateLimiter(cfg RateLimitConfig, trust *netutil.TrustResolver) *RateLimi
 		cfg.AuthFailureGlobalRequests = defaults.AuthFailureGlobalRequests
 	}
 
+	flushContext, flushCancel := context.WithCancel(context.Background())
 	rl := &RateLimiter{
 		limiters:        make(map[string]*clientLimiter),
 		lru:             list.New(),
@@ -224,6 +228,8 @@ func NewRateLimiter(cfg RateLimitConfig, trust *netutil.TrustResolver) *RateLimi
 		trust:           trust,
 		cleanupInterval: 10 * time.Minute,
 		stopCleanup:     make(chan struct{}),
+		flushContext:    flushContext,
+		flushCancel:     flushCancel,
 		windows:         make(map[string]rateLimitWindow),
 		flushNow:        make(chan chan error),
 		maxWindows:      maxRateLimitWindows,
@@ -592,8 +598,17 @@ func (rl *RateLimiter) pruneRateWindowsLocked(now time.Time) {
 }
 
 func (rl *RateLimiter) flushWindows() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return rl.flushWindowsContext(ctx)
+}
+
+func (rl *RateLimiter) flushWindowsContext(ctx context.Context) error {
 	if rl.db == nil {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	rl.windowMu.Lock()
 	snapshot := make(map[string]rateLimitWindow, len(rl.windows))
@@ -602,12 +617,8 @@ func (rl *RateLimiter) flushWindows() error {
 	}
 	rl.windowMu.Unlock()
 	if len(snapshot) == 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
 		return rl.db.FlushHotCounters(ctx)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	if err := rl.db.Write(ctx, func(tx *sql.Tx) error {
 		for key, state := range snapshot {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO rate_limits(key,count,prev_count,window_start,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET count=excluded.count,prev_count=excluded.prev_count,window_start=excluded.window_start,updated_at=excluded.updated_at`, key, state.count, state.previous, state.start, time.Now().Unix()); err != nil {
@@ -675,7 +686,10 @@ func (rl *RateLimiter) cleanupLoop() {
 	for {
 		select {
 		case <-flushTicker.C:
-			if err := rl.flushWindows(); err != nil {
+			ctx, cancel := context.WithTimeout(rl.flushContext, 10*time.Second)
+			err := rl.flushWindowsContext(ctx)
+			cancel()
+			if err != nil {
 				log.Printf("rate-limit window flush failed: %v", err)
 			}
 		case <-cleanupTicker.C:
@@ -726,15 +740,40 @@ func (rl *RateLimiter) retentionDuration() time.Duration {
 	return retention
 }
 
-// Stop stops the rate limiter cleanup goroutine
+// Stop stops the cleanup goroutine and bounds its final database flush.
 func (rl *RateLimiter) Stop() {
+	if err := rl.StopWithContext(context.Background()); err != nil {
+		log.Printf("final rate-limit window flush failed: %v", err)
+	}
+}
+
+// StopWithContext cancels an in-progress background flush and applies the
+// caller's shutdown deadline to the final rate-limit and hot-counter flush.
+func (rl *RateLimiter) StopWithContext(ctx context.Context) error {
+	if rl == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	rl.stopOnce.Do(func() {
+		rl.flushCancel()
 		close(rl.stopCleanup)
-		rl.flushDone.Wait()
-		if err := rl.flushWindows(); err != nil {
-			log.Printf("final rate-limit window flush failed: %v", err)
+		done := make(chan struct{})
+		go func() {
+			rl.flushDone.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+			rl.stopErr = rl.flushWindowsContext(ctx)
+		case <-ctx.Done():
+			rl.stopErr = ctx.Err()
 		}
 	})
+	return rl.stopErr
 }
 
 // ReportRateLimiter caps the public browser-report endpoints per source IP
@@ -887,6 +926,10 @@ func (rl *RateLimiter) AllowClass(clientIP string, class rateClass) bool {
 func classifyRequest(r *http.Request) rateClass {
 	if healthCheckPaths[r.URL.Path] || isVersionedAPISuffix(r.URL.Path, "server/healthz") {
 		return rateClassHealth
+	}
+	if r.Method == http.MethodPost && (r.URL.Path == "/server/preferences/tokens" ||
+		isVersionedAPIPath(r.URL.Path) && strings.HasSuffix(r.URL.Path, "/server/preferences/tokens")) {
+		return rateClassStrict
 	}
 	switch r.URL.Path {
 	case "/server/preferences/token/reveal", "/server/preferences/token/rotate", "/server/preferences/token/restore", "/server/preferences/token/create",

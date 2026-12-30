@@ -34,7 +34,7 @@
 ## QUICK REFERENCE
 - Use the required isolated test tiers, run docs and translation checks, and report only checks actually completed.
 
-<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
+<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
 
 ---
 For complete details, see AI.md PART 28, PART 29, and PART 30

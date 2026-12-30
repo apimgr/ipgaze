@@ -318,6 +318,9 @@ func TestGrafanaDashboardHandler_ImportableJSON(t *testing.T) {
 	if schemaVersion, ok := doc["schemaVersion"].(float64); !ok || schemaVersion != 42 {
 		t.Errorf("schemaVersion = %v, want 42", doc["schemaVersion"])
 	}
+	if title, ok := doc["title"].(string); !ok || title != "ipgaze Metrics" {
+		t.Errorf("dashboard title = %v, want ipgaze Metrics", doc["title"])
+	}
 	panelTypes := map[string]bool{}
 	for _, rawPanel := range panels {
 		panel, ok := rawPanel.(map[string]any)

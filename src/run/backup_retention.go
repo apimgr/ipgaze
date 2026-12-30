@@ -26,6 +26,7 @@ type backupFileInfo struct {
 	mod        time.Time
 	backupDate time.Time
 	size       int64
+	unclassified bool
 }
 
 // listFullBackups returns the timestamped full backups in backupDir, newest first.
@@ -46,12 +47,14 @@ func listFullBackups(backupDir string) ([]backupFileInfo, error) {
 		if ierr != nil {
 			continue
 		}
+		backupDate := backupFilenameDate(e.Name())
 		out = append(out, backupFileInfo{
 			path:       filepath.Join(backupDir, e.Name()),
 			name:       e.Name(),
 			mod:        info.ModTime(),
-			backupDate: backupFilenameDate(e.Name()),
+			backupDate: backupDate,
 			size:       info.Size(),
+			unclassified: backupDate.IsZero(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -100,7 +103,7 @@ func listRetentionFullBackups(backupDir string) ([]backupFileInfo, error) {
 		if infoErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		fulls = append(fulls, backupFileInfo{path: filepath.Join(backupDir, name), name: name, mod: info.ModTime(), size: info.Size()})
+		fulls = append(fulls, backupFileInfo{path: filepath.Join(backupDir, name), name: name, mod: info.ModTime(), size: info.Size(), unclassified: true})
 	}
 	sort.Slice(fulls, func(i, j int) bool {
 		left := fulls[i].backupDate
@@ -372,18 +375,20 @@ func retainedBackupFulls(fulls []backupFileInfo, retention config.BackupRetentio
 	keep := make(map[string]bool, len(fulls))
 	var daily, weekly, monthly, yearly int
 	for _, full := range fulls {
-		date := full.backupDate
-		if date.IsZero() {
-			date = full.mod.UTC()
-		}
 		category := "daily"
-		switch {
-		case retention.KeepYearly > 0 && date.Month() == time.January && date.Day() == 1:
-			category = "yearly"
-		case retention.KeepMonthly > 0 && date.Day() == 1:
-			category = "monthly"
-		case retention.KeepWeekly > 0 && date.Weekday() == time.Sunday:
-			category = "weekly"
+		if !full.unclassified {
+			date := full.backupDate
+			if date.IsZero() {
+				date = full.mod.UTC()
+			}
+			switch {
+			case retention.KeepYearly > 0 && date.Month() == time.January && date.Day() == 1:
+				category = "yearly"
+			case retention.KeepMonthly > 0 && date.Day() == 1:
+				category = "monthly"
+			case retention.KeepWeekly > 0 && date.Weekday() == time.Sunday:
+				category = "weekly"
+			}
 		}
 		var count, limit *int
 		switch category {

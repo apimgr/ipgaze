@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"io"
 	"errors"
 	"flag"
 	"fmt"
@@ -31,6 +32,7 @@ import (
 
 var (
 	activeOutputLanguage string
+	standardOutput       = func() io.Writer { return os.Stdout }
 	Version              = "devel"
 	CommitID             = "N/A"
 	BuildDate            = "N/A"
@@ -241,18 +243,25 @@ func warnMissingAdminEmail(cfg *config.AppConfig) {
 // HandleEarlyFlags handles commands that must not load or create configuration.
 func HandleEarlyFlags(binaryName string) bool {
 	if showHelp != nil && (*showHelp || *showHelpShort) {
-		printHelp(binaryName, OutputLanguage())
+		if err := printHelp(binaryName, OutputLanguage()); err != nil {
+			writeStdoutFailure(os.Stderr, err)
+			os.Exit(exIoErr)
+		}
 		return true
 	}
 	if showVersion != nil && (*showVersion || *showVersionShort) {
-		fmt.Printf("%s\n", versionHeader(binaryName, Version, CommitID))
-		for _, line := range versionInfoLines(OutputLanguage(), BuildDate, runtime.Version(), runtime.GOOS, runtime.GOARCH) {
-			fmt.Println(line)
+		if err := printVersion(binaryName, OutputLanguage()); err != nil {
+			writeStdoutFailure(os.Stderr, err)
+			os.Exit(exIoErr)
 		}
 		return true
 	}
 	if shellCmd != nil && *shellCmd != "" {
 		if err := handleShellCommand(*shellCmd, binaryName, OutputLanguage()); err != nil {
+			if ExitCode(err, 0) == exIoErr {
+				writeStdoutFailure(os.Stderr, err)
+				os.Exit(exIoErr)
+			}
 			fmt.Fprintln(os.Stderr, earlyUsageErrorMessage(binaryName, OutputLanguage(), err))
 			os.Exit(ExitCode(err, 1))
 		}
@@ -298,26 +307,55 @@ func HandleCommandHelp(args []string, binaryName string) bool {
 		return false
 	}
 	lang := OutputLanguage()
-	switch command {
-	case "shell":
-		fmt.Println(i18n.TranslateFormat(lang, "cli.shell_help", "binary", binaryName))
-	case "service":
-		fmt.Println(serviceHelpCommands(lang))
-		status, err := svcmgr.NewSystemServiceManager().StatusDetails()
-		if err != nil {
-			status = svcmgr.StatusInfo{}
-		}
-		fmt.Println(formatServiceHelpStatus(lang, status))
-	case "maintenance":
-		fmt.Println(i18n.TranslateFormat(lang, "cli.maintenance_help", "binary", binaryName))
-	case "update":
-		printUpdateCommandHelp(lang)
+	err := writeCommandHelp(command, binaryName, lang)
+	if err == nil {
+		err = printExitCodeHelp(lang, commandExitCodeHelp(command))
 	}
-	printExitCodeHelp(lang, commandExitCodeHelp(command))
+	if err != nil {
+		writeStdoutFailure(os.Stderr, err)
+		os.Exit(exIoErr)
+	}
 	return true
 }
 
-func printUpdateCommandHelp(lang string) {
+func writeCommandHelp(command, binaryName, lang string) error {
+	switch command {
+	case "shell":
+		return writeStandardOutput("%s\n", i18n.TranslateFormat(lang, "cli.shell_help", "binary", binaryName))
+	case "service":
+		if err := writeStandardOutput("%s\n", serviceHelpCommands(lang)); err != nil {
+			return err
+		}
+		status, statusErr := svcmgr.NewSystemServiceManager().StatusDetails()
+		if statusErr != nil {
+			status = svcmgr.StatusInfo{}
+		}
+		return writeStandardOutput("%s\n", formatServiceHelpStatus(lang, status))
+	case "maintenance":
+		return writeMaintenanceHelp(lang, binaryName)
+	case "update":
+		return printUpdateCommandHelp(lang)
+	default:
+		return nil
+	}
+}
+
+func writeUpdateHelp(lang string) error {
+	return writeUpdateHelpText(lang, updateCommandHelp(lang))
+}
+
+func writeUpdateHelpText(lang, help string) error {
+	if err := writeStandardOutput("%s", help); err != nil {
+		return err
+	}
+	return printExitCodeHelp(lang, commandExitCodeHelp("update"))
+}
+
+func printUpdateCommandHelp(lang string) error {
+	return writeStandardOutput("%s", updateCommandHelp(lang))
+}
+
+func updateCommandHelp(lang string) string {
 	branch := "stable"
 	if dirs, err := configuredDirectories(); err == nil {
 		if data, err := os.ReadFile(filepath.Join(dirs.Config, "server.yml")); err == nil {
@@ -334,7 +372,7 @@ func printUpdateCommandHelp(lang string) {
 		}
 	}
 	release, err := updater.CheckForUpdate(context.Background(), Version, branch, buildEpoch())
-	fmt.Print(formatUpdateCommandHelp(lang, branch, release, err))
+	return formatUpdateCommandHelp(lang, branch, release, err)
 }
 
 func formatUpdateCommandHelp(lang, branch string, release *updater.Release, err error) string {
@@ -381,18 +419,23 @@ func commandExitCodeHelp(command string) []exitCodeHelpEntry {
 	}
 }
 
-func printExitCodeHelp(lang string, entries []exitCodeHelpEntry) {
+func printExitCodeHelp(lang string, entries []exitCodeHelpEntry) error {
 	if len(entries) == 0 {
-		return
+		return nil
 	}
-	fmt.Println("\n" + i18n.Translate(lang, "cli.exit_codes_heading"))
+	if err := writeStandardOutput("\n%s\n", i18n.Translate(lang, "cli.exit_codes_heading")); err != nil {
+		return err
+	}
 	for i := 0; i < len(entries); i += 2 {
-		fmt.Printf("%-2d  %-32s", entries[i].code, i18n.Translate(lang, entries[i].key))
+		line := fmt.Sprintf("%-2d  %-32s", entries[i].code, i18n.Translate(lang, entries[i].key))
 		if i+1 < len(entries) {
-			fmt.Printf("%-2d  %s", entries[i+1].code, i18n.Translate(lang, entries[i+1].key))
+			line += fmt.Sprintf("%-2d  %s", entries[i+1].code, i18n.Translate(lang, entries[i+1].key))
 		}
-		fmt.Println()
+		if err := writeStandardOutput("%s\n", line); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func serviceHelpCommands(lang string) string {

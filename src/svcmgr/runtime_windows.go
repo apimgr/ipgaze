@@ -204,10 +204,7 @@ func windowsServiceConfigNeedsUpdate(current, wanted mgr.Config) bool {
 
 func prepareServiceDirectories(dirs paths.Directories, binDir string) error {
 	serviceAccount := fmt.Sprintf(`NT SERVICE\%s`, appName)
-	directories := []string{
-		dirs.Config, dirs.Data, dirs.Logs, dirs.Cache, dirs.SSL,
-		dirs.Security, dirs.DB, dirs.Backup, filepath.Dir(dirs.PID),
-	}
+	directories := windowsServiceDirectories(dirs)
 	seen := make(map[string]struct{}, len(directories))
 	for _, directory := range directories {
 		if directory == "" {
@@ -230,4 +227,11 @@ func prepareServiceDirectories(dirs paths.Directories, binDir string) error {
 		return fmt.Errorf("grant service account read access to %q: %w: %s", binDir, err, output)
 	}
 	return nil
+}
+
+func windowsServiceDirectories(dirs paths.Directories) []string {
+	return []string{
+		dirs.Config, dirs.Data, dirs.Logs, dirs.Cache, dirs.SSL,
+		dirs.Security, dirs.DB, dirs.Backup, filepath.Dir(dirs.PID),
+	}
 }

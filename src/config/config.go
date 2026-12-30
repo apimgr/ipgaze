@@ -3415,20 +3415,40 @@ func loadInitialConfigFromFile(path string, overrides map[string]struct{}, backu
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
+	var primaryDocument yaml.Node
+	primaryParseErr := yaml.Unmarshal(data, &primaryDocument)
+	primaryIsMapping := primaryParseErr == nil && len(primaryDocument.Content) > 0 && primaryDocument.Content[0].Kind == yaml.MappingNode
+	primaryMigrationValid := primaryIsMapping
 	if migrationWritable {
-		preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
-		if preserveDNSAliases {
-			configurationMigrationDegraded.Store(true)
+		if primaryIsMapping {
+			preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
+			if preserveDNSAliases {
+				configurationMigrationDegraded.Store(true)
+			}
+			data = migrateLegacyKeysMode(path, data, true, preserveDNSAliases)
+			migrateLegacyDropInKeys(path, preserveDNSAliases)
+			data, err = migrateLegacySecrets(path, data)
+			if err != nil {
+				var typeErr *yaml.TypeError
+				if !errors.As(err, &typeErr) {
+					return nil, err
+				}
+				slog.Error("configuration contains invalid field types; skipping legacy migration", "file", path)
+				primaryMigrationValid = false
+			}
+		} else {
+			slog.Error("configuration file is unparseable; skipping this layer", "file", path, "line", configParseErrorLine(primaryParseErr))
+			data = []byte("{}\n")
 		}
-		data = migrateLegacyKeysMode(path, data, true, preserveDNSAliases)
-		migrateLegacyDropInKeys(path, preserveDNSAliases)
-		data, err = migrateLegacySecrets(path, data)
-		if err != nil {
-			return nil, err
+		if primaryMigrationValid {
+			data = migrateConfiguredSecrets(path, data)
 		}
-		data = migrateConfiguredSecrets(path, data)
 	} else {
 		slog.Warn("configuration directory is read-only; automatic migration skipped for this start", "directory", filepath.Dir(path))
+		if !primaryIsMapping {
+			slog.Error("configuration file is unparseable; skipping this layer", "file", path, "line", configParseErrorLine(primaryParseErr))
+			data = []byte("{}\n")
+		}
 	}
 
 	cfg, err := parseMergedConfigWithOverridesAndBackupDefault(path, data, overrides, backupDefaultDataDir)
@@ -5137,7 +5157,7 @@ func validateGeoIPConfig(value *GeoIPConfig, defaults GeoIPConfig) {
 			continue
 		}
 		normalized := strings.ToLower(configured)
-		if normalized != "allow" && normalized != "deny" {
+		if normalized != "allow" && normalized != "block" && normalized != "deny" {
 			key := "geoip." + item.key
 			warnConfigReplaced(key, *item.value, item.def)
 			*item.value = item.def
@@ -7321,6 +7341,9 @@ func persistConnectionURLSecrets(cfg *AppConfig, configFile string) error {
 	updates := make([]yamlPathValue, 0, len(connections))
 	removals := make([]string, 0, len(connections))
 	for _, connection := range connections {
+		if configValueUsesEnvironmentReference(configFile, connection.path) {
+			continue
+		}
 		if connectionURLHasCredential(connection.path, connection.value) {
 			updates = append(updates, yamlPathValue{key: connection.path, value: connection.value})
 		} else {
@@ -9528,6 +9551,25 @@ func (c *AppConfig) Sanitized() AppConfig {
 		sanitized.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted = "xxxxx"
 	}
 	return sanitized
+}
+
+// ConfigSource reports the winning configuration layer and source path for a YAML key.
+func (c *AppConfig) ConfigSource(key string) (string, string) {
+	if c == nil {
+		return "default", ""
+	}
+	key = strings.ToLower(strings.TrimSpace(key))
+	if _, overridden := c.sourceOverrides[key]; overridden {
+		return "override", ""
+	}
+	location, found := c.sourceLocations[key]
+	if !found || location.file == "" {
+		return "default", ""
+	}
+	if filepath.Base(filepath.Dir(location.file)) == "server.d" || filepath.Base(filepath.Dir(location.file)) == "yaml.d" {
+		return "drop-in", location.file
+	}
+	return "file", location.file
 }
 
 // Get is an alias for getCurrentConfig; returns the current in-memory configuration.

@@ -11,6 +11,7 @@
 ## CRITICAL - ALWAYS DO
 - Resolve each setting using its documented precedence; directory variables, init-only seeds, and listener variables have distinct scopes.
 - Apply only the exact server environment names in PART 5; keep the variable set closed, and distinguish every-start overrides from first-run-only seeds.
+- During update recovery, validate the configured audit filename and safely open the existing audit file before changing pending records, staged files, or binaries; do not create or reset the audit chain in this phase.
 - Keep process identity in `server.yml`, canonical settings in their root sections, ordered drop-ins in `server.d/`, and credentials in `secrets.yml`.
 - Preserve the documented distinction between every-start environment variables and first-run-only seed variables.
 - Preserve config layering and precedence, validate types/ranges, and reject malformed YAML without partially applying configuration.
@@ -43,7 +44,7 @@
 ## QUICK REFERENCE
 - Use only documented canonical keys and precedence; preserve each setting in its supplying file and keep credentials in `secrets.yml`.
 
-<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
+<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
 
 ---
 For complete details, see AI.md PART 5, PART 6, and PART 12

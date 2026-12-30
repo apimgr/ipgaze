@@ -65,6 +65,7 @@ func (s *Server) debugRouteDefinitions() []swagger.Route {
 		add(http.MethodGet, "pprof/cmdline", "pprof_cmdline", http.HandlerFunc(s.handleDebugPprofCmdline))
 		add(http.MethodGet, "pprof/profile", "pprof_profile", http.HandlerFunc(pprof.Profile))
 		add(http.MethodGet, "pprof/symbol", "pprof_symbol", http.HandlerFunc(pprof.Symbol))
+		add(http.MethodPost, "pprof/symbol", "pprof_symbol_lookup", http.HandlerFunc(pprof.Symbol))
 		add(http.MethodGet, "pprof/trace", "pprof_trace", http.HandlerFunc(pprof.Trace))
 		for _, profile := range []string{"heap", "goroutine", "allocs", "block", "mutex", "threadcreate"} {
 			add(http.MethodGet, "pprof/"+profile, "pprof_"+profile, pprof.Handler(profile))
@@ -100,7 +101,6 @@ func (s *Server) handleDebugVars(w http.ResponseWriter, r *http.Request) {
 	values := make(map[string]any)
 	expvar.Do(func(value expvar.KeyValue) {
 		if value.Key == "cmdline" {
-			values[value.Key] = filepath.Base(os.Args[0])
 			return
 		}
 		var decoded any

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -220,6 +222,33 @@ func TestProbeCriticalSubsystemsTreatsMissingRequiredDatabaseAsFailure(t *testin
 	}
 	if !strings.Contains(guidance, "retry the connection automatically") {
 		t.Fatalf("maintenance guidance = %q, want automatic retry guidance", guidance)
+	}
+}
+
+func TestMaintenanceMiddlewareKeepsHealthAvailableWithoutDatabase(t *testing.T) {
+	srv := &Server{HealthHandler: &serverhandler.HealthHandler{DBRequired: true}}
+	srv.maintenance.active.Store(true)
+	srv.maintenance.code = maintenanceCodeDatabase
+	nextCalls := 0
+	middleware := srv.MaintenanceMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		nextCalls++
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, path := range []string{"/server/healthz", "/api/v1/server/healthz"} {
+		recorder := httptest.NewRecorder()
+		middleware.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if recorder.Code != http.StatusOK {
+			t.Errorf("health request %s status = %d, want %d", path, recorder.Code, http.StatusOK)
+		}
+	}
+	recorder := httptest.NewRecorder()
+	middleware.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/ip", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Errorf("database-backed route status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+	if nextCalls != 2 {
+		t.Errorf("next handler called %d times, want only the two health requests", nextCalls)
 	}
 }
 

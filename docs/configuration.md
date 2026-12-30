@@ -415,7 +415,12 @@ geoip:
 GeoIP is always active. `deny_countries` blocks listed ISO codes;
 `allow_countries` permits only listed known countries and takes precedence
 when both are set. Unknown-location and Tor requests default to allow and can
-be denied separately. All lists and content restrictions are empty by default.
+be blocked separately with `unknown_behavior` or `tor_behavior` set to `block`
+(`deny` is accepted as an alias). Unknown-location policy applies only when a
+successful country lookup has no country; lookup failures remain fail-open.
+Tor policy applies only when the request host matches the active onion address,
+not to clearnet requests from Tor exit nodes. All lists and content restrictions
+are empty by default.
 `content_restrictions` applies only to stable IDs of project-defined public
 content entities. IPGaze has no such records, so this map must remain empty;
 lookup fields are response data and are never masked by content restrictions.
@@ -1691,8 +1696,8 @@ text. It uses the same rotation and retention settings as the other log files.
 |-----|---------|-------------|
 | `geoip.deny_countries` | `[]` | Block these ISO country codes |
 | `geoip.allow_countries` | `[]` | Allow only these ISO country codes (wins over deny) |
-| `geoip.unknown_behavior` | `allow` | Keep these unrestricted even when an allowlist is set unless overridden |
-| `geoip.tor_behavior` | `allow` | `allow` or `block` Tor exit nodes |
+| `geoip.unknown_behavior` | `allow` | `allow` or `block` (`deny` alias) successful lookups with no country; independent of the country allowlist |
+| `geoip.tor_behavior` | `allow` | `allow` or `block` (`deny` alias) requests whose host matches the active onion address; does not apply to clearnet Tor exit-node IPs |
 | `geoip.content_restrictions` | `{}` | Map of ISO country code to restricted content IDs |
 | `geoip.presets` | `{}` | Named country lists reused in allow and deny |
 

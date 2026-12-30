@@ -131,8 +131,7 @@ func ensureSystemUser(username, homeDir string) (uid, gid int, err error) {
 		if out, cmdErr := exec.Command("addgroup", "-S", "-g", strconv.Itoa(id), username).CombinedOutput(); cmdErr != nil {
 			return 0, 0, fmt.Errorf("addgroup: %w: %s", cmdErr, out)
 		}
-		if out, cmdErr := exec.Command("adduser", "-S", "-D", "-H", "-u", strconv.Itoa(id), "-G", username,
-			"-s", "/sbin/nologin", "-g", gecos, username).CombinedOutput(); cmdErr != nil {
+		if out, cmdErr := exec.Command("adduser", busyBoxAddUserArgs(id, username, homeDir)...).CombinedOutput(); cmdErr != nil {
 			return 0, 0, fmt.Errorf("adduser: %w: %s", cmdErr, out)
 		}
 	} else {
@@ -143,6 +142,11 @@ func ensureSystemUser(username, homeDir string) (uid, gid int, err error) {
 		return 0, 0, fmt.Errorf("record ownership of created service account: %w", err)
 	}
 	return id, id, nil
+}
+
+func busyBoxAddUserArgs(id int, username, homeDir string) []string {
+	return []string{"-S", "-D", "-H", "-u", strconv.Itoa(id), "-G", username,
+		"-h", homeDir, "-s", "/sbin/nologin", "-g", username + " service account", username}
 }
 
 func persistCreatedServiceAccount(markerPath string, uid, gid int) error {
@@ -385,8 +389,8 @@ func escalationMethods() []string {
 	case "freebsd", "netbsd", "openbsd", "dragonfly":
 		return []string{"doas", "sudo", "su"}
 	default:
-		// Linux and other Unix variants.
-		return []string{"sudo", "su", "pkexec", "doas"}
+		// Linux tries detected mechanisms before the interactive su fallback.
+		return []string{"sudo", "doas", "pkexec", "su"}
 	}
 }
 
@@ -433,6 +437,9 @@ func execElevated(args []string) error {
 	var lastErr error
 
 	for _, method := range methods {
+		if method == "su" && !display.DetectDisplayEnv().IsTerminal {
+			continue
+		}
 		if _, err := exec.LookPath(method); err != nil {
 			continue
 		}

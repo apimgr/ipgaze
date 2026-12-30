@@ -150,6 +150,19 @@ func TestLaunchdSystemPlistUsesCanonicalLogDirectory(t *testing.T) {
 	}
 }
 
+func TestLaunchAgentPlistUsesResolvedLogDirectory(t *testing.T) {
+	dirs := paths.Directories{Logs: "/home/operator/local logs/apimgr/ipgaze"}
+	plist := launchAgentPlistContent("/home/operator/bin/ipgaze", dirs)
+	for _, expected := range []string{
+		"/home/operator/local logs/apimgr/ipgaze/stdout.log",
+		"/home/operator/local logs/apimgr/ipgaze/stderr.log",
+	} {
+		if !strings.Contains(plist, expected) {
+			t.Errorf("LaunchAgent plist omitted resolved path %q: %s", expected, plist)
+		}
+	}
+}
+
 func TestSystemdUserUnitPathIgnoresXDGConfigHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -158,6 +171,13 @@ func TestSystemdUserUnitPathIgnoresXDGConfigHome(t *testing.T) {
 	want := filepath.Join(home, ".config", "systemd", "user", appName+".service")
 	if got != want {
 		t.Fatalf("systemdUserUnitPath() = %q, want %q", got, want)
+	}
+}
+
+func TestResolvedServiceDirectoriesPreferExplicitDirectories(t *testing.T) {
+	want := paths.Directories{Data: "/srv/ipgaze data", Logs: "/srv/ipgaze logs"}
+	if got := resolvedServiceDirectories([]paths.Directories{want}); got != want {
+		t.Fatalf("resolvedServiceDirectories() = %+v, want %+v", got, want)
 	}
 }
 
@@ -215,11 +235,13 @@ func TestSystemdUnitGenerators(t *testing.T) {
 
 func TestSystemdSystemUnitIncludesCustomDatabaseAndBackupPaths(t *testing.T) {
 	dirs := paths.Directories{
+		Data:   "/srv/ipgaze data",
 		DB:     "/srv/ipgaze database",
 		Backup: "/mnt/secure backups/ipgaze",
 	}
 	unit := systemdSystemUnitContent("/usr/local/bin/ipgaze", dirs)
 	for _, expected := range []string{
+		`Environment="HOME=/srv/ipgaze data"`,
 		`ExecStartPre=+/usr/bin/install -d -m 0755 "/srv/ipgaze database" "/mnt/secure backups/ipgaze"`,
 		`ReadWritePaths=-"/srv/ipgaze database"`,
 		`ReadWritePaths=-"/mnt/secure backups/ipgaze"`,
@@ -316,6 +338,15 @@ func TestS6ServicePathsUseServiceName(t *testing.T) {
 	if got, want := s6LogRunScript("/var/log/apimgr/ipgaze"), "#!/bin/sh\nexec s6-log n10 s1000000 '/var/log/apimgr/ipgaze'\n"; got != want {
 		t.Fatalf("s6LogRunScript() = %q, want %q", got, want)
 	}
+	if got, want := s6LogRunScript("/srv/ipgaze logs"), "#!/bin/sh\nexec s6-log n10 s1000000 '/srv/ipgaze logs'\n"; got != want {
+		t.Fatalf("s6LogRunScript(resolved) = %q, want %q", got, want)
+	}
+}
+
+func TestRunitLogRunScriptUsesResolvedDirectory(t *testing.T) {
+	if got, want := runitLogRunScript("/srv/ipgaze logs"), "#!/bin/sh\nexec svlogd -tt '/srv/ipgaze logs'\n"; got != want {
+		t.Fatalf("runitLogRunScript() = %q, want %q", got, want)
+	}
 }
 
 func TestRunitScanDirectoryFromCommandLine(t *testing.T) {
@@ -335,7 +366,7 @@ func TestRunitScanDirectoryFromCommandLine(t *testing.T) {
 func TestOpenRCInitScriptMatchesAIRequirements(t *testing.T) {
 	content := openRCInitScriptContent("/usr/local/bin/ipgaze")
 	for _, expected := range []string{
-		"export HOME=\"/var/lib/apimgr/ipgaze\"",
+		"export HOME='/var/lib/apimgr/ipgaze'",
 		"pidfile=\"/var/run/apimgr-ipgaze.pid\"",
 		"output_log=\"/var/log/apimgr/ipgaze/server.log\"",
 		"error_log=\"/var/log/apimgr/ipgaze/error.log\"",
@@ -348,6 +379,14 @@ func TestOpenRCInitScriptMatchesAIRequirements(t *testing.T) {
 	}
 	if strings.Contains(content, "pidfile=\"/var/run/apimgr/ipgaze/ipgaze.pid\"") {
 		t.Fatal("OpenRC init script reuses the app's own PID file")
+	}
+}
+
+func TestOpenRCInitScriptUsesResolvedDataDirectory(t *testing.T) {
+	dirs := paths.Directories{Data: "/srv/ipgaze data/$HOME"}
+	content := openRCInitScriptContent("/usr/local/bin/ipgaze", dirs)
+	if !strings.Contains(content, "export HOME='/srv/ipgaze data/$HOME'") {
+		t.Fatalf("OpenRC init script does not safely set resolved data directory: %s", content)
 	}
 }
 

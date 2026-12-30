@@ -137,6 +137,16 @@ func TestMapDriverDatabaseSQLMSSQLStringFunctions(t *testing.T) {
 	}
 }
 
+func TestMapDriverDatabaseSQLMSSQLTableInfoNullability(t *testing.T) {
+	got := mapDriverDatabaseSQL(`PRAGMA table_info(security_reports)`, "mssql")
+	if !strings.Contains(got, `CAST(1 - c.is_nullable AS INT)`) {
+		t.Fatalf("MSSQL table metadata does not map nullable columns to the SQLite table_info contract: %s", got)
+	}
+	if !strings.Contains(got, `OBJECT_ID(N'dbo.srv_security_reports')`) {
+		t.Fatalf("MSSQL table metadata does not use the canonical table name: %s", got)
+	}
+}
+
 func TestMapDatabaseSQL(t *testing.T) {
 	query := "CREATE TABLE IF NOT EXISTS api_tokens (id TEXT); CREATE INDEX idx_api_tokens_hash ON api_tokens(id); SELECT 'api_tokens' -- api_tokens\nFROM api_tokens"
 	want := "CREATE TABLE IF NOT EXISTS srv_api_tokens (id TEXT); CREATE INDEX srv_idx_api_tokens_hash ON srv_api_tokens(id); SELECT 'api_tokens' -- api_tokens\nFROM srv_api_tokens"

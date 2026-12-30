@@ -380,7 +380,7 @@ func grafanaDashboard(appName string) grafanaDashboardDoc {
 		})
 	}
 	return grafanaDashboardDoc{
-		Title:         appName + " Overview",
+		Title:         appName + " Metrics",
 		UID:           appName + "-overview",
 		SchemaVersion: 42,
 		Version:       1,

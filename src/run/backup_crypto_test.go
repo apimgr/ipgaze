@@ -33,6 +33,15 @@ func stagedBackupPath(t *testing.T, root, logicalPath string) string {
 	return path
 }
 
+func TestRestoreBackupTypeTreatsMissingManifestTypeAsFull(t *testing.T) {
+	if got := restoreBackupType(map[string]interface{}{"version": 1}); got != "full" {
+		t.Fatalf("restoreBackupType() = %q, want legacy full backup", got)
+	}
+	if got := restoreBackupType(map[string]interface{}{"type": "incremental"}); got != "incremental" {
+		t.Fatalf("restoreBackupType() = %q, want incremental", got)
+	}
+}
+
 // maliciousTarGz builds an in-memory tar.gz with a single entry whose name
 // is a path-traversal attempt, to exercise extractBackupArchive's zip-slip guard.
 func maliciousTarGz(t *testing.T, entryName string) []byte {

@@ -161,10 +161,10 @@ async function recoverBoot() {
 function showBootRecoveryError() {
   const root = document.documentElement;
   const strings = window.OFFLINE_STRINGS || {
-    title: root.dataset.offlineTitle || 'Offline',
-    heading: root.dataset.offlineTitle || 'You are offline',
-    message: root.dataset.offlineMessage || 'This page could not be loaded. Check your connection and try again.',
-    reload: root.dataset.offlineTryAgain || 'Reload'
+    title: root.dataset.offlineTitle,
+    heading: root.dataset.offlineTitle,
+    message: root.dataset.offlineMessage,
+    reload: root.dataset.offlineTryAgain
   };
   document.title = strings.title;
   const body = document.body;

@@ -336,6 +336,21 @@ func TestRateLimitWindowsBufferPeriodicAndFinalFlush(t *testing.T) {
 	}
 }
 
+func TestRateLimiterStopWithContextUsesShutdownDeadline(t *testing.T) {
+	store := newAbuseTestDB(t)
+	limiter := NewRateLimiter(DefaultRateLimitConfig(), netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	limiter.SetDB(store)
+	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
+	if _, _, err := limiter.rateWindow("shutdown", time.Unix(120, 0), time.Minute, true); err != nil {
+		t.Fatalf("buffer shutdown rate window: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := limiter.StopWithContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("StopWithContext() error = %v, want context.Canceled", err)
+	}
+}
+
 func TestRateLimitWindowMapExpiresAndCapsActiveKeys(t *testing.T) {
 	limiter := NewRateLimiter(DefaultRateLimitConfig(), netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
 	limiter.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
@@ -716,6 +731,10 @@ func TestClassifyRequest(t *testing.T) {
 		{http.MethodGet, "/healthz", rateClassHealth},
 		{http.MethodGet, "/api/v1/server/healthz", rateClassHealth},
 		{http.MethodPost, "/server/preferences/token/restore", rateClassStrict},
+		{http.MethodPost, "/server/preferences/tokens", rateClassStrict},
+		{http.MethodPost, "/api/v1/server/preferences/tokens", rateClassStrict},
+		{http.MethodGet, "/server/preferences/tokens", rateClassRead},
+		{http.MethodGet, "/api/v1/server/preferences/tokens", rateClassRead},
 		{http.MethodPost, "/api/v1/server/preferences/tokens/primary/rotate", rateClassStrict},
 	}
 	for _, tt := range tests {

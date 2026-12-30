@@ -22,6 +22,7 @@
 - Preserve existing user work; make complete implementations and verify their observable behavior.
 - Keep generated/runtime artifacts out of the source tree.
 - Follow the relevant PART checkpoints and checklists in order; tests required by the spec are part of implementation, not optional cleanup.
+- Treat the project as incomplete until every applicable AI.md requirement and IDEA.md feature is implemented, every specified test and validation gate passes, and every applicable final checklist item is complete; a failed gate blocks commit.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -38,7 +39,7 @@
 - Before work: fingerprint the specs and task files, read the complete relevant PART and its references, make a spec-first change, and verify observable behavior. Finish each cross-reference before returning to the prior section; run the applicable PART checkpoint before advancing.
 - When AI.md is large, locate PART boundaries and read the complete relevant PART sequentially in bounded slices; resume at the prior position after references.
 
-<!-- Refreshed against AI.md revision 10ad20548e6a (2026-12-27). -->
+<!-- Refreshed against AI.md revision 8b5a7b0a604c (2026-12-29). -->
 
 ---
-For complete details, see AI.md PART 0, 1
+For complete details, see AI.md PART 0, 1, and 33

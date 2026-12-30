@@ -151,8 +151,6 @@ var swaggerDefaults = map[string]string{
 	"swagger.paths.api_healthz.summary":        "Health check (unversioned API alias)",
 	"swagger.paths.api_healthz.description":    "Unversioned API alias for the health check. Always returns JSON, with no content negotiation.",
 	"swagger.paths.api_healthz_txt.summary":    "Health check (unversioned API alias, .txt)",
-	"swagger.paths.locales.summary":            "Get a translation catalog",
-	"swagger.paths.locales.description":        "Returns the JSON translation catalog for the requested locale, used by the web interface to localize client-rendered text.",
 	"swagger.paths.static.summary":             "Serve a static asset",
 	"swagger.paths.static.description":         "Returns an embedded static asset: stylesheets, scripts, icons, fonts and the vendored Swagger UI files.",
 	"swagger.paths.branding_logo.summary":      "Serve the site logo",
@@ -1104,7 +1102,7 @@ func generatePathsForRegistry(lang string, registeredRoutes func() []Route) map[
 	for _, route := range routeRegistry(lang) {
 		managedRuntime := strings.HasPrefix(route.Path, "/api/") || route.OperationID == "mcpRootAlias" || route.Path == "/server" || strings.HasPrefix(route.Path, "/server/") || route.OperationID == "healthzRoot" || route.tagSlug == "ip_lookup" || route.tagSlug == "geoip" || route.tagSlug == "port_check"
 		switch route.OperationID {
-		case "locales", "static", "themeCss", "brandingLogo", "cliBinary", "robotsTxt", "sitemap", "atomFeed", "rssFeed", "favicon", "wkSecurityTxt", "wkPgpKey", "llmsTxt", "wkLlmsTxt", "manifest", "serviceWorker":
+		case "static", "themeCss", "brandingLogo", "cliBinary", "robotsTxt", "sitemap", "atomFeed", "rssFeed", "favicon", "wkSecurityTxt", "wkPgpKey", "llmsTxt", "wkLlmsTxt", "manifest", "serviceWorker":
 			managedRuntime = true
 		}
 		if !managedRuntime {

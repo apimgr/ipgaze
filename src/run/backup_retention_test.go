@@ -283,17 +283,27 @@ func TestRetainedBackupFullsUsesFilenameDateForCalendarCategory(t *testing.T) {
 
 func TestListRetentionFullBackupsTreatsUnclassifiedNamesAsDaily(t *testing.T) {
 	dir := t.TempDir()
-	legacy := writeBackupFile(t, dir, "ipgaze_backup_legacy.tar.gz", 10, time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC))
+	legacy := writeBackupFile(t, dir, "ipgaze_backup_legacy.tar.gz", 10, time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	yearly := writeBackupFile(t, dir, "ipgaze_backup_2025-01-01.tar.gz", 10, time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC))
 	fulls, err := listRetentionFullBackups(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fulls) != 1 || fulls[0].path != legacy || !fulls[0].backupDate.IsZero() {
+	if len(fulls) != 2 {
 		t.Fatalf("retention full list = %+v; want unclassified legacy daily backup", fulls)
 	}
-	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{MaxBackups: 1})
-	if !keep[legacy] {
-		t.Fatalf("legacy backup was not treated as daily: %v", keep)
+	var legacyEntry *backupFileInfo
+	for i := range fulls {
+		if fulls[i].path == legacy {
+			legacyEntry = &fulls[i]
+		}
+	}
+	if legacyEntry == nil || !legacyEntry.backupDate.IsZero() || !legacyEntry.unclassified {
+		t.Fatalf("legacy retention entry = %+v; want unclassified daily backup", legacyEntry)
+	}
+	keep := retainedBackupFulls(fulls, config.BackupRetentionConfig{MaxBackups: 1, KeepYearly: 1})
+	if !keep[legacy] || !keep[yearly] || len(keep) != 2 {
+		t.Fatalf("retention kept %v; want unclassified legacy backup in daily and dated backup in yearly", keep)
 	}
 }
 

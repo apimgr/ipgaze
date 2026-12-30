@@ -316,7 +316,7 @@ var (
 		Help: "Number of active owner tokens by kind.",
 	}, []string{"kind"})
 
-	// Rate limiting metrics (if rate limiting enabled)
+	// Rate limiting metrics are always emitted because rate limiting is always on.
 	RateLimitRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ipgaze_ratelimit_requests_total",
 		Help: "Total rate-limited requests processed.",

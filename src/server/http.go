@@ -54,9 +54,9 @@ import (
 )
 
 const (
-	jsonMediaType = "application/json"
-	textMediaType = "text/plain"
-	ipBlockedAlertTTL = 10 * time.Minute
+	jsonMediaType          = "application/json"
+	textMediaType          = "text/plain"
+	ipBlockedAlertTTL      = 10 * time.Minute
 	ipBlockedAlertCapacity = 10000
 )
 
@@ -154,18 +154,18 @@ type Server struct {
 	maintenance maintenanceState
 	// reportLimiter caps the unauthenticated browser-report endpoints per
 	// source IP (AI.md PART 11 "Reports Endpoint"); nil means unlimited.
-	reportLimiter        *ReportRateLimiter
-	rateLimiter          *RateLimiter
-	abuseAlertHandler    func(string)
-	apiAbuseAlertHandler func()
+	reportLimiter         *ReportRateLimiter
+	rateLimiter           *RateLimiter
+	abuseAlertHandler     func(string)
+	apiAbuseAlertHandler  func()
 	ipBlockedAlertHandler func(string)
 	ipBlockedAlertMu      sync.Mutex
 	ipBlockedAlerts       map[string]time.Time
-	allowlistLookup      *AllowlistLookup
-	blocklistLookup      *blocklist.Lookup
-	threatLookup         *threat.Lookup
-	geoipDenyCountries   []string
-	geoipAllowCountries  []string
+	allowlistLookup       *AllowlistLookup
+	blocklistLookup       *blocklist.Lookup
+	threatLookup          *threat.Lookup
+	geoipDenyCountries    []string
+	geoipAllowCountries   []string
 	// operatorTokenHash is the SHA-256 hash of server.token, cached at startup.
 	// Per AI.md PART 11: hash is never written to DB; raw token is never stored beyond config file.
 	operatorTokenHash [32]byte
@@ -736,9 +736,18 @@ func (s *Server) setRateLimitIdentitySecret(rl *RateLimiter) {
 // StopRateLimiter flushes buffered rate-limit counters after HTTP requests
 // have drained and before the database store is closed.
 func (s *Server) StopRateLimiter() {
-	if s != nil && s.rateLimiter != nil {
-		s.rateLimiter.Stop()
+	if err := s.StopRateLimiterWithContext(context.Background()); err != nil {
+		log.Printf("final rate-limit window flush failed: %v", err)
 	}
+}
+
+// StopRateLimiterWithContext stops the limiter under the caller's database
+// shutdown deadline.
+func (s *Server) StopRateLimiterWithContext(ctx context.Context) error {
+	if s != nil && s.rateLimiter != nil {
+		return s.rateLimiter.StopWithContext(ctx)
+	}
+	return nil
 }
 
 // SetGeoIPCountries configures country-level blocking.

@@ -28,6 +28,7 @@ const (
 	remoteTransactionTimeout = 30 * time.Second
 	bulkOperationTimeout     = 60 * time.Second
 	readTimeout              = 5 * time.Second
+	databaseShutdownTimeout  = 5 * time.Second
 	maxWriteAttempts         = 5
 )
 
@@ -43,9 +44,8 @@ func SchemaMigrationDegraded() bool {
 	return schemaMigrationDegraded.Load()
 }
 
-func markSchemaMigrationDegraded(statement string, err error) {
+func markSchemaMigrationDegraded() {
 	schemaMigrationDegraded.Store(true)
-	slog.Error("database schema column addition failed; continuing in degraded mode", "statement", statement, "error", err)
 }
 
 // Store owns the database handles. Application code uses its read and write
@@ -826,24 +826,31 @@ func (s *Store) Stats() sql.DBStats {
 	}
 }
 
-// Close checkpoints the WAL before closing the read handle and then the writer.
+// Close applies the shared shutdown deadline to pending counters and the WAL.
 func (s *Store) Close() error {
+	return s.CloseWithContext(context.Background())
+}
+
+// CloseWithContext flushes counters and checkpoints SQLite under one five-second
+// deadline, then closes every database handle even when that deadline expires.
+func (s *Store) CloseWithContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	phaseCtx, cancel := context.WithTimeout(ctx, databaseShutdownTimeout)
+	defer cancel()
 	s.closeOnce.Do(func() {
 		var usageErr error
 		if s.writeDB != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-			usageErr = s.FlushHotCounters(ctx)
-			cancel()
+			usageErr = s.FlushHotCounters(phaseCtx)
 		}
 		if s.replica != nil {
-			s.replica.close()
+			s.replica.closeWithContext(phaseCtx)
 		}
 		var checkpointErr error
 		if !s.remoteDB && s.writeDB != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			var busy, logFrames, checkpointed int
-			checkpointErr = s.writeDB.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed)
-			cancel()
+			checkpointErr = s.writeDB.QueryRowContext(phaseCtx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed)
 			if checkpointErr == nil && busy != 0 {
 				checkpointErr = fmt.Errorf("db: WAL checkpoint for %q remained busy", s.path)
 			}
@@ -858,7 +865,10 @@ func (s *Store) Close() error {
 		if s.writeDB == s.readDB {
 			writeErr = readErr
 		}
-		s.closeErr = errors.Join(usageErr, checkpointErr, readErr, writeErr)
+		s.closeErr = errors.Join(usageErr, checkpointErr, phaseCtx.Err(), readErr, writeErr)
+		if phaseCtx.Err() != nil {
+			slog.Warn("database shutdown flush exceeded its deadline; connections were closed", "error", phaseCtx.Err())
+		}
 	})
 	return s.closeErr
 }

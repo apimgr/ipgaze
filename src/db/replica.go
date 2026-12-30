@@ -44,6 +44,9 @@ type databaseReplica struct {
 	done              chan struct{}
 	syncMu            sync.Mutex
 	syncRun           sync.Mutex
+	shutdownMu        sync.Mutex
+	syncCancel        context.CancelFunc
+	stopping          bool
 	replaying         atomic.Bool
 	closeOnce         sync.Once
 	stateMu           sync.RWMutex
@@ -349,10 +352,21 @@ func (r *databaseReplica) start() {
 				}
 				if err == nil {
 					syncCtx, syncCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					r.shutdownMu.Lock()
+					if r.stopping {
+						r.shutdownMu.Unlock()
+						syncCancel()
+						return
+					}
+					r.syncCancel = syncCancel
+					r.shutdownMu.Unlock()
 					if syncErr := r.sync(syncCtx); syncErr != nil {
 						slog.Warn("database cache sync failed", "error", syncErr)
 					}
 					syncCancel()
+					r.shutdownMu.Lock()
+					r.syncCancel = nil
+					r.shutdownMu.Unlock()
 				}
 			}
 		}
@@ -360,12 +374,26 @@ func (r *databaseReplica) start() {
 }
 
 func (r *databaseReplica) close() {
+	r.closeWithContext(context.Background())
+}
+
+func (r *databaseReplica) closeWithContext(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	r.closeOnce.Do(func() {
+		r.shutdownMu.Lock()
+		r.stopping = true
+		cancelSync := r.syncCancel
+		r.shutdownMu.Unlock()
+		if cancelSync != nil {
+			cancelSync()
+		}
 		if r.started.Load() {
 			close(r.stop)
 			<-r.done
 		}
-		if err := r.cache.Close(); err != nil {
+		if err := r.cache.CloseWithContext(ctx); err != nil {
 			slog.Warn("close local database cache", "error", err)
 		}
 	})
@@ -677,7 +705,7 @@ func (r *databaseReplica) sync(ctx context.Context) error {
 		remoteRows[table] = rows
 		for _, row := range rows {
 			if info.updatedAt >= 0 {
-				value := fmt.Sprint(row[info.updatedAt])
+				value := replicaWatermarkValue(row[info.updatedAt])
 				if compareWatermark(value, watermark) > 0 {
 					watermark = value
 				}
@@ -1173,6 +1201,19 @@ func (r *databaseReplica) readWatermark(ctx context.Context, table string) (stri
 		return "", fmt.Errorf("read cache watermark for %s: %w", table, err)
 	}
 	return watermark, nil
+}
+
+func replicaWatermarkValue(value any) string {
+	switch typed := value.(type) {
+	case time.Time:
+		return typed.UTC().Format("2006-01-02 15:04:05.999999999")
+	case []byte:
+		return string(typed)
+	case string:
+		return typed
+	default:
+		return fmt.Sprint(value)
+	}
 }
 
 func writeReplicaRowsTx(ctx context.Context, tx *sql.Tx, table string, info replicaTableInfo, rows [][]any) error {

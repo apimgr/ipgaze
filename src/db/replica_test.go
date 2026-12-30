@@ -52,6 +52,19 @@ func TestEquivalentJournalValueNormalizesRemoteTypes(t *testing.T) {
 	}
 }
 
+func TestReplicaWatermarkValueNormalizesSQLTimestamps(t *testing.T) {
+	timestamp := time.Date(2038, time.January, 19, 3, 14, 8, 123456789, time.FixedZone("UTC-5", -5*60*60))
+	if got, want := replicaWatermarkValue(timestamp), "2038-01-19 08:14:08.123456789"; got != want {
+		t.Fatalf("timestamp watermark = %q, want %q", got, want)
+	}
+	if got := replicaWatermarkValue([]byte("2038-01-19T08:14:08Z")); got != "2038-01-19T08:14:08Z" {
+		t.Fatalf("text watermark = %q", got)
+	}
+	if got := replicaWatermarkValue(int64(253402300799)); got != "253402300799" {
+		t.Fatalf("numeric watermark = %q", got)
+	}
+}
+
 func TestDatabaseMirrorReportsDegradedUntilFullSyncCompletes(t *testing.T) {
 	primary, err := OpenSQLite(filepath.Join(t.TempDir(), "primary.db"))
 	if err != nil {

@@ -984,8 +984,10 @@ func collectConfigSourceValues(node *yaml.Node, prefix, source string, values ma
 		return
 	}
 	if prefix != "" {
+		resolved := cloneYAMLNode(node)
+		expandConfigEnvironmentReferences(resolved)
 		values[prefix] = append(values[prefix], configSourceValue{
-			node: cloneYAMLNode(node), location: configSourceLocation{file: source, line: node.Line},
+			node: resolved, location: configSourceLocation{file: source, line: node.Line},
 		})
 	}
 	if node.Kind == yaml.MappingNode {
@@ -1011,6 +1013,93 @@ func collectConfigSourceValues(node *yaml.Node, prefix, source string, values ma
 			collectConfigSourceValueChildren(item, path, source, values)
 		}
 	}
+}
+
+func expandConfigEnvironmentReferences(node *yaml.Node) {
+	if node == nil {
+		return
+	}
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
+		node.Value = expandConfigEnvironmentString(node.Value)
+	}
+	for _, child := range node.Content {
+		expandConfigEnvironmentReferences(child)
+	}
+}
+
+func expandConfigEnvironmentString(value string) string {
+	var expanded strings.Builder
+	for len(value) > 0 {
+		start := strings.Index(value, "${")
+		if start < 0 {
+			expanded.WriteString(value)
+			break
+		}
+		expanded.WriteString(value[:start])
+		value = value[start+2:]
+		end := strings.IndexByte(value, '}')
+		if end < 0 {
+			expanded.WriteString("${")
+			expanded.WriteString(value)
+			break
+		}
+		reference := value[:end]
+		value = value[end+1:]
+		name, fallback, hasFallback := strings.Cut(reference, ":-")
+		if !validEnvironmentReferenceName(name) {
+			expanded.WriteString("${")
+			expanded.WriteString(reference)
+			expanded.WriteByte('}')
+			continue
+		}
+		if environmentValue, exists := os.LookupEnv(name); exists && (environmentValue != "" || !hasFallback) {
+			expanded.WriteString(environmentValue)
+		} else if hasFallback {
+			expanded.WriteString(fallback)
+		}
+	}
+	return expanded.String()
+}
+
+func configValueUsesEnvironmentReference(configFile, key string) bool {
+	paths := []string{configFile}
+	dropins, err := configDropInPaths(configDropInDirectory(filepath.Dir(configFile)))
+	if err != nil {
+		return true
+	}
+	paths = append(paths, dropins...)
+	paths = append(paths, filepath.Join(filepath.Dir(configFile), "secrets.yml"))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return true
+		}
+		var document yaml.Node
+		if err := yaml.Unmarshal(data, &document); err != nil || len(document.Content) == 0 {
+			return true
+		}
+		value := findConfigNode(document.Content[0], key)
+		if value != nil && value.Kind == yaml.ScalarNode && strings.Contains(value.Value, "${") {
+			return true
+		}
+	}
+	return false
+}
+
+func validEnvironmentReferenceName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for index, char := range name {
+		if (char == '_' || char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z') || index > 0 && char >= '0' && char <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func collectConfigSourceValueChildren(node *yaml.Node, prefix, source string, values map[string][]configSourceValue) {
@@ -1258,6 +1347,7 @@ func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[
 		delete(winners, key)
 		delete(locations, key)
 	}
+	expandConfigEnvironmentReferences(primaryDoc.Content[0])
 	values := make(map[string][]configSourceValue)
 	for _, source := range sources {
 		if len(source.node.Content) == 0 {

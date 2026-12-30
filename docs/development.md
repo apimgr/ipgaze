@@ -184,17 +184,16 @@ disposable local database instances with:
 ./tests/database_compatibility.sh
 ```
 
-Set any of `IPGAZE_DB_COMPAT_LIBSQL_URL`, `IPGAZE_DB_COMPAT_POSTGRES_URL`,
-`IPGAZE_DB_COMPAT_MYSQL_URL`, or `IPGAZE_DB_COMPAT_MSSQL_URL` to a local
-loopback endpoint to include that remote driver. The suite rejects non-local
-hosts. It always checks SQLite, prints `SKIP` for unavailable remote endpoints,
-and fails for a missing endpoint when its matching
-`IPGAZE_DB_COMPAT_REQUIRE_LIBSQL`, `IPGAZE_DB_COMPAT_REQUIRE_POSTGRES`,
-`IPGAZE_DB_COMPAT_REQUIRE_MYSQL`, or `IPGAZE_DB_COMPAT_REQUIRE_MSSQL` variable
-is set. Connection URLs are read from the environment and are never included
-in test output. Do not point these variables at managed or production data.
-The GitHub, Gitea, and Forgejo workflows schedule this suite quarterly;
-GitLab and Jenkins need their provider schedule configured as described below.
+The script starts SQLite plus disposable libSQL, PostgreSQL, MySQL, MariaDB,
+and MSSQL containers on a private run-scoped Docker network. It assigns unique
+container names, generates a fresh MSSQL password for each run, and removes
+the containers and network on exit. Use
+`IPGAZE_DB_COMPAT_ONLY_DRIVER=postgres ./tests/database_compatibility.sh` to
+rerun one remote engine while debugging; accepted values are `libsql`,
+`postgres`, `mysql`, `mariadb`, and `mssql`. This suite needs Docker and does
+not connect to external database endpoints. The GitHub, Gitea, and Forgejo
+workflows schedule it quarterly; GitLab and Jenkins need their provider
+schedule configured as described below.
 
 For GitLab, create a pipeline schedule in **Project → Build → Pipeline
 schedules** with cron `0 5 1 */3 *`, timezone `UTC`, target branch `main`,

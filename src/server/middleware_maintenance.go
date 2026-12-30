@@ -409,19 +409,28 @@ func (s *Server) probeDataDirWritable() error {
 	return errors.Join(writeErr, closeErr, removeErr)
 }
 
-// MaintenanceMiddleware rejects state-changing requests with 503 while
-// maintenance mode is active (AI.md PART 12 "Maintenance Mode": public API is
-// read-only, writes are rejected with 503). Safe methods keep working so the
-// status endpoint and every read path stay available to operators.
+// MaintenanceMiddleware rejects writes while maintenance mode is active. When
+// the required database is unavailable, it also blocks non-health reads so no
+// handler can reach an absent or incompletely migrated schema.
 func (s *Server) MaintenanceMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		databaseSyncing := s.database() != nil && s.database().DatabaseSyncing()
-		if (!s.MaintenanceActive() && !databaseSyncing) || isReadOnlyMethod(r.Method) {
+		database := s.database()
+		databaseSyncing := database != nil && database.DatabaseSyncing()
+		databaseUnavailable := database == nil && s.HealthHandler != nil && s.HealthHandler.DBRequired
+		if databaseUnavailable && isHealthStatusPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if (!s.MaintenanceActive() && !databaseSyncing && !databaseUnavailable) ||
+			(isReadOnlyMethod(r.Method) && !databaseUnavailable) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		retryAfter := "30"
 		code := s.MaintenanceCode()
+		if code == "" && databaseUnavailable {
+			code = maintenanceCodeDatabase
+		}
 		if databaseSyncing {
 			retryAfter = "5"
 			code = maintenanceCodeDatabaseSync
@@ -433,6 +442,11 @@ func (s *Server) MaintenanceMiddleware(next http.Handler) http.Handler {
 		}
 		writeMaintenanceRejection(w, r, code)
 	})
+}
+
+func isHealthStatusPath(path string) bool {
+	return path == "/server/healthz" || path == "/healthz" ||
+		path == "/api/healthz" || isVersionedAPISuffix(path, "server/healthz")
 }
 
 // isReadOnlyMethod reports whether the method is safe under RFC 9110 and so is

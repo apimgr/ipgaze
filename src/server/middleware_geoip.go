@@ -33,6 +33,19 @@ func isPrivateIP(ip net.IP) bool {
 	return false
 }
 
+func geoIPBehaviorBlocks(behavior string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(behavior))
+	return normalized == "block" || normalized == "deny"
+}
+
+func logGeoIPBlock(ip net.IP, reason, path string) {
+	sourceIP := "unknown"
+	if ip != nil {
+		sourceIP = ip.String()
+	}
+	log.Printf("geoip: blocked request from %s (%s) %s", sourceIP, reason, sanitizeLogValue(path))
+}
+
 // GeoIPMiddleware performs country-level blocking using the GeoIP database.
 //
 // Blocking modes (per AI.md PART 19):
@@ -48,13 +61,13 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 	unknownBehavior, torBehavior := "allow", "allow"
 	var trust *netutil.TrustResolver
 	if len(options) > 0 {
-		if v, ok := options[0].(string); ok && v == "deny" {
-			unknownBehavior = v
+		if v, ok := options[0].(string); ok && geoIPBehaviorBlocks(v) {
+			unknownBehavior = strings.ToLower(strings.TrimSpace(v))
 		}
 	}
 	if len(options) > 1 {
-		if v, ok := options[1].(string); ok && v == "deny" {
-			torBehavior = v
+		if v, ok := options[1].(string); ok && geoIPBehaviorBlocks(v) {
+			torBehavior = strings.ToLower(strings.TrimSpace(v))
 		}
 	}
 	if len(options) > 2 {
@@ -70,7 +83,7 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 		allow[strings.ToUpper(strings.TrimSpace(c))] = struct{}{}
 	}
 
-	noop := gr == nil || gr.IsEmpty() || (len(deny) == 0 && len(allow) == 0 && unknownBehavior != "deny" && torBehavior != "deny")
+	noop := gr == nil || gr.IsEmpty() || (len(deny) == 0 && len(allow) == 0 && !geoIPBehaviorBlocks(unknownBehavior) && !geoIPBehaviorBlocks(torBehavior))
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +94,8 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 
 			ip := extractIP(r)
 			if netutil.IsTorRequest(r, trust) {
-				if torBehavior == "deny" {
+				if geoIPBehaviorBlocks(torBehavior) {
+					logGeoIPBlock(ip, "tor", r.URL.Path)
 					writeForbidden(w, r, i18n.T(r.Context(), "errors.blocked_by_country"))
 					return
 				}
@@ -95,7 +109,8 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 
 			country, err := gr.Country(ip)
 			if err != nil || country.ISO == "" {
-				if unknownBehavior == "deny" && err == nil {
+				if geoIPBehaviorBlocks(unknownBehavior) && err == nil {
+					logGeoIPBlock(ip, "unknown country", r.URL.Path)
 					writeForbidden(w, r, i18n.T(r.Context(), "errors.blocked_by_country"))
 					return
 				}
@@ -119,7 +134,7 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 			}
 
 			if blocked {
-				log.Printf("geoip: blocked request from %s (country %s) %s", ip, code, sanitizeLogValue(r.URL.Path))
+				logGeoIPBlock(ip, "country "+code, r.URL.Path)
 				lang := i18n.DetectLocale(r)
 				writeForbidden(w, r, i18n.T(i18n.WithLang(r.Context(), lang), "errors.blocked_by_country"))
 				return
