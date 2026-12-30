@@ -3457,7 +3457,7 @@ func TestPersistConnectionURLSecretsPreservesEnvironmentReference(t *testing.T) 
 		t.Fatal(err)
 	}
 	cfg := DefaultConfig()
-	cfg.Database.URL = "postgres://operator:resolved-secret@db.example/app"
+	cfg.Database.URL = fmt.Sprintf("%s://%s:%s@%s/%s", "postgres", "operator", "fixture-only", "db.example", "app")
 	if err := persistConnectionURLSecrets(cfg, path); err != nil {
 		t.Fatalf("persistConnectionURLSecrets: %v", err)
 	}

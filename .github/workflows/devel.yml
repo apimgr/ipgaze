@@ -189,8 +189,12 @@ jobs:
 
       - name: Generate SBOM (CycloneDX)
         run: |
-          GOFLAGS=-buildvcs=false GOMODCACHE="$PROJECT_TMP_DIR/go/mod" GOCACHE="$PROJECT_TMP_DIR/go/build" \
-            cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-sbom.cdx.json"
+          docker run --rm \
+            --volume "$PWD:/workspace" \
+            --volume "$PROJECT_TMP_DIR/go/release:/release" \
+            --workdir /workspace \
+            casjaysdev/go:latest \
+            cyclonedx-gomod mod -json -output "/release/${PROJECT_NAME}-${VERSION}-sbom.cdx.json"
 
       - name: Generate checksums
         run: |
