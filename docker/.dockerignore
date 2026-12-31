@@ -26,6 +26,7 @@ docs/
 *.md
 # The image build and embedded checks may read the root README.
 !README.md
+!IDEA.md
 
 # Build files (not needed - build happens inside Docker)
 Makefile
