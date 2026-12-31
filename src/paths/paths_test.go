@@ -1275,6 +1275,25 @@ func TestEnsureSharedRoot_SetsTraversableMode(t *testing.T) {
 	}
 }
 
+func TestEnsureSharedRoot_SkipsChmodWhenModeIsAlreadyCorrect(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	chmodCalls := 0
+	err := ensureSharedRootWithChmod(target, func(string, os.FileMode) error {
+		chmodCalls++
+		return os.ErrPermission
+	})
+	if err != nil {
+		t.Fatalf("ensureSharedRootWithChmod() error = %v, want nil for an already-correct shared root", err)
+	}
+	if chmodCalls != 0 {
+		t.Errorf("shared root chmod calls = %d, want 0", chmodCalls)
+	}
+}
+
 func TestEnsureDir_WriteProbeDoesNotOverwriteExistingPath(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "probe-preserve")
 	if err := os.MkdirAll(target, 0o700); err != nil {

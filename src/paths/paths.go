@@ -710,10 +710,22 @@ func EnsureDirectories(dirs Directories) error {
 }
 
 func ensureSharedRoot(path string) error {
+	return ensureSharedRootWithChmod(path, os.Chmod)
+}
+
+// ensureSharedRootWithChmod leaves an already-correct shared mount untouched.
+func ensureSharedRootWithChmod(path string, chmod func(string, os.FileMode) error) error {
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		return fmt.Errorf("failed to create shared directory %s: %w", path, err)
 	}
-	if err := os.Chmod(path, 0o755); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("failed to inspect shared directory %s: %w", path, err)
+	}
+	if info.Mode().Perm() == 0o755 && info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) == 0 {
+		return nil
+	}
+	if err := chmod(path, 0o755); err != nil {
 		return fmt.Errorf("failed to set shared directory permissions %s: %w", path, err)
 	}
 	return nil

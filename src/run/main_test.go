@@ -606,6 +606,15 @@ func TestDefaultServerPortForApplicationContainer(t *testing.T) {
 	}
 }
 
+func TestEffectiveSystemModeSurvivesPrivilegeDrop(t *testing.T) {
+	if !effectiveSystemMode(true, false) {
+		t.Fatal("effectiveSystemMode() = false after an elevated start and privilege drop, want true")
+	}
+	if effectiveSystemMode(false, false) {
+		t.Fatal("effectiveSystemMode() = true for a user-mode start, want false")
+	}
+}
+
 func TestValidateUnprivilegedPortSelection(t *testing.T) {
 	tests := []struct {
 		name       string

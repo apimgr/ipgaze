@@ -890,7 +890,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 	if err := paths.RepairModes(dirs, paths.StartedElevated()); err != nil {
 		return &ExitCodeError{Code: exNoPerm, Err: fmt.Errorf("repair application path permissions: %w", err)}
 	}
-	systemMode := isElevated()
+	systemMode := effectiveSystemMode(paths.StartedElevated(), isElevated())
 	auditPermissionsSystemMode.Store(systemMode)
 	if err := configureAuditLogPermissions(configPath, dirs.Logs, systemMode, serviceUID, cfg.Server.Logging.Audit.Group); err != nil {
 		log.Printf("Warning: could not apply audit log permissions: %v", err)
@@ -989,10 +989,10 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		if schedulerRunInCLI {
 			serverPort = "0"
 		} else {
-			serverPort = defaultServerPortForMode(paths.IsRunningInContainer(), isElevated())
+			serverPort = defaultServerPortForMode(paths.IsRunningInContainer(), systemMode)
 		}
 	}
-	if err := validateUnprivilegedPortSelection(serverPort, runtime.GOOS, isElevated()); err != nil {
+	if err := validateUnprivilegedPortSelection(serverPort, runtime.GOOS, systemMode); err != nil {
 		return &ExitCodeError{Code: exUsage, Err: err}
 	}
 
@@ -10665,6 +10665,10 @@ func defaultServerPortForMode(inContainer, systemMode bool) string {
 		return "80"
 	}
 	return randomAvailablePort()
+}
+
+func effectiveSystemMode(startedElevated, currentlyElevated bool) bool {
+	return startedElevated || currentlyElevated
 }
 
 func validateUnprivilegedPortSelection(portSpec, goos string, systemMode bool) error {

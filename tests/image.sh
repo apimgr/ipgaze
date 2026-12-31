@@ -96,7 +96,7 @@ timeout -k 30 "$IMAGE_TEST_TIMEOUT" docker run --rm --no-healthcheck \
   --name "$IMAGE_TEST_CONTAINER" --memory=512m --cpus=1 --cpu-shares=256 \
   --entrypoint sh "$IMAGE" -c "for c in bash curl tor i2pd tini; do command -v \"\$c\" || exit 1; done"
 
-timeout -k 30 "$IMAGE_TEST_TIMEOUT" docker run -d --rm --no-healthcheck \
+timeout -k 30 "$IMAGE_TEST_TIMEOUT" docker run -d --no-healthcheck \
   --name "$IMAGE_TEST_SERVER" --memory=512m --cpus=1 --cpu-shares=256 \
   -p 127.0.0.1::80 "$IMAGE"
 IMAGE_TEST_PORT="$(timeout -k 30 "$IMAGE_TEST_TIMEOUT" docker port "$IMAGE_TEST_SERVER" 80/tcp | awk -F: 'NR == 1 { print $NF }')"
