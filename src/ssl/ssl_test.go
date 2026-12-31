@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -1364,26 +1363,22 @@ func TestGenerateSelfSignedTLSConfig_EmptyStringHost(t *testing.T) {
 	}
 }
 
-// encryptDNSCredentialsForTest is a test helper that mirrors the encryption
-// side of the dns_credentials flow (normally performed by the config/API
-// layer, not by ssl.go itself): JSON-encode a credential map, encrypt it with
-// security.EncryptWithSecret using the dnsCredentialsInfo scope, and
-// base64-encode both the key and ciphertext the way server.yml stores them.
-func encryptDNSCredentialsForTest(t *testing.T, creds map[string]string) (keyB64, ciphertextB64 string) {
+// encryptDNSCredentialsForTest creates the current per-variable encrypted credential map.
+func encryptDNSCredentialsForTest(t *testing.T, creds map[string]string) (keyB64 string, encrypted map[string]string) {
 	t.Helper()
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	plaintext, err := json.Marshal(creds)
-	if err != nil {
-		t.Fatalf("marshal creds: %v", err)
+	encrypted = make(map[string]string, len(creds))
+	for name, value := range creds {
+		ciphertext, err := security.EncryptWithSecret(key, []byte(value), "dns_credentials:"+name)
+		if err != nil {
+			t.Fatalf("EncryptWithSecret(%s): %v", name, err)
+		}
+		encrypted[name] = "enc:v1:" + base64.StdEncoding.EncodeToString(ciphertext)
 	}
-	ciphertext, err := security.EncryptWithSecret(key, plaintext, dnsCredentialsInfo)
-	if err != nil {
-		t.Fatalf("EncryptWithSecret: %v", err)
-	}
-	return base64.StdEncoding.EncodeToString(key), base64.StdEncoding.EncodeToString(ciphertext)
+	return base64.StdEncoding.EncodeToString(key), encrypted
 }
 
 func TestDecryptDNSCredentials_RoundTrip(t *testing.T) {
@@ -1395,7 +1390,7 @@ func TestDecryptDNSCredentials_RoundTrip(t *testing.T) {
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
 			DNSProvider:             "cloudflare",
-			DNSCredentialsEncrypted: ciphertextB64,
+			DNSCredentials: ciphertextB64,
 		},
 	})
 
@@ -1477,7 +1472,7 @@ func TestDecryptDNSCredentials_NoEncryptionKey(t *testing.T) {
 	m := NewSSLManager(SSLManagerConfig{
 		LetsEncrypt: LetsEncryptConfig{
 			DNSProvider:             "cloudflare",
-			DNSCredentialsEncrypted: ciphertextB64,
+			DNSCredentials: ciphertextB64,
 		},
 	})
 	if _, err := m.decryptDNSCredentials(); err == nil {
@@ -1495,7 +1490,7 @@ func TestDecryptDNSCredentials_WrongKeyFails(t *testing.T) {
 		EncryptionKey: base64.StdEncoding.EncodeToString(wrongKey),
 		LetsEncrypt: LetsEncryptConfig{
 			DNSProvider:             "cloudflare",
-			DNSCredentialsEncrypted: ciphertextB64,
+			DNSCredentials: ciphertextB64,
 		},
 	})
 	if _, err := m.decryptDNSCredentials(); err == nil {
@@ -1512,7 +1507,7 @@ func TestValidateDNSCredentials_Success(t *testing.T) {
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
 			DNSProvider:             "cloudflare",
-			DNSCredentialsEncrypted: ciphertextB64,
+			DNSCredentials: ciphertextB64,
 		},
 	})
 
@@ -1548,7 +1543,7 @@ func TestValidateDNSCredentials_MalformedCredentialsFails(t *testing.T) {
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
 			DNSProvider:             "cloudflare",
-			DNSCredentialsEncrypted: ciphertextB64,
+			DNSCredentials: ciphertextB64,
 		},
 	})
 
@@ -1658,7 +1653,7 @@ func TestRFC2136ProviderNeverReceivesTSIGFilePath(t *testing.T) {
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
 			DNSProvider:             "rfc2136",
-			DNSCredentialsEncrypted: encrypted,
+			DNSCredentials: encrypted,
 		},
 	})
 	originalConstructor := dnsProviderConstructor
@@ -1698,7 +1693,7 @@ func TestRFC2136ProviderNamesAreRegistered(t *testing.T) {
 				EncryptionKey: keyB64,
 				LetsEncrypt: LetsEncryptConfig{
 					DNSProvider:             providerName,
-					DNSCredentialsEncrypted: encrypted,
+					DNSCredentials: encrypted,
 				},
 			})
 			if err := manager.ValidateDNSCredentials(); err != nil {
@@ -1847,7 +1842,7 @@ func newRFC2136TestProvider(t *testing.T, address, key, secret string) rfc2136Te
 		EncryptionKey: keyB64,
 		LetsEncrypt: LetsEncryptConfig{
 			DNSProvider:             "rfc2136",
-			DNSCredentialsEncrypted: encrypted,
+			DNSCredentials: encrypted,
 		},
 	})
 	provider, err := manager.dnsProvider()

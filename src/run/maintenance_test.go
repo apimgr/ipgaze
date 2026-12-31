@@ -750,7 +750,7 @@ func TestMaintenanceBackupTestDecryptsExtractedKey(t *testing.T) {
 		t.Fatalf("generate PGP keypair: %v", err)
 	}
 	cfg.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
-	serverYAML := "server:\n  security:\n    encryption_key: " + cfg.Security.EncryptionKey + "\n"
+	serverYAML := "security:\n  encryption_key: " + cfg.Security.EncryptionKey + "\n"
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		t.Fatalf("create config directory: %v", err)
 	}

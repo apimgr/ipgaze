@@ -31,101 +31,27 @@ type configSourceValue struct {
 
 var insecureDropInDirs sync.Map
 var insecureDropInFiles sync.Map
-var legacyConfigWarnings sync.Map
-var legacyKeyMigrationWarnings sync.Map
 var resolvedConfigPathWarnings sync.Map
 var unknownConfigKeyWarnings sync.Map
 var secretParseErrorLogged sync.Map
 var chmodConfigPath = os.Chmod
 var secretConfigAllowedKeys = map[string]bool{
 	"server.token": true, "security.encryption_key": true,
-	"security.encryption_key_version": true, "server.security.encryption_key": true,
-	"server.security.encryption_key_version": true, "server.notifications.email.smtp.password": true,
-	"notify.email.smtp_password": true,
-	"cache.password":             true, "db.token": true, "db.password": true, "server.database.password": true, "server.database.token": true, "database.token": true,
+	"security.encryption_key_version": true, "notify.email.smtp.password": true,
+	"db.cache.password": true, "db.token": true, "db.password": true,
 	"server.pages.contact.captcha_secret_key": true, "ssl.letsencrypt.dns_credentials": true,
-	"server.ssl.letsencrypt.dns_credentials": true,
-	"data.cve.api_key":                       true, "backup.encryption.password": true,
-	"server.backup.encryption_password": true, "server.backup.encryption.password": true,
-	"server.backup.encryption.encryption_password": true,
+	"backup.encryption.password": true, "metric.prometheus.token": true,
+	"metric.grafana.token": true, "metric.loki.status_token": true,
+	"metric.loki.push_token": true, "metric.loki.user": true, "metric.loki.password": true,
 }
 
 func configDropInDirectory(configDir string) string {
-	current := filepath.Join(configDir, "server.d")
-	legacy := filepath.Join(configDir, "yaml.d")
-	if _, err := os.Lstat(current); err == nil {
-		return current
-	}
-	if _, err := os.Lstat(legacy); err == nil {
-		return legacy
-	}
-	return current
+	return filepath.Join(configDir, "server.d")
 }
 
-// ConfigDropInDirectory returns the active drop-in directory, including the
-// read-only yaml.d compatibility path when the legacy directory cannot move.
+// ConfigDropInDirectory returns the canonical server.d directory.
 func ConfigDropInDirectory(configDir string) string {
 	return configDropInDirectory(configDir)
-}
-
-func prepareConfigDropInDirectory(configDir string) error {
-	current := filepath.Join(configDir, "server.d")
-	legacy := filepath.Join(configDir, "yaml.d")
-	_, currentErr := os.Lstat(current)
-	_, legacyErr := os.Lstat(legacy)
-	currentExists := currentErr == nil
-	legacyExists := legacyErr == nil
-	if currentErr != nil && !os.IsNotExist(currentErr) {
-		return fmt.Errorf("%s: inspect configuration drop-in directory: %w", current, currentErr)
-	}
-	if legacyErr != nil && !os.IsNotExist(legacyErr) {
-		return fmt.Errorf("%s: inspect legacy configuration directory: %w", legacy, legacyErr)
-	}
-	if currentExists && legacyExists {
-		warnLegacyConfigOnce(configDir, "both server.d and yaml.d exist; using server.d and ignoring yaml.d")
-		return nil
-	}
-	if !legacyExists {
-		return nil
-	}
-	legacyInfo, err := os.Lstat(legacy)
-	if err != nil {
-		return err
-	}
-	if !legacyInfo.IsDir() {
-		return fmt.Errorf("%s: legacy configuration path must be a directory", legacy)
-	}
-	if !configDirectoryWritable(configDir) {
-		warnLegacyConfigOnce(configDir, "configuration directory is read-only; using yaml.d as server.d")
-		return nil
-	}
-	if err := os.Rename(legacy, current); err != nil {
-		if os.IsPermission(err) {
-			warnLegacyConfigOnce(configDir, "configuration directory is read-only; using yaml.d as server.d")
-			return nil
-		}
-		return fmt.Errorf("rename legacy configuration directory %s to %s: %w", legacy, current, err)
-	}
-	if err := syncDirectory(configDir); err != nil {
-		return fmt.Errorf("sync configuration directory after drop-in migration: %w", err)
-	}
-	log.Printf("config: migrated %s to %s", legacy, current)
-	return nil
-}
-
-func warnLegacyConfigOnce(configDir, message string) {
-	if _, loaded := legacyConfigWarnings.LoadOrStore(filepath.Clean(configDir), struct{}{}); !loaded {
-		slog.Warn(message, "directory", configDir)
-	}
-}
-
-func warnLegacyKeyMigrationOnce(path, message string) {
-	if path == "" {
-		return
-	}
-	if _, loaded := legacyKeyMigrationWarnings.LoadOrStore(filepath.Clean(path), struct{}{}); !loaded {
-		slog.Warn(message, "file", path)
-	}
 }
 
 type invalidConfigSourceError struct{ err error }
@@ -143,15 +69,7 @@ type configOverride struct {
 	newSrc string
 }
 
-func readConfigSource(path string) (configSource, error) {
-	return readConfigSourceMode(path, false, false)
-}
-
-func readConfigSourceMode(path string, migrateLegacy, preserveDNSAliases bool) (configSource, error) {
-	return readConfigSourceModeWithOverrides(path, migrateLegacy, preserveDNSAliases, nil)
-}
-
-func readConfigSourceModeWithOverrides(path string, migrateLegacy, preserveDNSAliases bool, overrides map[string]struct{}) (configSource, error) {
+func readConfigSourceWithOverrides(path string, overrides map[string]struct{}) (configSource, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return configSource{}, fmt.Errorf("%s: stat configuration: %w", path, err)
@@ -166,26 +84,12 @@ func readConfigSourceModeWithOverrides(path string, migrateLegacy, preserveDNSAl
 	if err != nil {
 		return configSource{}, fmt.Errorf("%s: read configuration: %w", path, err)
 	}
-	var originalDocument yaml.Node
-	if migrateLegacy {
-		_ = yaml.Unmarshal(data, &originalDocument)
-	}
-	if migrateLegacy {
-		data = migrateLegacyKeysMode(path, data, false, preserveDNSAliases)
-	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return configSource{}, invalidConfigSourceError{err: fmt.Errorf("%s: parse configuration: %w", path, err)}
 	}
 	if len(doc.Content) == 0 {
-		return configSource{path: path, node: &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}}, nil
-	}
-	if migrateLegacy && len(originalDocument.Content) > 0 {
-		preserveConfigSourceLines(originalDocument.Content[0], doc.Content[0], "", path)
-	}
-	if filepath.Base(path) == "secrets.yml" && doc.Content[0].Kind == yaml.MappingNode {
-		moveLegacyNode(doc.Content[0], "server.security.encryption_key", "security.encryption_key")
-		moveLegacyNode(doc.Content[0], "server.security.encryption_key_version", "security.encryption_key_version")
+		return emptyConfigSource(path), nil
 	}
 	if err := sanitizeConfigYAMLNodeWithOverrides(doc.Content[0], "", path, overrides); err != nil {
 		return configSource{}, invalidConfigSourceError{err: err}
@@ -200,92 +104,8 @@ func readConfigSourceModeWithOverrides(path string, migrateLegacy, preserveDNSAl
 	return configSource{path: path, node: &doc}, nil
 }
 
-func preserveConfigSourceLines(original, migrated *yaml.Node, prefix, source string) {
-	if original == nil || migrated == nil || original.Kind != yaml.MappingNode || migrated.Kind != yaml.MappingNode {
-		return
-	}
-	for index := 0; index+1 < len(migrated.Content); index += 2 {
-		key, value := migrated.Content[index], migrated.Content[index+1]
-		path := key.Value
-		if prefix != "" {
-			path = prefix + "." + key.Value
-		}
-		for _, candidate := range configSourcePathCandidates(path) {
-			if sourceKey := findConfigNode(original, key.Value); sourceKey != nil {
-				key.Line = sourceKey.Line
-				value.Line = sourceKey.Line
-				break
-			}
-			if sourceKey := findConfigNode(original, candidate); sourceKey != nil {
-				key.Line = sourceKey.Line
-				value.Line = sourceKey.Line
-				break
-			}
-		}
-		originalValue := findConfigNode(original, path)
-		if originalValue == nil {
-			for _, candidate := range configSourcePathCandidates(path) {
-				if originalValue = findConfigNode(original, candidate); originalValue != nil {
-					break
-				}
-			}
-		}
-		if value.Kind == yaml.MappingNode && originalValue != nil {
-			preserveConfigSourceLines(originalValue, value, path, source)
-		}
-	}
-}
-
-func configSourcePathCandidates(path string) []string {
-	candidates := []string{path, "server." + path}
-	if strings.HasPrefix(path, "log.") {
-		candidates = append(candidates, "server.logs."+strings.TrimPrefix(path, "log."), "server.logging."+strings.TrimPrefix(path, "log."))
-	}
-	return candidates
-}
-
-func collectOriginalConfigSourceLines(original, migrated *yaml.Node, prefix, source string, locations map[string]configSourceLocation) {
-	if original == nil || migrated == nil || migrated.Kind != yaml.MappingNode {
-		return
-	}
-	for index := 0; index+1 < len(migrated.Content); index += 2 {
-		key, value := migrated.Content[index], migrated.Content[index+1]
-		path := key.Value
-		if prefix != "" {
-			path = prefix + "." + key.Value
-		}
-		for _, candidate := range configSourcePathCandidates(path) {
-			if node := findConfigNode(original, key.Value); node != nil {
-				locations[path] = configSourceLocation{file: source, line: node.Line}
-				break
-			}
-			if node := findConfigNode(original, candidate); node != nil {
-				locations[path] = configSourceLocation{file: source, line: node.Line}
-				break
-			}
-		}
-		var originalValue *yaml.Node
-		for _, candidate := range configSourcePathCandidates(path) {
-			if originalValue = findConfigNode(original, candidate); originalValue != nil {
-				break
-			}
-		}
-		if value.Kind == yaml.MappingNode && originalValue != nil {
-			collectOriginalConfigSourceLines(originalValue, value, path, source, locations)
-		}
-	}
-}
-
-func readConfigDropIn(path string) (configSource, error) {
-	return readConfigDropInMode(path, false)
-}
-
-func readConfigDropInMode(path string, preserveDNSAliases bool) (configSource, error) {
-	return readConfigDropInModeWithOverrides(path, preserveDNSAliases, nil)
-}
-
-func readConfigDropInModeWithOverrides(path string, preserveDNSAliases bool, overrides map[string]struct{}) (configSource, error) {
-	source, err := readConfigSourceModeWithOverrides(path, true, preserveDNSAliases, overrides)
+func readConfigDropInModeWithOverrides(path string, _ bool, overrides map[string]struct{}) (configSource, error) {
+	source, err := readConfigSourceWithOverrides(path, overrides)
 	if err == nil {
 		return source, nil
 	}
@@ -404,6 +224,9 @@ func warnUnknownConfigYAMLFields(node *yaml.Node, valueType reflect.Type, keyPat
 
 func configYAMLFieldTypes(valueType reflect.Type) map[string]reflect.Type {
 	fields := make(map[string]reflect.Type, valueType.NumField())
+	if valueType == reflect.TypeOf(AppConfig{}) {
+		fields["metrics"] = reflect.TypeOf(canonicalMetricsConfig{})
+	}
 	if valueType == reflect.TypeOf(ContactEntry{}) {
 		fields["email"] = reflect.TypeOf("")
 		fields["webhooks"] = reflect.TypeOf(map[string]string{})
@@ -1257,13 +1080,6 @@ func appendFingerprint(value *strings.Builder, part string) {
 
 func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[string]struct{}) ([]byte, map[string]string, map[int]string, map[string]configSourceLocation, map[string][]configSourceValue, error) {
 	secretsParseFailed.Store(false)
-	preserveDNSAliases := legacyDNSProviderAliasesConflictAcrossFiles(path, data)
-	if preserveDNSAliases {
-		configurationMigrationDegraded.Store(true)
-	}
-	var originalPrimary yaml.Node
-	_ = yaml.Unmarshal(data, &originalPrimary)
-	data = migrateLegacyKeysMode(path, data, false, preserveDNSAliases)
 	var primaryDoc yaml.Node
 	if err := yaml.Unmarshal(data, &primaryDoc); err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("%s: parse configuration: %w", path, err)
@@ -1271,9 +1087,6 @@ func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[
 	if len(primaryDoc.Content) == 0 {
 		primaryDoc.Kind = yaml.DocumentNode
 		primaryDoc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
-	}
-	if len(originalPrimary.Content) > 0 {
-		preserveConfigSourceLines(originalPrimary.Content[0], primaryDoc.Content[0], "", path)
 	}
 	if err := sanitizeConfigYAMLNodeWithOverrides(primaryDoc.Content[0], "", path, shadowed); err != nil {
 		return nil, nil, nil, nil, nil, err
@@ -1294,12 +1107,9 @@ func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[
 	winners := map[string]string{}
 	locations := map[string]configSourceLocation{}
 	collectConfigWinners(primaryDoc.Content[0], "", path, winners, locations)
-	if len(originalPrimary.Content) > 0 {
-		collectOriginalConfigSourceLines(originalPrimary.Content[0], primaryDoc.Content[0], "", path, locations)
-	}
 	var overrides []configOverride
 	for _, dropin := range dropins {
-		source, readErr := readConfigDropInModeWithOverrides(dropin, preserveDNSAliases, shadowed)
+		source, readErr := readConfigSourceWithOverrides(dropin, shadowed)
 		if readErr != nil {
 			return nil, nil, nil, nil, nil, readErr
 		}
@@ -1337,7 +1147,7 @@ func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[
 					warnConfigReadOnlyOnce(secretPath, "secrets file permissions could not be repaired; using the existing safe mode")
 				}
 			}
-			secret, readErr := readConfigSourceModeWithOverrides(secretPath, false, false, shadowed)
+			secret, readErr := readConfigSourceWithOverrides(secretPath, shadowed)
 			if readErr != nil {
 				var invalid invalidConfigSourceError
 				if !errors.As(readErr, &invalid) || !isUnparseableSecretsError(readErr) {
@@ -1455,43 +1265,6 @@ func markSecretsUnreadable(path string, err error) {
 	if _, logged := secretParseErrorLogged.LoadOrStore(filepath.Clean(path), struct{}{}); !logged {
 		slog.Error("configuration secrets file is unparseable; credentials are unavailable", "file", path, "line", configParseErrorLine(err))
 	}
-}
-
-func validateSecretKeys(node *yaml.Node, prefix, path string) error {
-	if node.Kind == yaml.SequenceNode {
-		for _, child := range node.Content {
-			if err := validateSecretKeys(child, prefix+"[]", path); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if node.Kind != yaml.MappingNode {
-		return fmt.Errorf("%s:%d: secrets root must contain only secret keys", path, node.Line)
-	}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		key, value := node.Content[i].Value, node.Content[i+1]
-		full := key
-		if prefix != "" {
-			full = prefix + "." + key
-		}
-		if value.Kind == yaml.MappingNode {
-			if err := validateSecretKeys(value, full, path); err != nil {
-				return err
-			}
-			continue
-		}
-		if value.Kind == yaml.SequenceNode {
-			if err := validateSecretKeys(value, full, path); err != nil {
-				return err
-			}
-			continue
-		}
-		if !secretConfigKeyAllowed(full, value) {
-			return fmt.Errorf("%s:%d: key %s is not allowed in secrets.yml", path, value.Line, full)
-		}
-	}
-	return nil
 }
 
 func secretConfigKeyAllowed(full string, value *yaml.Node) bool {

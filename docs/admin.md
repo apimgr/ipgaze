@@ -14,8 +14,8 @@ Configuration is merged from built-in defaults, `server.yml`, ordered
 higher precedence. The server watches these files and reloads settings that
 support live changes. Settings bound at startup, such as the listen address
 or port, require a restart; the health endpoint reports when a restart is
-required. Older `{config_dir}/yaml.d/` directories are renamed to `server.d/`
-on startup when the new directory does not exist.
+required. Old configuration keys and drop-in paths are not migrated; re-create
+settings with the current keys and place drop-ins in `server.d/`.
 
 ## Configuration
 

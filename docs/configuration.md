@@ -79,10 +79,9 @@ stops startup. Backups include `server.d/` and `secrets.yml` when they exist.
 The archived copy blanks `server.token` and `backup.encryption.password`;
 restore keeps the target machine's operator token.
 
-Older releases used `{config_dir}/yaml.d/`. If `server.d/` is absent, startup
-renames `yaml.d/` to `server.d/` once without changing the files. If both
-directories exist, `server.d/` is used and a warning is logged; a read-only
-configuration directory keeps `yaml.d/` and reads it as `server.d/`.
+There is no compatibility migration for old configuration names or paths.
+Only `server.yml`, `server.d/`, and `secrets.yml` are loaded. Recreate old
+settings with the current keys and move drop-ins into `server.d/` yourself.
 
 ### Operator Page Content
 
@@ -94,11 +93,6 @@ is sanitized, each body is limited to 256 KiB, and edits are hot-reloaded.
 Startup logs list loaded drop-ins at info level. Debug logs identify the source
 files when a later setting overrides an earlier one; configuration values are
 not included in those override messages.
-
-### Migration
-
-If a legacy `server.yaml` is found next to the expected `server.yml` path,
-it is automatically renamed to `server.yml` on startup.
 
 ### Example Configuration
 
@@ -339,7 +333,6 @@ saved to `secrets.yml`:
 | `APPLICATION_TAGLINE` | `branding.tagline` |
 | `DATABASE_URL` | Database connection string; credential-bearing URLs are saved in `secrets.yml` |
 | `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database driver, host/file URL, port, database, user, password, and libSQL token when `DATABASE_URL` is unset; credentials are saved to `secrets.yml` |
-| `DATABASE_DRIVER` | Deprecated alias for `DB_TYPE` |
 | `CACHE_URL` | Cache connection string; credential-bearing URLs are saved in `secrets.yml` |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset; the password is saved to `secrets.yml` |
 | `I2P_ENABLED` | Seeds `i2p.enabled` on first run; change it later in the configuration files |
@@ -493,8 +486,7 @@ update:
 
 The Tor contact address is `tor.contact_email`. If it is empty, Tor
 responses omit email contact details and never fall back to the clearnet
-contact address. Legacy `server.tor.contact_email` values migrate to canonical
-`tor.contact_email`.
+contact address. Configure the current `tor.contact_email` key directly.
 
 In the standard Docker layout, Tor stores the onion hostname at
 `/data/ipgaze/tor/site/hostname`.
@@ -858,9 +850,8 @@ token:
   idle_purge_days: 0
 ```
 
-These owner-token settings use the root `token.*` section. Legacy
-`server.tokens.*` values are migrated to this section; explicit root values
-take precedence when both forms are present.
+These owner-token settings use the root `token.*` section. Existing
+installations must configure these current keys directly.
 
 `cookie_max_age` is a sliding lifetime refreshed when the primary owner cookie
 is used. `idle_purge_days: 0` keeps owners indefinitely. A positive value
@@ -1136,9 +1127,8 @@ db:
 ```
 
 Use `postgresql://`, `mysql://`/`mariadb://`, or `sqlserver://`/`mssql://`
-URLs for those drivers. For libSQL, `authToken`, `auth_token`, `jwt`, and
-`token` URL values migrate to `db.token` in `secrets.yml`; every libSQL URL
-query parameter is removed from the saved URL. MSSQL database names use the `database` query option;
+URLs for those drivers. Configure libSQL credentials directly in
+`db.token` in `secrets.yml`; saved URLs contain no query parameters. MSSQL database names use the `database` query option;
 for example, `sqlserver://user:password@db.example:1433?database=ipgaze&encrypt=true`.
 Connection credentials are kept in `secrets.yml`. TLS CA and client certificate
 files belong under `{config_dir}/ssl/` and use `db.ssl_ca`, `db.ssl_cert`, and
@@ -1208,8 +1198,8 @@ specification defines the default and meaning for every key below. All keys
 reload when configuration changes except `server.port`, `server.address`, the
 TLS listener keys (`ssl.enabled`, `ssl.cert`, `ssl.key`, `ssl.min_version`),
 `db.*`, `server.daemonize`, `server.pid`, `log.audit.group`, and
-`log.audit.file`; those take effect at the next start. Legacy names are listed
-separately in [Migration](#migration), not as current settings.
+`log.audit.file`; those take effect at the next start. Old key names are not
+accepted; configure the current keys listed here.
 
 #### `server.*`: Server identity
 

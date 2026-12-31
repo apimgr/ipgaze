@@ -351,7 +351,7 @@ from that page.
 
 ## Configuration
 
-ipgaze creates `server.yml` as the base configuration on first run. Optional, byte-wise ordered `server.d/*.yml` and `server.d/*.yaml` files override it; `secrets.yml` holds credentials. Any setting may live in `server.yml` or a drop-in, and the server does not split settings between files. Older `yaml.d/` directories are renamed to `server.d/` at startup when possible. The database stores operational state, issued API token records, and the audit log.
+ipgaze creates `server.yml` as the base configuration on first run. Optional, byte-wise ordered `server.d/*.yml` and `server.d/*.yaml` files override it; `secrets.yml` holds credentials. Any setting may live in `server.yml` or a drop-in, and the server does not split settings between files. Older configuration names are not migrated; reconfigure settings using the current keys and `server.d/` layout. The database stores operational state, issued API token records, and the audit log.
 
 ### Location
 

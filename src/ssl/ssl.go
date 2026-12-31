@@ -38,10 +38,6 @@ import (
 	"github.com/apimgr/ipgaze/src/tor"
 )
 
-// dnsCredentialsInfo is the HKDF "info" string scoping DNS credential encryption,
-// keeping it distinct from other uses of security.encryption_key.
-const dnsCredentialsInfo = "dns_credentials"
-
 // Config holds SSL/TLS configuration
 type SSLManagerConfig struct {
 	Enabled  bool
@@ -75,8 +71,6 @@ type LetsEncryptConfig struct {
 	DNSProvider string
 	// DNSCredentials maps lego environment variable names to enc:v1 encrypted values.
 	DNSCredentials map[string]string
-	// DNSCredentialsEncrypted reads the legacy encrypted blob during migration only.
-	DNSCredentialsEncrypted string
 	// caDirURL overrides the ACME directory URL when set, bypassing the Staging/Production
 	// selection below. Unexported: internal test seam only, never populated from config/CLI/env.
 	caDirURL string
@@ -424,85 +418,35 @@ func (m *SSLManager) setChallengeProvider(client *lego.Client) (func(), error) {
 	}
 }
 
-// decryptDNSCredentials decrypts DNSCredentialsEncrypted at the point of use with
+// decryptDNSCredentials decrypts the current per-variable credential map with
 // security.encryption_key (AES-256-GCM via HKDF-SHA256), returning the
 // plaintext provider credential map. The decrypted map must never be cached or
 // persisted — callers use it immediately and let it fall out of scope.
 func (m *SSLManager) decryptDNSCredentials() (map[string]string, error) {
-	if len(m.config.LetsEncrypt.DNSCredentials) > 0 {
-		keyText := strings.TrimSpace(m.config.EncryptionKey)
-		key, err := base64.StdEncoding.DecodeString(keyText)
-		if err != nil {
-			return nil, fmt.Errorf("decode security.encryption_key: %w", err)
-		}
-		credentials := make(map[string]string, len(m.config.LetsEncrypt.DNSCredentials))
-		for name, value := range m.config.LetsEncrypt.DNSCredentials {
-			if !strings.HasPrefix(value, "enc:v1:") {
-				return nil, fmt.Errorf("dns credential %s is not encrypted", name)
-			}
-			ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "enc:v1:"))
-			if err != nil {
-				return nil, fmt.Errorf("decode dns credential %s: %w", name, err)
-			}
-			plaintext, err := security.DecryptWithSecret(key, ciphertext, "dns_credentials:"+name)
-			if err != nil {
-				return nil, fmt.Errorf("decrypt dns credential %s: %w", name, err)
-			}
-			credentials[name] = string(plaintext)
-		}
-		return credentials, nil
-	}
-	encrypted := strings.TrimSpace(m.config.LetsEncrypt.DNSCredentialsEncrypted)
-	if encrypted == "" {
+	if len(m.config.LetsEncrypt.DNSCredentials) == 0 {
 		return nil, fmt.Errorf("dns-01 challenge selected but no dns_credentials configured")
 	}
-	keyB64 := strings.TrimSpace(m.config.EncryptionKey)
-	if keyB64 == "" {
+	keyText := strings.TrimSpace(m.config.EncryptionKey)
+	key, err := base64.StdEncoding.DecodeString(keyText)
+	if err != nil || len(key) != 32 {
 		return nil, fmt.Errorf("security.encryption_key is not configured; cannot decrypt dns_credentials")
 	}
-	key, err := base64.StdEncoding.DecodeString(keyB64)
-	if err != nil {
-		return nil, fmt.Errorf("decode security.encryption_key: %w", err)
+	credentials := make(map[string]string, len(m.config.LetsEncrypt.DNSCredentials))
+	for name, value := range m.config.LetsEncrypt.DNSCredentials {
+		if !strings.HasPrefix(value, "enc:v1:") {
+			return nil, fmt.Errorf("dns credential %s is not encrypted", name)
+		}
+		ciphertext, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "enc:v1:"))
+		if err != nil {
+			return nil, fmt.Errorf("decode dns credential %s: %w", name, err)
+		}
+		plaintext, err := security.DecryptWithSecret(key, ciphertext, "dns_credentials:"+name)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt dns credential %s: %w", name, err)
+		}
+		credentials[name] = string(plaintext)
 	}
-	ciphertext, err := base64.StdEncoding.DecodeString(encrypted)
-	if err != nil {
-		return nil, fmt.Errorf("decode dns_credentials.credentials_encrypted: %w", err)
-	}
-	plaintext, err := security.DecryptWithSecret(key, ciphertext, dnsCredentialsInfo)
-	if err != nil {
-		return nil, fmt.Errorf("decrypt dns_credentials: %w", err)
-	}
-	var creds map[string]string
-	if err := json.Unmarshal(plaintext, &creds); err != nil {
-		return nil, fmt.Errorf("parse decrypted dns_credentials: %w", err)
-	}
-	return creds, nil
-}
-
-// ReencryptDNSCredentialsEncrypted decrypts encryptedB64 (security.encryption_key
-// -encrypted DNS-01 provider credentials) with oldKey and re-encrypts the same
-// plaintext under newKey, returning the new base64 ciphertext. Used by
-// `--maintenance secret rotate encryption_key` (AI.md PART 11 "Secret Rotation")
-// to re-encrypt at-rest data under the freshly rotated key. Returns ("", nil)
-// if encryptedB64 is empty (nothing configured yet).
-func ReencryptDNSCredentialsEncrypted(encryptedB64 string, oldKey, newKey []byte) (string, error) {
-	encryptedB64 = strings.TrimSpace(encryptedB64)
-	if encryptedB64 == "" {
-		return "", nil
-	}
-	ciphertext, err := base64.StdEncoding.DecodeString(encryptedB64)
-	if err != nil {
-		return "", fmt.Errorf("decode dns_credentials.credentials_encrypted: %w", err)
-	}
-	plaintext, err := security.DecryptWithSecret(oldKey, ciphertext, dnsCredentialsInfo)
-	if err != nil {
-		return "", fmt.Errorf("decrypt dns_credentials with previous key: %w", err)
-	}
-	sealed, err := security.EncryptWithSecret(newKey, plaintext, dnsCredentialsInfo)
-	if err != nil {
-		return "", fmt.Errorf("re-encrypt dns_credentials: %w", err)
-	}
-	return base64.StdEncoding.EncodeToString(sealed), nil
+	return credentials, nil
 }
 
 // ValidateDNSCredentials constructs the lego DNS-01 provider to catch malformed
@@ -516,8 +460,8 @@ func (m *SSLManager) ValidateDNSCredentials() error {
 }
 
 // dnsProvider builds a lego DNS-01 challenge provider from the configured
-// provider name, decrypting DNSCredentialsEncrypted and injecting the result as
-// environment variables per lego's per-provider configuration convention
+// provider name, decrypting the configured credential map and injecting the
+// result as environment variables per lego's per-provider configuration convention
 // (e.g. CLOUDFLARE_API_TOKEN). This is the generic "all lego-supported providers"
 // wiring — no per-provider Go code is needed beyond lego's own provider registry.
 func (m *SSLManager) dnsProvider() (challenge.Provider, error) {

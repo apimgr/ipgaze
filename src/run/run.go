@@ -1307,9 +1307,7 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		}
 	}
 	if serverDB != nil && !serverDB.OfflineReadOnly() {
-		if err := config.ImportLegacyDatabaseSecrets(serverDB, configPath); err != nil {
-			markStartupDatabaseFailure(fmt.Errorf("import legacy database secrets: %w", err))
-		} else if err := security.MigrateSecurityThanks(serverDB); err != nil {
+		if err := security.MigrateSecurityThanks(serverDB); err != nil {
 			markStartupDatabaseFailure(fmt.Errorf("migrate security acknowledgments: %w", err))
 		} else {
 			for _, secretName := range []security.SecretName{security.SecretInstallationSecret, security.SecretCookieSigningKey, security.SecretCSRFTokenSecret} {
@@ -2460,12 +2458,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 		srv.HealthHandler.RegisterHealthCheck("threat_"+id, false, func() string { return threatMgr.HealthStatus(id) })
 	}
 	srv.HealthHandler.RegisterHealthCheck("public_ip", false, netutil.PublicIPHealthStatus)
-	srv.HealthHandler.RegisterHealthCheck("configuration_migration", false, func() string {
-		if config.ConfigurationMigrationDegraded() {
-			return "degraded"
-		}
-		return "ok"
-	})
 	if cveMgr != nil {
 		srv.HealthHandler.RegisterHealthCheck("cve_nvd", false, cveMgr.HealthStatus)
 	}
@@ -3095,9 +3087,6 @@ func runMain(ctx context.Context, runtimeCfg *Config) error {
 				_ = recovered.Close()
 			}
 		}()
-		if err := config.ImportLegacyDatabaseSecrets(recovered, configPath); err != nil {
-			return nil, fmt.Errorf("import legacy database secrets: %w", err)
-		}
 		if err := security.MigrateSecurityThanks(recovered); err != nil {
 			return nil, fmt.Errorf("migrate security acknowledgments: %w", err)
 		}
@@ -4963,7 +4952,6 @@ func configuredRemoteRedactionValues(cfg *config.AppConfig) []string {
 		cfg.Server.Logging.Remote.Loki.Auth.BearerToken,
 		cfg.Server.Logging.Remote.Loki.Auth.Username,
 		cfg.Server.Logging.Remote.Loki.Auth.Password,
-		cfg.Server.SSL.LetsEncrypt.DNSCredentials.CredentialsEncrypted,
 	}
 	for _, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values {
 		values = append(values, value)

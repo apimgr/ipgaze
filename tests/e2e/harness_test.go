@@ -559,7 +559,7 @@ func seedE2ESecurityData(dataDir string) error {
 // suite, isolates expected auth failures from unrelated page checks, and
 // enables the optional root health endpoint in its isolated server.
 func writeE2EServerConfig(configDir string) error {
-	dropInDir := filepath.Join(configDir, "yaml.d")
+	dropInDir := filepath.Join(configDir, "server.d")
 	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		return fmt.Errorf("create E2E config drop-in directory: %w", err)
 	}

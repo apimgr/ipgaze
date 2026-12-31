@@ -55,28 +55,8 @@ func warnConfigReadOnlyOnce(path, message string) {
 	}
 }
 
-func configDirectoryWritable(dir string) bool {
-	temporary, err := os.CreateTemp(dir, ".config-migration-check-*")
-	if err != nil {
-		return false
-	}
-	name := temporary.Name()
-	if err := temporary.Close(); err != nil {
-		slog.Warn("configuration migration write check failed", "directory", dir, "error", err)
-		if removeErr := os.Remove(name); removeErr != nil {
-			slog.Warn("configuration migration write check cleanup failed", "file", name, "error", removeErr)
-		}
-		return false
-	}
-	if err := os.Remove(name); err != nil {
-		slog.Warn("configuration migration write check cleanup failed", "file", name, "error", err)
-		return false
-	}
-	return true
-}
-
 func ensureConfigFileDirectory(dir string) error {
-	if filepath.Base(dir) != "server.d" && filepath.Base(dir) != "yaml.d" {
+	if filepath.Base(dir) != "server.d" {
 		return ensureConfigDirectory(dir)
 	}
 	if err := ensureConfigDirectory(filepath.Dir(dir)); err != nil {
