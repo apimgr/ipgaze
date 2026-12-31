@@ -261,7 +261,7 @@ func PrivacySignalMiddleware(honorGPC, honorDNT bool, logManager *applog.Manager
 					if signal == privacysignal.DNT {
 						event = "compliance.dnt_honored"
 					}
-					logManager.WriteAnonymousAuditEvent(event, "compliance", "info", "success", clientIPIdentifier(r, trust), map[string]any{"signal": string(signal)})
+					logManager.WriteAnonymousRequestAuditEvent(event, "compliance", "info", "success", clientIPIdentifier(r, trust), r.UserAgent(), map[string]any{"signal": string(signal)})
 				}
 				r = privacysignal.WithSignal(r, signal)
 			}

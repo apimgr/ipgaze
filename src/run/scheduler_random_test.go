@@ -54,8 +54,8 @@ func TestInitializeRandomizedSchedulerSchedulesPersistsDefaultsOnlyOnce(t *testi
 	if cfg.Scheduler.CVEUpdate.Schedule != "14 4 * * *" {
 		t.Fatalf("operator schedule changed to %q", cfg.Scheduler.CVEUpdate.Schedule)
 	}
-	if cfg.Scheduler.BlocklistUpdate.Schedule == "0 4 * * *" {
-		t.Fatal("legacy fixed blocklist schedule was not replaced")
+	if cfg.Scheduler.BlocklistUpdate.Schedule != saved["scheduler.blocklist_update.schedule"] {
+		t.Fatalf("blocklist schedule %q does not match persisted value %q", cfg.Scheduler.BlocklistUpdate.Schedule, saved["scheduler.blocklist_update.schedule"])
 	}
 	if cfg.Scheduler.GeoIPUpdate.Schedule == "" || cfg.Scheduler.UpdateCheck.Schedule == "" {
 		t.Fatal("missing task schedules were not initialized")

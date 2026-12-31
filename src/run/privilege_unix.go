@@ -119,29 +119,64 @@ func ensureSystemUser(username, homeDir string) (uid, gid int, err error) {
 			return 0, 0, err
 		}
 	} else if _, lookErr := exec.LookPath("groupadd"); lookErr == nil {
-		if out, cmdErr := exec.Command("groupadd", "--system", "--gid", strconv.Itoa(id), username).CombinedOutput(); cmdErr != nil {
-			return 0, 0, fmt.Errorf("groupadd: %w: %s", cmdErr, out)
+		commands := []systemAccountCommand{
+			{args: []string{"groupadd", "--system", "--gid", strconv.Itoa(id), username}, rollback: []string{"groupdel", username}},
+			{args: []string{"useradd", "--system", "--uid", strconv.Itoa(id), "--gid", strconv.Itoa(id),
+				"--home-dir", homeDir, "--no-create-home", "--shell", "/sbin/nologin", "--comment", gecos, username}, rollback: []string{"userdel", username}},
 		}
-		if out, cmdErr := exec.Command("useradd", "--system", "--uid", strconv.Itoa(id), "--gid", strconv.Itoa(id),
-			"--home-dir", homeDir, "--no-create-home", "--shell", "/sbin/nologin", "--comment", gecos, username).CombinedOutput(); cmdErr != nil {
-			return 0, 0, fmt.Errorf("useradd: %w: %s", cmdErr, out)
+		if err := runSystemAccountCommands(commands); err != nil {
+			return 0, 0, err
 		}
 	} else if _, lookErr := exec.LookPath("addgroup"); lookErr == nil {
 		// Alpine/busybox fallback (no shadow-utils installed).
-		if out, cmdErr := exec.Command("addgroup", "-S", "-g", strconv.Itoa(id), username).CombinedOutput(); cmdErr != nil {
-			return 0, 0, fmt.Errorf("addgroup: %w: %s", cmdErr, out)
+		commands := []systemAccountCommand{
+			{args: []string{"addgroup", "-S", "-g", strconv.Itoa(id), username}, rollback: []string{"delgroup", username}},
+			{args: append([]string{"adduser"}, busyBoxAddUserArgs(id, username, homeDir)...), rollback: []string{"deluser", username}},
 		}
-		if out, cmdErr := exec.Command("adduser", busyBoxAddUserArgs(id, username, homeDir)...).CombinedOutput(); cmdErr != nil {
-			return 0, 0, fmt.Errorf("adduser: %w: %s", cmdErr, out)
+		if err := runSystemAccountCommands(commands); err != nil {
+			return 0, 0, err
 		}
 	} else {
 		return 0, 0, fmt.Errorf("no user management tool found (groupadd/useradd or addgroup/adduser)")
 	}
 
 	if err := persistCreatedServiceAccount(serviceaccount.MarkerPath("apimgr", username), id, id); err != nil {
-		return 0, 0, fmt.Errorf("record ownership of created service account: %w", err)
+		markerErr := fmt.Errorf("record ownership of created service account: %w", err)
+		if cleanupErr := deleteCreatedSystemUser(username); cleanupErr != nil {
+			markerErr = errors.Join(markerErr, fmt.Errorf("remove untracked service account: %w", cleanupErr))
+		}
+		return 0, 0, markerErr
 	}
 	return id, id, nil
+}
+
+func deleteCreatedSystemUser(username string) error {
+	var commands []systemAccountCommand
+	switch runtime.GOOS {
+	case "darwin":
+		commands = []systemAccountCommand{
+			{args: []string{"dscl", ".", "-delete", "/Users/" + username}},
+			{args: []string{"dscl", ".", "-delete", "/Groups/" + username}},
+		}
+	case "freebsd":
+		commands = []systemAccountCommand{
+			{args: []string{"pw", "userdel", "-n", username}},
+			{args: []string{"pw", "groupdel", "-n", username}},
+		}
+	default:
+		if _, err := exec.LookPath("userdel"); err == nil {
+			commands = []systemAccountCommand{
+				{args: []string{"userdel", username}},
+				{args: []string{"groupdel", username}},
+			}
+		} else {
+			commands = []systemAccountCommand{
+				{args: []string{"deluser", username}},
+				{args: []string{"delgroup", username}},
+			}
+		}
+	}
+	return runSystemAccountCommands(commands)
 }
 
 func busyBoxAddUserArgs(id int, username, homeDir string) []string {
@@ -216,6 +251,39 @@ func hasLegacyMacOSServiceUser(username string) bool {
 	return err == nil
 }
 
+type systemAccountCommand struct {
+	args     []string
+	rollback []string
+}
+
+func runSystemAccountCommands(commands []systemAccountCommand) error {
+	return runSystemAccountCommandsWith(commands, func(args ...string) ([]byte, error) {
+		return exec.Command(args[0], args[1:]...).CombinedOutput()
+	})
+}
+
+func runSystemAccountCommandsWith(commands []systemAccountCommand, run func(...string) ([]byte, error)) error {
+	var rollbacks [][]string
+	for _, command := range commands {
+		output, err := run(command.args...)
+		if err == nil {
+			if len(command.rollback) > 0 {
+				rollbacks = append(rollbacks, command.rollback)
+			}
+			continue
+		}
+		failure := fmt.Errorf("%s: %w: %s", command.args[0], err, strings.TrimSpace(string(output)))
+		for index := len(rollbacks) - 1; index >= 0; index-- {
+			rollbackOutput, rollbackErr := run(rollbacks[index]...)
+			if rollbackErr != nil {
+				failure = errors.Join(failure, fmt.Errorf("rollback %s: %w: %s", rollbacks[index][0], rollbackErr, strings.TrimSpace(string(rollbackOutput))))
+			}
+		}
+		return failure
+	}
+	return nil
+}
+
 func createMacOSServiceUser(name string, id int, homeDir string) error {
 	idText := strconv.Itoa(id)
 	commands := [][]string{
@@ -231,27 +299,28 @@ func createMacOSServiceUser(name string, id int, homeDir string) error {
 		{"dscl", ".", "-create", "/Users/" + name, "Password", "*"},
 		{"dscl", ".", "-create", "/Users/" + name, "IsHidden", "1"},
 	}
-	return runSystemAccountCommands(commands)
+	accountCommands := make([]systemAccountCommand, 0, len(commands))
+	for index, args := range commands {
+		command := systemAccountCommand{args: args}
+		switch index {
+		case 0:
+			command.rollback = []string{"dscl", ".", "-delete", "/Groups/" + name}
+		case 3:
+			command.rollback = []string{"dscl", ".", "-delete", "/Users/" + name}
+		}
+		accountCommands = append(accountCommands, command)
+	}
+	return runSystemAccountCommands(accountCommands)
 }
 
 func createFreeBSDServiceUser(name string, id int, homeDir string) error {
 	idText := strconv.Itoa(id)
 	gecos := name + " service account"
-	commands := [][]string{
-		{"pw", "groupadd", "-n", name, "-g", idText},
-		{"pw", "useradd", "-n", name, "-u", idText, "-g", idText, "-d", homeDir, "-s", "/usr/sbin/nologin", "-c", gecos},
+	commands := []systemAccountCommand{
+		{args: []string{"pw", "groupadd", "-n", name, "-g", idText}, rollback: []string{"pw", "groupdel", "-n", name}},
+		{args: []string{"pw", "useradd", "-n", name, "-u", idText, "-g", idText, "-d", homeDir, "-s", "/usr/sbin/nologin", "-c", gecos}, rollback: []string{"pw", "userdel", "-n", name}},
 	}
 	return runSystemAccountCommands(commands)
-}
-
-func runSystemAccountCommands(commands [][]string) error {
-	for _, args := range commands {
-		output, err := exec.Command(args[0], args[1:]...).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%s: %w: %s", args[0], err, output)
-		}
-	}
-	return nil
 }
 
 // chownRecursive sets ownership on path and everything beneath it, per AI.md

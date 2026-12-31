@@ -159,6 +159,18 @@ func TestParseBackupSizeCap(t *testing.T) {
 		t.Errorf("expected cap=%d ok=true, got cap=%d ok=%v", 500<<20, capBytes, ok)
 	}
 
+	capacity, capacityErr := diskVolumeCapacity(dir)
+	if capacityErr == nil && capacity > 0 {
+		capBytes, ok, err = parseBackupSizeCap("10%", dir)
+		if err != nil {
+			t.Fatalf("parse percent backup size cap: %v", err)
+		}
+		want := int64(float64(capacity) * 0.10)
+		if !ok || capBytes != want {
+			t.Errorf("percent cap = %d, ok=%v; want %d (10%% of volume capacity)", capBytes, ok, want)
+		}
+	}
+
 	if _, _, err := parseBackupSizeCap("garbage", dir); err == nil {
 		t.Error("expected error for invalid size")
 	}

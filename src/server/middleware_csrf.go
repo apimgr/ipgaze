@@ -52,14 +52,14 @@ type CSRFConfig struct {
 // DefaultCSRFConfig returns the default CSRF configuration per AI.md.
 func DefaultCSRFConfig() CSRFConfig {
 	return CSRFConfig{
-		Enabled:         true,
-		CookieName:      "csrf_token",
-		HeaderName:      "X-CSRF-Token",
-		FormField:       "csrf_token",
-		Secure:          nil,
-		SameSite:        http.SameSiteStrictMode,
-		OwnerCookieName:     handler.OwnerTokenCookieName,
-		SecFetchValidation:  true,
+		Enabled:            true,
+		CookieName:         "csrf_token",
+		HeaderName:         "X-CSRF-Token",
+		FormField:          "csrf_token",
+		Secure:             nil,
+		SameSite:           http.SameSiteStrictMode,
+		OwnerCookieName:    handler.OwnerTokenCookieName,
+		SecFetchValidation: true,
 		ExemptPaths: []string{
 			// Webhook callbacks — third-party services send these without browser context.
 			"/api/v1/webhooks/*",
@@ -415,7 +415,7 @@ func csrfError(w http.ResponseWriter, r *http.Request, lm *applog.Manager, reaso
 	if ip := extractIP(r); ip != nil {
 		clientIP = ip.String()
 	}
-	lm.WriteAnonymousAuditEvent("security.csrf_failure", "security", "warn", "failure", clientIP, map[string]any{
+	lm.WriteAnonymousRequestAuditEvent("security.csrf_failure", "security", "warn", "failure", clientIP, r.UserAgent(), map[string]any{
 		"endpoint": r.URL.Path,
 		"reason":   reason,
 	})

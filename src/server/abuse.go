@@ -29,7 +29,7 @@ type AbusePolicy struct {
 	Limits        RateLimitConfig
 	Permanent     []config.BlockedIPEntry
 	TokenIdentity func(*http.Request) (string, bool)
-	onIPBlock     func(string, string, string)
+	onIPBlock     func(*http.Request, string, string, string)
 }
 
 // AbusePolicyFromConfig translates configured thresholds to the fixed runtime
@@ -81,7 +81,10 @@ func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.Trust
 	}
 	if db != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, err := db.ExecContext(cleanupCtx, `DELETE FROM ip_blocks WHERE ip IN (SELECT ip FROM ip_blocks WHERE expires_at <= ? LIMIT 500)`, time.Now().Unix())
+		err := cleanupExpiredIPBlocks(cleanupCtx, db, logs, time.Now(), "")
+		if err == nil {
+			err = releaseAllowlistedIPBlocks(cleanupCtx, db, allowlist, logs)
+		}
 		cancel()
 		if err != nil {
 			log.Printf("abuse block cleanup: failed to remove expired IP blocks: %v", err)
@@ -102,7 +105,7 @@ func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.Trust
 			if IsAllowlisted(r.Context()) || allowlist != nil && allowlist.Contains(ip) {
 				if db != nil {
 					writeCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-					_, err := db.ExecContext(writeCtx, `DELETE FROM ip_blocks WHERE ip = ?`, ip.String())
+					_, err := deleteTemporaryIPBlock(writeCtx, db, ip.String(), logs, "allowlisted", "config_file", 0)
 					cancel()
 					if err != nil {
 						writeAbuseStorageError(w, r, logs, err)
@@ -112,14 +115,14 @@ func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.Trust
 				next.ServeHTTP(w, r)
 				return
 			}
-			blocked, err := isIPBlocked(r.Context(), db, ip, permanent, time.Now())
+			blocked, err := isIPBlocked(r.Context(), db, ip, permanent, time.Now(), logs)
 			if err != nil {
 				writeAbuseStorageError(w, r, logs, err)
 				return
 			}
 			if blocked {
 				if network := matchingIPBlock(ip, permanent); network && policy.onIPBlock != nil {
-					policy.onIPBlock(ip.String(), "configured_policy", "permanent")
+					policy.onIPBlock(r, ip.String(), "configured_policy", "permanent")
 				}
 				writeSecurityBlocked(w, r)
 				return
@@ -129,12 +132,12 @@ func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.Trust
 				flood, newFlood, count := counts.add(ip.String(), class, policy, time.Now())
 				if newFlood {
 					if logs != nil {
-						result := "detected"
+						action := "detected"
 						if policy.AutoBlockIP {
-							result = "blocked"
+							action = "blocked"
 						}
-						logs.WriteAnonymousAuditEvent("abuse.request_flood", "security", "warn", result, ip.String(), map[string]any{
-							"class": string(class), "count": count, "block_duration": policy.BlockDuration.String(),
+						logs.WriteAnonymousRequestAuditEvent("abuse.request_flood", "security", "warn", "failure", ip.String(), r.UserAgent(), map[string]any{
+							"class": string(class), "count": count, "action": action, "block_duration": policy.BlockDuration.String(),
 						})
 					}
 				}
@@ -158,9 +161,13 @@ func AbuseMiddleware(db *dbstore.Store, policy AbusePolicy, trust *netutil.Trust
 									onTokenAlert()
 								}
 								if logs != nil {
-									logs.WriteAuditEvent("", "abuse.api_abuse", "security", "warn", "detected", "", map[string]any{
-										"class": string(class), "count": tokenCount,
-									})
+									logs.WriteRequestAudit(applog.AuditEvent{
+										Event: "abuse.api_abuse", Category: "security", Severity: "warn", Result: "failure",
+										Details: map[string]any{
+											"class": string(class), "count": tokenCount,
+										},
+										Actor: applog.AuditActor{Type: "anonymous", IP: ip.String()},
+									}, r.UserAgent())
 								}
 							}
 							writeRateLimitResponse(w, r, policy.Window)
@@ -331,7 +338,7 @@ func compileIPBlocks(entries []config.BlockedIPEntry) []*net.IPNet {
 	return result
 }
 
-func isIPBlocked(ctx context.Context, db *dbstore.Store, ip net.IP, permanent []*net.IPNet, now time.Time) (bool, error) {
+func isIPBlocked(ctx context.Context, db *dbstore.Store, ip net.IP, permanent []*net.IPNet, now time.Time, logs *applog.Manager) (bool, error) {
 	for _, network := range permanent {
 		if network.Contains(ip) {
 			return true, nil
@@ -352,7 +359,7 @@ func isIPBlocked(ctx context.Context, db *dbstore.Store, ip net.IP, permanent []
 	}
 	if expires <= now.Unix() {
 		writeCtx, cancelWrite := context.WithTimeout(ctx, 10*time.Second)
-		_, err := db.ExecContext(writeCtx, `DELETE FROM ip_blocks WHERE ip = ? AND expires_at <= ?`, ip.String(), now.Unix())
+		_, err := deleteTemporaryIPBlock(writeCtx, db, ip.String(), logs, "expired", "", now.Unix())
 		cancelWrite()
 		if err != nil {
 			return false, fmt.Errorf("expire temporary IP block: %w", err)
@@ -360,6 +367,119 @@ func isIPBlocked(ctx context.Context, db *dbstore.Store, ip net.IP, permanent []
 		return false, nil
 	}
 	return true, nil
+}
+
+// CleanupExpiredIPBlocks removes expired temporary blocks and audits each
+// successful release as a scheduler action.
+func CleanupExpiredIPBlocks(ctx context.Context, db *dbstore.Store, logs *applog.Manager, now time.Time) error {
+	return cleanupExpiredIPBlocks(ctx, db, logs, now, "scheduler")
+}
+
+func releaseAllowlistedIPBlocks(ctx context.Context, db *dbstore.Store, allowlist *AllowlistLookup, logs *applog.Manager) error {
+	if db == nil || allowlist == nil {
+		return nil
+	}
+	lastIP := ""
+	for {
+		queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		rows, err := db.QueryContext(queryCtx, `SELECT ip FROM ip_blocks WHERE ip > ? ORDER BY ip LIMIT 500`, lastIP)
+		if err != nil {
+			cancel()
+			return fmt.Errorf("list temporary IP blocks for allowlist release: %w", err)
+		}
+		var ips []string
+		for rows.Next() {
+			var ip string
+			if err := rows.Scan(&ip); err != nil {
+				_ = rows.Close()
+				cancel()
+				return fmt.Errorf("read temporary IP block for allowlist release: %w", err)
+			}
+			ips = append(ips, ip)
+		}
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		cancel()
+		if rowsErr != nil {
+			return fmt.Errorf("read temporary IP blocks for allowlist release: %w", rowsErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close temporary IP blocks for allowlist release: %w", closeErr)
+		}
+		if len(ips) == 0 {
+			return nil
+		}
+		for _, ip := range ips {
+			lastIP = ip
+			if parsed := net.ParseIP(ip); parsed != nil && allowlist.Contains(parsed) {
+				if _, err := deleteTemporaryIPBlock(ctx, db, ip, logs, "allowlisted", "config_file", 0); err != nil {
+					return err
+				}
+			}
+		}
+		if len(ips) < 500 {
+			return nil
+		}
+	}
+}
+
+func cleanupExpiredIPBlocks(ctx context.Context, db *dbstore.Store, logs *applog.Manager, now time.Time, source string) error {
+	if db == nil {
+		return nil
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	rows, err := db.QueryContext(queryCtx, `SELECT ip FROM ip_blocks WHERE expires_at <= ? ORDER BY expires_at LIMIT 500`, now.Unix())
+	if err != nil {
+		cancel()
+		return fmt.Errorf("list expired IP blocks: %w", err)
+	}
+	defer cancel()
+	var ips []string
+	for rows.Next() {
+		var ip string
+		if err := rows.Scan(&ip); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read expired IP block: %w", err)
+		}
+		ips = append(ips, ip)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read expired IP blocks: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close expired IP blocks: %w", err)
+	}
+	for _, ip := range ips {
+		if _, err := deleteTemporaryIPBlock(ctx, db, ip, logs, "expired", source, now.Unix()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deleteTemporaryIPBlock(ctx context.Context, db *dbstore.Store, ip string, logs *applog.Manager, reason, source string, expiredAt int64) (bool, error) {
+	var result sql.Result
+	var err error
+	if expiredAt > 0 {
+		result, err = db.ExecContext(ctx, `DELETE FROM ip_blocks WHERE ip = ? AND expires_at <= ?`, ip, expiredAt)
+	} else {
+		result, err = db.ExecContext(ctx, `DELETE FROM ip_blocks WHERE ip = ?`, ip)
+	}
+	if err != nil {
+		return false, fmt.Errorf("remove temporary IP block: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("confirm temporary IP block removal: %w", err)
+	}
+	if removed > 0 && logs != nil {
+		logs.WriteAudit(applog.AuditEvent{
+			Event: "security.ip_unblocked", Source: source, Category: "security", Severity: "info", Result: "success",
+			Actor: applog.AuditActor{Type: "system"}, Details: map[string]any{"ip": ip, "reason": reason},
+		})
+	}
+	return removed > 0, nil
 }
 
 func persistTemporaryIPBlock(ctx context.Context, db *dbstore.Store, ip string, expires time.Time, offenseCount int) error {

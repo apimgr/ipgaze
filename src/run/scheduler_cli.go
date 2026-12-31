@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/config"
@@ -244,7 +245,7 @@ func checkSchedulerFeatureHealth(ctx context.Context, portFlag string, cfg *conf
 		return requestErr
 	}
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	response, requestErr := client.Do(request)
+	response, requestErr := httpretry.Do(ctx, client, request, 3, time.Second, true)
 	if requestErr != nil {
 		return fmt.Errorf("read server health: %w", requestErr)
 	}

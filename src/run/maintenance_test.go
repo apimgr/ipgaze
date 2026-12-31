@@ -26,6 +26,7 @@ import (
 	"github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/email"
 	applog "github.com/apimgr/ipgaze/src/log"
+	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/pgp"
 	"github.com/apimgr/ipgaze/src/security"
@@ -238,6 +239,8 @@ func TestIsDatabaseEmpty_MissingTable(t *testing.T) {
 
 func TestMaintenanceMode_NoArgs_DefaultsToProduction(t *testing.T) {
 	t.Setenv("DEBUG", "")
+	t.Setenv("MODE", "")
+	appmode.FromEnv()
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = ""
 	out := captureStdout(func() { maintenanceMode(nil, cfg) })
@@ -248,6 +251,8 @@ func TestMaintenanceMode_NoArgs_DefaultsToProduction(t *testing.T) {
 
 func TestMaintenanceMode_NoArgs_ReportsConfiguredMode(t *testing.T) {
 	t.Setenv("DEBUG", "")
+	t.Setenv("MODE", "development")
+	appmode.FromEnv()
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = "development"
 	out := captureStdout(func() { maintenanceMode(nil, cfg) })
@@ -258,6 +263,8 @@ func TestMaintenanceMode_NoArgs_ReportsConfiguredMode(t *testing.T) {
 
 func TestMaintenanceMode_NoArgs_ReportsDebugState(t *testing.T) {
 	t.Setenv("DEBUG", "true")
+	t.Setenv("MODE", "development")
+	appmode.FromEnv()
 	cfg := config.DefaultConfig()
 	cfg.Server.Mode = "development"
 	out := captureStdout(func() { maintenanceMode(nil, cfg) })
@@ -491,6 +498,19 @@ func TestMaintenanceDataExport_WritesOwnerScopedDisclosure(t *testing.T) {
 	}
 }
 
+func TestMaintenanceOwnerDeletionContextHasFiveMinuteDeadline(t *testing.T) {
+	ctx, cancel := maintenanceOwnerDeletionContext()
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("owner deletion context has no deadline")
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 4*time.Minute+59*time.Second || remaining > 5*time.Minute {
+		t.Fatalf("owner deletion deadline has %s remaining, want close to five minutes", remaining)
+	}
+}
+
 func TestMaintenanceDataDelete_DeletesOnlyOwnerAndTokens(t *testing.T) {
 	conn := openTestDB(t)
 	for _, owner := range []string{"owner-delete-test", "owner-keep-test"} {
@@ -607,6 +627,8 @@ func TestEffectiveLogLevelFollowsModeUnlessConfigured(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("MODE", test.mode)
+			appmode.FromEnv()
 			cfg := config.DefaultConfig()
 			cfg.Server.Mode = test.mode
 			cfg.Server.Logging.Level = test.level
@@ -744,6 +766,49 @@ func TestMaintenanceBackupTestDecryptsExtractedKey(t *testing.T) {
 	}
 	if err := maintenanceBackupTest(configDir, cfg, dirs, archivePath); err != nil {
 		t.Fatalf("maintenanceBackupTest: %v", err)
+	}
+
+	baseArchive, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatalf("read full backup: %v", err)
+	}
+	baseManifest, err := readBackupManifest(baseArchive)
+	if err != nil {
+		t.Fatalf("read full backup manifest: %v", err)
+	}
+	baseDigest, ok := baseManifest["sha256"].(string)
+	if !ok {
+		t.Fatal("full backup manifest has no checksum")
+	}
+	baseFiles, err := readBackupArchiveFiles(baseArchive)
+	if err != nil {
+		t.Fatalf("read full backup files: %v", err)
+	}
+	currentFiles := make([]backupFileRecord, 0, len(baseFiles)-1)
+	for _, file := range baseFiles {
+		if file.Path != "config/security/pgp.pub.asc" {
+			currentFiles = append(currentFiles, file)
+		}
+	}
+	if len(currentFiles) == len(baseFiles) {
+		t.Fatal("full backup does not contain the PGP public key fixture")
+	}
+	layout := backupArchiveLayout{
+		configDir: configDir, dataDir: tmpDir, dbDir: dirs.DB, cacheDir: cfg.Cache.Dir,
+		sourceDriver: "sqlite", includeSSL: true, includeData: true,
+	}
+	incremental, err := buildIncrementalBackupArchiveFromFiles(map[string]interface{}{
+		"snapshot_at": time.Now().UTC().Format(time.RFC3339Nano),
+	}, currentFiles, baseArchive, filepath.Base(archivePath), baseDigest, layout)
+	if err != nil {
+		t.Fatalf("build incremental backup with deleted PGP public key: %v", err)
+	}
+	incrementalPath := filepath.Join(tmpDir, "ipgaze-daily.tar.gz")
+	if err := os.WriteFile(incrementalPath, incremental, 0o600); err != nil {
+		t.Fatalf("write incremental backup: %v", err)
+	}
+	if err := maintenanceBackupTest(configDir, cfg, dirs, incrementalPath); err == nil {
+		t.Fatal("maintenanceBackupTest accepted an incremental that deletes its PGP public key")
 	}
 }
 

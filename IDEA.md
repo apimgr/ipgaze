@@ -68,7 +68,7 @@ repository:        https://github.com/apimgr/ipgaze
 - During maintenance, the JSON health API retains operator guidance; public text and HTML health views show a localized summary, reason, and recovery state without internal paths
 - Integrity-checked self-updates retain the prior binary until the replacement passes local readiness; Windows service installs use an elevated updater to coordinate SCM restarts, while per-user installs stay unelevated and finalize after readiness; a failed startup restores the prior version and alerts the operator
 - System service installation reuses an existing qualifying service account without changing it, and user-level installs create no system account. Uninstall removes a system account only when IPGaze recorded that it created the account; failed data cleanup leaves the account for a safe retry.
-- Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available; the internal recipient defaults to `webmaster@{fqdn}` when a public FQDN resolves, remains private, and is skipped when no FQDN resolves
+- Operator notifications by email, including maintenance-recovery notices after self-healing or an operator restart when SMTP is available; maintenance notices go only to `contact.admin.email` (default `webmaster@{fqdn}` when a public FQDN resolves), are skipped when it is empty, and never fall back to a public contact address
 - Contact and operator webhook delivery through the built-in Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic HTTPS transports; IPGaze defines no additional custom webhook transports
 - IPv4/IPv6 allowlists and permanent blocks, with temporary protections against request floods and optional security alerts
 - IP/domain threat intelligence that informs request protection
@@ -250,6 +250,7 @@ and do not change the canonical or echoip contracts.
 | `GET` | `/branding/logo` | None | — Binary | Serve the configured or embedded brand logo. |  |
 | `GET` | `/static/{path}` | None | — Binary | Serve an allowlisted embedded static asset. |  |
 | `GET` | `/theme.css` | None | — Binary | Serve the theme stylesheet for the current request preferences. |  |
+| `GET` | `/server/tracking.js` | None | — Binary | Serve configured analytics JavaScript only after analytics consent; return 404 when tracking is disabled, consent is absent, or the request uses an overlay network. |  |
 | `GET` | `/cli/binaries/{filename}` | Optional bearer token | — Binary | Download a published CLI binary when binary download authorization is enabled. |  |
 | `GET` | `/api/healthz.txt` | None | — Binary | Plain-text response from the unversioned health alias. |  |
 | `GET` | `/api/{api_version}/server/healthz.txt` | None | — Binary | Plain-text response from the versioned health endpoint. |  |

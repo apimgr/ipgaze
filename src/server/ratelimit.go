@@ -960,6 +960,7 @@ func RateLimitMiddleware(rl *RateLimiter) func(http.Handler) http.Handler {
 			clientIP := rl.getClientIP(r)
 			if blocked, retryAfter := rl.AuthFailureBlocked(clientIP); blocked {
 				servermetrics.RecordRateLimitDecision("per_ip", false)
+				rl.logRateLimitExceeded(r, clientIP, rl.config.AuthFailures.Limit)
 				writeRateLimitResponse(w, r, retryAfter)
 				return
 			}
@@ -997,6 +998,11 @@ func RateLimitMiddleware(rl *RateLimiter) func(http.Handler) http.Handler {
 				}
 				// Fail2ban-consumable record of the rejection (AI.md PART 11).
 				rl.logManager.WriteSecurity("Rate limit exceeded", sanitizeLogValue(clientIP))
+				limit := rl.config.bucketFor(class).Limit
+				if isI2P {
+					limit = rl.config.Global.Limit
+				}
+				rl.logRateLimitExceeded(r, clientIP, limit)
 
 				subject := "ip:" + clientIP
 				if !isI2P {
@@ -1009,6 +1015,31 @@ func RateLimitMiddleware(rl *RateLimiter) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func (rl *RateLimiter) logRateLimitExceeded(r *http.Request, clientIP string, limit int) {
+	if rl == nil || rl.logManager == nil {
+		return
+	}
+	source := "web"
+	if r != nil {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
+			source = "api"
+		} else if r.URL.Path == "/mcp" || strings.HasPrefix(r.URL.Path, "/mcp/") {
+			source = "mcp"
+		}
+	}
+	endpoint := ""
+	userAgent := ""
+	if r != nil {
+		endpoint = sanitizeLogValue(r.URL.Path)
+		userAgent = r.UserAgent()
+	}
+	rl.logManager.WriteRequestAudit(applog.AuditEvent{
+		Event: "security.rate_limit_exceeded", Source: source, Category: "security", Severity: "warn", Result: "failure",
+		Actor:   applog.AuditActor{Type: "anonymous", IP: sanitizeLogValue(clientIP)},
+		Details: map[string]any{"endpoint": endpoint, "limit": limit},
+	}, userAgent)
 }
 
 func writeRateLimitResponse(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {

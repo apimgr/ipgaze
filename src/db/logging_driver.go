@@ -99,7 +99,7 @@ func registerMirrorSecretFunctions() {
 
 // SetQueryLogging enables or disables SQL query logging for all connections
 // opened via OpenSQLite/OpenLibSQL or remote SQL helpers, including ones already open. Callers
-// should set this once at startup based on cfg.IsDebug() &&
+// should set this once at startup based on mode.IsDebugEnabled() &&
 // cfg.Server.Debug.LogQueries per AI.md PART 6.
 func SetQueryLogging(enabled bool) {
 	queryLogEnabled.Store(enabled)
@@ -190,7 +190,7 @@ func (c *loggingConnector) Driver() driver.Driver { return c.driver }
 // SetSlowQueryThreshold, regardless of the debug gate. Args are deliberately
 // omitted from the slow-query log (unlike the debug log) since it runs
 // unconditionally in production and args may carry secrets/PII.
-func logQuery(query string, _ []driver.NamedValue, start time.Time, err error) {
+func logQuery(query string, _ []driver.NamedValue, start time.Time, err error, result driver.Result) {
 	duration := time.Since(start)
 	smetrics.RecordDBQuery(query, duration, err)
 	logSlowQuery(query, duration, err)
@@ -201,6 +201,13 @@ func logQuery(query string, _ []driver.NamedValue, start time.Time, err error) {
 	attrs := []any{
 		"query", query,
 		"duration_ms", duration.Milliseconds(),
+	}
+	if result != nil {
+		if rowsAffected, rowsErr := result.RowsAffected(); rowsErr == nil {
+			attrs = append(attrs, "rows_affected", rowsAffected)
+		} else {
+			attrs = append(attrs, "rows_affected_error", rowsErr.Error())
+		}
 	}
 	if err != nil {
 		attrs = append(attrs, "error", err.Error())
@@ -323,7 +330,7 @@ func (c *loggingConn) ExecContext(ctx context.Context, query string, args []driv
 	}
 	start := time.Now()
 	res, err := execer.ExecContext(ctx, query, args)
-	logQuery(query, args, start, err)
+	logQuery(query, args, start, err, res)
 	return res, err
 }
 
@@ -336,7 +343,7 @@ func (c *loggingConn) QueryContext(ctx context.Context, query string, args []dri
 	}
 	start := time.Now()
 	rows, err := queryer.QueryContext(ctx, query, args)
-	logQuery(query, args, start, err)
+	logQuery(query, args, start, err, nil)
 	return rows, err
 }
 
@@ -386,7 +393,7 @@ func (s *loggingStmt) NumInput() int { return s.inner.NumInput() }
 func (s *loggingStmt) Exec(args []driver.Value) (driver.Result, error) {
 	start := time.Now()
 	res, err := s.inner.(legacyStmtExec).Exec(args)
-	logQuery(s.query, valuesToNamed(args), start, err)
+	logQuery(s.query, valuesToNamed(args), start, err, res)
 	return res, err
 }
 
@@ -396,7 +403,7 @@ func (s *loggingStmt) Exec(args []driver.Value) (driver.Result, error) {
 func (s *loggingStmt) Query(args []driver.Value) (driver.Rows, error) {
 	start := time.Now()
 	rows, err := s.inner.(legacyStmtQuery).Query(args)
-	logQuery(s.query, valuesToNamed(args), start, err)
+	logQuery(s.query, valuesToNamed(args), start, err, nil)
 	return rows, err
 }
 
@@ -407,7 +414,7 @@ func (s *loggingStmt) ExecContext(ctx context.Context, args []driver.NamedValue)
 	}
 	start := time.Now()
 	res, err := execer.ExecContext(ctx, args)
-	logQuery(s.query, args, start, err)
+	logQuery(s.query, args, start, err, res)
 	return res, err
 }
 
@@ -418,7 +425,7 @@ func (s *loggingStmt) QueryContext(ctx context.Context, args []driver.NamedValue
 	}
 	start := time.Now()
 	rows, err := queryer.QueryContext(ctx, args)
-	logQuery(s.query, args, start, err)
+	logQuery(s.query, args, start, err, nil)
 	return rows, err
 }
 

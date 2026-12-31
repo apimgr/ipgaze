@@ -152,7 +152,7 @@ func TestDatabaseReplicaSyncReadAndWriteThrough(t *testing.T) {
 	if replica.dirty.Load() || !replica.useCache(`SELECT id FROM owners`) {
 		t.Fatal("rejected write changed or invalidated the local cache")
 	}
-	if replica.useCache(`SELECT key FROM rate_limits`) || !replica.useCache(`SELECT value FROM app_secrets`) || replica.useCache(`SELECT * FROM unknown_table`) {
+	if replica.useCache(`SELECT key FROM rate_limits`) || !replica.useCache(`SELECT value FROM app_secrets`) || replica.useCache(`SELECT value FROM unknown_table`) {
 		t.Fatal("excluded or unknown table was cache eligible")
 	}
 

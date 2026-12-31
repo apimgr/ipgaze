@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/netutil"
@@ -79,7 +80,7 @@ func (s *Server) mapTileHandler(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 	}
-	response, err := client.Do(request)
+	response, err := httpretry.Do(r.Context(), client, request, 3, time.Second, true)
 	if err != nil {
 		http.Error(w, i18n.T(r.Context(), "errors.map_tile_unavailable"), http.StatusBadGateway)
 		return

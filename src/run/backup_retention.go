@@ -21,11 +21,11 @@ var backupIncrementalFileRe = regexp.MustCompile(`^ipgaze-(daily|hourly)\.tar\.g
 var backupFullFileRe = regexp.MustCompile(`^ipgaze_backup_(\d{4}-\d{2}-\d{2})(?:_\d{6}(?:-\d+)?)?\.tar\.gz(\.enc)?$`)
 
 type backupFileInfo struct {
-	path       string
-	name       string
-	mod        time.Time
-	backupDate time.Time
-	size       int64
+	path         string
+	name         string
+	mod          time.Time
+	backupDate   time.Time
+	size         int64
 	unclassified bool
 }
 
@@ -49,11 +49,11 @@ func listFullBackups(backupDir string) ([]backupFileInfo, error) {
 		}
 		backupDate := backupFilenameDate(e.Name())
 		out = append(out, backupFileInfo{
-			path:       filepath.Join(backupDir, e.Name()),
-			name:       e.Name(),
-			mod:        info.ModTime(),
-			backupDate: backupDate,
-			size:       info.Size(),
+			path:         filepath.Join(backupDir, e.Name()),
+			name:         e.Name(),
+			mod:          info.ModTime(),
+			backupDate:   backupDate,
+			size:         info.Size(),
 			unclassified: backupDate.IsZero(),
 		})
 	}
@@ -325,22 +325,11 @@ func parseBackupSizeCap(spec, backupDir string) (capBytes int64, ok bool, err er
 		if perr != nil || pct <= 0 {
 			return 0, false, fmt.Errorf("invalid max_total_size percentage %q", spec)
 		}
-		free, _, dsErr := diskFreeAndUsedPercent(backupDir)
+		capacity, dsErr := diskVolumeCapacity(backupDir)
 		if dsErr != nil {
 			return 0, false, dsErr
 		}
-		files, listErr := listAllBackupFiles(backupDir)
-		if listErr != nil {
-			return 0, false, listErr
-		}
-		var used int64
-		for _, file := range files {
-			used += file.size
-		}
-		// Approximate volume total as free + currently used backup size; this
-		// is a soft cap and does not require statfs's raw block-total field.
-		volumeTotal := free + uint64(used)
-		return int64(float64(volumeTotal) * pct / 100.0), true, nil
+		return int64(float64(capacity) * pct / 100.0), true, nil
 	}
 	n, perr := parseByteSize(trimmed)
 	if perr != nil {

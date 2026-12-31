@@ -570,6 +570,120 @@ func TestSSRContentNegotiationHonoursClient(t *testing.T) {
 	}
 }
 
+func TestSSRAnalyticsLoadsOnlyAfterConsent(t *testing.T) {
+	appURL := newAnalyticsFixtureServer(t)
+	request := func(cookie string) string {
+		req, err := http.NewRequest(http.MethodGet, appURL+"/", nil)
+		if err != nil {
+			t.Fatalf("building analytics consent request: %v", err)
+		}
+		req.Header.Set("User-Agent", browserUserAgent)
+		if cookie != "" {
+			req.Header.Set("Cookie", "cookie_consent="+cookie)
+		}
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("requesting analytics consent page: %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("reading analytics consent page: %v", err)
+		}
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("analytics consent page returned %d", response.StatusCode)
+		}
+		return string(body)
+	}
+
+	withoutConsent := request("")
+	if strings.Contains(withoutConsent, `src="/server/tracking.js"`) || strings.Contains(withoutConsent, "queue.simpleanalyticscdn.com/noscript.gif") {
+		t.Fatal("SSR page loaded analytics before consent")
+	}
+	deniedConsent := url.QueryEscape(`{"essential":true,"preferences":false,"analytics":false,"timestamp":1}`)
+	if denied := request(deniedConsent); strings.Contains(denied, `src="/server/tracking.js"`) || strings.Contains(denied, "queue.simpleanalyticscdn.com/noscript.gif") {
+		t.Fatal("SSR page loaded analytics after analytics consent was denied")
+	}
+	consent := url.QueryEscape(`{"essential":true,"preferences":true,"analytics":true,"timestamp":1}`)
+	withConsent := request(consent)
+	if !strings.Contains(withConsent, `src="/server/tracking.js"`) {
+		t.Fatal("SSR page did not load configured analytics after consent")
+	}
+}
+
+func TestSSRCountryPolicyBlocksFixtureCountry(t *testing.T) {
+	appURL := newCountryPolicyFixtureServer(t)
+	status, body := getCountryPolicyFixturePage(t, appURL)
+	if status != http.StatusForbidden || !strings.Contains(body, "Access not available in your region") {
+		t.Fatalf("SSR country policy response: status=%d body=%q", status, body)
+	}
+}
+
+func TestSSROverlayAddressesAndRunningStatusRenderWhenEnabled(t *testing.T) {
+	appURL := newOverlayFixtureServer(t)
+	request := func(path string) string {
+		req, err := http.NewRequest(http.MethodGet, appURL+path, nil)
+		if err != nil {
+			t.Fatalf("building overlay fixture request: %v", err)
+		}
+		req.Header.Set("User-Agent", browserUserAgent)
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("requesting overlay fixture page: %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("reading overlay fixture page: %v", err)
+		}
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("overlay fixture GET %s returned %d", path, response.StatusCode)
+		}
+		return string(body)
+	}
+	home := request("/")
+	for _, address := range []string{"fixtureexample.onion", "fixtureexample.b32.i2p"} {
+		if !strings.Contains(home, address) {
+			t.Errorf("SSR homepage footer is missing enabled overlay address %q", address)
+		}
+	}
+	health := request("/server/healthz")
+	for _, fragment := range []string{"fixtureexample.onion", "fixtureexample.b32.i2p", "Healthy"} {
+		if !strings.Contains(health, fragment) {
+			t.Errorf("SSR health page is missing enabled overlay status %q", fragment)
+		}
+	}
+}
+
+func TestSSRStoppedOverlaysHideAddressesAndShowStoppedState(t *testing.T) {
+	appURL := newStoppedOverlayFixtureServer(t)
+	health := func(path string) string {
+		req, err := http.NewRequest(http.MethodGet, appURL+path, nil)
+		if err != nil {
+			t.Fatalf("building stopped overlay request: %v", err)
+		}
+		req.Header.Set("User-Agent", browserUserAgent)
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("requesting stopped overlay page: %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("reading stopped overlay page %s: status=%d error=%v", path, response.StatusCode, err)
+		}
+		return string(body)
+	}
+	home := health("/")
+	if strings.Contains(home, "fixtureexample.onion") || strings.Contains(home, "fixtureexample.b32.i2p") {
+		t.Fatal("SSR homepage exposed an address for a stopped overlay")
+	}
+	status := health("/server/healthz")
+	if !strings.Contains(status, "Unavailable") || strings.Contains(status, "fixtureexample.onion") || strings.Contains(status, "fixtureexample.b32.i2p") {
+		t.Fatalf("SSR stopped overlay status/address state is incorrect: %q", status)
+	}
+}
+
 func TestSSRPlainTextFieldEndpoints(t *testing.T) {
 	for _, path := range []string{"/ip", "/ip.txt"} {
 		status, body, header := getBody(t, path, nil)
@@ -596,6 +710,52 @@ func TestSSRPlainTextFieldEndpoints(t *testing.T) {
 			t.Errorf("GET %s returned GeoIP data for the private test client IP: %q", path, body)
 		}
 	}
+}
+
+func TestSSRCompatibilityProfilesReturnDocumentedShapes(t *testing.T) {
+	status, plain, header := getBody(t, "/compat/ifconfig.me/ip", nil)
+	if status != http.StatusOK || !strings.Contains(header.Get("Content-Type"), "text/plain") || net.ParseIP(strings.TrimSpace(plain)) == nil {
+		t.Fatalf("ifconfig.me compatibility response: status=%d content-type=%q body=%q", status, header.Get("Content-Type"), plain)
+	}
+
+	status, body, header := getBody(t, "/compat/ipinfo.io/8.8.8.8", nil)
+	if status != http.StatusOK || !strings.Contains(header.Get("Content-Type"), "application/json") {
+		t.Fatalf("ipinfo.io compatibility response: status=%d content-type=%q body=%q", status, header.Get("Content-Type"), body)
+	}
+	var ipinfo map[string]string
+	if err := json.Unmarshal([]byte(body), &ipinfo); err != nil || ipinfo["ip"] != "8.8.8.8" {
+		t.Fatalf("ipinfo.io compatibility payload = %q, decode error=%v", body, err)
+	}
+
+	status, body, header = getBody(t, "/compat/ipify?format=json", nil)
+	if status != http.StatusOK || !strings.Contains(header.Get("Content-Type"), "application/json") {
+		t.Fatalf("ipify compatibility response: status=%d content-type=%q body=%q", status, header.Get("Content-Type"), body)
+	}
+	var ipify struct {
+		IP string `json:"ip"`
+	}
+	if err := json.Unmarshal([]byte(body), &ipify); err != nil || net.ParseIP(ipify.IP) == nil {
+		t.Fatalf("ipify compatibility payload = %q, decode error=%v", body, err)
+	}
+}
+
+func TestSSRPortCheckRendersReachabilityForItsListeningPort(t *testing.T) {
+	serverURL, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parsing E2E server URL: %v", err)
+	}
+	port, err := strconv.Atoi(serverURL.Port())
+	if err != nil || port < 1 || port > 65535 {
+		t.Fatalf("E2E server URL has invalid port %q", serverURL.Port())
+	}
+
+	status, body, _ := getBody(t, "/port/"+strconv.Itoa(port), nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /port/%d returned %d, want 200: %s", port, status, body)
+	}
+	mustContain(t, "port-check-ssr.html", body, `id="port-result-heading"`, "SSR port-check result heading")
+	mustContain(t, "port-check-ssr.html", body, "This port is reachable from the server.", "SSR port-check reachability result")
+	mustContain(t, "port-check-ssr.html", body, serverURL.Hostname(), "SSR port-check address")
 }
 
 func TestSSRStandardServerPagesRender(t *testing.T) {
@@ -682,7 +842,47 @@ func TestSSRGeoIPMapPreviewRendersFixtureCoordinates(t *testing.T) {
 	mustContain(t, "map-preview.html", body, `data-js-map-tile`, "lazy map tile")
 	mustContain(t, "map-preview.html", body, "37.7749", "fixture latitude")
 	mustContain(t, "map-preview.html", body, "-122.4194", "fixture longitude")
+	mustContain(t, "map-preview.html", body, "Fixture City", "fixture city")
+	mustContain(t, "map-preview.html", body, "Example", "fixture country")
+	mustContain(t, "map-preview.html", body, "fixture.ptr.example.test", "fixture reverse-DNS hostname")
 	mustContain(t, "map-preview.html", body, "Deterministic E2E tile fixture", "map attribution")
+}
+
+func TestSSRThreatFixtureRendersVPNProxyAndTorExitResults(t *testing.T) {
+	appURL := newThreatFixtureServer(t)
+	request := func(path string) (int, string) {
+		req, err := http.NewRequest(http.MethodGet, appURL+path, nil)
+		if err != nil {
+			t.Fatalf("building threat fixture request: %v", err)
+		}
+		req.Header.Set("User-Agent", browserUserAgent)
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("requesting threat fixture: %v", err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("reading threat fixture: %v", err)
+		}
+		return response.StatusCode, string(body)
+	}
+	for _, tc := range []struct {
+		ip    string
+		label string
+	}{
+		{ip: "8.8.8.8", label: "VPN / Proxy"},
+		{ip: "8.8.4.4", label: "Tor Exit Node"},
+	} {
+		status, body := request("/?ip=" + tc.ip)
+		if status != http.StatusOK || !strings.Contains(body, tc.label) || !strings.Contains(body, "true") {
+			t.Errorf("SSR %s threat result: status=%d body contains label=%t true=%t", tc.ip, status, strings.Contains(body, tc.label), strings.Contains(body, "true"))
+		}
+	}
+	status, body := request("/api/v1/ip/1.1.1.1")
+	if status != http.StatusOK || !strings.Contains(body, `"is_proxy": true`) {
+		t.Fatalf("SSR proxy API result: status=%d body=%q", status, body)
+	}
 }
 
 func TestSSRSecurityReportSubmissionReviewAndConfirm(t *testing.T) {
@@ -691,7 +891,15 @@ func TestSSRSecurityReportSubmissionReviewAndConfirm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{Jar: jar, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.3")}}
+	client := &http.Client{
+		Jar:       jar,
+		Timeout:   30 * time.Second,
+		Transport: &http.Transport{DialContext: dialer.DialContext},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	getRequest, err := http.NewRequest(http.MethodGet, baseURL+path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -713,6 +921,9 @@ func TestSSRSecurityReportSubmissionReviewAndConfirm(t *testing.T) {
 		if !strings.Contains(string(formBody), `name="`+field+`"`) {
 			t.Errorf("SSR security report form is missing %q", field)
 		}
+	}
+	if !hasRequiredInput(formBody, "captcha_answer") {
+		t.Error("SSR security report CAPTCHA does not expose required-field validation")
 	}
 	if strings.Contains(string(formBody), `name="type"`) {
 		t.Fatal("SSR security report form includes a type field that the security contract forbids")
@@ -761,6 +972,41 @@ func TestSSRSecurityReportSubmissionReviewAndConfirm(t *testing.T) {
 		text = strings.Join(strings.Fields(html.UnescapeString(text)), " ")
 		t.Fatalf("confirmed security report response has no tracking receipt: %s", text)
 	}
+}
+
+func TestSSRPublicAbuseDMCAAndPrivacyFormsRenderRequiredFields(t *testing.T) {
+	cases := []struct {
+		typeName string
+		fields   []string
+	}{
+		{typeName: "abuse", fields: []string{"reported_url", "reason", "subject", "message"}},
+		{typeName: "dmca", fields: []string{"reported_url", "copyrighted_work", "good_faith", "accuracy", "signature", "subject", "message"}},
+		{typeName: "privacy", fields: []string{"request_kind", "subject", "message"}},
+	}
+	for _, tc := range cases {
+		status, body, _ := getBody(t, "/server/contact?type="+tc.typeName, nil)
+		if status != http.StatusOK {
+			t.Errorf("SSR %s form returned %d", tc.typeName, status)
+			continue
+		}
+		for _, field := range tc.fields {
+			if !strings.Contains(body, `name="`+field+`"`) {
+				t.Errorf("SSR %s form is missing field %q", tc.typeName, field)
+			}
+		}
+		if !hasRequiredInput([]byte(body), "captcha_answer") {
+			t.Errorf("SSR %s form has no required CAPTCHA validation", tc.typeName)
+		}
+	}
+}
+
+func hasRequiredInput(body []byte, name string) bool {
+	for _, input := range regexp.MustCompile(`<input\b[^>]*>`).FindAll(body, -1) {
+		if strings.Contains(string(input), `name="`+name+`"`) && regexp.MustCompile(`\srequired(\s|=|>)`).Match(input) {
+			return true
+		}
+	}
+	return false
 }
 
 func formFieldValue(t *testing.T, body []byte, name string) string {
@@ -886,13 +1132,22 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 	}
 	var doc struct {
 		OpenAPI    string                    `json:"openapi"`
-		Paths      map[string]map[string]any `json:"paths"`
+		Paths      map[string]json.RawMessage `json:"paths"`
 		Components struct {
 			Schemas map[string]any `json:"schemas"`
 		} `json:"components"`
 	}
 	if err := json.Unmarshal([]byte(spec), &doc); err != nil {
 		t.Fatalf("GET /api/swagger is not valid JSON: %v", err)
+	}
+	paths := make(map[string]map[string]any, len(doc.Paths))
+	for path, raw := range doc.Paths {
+		var operations map[string]any
+		if err := json.Unmarshal(raw, &operations); err != nil || operations == nil {
+			t.Errorf("GET /api/swagger path %q is not an object: %s", path, raw)
+			continue
+		}
+		paths[path] = operations
 	}
 	if doc.OpenAPI == "" {
 		t.Error("OpenAPI spec has no openapi version field")
@@ -966,7 +1221,7 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 			continue
 		}
 		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-			operationValue, ok := doc.Paths[documentedPath][strings.ToLower(method)]
+			operationValue, ok := paths[documentedPath][strings.ToLower(method)]
 			if !ok {
 				continue
 			}
@@ -1028,9 +1283,9 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 					rawMedia := content[media]
 					contentType = media
 					mediaObject, _ := rawMedia.(map[string]any)
-					sample, sampleErr := openAPIBodySample(operationID, mediaObject["schema"], doc.Components.Schemas)
-					if sampleErr != nil {
-						t.Errorf("OpenAPI %s %s has no usable request fixture: %v", method, documentedPath, sampleErr)
+					sample, sampleOK := openAPIBodySample(operationID, mediaObject["schema"], doc.Components.Schemas)
+					if !sampleOK {
+						t.Errorf("OpenAPI %s %s has no usable request fixture", method, documentedPath)
 						continue
 					}
 					encoded, encodeErr := encodeOpenAPIBody(media, sample)
@@ -1078,7 +1333,12 @@ func TestSSRAPIDocsPagesRender(t *testing.T) {
 				}
 			}
 			if !successDocumented || res.StatusCode < 200 || res.StatusCode >= 300 {
-				t.Errorf("OpenAPI %s %s returned %d for a valid fixture; documented success statuses: %v", method, path, res.StatusCode, documentedSuccessStatusKeys(responses))
+				var apiError struct {
+					Error   string `json:"error"`
+					Message string `json:"message"`
+				}
+				_ = json.Unmarshal(responseBody, &apiError)
+				t.Errorf("OpenAPI %s %s returned %d for a valid fixture; documented success statuses: %v; error=%s message=%q", method, path, res.StatusCode, documentedSuccessStatusKeys(responses), apiError.Error, apiError.Message)
 			}
 			if bodyErr := openAPIResponseBodyError(responses[statusKey], res.Header.Get("Content-Type"), responseBody); bodyErr != nil {
 				t.Errorf("OpenAPI %s %s response body violates its documented content: %v", method, path, bodyErr)
@@ -1256,6 +1516,8 @@ func submitContactAPIRequest(t *testing.T) *http.Response {
 		"subject":        "API route contract",
 		"message":        "Valid deterministic contact fixture.",
 		"type":           "abuse",
+		"reported_url":   canonicalE2EOrigin() + "/server/security",
+		"reason":         "terms_violation",
 		"captcha_id":     response.Data.Captcha.CaptchaID,
 		"captcha_answer": answer,
 	})
@@ -1271,7 +1533,12 @@ func submitContactAPIRequest(t *testing.T) *http.Response {
 	request.Header.Set("User-Agent", browserUserAgent)
 	request.Header.Set("Origin", canonicalE2EOrigin())
 	request.Header.Set("Referer", canonicalE2EOrigin()+"/server/contact")
-	result, err := http.DefaultClient.Do(request)
+	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.2")}}
+	client := &http.Client{
+		Transport: &http.Transport{DialContext: dialer.DialContext},
+		Timeout:   30 * time.Second,
+	}
+	result, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("submitting contact API fixture: %v", err)
 	}
@@ -1373,6 +1640,8 @@ func openAPISchemaSample(raw any, property string, components map[string]any) (a
 			return "E2E route contract", true
 		case "message":
 			return "Valid route fixture.", true
+		case "ip":
+			return "8.8.8.8", true
 		case "query":
 			return "query test { v1Ip { ip } }", true
 		case "theme":
@@ -1747,6 +2016,17 @@ func TestSSRRendersRequestedLanguage(t *testing.T) {
 		t.Error("Spanish page still renders the English heading")
 	}
 	mustContain(t, "index-es.html", body, "Tu IP pública</h1>", "Spanish localized homepage title")
+}
+
+func TestSSRDefaultCurlExampleUsesConsentedWidgetPreference(t *testing.T) {
+	consent := url.PathEscape(`{"essential":true,"preferences":true,"analytics":false,"timestamp":1}`)
+	header := http.Header{"Cookie": []string{"cookie_consent=" + consent + "; ipgaze_pref_widget=country"}}
+	status, body, _ := getBody(t, "/", header)
+	decodedBody := html.UnescapeString(body)
+	command := regexp.MustCompile(`<code id="command">([^<]*)</code>`).FindStringSubmatch(decodedBody)
+	if status != http.StatusOK || len(command) < 2 || !strings.HasPrefix(command[1], "curl -q -LSsf -4 '") || !strings.Contains(command[1], "/country'") {
+		t.Fatalf("SSR default curl example did not reflect the consented country preference: status=%d, command=%q", status, command)
+	}
 }
 
 func TestSSRHealthEndpointNegotiatesJSON(t *testing.T) {

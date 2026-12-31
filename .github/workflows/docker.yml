@@ -128,6 +128,10 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
             org.opencontainers.image.licenses=GPL-3.0-or-later
+            maintainer=apimgr <apimgr@casjay.pro>
+            org.opencontainers.image.schema-version=${{ env.VERSION }}
+            org.opencontainers.image.vcs-type=Git
+            com.github.containers.toolbox=false
           annotations: |
             manifest:org.opencontainers.image.vendor=apimgr
             manifest:org.opencontainers.image.authors=apimgr
@@ -141,6 +145,10 @@ jobs:
             manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
             manifest:org.opencontainers.image.licenses=GPL-3.0-or-later
+            manifest:maintainer=apimgr <apimgr@casjay.pro>
+            manifest:org.opencontainers.image.schema-version=${{ env.VERSION }}
+            manifest:org.opencontainers.image.vcs-type=Git
+            manifest:com.github.containers.toolbox=false
 
       - name: Validate standard image
         run: tests/image.sh "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.COMMIT_ID }}"
@@ -210,6 +218,10 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
             org.opencontainers.image.licenses=GPL-3.0-or-later
+            maintainer=apimgr <apimgr@casjay.pro>
+            org.opencontainers.image.schema-version=${{ env.VERSION }}
+            org.opencontainers.image.vcs-type=Git
+            com.github.containers.toolbox=false
           annotations: |
             manifest:org.opencontainers.image.vendor=apimgr
             manifest:org.opencontainers.image.authors=apimgr
@@ -222,6 +234,10 @@ jobs:
             manifest:org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/tree/main/docs', github.server_url, github.repository) }}
             manifest:org.opencontainers.image.licenses=GPL-3.0-or-later
+            manifest:maintainer=apimgr <apimgr@casjay.pro>
+            manifest:org.opencontainers.image.schema-version=${{ env.VERSION }}
+            manifest:org.opencontainers.image.vcs-type=Git
+            manifest:com.github.containers.toolbox=false
 
       - name: Validate development image
         run: tests/image.sh "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:devel"

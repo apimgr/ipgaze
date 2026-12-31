@@ -59,7 +59,11 @@
   transition: transform var(--transition-fast);
 }
 
-.skip-link:focus { transform: none; }
+.skip-link:focus {
+  transform: none;
+  outline: none;
+  box-shadow: var(--focus-ring-offset);
+}
 
 /* ============================================================================
    ipgaze - Modern CSS Framework
@@ -378,6 +382,33 @@ dialog.modal::backdrop,
   justify-content: flex-end;
   gap: var(--space-3);
   margin-block-start: var(--space-6);
+}
+
+section[popover] {
+  width: min(var(--container-sm), calc(100% - var(--space-8)));
+  max-height: calc(100% - var(--space-8));
+  overflow: auto;
+  padding: var(--space-8);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-card);
+  color: var(--color-text);
+  box-shadow: var(--shadow-lg);
+}
+
+button[popovertarget="preferences-reset-popover"] {
+  anchor-name: --preferences-reset-anchor;
+}
+
+@supports (anchor-name: --preferences-reset-anchor) {
+  section[popover] {
+    position: fixed;
+    inset-block: auto;
+    inset-inline: auto;
+    position-anchor: --preferences-reset-anchor;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
 }
 
 /* ============================================================================
@@ -1417,6 +1448,12 @@ dialog.modal::backdrop,
   font-size: var(--font-size-lg);
   color: var(--color-text);
   white-space: nowrap;
+}
+
+.site-brand:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring-offset);
+  border-radius: var(--radius-sm);
 }
 
 .site-brand img {

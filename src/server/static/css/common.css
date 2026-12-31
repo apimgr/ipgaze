@@ -256,10 +256,27 @@
   }
 
   html {
-    color-scheme: dark;
     font-size: var(--font-size-base);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  html.theme-dark {
+    color-scheme: dark;
+  }
+
+  html.theme-light {
+    color-scheme: light;
+  }
+
+  html.theme-auto {
+    color-scheme: dark;
+  }
+
+  @media (prefers-color-scheme: light) {
+    html.theme-auto {
+      color-scheme: light;
+    }
   }
 
   body {

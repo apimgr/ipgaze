@@ -22,6 +22,7 @@ import (
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/graphql"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
+	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/netutil"
 	serverhandler "github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/apimgr/ipgaze/src/server/model"
@@ -299,6 +300,7 @@ func (t *testDb) IsEmpty() bool { return false }
 func (t *testDb) HasCountryDatabase() bool { return true }
 
 func testServer() *Server {
+	appmode.FromEnv()
 	s := &Server{
 		HealthHandler: serverhandler.NewHealthHandler("test", "", "", "development", time.Now()),
 		csrfSecret:    []byte("0123456789abcdef0123456789abcdef"),
@@ -729,7 +731,7 @@ func TestCacheHandler(t *testing.T) {
 	t.Setenv("DEBUG", "true")
 	log.SetOutput(io.Discard)
 	srv := testServer()
-	// debug mode is now via s.config.IsDebug() — no profile field
+	// The global debug mode accessor gates debug-only routes.
 	srv.SetConfig(&config.AppConfig{Server: config.ServerConfig{Debug: config.DebugConfig{RuntimeEndpoints: true}}})
 	srv.SetOperatorToken("debug-token")
 	s := httptest.NewServer(srv.Handler())
@@ -747,7 +749,7 @@ func TestUnlistedDebugCacheResizeRouteIsNotMounted(t *testing.T) {
 	t.Setenv("DEBUG", "true")
 	log.SetOutput(io.Discard)
 	srv := testServer()
-	// debug mode is now via s.config.IsDebug() — no profile field
+	// The global debug mode accessor gates debug-only routes.
 	srv.SetConfig(&config.AppConfig{Server: config.ServerConfig{Debug: config.DebugConfig{RuntimeEndpoints: true}}})
 	srv.SetOperatorToken("debug-token")
 	s := httptest.NewServer(srv.Handler())

@@ -510,10 +510,14 @@ curl -q -LSsf https://YOUR_SERVER/8.8.8.8/country
 #### Get Specific Fields
 
 ```bash
-curl -q -LSsf https://YOUR_SERVER/ip          # Your IP address
-curl -q -LSsf https://YOUR_SERVER/country     # Your country
-curl -q -LSsf https://YOUR_SERVER/city        # Your city
-curl -q -LSsf https://YOUR_SERVER/asn         # Your ASN
+# Your IP address
+curl -q -LSsf https://YOUR_SERVER/ip
+# Your country
+curl -q -LSsf https://YOUR_SERVER/country
+# Your city
+curl -q -LSsf https://YOUR_SERVER/city
+# Your ASN
+curl -q -LSsf https://YOUR_SERVER/asn
 ```
 
 ### API v1 Endpoints
@@ -601,7 +605,8 @@ make release
 # Outputs to: $PROJECT_TMP_DIR/go/release/
 
 # Cleanup
-make clean          # Remove $PROJECT_TMP_DIR/go/bin/ and $PROJECT_TMP_DIR/go/release/
+# Remove $PROJECT_TMP_DIR/go/bin/ and $PROJECT_TMP_DIR/go/release/
+make clean
 ```
 
 #### Platform Support
@@ -723,7 +728,7 @@ By using this software, you acknowledge that you have read and understood this d
 
 ## License
 
-MIT License - See [LICENSE.md](LICENSE.md)
+Source: MIT. Binaries: GPL-3.0-or-later. See [LICENSE.md](LICENSE.md)
 
 ### Credits
 

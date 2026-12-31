@@ -824,6 +824,7 @@ func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 	request := func(path, contentType, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("User-Agent", "report-test-agent")
 		req.RemoteAddr = "198.51.100.24:1234"
 		response := httptest.NewRecorder()
 		name := strings.TrimPrefix(path, "/api/v1/server/reports/")
@@ -876,6 +877,37 @@ func TestReportsHandlerLogsOnlySanitizedMetadata(t *testing.T) {
 	}
 	if count := strings.Count(logs, "security.csp_violation"); count != 2 {
 		t.Errorf("CSP-violation events = %d, want 2 valid events", count)
+	}
+	auditData, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := string(auditData)
+	for _, want := range []string{
+		`"event":"security.browser_report"`,
+		`"event":"security.csp_violation"`,
+		`"ip":"198.51.100.24"`,
+		`"user_agent":"report-test-agent"`,
+		`"blocked_uri":"https://example.test"`,
+		`"violated_directive":"script-src-elem"`,
+		`"route":"default"`,
+		`"media_type":"application/reports+json"`,
+		`"report_count":1`,
+	} {
+		if !strings.Contains(audit, want) {
+			t.Errorf("audit log missing %q: %s", want, audit)
+		}
+	}
+	for _, forbidden := range []string{"private report body", "report-secret", "modern-secret", "/private/path", "#fragment"} {
+		if strings.Contains(audit, forbidden) {
+			t.Errorf("audit log contains report payload %q: %s", forbidden, audit)
+		}
+	}
+	if count := strings.Count(audit, `"event":"security.browser_report"`); count != 1 {
+		t.Errorf("browser-report audit events = %d, want 1 valid event", count)
+	}
+	if count := strings.Count(audit, `"event":"security.csp_violation"`); count != 2 {
+		t.Errorf("CSP-violation audit events = %d, want 2 valid events", count)
 	}
 }
 

@@ -217,7 +217,7 @@ func cleanValue(value reflect.Value, fieldName string, debug bool) (any, bool) {
 			}
 			key := iter.Key().String()
 			keys = append(keys, key)
-			if secretField(key) && !isSchemaValue(iter.Value()) && !isTokenCountField(key, iter.Value()) {
+			if secretField(key) && !isOpenAPIPathKey(fieldName, key) && !isSchemaValue(iter.Value()) && !isTokenCountField(key, iter.Value()) {
 				result[key] = "xxxxx"
 				continue
 			}
@@ -297,7 +297,7 @@ func cleanJSONValue(value any, fieldName string, debug bool) any {
 				delete(current, key)
 				continue
 			}
-			if secretField(key) && !isSchemaJSONValue(item) {
+			if secretField(key) && !isOpenAPIPathKey(fieldName, key) && !isSchemaJSONValue(item) {
 				current[key] = "xxxxx"
 				continue
 			}
@@ -320,7 +320,7 @@ func cleanJSONValue(value any, fieldName string, debug bool) any {
 				delete(current.values, key)
 				continue
 			}
-			if secretField(key) && !isSchemaJSONValue(item) && !isTokenCountJSONField(key, item) {
+			if secretField(key) && !isOpenAPIPathKey(fieldName, key) && !isSchemaJSONValue(item) && !isTokenCountJSONField(key, item) {
 				current.values[key] = "xxxxx"
 				continue
 			}
@@ -337,6 +337,10 @@ func cleanJSONValue(value any, fieldName string, debug bool) any {
 	default:
 		return value
 	}
+}
+
+func isOpenAPIPathKey(parent, key string) bool {
+	return parent == "paths" && strings.HasPrefix(key, "/")
 }
 
 func isSchemaValue(value reflect.Value) bool {

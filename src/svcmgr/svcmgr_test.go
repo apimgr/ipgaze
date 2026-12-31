@@ -1,8 +1,10 @@
 package svcmgr
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -492,6 +494,60 @@ func TestRefreshSysVinitDefinitionAtUsesAIPathsAndLeavesMissingUninstalled(t *te
 	}
 }
 
+func TestEnableSysVinitServiceRequiresSuccessfulFallbackEnable(t *testing.T) {
+	updateErr := errors.New("update-rc.d unavailable")
+	addErr := errors.New("chkconfig add failed")
+	onErr := errors.New("chkconfig on failed")
+	tests := []struct {
+		name      string
+		failures  map[string]error
+		wantCalls []string
+		wantErr   bool
+	}{
+		{
+			name:      "update-rc.d succeeds",
+			wantCalls: []string{"update-rc.d ipgaze defaults"},
+		},
+		{
+			name: "chkconfig on succeeds despite already-added service",
+			failures: map[string]error{
+				"update-rc.d ipgaze defaults": updateErr,
+				"chkconfig --add ipgaze":      addErr,
+			},
+			wantCalls: []string{"update-rc.d ipgaze defaults", "chkconfig --add ipgaze", "chkconfig ipgaze on"},
+		},
+		{
+			name: "all enable methods fail",
+			failures: map[string]error{
+				"update-rc.d ipgaze defaults": updateErr,
+				"chkconfig --add ipgaze":      addErr,
+				"chkconfig ipgaze on":         onErr,
+			},
+			wantCalls: []string{"update-rc.d ipgaze defaults", "chkconfig --add ipgaze", "chkconfig ipgaze on"},
+			wantErr:   true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var calls []string
+			err := enableSysVinitServiceWith(func(args ...string) error {
+				call := strings.Join(args, " ")
+				calls = append(calls, call)
+				return test.failures[call]
+			})
+			if (err != nil) != test.wantErr {
+				t.Fatalf("enableSysVinitServiceWith() error = %v, wantErr %t", err, test.wantErr)
+			}
+			if !reflect.DeepEqual(calls, test.wantCalls) {
+				t.Fatalf("enable calls = %v, want %v", calls, test.wantCalls)
+			}
+			if test.wantErr && (!errors.Is(err, updateErr) || !errors.Is(err, onErr)) {
+				t.Fatalf("enable error = %v, want both update-rc.d and chkconfig failures", err)
+			}
+		})
+	}
+}
+
 func TestRefreshRunitDefinitionAtOnlyUpdatesInstalledFiles(t *testing.T) {
 	serviceDir := filepath.Join(t.TempDir(), "sv", appName)
 	if err := refreshRunitDefinitionAt(serviceDir, "/usr/local/bin/ipgaze", "/var/log/apimgr/ipgaze"); err != nil {
@@ -743,6 +799,97 @@ func TestDetectServiceManager_ReturnsValidType(t *testing.T) {
 	}
 }
 
+func TestDetectLinuxServiceManagerUsesActiveInitEvidence(t *testing.T) {
+	tests := []struct {
+		name    string
+		signals linuxServiceSignals
+		want    ServiceType
+	}{
+		{
+			name:    "systemd takes precedence over OpenRC",
+			signals: linuxServiceSignals{systemdRuntime: true, openrcRuntime: true, openrcRun: true},
+			want:    ServiceSystemd,
+		},
+		{
+			name:    "OpenRC service environment wins in a system container",
+			signals: linuxServiceSignals{rcServiceName: "ipgaze", container: true},
+			want:    ServiceOpenRC,
+		},
+		{
+			name:    "OpenRC PID 1 wins in a system container",
+			signals: linuxServiceSignals{pid1Comm: "openrc-init", openrcRuntime: true, container: true},
+			want:    ServiceOpenRC,
+		},
+		{
+			name:    "OpenRC init alias wins in a system container",
+			signals: linuxServiceSignals{pid1Comm: "init", openrcRuntime: true, container: true},
+			want:    ServiceOpenRC,
+		},
+		{
+			name:    "OpenRC install detection requires both files",
+			signals: linuxServiceSignals{openrcRun: true},
+			want:    ServiceUnknown,
+		},
+		{
+			name:    "OpenRC host install detection",
+			signals: linuxServiceSignals{openrcRun: true, openrcRuntime: true},
+			want:    ServiceOpenRC,
+		},
+		{
+			name:    "container precedes passive host markers",
+			signals: linuxServiceSignals{openrcRun: true, openrcRuntime: true, container: true},
+			want:    ServiceContainer,
+		},
+		{
+			name:    "runit environment",
+			signals: linuxServiceSignals{runitServiceDir: "/var/service", container: true},
+			want:    ServiceRunit,
+		},
+		{
+			name:    "runit init directory",
+			signals: linuxServiceSignals{runitDirectory: true},
+			want:    ServiceRunit,
+		},
+		{
+			name:    "runit command",
+			signals: linuxServiceSignals{svAvailable: true},
+			want:    ServiceRunit,
+		},
+		{
+			name:    "s6 needs its service command and running supervisor",
+			signals: linuxServiceSignals{s6SvcAvailable: true},
+			want:    ServiceUnknown,
+		},
+		{
+			name:    "s6 logging environment needs active supervisor",
+			signals: linuxServiceSignals{s6Logging: "1", s6SvcAvailable: true},
+			want:    ServiceUnknown,
+		},
+		{
+			name:    "s6 supervisor",
+			signals: linuxServiceSignals{s6Logging: "1", s6SvcAvailable: true, s6Supervisor: true},
+			want:    ServiceS6,
+		},
+		{
+			name:    "SysV needs init directory and management tool",
+			signals: linuxServiceSignals{initDirectory: true, updateRC: true},
+			want:    ServiceSysVinit,
+		},
+		{
+			name:    "SysV tool without init directory is insufficient",
+			signals: linuxServiceSignals{updateRC: true},
+			want:    ServiceUnknown,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := detectLinuxServiceManager(test.signals); got != test.want {
+				t.Fatalf("detectLinuxServiceManager() = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
 func TestDetectServiceManager_ContainerEnvTakesPriority(t *testing.T) {
 	// Without systemd or OpenRC init markers, generic container detection wins.
 	t.Setenv("container", "docker")
@@ -806,8 +953,8 @@ func TestDetectServiceManager_S6Logging(t *testing.T) {
 	t.Setenv("container", "docker")
 	t.Setenv("S6_LOGGING", "1")
 	got := DetectServiceManager()
-	if got != ServiceS6 && got != ServiceSystemd && got != ServiceOpenRC {
-		t.Errorf("DetectServiceManager() with S6_LOGGING and container marker = %d, want s6 or a stronger active init", got)
+	if got != ServiceS6 && got != ServiceSystemd && got != ServiceOpenRC && got != ServiceContainer && got != ServiceUnknown {
+		t.Errorf("DetectServiceManager() with S6_LOGGING but no detected supervisor = %d, want s6, a stronger active init, or unknown", got)
 	}
 }
 
@@ -1086,6 +1233,61 @@ func TestRestart_SkippedInUnitContext(t *testing.T) {
 
 func TestReload_SkippedInUnitContext(t *testing.T) {
 	t.Skip("Reload() invokes systemctl/launchctl/sc.exe — integration test only")
+}
+
+func TestReloadServiceUsesOnlySpecifiedManagerAction(t *testing.T) {
+	var commands []string
+	runCommand := func(command string, args ...string) error {
+		commands = append(commands, command+" "+strings.Join(args, " "))
+		return nil
+	}
+	var notices []string
+	writeNotice := func(key string) error {
+		notices = append(notices, key)
+		return nil
+	}
+
+	if err := reloadService(ServiceSystemd, false, true, "en", runCommand, writeNotice); err != nil {
+		t.Fatalf("system service reload: %v", err)
+	}
+	if got, want := strings.Join(commands, "\n"), "systemctl daemon-reload"; got != want {
+		t.Fatalf("systemd commands = %q, want only %q", got, want)
+	}
+	commands = nil
+	if err := reloadService(ServiceSystemd, true, true, "en", runCommand, writeNotice); err != nil {
+		t.Fatalf("user service reload: %v", err)
+	}
+	if got, want := strings.Join(commands, "\n"), "systemctl --user daemon-reload"; got != want {
+		t.Fatalf("user systemd commands = %q, want only %q", got, want)
+	}
+	commands = nil
+
+	for _, serviceType := range []ServiceType{ServiceOpenRC, ServiceRunit, ServiceS6, ServiceSysVinit, ServiceBSDRC} {
+		if err := reloadService(serviceType, false, true, "en", runCommand, writeNotice); err != nil {
+			t.Errorf("reload service manager %d: %v", serviceType, err)
+		}
+	}
+	if err := reloadService(ServiceLaunchd, false, true, "en", runCommand, writeNotice); err != nil {
+		t.Fatalf("launchd reload: %v", err)
+	}
+	if err := reloadService(ServiceWindows, false, true, "en", runCommand, writeNotice); err != nil {
+		t.Fatalf("Windows service reload: %v", err)
+	}
+	if len(commands) != 0 {
+		t.Fatalf("non-systemd managers ran service commands: %v", commands)
+	}
+	if len(notices) != 7 || notices[0] != "cli.service_reload_noop" || notices[5] != "cli.service_reload_launchd" || notices[6] != "cli.service_reload_windows" {
+		t.Fatalf("reload notices = %v, want no-op, launchd, and Windows notices", notices)
+	}
+	if err := reloadService(ServiceSystemd, false, false, "en", runCommand, writeNotice); !errors.Is(err, ErrServiceNotInstalled) {
+		t.Fatalf("reload without an installed service = %v, want ErrServiceNotInstalled", err)
+	}
+	writeErr := errors.New("closed output")
+	if err := reloadService(ServiceLaunchd, false, true, "en", runCommand, func(string) error {
+		return writeErr
+	}); !errors.Is(err, writeErr) {
+		t.Fatalf("launchd reload notice write error = %v, want %v", err, writeErr)
+	}
 }
 
 func TestStatus_SkippedInUnitContext(t *testing.T) {

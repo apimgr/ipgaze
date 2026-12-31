@@ -4,12 +4,17 @@
 package tui
 
 import (
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/apimgr/ipgaze/src/client/api"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 )
@@ -40,18 +45,42 @@ type IPData struct {
 type state int
 
 const (
-	stateLoading state = iota
+	stateMenu state = iota
+	stateLoading
 	stateResult
 	stateError
+	stateLookupInput
+	stateLookupLoading
+	statePortInput
+	statePortLoading
+	statePortResult
+	statePortError
 	stateHelp
 )
 
+type menuAction string
+
+const (
+	menuLookup    menuAction = "lookup"
+	menuPortCheck menuAction = "port-check"
+)
+
+var menuActions = []menuAction{menuLookup, menuPortCheck}
+
 // Model is the bubbletea model for the ipgaze TUI.
 type Model struct {
-	spinner spinner.Model
-	state   state
-	data    *IPData
-	errMsg  string
+	spinner     spinner.Model
+	state       state
+	data        *IPData
+	errMsg      string
+	menuCursor  int
+	portInput   string
+	portError   string
+	lookupInput string
+	lookupError string
+	portResult  *PortCheckData
+	portCheck   func(uint64) tea.Cmd
+	lookupIP    func(string) tea.Cmd
 	// lang is the resolved locale used for every user-facing string.
 	lang       string
 	binaryName string
@@ -92,7 +121,24 @@ type IPErrorMsg struct {
 	Err error
 }
 
-// newModel creates a new TUI Model in the loading state, using the detected
+// PortCheckData contains the response fields needed by the TUI port view.
+type PortCheckData struct {
+	IP        string
+	Port      uint64
+	Reachable bool
+}
+
+// PortCheckResultMsg carries a successful server port check.
+type PortCheckResultMsg struct {
+	Data *PortCheckData
+}
+
+// PortCheckErrorMsg carries a failed server port check.
+type PortCheckErrorMsg struct {
+	Err error
+}
+
+// newModel creates a new TUI Model in the main menu, using the detected
 // terminal size for its initial responsive layout.
 func newModel() Model {
 	return newModelWithLang("en")
@@ -116,7 +162,7 @@ func newModelWithIdentityHeaderAndLang(binaryName, version, serverURL, lang stri
 	size := terminal.GetTerminalSize()
 	m := Model{
 		spinner:    s,
-		state:      stateLoading,
+		state:      stateMenu,
 		lang:       lang,
 		binaryName: binaryName,
 		version:    version,
@@ -128,6 +174,22 @@ func newModelWithIdentityHeaderAndLang(binaryName, version, serverURL, lang stri
 	}
 	m.calculateLayout()
 	return m
+}
+
+// SetPortCheckCommand wires the asynchronous server call used by the port-check view.
+func (m *Model) SetPortCheckCommand(check func(uint64) tea.Cmd) {
+	m.portCheck = check
+}
+
+// SetLookupCommand wires the asynchronous explicit-address lookup used by the lookup view.
+func (m *Model) SetLookupCommand(lookup func(string) tea.Cmd) {
+	m.lookupIP = lookup
+}
+
+// ViewInventory lists the server-facing commands represented in the main menu,
+// in the same order as the CLI help examples.
+func ViewInventory() []string {
+	return []string{string(menuLookup), string(menuPortCheck)}
 }
 
 // Init starts the spinner tick and any initial fetch commands.
@@ -248,23 +310,63 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resize(msg.Width, msg.Height)
 
 	case spinner.TickMsg:
-		if m.state == stateLoading {
+		if m.state == stateLoading || m.state == stateLookupLoading || m.state == statePortLoading {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			return m, cmd
 		}
 
 	case IPResultMsg:
-		m.state = stateResult
 		m.data = msg.Data
-		m.clampCursor()
+		if m.state == stateLoading || m.state == stateLookupLoading {
+			m.state = stateResult
+			m.lookupError = ""
+			m.clampCursor()
+		} else if m.state == stateHelp && (m.previousState == stateLoading || m.previousState == stateLookupLoading) {
+			m.previousState = stateResult
+		}
 
 	case IPErrorMsg:
-		m.state = stateError
-		m.errMsg = msg.Err.Error()
+		m.errMsg = errorStatusMessage(msg.Err)
+		if m.state == stateLoading || m.state == stateLookupLoading {
+			m.state = stateError
+		} else if m.state == stateHelp && (m.previousState == stateLoading || m.previousState == stateLookupLoading) {
+			m.previousState = stateError
+		}
+
+	case PortCheckResultMsg:
+		m.portResult = msg.Data
+		m.portError = ""
+		if m.state == statePortLoading {
+			m.state = statePortResult
+		} else if m.state == stateHelp && m.previousState == statePortLoading {
+			m.previousState = statePortResult
+		}
+
+	case PortCheckErrorMsg:
+		m.portError = errorStatusMessage(msg.Err)
+		if m.state == statePortLoading {
+			m.state = statePortError
+		} else if m.state == stateHelp && m.previousState == statePortLoading {
+			m.previousState = statePortError
+		}
 	}
 
 	return m, nil
+}
+
+func errorStatusMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	var apiErr *api.APIError
+	if errors.As(err, &apiErr) {
+		if message := apiErr.ResponseMessage(); message != "" {
+			return message
+		}
+		return fmt.Sprintf("server error %d", apiErr.StatusCode)
+	}
+	return err.Error()
 }
 
 // handleKey implements the phone-friendly vim-style key map from
@@ -297,6 +399,145 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.state == stateMenu {
+		switch key {
+		case "up", "k":
+			if m.menuCursor > 0 {
+				m.menuCursor--
+			}
+			return m, nil
+		case "down", "j":
+			if m.menuCursor < len(menuActions)-1 {
+				m.menuCursor++
+			}
+			return m, nil
+		case "1":
+			m.menuCursor = 0
+			m.selectMenuAction()
+			return m, nil
+		case "2":
+			m.menuCursor = 1
+			m.selectMenuAction()
+			return m, nil
+		case "enter", "right", "l":
+			m.selectMenuAction()
+			return m, nil
+		case "esc":
+			return m, tea.Quit
+		}
+	}
+
+	if m.state == statePortInput {
+		switch key {
+		case "esc", "h":
+			m.state = stateMenu
+			m.portError = ""
+			return m, nil
+		case "enter":
+			port, err := strconv.ParseUint(m.portInput, 10, 16)
+			if err != nil || port == 0 || port > 65535 {
+				m.portError = i18n.Translate(m.lang, "client.err_invalid_port")
+				return m, nil
+			}
+			if m.portCheck == nil {
+				m.state = statePortError
+				m.portError = i18n.Translate(m.lang, "client.err_no_server")
+				return m, nil
+			}
+			command := m.portCheck(port)
+			if command == nil {
+				m.state = statePortError
+				m.portError = i18n.Translate(m.lang, "client.err_no_server")
+				return m, nil
+			}
+			m.state = statePortLoading
+			m.portError = ""
+			return m, command
+		case "backspace":
+			if length := len(m.portInput); length > 0 {
+				m.portInput = m.portInput[:length-1]
+			}
+			m.portError = ""
+			return m, nil
+		default:
+			changed := false
+			for _, r := range msg.Text {
+				if r < '0' || r > '9' {
+					continue
+				}
+				if len(m.portInput) >= 5 {
+					m.portError = i18n.Translate(m.lang, "client.err_invalid_port")
+					continue
+				}
+				m.portInput += string(r)
+				changed = true
+			}
+			if changed {
+				port, err := strconv.ParseUint(m.portInput, 10, 16)
+				if err != nil || port == 0 || port > 65535 {
+					m.portError = i18n.Translate(m.lang, "client.err_invalid_port")
+				} else {
+					m.portError = ""
+				}
+			}
+			if msg.Text != "" {
+				return m, nil
+			}
+		}
+	}
+
+	if m.state == stateLookupInput {
+		switch key {
+		case "esc", "h":
+			m.state = stateResult
+			m.lookupError = ""
+			return m, nil
+		case "enter":
+			address := strings.TrimSpace(m.lookupInput)
+			if net.ParseIP(address) == nil {
+				m.lookupError = i18n.Translate(m.lang, "tui.invalid_ip")
+				return m, nil
+			}
+			if m.lookupIP == nil {
+				m.lookupError = i18n.Translate(m.lang, "client.err_no_server")
+				return m, nil
+			}
+			command := m.lookupIP(address)
+			if command == nil {
+				m.lookupError = i18n.Translate(m.lang, "client.err_no_server")
+				return m, nil
+			}
+			m.state = stateLookupLoading
+			m.lookupError = ""
+			return m, command
+		case "backspace":
+			if length := len(m.lookupInput); length > 0 {
+				m.lookupInput = m.lookupInput[:length-1]
+			}
+			m.lookupError = ""
+			return m, nil
+		default:
+			if msg.Text != "" {
+				m.lookupInput += msg.Text
+				m.lookupError = ""
+			}
+			return m, nil
+		}
+	}
+
+	if m.state == statePortResult || m.state == statePortError {
+		if key == "esc" || key == "h" {
+			m.state = stateMenu
+			m.portError = ""
+			return m, nil
+		}
+		if key == "enter" || key == "r" {
+			m.state = statePortInput
+			m.portError = ""
+			return m, nil
+		}
+	}
+
 	switch key {
 	case "q", "Q", "ctrl+c":
 		return m, tea.Quit
@@ -305,11 +546,15 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch {
 		case m.state == stateHelp:
 			m.state = m.previousState
+		case m.state == stateError:
+			m.state = stateMenu
 		case m.expanded:
 			m.expanded = false
 		case m.searchQuery != "":
 			m.searchQuery = ""
 			m.clampCursor()
+		case m.state == stateResult:
+			m.state = stateMenu
 		case key == "esc":
 			return m, tea.Quit
 		}
@@ -326,6 +571,13 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.state == stateResult {
 			m.searching = true
 			m.searchQuery = ""
+		}
+
+	case "a":
+		if m.state == stateResult {
+			m.lookupInput = ""
+			m.lookupError = ""
+			m.state = stateLookupInput
 		}
 
 	case "j", "down":
@@ -355,6 +607,28 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+func (m *Model) selectMenuAction() {
+	if m.menuCursor < 0 || m.menuCursor >= len(menuActions) {
+		return
+	}
+	switch menuActions[m.menuCursor] {
+	case menuLookup:
+		if m.data != nil {
+			m.state = stateResult
+			m.clampCursor()
+		} else if m.errMsg != "" {
+			m.state = stateError
+		} else {
+			m.state = stateLoading
+		}
+	case menuPortCheck:
+		m.portInput = ""
+		m.portError = ""
+		m.portResult = nil
+		m.state = statePortInput
+	}
 }
 
 // renderHelpHint returns the size-aware footer hint from AI.md PART 32.
@@ -391,6 +665,7 @@ func (m Model) renderHelpScreen() string {
 		{"g / G", "tui.help_jump"},
 		{"l / enter", "tui.help_expand"},
 		{"h / esc", "tui.help_back"},
+		{"a", "tui.help_lookup"},
 		{"/", "tui.help_search"},
 		{"?", "tui.help_help"},
 		{"q / ctrl+c", "tui.help_quit"},
@@ -447,6 +722,91 @@ func (m Model) renderRows() string {
 	return sb.String()
 }
 
+func (m Model) renderMenu() string {
+	var sb strings.Builder
+	if m.layout.ShowHeader {
+		title := i18n.Translate(m.lang, "client.options_header")
+		if m.binaryName != "" {
+			title = m.binaryName
+		}
+		sb.WriteString(titleStyle.Render(title) + "\n\n")
+	}
+	sb.WriteString(renderMuted(truncateDisplay(i18n.Translate(m.lang, "client.description"), m.contentWidth())) + "\n\n")
+	labels := []string{
+		i18n.Translate(m.lang, "client.example_own_ip"),
+		i18n.Translate(m.lang, "client.example_port_check"),
+	}
+	for index, label := range labels {
+		labelWidth := m.contentWidth() - 2
+		if labelWidth < 1 {
+			labelWidth = 1
+		}
+		marker := "  "
+		if index == m.menuCursor {
+			marker = "> "
+			label = selectedStyle.Render(label)
+		}
+		sb.WriteString(marker + truncateDisplay(label, labelWidth) + "\n")
+	}
+	return sb.String()
+}
+
+func (m Model) renderPortInput() string {
+	var sb strings.Builder
+	if m.layout.ShowHeader {
+		sb.WriteString(titleStyle.Render(i18n.Translate(m.lang, "client.example_port_check")) + "\n\n")
+	}
+	input := m.portInput
+	if input == "" {
+		input = "_"
+	}
+	sb.WriteString(labelStyle.Render(i18n.Translate(m.lang, "client.port_number_label")) + " " +
+		valueStyle.Render(input) + "\n")
+	if m.portError != "" {
+		sb.WriteString(renderError(truncateDisplay(m.portError, m.contentWidth())) + "\n")
+	}
+	return sb.String()
+}
+
+func (m Model) renderLookupInput() string {
+	var sb strings.Builder
+	if m.layout.ShowHeader {
+		sb.WriteString(titleStyle.Render(i18n.Translate(m.lang, "tui.lookup_another_title")) + "\n\n")
+	}
+	input := m.lookupInput
+	if input == "" {
+		input = "_"
+	}
+	sb.WriteString(labelStyle.Render(i18n.Translate(m.lang, "client.port_ip_label")) + " " + valueStyle.Render(input) + "\n")
+	if m.lookupError != "" {
+		sb.WriteString(renderError(truncateDisplay(m.lookupError, m.contentWidth())) + "\n")
+	}
+	sb.WriteString("\n" + renderMuted(i18n.Translate(m.lang, "tui.lookup_submit_hint")) + "\n")
+	return sb.String()
+}
+
+func (m Model) renderPortResult() string {
+	if m.portResult == nil {
+		return renderError(i18n.Translate(m.lang, "tui.no_data")) + "\n"
+	}
+	status := i18n.Translate(m.lang, "client.port_unreachable")
+	statusView := renderError(status)
+	if m.portResult.Reachable {
+		status = i18n.Translate(m.lang, "client.port_reachable")
+		statusView = renderSuccess(status)
+	}
+	var sb strings.Builder
+	if m.layout.ShowHeader {
+		sb.WriteString(titleStyle.Render(i18n.Translate(m.lang, "client.example_port_check")) + "\n\n")
+	}
+	sb.WriteString(labelStyle.Render(i18n.Translate(m.lang, "client.port_ip_label")) + " " +
+		valueStyle.Render(truncateDisplay(m.portResult.IP, m.contentWidth())) + "\n")
+	sb.WriteString(labelStyle.Render(i18n.Translate(m.lang, "client.port_number_label")) + " " +
+		valueStyle.Render(strconv.FormatUint(m.portResult.Port, 10)) + "\n")
+	sb.WriteString(labelStyle.Render(i18n.Translate(m.lang, "client.port_status_label")) + " " + statusView + "\n")
+	return sb.String()
+}
+
 // View renders the current state of the TUI to a string.
 func (m Model) View() tea.View {
 	var content string
@@ -463,6 +823,27 @@ func (m Model) View() tea.View {
 	case stateHelp:
 		content = m.frame(m.renderHelpScreen())
 
+	case stateMenu:
+		content = m.frame(m.renderMenu())
+
+	case statePortInput:
+		content = m.frame(m.renderPortInput())
+
+	case stateLookupInput:
+		content = m.frame(m.renderLookupInput())
+
+	case stateLookupLoading:
+		content = m.frame("\n  " + m.spinner.View() + " " + i18n.Translate(m.lang, "tui.loading") + "\n")
+
+	case statePortLoading:
+		content = m.frame("\n  " + m.spinner.View() + " " + i18n.Translate(m.lang, "tui.port_checking") + "\n")
+
+	case statePortResult:
+		content = m.frame(m.renderPortResult())
+
+	case statePortError:
+		content = m.frame("\n  " + renderError(truncateDisplay(m.portError, m.contentWidth())) + "\n")
+
 	case stateResult:
 		if m.data == nil {
 			content = renderError(i18n.Translate(m.lang, "tui.no_data")) + "\n"
@@ -474,6 +855,10 @@ func (m Model) View() tea.View {
 		}
 		sb.WriteString(ipStyle.Render(truncateDisplay(m.data.IP, m.contentWidth())) + "\n\n")
 		sb.WriteString(m.renderRows())
+		sb.WriteString("\n" + renderMuted(truncateDisplay(i18n.Translate(m.lang, "tui.lookup_another_hint"), m.contentWidth())) + "\n")
+		if m.lookupError != "" {
+			sb.WriteString(renderError(truncateDisplay(m.lookupError, m.contentWidth())) + "\n")
+		}
 		content = m.frame(sb.String())
 
 	default:

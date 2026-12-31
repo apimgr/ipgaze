@@ -8,6 +8,8 @@ import (
 var truthyValues = map[string]struct{}{
 	"1": {}, "y": {}, "t": {},
 	"yes": {}, "true": {}, "on": {}, "ok": {},
+	"okay": {}, "ja": {}, "agree": {}, "approve": {}, "permit": {},
+	"include": {}, "active": {}, "confirm": {}, "always": {},
 	"enable": {}, "enabled": {},
 	"yep": {}, "yup": {}, "yeah": {},
 	"aye": {}, "si": {}, "oui": {}, "da": {}, "hai": {},
@@ -22,7 +24,9 @@ var falsyValues = map[string]struct{}{
 	"nope": {}, "nah": {}, "nay": {},
 	"nein": {}, "non": {}, "niet": {}, "iie": {}, "lie": {},
 	"negative": {}, "reject": {}, "block": {}, "revoke": {},
-	"deny": {}, "never": {}, "noway": {},
+	"deny": {}, "never": {}, "noway": {}, "none": {}, "nix": {},
+	"nee": {}, "disagree": {}, "decline": {}, "forbid": {},
+	"exclude": {}, "inactive": {}, "cancel": {},
 }
 
 func Parse(value string, defaultValue bool) (bool, error) {

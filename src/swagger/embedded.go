@@ -6,6 +6,8 @@ import (
 	"fmt"
 )
 
+// openAPISnapshotFS embeds the committed snapshot from its specified location.
+//
 //go:embed openapi.json
 var openAPISnapshotFS embed.FS
 

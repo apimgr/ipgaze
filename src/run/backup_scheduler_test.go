@@ -74,7 +74,7 @@ func TestScheduledBackupCreatesVerifiedFullAndIncremental(t *testing.T) {
 		t.Fatalf("prepare full snapshot: %v", err)
 	}
 	fullPath := filepath.Join(backupDir, "ipgaze_backup_2026-11-07.tar.gz")
-	if err := maintenanceBackupAtWithSnapshot(cfg, configDir, dataDir, dbDir, fullPath, false, false, false, t0, "", fullSnapshot, nil); err != nil {
+	if err := maintenanceBackupAtWithSnapshot(cfg, configDir, dataDir, dbDir, fullPath, false, false, false, t0, "", fullSnapshot, nil, true); err != nil {
 		t.Fatalf("create full backup: %v", err)
 	}
 	fullRaw, err := os.ReadFile(fullPath)
@@ -114,7 +114,7 @@ func TestScheduledBackupCreatesVerifiedFullAndIncremental(t *testing.T) {
 		t.Fatalf("prepare incremental snapshot: %v", err)
 	}
 	incrementalPath := filepath.Join(backupDir, "ipgaze-daily.tar.gz")
-	if err := maintenanceBackupAtWithSnapshot(cfg, configDir, dataDir, dbDir, incrementalPath, false, false, false, t0.Add(24*time.Hour), fullPath, incrementalSnapshot, nil); err != nil {
+	if err := maintenanceBackupAtWithSnapshot(cfg, configDir, dataDir, dbDir, incrementalPath, false, false, false, t0.Add(24*time.Hour), fullPath, incrementalSnapshot, nil, true); err != nil {
 		t.Fatalf("create incremental backup: %v", err)
 	}
 	incrementalRaw, err := os.ReadFile(incrementalPath)

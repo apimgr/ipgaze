@@ -686,8 +686,8 @@ func TestDownloadFile_HTTP404(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for HTTP 404")
 	}
-	if status, ok := sourcehealth.Status("geoip_asn"); !ok || status != "degraded" {
-		t.Fatalf("missing source health = %q, %v; want degraded, true", status, ok)
+	if status, ok := sourcehealth.Status("geoip_asn"); !ok || status != "error" {
+		t.Fatalf("missing source health = %q, %v; want error, true", status, ok)
 	}
 }
 

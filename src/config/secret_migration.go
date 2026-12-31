@@ -209,17 +209,12 @@ func migrateConfiguredSecrets(path string, primary []byte) []byte {
 		}
 	}
 	if changedDNS || legacyDNS {
-		dnsBytes, marshalErr := yaml.Marshal(cfg.Server.SSL.LetsEncrypt.DNSCredentials)
-		if marshalErr != nil {
-			log.Printf("config: secret migration skipped: encode encrypted DNS credentials: %v", marshalErr)
-			return primary
+		for name, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values {
+			if strings.Contains(value, "${") {
+				continue
+			}
+			setConfigNode(secretRoot, "ssl.letsencrypt.dns_credentials."+name, configSecretStringNode(value))
 		}
-		var dnsDoc yaml.Node
-		if unmarshalErr := yaml.Unmarshal(dnsBytes, &dnsDoc); unmarshalErr != nil || len(dnsDoc.Content) == 0 {
-			log.Printf("config: secret migration skipped: decode encrypted DNS credentials")
-			return primary
-		}
-		setConfigNode(secretRoot, "ssl.letsencrypt.dns_credentials", dnsDoc.Content[0])
 	}
 	encodedSecrets, err := syncYAMLNodeBytes(secretBytes, originalSecretRoot, secretRoot, "")
 	if err != nil {
@@ -445,6 +440,9 @@ func secretConfigSubset(source *yaml.Node, prefix string) (*yaml.Node, bool) {
 	if source == nil {
 		return nil, false
 	}
+	if source.Kind == yaml.ScalarNode && source.Tag == "!!str" && strings.Contains(source.Value, "${") && isSecretConfigValue(prefix, source) {
+		return nil, false
+	}
 	if isSecretConfigValue(prefix, source) {
 		return cloneYAMLNode(source), true
 	}
@@ -491,12 +489,12 @@ func removeConfigSecrets(source *yaml.Node, prefix string) bool {
 		if prefix != "" {
 			path = prefix + "." + key
 		}
-		if isSecretConfigValue(path, source.Content[index+1]) {
+		value := source.Content[index+1]
+		if isSecretConfigValue(path, value) && !(value.Kind == yaml.ScalarNode && value.Tag == "!!str" && strings.Contains(value.Value, "${")) {
 			source.Content = append(source.Content[:index], source.Content[index+2:]...)
 			changed = true
 			continue
 		}
-		value := source.Content[index+1]
 		if value.Kind == yaml.MappingNode && removeConfigSecrets(value, path) {
 			changed = true
 		}

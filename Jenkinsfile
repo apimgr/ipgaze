@@ -534,6 +534,7 @@ pipeline {
                         sh '''
                             IMAGE="local/${PROJECT_NAME}:ci-${BUILD_NUMBER}"
                             docker build --pull -t "$IMAGE" -f docker/Dockerfile .
+                            tests/image.sh "$IMAGE"
                             docker run --rm \
                                 --name "${PROJECT_NAME}-trivy-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v /var/run/docker.sock:/var/run/docker.sock \
@@ -547,20 +548,31 @@ pipeline {
                     steps {
                         sh '''
                             set -eu
-                            docker_commands=$(awk '
+                            bad=$(awk '
+                                BEGIN { bs = sprintf("%c", 92) }
                                 {
-                                    command = command $0
-                                    if (sub(/\\[[:space:]]*$/, "", command)) {
-                                        command = command " "
+                                    line = $0
+                                    if (substr(line, length(line)) == bs) {
+                                        buf = buf substr(line, 1, length(line) - 1)
                                         next
                                     }
-                                    print command
-                                    command = ""
+                                    line = buf line
+                                    buf = ""
+                                    if (line ~ /docker run|docker[.]image[(]|agent[[:space:]]*[{][[:space:]]*docker|image[[:space:]]+[^[:space:]]/) {
+                                        count = split(line, tokens, /[[:space:]]+/)
+                                        for (i = 1; i <= count; i++) {
+                                            ref = tokens[i]
+                                            gsub("[^-A-Za-z0-9._/:@$]", "", ref)
+                                            if (ref ~ "^[a-z0-9][a-z0-9._-]*([/][a-z0-9][a-z0-9._-]*)*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]+)?$" && ref ~ "[/:]" && ref !~ "@sha256:" && ref != "casjaysdev/go:latest" && ref !~ "^local/") {
+                                                print FNR ": " ref
+                                            }
+                                        }
+                                    }
                                 }
-                                END { if (command != "") print command }
                             ' Jenkinsfile)
-                            if printf '%s\n' "$docker_commands" | grep -nE 'docker[.]image[(][^)]*:[^)]*[)]|docker run .* (trufflesecurity/trufflehog|aquasec/trivy):'; then
-                                echo "ERROR: Jenkins security scanner images must be pinned by digest"
+                            if [ -n "$bad" ]; then
+                                echo "ERROR: Jenkins container images must be pinned by digest:"
+                                echo "$bad"
                                 exit 1
                             fi
                             if grep -nE 'casjaysdev/go:' Jenkinsfile | grep -v 'casjaysdev/go:latest'; then
@@ -914,6 +926,10 @@ pipeline {
                             --label "org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
                             --label "org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
                             --label "org.opencontainers.image.documentation=${DOCS_URL}" \
+                            --label "maintainer=apimgr <apimgr@casjay.pro>" \
+                            --label "org.opencontainers.image.schema-version=${VERSION}" \
+                            --label "org.opencontainers.image.vcs-type=Git" \
+                            --label "com.github.containers.toolbox=false" \
                             --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
                             --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
                             --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}" \
@@ -926,6 +942,10 @@ pipeline {
                             --annotation "manifest:org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
                             --annotation "manifest:org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
                             --annotation "manifest:org.opencontainers.image.documentation=${DOCS_URL}" \
+                            --annotation "manifest:maintainer=apimgr <apimgr@casjay.pro>" \
+                            --annotation "manifest:org.opencontainers.image.schema-version=${VERSION}" \
+                            --annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+                            --annotation "manifest:com.github.containers.toolbox=false" \
                             ${tags} \
                             --push \
                             .
@@ -972,6 +992,10 @@ pipeline {
                             --label "org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
                             --label "org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
                             --label "org.opencontainers.image.documentation=${DOCS_URL}" \
+                            --label "maintainer=apimgr <apimgr@casjay.pro>" \
+                            --label "org.opencontainers.image.schema-version=${VERSION}" \
+                            --label "org.opencontainers.image.vcs-type=Git" \
+                            --label "com.github.containers.toolbox=false" \
                             --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
                             --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
                             --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}" \
@@ -983,6 +1007,10 @@ pipeline {
                             --annotation "manifest:org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
                             --annotation "manifest:org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
                             --annotation "manifest:org.opencontainers.image.documentation=${DOCS_URL}" \
+                            --annotation "manifest:maintainer=apimgr <apimgr@casjay.pro>" \
+                            --annotation "manifest:org.opencontainers.image.schema-version=${VERSION}" \
+                            --annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+                            --annotation "manifest:com.github.containers.toolbox=false" \
                             -t ${REGISTRY}:devel \
                             --push \
                             .

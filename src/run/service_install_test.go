@@ -7,20 +7,44 @@ import (
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/paths"
+	"github.com/apimgr/ipgaze/src/svcmgr"
 )
+
+func TestHasUserServiceInstallPath(t *testing.T) {
+	tests := []struct {
+		name        string
+		goos        string
+		serviceType svcmgr.ServiceType
+		want        bool
+	}{
+		{name: "Linux systemd", goos: "linux", serviceType: svcmgr.ServiceSystemd, want: true},
+		{name: "Linux OpenRC has no user service", goos: "linux", serviceType: svcmgr.ServiceOpenRC},
+		{name: "Linux runit has no user service", goos: "linux", serviceType: svcmgr.ServiceRunit},
+		{name: "macOS launchd", goos: "darwin", serviceType: svcmgr.ServiceLaunchd, want: true},
+		{name: "Windows service requires elevation", goos: "windows", serviceType: svcmgr.ServiceWindows},
+		{name: "BSD rc.d has no user service", goos: "freebsd", serviceType: svcmgr.ServiceBSDRC},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := hasUserServiceInstallPath(test.goos, test.serviceType); got != test.want {
+				t.Fatalf("hasUserServiceInstallPath(%q, %v) = %t, want %t", test.goos, test.serviceType, got, test.want)
+			}
+		})
+	}
+}
 
 func TestPrepareSystemServiceInstallWithRunsAccountAndOwnershipBeforeRepair(t *testing.T) {
 	root := t.TempDir()
 	dirs := paths.Directories{
-		Config: filepath.Join(root, "config"),
-		Data: filepath.Join(root, "data"),
-		Logs: filepath.Join(root, "logs"),
-		Cache: filepath.Join(root, "cache"),
-		PID: filepath.Join(root, "run", "ipgaze.pid"),
-		SSL: filepath.Join(root, "ssl"),
+		Config:   filepath.Join(root, "config"),
+		Data:     filepath.Join(root, "data"),
+		Logs:     filepath.Join(root, "logs"),
+		Cache:    filepath.Join(root, "cache"),
+		PID:      filepath.Join(root, "run", "ipgaze.pid"),
+		SSL:      filepath.Join(root, "ssl"),
 		Security: filepath.Join(root, "security"),
-		DB: filepath.Join(root, "db"),
-		Backup: filepath.Join(root, "backup"),
+		DB:       filepath.Join(root, "db"),
+		Backup:   filepath.Join(root, "backup"),
 	}
 	var events []string
 	err := prepareSystemServiceInstallWith(

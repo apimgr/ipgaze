@@ -52,6 +52,7 @@ var swaggerDefaults = map[string]string{
 	"swagger.responses.invalid_port":                   "Invalid port number",
 	"swagger.responses.not_found":                      "Resource not found",
 	"swagger.responses.bad_request":                    "Malformed request",
+	"swagger.responses.validation_failed":              "Contact submission validation failed",
 	"swagger.responses.unprocessable":                  "GraphQL query parameter is missing",
 	"swagger.responses.forbidden":                      "Permission denied",
 	"swagger.responses.unauthorized":                   "Bearer token is missing or invalid",
@@ -712,7 +713,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/.well-known/llms.txt", method: "get", id: "wk_llms_txt", descKey: "swagger.paths.llms_txt.description", tagSlug: "well_known", okSlug: "text_value", content: textPlain("# IPGaze"), Handler: h.WellKnownLLMsTxt},
 		{path: "/manifest.json", method: "get", id: "manifest", tagSlug: "well_known", okSlug: "manifest", content: jsonObject(), Handler: h.Manifest},
 		{path: "/sw.js", method: "get", id: "service_worker", tagSlug: "well_known", okSlug: "script", content: scriptContent(), Handler: h.ServiceWorker},
-		{path: "/server/tracking.js", method: "get", id: "server_tracking_script", tagSlug: "assets", okSlug: "script", content: scriptContent(), errs: []apiErr{{"404", "not_found"}}},
+		{path: "/server/tracking.js", method: "get", id: "server_tracking_script", tagSlug: "assets", okSlug: "script", content: scriptContent(), errs: []apiErr{{"404", "not_found"}}, Handler: h.ServerTrackingScript},
 
 		{path: "/server/docs/swagger", method: "get", id: "docs_swagger", tagSlug: "documentation", okSlug: "html_page", content: htmlPage(), Handler: h.ServerSwagger},
 		{path: "/server/docs/swagger/theme.css", method: "get", id: "docs_swagger_theme", tagSlug: "assets", okSlug: "asset", content: textPlain(""), Handler: h.ServerSwagger, listedSet: true},
@@ -780,7 +781,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		{path: "/api/v1/server/security/policy", method: "get", id: "v1_security_policy", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(securityPolicySchema)), GraphQLField: "v1SecurityPolicy", GraphQLSchema: securityPolicySchema, Handler: h.SecurityPolicy},
 		{path: "/api/v1/server/security/thanks", method: "get", id: "v1_security_thanks", descKey: apiMirrorKey, tagSlug: "api_v1", okSlug: "json_object", content: jsonSchema(successResponseSchema(securityThanksSchema)), GraphQLField: "v1SecurityThanks", GraphQLSchema: securityThanksSchema, Handler: h.SecurityThanks},
 		{path: "/api/v1/server/contact", method: "get", id: "v1_contact_get", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), Handler: h.ContactGet},
-		{path: "/api/v1/server/contact", method: "post", id: "v1_contact", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), bodySlug: "contact", bodySchema: &Schema{Ref: "#/components/schemas/ContactRequest"}, errs: []apiErr{{"400", "bad_request"}, {"429", "too_many_requests"}}, Handler: h.ContactPost},
+		{path: "/api/v1/server/contact", method: "post", id: "v1_contact", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), bodySlug: "contact", bodySchema: &Schema{Ref: "#/components/schemas/ContactRequest"}, errs: []apiErr{{"400", "bad_request"}, {"422", "validation_failed"}, {"429", "too_many_requests"}}, Handler: h.ContactPost},
 		{path: "/api/v1/server/auth/check", method: "get", id: "v1_auth_check", tagSlug: "api_v1", okSlug: "json_object", content: jsonObject(), errs: []apiErr{{"401", "unauthorized"}}, requiresAuth: true, Handler: h.AuthCheck},
 		{path: "/api/v1/server/preferences", method: "get", id: "v1_preferences", tagSlug: "api_v1", okSlug: "json_object", content: jsonRef("PreferencesResponse"), Handler: h.Preferences},
 		{path: "/api/v1/server/preferences", method: "post", id: "v1_preferences_update", tagSlug: "api_v1", okSlug: "json_object", content: jsonRef("PreferencesResponse"), bodySlug: "preferences", bodySchema: &Schema{Ref: "#/components/schemas/PreferencesRequest"}, Handler: h.PreferencesUpdate},
@@ -817,8 +818,7 @@ func routeRegistry(lang string, handlers ...APIHandlers) []Route {
 		params:     []Parameter{param(lang, "name", "path", "report_name", true, &Schema{Type: "string", Enum: []string{"csp", "nel", "default"}})},
 		okSlug:     "accepted",
 		statusOK:   "204",
-		bodySlug:   "report",
-		bodySchema: &Schema{Type: "object"}, Handler: h.Report,
+		Handler: h.Report,
 	})
 
 	var registry Registry
@@ -861,7 +861,7 @@ func buildOperation(lang string, d routeDoc) *Operation {
 	responses := map[string]APIResponse{
 		okStatus: {
 			Description: tr(lang, "swagger.responses."+d.okSlug),
-			Content:     routeResponseContent(d),
+			Content:     routeResponseContentForStatus(d, okStatus),
 		},
 	}
 	for _, e := range d.errs {
@@ -903,6 +903,13 @@ func buildOperation(lang string, d routeDoc) *Operation {
 		}
 	}
 	return op
+}
+
+func routeResponseContentForStatus(route Route, status string) map[string]MediaType {
+	if status == "204" {
+		return nil
+	}
+	return routeResponseContent(route)
 }
 
 func routeResponseContent(route Route) map[string]MediaType {

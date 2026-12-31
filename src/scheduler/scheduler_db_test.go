@@ -146,39 +146,45 @@ func TestRunTaskLockPreventsConcurrentRuns(t *testing.T) {
 	}
 }
 
-func TestRunTaskTimeoutRecordsFailure(t *testing.T) {
+func TestRunTaskTimeoutRecordsFailureAndReleasesLockImmediately(t *testing.T) {
 	s := newDBScheduler(t)
-	canceled := make(chan struct{})
+	started := make(chan context.Context, 1)
+	release := make(chan struct{})
+	returned := make(chan struct{})
 	task := &Task{ID: "timeout", Name: "Timeout", Schedule: "@daily", Enabled: true, Timeout: 20 * time.Millisecond, Fn: func(ctx context.Context) error {
-		<-ctx.Done()
-		close(canceled)
-		return ctx.Err()
+		started <- ctx
+		<-release
+		close(returned)
+		return nil
 	}}
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 	if err := s.AddTask(task); err != nil {
 		t.Fatal(err)
 	}
 	s.runTask(task)
+	var runContext context.Context
+	select {
+	case runContext = <-started:
+	default:
+		t.Fatal("task function did not start")
+	}
 	var lock sql.NullString
 	if err := s.db.QueryRow(`SELECT locked_by FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&lock); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-canceled:
+	case <-runContext.Done():
 	case <-time.After(time.Second):
 		t.Fatal("task run context was not cancelled at the deadline")
 	}
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if err := s.db.QueryRow(`SELECT locked_by FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&lock); err != nil {
-			t.Fatal(err)
-		}
-		if !lock.Valid {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 	if lock.Valid {
-		t.Fatal("timed-out task lock was not released after the task function exited")
+		t.Fatal("timed-out task lock remained held while the task function ignored cancellation")
 	}
 	var status, lastError string
 	if err := s.db.QueryRow(`SELECT last_status,last_error FROM scheduler_tasks WHERE id=?`, task.ID).Scan(&status, &lastError); err != nil {
@@ -186,6 +192,12 @@ func TestRunTaskTimeoutRecordsFailure(t *testing.T) {
 	}
 	if status != string(TaskStatusFailed) || !strings.Contains(lastError, "task exceeded its 20ms deadline") {
 		t.Fatalf("timeout state = (%q, %q), want failed with the configured deadline", status, lastError)
+	}
+	close(release)
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("timed-out task function did not exit after release")
 	}
 }
 

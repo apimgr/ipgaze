@@ -21,6 +21,7 @@
 
   .page-healthz .grid {
     --grid-min: 20rem;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   /* md */

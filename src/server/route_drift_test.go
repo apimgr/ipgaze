@@ -13,6 +13,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/graphql"
+	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/server/handler"
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/go-chi/chi/v5"
@@ -603,7 +604,7 @@ func optionalTemplateRoute(key string, srv *Server, projectRoutes map[string]boo
 	}
 	_, path, _ := strings.Cut(key, " ")
 	if strings.HasPrefix(path, "/debug/") {
-		if srv == nil || srv.config == nil || !srv.config.IsDebug() {
+		if srv == nil || srv.config == nil || !appmode.IsDebugEnabled() {
 			return true
 		}
 		if strings.HasPrefix(path, "/debug/pprof") {
@@ -664,6 +665,7 @@ func TestParseMethodListUsesOnlySlashAndCommaSeparators(t *testing.T) {
 
 func TestOptionalTemplateRouteUsesEnabledFeatureConditions(t *testing.T) {
 	t.Setenv("DEBUG", "false")
+	appmode.FromEnv()
 	srv := testServer()
 	cfg := config.DefaultConfig()
 	srv.SetConfig(cfg)
@@ -680,6 +682,7 @@ func TestOptionalTemplateRouteUsesEnabledFeatureConditions(t *testing.T) {
 		t.Fatal("disabled debug endpoint was treated as required")
 	}
 	t.Setenv("DEBUG", "true")
+	appmode.FromEnv()
 	cfg.Server.Debug.RuntimeEndpoints = true
 	srv.SetConfig(cfg)
 	if optionalTemplateRoute("GET /debug/vars", srv, nil) {
@@ -692,6 +695,7 @@ func TestOptionalTemplateRouteUsesEnabledFeatureConditions(t *testing.T) {
 	}
 
 	t.Setenv("DEBUG", "false")
+	appmode.FromEnv()
 	cfg.Server.Metrics.Enabled = true
 	cfg.Server.Metrics.Root.Enabled = true
 	srv.SetConfig(cfg)
@@ -732,6 +736,7 @@ func TestOptionalTemplateRouteUsesEnabledFeatureConditions(t *testing.T) {
 
 func TestFlagGatedRoutesCarryTheirMountConditions(t *testing.T) {
 	t.Setenv("DEBUG", "true")
+	appmode.FromEnv()
 	cfg := config.DefaultConfig()
 	cfg.Server.Debug.RuntimeEndpoints = true
 	cfg.Server.Debug.Pprof = true

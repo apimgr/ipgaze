@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 )
 
 // capturedRequest stores what the fake webhook received.
@@ -191,7 +193,7 @@ func TestTelegramNotifier_Send_Success(t *testing.T) {
 	if request.method != http.MethodPost || request.chatID != "42" || request.text != wantText || request.body != "" {
 		t.Errorf("Telegram request = method %q, chat_id %q, text %q, body %q", request.method, request.chatID, request.text, request.body)
 	}
-	if request.headers.Get("X-Webhook-Signature") == "" || request.headers.Get("User-Agent") != "ipgaze/1.0.0" {
+	if request.headers.Get("X-Webhook-Signature") == "" || request.headers.Get("User-Agent") != commonversion.ServerUserAgent() {
 		t.Errorf("Telegram request omitted required signing or User-Agent headers: %v", request.headers)
 	}
 }
@@ -752,11 +754,40 @@ func TestPostJSON_Signed_SetsWebhookHeaders(t *testing.T) {
 	if got := cap.headers.Get("X-Webhook-Event"); got != "test.event" {
 		t.Errorf("X-Webhook-Event = %q, want test.event", got)
 	}
-	if got := cap.headers.Get("User-Agent"); got != "ipgaze/1.0.0" {
-		t.Errorf("User-Agent = %q, want ipgaze/1.0.0", got)
+	if got := cap.headers.Get("User-Agent"); got != commonversion.ServerUserAgent() {
+		t.Errorf("User-Agent = %q, want %q", got, commonversion.ServerUserAgent())
 	}
 	if got := cap.headers.Get("X-Request-ID"); got != "request-id-123" {
 		t.Errorf("X-Request-ID = %q, want request-id-123", got)
+	}
+}
+
+func TestDirectNotifiersAlwaysSetServerUserAgent(t *testing.T) {
+	useLocalWebhookClient(t)
+	received := make(chan string, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.Header.Get("User-Agent")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	gotify := &GotifyNotifier{ServerURL: srv.URL, Token: "token"}
+	if err := gotify.Send(context.Background(), Message{Title: "title", Body: "body"}); err != nil {
+		t.Fatalf("GotifyNotifier.Send(): %v", err)
+	}
+	generic := &GenericWebhookNotifier{URL: srv.URL}
+	if err := generic.Send(context.Background(), Message{Title: "title", Body: "body"}); err != nil {
+		t.Fatalf("GenericWebhookNotifier.Send(): %v", err)
+	}
+	for range 2 {
+		select {
+		case got := <-received:
+			if got != commonversion.ServerUserAgent() {
+				t.Errorf("direct notifier User-Agent = %q, want %q", got, commonversion.ServerUserAgent())
+			}
+		case <-time.After(time.Second):
+			t.Fatal("direct notifier request was not received")
+		}
 	}
 }
 

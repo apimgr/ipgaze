@@ -52,7 +52,7 @@ func BlocklistMiddleware(lookup *blocklist.Lookup, lm *applog.Manager, configure
 	return blocklistMiddleware(lookup, lm, inspectionLimit, nil)
 }
 
-func blocklistMiddleware(lookup *blocklist.Lookup, lm *applog.Manager, inspectionLimit int64, onIPBlocked func(string, string, string)) func(http.Handler) http.Handler {
+func blocklistMiddleware(lookup *blocklist.Lookup, lm *applog.Manager, inspectionLimit int64, onIPBlocked func(*http.Request, string, string, string)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Allowlisted IPs bypass blocklist checks.
@@ -89,7 +89,7 @@ func blocklistMiddleware(lookup *blocklist.Lookup, lm *applog.Manager, inspectio
 						lm.WriteSecurity("Blocked request from blocklisted IP", sanitizeLogValue(ip.String()))
 					}
 					if blockedIP && onIPBlocked != nil {
-						onIPBlocked(ip.String(), "configured_blocklist", "configured")
+						onIPBlocked(r, ip.String(), "configured_blocklist", "configured")
 					}
 					lang := i18n.DetectLocale(r)
 					writeForbidden(w, r, i18n.T(i18n.WithLang(r.Context(), lang), "errors.blocked_by_blocklist"))

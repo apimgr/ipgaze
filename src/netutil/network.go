@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
@@ -232,7 +233,7 @@ func fetchPublicIPContext(ctx context.Context, client *http.Client, sources []st
 		}
 		request.Host = host
 		request.Header.Set("User-Agent", commonversion.ServerUserAgent())
-		resp, err := client.Do(request)
+		resp, err := httpretry.Do(ctx, client, request, 3, time.Second, true)
 		if err != nil {
 			lastErr = err
 			continue

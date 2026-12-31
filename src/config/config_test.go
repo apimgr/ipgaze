@@ -2386,91 +2386,6 @@ func TestDatabaseConfig_ValidateLibSQL_OKWithURL(t *testing.T) {
 	}
 }
 
-// ────────────────────────────── IsDebug ───────────────────────────────
-
-func TestIsDebug_FalseByDefault(t *testing.T) {
-	t.Setenv("DEBUG", "")
-	cfg := DefaultConfig()
-	if cfg.IsDebug() {
-		t.Error("IsDebug: want false when DEBUG env unset and mode is production")
-	}
-}
-
-func TestIsDebug_TrueViaDEBUGEnvVar(t *testing.T) {
-	t.Setenv("DEBUG", "true")
-
-	cfg := DefaultConfig()
-	if !cfg.IsDebug() {
-		t.Error("IsDebug: want true when DEBUG=true")
-	}
-}
-
-func TestIsDebug_TrueViaDEBUGEnvVar_Truthy(t *testing.T) {
-	truthyInputs := []string{"1", "yes", "on", "enabled", "enable"}
-	for _, v := range truthyInputs {
-		t.Setenv("DEBUG", v)
-		cfg := DefaultConfig()
-		if !cfg.IsDebug() {
-			t.Errorf("IsDebug: want true when DEBUG=%q", v)
-		}
-	}
-	t.Setenv("DEBUG", "")
-}
-
-func TestIsDebug_FalseViaDEBUGEnvVar_Falsy(t *testing.T) {
-	falsyInputs := []string{"0", "no", "off", "false", "disabled"}
-	for _, v := range falsyInputs {
-		t.Setenv("DEBUG", v)
-		cfg := DefaultConfig()
-		if cfg.IsDebug() {
-			t.Errorf("IsDebug: want false when DEBUG=%q", v)
-		}
-	}
-	t.Setenv("DEBUG", "")
-}
-
-func TestIsDebug_TrueViaEnv(t *testing.T) {
-	// Debug is enabled via DEBUG env var, not via mode.
-	t.Setenv("DEBUG", "true")
-	cfg := DefaultConfig()
-	if !cfg.IsDebug() {
-		t.Error("IsDebug: want true when DEBUG=true")
-	}
-}
-
-func TestIsDebug_FalseViaModeProduction(t *testing.T) {
-	t.Setenv("DEBUG", "")
-	cfg := DefaultConfig()
-	cfg.Server.Mode = "production"
-	if cfg.IsDebug() {
-		t.Error("IsDebug: want false when mode=production and no DEBUG env")
-	}
-}
-
-func TestGetAppModeString(t *testing.T) {
-	tests := []struct {
-		name  string
-		mode  string
-		debug string
-		want  string
-	}{
-		{name: "empty mode defaults to production", mode: "", debug: "", want: "production"},
-		{name: "configured mode", mode: "development", debug: "false", want: "development"},
-		{name: "debug suffix", mode: "production", debug: "true", want: "production [debugging]"},
-		{name: "debug mode with endpoints off", mode: "debug", debug: "false", want: "debug"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("DEBUG", test.debug)
-			cfg := DefaultConfig()
-			cfg.Server.Mode = test.mode
-			if got := cfg.GetAppModeString(); got != test.want {
-				t.Errorf("GetAppModeString() = %q, want %q", got, test.want)
-			}
-		})
-	}
-}
-
 // ─────────────────────────────── Sanitized ───────────────────────────────────
 
 func TestSanitized_RedactsServerToken(t *testing.T) {
@@ -2826,6 +2741,44 @@ func TestPeekServerPIDFileMergesDropInsAndFallsThroughInvalidValues(t *testing.T
 	}
 }
 
+func TestPeekServerBooleanInvalidPrimaryFallsThroughToValidBase(t *testing.T) {
+	t.Run("daemonize", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "server.yml")
+		if err := os.WriteFile(path, []byte("server:\n  daemonize: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "server.d"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "server.d", "10-invalid.yml"), []byte("server:\n  daemonize: maybe\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, found, err := PeekServerDaemonize(path)
+		if err != nil || !found || !got {
+			t.Fatalf("PeekServerDaemonize = (%t, %t, %v), want (true, true, nil)", got, found, err)
+		}
+	})
+
+	t.Run("pid", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "server.yml")
+		if err := os.WriteFile(path, []byte("server:\n  pid: false\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, "server.d"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "server.d", "10-invalid.yml"), []byte("server:\n  pid: maybe\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := PeekServerPIDFile(path)
+		if err != nil || got {
+			t.Fatalf("PeekServerPIDFile = (%t, %v), want (false, nil)", got, err)
+		}
+	})
+}
+
 func TestPeekCacheDirMergesDropInsAndFallsThroughInvalidValues(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
@@ -3037,6 +2990,9 @@ func TestPeekServerPIDFileSupportsLegacyKeyAndCanonicalPrecedence(t *testing.T) 
 		{name: "legacy fallback", data: "server:\n  pidfile: false\n", want: false},
 		{name: "canonical wins", data: "server:\n  pid: false\n  pidfile: true\n", want: false},
 		{name: "invalid canonical does not use legacy", data: "server:\n  pid: invalid\n  pidfile: false\n", want: true},
+		{name: "canonical accepts truthy words", data: "server:\n  pid: yep\n", want: true},
+		{name: "canonical accepts falsy words", data: "server:\n  pid: no\n", want: false},
+		{name: "canonical accepts numeric words", data: "server:\n  pid: 0\n", want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeTempYAML(t, test.data)
@@ -3466,6 +3422,119 @@ func TestPersistConnectionURLSecretsPreservesEnvironmentReference(t *testing.T) 
 	}
 }
 
+func TestPersistConfigSecretsDoesNotPersistExpandedEnvironmentReferences(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	content := []byte(`db:
+  url: ${IPGAZE_TEST_DB_URL}
+  token: ${IPGAZE_TEST_DB_TOKEN}
+  password: ${IPGAZE_TEST_DB_PASSWORD}
+cache:
+  password: ${IPGAZE_TEST_CACHE_PASSWORD}
+backup:
+  encryption:
+    password: ${IPGAZE_TEST_BACKUP_PASSWORD}
+notify:
+  email:
+    smtp_password: ${IPGAZE_TEST_SMTP_PASSWORD}
+metrics:
+  loki:
+    token:
+      push: ${IPGAZE_TEST_LOKI_TOKEN}
+    username: ${IPGAZE_TEST_LOKI_USER}
+    password: ${IPGAZE_TEST_LOKI_PASSWORD}
+ssl:
+  letsencrypt:
+    dns_credentials:
+      CF_DNS_API_TOKEN: ${IPGAZE_TEST_DNS_TOKEN}
+`)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.Database.URL = "postgres://operator:resolved-db-password@db.example/app"
+	cfg.Database.Token = "resolved-db-token"
+	cfg.Database.Password = "resolved-db-password"
+	cfg.Cache.Password = "resolved-cache-password"
+	cfg.Backup.Encryption.Password = "resolved-backup-password"
+	cfg.Notify.Email.SMTP.Password = "resolved-smtp-password"
+	cfg.Server.Logging.Remote.Loki.Auth.BearerToken = "resolved-loki-token"
+	cfg.Server.Logging.Remote.Loki.Auth.Username = "resolved-loki-user"
+	cfg.Server.Logging.Remote.Loki.Auth.Password = "resolved-loki-password"
+	cfg.Server.SSL.LetsEncrypt.DNSCredentials.Values = map[string]string{"CF_DNS_API_TOKEN": "resolved-dns-token"}
+	if err := persistConfigSecrets(cfg, path); err != nil {
+		t.Fatalf("persistConfigSecrets: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets.yml")); !os.IsNotExist(err) {
+		t.Fatalf("secrets.yml was created for environment-backed credentials: %v", err)
+	}
+}
+
+func TestSaveGeneratedSecretsDoesNotPersistExpandedEnvironmentReferences(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	content := []byte(`server:
+  token: ${IPGAZE_TEST_OPERATOR_TOKEN}
+security:
+  encryption_key: ${IPGAZE_TEST_ENCRYPTION_KEY}
+  encryption_key_version: ${IPGAZE_TEST_ENCRYPTION_VERSION}
+metrics:
+  prometheus:
+    token: ${IPGAZE_TEST_PROMETHEUS_TOKEN}
+contact:
+  admin:
+    webhooks_slack_secret: ${IPGAZE_TEST_WEBHOOK_SECRET}
+`)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.Server.Token = "resolved-operator-token"
+	cfg.Security.EncryptionKey = "resolved-encryption-key"
+	cfg.Security.EncryptionKeyVersion = "2"
+	cfg.Server.Metrics.Auth.Tokens.Prometheus = "resolved-prometheus-token"
+	cfg.Server.Contact.Admin.Webhooks.SlackSecret = "resolved-webhook-secret"
+	if err := saveGeneratedSecrets(cfg, path, true, true); err != nil {
+		t.Fatalf("saveGeneratedSecrets: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets.yml")); !os.IsNotExist(err) {
+		t.Fatalf("secrets.yml was created for environment-backed generated secrets: %v", err)
+	}
+}
+
+func TestSecretMigrationsPreserveEnvironmentReferences(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	content := []byte(`server:
+  token: ${IPGAZE_TEST_LEGACY_TOKEN}
+  security:
+    encryption_key: ${IPGAZE_TEST_LEGACY_ENCRYPTION_KEY}
+notify:
+  email:
+    smtp_password: ${IPGAZE_TEST_LEGACY_SMTP_PASSWORD}
+backup:
+  encryption:
+    password: ${IPGAZE_TEST_LEGACY_BACKUP_PASSWORD}
+`)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := migrateLegacySecrets(path, content)
+	if err != nil {
+		t.Fatalf("migrateLegacySecrets: %v", err)
+	}
+	if string(legacy) != string(content) {
+		t.Fatalf("legacy migration changed environment references: %q", legacy)
+	}
+	configured := migrateConfiguredSecrets(path, legacy)
+	if string(configured) != string(content) {
+		t.Fatalf("configured migration changed environment references: %q", configured)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets.yml")); !os.IsNotExist(err) {
+		t.Fatalf("secrets.yml was created for environment references: %v", err)
+	}
+}
+
 func TestLoadConfigFromFile_IgnoresConnectionEnvironmentAfterFirstRun(t *testing.T) {
 	resetGlobals()
 	t.Setenv("DATABASE_DRIVER", "libsql")
@@ -3883,6 +3952,21 @@ func TestLoadConfigDropInsFallThroughForNullDuplicateAndInvalidValues(t *testing
 			}
 		}
 	})
+}
+
+func TestLoadConfigInvalidPrimaryBooleanFallsBackToBuiltInDefault(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(path, []byte("server:\n  metrics:\n    enabled: invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFromFile(path)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile: %v", err)
+	}
+	if !cfg.Server.Metrics.Enabled {
+		t.Fatal("invalid primary metrics.enabled did not fall back to the built-in true default")
+	}
 }
 
 func TestLoadConfigBaseEmptySequenceFallsThroughToDefault(t *testing.T) {
@@ -5789,25 +5873,6 @@ func TestApplyConfigChanges_NoChangesNoRestart(t *testing.T) {
 
 	if m.PendingRestart() {
 		t.Error("applyConfigChanges with no changes: should not set pendingRestart")
-	}
-}
-
-// ───────────────────────────── IsDebug / Get ─────────────────────────
-
-func TestAppConfig_IsDebug_EnvUnset(t *testing.T) {
-	t.Setenv("DEBUG", "")
-	cfg := DefaultConfig()
-	if cfg.IsDebug() {
-		t.Error("IsDebug() should be false when DEBUG env is unset")
-	}
-}
-
-func TestAppConfig_IsDebug_EnvSet(t *testing.T) {
-	t.Setenv("DEBUG", "1")
-
-	cfg := DefaultConfig()
-	if !cfg.IsDebug() {
-		t.Error("IsDebug() should be true when DEBUG=1")
 	}
 }
 

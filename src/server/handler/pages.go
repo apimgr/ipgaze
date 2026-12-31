@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	"github.com/apimgr/ipgaze/src/common/httputil"
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/privacysignal"
@@ -113,10 +114,11 @@ type PagesHandler struct {
 	DB                     *dbstore.Store
 	PGPPublicKeyPath       string
 	SecurityLogger         func(message, ip string)
-	TokenAuditLogger       func(event, source, ownerID, tokenPrefix string)
+	SecurityAuditLogger    func(r *http.Request, event, severity, result string, details map[string]any)
+	TokenAuditLogger       func(r *http.Request, event, source, ownerID, tokenPrefix string)
 	TokenLookupInvalidator func(tokenHash string)
-	ConsentAuditLogger     func(actorType, actorID, actorIP string, details map[string]any)
-	TokenOwnerRevokeLogger func(source, ownerID, tokenPrefix string, tokens, resources int64)
+	ConsentAuditLogger     func(r *http.Request, actorType, actorID, actorIP string, details map[string]any)
+	TokenOwnerRevokeLogger func(r *http.Request, source, ownerID, tokenPrefix string, tokens, resources int64)
 	TokenRestoreFailed     func(r *http.Request)
 	TokenRejected          func(r *http.Request, token string)
 	ValidateBearerToken    func(string) bool
@@ -2334,15 +2336,18 @@ func (h *PagesHandler) validSecurityID(candidate string) (bool, error) {
 }
 
 func (h *PagesHandler) logInvalidSecurityID(r *http.Request, supplied string) {
-	if h.SecurityLogger == nil {
-		return
-	}
 	digest := sha256.Sum256([]byte(supplied))
 	userAgent := strings.TrimSpace(r.UserAgent())
 	if len(userAgent) > 256 {
 		userAgent = userAgent[:256]
 	}
-	h.SecurityLogger(fmt.Sprintf("security.security_id_invalid user_agent=%q security_id_sha256_prefix=%s", userAgent, hex.EncodeToString(digest[:4])), h.clientIP(r))
+	prefix := hex.EncodeToString(digest[:4])
+	if h.SecurityLogger != nil {
+		h.SecurityLogger(fmt.Sprintf("security.security_id_invalid user_agent=%q security_id_sha256_prefix=%s", userAgent, prefix), h.clientIP(r))
+	}
+	if h.SecurityAuditLogger != nil {
+		h.SecurityAuditLogger(r, "security.security_id_invalid", "warn", "failure", map[string]any{"security_id_sha256_prefix": prefix})
+	}
 }
 
 func newSimpleCaptcha(parent context.Context, db *dbstore.Store, now time.Time) (string, string, error) {
@@ -2526,7 +2531,7 @@ func (h *PagesHandler) verifyContactCaptcha(r *http.Request, captchaID, answer, 
 	}
 	client := tor.NewHTTPClient(5 * time.Second)
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := client.Do(request)
+	response, err := httpretry.Do(r.Context(), client, request, 3, time.Second, false)
 	if err != nil {
 		return false, errCaptchaProviderUnavailable
 	}
@@ -2727,6 +2732,14 @@ func (h *PagesHandler) submitSecurityReport(r *http.Request, req ContactRequest)
 	}
 	if h.SecurityLogger != nil {
 		h.SecurityLogger(fmt.Sprintf("security.report_received tracking_id=%s notified=%t severity=%s component=%s", trackingID, notified, req.Severity, security.SanitizeReportComponent(req.AffectedComponent)), h.clientIP(r))
+	}
+	if h.SecurityAuditLogger != nil {
+		h.SecurityAuditLogger(r, "security.report_received", "info", "success", map[string]any{
+			"tracking_id": trackingID,
+			"notified":    notified,
+			"severity":    req.Severity,
+			"component":   security.SanitizeReportComponent(req.AffectedComponent),
+		})
 	}
 	return trackingID, acknowledgmentSent, nil
 }
@@ -3533,7 +3546,7 @@ func (h *PagesHandler) logConsentUpdated(r *http.Request, preferences, analytics
 	if h.Config != nil && h.Config.Privacy.Consent.PolicyVersion != "" {
 		policyVersion = h.Config.Privacy.Consent.PolicyVersion
 	}
-	h.ConsentAuditLogger(actorType, actorID, actorIP, map[string]any{
+	h.ConsentAuditLogger(r, actorType, actorID, actorIP, map[string]any{
 		"consent_type":   "cookie_consent",
 		"value":          map[string]bool{"essential": true, "preferences": preferences, "analytics": analytics},
 		"policy_version": policyVersion,
@@ -3858,7 +3871,7 @@ func (h *PagesHandler) ServerPreferencesTokenRestoreHandler(w http.ResponseWrite
 		return
 	}
 	if h.TokenAuditLogger != nil {
-		h.TokenAuditLogger("token.restored", "web", identity.OwnerID, identity.Prefix)
+		h.TokenAuditLogger(r, "token.restored", "web", identity.OwnerID, identity.Prefix)
 	}
 	h.setOwnerTokenCookie(w, r, token)
 	destination := "/server/preferences/tokens?status=restored"

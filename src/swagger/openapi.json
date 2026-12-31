@@ -1656,6 +1656,16 @@
               }
             }
           },
+          "422": {
+            "description": "Contact submission validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limit exceeded",
             "content": {
@@ -3048,28 +3058,9 @@
             }
           }
         ],
-        "requestBody": {
-          "description": "Browser-generated report payload",
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
         "responses": {
           "204": {
-            "description": "Report accepted",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": {}
-                }
-              }
-            }
+            "description": "Report accepted"
           }
         }
       }

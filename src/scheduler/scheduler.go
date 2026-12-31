@@ -949,7 +949,7 @@ func (s *Scheduler) runTask(task *Task) {
 	runCtx, cancelRun := context.WithDeadline(context.Background(), deadline)
 	defer cancelRun()
 	timedOut := false
-	var timedOutResult <-chan error
+	retriesExhausted := false
 	for attempt := 0; ; attempt++ {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -975,13 +975,16 @@ func (s *Scheduler) runTask(task *Task) {
 		case <-runCtx.Done():
 			err = fmt.Errorf("task exceeded its %s deadline", timeout)
 			timedOut = true
-			timedOutResult = result
 			cancelRun()
 		}
 		if timedOut {
 			break
 		}
-		if err == nil || attempt >= maxRetries {
+		if err == nil {
+			break
+		}
+		if attempt >= maxRetries {
+			retriesExhausted = task.RetryOnFail
 			break
 		}
 		delay := retryDelay * time.Duration(1<<attempt)
@@ -1013,20 +1016,14 @@ func (s *Scheduler) runTask(task *Task) {
 	if err != nil {
 		status = TaskStatusFailed
 		errMsg = err.Error()
-		log.Printf("%s scheduler task failed: %s: %v", taskFailureSeverity(task.ID), task.ID, err)
+		log.Printf("%s scheduler task failed: %s: %v", taskFailureSeverity(retriesExhausted), task.ID, err)
 	} else {
 		log.Printf("DEBUG scheduler task completed: %s (took %v)", task.ID, time.Since(startTime))
 	}
 
 	if s.database() != nil {
-		var timeoutRunFinished chan struct{}
-		if timedOut {
-			timeoutRunFinished = make(chan struct{})
-			go s.releaseTimedOutTaskLock(task.ID, s.nodeID, timedOutResult, timeoutRunFinished)
-			defer close(timeoutRunFinished)
-		}
 		// Update the task summary row
-		if !s.updateTaskRun(task.ID, s.nodeID, status, errMsg, !timedOut) {
+		if !s.updateTaskRun(task.ID, s.nodeID, status, errMsg, true) {
 			log.Printf("WARN scheduler task result discarded after lock ownership changed: %s", task.ID)
 			return
 		}
@@ -1056,8 +1053,11 @@ func (s *Scheduler) runTask(task *Task) {
 	}
 }
 
-func taskFailureSeverity(_ string) string {
-	return "ERROR"
+func taskFailureSeverity(retriesExhausted bool) string {
+	if retriesExhausted {
+		return "ERROR"
+	}
+	return "WARN"
 }
 
 func (s *Scheduler) acquireTaskLock(task *Task) bool {
@@ -1168,24 +1168,6 @@ WHERE id = ? AND locked_by = ?
 	}
 	changed, err := result.RowsAffected()
 	return err == nil && changed == 1
-}
-
-func (s *Scheduler) releaseTimedOutTaskLock(taskID, lockOwner string, result <-chan error, stateWritten <-chan struct{}) {
-	if result != nil {
-		if taskErr := <-result; taskErr != nil {
-			log.Printf("Scheduler: timed-out task %s returned after its lock state was recorded", taskID)
-		}
-	}
-	<-stateWritten
-	db := s.database()
-	if db == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := db.ExecContext(ctx, `UPDATE scheduler_tasks SET locked_by=NULL, locked_at=NULL WHERE id=? AND locked_by=? AND last_status='failed'`, taskID, lockOwner); err != nil {
-		log.Printf("Scheduler: failed to release completed timed-out task lock %s: %v", taskID, err)
-	}
 }
 
 // EnableTask enables a task

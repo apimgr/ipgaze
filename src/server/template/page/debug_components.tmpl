@@ -153,9 +153,9 @@
 
 <section class="section-card" aria-labelledby="{{.VariantID}}-table">
   <h2 id="{{.VariantID}}-table">{{t .Lang "debug.components.table_heading"}}</h2>
-  <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.empty_state"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td colspan="2">{{t .Lang "debug.components.no_rows"}}</td></tr></tbody></table></div>
-  <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.one_row"}}</caption><thead><tr><th scope="col" aria-sort="ascending">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr></tbody></table></div>
-  <div class="table-wrapper"><table class="data-table"><caption>{{t .Lang "debug.components.many_rows"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr><tr><td>{{t .Lang "debug.components.two"}}</td><td>{{t .Lang "debug.components.pending"}}</td></tr><tr><td>{{t .Lang "debug.components.three"}}</td><td>{{t .Lang "debug.components.inactive"}}</td></tr></tbody></table></div>
+  <div class="table-wrapper" tabindex="0"><table class="data-table"><caption>{{t .Lang "debug.components.empty_state"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td colspan="2">{{t .Lang "debug.components.no_rows"}}</td></tr></tbody></table></div>
+  <div class="table-wrapper" tabindex="0"><table class="data-table"><caption>{{t .Lang "debug.components.one_row"}}</caption><thead><tr><th scope="col" aria-sort="ascending">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr></tbody></table></div>
+  <div class="table-wrapper" tabindex="0"><table class="data-table"><caption>{{t .Lang "debug.components.many_rows"}}</caption><thead><tr><th scope="col">{{t .Lang "debug.components.name"}}</th><th scope="col">{{t .Lang "debug.components.status"}}</th></tr></thead><tbody><tr><td>{{t .Lang "debug.components.one"}}</td><td>{{t .Lang "debug.components.active"}}</td></tr><tr><td>{{t .Lang "debug.components.two"}}</td><td>{{t .Lang "debug.components.pending"}}</td></tr><tr><td>{{t .Lang "debug.components.three"}}</td><td>{{t .Lang "debug.components.inactive"}}</td></tr></tbody></table></div>
 </section>
 
 <section class="section-card stack" aria-labelledby="{{.VariantID}}-ip-lookup">
@@ -167,7 +167,7 @@
       <span>{{t .Lang "common.copy"}}</span>
     </button>
   </div>
-  <div class="table-wrapper">
+  <div class="table-wrapper" tabindex="0">
     <table class="data-table">
       <thead>
         <tr>

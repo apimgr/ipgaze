@@ -675,7 +675,7 @@ type ServerCORSConfig struct {
 // DebugConfig contains debug-only diagnostic settings per AI.md PART 6.
 // Every setting here is gated by the debug flag (--debug CLI > DEBUG env >
 // MODE=debug alias) — NOT by development mode — and has no effect at all
-// unless AppConfig.IsDebug() is also true.
+// unless mode.IsDebugEnabled() is true.
 type DebugConfig struct {
 	// Pprof enables the /debug/pprof/* profiling endpoints.
 	Pprof bool `yaml:"pprof"`
@@ -3538,8 +3538,8 @@ func migrateLegacySecrets(configFile string, content []byte) ([]byte, error) {
 	missing := func(node *yaml.Node) bool {
 		return node == nil || node.Tag == "!!null" || node.Value == ""
 	}
-	migrateToken := legacy.Server.Token != "" && missing(secretToken)
-	migrateKey := legacyEncryptionKey != "" && missing(secretKey)
+	migrateToken := legacy.Server.Token != "" && !strings.Contains(legacy.Server.Token, "${") && missing(secretToken)
+	migrateKey := legacyEncryptionKey != "" && !strings.Contains(legacyEncryptionKey, "${") && missing(secretKey)
 	if !migrateToken && !migrateKey {
 		return content, nil
 	}
@@ -6433,7 +6433,7 @@ func SaveGeneratedOperatorToken() error {
 	if current == nil || configPath == "" {
 		return fmt.Errorf("no configuration loaded")
 	}
-	return saveGeneratedSecrets(current, filepath.Join(filepath.Dir(configPath), "secrets.yml"), true, false)
+	return saveGeneratedSecrets(current, configPath, true, false)
 }
 
 func SaveGeneratedEncryptionKey() error {
@@ -6442,7 +6442,7 @@ func SaveGeneratedEncryptionKey() error {
 	if current == nil || configPath == "" {
 		return fmt.Errorf("no configuration loaded")
 	}
-	return saveGeneratedSecrets(current, filepath.Join(filepath.Dir(configPath), "secrets.yml"), false, true)
+	return saveGeneratedSecrets(current, configPath, false, true)
 }
 
 // StageEncryptionKeyRotation writes the replacement key to the inactive
@@ -6593,7 +6593,7 @@ func SaveGeneratedRuntimeSecrets() error {
 	if current == nil || configPath == "" {
 		return fmt.Errorf("no configuration loaded")
 	}
-	return saveGeneratedSecrets(current, filepath.Join(filepath.Dir(configPath), "secrets.yml"), false, false)
+	return saveGeneratedSecrets(current, configPath, false, false)
 }
 
 // reloadConfigFromFile re-reads configuration from the previously loaded path.
@@ -6758,7 +6758,7 @@ func saveConfig(cfg *AppConfig, path string) error {
 	if err := persistConfigSecrets(cfg, path); err != nil {
 		return err
 	}
-	return saveGeneratedSecrets(cfg, filepath.Join(filepath.Dir(path), "secrets.yml"), true, true)
+	return saveGeneratedSecrets(cfg, path, true, true)
 }
 
 func persistConfigSecrets(cfg *AppConfig, path string) error {
@@ -6998,19 +6998,26 @@ func orderInitialConfig(root *yaml.Node) {
 }
 
 func persistDatabaseTokenSecret(cfg *AppConfig, configFile string) error {
-	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "db.token", cfg.Database.Token)
+	return persistConfigSecretFromConfig(configFile, "db.token", cfg.Database.Token)
 }
 
 func persistDatabasePasswordSecret(cfg *AppConfig, configFile string) error {
-	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "db.password", cfg.Database.Password)
+	return persistConfigSecretFromConfig(configFile, "db.password", cfg.Database.Password)
 }
 
 func persistCachePasswordSecret(cfg *AppConfig, configFile string) error {
-	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "cache.password", cfg.Cache.Password)
+	return persistConfigSecretFromConfig(configFile, "cache.password", cfg.Cache.Password)
 }
 
 func persistBackupEncryptionPasswordSecret(cfg *AppConfig, configFile string) error {
-	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), "backup.encryption.password", cfg.Backup.Encryption.Password)
+	return persistConfigSecretFromConfig(configFile, "backup.encryption.password", cfg.Backup.Encryption.Password)
+}
+
+func persistConfigSecretFromConfig(configFile, key, value string) error {
+	if configValueUsesEnvironmentReference(configFile, key) {
+		return nil
+	}
+	return persistConfigSecret(filepath.Join(filepath.Dir(configFile), "secrets.yml"), key, value)
 }
 
 func persistConfigSecret(secretPath, key, value string) error {
@@ -7020,7 +7027,8 @@ func persistConfigSecret(secretPath, key, value string) error {
 	return writeYAMLPathUpdates(secretPath, []yamlPathValue{{key: key, value: value}}, nil)
 }
 
-func saveGeneratedSecrets(cfg *AppConfig, path string, saveToken, saveEncryptionKey bool) error {
+func saveGeneratedSecrets(cfg *AppConfig, configFile string, saveToken, saveEncryptionKey bool) error {
+	path := filepath.Join(filepath.Dir(configFile), "secrets.yml")
 	updates := make([]yamlPathValue, 0, 40)
 	if saveToken && cfg.Server.Token != "" {
 		updates = append(updates, yamlPathValue{key: "server.token", value: cfg.Server.Token})
@@ -7092,7 +7100,13 @@ func saveGeneratedSecrets(cfg *AppConfig, path string, saveToken, saveEncryption
 			}
 		}
 	}
-	return writeYAMLPathUpdates(path, updates, nil)
+	filtered := updates[:0]
+	for _, update := range updates {
+		if !configValueUsesEnvironmentReference(configFile, update.key) {
+			filtered = append(filtered, update)
+		}
+	}
+	return writeYAMLPathUpdates(path, filtered, nil)
 }
 
 func removeGeneratedSecretValues(content string, original []byte) (string, error) {
@@ -7312,6 +7326,9 @@ func persistDNSCredentialSecrets(cfg *AppConfig, configFile string) error {
 		if existing != nil && existing.Kind == yaml.MappingNode {
 			for index := 0; index+1 < len(existing.Content); index += 2 {
 				name := existing.Content[index].Value
+				if configValueUsesEnvironmentReference(configFile, "ssl.letsencrypt.dns_credentials."+name) {
+					continue
+				}
 				if _, ok := credentials[name]; !ok {
 					removals = append(removals, "ssl.letsencrypt.dns_credentials."+name)
 				}
@@ -7323,6 +7340,9 @@ func persistDNSCredentialSecrets(cfg *AppConfig, configFile string) error {
 		}
 		sort.Strings(names)
 		for _, name := range names {
+			if configValueUsesEnvironmentReference(configFile, "ssl.letsencrypt.dns_credentials."+name) {
+				continue
+			}
 			updates = append(updates, yamlPathValue{
 				key:   "ssl.letsencrypt.dns_credentials." + name,
 				value: credentials[name],
@@ -7366,6 +7386,9 @@ func persistLokiCredentialSecrets(cfg *AppConfig, configFile string) error {
 		if secret.key == "bearer_token" {
 			path = "metrics.loki.token.push"
 		}
+		if configValueUsesEnvironmentReference(configFile, path) {
+			continue
+		}
 		if secret.value == "" {
 			removals = append(removals, path)
 			continue
@@ -7377,11 +7400,7 @@ func persistLokiCredentialSecrets(cfg *AppConfig, configFile string) error {
 
 func persistSMTPPasswordSecret(cfg *AppConfig, configFile string) error {
 	password := cfg.Notify.Email.SMTP.Password
-	if password == "" {
-		return nil
-	}
-	secretPath := filepath.Join(filepath.Dir(configFile), "secrets.yml")
-	return persistConfigSecret(secretPath, "notify.email.smtp_password", password)
+	return persistConfigSecretFromConfig(configFile, "notify.email.smtp_password", password)
 }
 
 func stripSecretConfigNodes(node *yaml.Node, prefix string) {
@@ -7577,6 +7596,9 @@ func normalizeDNSCredentials(cfg *AppConfig) (bool, error) {
 		if name == "DNSUPDATE_TSIG_FILE" || name == "RFC2136_TSIG_FILE" {
 			continue
 		}
+		if strings.Contains(value, "${") {
+			continue
+		}
 		if strings.HasPrefix(value, "enc:v1:") {
 			continue
 		}
@@ -7596,7 +7618,7 @@ func normalizeBackupEncryptionPassword(cfg *AppConfig) (bool, error) {
 	}
 	password := &cfg.Backup.Encryption.Password
 	cfg.Backup.Encryption.Enabled = *password != ""
-	if *password == "" || strings.HasPrefix(*password, "enc:v1:") {
+	if *password == "" || strings.HasPrefix(*password, "enc:v1:") || strings.Contains(*password, "${") {
 		return false, nil
 	}
 	keyText := strings.TrimSpace(cfg.Security.EncryptionKey)
@@ -9153,16 +9175,13 @@ func PeekServerAddress(path string) (string, bool, error) {
 // PeekServerDaemonize reads only server.daemonize from the base config and drop-ins.
 func PeekServerDaemonize(path string) (bool, bool, error) {
 	value, found, err := peekConfigScalarWhere(path, func(value *yaml.Node) bool {
-		_, parseErr := ParseBool(value.Value, false)
-		return parseErr == nil
+		ParseBoolOrDefault("server.daemonize", value.Value, false)
+		return IsTruthy(value.Value) || IsFalsy(value.Value)
 	}, "server", "daemonize")
 	if err != nil || !found {
 		return false, false, err
 	}
-	parsed, parseErr := ParseBool(value.Value, false)
-	if parseErr != nil {
-		return false, false, nil
-	}
+	parsed := ParseBoolOrDefault("server.daemonize", value.Value, false)
 	return parsed, true, nil
 }
 
@@ -9387,8 +9406,12 @@ func PeekServerPIDFile(path string) (bool, error) {
 		if value == nil || value.Tag == "!!null" || strings.TrimSpace(value.Value) == "" {
 			continue
 		}
-		var candidate bool
-		if value.Decode(&candidate) == nil {
+		name := "server.pid"
+		if matches == 0 {
+			name = "server.pidfile"
+		}
+		candidate := ParseBoolOrDefault(name, value.Value, enabled)
+		if IsTruthy(value.Value) || IsFalsy(value.Value) {
 			enabled = candidate
 		}
 	}
@@ -9472,29 +9495,6 @@ func yamlMappingValue(node *yaml.Node, key string) *yaml.Node {
 		}
 	}
 	return nil
-}
-
-// IsDebug returns true when debug mode is active (--debug flag or DEBUG=true env var).
-// Debug state is controlled exclusively by the --debug flag / DEBUG env var per AI.md PART 6.
-// The application mode string ("production", "development") never activates debug mode.
-func (c *AppConfig) IsDebug() bool {
-	return IsTruthy(os.Getenv("DEBUG"))
-}
-
-// GetAppModeString returns the configured application mode with the active
-// debug state appended for status output per AI.md PART 6.
-func (c *AppConfig) GetAppModeString() string {
-	if c == nil {
-		return "production"
-	}
-	mode := strings.TrimSpace(c.Server.Mode)
-	if mode == "" {
-		mode = "production"
-	}
-	if c.IsDebug() {
-		mode += " [debugging]"
-	}
-	return mode
 }
 
 // Sanitized returns a copy of the config with all sensitive values redacted.

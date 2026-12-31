@@ -149,6 +149,36 @@ func TestMarshalPreservesSensitiveNamedOpenAPISchemaProperty(t *testing.T) {
 	}
 }
 
+func TestMarshalPreservesOpenAPIPathsWithSensitiveSegments(t *testing.T) {
+	encoded, err := Marshal(map[string]any{
+		"paths": map[string]any{
+			"/api/v1/server/preferences/tokens/{id}": map[string]any{
+				"get": map[string]any{
+					"operationId": "v1TokenGet",
+					"extensions": map[string]any{"api_token": "credential-value"},
+				},
+			},
+		},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Paths map[string]map[string]map[string]any `json:"paths"`
+	}
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatal(err)
+	}
+	operation := document.Paths["/api/v1/server/preferences/tokens/{id}"]["get"]
+	if operation["operationId"] != "v1TokenGet" {
+		t.Fatalf("OpenAPI path was redacted: %#v", document.Paths)
+	}
+	extensions := operation["extensions"].(map[string]any)
+	if extensions["api_token"] != "xxxxx" {
+		t.Fatalf("credential in OpenAPI path data was not redacted: %#v", extensions)
+	}
+}
+
 func TestMarshalStringLimitsUseCharactersExceptStackBytes(t *testing.T) {
 	encoded, err := Marshal(map[string]any{
 		"message": strings.Repeat("é", 201),

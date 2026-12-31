@@ -19,6 +19,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/publicjson"
+	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/swagger"
 	"github.com/go-chi/chi/v5"
 )
@@ -36,7 +37,7 @@ func respondJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
 }
 
 // respondError writes a canonical JSON error response per AI.md PART 9.
-// Used only by debug endpoints (registered only when IsDebug() is true).
+// Used only by debug endpoints (registered only when mode.IsDebugEnabled() is true).
 func respondError(w http.ResponseWriter, r *http.Request, status int) {
 	respondJSON(w, r, status, map[string]interface{}{
 		"ok":      false,
@@ -49,7 +50,7 @@ func respondError(w http.ResponseWriter, r *http.Request, status int) {
 // shared registry. No route exists unless debug mode and its specific feature
 // gate are enabled.
 func (s *Server) debugRouteDefinitions() []swagger.Route {
-	if s.config == nil || !s.config.IsDebug() {
+	if s.config == nil || !appmode.IsDebugEnabled() {
 		return nil
 	}
 	var routes []swagger.Route
@@ -296,7 +297,7 @@ func (w *bodyCapturingWriter) Write(b []byte) (int, error) {
 // otherwise so normal request handling never pays the buffering cost.
 func (s *Server) debugBodyLoggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.config == nil || !s.config.IsDebug() || !s.config.Server.Debug.LogBodies {
+		if s.config == nil || !appmode.IsDebugEnabled() || !s.config.Server.Debug.LogBodies {
 			next.ServeHTTP(w, r)
 			return
 		}

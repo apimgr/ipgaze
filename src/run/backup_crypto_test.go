@@ -42,6 +42,18 @@ func TestRestoreBackupTypeTreatsMissingManifestTypeAsFull(t *testing.T) {
 	}
 }
 
+func TestBackupVersionMismatch(t *testing.T) {
+	if version, mismatch := backupVersionMismatch(map[string]interface{}{"app_version": "1.2.3"}, "1.2.3"); mismatch || version != "" {
+		t.Fatalf("matching versions = %q, %t; want empty, false", version, mismatch)
+	}
+	if version, mismatch := backupVersionMismatch(map[string]interface{}{"app_version": "1.2.2"}, "1.2.3"); !mismatch || version != "1.2.2" {
+		t.Fatalf("different versions = %q, %t; want 1.2.2, true", version, mismatch)
+	}
+	if version, mismatch := backupVersionMismatch(map[string]interface{}{"version": "1.2.2"}, "1.2.3"); mismatch || version != "" {
+		t.Fatalf("legacy manifest versions = %q, %t; want empty, false", version, mismatch)
+	}
+}
+
 // maliciousTarGz builds an in-memory tar.gz with a single entry whose name
 // is a path-traversal attempt, to exercise extractBackupArchive's zip-slip guard.
 func maliciousTarGz(t *testing.T, entryName string) []byte {

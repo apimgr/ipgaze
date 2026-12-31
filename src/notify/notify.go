@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/tor"
 )
 
@@ -191,6 +192,7 @@ func postBytesWithHeaders(ctx context.Context, rawURL string, body []byte, conte
 	if len(sign) > 0 {
 		applySigningHeaders(req, sign[0], body)
 	}
+	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	var requestMayHaveReachedPeer atomic.Bool
 	trace := &httptrace.ClientTrace{WroteHeaders: func() {
 		requestMayHaveReachedPeer.Store(true)

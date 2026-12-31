@@ -213,8 +213,8 @@ func TestModelView_MicroRowsAndExpandedValueFitTerminalWidth(t *testing.T) {
 
 func TestNewModel_InitialState(t *testing.T) {
 	m := newModel()
-	if m.state != stateLoading {
-		t.Errorf("newModel().state = %v, want stateLoading", m.state)
+	if m.state != stateMenu {
+		t.Errorf("newModel().state = %v, want stateMenu", m.state)
 	}
 	if m.width != 80 {
 		t.Errorf("newModel().width = %d, want 80", m.width)
@@ -224,6 +224,9 @@ func TestNewModel_InitialState(t *testing.T) {
 	}
 	if m.errMsg != "" {
 		t.Errorf("newModel().errMsg = %q, want empty", m.errMsg)
+	}
+	if got := m.View().Content; !strings.Contains(got, "Show your own IP address") || !strings.Contains(got, "port is reachable") {
+		t.Errorf("initial TUI menu missing server-facing views: %q", got)
 	}
 }
 
@@ -235,8 +238,8 @@ func TestNewModelWithIdentityHeader_RendersIdentityAndServerInView(t *testing.T)
 			t.Errorf("identity header missing %q: %q", expected, view)
 		}
 	}
-	if strings.Contains(view, "╭") || strings.Contains(view, "╰") {
-		t.Errorf("identity header must not draw ASCII art: %q", view)
+	if !strings.Contains(view, "╭") || !strings.Contains(view, "╰") {
+		t.Errorf("identity header menu must retain its framed layout: %q", view)
 	}
 }
 
@@ -278,9 +281,35 @@ func TestStartupHeaderUsesFullWidthOutsideBorders(t *testing.T) {
 
 func TestModelView_Loading(t *testing.T) {
 	m := newModel()
+	m.state = stateLoading
 	view := m.View().Content
 	if !strings.Contains(view, "Looking up") {
 		t.Errorf("View() in loading state missing 'Looking up' text: %q", view)
+	}
+}
+
+func TestModelView_PortCheckStates(t *testing.T) {
+	m := newModel()
+	m.state = statePortInput
+	if got := m.View().Content; !strings.Contains(got, "Port") || !strings.Contains(got, "_") {
+		t.Errorf("port input view missing its field: %q", got)
+	}
+
+	m.state = statePortLoading
+	if got := m.View().Content; !strings.Contains(got, "Checking port reachability") {
+		t.Errorf("port loading view missing progress text: %q", got)
+	}
+
+	m.state = statePortResult
+	m.portResult = &PortCheckData{IP: "203.0.113.4", Port: 443, Reachable: true}
+	if got := m.View().Content; !strings.Contains(got, "203.0.113.4") || !strings.Contains(got, "443") || !strings.Contains(got, "reachable") {
+		t.Errorf("port result view missing response details: %q", got)
+	}
+
+	m.state = statePortError
+	m.portError = "connection refused"
+	if got := m.View().Content; !strings.Contains(got, "connection refused") {
+		t.Errorf("port error view missing status message: %q", got)
 	}
 }
 

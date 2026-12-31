@@ -96,19 +96,15 @@ function focusMainContentOnPageLoad() {
   const main = document.getElementById('main-content');
   if (main && document.activeElement === document.body) {
     main.focus({ preventScroll: true });
-    mainPageLoadFocusPending = true;
   }
 }
 
-let mainPageLoadFocusPending = false;
 document.addEventListener('keydown', function(event) {
-  if (!mainPageLoadFocusPending || event.key !== 'Tab' || document.activeElement?.id !== 'main-content') { return; }
-  mainPageLoadFocusPending = false;
-  const skipLinks = document.querySelectorAll('.skip-link[href="#main-content"], .skip-link[href="#navigation"]');
-  const target = skipLinks[event.shiftKey ? 1 : 0];
-  if (!target) { return; }
+  if (event.key !== 'Tab' || event.shiftKey || document.activeElement?.id !== 'main-content') { return; }
+  const skipLink = document.querySelector('.skip-link[href="#main-content"]');
+  if (!skipLink) { return; }
   event.preventDefault();
-  target.focus();
+  skipLink.focus();
 }, true);
 
 if (document.readyState === 'loading') {
@@ -132,25 +128,10 @@ async function recoverBoot() {
     }
     window.sessionStorage.setItem(BOOT_RECOVERY_KEY, '1');
 
-    const cleanup = [];
-    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
-      cleanup.push(navigator.serviceWorker.getRegistrations().then(function(registrations) {
-        return Promise.allSettled(registrations.map(function(registration) {
-          return registration.unregister();
-        }));
-      }));
-    }
-    if (window.caches && window.caches.keys) {
-      cleanup.push(window.caches.keys().then(function(names) {
-        return Promise.allSettled(names.map(function(name) {
-          return window.caches.delete(name);
-        }));
-      }));
-    }
     const reloadTimeout = window.setTimeout(function() {
       window.location.reload();
     }, 3000);
-    await Promise.allSettled(cleanup);
+    await removeServiceWorkers();
     window.clearTimeout(reloadTimeout);
     window.location.reload();
   } catch (err) {
@@ -404,7 +385,21 @@ document.addEventListener('keydown', function(e) {
 
 function openModal(id) {
   const el = document.getElementById(id);
-  if (el && el.showModal) { el.showModal(); }
+  if (!el || !el.showModal || el.open) { return; }
+  const returnTarget = document.activeElement;
+  el.addEventListener('close', function() {
+    if (returnTarget && returnTarget.isConnected && typeof returnTarget.focus === 'function') {
+      returnTarget.focus({ preventScroll: true });
+    }
+  }, { once: true });
+  el.addEventListener('cancel', function(event) {
+    event.preventDefault();
+    el.close();
+    if (returnTarget && returnTarget.isConnected && typeof returnTarget.focus === 'function') {
+      returnTarget.focus({ preventScroll: true });
+    }
+  }, { once: true });
+  el.showModal();
 }
 
 function closeModal(id) {
@@ -541,6 +536,7 @@ function hideOfflineIndicator() {
 
 window.addEventListener('offline', showOfflineIndicator);
 window.addEventListener('online', hideOfflineIndicator);
+if (navigator.onLine === false) { showOfflineIndicator(); }
 
 // ============================================================================
 // PWA: beforeinstallprompt capture for custom install button
@@ -820,22 +816,22 @@ if ('serviceWorker' in navigator) {
     }
   };
 
-  if ('caches' in window && typeof Response === 'function') {
-    var offlineRoot = document.documentElement;
-    var appScript = document.currentScript;
-    var appVersion = appScript ? new URL(appScript.src, window.location.href).searchParams.get('v') : '';
-    var offlineStringsCache = 'ipgaze-offline-strings-' + (appVersion || 'current');
-    window.OFFLINE_STRINGS = {
-      lang: offlineRoot.lang || 'en',
-      dir: offlineRoot.dir || 'ltr',
-      title: offlineRoot.dataset.offlineTitle,
-      heading: offlineRoot.dataset.offlineTitle,
-      message: offlineRoot.dataset.offlineMessage,
-      unavailable_title: offlineRoot.dataset.offlineUnavailableTitle,
-      unavailable_heading: offlineRoot.dataset.offlineUnavailableHeading,
-      unavailable_message: offlineRoot.dataset.offlineUnavailableMessage,
-      reload: offlineRoot.dataset.offlineTryAgain
-    };
+  var offlineRoot = document.documentElement;
+  window.OFFLINE_STRINGS = {
+    lang: offlineRoot.lang || 'en',
+    dir: offlineRoot.dir || 'ltr',
+    title: offlineRoot.dataset.offlineTitle,
+    heading: offlineRoot.dataset.offlineTitle,
+    message: offlineRoot.dataset.offlineMessage,
+    unavailable_title: offlineRoot.dataset.offlineUnavailableTitle,
+    unavailable_heading: offlineRoot.dataset.offlineUnavailableHeading,
+    unavailable_message: offlineRoot.dataset.offlineUnavailableMessage,
+    reload: offlineRoot.dataset.offlineTryAgain
+  };
+
+  function storeOfflineStrings() {
+    if (!('caches' in window) || typeof Response !== 'function') { return; }
+    var offlineStringsCache = 'ipgaze-offline-strings-' + (APP_BUILD_STAMP || 'current');
     caches.open(offlineStringsCache).then(function(cache) {
       return cache.put(appURL('/offline-strings.json'), new Response(JSON.stringify(window.OFFLINE_STRINGS), {
         headers: { 'Content-Type': 'application/json' }
@@ -863,6 +859,7 @@ if ('serviceWorker' in navigator) {
       scope: scope,
       updateViaCache: 'none'
     }).then(function(reg) {
+      storeOfflineStrings();
       postOfflineVariant(reg);
       window.addEventListener('online', function() {
         postOfflineVariant(reg);

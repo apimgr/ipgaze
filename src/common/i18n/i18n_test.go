@@ -605,8 +605,18 @@ func TestTranslatePlural_Italian(t *testing.T) {
 	if got := i18n.TranslatePlural("it", "plurals.items", 2_000_000); got != "2000000 elementi" {
 		t.Errorf("TranslatePlural(it, plurals.items, 2000000) = %q, want %q", got, "2000000 elementi")
 	}
-	if got := i18n.TranslatePlural("it", "plurals.items", 0); got != "0 elementi" {
-		t.Errorf("TranslatePlural(it, plurals.items, 0) = %q, want %q", got, "0 elementi")
+	if got := i18n.TranslatePlural("it", "plurals.items", 0); got != "Nessun elemento" {
+		t.Errorf("TranslatePlural(it, plurals.items, 0) = %q, want %q", got, "Nessun elemento")
+	}
+}
+
+func TestTranslatePlural_OptionalZeroTextWinsAcrossLocales(t *testing.T) {
+	for _, locale := range []string{"en", "es", "fr", "de", "it", "zh", "ja"} {
+		got := i18n.TranslatePlural(locale, "plurals.items", 0)
+		want := i18n.Translate(locale, "plurals.items.zero")
+		if got != want {
+			t.Errorf("TranslatePlural(%s, 0) = %q, want explicit zero text %q", locale, got, want)
+		}
 	}
 }
 
@@ -617,8 +627,8 @@ func TestTranslatePlural_UsesCLDRCategories(t *testing.T) {
 		category string
 	}{
 		{locale: "en", count: 1, category: "one"},
-		{locale: "en", count: 0, category: "other"},
-		{locale: "fr", count: 0, category: "one"},
+		{locale: "en", count: 2, category: "other"},
+		{locale: "fr", count: 2, category: "other"},
 		{locale: "it", count: 1_000_000, category: "many"},
 		{locale: "ar", count: 0, category: "zero"},
 		{locale: "ar", count: 2, category: "two"},

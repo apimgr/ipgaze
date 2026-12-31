@@ -2,9 +2,12 @@ package config
 
 import (
 	"log/slog"
+	"sync"
 
 	"github.com/apimgr/ipgaze/src/common/boolutil"
 )
+
+var warnedInvalidConfigBooleans sync.Map
 
 // ParseBool parses a string into a boolean using truthy/falsy values.
 // Returns the parsed value and nil on success.
@@ -17,9 +20,15 @@ func ParseBool(s string, defaultVal bool) (bool, error) {
 // ParseBoolOrDefault handles configuration booleans without stopping startup.
 // Invalid values use the supplied default and emit a warning for that value.
 func ParseBoolOrDefault(name, s string, defaultVal bool) bool {
+	return parseBoolOrDefault(name, name, s, defaultVal)
+}
+
+func parseBoolOrDefault(warningKey, name, s string, defaultVal bool) bool {
 	val, err := ParseBool(s, defaultVal)
 	if err != nil {
-		slog.Warn("invalid boolean; using default", "setting", name, "value", s, "default", defaultVal)
+		if _, loaded := warnedInvalidConfigBooleans.LoadOrStore(warningKey, struct{}{}); !loaded {
+			slog.Warn("invalid boolean; using default", "setting", name, "value", s, "default", defaultVal)
+		}
 		return defaultVal
 	}
 	return val

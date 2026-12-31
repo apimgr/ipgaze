@@ -841,3 +841,16 @@ func TestDoAPIRequest_ReturnsTypedAPIError(t *testing.T) {
 		t.Errorf("StatusCode = %d, want 404", apiErr.StatusCode)
 	}
 }
+
+func TestAPIErrorResponseMessageReturnsLocalizedEnvelopeMessage(t *testing.T) {
+	apiErr := &APIError{
+		StatusCode: http.StatusUnprocessableEntity,
+		Body:       `{"message":"Port is outside the allowed range","error":"VALIDATION_FAILED"}`,
+	}
+	if got := apiErr.ResponseMessage(); got != "Port is outside the allowed range" {
+		t.Fatalf("ResponseMessage() = %q, want the API message", got)
+	}
+	if got := (&APIError{StatusCode: http.StatusBadRequest, Body: "not json"}).ResponseMessage(); got != "" {
+		t.Fatalf("ResponseMessage() for invalid JSON = %q, want empty", got)
+	}
+}

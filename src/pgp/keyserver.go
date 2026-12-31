@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	dbstore "github.com/apimgr/ipgaze/src/db"
 	"github.com/apimgr/ipgaze/src/tor"
@@ -23,14 +24,11 @@ type PublishResult struct {
 	Err  error
 }
 
-// publishRetries and publishBackoff bound the exponential-backoff retry
-// loop used for each keyserver submission (AI.md PART 11 "Publish to
-// keyservers": "Failures are logged + retried with exponential backoff").
-// Declared as vars (not consts) so tests can shrink them to keep the retry
-// loop fast; production code never reassigns them.
+// publishRetries and publishBackoff apply the shared retry policy to keyserver
+// submissions. Tests can shrink them to keep retry cases fast.
 var (
 	publishRetries = 3
-	publishBackoff = 2 * time.Second
+	publishBackoff = time.Second
 )
 
 // vksScheme is the URL scheme used for keyserver submission. Declared as a
@@ -78,47 +76,20 @@ func publishOneContext(parent context.Context, host, publicArmor string) error {
 
 	url := fmt.Sprintf("%s://%s/vks/v1/upload", vksScheme, host)
 
-	var lastErr error
-	for attempt := 0; attempt < publishRetries; attempt++ {
-		if err := parent.Err(); err != nil {
-			return err
-		}
-		if attempt > 0 {
-			timer := time.NewTimer(publishBackoff * time.Duration(1<<uint(attempt-1)))
-			select {
-			case <-parent.Done():
-				timer.Stop()
-				return parent.Err()
-			case <-timer.C:
-			}
-		}
-
-		ctx, cancel := context.WithTimeout(parent, keyserverTimeout)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-		if err != nil {
-			cancel()
-			lastErr = fmt.Errorf("pgp: build request for %s: %w", host, err)
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", commonversion.ServerUserAgent())
-
-		resp, err := tor.NewHTTPClient(keyserverTimeout).Do(req)
-		cancel()
-		if err != nil {
-			lastErr = fmt.Errorf("pgp: publish to %s: %w", host, err)
-			continue
-		}
-		_ = resp.Body.Close()
-
-		if resp.StatusCode == http.StatusOK {
-			return nil
-		}
-		lastErr = fmt.Errorf("pgp: publish to %s: unexpected status %d", host, resp.StatusCode)
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
-			return lastErr
-		}
+	req, err := http.NewRequestWithContext(parent, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("pgp: build request for %s: %w", host, err)
 	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 
-	return lastErr
+	resp, err := httpretry.Do(parent, tor.NewHTTPClient(keyserverTimeout), req, publishRetries, publishBackoff, true)
+	if err != nil {
+		return fmt.Errorf("pgp: publish to %s: %w", host, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("pgp: publish to %s: unexpected status %d", host, resp.StatusCode)
+	}
+	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -79,6 +80,8 @@ const (
 	exitNotFound = 66
 	// exitUsage is a bad command line (sysexits EX_USAGE).
 	exitUsage = 2
+	// exitIOErr is a failed write to standard output or another I/O failure.
+	exitIOErr = 74
 )
 
 // supportedShells lists shells with programmable completion support.
@@ -274,10 +277,7 @@ func main() {
 	}
 
 	// Debug: --debug flag > IPGAZE_DEBUG env > cli.yml debug.
-	debug := cfg.DebugEnabled()
-	if raw := os.Getenv("IPGAZE_DEBUG"); raw != "" {
-		debug = config.IsTruthy(raw)
-	}
+	debug := resolveDebug(cfg.DebugEnabled(), os.Getenv("IPGAZE_DEBUG"))
 	if debugFlag.set {
 		debug = debugFlag.Bool()
 	}
@@ -377,7 +377,7 @@ func main() {
 	// and the existing stored value is empty or invalid (AI.md PART 32:
 	// "save to cli.yml only if empty/invalid"; never overwrites an
 	// already-valid stored value). Env vars and defaults never persist.
-	persistCLIFlags(cfg, flagServerURL, tokenFlag, configPath, lang)
+	persistCLIFlags(cfg, flagServerURL, tokenFlag, configPath, serverURL, resolveTimeout(cfg), lang)
 
 	// Build API client.
 	userAgent := commonversion.UserAgent()
@@ -457,6 +457,10 @@ func resolveTimeout(cfg *setup.CLIConfig) time.Duration {
 	return cfg.RequestTimeout()
 }
 
+func resolveDebug(configDebug bool, raw string) bool {
+	return config.ParseBoolOrDefault("IPGAZE_DEBUG", raw, configDebug)
+}
+
 // tr translates key in the language lang currently points at. The pointer
 // indirection lets the flag descriptions, built before flag.Parse runs, pick up
 // the resolved language when they are finally rendered.
@@ -500,8 +504,10 @@ func printUsage(w *os.File, binaryName, lang string) error {
 		{"--lang CODE", "client.lang_flag"},
 		{"--color MODE", "client.color_flag"},
 		{"--debug", "client.debug_flag"},
-		{"--shell CMD", "client.shell_flag"},
-		{"--update CMD", "client.update_flag"},
+		{"--shell completions [SHELL]", "client.shell_flag"},
+		{"--shell init [SHELL]", "client.shell_flag"},
+		{"--shell --help", "client.shell_flag"},
+		{"--update [check|yes]", "client.update_flag"},
 	}
 	for _, opt := range options {
 		optionText := trf(lang, opt[1])
@@ -535,6 +541,7 @@ func printUsage(w *os.File, binaryName, lang string) error {
 	write("\nExit Codes (0 success, 1 error, 2 usage):\n")
 	write("65  invalid input data             66  requested resource not found\n")
 	write("69  server unreachable\n")
+	write("74  I/O error\n")
 	write("77  permission denied or invalid token\n")
 	write("78  configuration cannot be used\n")
 	return resultErr
@@ -633,8 +640,6 @@ func handleUpdate(ctx context.Context, client *api.APIClient, cfg *setup.CLIConf
 			fmt.Println(trf(lang, "client.update_up_to_date"))
 			return exitSuccess
 		}
-		fmt.Println(trf(lang, "client.update_available",
-			"current", result.Current, "available", result.Available))
 		return offerUpdate(ctx, client, cfg, result, lang, logger)
 
 	case "yes", "":
@@ -662,6 +667,8 @@ func offerUpdate(ctx context.Context, client *api.APIClient, cfg *setup.CLIConfi
 	if cfg.UpdateAuto() && !interactive {
 		return runUpdate(ctx, client, lang, logger)
 	}
+	fmt.Println(trf(lang, "client.update_available",
+		"current", result.Current, "available", result.Available))
 
 	if !interactive {
 		return exitSuccess
@@ -697,8 +704,8 @@ func enforceVersionPolicy(ctx context.Context, client *api.APIClient, cfg *setup
 			"version", result.MinVersion, "binary", filepath.Base(os.Args[0])))
 		os.Exit(exitGeneral)
 	}
-	if result.NeedsUpdate() && cfg.UpdateAuto() && !stdinIsTerminal() {
-		runUpdate(ctx, client, lang, logger)
+	if result.NeedsUpdate() {
+		offerUpdate(ctx, client, cfg, result, lang, logger)
 	}
 }
 
@@ -725,8 +732,8 @@ func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args
 			return exitGeneral
 		}
 		if writeErr := out.WriteLong(rendered.Bytes()); writeErr != nil {
-			out.PrintError("%v", writeErr)
-			return exitGeneral
+			out.PrintError("%s", trf(lang, "client.err_stdout_write", "reason", writeErr.Error()))
+			return exitIOErr
 		}
 		return exitSuccess
 	}
@@ -745,8 +752,8 @@ func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args
 			return exitCodeForError(err)
 		}
 		if writeErr := out.WriteLong([]byte(value + "\n")); writeErr != nil {
-			out.PrintError("%v", writeErr)
-			return exitGeneral
+			out.PrintError("%s", trf(lang, "client.err_stdout_write", "reason", writeErr.Error()))
+			return exitIOErr
 		}
 		return exitSuccess
 	}
@@ -771,8 +778,8 @@ func runCLI(ctx context.Context, client *api.APIClient, out *cliout.Output, args
 		return exitGeneral
 	}
 	if writeErr := out.WriteLong(rendered.Bytes()); writeErr != nil {
-		out.PrintError("%v", writeErr)
-		return exitGeneral
+		out.PrintError("%s", trf(lang, "client.err_stdout_write", "reason", writeErr.Error()))
+		return exitIOErr
 	}
 	return exitSuccess
 }
@@ -905,7 +912,7 @@ func resolveToken(tokenFlag, tokenFileFlag string, cfg *setup.CLIConfig, languag
 // to cli.yml only if config value is empty/invalid"). An already-valid
 // stored value is never overwritten, and env vars / compiled defaults never
 // persist — only an explicit flag does.
-func persistCLIFlags(cfg *setup.CLIConfig, flagServer, flagToken, configPath string, language ...string) {
+func persistCLIFlags(cfg *setup.CLIConfig, flagServer, flagToken, configPath, serverURL string, timeout time.Duration, language ...string) {
 	lang := "en"
 	if len(language) > 0 {
 		lang = language[0]
@@ -918,9 +925,19 @@ func persistCLIFlags(cfg *setup.CLIConfig, flagServer, flagToken, configPath str
 		cfg.Server.Primary = setup.SaveIfEmptyOrInvalid(cfg.Server.Primary, flagServer, setup.ValidateServerURL)
 		changed = true
 	}
-	if flagToken != "" && setup.ValidateToken(flagToken) && !setup.ValidateToken(cfg.Auth.Token) {
-		cfg.Auth.Token = setup.SaveIfEmptyOrInvalid(cfg.Auth.Token, flagToken, setup.ValidateToken)
-		changed = true
+	if flagToken != "" && setup.ValidateToken(flagToken) {
+		replaceToken := cfg.Auth.Token == "" || !setup.ValidateToken(cfg.Auth.Token)
+		if !replaceToken {
+			status, err := checkCLIToken(context.Background(), serverURL, cfg.Auth.Token, timeout, lang)
+			replaceToken = err == nil && status == http.StatusUnauthorized
+		}
+		if replaceToken {
+			status, err := checkCLIToken(context.Background(), serverURL, flagToken, timeout, lang)
+			if err == nil && status == http.StatusOK {
+				cfg.Auth.Token = flagToken
+				changed = true
+			}
+		}
 	}
 	if !changed {
 		return
@@ -928,6 +945,29 @@ func persistCLIFlags(cfg *setup.CLIConfig, flagServer, flagToken, configPath str
 	if err := setup.SaveCLIConfigToFile(cfg, configPath); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", trf(lang, "client.warn_save_config", "error", err.Error()))
 	}
+}
+
+func checkCLIToken(ctx context.Context, serverURL, token string, timeout time.Duration, language string) (int, error) {
+	client := api.NewAPIClient(serverURL, token, commonversion.UserAgent(), language)
+	client.SetTimeout(timeout)
+	discovery, err := client.Autodiscover(ctx)
+	if err != nil {
+		return 0, err
+	}
+	endpoint := strings.TrimRight(serverURL, "/") + api.VersionedAPIPath(discovery.APIVersion, "server/auth/check")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", commonversion.UserAgent())
+	req.Header.Set("Accept-Language", language)
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
 }
 
 // loadConfig loads the CLI config from the resolved config path.

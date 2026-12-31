@@ -322,6 +322,60 @@ func TestWriteAuditEventSystemActorOmitsID(t *testing.T) {
 	assertSystemActorsHaveNoID(t, string(b))
 }
 
+func TestManager_AuditUserAgentPolicy(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		enabled bool
+		actor   AuditActor
+		input   string
+		want    string
+	}{
+		{
+			name: "enabled sanitizes and truncates at a UTF-8 boundary", enabled: true,
+			actor: AuditActor{Type: "anonymous", IP: "203.0.113.5"},
+			input: "\x00" + strings.Repeat("é", 128) + "ignored",
+			want:  strings.Repeat("é", 128),
+		},
+		{
+			name: "disabled omits user agent", enabled: false,
+			actor: AuditActor{Type: "anonymous"}, input: "browser/1.0", want: "",
+		},
+		{
+			name: "system actor omits user agent", enabled: true,
+			actor: AuditActor{Type: "system"}, input: "browser/1.0", want: "",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := DefaultConfig()
+			cfg.Audit.IncludeUserAgent = test.enabled
+			manager, err := NewManager(dir, cfg)
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			manager.WriteRequestAudit(AuditEvent{
+				Event: "security.test", Category: "security", Severity: "info", Actor: test.actor, Result: "success",
+			}, test.input)
+			manager.Close()
+
+			data, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+			if err != nil {
+				t.Fatalf("read audit.log: %v", err)
+			}
+			var event AuditEvent
+			if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &event); err != nil {
+				t.Fatalf("decode audit event: %v", err)
+			}
+			if event.Actor.UserAgent != test.want {
+				t.Errorf("actor.user_agent = %q, want %q", event.Actor.UserAgent, test.want)
+			}
+			if test.want == "" && strings.Contains(string(data), `"user_agent"`) {
+				t.Errorf("audit event contains omitted user_agent: %s", data)
+			}
+		})
+	}
+}
+
 func assertSystemActorsHaveNoID(t *testing.T, data string) {
 	t.Helper()
 	for _, line := range strings.Split(strings.TrimSpace(data), "\n") {

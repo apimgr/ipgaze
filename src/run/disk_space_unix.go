@@ -26,6 +26,17 @@ func diskFreeAndUsedPercent(path string) (freeBytes uint64, usedPercent int, err
 	return free, int(used * 100 / total), nil
 }
 
+func diskVolumeCapacity(path string) (uint64, error) {
+	var stat unix.Statfs_t
+	if err := unix.Statfs(path, &stat); err != nil {
+		return 0, err
+	}
+	if stat.Bsize < 0 {
+		return 0, fmt.Errorf("disk block size is negative")
+	}
+	return uint64(stat.Blocks) * uint64(stat.Bsize), nil
+}
+
 func diskVolumeID(path string) (string, error) {
 	var stat unix.Stat_t
 	if err := unix.Stat(path, &stat); err != nil {

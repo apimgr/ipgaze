@@ -44,6 +44,29 @@ func TestGenerateSpec_UsesRequestedLocaleForOperationText(t *testing.T) {
 	}
 }
 
+func TestGenerateSpecNoContentResponsesHaveNoMediaType(t *testing.T) {
+	spec := GenerateSpec(SwaggerHandlerConfig{}, "https://example.com", "en")
+	operation := spec.Paths["/api/v1/server/reports/{name}"].Post
+	if operation == nil {
+		t.Fatal("OpenAPI spec omitted the browser reports route")
+	}
+	response, ok := operation.Responses["204"]
+	if !ok {
+		t.Fatal("browser reports route omitted its 204 response")
+	}
+	if len(response.Content) != 0 {
+		t.Fatalf("204 response documents content: %#v", response.Content)
+	}
+
+	contact := spec.Paths["/api/v1/server/contact"].Post
+	if contact == nil {
+		t.Fatal("OpenAPI spec omitted the contact submission route")
+	}
+	if _, ok := contact.Responses["422"]; !ok {
+		t.Fatal("contact submission route omitted its validation failure response")
+	}
+}
+
 func TestOperationIncludesMountedWhenExtension(t *testing.T) {
 	var registry Registry
 	registry.Add(Route{

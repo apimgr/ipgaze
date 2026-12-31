@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ConsoleMu serializes the startup banner with log lines written to the console.
@@ -71,6 +73,7 @@ type AuditActor struct {
 	Type      string `json:"type"`
 	ID        string `json:"id,omitempty"`
 	IP        string `json:"ip,omitempty"`
+	UserAgent string `json:"user_agent,omitempty"`
 	UserID    string `json:"user_id,omitempty"`
 	TokenHash string `json:"token_hash,omitempty"`
 }
@@ -207,22 +210,23 @@ type Manager struct {
 	// program is the process name used in syslog and CEF records.
 	program string
 	// version is the product version used in CEF records.
-	version            string
-	access             *writer
-	server             *writer
-	errLog             *writer
-	app                *writer
-	auth               *writer
-	audit              *writer
-	security           *writer
-	debug              *writer
-	protocols          map[string]*writer
-	remoteMu           sync.RWMutex
-	remote             *remoteDelivery
-	includeRemoteDebug bool
-	auditChainMu       sync.Mutex
-	auditHash          string
-	pendingAuditChain  *auditChainBreak
+	version               string
+	access                *writer
+	server                *writer
+	errLog                *writer
+	app                   *writer
+	auth                  *writer
+	audit                 *writer
+	security              *writer
+	debug                 *writer
+	protocols             map[string]*writer
+	remoteMu              sync.RWMutex
+	remote                *remoteDelivery
+	includeRemoteDebug    bool
+	includeAuditUserAgent bool
+	auditChainMu          sync.Mutex
+	auditHash             string
+	pendingAuditChain     *auditChainBreak
 }
 
 // openWriter opens (or creates) a log file in logDir and returns a
@@ -293,17 +297,17 @@ type LoggerConfig struct {
 	// Program is the process name recorded in syslog and CEF lines.
 	Program string
 	// Version is the product version recorded in CEF lines.
-	Version  string
-	Access   LogFileConfig
-	Server   LogFileConfig
-	Error    LogFileConfig
-	App      LogFileConfig
-	Auth     LogFileConfig
-	Audit    AuditLogConfig
-	Security LogFileConfig
-	Debug    LogFileConfig
+	Version   string
+	Access    LogFileConfig
+	Server    LogFileConfig
+	Error     LogFileConfig
+	App       LogFileConfig
+	Auth      LogFileConfig
+	Audit     AuditLogConfig
+	Security  LogFileConfig
+	Debug     LogFileConfig
 	Protocols map[string]map[string]LogFileConfig
-	Remote   RemoteConfig
+	Remote    RemoteConfig
 }
 
 // DefaultConfig returns a LoggerConfig with sane defaults per AI.md PART 11.
@@ -391,7 +395,10 @@ func NewManager(logDir string, cfg LoggerConfig) (*Manager, error) {
 	if program == "" {
 		program = "ipgaze"
 	}
-	m := &Manager{logDir: logDir, program: program, version: cfg.Version, includeRemoteDebug: cfg.Remote.IncludeDebug}
+	m := &Manager{
+		logDir: logDir, program: program, version: cfg.Version,
+		includeRemoteDebug: cfg.Remote.IncludeDebug, includeAuditUserAgent: cfg.Audit.IncludeUserAgent,
+	}
 	var err error
 
 	if m.access, err = openWriter(logDir, cfg.Access, "apache", false); err != nil {
@@ -550,6 +557,7 @@ func (m *Manager) Reconfigure(cfg LoggerConfig) error {
 	m.remote = replacement.remote
 	replacement.remote = nil
 	m.includeRemoteDebug = cfg.Remote.IncludeDebug
+	m.includeAuditUserAgent = cfg.Audit.IncludeUserAgent
 	m.remoteMu.Unlock()
 	if oldRemote != nil {
 		oldRemote.close()
@@ -783,14 +791,22 @@ func (m *Manager) WriteAudit(evt AuditEvent) {
 }
 
 func (m *Manager) writeAuditLocked(evt AuditEvent) {
+	if evt.Actor.Type == "" {
+		evt.Actor.Type = "system"
+	}
+	m.remoteMu.RLock()
+	includeUserAgent := m.includeAuditUserAgent
+	m.remoteMu.RUnlock()
+	if !includeUserAgent || evt.Actor.Type == "system" {
+		evt.Actor.UserAgent = ""
+	} else {
+		evt.Actor.UserAgent = sanitizeAuditUserAgent(evt.Actor.UserAgent)
+	}
 	if evt.ID == "" {
 		evt.ID = NewAuditID()
 	}
 	if evt.Time == "" {
 		evt.Time = time.Now().UTC().Format(time.RFC3339Nano)
-	}
-	if evt.Actor.Type == "" {
-		evt.Actor.Type = "system"
 	}
 	if evt.Prev == "" {
 		evt.Prev = m.auditHash
@@ -804,6 +820,31 @@ func (m *Manager) writeAuditLocked(evt AuditEvent) {
 		m.auditHash = fmt.Sprintf("%x", digest)
 	}
 	m.publishRemote("audit", evt.Severity, string(b))
+}
+
+// WriteRequestAudit records an audit event that originated from a request.
+// The manager applies the configured user-agent policy and normalization.
+func (m *Manager) WriteRequestAudit(evt AuditEvent, userAgent string) {
+	if m == nil {
+		return
+	}
+	evt.Actor.UserAgent = userAgent
+	m.WriteAudit(evt)
+}
+
+func sanitizeAuditUserAgent(value string) string {
+	value = strings.ToValidUTF8(value, "")
+	var sanitized strings.Builder
+	for _, character := range value {
+		if unicode.IsControl(character) {
+			continue
+		}
+		if sanitized.Len()+utf8.RuneLen(character) > 256 {
+			break
+		}
+		sanitized.WriteRune(character)
+	}
+	return sanitized.String()
 }
 
 func (m *Manager) flushPendingAuditChainLocked() {
@@ -871,6 +912,18 @@ func (m *Manager) WriteAnonymousAuditEvent(event, category, severity, result, ip
 		Event: event, Source: "web", Category: category, Severity: severity,
 		Actor: AuditActor{Type: "anonymous", IP: ip}, Details: details, Result: result,
 	})
+}
+
+// WriteAnonymousRequestAuditEvent records an anonymous request event with its
+// client address and request user agent under the configured audit policy.
+func (m *Manager) WriteAnonymousRequestAuditEvent(event, category, severity, result, ip, userAgent string, details map[string]any) {
+	if severity == "warning" {
+		severity = "warn"
+	}
+	m.WriteRequestAudit(AuditEvent{
+		Event: event, Source: "web", Category: category, Severity: severity,
+		Actor: AuditActor{Type: "anonymous", IP: ip}, Details: details, Result: result,
+	}, userAgent)
 }
 
 // WriteOwnerAuditEvent records an operator initiated event on behalf of an

@@ -1,11 +1,92 @@
 package run
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestFailedDailyBackupDoesNotAdvanceFallbackLocationState(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		previousState backupLocationState
+	}{
+		{name: "first backup"},
+		{
+			name: "preserve existing state",
+			previousState: backupLocationState{
+				Primary:         filepath.Join("/", "configured-backups"),
+				UsedDirectories: []string{filepath.Join("/", "previous-backups")},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			dataDir := filepath.Join(root, "data")
+			primary := filepath.Join(root, "primary")
+			fallback := filepath.Join(dataDir, "backup")
+			statePath := filepath.Join(dataDir, "backup.state")
+			if err := os.MkdirAll(dataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if len(test.previousState.UsedDirectories) > 0 {
+				if err := writeBackupLocationState(statePath, test.previousState); err != nil {
+					t.Fatalf("write previous backup state: %v", err)
+				}
+			}
+			locations, err := loadBackupLocations(primary, dataDir, statePath, false)
+			if err != nil {
+				t.Fatalf("load backup locations: %v", err)
+			}
+			var stateBefore []byte
+			if len(test.previousState.UsedDirectories) > 0 {
+				stateBefore, err = os.ReadFile(statePath)
+				if err != nil {
+					t.Fatalf("read previous backup state: %v", err)
+				}
+			}
+
+			archiveErr := errors.New("simulated full archive creation failure")
+			createArchive := func() error { return archiveErr }
+			err = runDailyBackupPair(
+				func() error { return nil },
+				func() error {
+					if err := createArchive(); err != nil {
+						return err
+					}
+					return locations.recordSuccess(fallback)
+				},
+				func() error { return nil },
+				func() {},
+			)
+			if !errors.Is(err, archiveErr) {
+				t.Fatalf("daily backup error = %v, want %v", err, archiveErr)
+			}
+
+			if len(stateBefore) == 0 {
+				if _, err := os.Lstat(statePath); !os.IsNotExist(err) {
+					t.Fatalf("backup.state after failed first backup: err=%v, want absent", err)
+				}
+			} else {
+				stateAfter, err := os.ReadFile(statePath)
+				if err != nil {
+					t.Fatalf("read backup.state after failure: %v", err)
+				}
+				if string(stateAfter) != string(stateBefore) {
+					t.Fatalf("backup.state changed after failed archive: got %s, want %s", stateAfter, stateBefore)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(fallback, ".ipgaze-backup")); !os.IsNotExist(err) {
+				t.Fatalf("fallback marker after failed archive: err=%v, want absent", err)
+			}
+			if locations.directoryUsed(fallback) {
+				t.Fatalf("fallback was recorded as used after failed archive: %v", locations.state.UsedDirectories)
+			}
+		})
+	}
+}
 
 func TestBackupLocationStatePersistsPrimaryAndUsedMarkers(t *testing.T) {
 	root := t.TempDir()

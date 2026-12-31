@@ -325,9 +325,9 @@ func TestWindowsDisplayState(t *testing.T) {
 		{name: "service session", sessionID: 0, sessionKnown: true, hasConsole: true, wantType: "none"},
 		{name: "remote desktop", sessionID: 2, sessionKnown: true, sessionName: "RDP-Tcp#0", wantDisplay: true, wantType: "windows-rdp"},
 		{name: "console session name", sessionID: 2, sessionKnown: true, hasConsole: true, sessionName: "Console", wantDisplay: true, wantType: "windows"},
-		{name: "unrecognized session name without console", sessionID: 2, sessionKnown: true, sessionName: "Other", wantDisplay: false, wantType: "none"},
+		{name: "interactive desktop without console window", sessionID: 2, sessionKnown: true, sessionName: "Other", wantDisplay: true, wantType: "windows"},
 		{name: "interactive console", sessionID: 1, sessionKnown: true, hasConsole: true, wantDisplay: true, wantType: "windows"},
-		{name: "no console", sessionID: 1, sessionKnown: true, wantType: "none"},
+		{name: "interactive GUI process without console", sessionID: 1, sessionKnown: true, wantDisplay: true, wantType: "windows"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -546,5 +546,20 @@ func TestDetectDisplayEnv_MoshVarRecognised(t *testing.T) {
 	got := DetectDisplayEnv()
 	if !got.IsMosh {
 		t.Error("IsMosh = false, want true when MOSH env var is set")
+	}
+}
+
+func TestDetectDisplayEnv_MoshSessionVarsRecognised(t *testing.T) {
+	for _, name := range []string{"MOSH_IP", "MOSH_KEY"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("MOSH", "")
+			t.Setenv("TERM", "xterm-256color")
+			t.Setenv("MOSH_IP", "")
+			t.Setenv("MOSH_KEY", "")
+			t.Setenv(name, "present")
+			if got := DetectDisplayEnv(); !got.IsMosh {
+				t.Errorf("IsMosh = false, want true when %s is set", name)
+			}
+		})
 	}
 }

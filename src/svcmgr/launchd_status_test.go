@@ -1,6 +1,25 @@
 package svcmgr
 
-import "testing"
+import (
+	"errors"
+	"reflect"
+	"testing"
+)
+
+func TestRestartLaunchdPropagatesStopFailure(t *testing.T) {
+	stopErr := errors.New("launchctl unload failed")
+	var calls []string
+	err := restartLaunchd(
+		func() error { calls = append(calls, "stop"); return stopErr },
+		func() error { calls = append(calls, "start"); return nil },
+	)
+	if !errors.Is(err, stopErr) {
+		t.Fatalf("restartLaunchd() error = %v, want %v", err, stopErr)
+	}
+	if want := []string{"stop"}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("restart calls = %v, want %v", calls, want)
+	}
+}
 
 func TestLaunchdProcessStatus(t *testing.T) {
 	tests := []struct {

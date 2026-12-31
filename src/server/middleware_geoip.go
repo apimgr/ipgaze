@@ -8,6 +8,7 @@ import (
 
 	i18n "github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
+	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
 
@@ -60,6 +61,7 @@ func logGeoIPBlock(ip net.IP, reason, path string) {
 func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, options ...any) func(http.Handler) http.Handler {
 	unknownBehavior, torBehavior := "allow", "allow"
 	var trust *netutil.TrustResolver
+	var logManager *applog.Manager
 	if len(options) > 0 {
 		if v, ok := options[0].(string); ok && geoIPBehaviorBlocks(v) {
 			unknownBehavior = strings.ToLower(strings.TrimSpace(v))
@@ -73,6 +75,9 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 	if len(options) > 2 {
 		trust, _ = options[2].(*netutil.TrustResolver)
 	}
+	if len(options) > 3 {
+		logManager, _ = options[3].(*applog.Manager)
+	}
 	// Normalise to uppercase sets for O(1) lookup.
 	deny := make(map[string]struct{}, len(denyCountries))
 	for _, c := range denyCountries {
@@ -84,6 +89,10 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 	}
 
 	noop := gr == nil || gr.IsEmpty() || (len(deny) == 0 && len(allow) == 0 && !geoIPBehaviorBlocks(unknownBehavior) && !geoIPBehaviorBlocks(torBehavior))
+	countryPolicyConfigured := len(deny) > 0 || len(allow) > 0 || geoIPBehaviorBlocks(unknownBehavior)
+	if countryPolicyConfigured && (gr == nil || !gr.HasCountryDatabase()) {
+		log.Print("Warning: GeoIP country database unavailable; country blocking is skipped (fail-open)")
+	}
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +120,7 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 			if err != nil || country.ISO == "" {
 				if geoIPBehaviorBlocks(unknownBehavior) && err == nil {
 					logGeoIPBlock(ip, "unknown country", r.URL.Path)
+					logGeoIPCountryBlock(logManager, r, ip, "unknown")
 					writeForbidden(w, r, i18n.T(r.Context(), "errors.blocked_by_country"))
 					return
 				}
@@ -135,6 +145,7 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 
 			if blocked {
 				logGeoIPBlock(ip, "country "+code, r.URL.Path)
+				logGeoIPCountryBlock(logManager, r, ip, code)
 				lang := i18n.DetectLocale(r)
 				writeForbidden(w, r, i18n.T(i18n.WithLang(r.Context(), lang), "errors.blocked_by_country"))
 				return
@@ -143,4 +154,26 @@ func GeoIPMiddleware(gr geo.Reader, denyCountries, allowCountries []string, opti
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func logGeoIPCountryBlock(manager *applog.Manager, r *http.Request, ip net.IP, countryCode string) {
+	if manager == nil {
+		return
+	}
+	clientIP, userAgent := "", ""
+	if ip != nil {
+		clientIP = ip.String()
+	}
+	source := "web"
+	if r != nil {
+		userAgent = r.UserAgent()
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
+			source = "api"
+		}
+	}
+	manager.WriteRequestAudit(applog.AuditEvent{
+		Event: "security.country_blocked", Source: source, Category: "security", Severity: "warn", Result: "failure",
+		Actor:   applog.AuditActor{Type: "anonymous", IP: clientIP},
+		Details: map[string]any{"country_code": countryCode},
+	}, userAgent)
 }

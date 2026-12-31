@@ -26,6 +26,7 @@ import (
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
+	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/paths"
 	"github.com/apimgr/ipgaze/src/scheduler"
@@ -43,11 +44,31 @@ func TestRuntimeLogWriterKeepsNormalActivityOffConsole(t *testing.T) {
 	if console.Len() != 0 {
 		t.Fatalf("normal scheduler activity reached console: %q", console.String())
 	}
-	if _, err := writer.Write([]byte("ipgaze: main.go:2: Warning: scheduler task skipped\n")); err != nil {
+	if _, err := writer.Write([]byte("ipgaze: main.go:2: WARN scheduler task failed: expected error\n")); err != nil {
 		t.Fatalf("Write warning: %v", err)
 	}
-	if !strings.Contains(console.String(), "Warning: scheduler task skipped") {
-		t.Fatalf("warning was not surfaced to console: %q", console.String())
+	if console.Len() != 0 {
+		t.Fatalf("scheduler warning reached console: %q", console.String())
+	}
+	if _, err := writer.Write([]byte("ipgaze: main.go:3: Warning: unrelated configuration value ignored\n")); err != nil {
+		t.Fatalf("Write non-scheduler warning: %v", err)
+	}
+	if !strings.Contains(console.String(), "Warning: unrelated configuration value ignored") {
+		t.Fatalf("non-scheduler warning was not surfaced to console: %q", console.String())
+	}
+}
+
+func TestRuntimeLogMessageLevelHonorsExplicitSchedulerSeverity(t *testing.T) {
+	for _, test := range []struct {
+		message string
+		want    string
+	}{
+		{"ipgaze: scheduler.go:1: WARN scheduler task failed: temporary error", "WARN"},
+		{"ipgaze: scheduler.go:2: ERROR scheduler task failed: retries exhausted", "ERROR"},
+	} {
+		if got := runtimeLogMessageLevel(test.message); got != test.want {
+			t.Errorf("runtimeLogMessageLevel(%q) = %q, want %q", test.message, got, test.want)
+		}
 	}
 }
 
@@ -64,6 +85,26 @@ func TestMaintenanceUsageErrorOutputIncludesHintAndOnlyFirstUsageLine(t *testing
 	want := "Usage: ipgaze command\nAvailable: one, two\nRun ipgaze --help for usage."
 	if got != want {
 		t.Fatalf("maintenanceUsageErrorOutput() = %q, want %q", got, want)
+	}
+}
+
+func TestPersistUpdateBranchReturnsWriteFailureWithoutChangingConfig(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	if err := os.WriteFile(configPath, []byte("update:\n  branch: stable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfigFromFile(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFromFile(): %v", err)
+	}
+	if err := os.Chmod(configPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := persistUpdateBranch(filepath.Dir(configPath), cfg, "beta"); err == nil {
+		t.Fatal("persistUpdateBranch() succeeded for a read-only config")
+	}
+	if cfg.Update.Branch != "stable" {
+		t.Fatalf("in-memory branch = %q after failed write, want stable", cfg.Update.Branch)
 	}
 }
 
@@ -645,6 +686,9 @@ func TestApplyModeString(t *testing.T) {
 	if debug.Server.Mode != "debug" {
 		t.Errorf("debug alias mode = %q, want debug", debug.Server.Mode)
 	}
+	if appmode.GetCurrentAppMode() != appmode.AppModeDebug || !appmode.IsDebugEnabled() {
+		t.Fatalf("debug alias mode state = %q/%t, want debug/true", appmode.GetCurrentAppMode(), appmode.IsDebugEnabled())
+	}
 	if os.Getenv("DEBUG") != "true" {
 		t.Errorf("DEBUG = %q, want true for debug alias", os.Getenv("DEBUG"))
 	}
@@ -674,13 +718,15 @@ func TestApplyResolvedDebugModeUsesFinalModeAndPrecedence(t *testing.T) {
 		debugEnvSet   bool
 		want          string
 		wantSet       bool
+		wantDebug     bool
 	}{
-		{name: "debug mode defaults on", mode: "debug", want: "true", wantSet: true},
+		{name: "debug mode defaults on", mode: "debug", want: "true", wantSet: true, wantDebug: true},
 		{name: "production mode clears implied debug", mode: "production"},
 		{name: "explicit environment false", mode: "debug", debugEnvValue: "false", debugEnvSet: true, want: "false", wantSet: true},
-		{name: "explicit environment true", mode: "production", debugEnvValue: "yes", debugEnvSet: true, want: "yes", wantSet: true},
+		{name: "explicit environment true", mode: "production", debugEnvValue: "yes", debugEnvSet: true, want: "yes", wantSet: true, wantDebug: true},
+		{name: "invalid environment ignored", mode: "debug", debugEnvValue: "not-a-boolean", debugEnvSet: true, want: "not-a-boolean", wantSet: true, wantDebug: true},
 		{name: "flag false wins", mode: "debug", debugFlagSet: true, want: "false", wantSet: true},
-		{name: "flag true wins", mode: "production", debugFlagSet: true, debugFlag: true, want: "true", wantSet: true},
+		{name: "flag true wins", mode: "production", debugFlagSet: true, debugFlag: true, want: "true", wantSet: true, wantDebug: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -694,6 +740,9 @@ func TestApplyResolvedDebugModeUsesFinalModeAndPrecedence(t *testing.T) {
 			got, gotSet := os.LookupEnv("DEBUG")
 			if gotSet != test.wantSet || got != test.want {
 				t.Errorf("DEBUG = (%q, %t), want (%q, %t)", got, gotSet, test.want, test.wantSet)
+			}
+			if appmode.IsDebugEnabled() != test.wantDebug {
+				t.Errorf("mode.IsDebugEnabled() = %t, want %t", appmode.IsDebugEnabled(), test.wantDebug)
 			}
 		})
 	}
@@ -1375,6 +1424,24 @@ func TestScheduledTaskEmailCooldownResetsOnSuccess(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("send called %d times after reset, want 2", calls)
+	}
+}
+
+func TestDatasetUpdateEmailStartsAfterThirdConsecutiveFailure(t *testing.T) {
+	taskID := "geoip_update"
+	resetDatasetUpdateFailureCount(taskID)
+	t.Cleanup(func() { resetDatasetUpdateFailureCount(taskID) })
+	for failure := 1; failure <= 2; failure++ {
+		if recordDatasetUpdateFailure(taskID) {
+			t.Fatalf("failure %d was eligible for an email; want first two failures suppressed", failure)
+		}
+	}
+	if !recordDatasetUpdateFailure(taskID) {
+		t.Fatal("third consecutive failure was not eligible for an email")
+	}
+	resetDatasetUpdateFailureCount(taskID)
+	if recordDatasetUpdateFailure(taskID) {
+		t.Fatal("failure after a successful run reset was eligible before the third failure")
 	}
 }
 
@@ -2253,12 +2320,12 @@ func TestAddUpdateStatusToReportPreservesHealthFields(t *testing.T) {
 }
 
 func TestValidColorMode(t *testing.T) {
-	for _, value := range []string{"auto", "yes", "no", "on", "off", "true", "false", "enabled", "disabled", "never"} {
+	for _, value := range []string{"auto", "yes", "no", "on", "off", "true", "false", "enabled", "disabled", "never", "always"} {
 		if !ValidColorMode(value) {
 			t.Errorf("ValidColorMode(%q) = false", value)
 		}
 	}
-	for _, value := range []string{"always", "", "invalid"} {
+	for _, value := range []string{"", "invalid"} {
 		if ValidColorMode(value) {
 			t.Errorf("ValidColorMode(%q) = true", value)
 		}

@@ -730,11 +730,11 @@ func TestRunNow_TaskFails_InvokesOnFailure(t *testing.T) {
 }
 
 func TestTaskFailureSeverity(t *testing.T) {
-	if got := taskFailureSeverity("backup_daily"); got != "ERROR" {
-		t.Fatalf("backup failure severity = %q, want ERROR", got)
+	if got := taskFailureSeverity(false); got != "WARN" {
+		t.Fatalf("ordinary task failure severity = %q, want WARN", got)
 	}
-	if got := taskFailureSeverity("database_check"); got != "ERROR" {
-		t.Fatalf("database failure severity = %q, want ERROR per PART 17", got)
+	if got := taskFailureSeverity(true); got != "ERROR" {
+		t.Fatalf("failure severity after retries are exhausted = %q, want ERROR", got)
 	}
 }
 

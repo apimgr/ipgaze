@@ -324,6 +324,9 @@ func TestAdoptLegacySecurityReportsPreservesSQLiteForeignKeys(t *testing.T) {
 	if err := store.QueryRow(`SELECT report_id FROM report_notes`).Scan(&reportID); err != nil || reportID != "sec_fk" {
 		t.Fatalf("incoming reference = %q, %v; want sec_fk", reportID, err)
 	}
+	if _, err := store.Exec(`INSERT INTO report_notes(report_id) VALUES ('missing-report')`); err == nil {
+		t.Fatal("incoming foreign key was not enforced after adoption")
+	}
 }
 
 func TestAdoptLegacySecurityReportsRejectsAmbiguousSchema(t *testing.T) {
@@ -340,21 +343,33 @@ func TestAdoptLegacySecurityReportsRejectsAmbiguousSchema(t *testing.T) {
 	}
 }
 
-func TestAdoptionRejectsUnexpectedRemoteIncomingForeignKeys(t *testing.T) {
-	keys := []adoptionForeignKey{{table: "report_notes", column: "report_id"}}
-	for _, driver := range []string{"postgres", "mysql", "mssql"} {
-		t.Run(driver, func(t *testing.T) {
-			if err := rejectUnsupportedAdoptionForeignKeys(driver, keys); err == nil || !strings.Contains(err.Error(), "before mutation") {
-				t.Fatalf("rejectUnsupportedAdoptionForeignKeys(%s) = %v, want fail-closed refusal", driver, err)
+func TestAdoptionForeignKeyStatementPreservesRemoteConstraint(t *testing.T) {
+	for _, test := range []struct{ driver, table, parent, want string }{
+		{"postgres", "public.report_notes", "public.srv_security_reports", `ALTER TABLE "public"."report_notes" ADD CONSTRAINT "FK_report_notes_security_reports" FOREIGN KEY ("report_id") REFERENCES "public"."srv_security_reports"("tracking_id") ON UPDATE CASCADE ON DELETE SET NULL`},
+		{"mysql", "report_notes", "srv_security_reports", "ALTER TABLE `report_notes` ADD CONSTRAINT `FK_report_notes_security_reports` FOREIGN KEY (`report_id`) REFERENCES `srv_security_reports`(`tracking_id`) ON UPDATE CASCADE ON DELETE SET NULL"},
+		{"mssql", "dbo.report_notes", "dbo.srv_security_reports", `ALTER TABLE [dbo].[report_notes] ADD CONSTRAINT [FK_report_notes_security_reports] FOREIGN KEY ([report_id]) REFERENCES [dbo].[srv_security_reports]([tracking_id]) ON UPDATE CASCADE ON DELETE SET NULL`},
+	} {
+		t.Run(test.driver, func(t *testing.T) {
+			key := adoptionForeignKey{
+				table: test.table, column: "report_id", constraint: "FK_report_notes_security_reports",
+				onUpdate: "CASCADE", onDelete: "SET NULL",
+			}
+			got, err := adoptionForeignKeyStatement(test.driver, key, test.parent, key.constraint)
+			if err != nil {
+				t.Fatalf("adoptionForeignKeyStatement(%s): %v", test.driver, err)
+			}
+			if got != test.want {
+				t.Fatalf("adoptionForeignKeyStatement(%s) = %q, want %q", test.driver, got, test.want)
 			}
 		})
 	}
-	for _, driver := range []string{"sqlite", "libsql"} {
-		t.Run(driver+"_known_fk_path", func(t *testing.T) {
-			if err := rejectUnsupportedAdoptionForeignKeys(driver, keys); err != nil {
-				t.Fatalf("rejectUnsupportedAdoptionForeignKeys(%s) = %v, want SQLite-compatible FK checks", driver, err)
-			}
-		})
+}
+
+func TestTemporaryAdoptionForeignKeyNamesAreStableAndBounded(t *testing.T) {
+	key := adoptionForeignKey{table: "dbo.report_notes", constraint: "FK_report_notes_security_reports"}
+	first := temporaryAdoptionConstraintName(key)
+	if first != temporaryAdoptionConstraintName(key) || len(first) > 64 {
+		t.Fatalf("temporary adoption constraint name = %q; want stable name <= 64 characters", first)
 	}
 }
 
@@ -622,13 +637,13 @@ func TestEnsureSchemaMigratesPreviousReleaseShapeInFourPhases(t *testing.T) {
 		}
 	}
 	canonical := map[string][]string{
-		"rate_limits":       {"key", "count", "prev_count", "window_start", "updated_at"},
-		"scheduler_tasks":   {"id", "name", "enabled", "schedule", "last_run", "next_run", "last_status", "last_error", "run_count", "fail_count", "locked_by", "locked_at"},
-		"scheduler_history": {"id", "task_id", "started_at", "finished_at", "status", "error", "duration_ms"},
-		"api_tokens":        {"id", "owner_id", "kind", "name", "scope", "token_hash", "token_prefix", "token_last4", "token_enc", "created_at", "rotated_at", "expires_at", "last_used_at", "revoked_at", "revoked_reason", "public_id"},
-		"security_reports":  {"tracking_id", "id_window", "security_id", "severity", "component", "status", "body_enc", "body_alg", "contact_enc", "researcher_language", "credit_pref", "credit_name", "researcher_comment", "disclosure_date", "cve_requested", "cve_id", "token_hash", "token_last_used", "created_at", "updated_at", "closed_at"},
+		"rate_limits":               {"key", "count", "prev_count", "window_start", "updated_at"},
+		"scheduler_tasks":           {"id", "name", "enabled", "schedule", "last_run", "next_run", "last_status", "last_error", "run_count", "fail_count", "locked_by", "locked_at"},
+		"scheduler_history":         {"id", "task_id", "started_at", "finished_at", "status", "error", "duration_ms"},
+		"api_tokens":                {"id", "owner_id", "kind", "name", "scope", "token_hash", "token_prefix", "token_last4", "token_enc", "created_at", "rotated_at", "expires_at", "last_used_at", "revoked_at", "revoked_reason", "public_id"},
+		"security_reports":          {"tracking_id", "id_window", "security_id", "severity", "component", "status", "body_enc", "body_alg", "contact_enc", "researcher_language", "credit_pref", "credit_name", "researcher_comment", "disclosure_date", "cve_requested", "cve_id", "token_hash", "token_last_used", "created_at", "updated_at", "closed_at"},
 		"security_pgp_key_metadata": {"id", "fingerprint", "created_at", "expires_at", "last_rotated_at", "keyservers_published", "revoked"},
-		"app_secrets":       {"name", "value", "updated_at"},
+		"app_secrets":               {"name", "value", "updated_at"},
 	}
 	for table, want := range canonical {
 		rows, err := store.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)

@@ -29,6 +29,14 @@ import (
 
 const ownerTokenEncryptionInfo = "api_tokens"
 const ownerTokenViewCookieName = "ipgaze_token_view"
+const ownerDeletionTimeout = 5 * time.Minute
+
+func ownerDeletionContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, ownerDeletionTimeout)
+}
 
 var errPrimaryOwnerTokenRequired = errors.New("primary owner token required")
 var errInsufficientTokenScope = errors.New("insufficient token scope")
@@ -383,7 +391,7 @@ func (h *PagesHandler) ServerPreferencesTokenCreateHandler(w http.ResponseWriter
 	}
 	h.setOwnerTokenCookie(w, r, token)
 	if h.TokenAuditLogger != nil {
-		h.TokenAuditLogger("token.created", "issue", identity.OwnerID, identity.Prefix)
+		h.TokenAuditLogger(r, "token.created", "web", identity.OwnerID, identity.Prefix)
 	}
 	if err := h.setOwnerTokenViewCookie(w, r, "primary"); err != nil {
 		slog.Warn("owner token view could not be prepared", "error", err)
@@ -517,7 +525,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenCreateHandler(w http.Response
 		return
 	}
 	if h.TokenAuditLogger != nil {
-		h.TokenAuditLogger("token.created", "web", identity.OwnerID, ownerTokenPrefix(token))
+		h.TokenAuditLogger(r, "token.created", "web", identity.OwnerID, ownerTokenPrefix(token))
 	}
 	if h.setOwnerTokenViewCookie(w, r, publicID) != nil {
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
@@ -560,7 +568,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 					if err == nil {
 						h.invalidateOwnerTokenLookup(tokenHash)
 						if h.TokenAuditLogger != nil {
-							h.TokenAuditLogger("token.rotated", "web", identity.OwnerID, ownerTokenPrefix(token))
+							h.TokenAuditLogger(r, "token.rotated", "web", identity.OwnerID, ownerTokenPrefix(token))
 						}
 						if h.setOwnerTokenViewCookie(w, r, publicID) == nil {
 							http.Redirect(w, r, "/server/preferences/tokens?status=linked-rotated&token_id="+publicID+"#token-"+publicID, http.StatusSeeOther)
@@ -572,7 +580,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 		}
 	case "update":
 		if r.ParseForm() == nil {
-	newName := normalizeTextInput(r.FormValue("name"))
+			newName := normalizeTextInput(r.FormValue("name"))
 			expires, expiryErr := tokenExpiryForm(r)
 			var duplicate int
 			dupErr := h.DB.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ? AND kind = 'linked' AND name = ? AND `+h.DB.APITokenIDColumn()+` <> ?`, identity.OwnerID, newName, id).Scan(&duplicate)
@@ -590,7 +598,7 @@ func (h *PagesHandler) ServerPreferencesLinkedTokenActionHandler(w http.Response
 		if err == nil {
 			h.invalidateOwnerTokenLookup(tokenHash)
 			if h.TokenAuditLogger != nil {
-				h.TokenAuditLogger("token.revoked", "web", identity.OwnerID, prefix)
+				h.TokenAuditLogger(r, "token.revoked", "web", identity.OwnerID, prefix)
 			}
 			http.Redirect(w, r, "/server/preferences/tokens?status=revoked&token_id="+publicID+"#token-"+publicID, http.StatusSeeOther)
 			return
@@ -617,7 +625,7 @@ func (h *PagesHandler) ServerPreferencesTokenRevealHandler(w http.ResponseWriter
 		return
 	}
 	if h.TokenAuditLogger != nil {
-		h.TokenAuditLogger("token.revealed", "web", identity.OwnerID, identity.Prefix)
+		h.TokenAuditLogger(r, "token.revealed", "web", identity.OwnerID, identity.Prefix)
 	}
 	if h.setOwnerTokenViewCookie(w, r, "primary") != nil {
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
@@ -656,7 +664,7 @@ func (h *PagesHandler) ServerPreferencesTokenRotateHandler(w http.ResponseWriter
 	}
 	h.setOwnerTokenCookie(w, r, token)
 	if h.TokenAuditLogger != nil {
-		h.TokenAuditLogger("token.rotated", "web", identity.OwnerID, identity.Prefix)
+		h.TokenAuditLogger(r, "token.rotated", "web", identity.OwnerID, identity.Prefix)
 	}
 	if h.setOwnerTokenViewCookie(w, r, "primary") != nil {
 		http.Redirect(w, r, "/server/preferences/tokens?status=unavailable", http.StatusSeeOther)
@@ -697,7 +705,7 @@ func (h *PagesHandler) ServerPreferencesTokenRevokeHandler(w http.ResponseWriter
 		w.Header().Set("Clear-Site-Data", value)
 	}
 	if h.TokenOwnerRevokeLogger != nil {
-		h.TokenOwnerRevokeLogger("web", identity.OwnerID, identity.Prefix, tokens, resources)
+		h.TokenOwnerRevokeLogger(r, "web", identity.OwnerID, identity.Prefix, tokens, resources)
 	}
 	http.Redirect(w, r, "/server/preferences/tokens?status=revoked", http.StatusSeeOther)
 }
@@ -709,10 +717,10 @@ func (h *PagesHandler) renderOwnerTokensPageState(w http.ResponseWriter, r *http
 		RevealTokenID: revealTokenID, NewTokenID: newTokenID, ActionTokenID: actionTokenID,
 	}
 	if data.TokenAction == "" {
-	data.TokenAction = normalizeTextInput(r.URL.Query().Get("status"))
+		data.TokenAction = normalizeTextInput(r.URL.Query().Get("status"))
 	}
 	if data.ActionTokenID == "" {
-	data.ActionTokenID = normalizeTextInput(r.URL.Query().Get("token_id"))
+		data.ActionTokenID = normalizeTextInput(r.URL.Query().Get("token_id"))
 	}
 	if r.Method != http.MethodHead && newToken != "" {
 		if identity, err := h.validatePrimaryToken(r.Context(), newToken); err == nil {
@@ -767,11 +775,13 @@ func (h *PagesHandler) deleteOwner(ctx context.Context, ownerID string) (tokens,
 		return 0, 0, errors.New("owner database is unavailable")
 	}
 	var tokenHashes []string
-	err = h.DB.Write(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ?`, ownerID).Scan(&tokens); err != nil {
+	writeCtx, cancel := ownerDeletionContext(ctx)
+	defer cancel()
+	err = h.DB.WriteWithTimeout(writeCtx, ownerDeletionTimeout, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(writeCtx, `SELECT COUNT(*) FROM api_tokens WHERE owner_id = ?`, ownerID).Scan(&tokens); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT token_hash FROM api_tokens WHERE owner_id = ? AND revoked_at IS NULL`, ownerID)
+		rows, err := tx.QueryContext(writeCtx, `SELECT token_hash FROM api_tokens WHERE owner_id = ? AND revoked_at IS NULL`, ownerID)
 		if err != nil {
 			return err
 		}
@@ -788,7 +798,7 @@ func (h *PagesHandler) deleteOwner(ctx context.Context, ownerID string) (tokens,
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM owners WHERE id = ? AND id <> 'system'`, ownerID)
+		result, err := tx.ExecContext(writeCtx, `DELETE FROM owners WHERE id = ? AND id <> 'system'`, ownerID)
 		if err != nil {
 			return err
 		}
@@ -944,7 +954,7 @@ func (h *PagesHandler) issueOwnerTokenAPI(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.TokenAuditLogger != nil {
-		h.TokenAuditLogger("token.created", "issue", identity.OwnerID, identity.Prefix)
+		h.TokenAuditLogger(r, "token.created", "api", identity.OwnerID, identity.Prefix)
 	}
 	w.Header().Set("Location", "/api/"+h.apiVersion()+"/server/preferences/tokens")
 	SendAPIResponseCreated(w, map[string]string{"owner_token": token})
@@ -1111,7 +1121,7 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenActionHandler(w http.ResponseWrite
 			return
 		}
 		if h.TokenAuditLogger != nil {
-			h.TokenAuditLogger("token.revealed", "api", identity.OwnerID, identity.Prefix)
+			h.TokenAuditLogger(r, "token.revealed", "api", identity.OwnerID, identity.Prefix)
 		}
 		SendAPIResponseOK(w, map[string]string{"owner_token": token}, nil)
 		return
@@ -1123,7 +1133,7 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenActionHandler(w http.ResponseWrite
 			return
 		}
 		if h.TokenAuditLogger != nil {
-			h.TokenAuditLogger("token.rotated", "api", identity.OwnerID, identity.Prefix)
+			h.TokenAuditLogger(r, "token.rotated", "api", identity.OwnerID, identity.Prefix)
 		}
 		SendAPIResponseOK(w, map[string]string{"owner_token": token}, nil)
 		return
@@ -1168,7 +1178,7 @@ func (h *PagesHandler) APIV1ServerPrimaryTokenRevokeHandler(w http.ResponseWrite
 		return
 	}
 	if h.TokenOwnerRevokeLogger != nil {
-		h.TokenOwnerRevokeLogger("api", identity.OwnerID, identity.Prefix, tokens, resources)
+		h.TokenOwnerRevokeLogger(r, "api", identity.OwnerID, identity.Prefix, tokens, resources)
 	}
 	if value := h.clearSiteDataHeader(true); value != "" {
 		w.Header().Set("Clear-Site-Data", value)
@@ -1272,7 +1282,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenCreateHandler(w http.ResponseWriter
 		return
 	}
 	if h.TokenAuditLogger != nil {
-		h.TokenAuditLogger("token.created", "api", identity.OwnerID, ownerTokenPrefix(token))
+		h.TokenAuditLogger(r, "token.created", "api", identity.OwnerID, ownerTokenPrefix(token))
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	SendAPIResponseCreated(w, map[string]any{"id": publicID, "name": input.Name, "scope": input.Scope, "linked_token": token, "expires_at": timestampValue(expires)})
@@ -1297,7 +1307,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 		token, err = h.decryptOwnerToken(encrypted)
 		if err == nil {
 			if h.TokenAuditLogger != nil {
-				h.TokenAuditLogger("token.revealed", "api", identity.OwnerID, prefix)
+				h.TokenAuditLogger(r, "token.revealed", "api", identity.OwnerID, prefix)
 			}
 			SendAPIResponseOK(w, map[string]string{"linked_token": token}, nil)
 			return
@@ -1323,7 +1333,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 		}
 		if err == nil {
 			if h.TokenAuditLogger != nil {
-				h.TokenAuditLogger("token.rotated", "api", identity.OwnerID, ownerTokenPrefix(token))
+				h.TokenAuditLogger(r, "token.rotated", "api", identity.OwnerID, ownerTokenPrefix(token))
 			}
 			SendAPIResponseOK(w, map[string]string{"linked_token": token}, nil)
 			return
@@ -1354,7 +1364,7 @@ func (h *PagesHandler) APIV1ServerLinkedTokenActionHandler(w http.ResponseWriter
 		if err == nil {
 			h.invalidateOwnerTokenLookup(tokenHash)
 			if h.TokenAuditLogger != nil {
-				h.TokenAuditLogger("token.revoked", "api", identity.OwnerID, prefix)
+				h.TokenAuditLogger(r, "token.revoked", "api", identity.OwnerID, prefix)
 			}
 			SendAPIResponseOK(w, map[string]string{"id": publicID}, nil)
 			return

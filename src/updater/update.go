@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/tor"
 
@@ -132,15 +133,19 @@ func CheckForUpdate(ctx context.Context, currentVersion, branch string, buildEpo
 	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 
 	client := tor.NewHTTPClient(apiRequestTimeout)
-	resp, err := client.Do(req)
+	resp, err := httpretry.Do(ctx, client, req, 3, time.Second, true)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-		sourcehealth.MarkGone("updater_github_releases", githubReleasesAll, resp.StatusCode, "error")
+	if resp.StatusCode == http.StatusNotFound {
+		sourcehealth.Clear("updater_github_releases")
 		return nil, nil
+	}
+	if resp.StatusCode == http.StatusGone {
+		sourcehealth.MarkGone("updater_github_releases", githubReleasesAll, resp.StatusCode, "error")
+		return nil, fmt.Errorf("GitHub API error: %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API error: %d", resp.StatusCode)
@@ -171,14 +176,18 @@ func CheckForScheduledUpdate(ctx context.Context, currentVersion, branch string,
 	}
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	resp, err := tor.NewHTTPClient(apiRequestTimeout).Do(req)
+	resp, err := httpretry.Do(ctx, tor.NewHTTPClient(apiRequestTimeout), req, 3, time.Second, true)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-		sourcehealth.MarkGone("updater_github_releases", githubReleasesAll, resp.StatusCode, "error")
+	if resp.StatusCode == http.StatusNotFound {
+		sourcehealth.Clear("updater_github_releases")
 		return nil, nil
+	}
+	if resp.StatusCode == http.StatusGone {
+		sourcehealth.MarkGone("updater_github_releases", githubReleasesAll, resp.StatusCode, "error")
+		return nil, fmt.Errorf("GitHub API error: %d", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API error: %d", resp.StatusCode)
@@ -371,11 +380,6 @@ func currentReleasePublishedAt(currentVersion string, releases []Release) (time.
 			return releasePublishedAt(release)
 		}
 	}
-	if releaseVersionKind(currentVersion) == "beta-timestamp" {
-		stamp := strings.TrimSuffix(want, "-beta")
-		published, err := time.Parse("20060102150405", stamp)
-		return published.UTC(), err == nil
-	}
 	return time.Time{}, false
 }
 
@@ -476,7 +480,7 @@ func doUpdate(ctx context.Context, release *Release, dataDir, currentVersion str
 		return errors.Join(fmt.Errorf("create update download request: %w", err), closeFileWithContext(tmpFile, "close update download file"))
 	}
 	dlReq.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	dlResp, err := client.Do(dlReq)
+	dlResp, err := httpretry.Do(ctx, client, dlReq, 3, time.Second, true)
 	if err != nil {
 		return errors.Join(fmt.Errorf("download update binary: %w", err), closeFileWithContext(tmpFile, "close update download file"))
 	}
@@ -600,7 +604,7 @@ func StageUpdate(ctx context.Context, release *Release, dataDir string, cacheDir
 		return "", err
 	}
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	response, err := client.Do(request)
+	response, err := httpretry.Do(ctx, client, request, 3, time.Second, true)
 	if err != nil {
 		return "", fmt.Errorf("download failed: %w", err)
 	}
@@ -1616,7 +1620,7 @@ func copyTrustedStagedBinary(dataDir, version, currentVersion string, currentBui
 	request.Header.Set("Accept", "application/vnd.github.v3+json")
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	client := tor.NewHTTPClient(apiRequestTimeout)
-	response, err := client.Do(request)
+	response, err := httpretry.Do(ctx, client, request, 3, time.Second, true)
 	if err != nil {
 		return "", errors.New("cannot verify staged update against published release")
 	}
@@ -1823,7 +1827,7 @@ func fetchExpectedChecksum(ctx context.Context, client *http.Client, release *Re
 		return "", err
 	}
 	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	resp, err := client.Do(req)
+	resp, err := httpretry.Do(ctx, client, req, 3, time.Second, true)
 	if err != nil {
 		return "", fmt.Errorf("checksum fetch failed: %w", err)
 	}

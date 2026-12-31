@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
@@ -678,7 +679,7 @@ func (m *blocklistManager) downloadContext(ctx context.Context, client *http.Cli
 	}
 	request = request.WithContext(ctx)
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	resp, err := client.Do(request)
+	resp, err := httpretry.Do(ctx, client, request, 3, time.Second, true)
 	if err != nil {
 		return err
 	}

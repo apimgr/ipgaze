@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/apimgr/ipgaze/src/client/api"
 )
 
 // resultModel returns a model in the result state with a full row set so
@@ -59,6 +61,188 @@ func TestKeyMap_QuestionMarkTogglesHelp(t *testing.T) {
 	m = press(t, m, runeKey('?'))
 	if m.state != stateResult {
 		t.Errorf("after second '?': state = %v, want stateResult", m.state)
+	}
+}
+
+func TestTUIViewInventoryIncludesLookupAndPortCheckInHelpOrder(t *testing.T) {
+	got := ViewInventory()
+	want := []string{"lookup", "port-check"}
+	if len(got) != len(want) {
+		t.Fatalf("view inventory = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Errorf("view inventory[%d] = %q, want %q", index, got[index], want[index])
+		}
+	}
+}
+
+func TestTUIAPIErrorStatusUsesOnlyAPIMessage(t *testing.T) {
+	apiErr := &api.APIError{
+		StatusCode: 422,
+		Body:       `{"message":"Port is outside the allowed range","error":"VALIDATION_FAILED"}`,
+	}
+	lookup := newModel()
+	lookup.state = stateLoading
+	updated, _ := lookup.Update(IPErrorMsg{Err: apiErr})
+	lookup = updated.(Model)
+	if lookup.errMsg != "Port is outside the allowed range" {
+		t.Fatalf("lookup status = %q, want the API message", lookup.errMsg)
+	}
+
+	port := newModel()
+	port.state = statePortLoading
+	updated, _ = port.Update(PortCheckErrorMsg{Err: apiErr})
+	port = updated.(Model)
+	if port.portError != "Port is outside the allowed range" {
+		t.Fatalf("port status = %q, want the API message", port.portError)
+	}
+}
+
+func TestKeyMap_ExplicitIPLookupValidatesAndRendersResult(t *testing.T) {
+	for _, address := range []string{"198.51.100.19", "2001:db8::19"} {
+		m := resultModel()
+		m = press(t, m, runeKey('a'))
+		if m.state != stateLookupInput {
+			t.Fatalf("address %q: state = %v, want stateLookupInput", address, m.state)
+		}
+		for _, r := range address {
+			m = press(t, m, runeKey(r))
+		}
+		called := ""
+		m.SetLookupCommand(func(ip string) tea.Cmd {
+			called = ip
+			return func() tea.Msg {
+				return IPResultMsg{Data: &IPData{IP: ip, Country: "Example"}}
+			}
+		})
+		var next tea.Model = m
+		var command tea.Cmd
+		var updated tea.Model
+		updated, command = next.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+		if command == nil {
+			t.Fatalf("address %q: valid submission returned no request command", address)
+		}
+		if called != address {
+			t.Fatalf("request address = %q, want %q", called, address)
+		}
+		loading, ok := updated.(Model)
+		if !ok || loading.state != stateLookupLoading {
+			t.Fatalf("address %q: submission model = %#v, want stateLookupLoading", address, updated)
+		}
+		completed, _ := loading.Update(command())
+		result, ok := completed.(Model)
+		if !ok || result.state != stateResult || result.data == nil || result.data.IP != address {
+			t.Fatalf("address %q: completed model = %#v, want displayed lookup result", address, completed)
+		}
+		if !strings.Contains(result.View().Content, address) {
+			t.Errorf("address %q: result view missing requested address: %q", address, result.View().Content)
+		}
+	}
+}
+
+func TestKeyMap_ExplicitIPLookupRejectsInvalidAddressWithoutRequest(t *testing.T) {
+	m := press(t, resultModel(), runeKey('a'), runeKey('n'), runeKey('o'), runeKey('t'), runeKey('a'), runeKey('n'), runeKey('i'), runeKey('p'))
+	called := false
+	m.SetLookupCommand(func(string) tea.Cmd {
+		called = true
+		return func() tea.Msg { return IPResultMsg{Data: &IPData{IP: "203.0.113.2"}} }
+	})
+	updated, command := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	got, ok := updated.(Model)
+	if !ok {
+		t.Fatalf("Update returned %T, want tui.Model", updated)
+	}
+	if got.state != stateLookupInput || command != nil || called {
+		t.Fatalf("invalid address submitted request: state=%v command=%v called=%v", got.state, command != nil, called)
+	}
+	if got.lookupError == "" || !strings.Contains(got.View().Content, got.lookupError) {
+		t.Fatalf("invalid address has no visible validation error: %q", got.View().Content)
+	}
+}
+
+func TestHelpListsExplicitIPLookupBinding(t *testing.T) {
+	m := press(t, resultModel(), runeKey('?'))
+	if got := m.View().Content; !strings.Contains(got, "a") || !strings.Contains(got, "Look up an IP address") {
+		t.Fatalf("help view missing explicit lookup binding: %q", got)
+	}
+}
+
+func TestKeyMap_PortCheckMenuValidatesAndRunsRequest(t *testing.T) {
+	m := press(t, newModel(), tea.KeyPressMsg(tea.Key{Code: tea.KeyDown}), tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if m.state != statePortInput {
+		t.Fatalf("selected port check state = %v, want statePortInput", m.state)
+	}
+	m = press(t, m, runeKey('6'), runeKey('5'), runeKey('5'), runeKey('3'), runeKey('6'), tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if m.state != statePortInput || !strings.Contains(m.portError, "1 to 65535") {
+		t.Fatalf("invalid port state/error = %v/%q", m.state, m.portError)
+	}
+
+	m = press(t, m, tea.KeyPressMsg(tea.Key{Code: tea.KeyBackspace}), runeKey('5'))
+	var requested uint64
+	m.SetPortCheckCommand(func(port uint64) tea.Cmd {
+		requested = port
+		return func() tea.Msg {
+			return PortCheckResultMsg{Data: &PortCheckData{IP: "203.0.113.4", Port: port, Reachable: true}}
+		}
+	})
+	var next tea.Model = m
+	var command tea.Cmd
+	next, command = next.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	if command == nil {
+		t.Fatal("valid port submission returned no server command")
+	}
+	if requested != 65535 {
+		t.Errorf("requested port = %d, want 65535", requested)
+	}
+	loading, ok := next.(Model)
+	if !ok || loading.state != statePortLoading {
+		t.Fatalf("submission model = %#v, want statePortLoading", next)
+	}
+	updated, _ := loading.Update(command())
+	result, ok := updated.(Model)
+	if !ok || result.state != statePortResult || result.portResult == nil || !result.portResult.Reachable {
+		t.Fatalf("request result model = %#v, want reachable statePortResult", updated)
+	}
+	if !strings.Contains(result.View().Content, "203.0.113.4") {
+		t.Errorf("port result view missing returned IP: %q", result.View().Content)
+	}
+}
+
+func TestIPLookupCompletionDoesNotInterruptPortCheckInput(t *testing.T) {
+	m := newModel()
+	m.state = statePortInput
+	updated, _ := m.Update(IPResultMsg{Data: &IPData{IP: "203.0.113.4"}})
+	got, ok := updated.(Model)
+	if !ok {
+		t.Fatalf("Update returned %T, want tui.Model", updated)
+	}
+	if got.state != statePortInput {
+		t.Errorf("late IP lookup changed port input state to %v", got.state)
+	}
+}
+
+func TestHelpKeepsCompletedLoadingViewAsReturnTarget(t *testing.T) {
+	m := press(t, newModel(), runeKey('?'))
+	if m.state != stateHelp {
+		t.Fatalf("help state = %v, want stateHelp", m.state)
+	}
+	updated, _ := m.Update(IPResultMsg{Data: &IPData{IP: "203.0.113.4"}})
+	m = updated.(Model)
+	if m.state != stateHelp || m.previousState != stateMenu {
+		t.Fatalf("menu completion changed help state/return target: %v/%v", m.state, m.previousState)
+	}
+
+	m.state = statePortLoading
+	m = press(t, m, runeKey('?'))
+	updated, _ = m.Update(PortCheckResultMsg{Data: &PortCheckData{IP: "203.0.113.4", Port: 443, Reachable: true}})
+	m = updated.(Model)
+	if m.state != stateHelp || m.previousState != statePortResult {
+		t.Fatalf("port completion changed help state/return target: %v/%v", m.state, m.previousState)
+	}
+	m = press(t, m, tea.KeyPressMsg(tea.Key{Code: tea.KeyEsc}))
+	if m.state != statePortResult {
+		t.Fatalf("after closing help, state = %v, want statePortResult", m.state)
 	}
 }
 

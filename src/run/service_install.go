@@ -7,7 +7,19 @@ import (
 	"runtime"
 
 	"github.com/apimgr/ipgaze/src/paths"
+	"github.com/apimgr/ipgaze/src/svcmgr"
 )
+
+func hasUserServiceInstallPath(goos string, serviceType svcmgr.ServiceType) bool {
+	switch goos {
+	case "linux":
+		return serviceType == svcmgr.ServiceSystemd
+	case "darwin":
+		return serviceType == svcmgr.ServiceLaunchd
+	default:
+		return false
+	}
+}
 
 func prepareSystemServiceInstall(dirs paths.Directories) error {
 	return prepareSystemServiceInstallWith(

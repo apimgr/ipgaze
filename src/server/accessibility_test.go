@@ -1706,7 +1706,7 @@ func TestAccessibility(t *testing.T) {
 		if got := strings.Count(body, `method="POST"`); got != 1 {
 			t.Errorf("preferences page POST forms = %d, want 1", got)
 		}
-		for _, required := range []string{`name="consent_form"`, `name="consent_preferences"`, `name="consent_analytics"`, `name="action" value="reset"`, `preferences-reset-dialog`, `more-preferences`, `/server/preferences/sync`} {
+		for _, required := range []string{`name="consent_form"`, `name="consent_preferences"`, `name="consent_analytics"`, `name="action" value="reset"`, `preferences-reset-popover`, `popovertargetaction="hide"`, `more-preferences`, `/server/preferences/sync`} {
 			if !strings.Contains(body, required) {
 				t.Errorf("preferences page missing %q", required)
 			}

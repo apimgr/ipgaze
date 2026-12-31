@@ -4,13 +4,17 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/db"
+	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
 
@@ -85,6 +89,58 @@ func TestAbuseMiddlewarePermanentBlockSupportsIPv4AndIPv6(t *testing.T) {
 	}
 }
 
+func TestIPBlockReleaseAuditEvents(t *testing.T) {
+	conn := newAbuseTestDB(t)
+	logDir := t.TempDir()
+	manager, err := applog.NewManager(logDir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	now := time.Now().UTC()
+	if _, err := conn.Exec(`INSERT INTO ip_blocks (ip, reason, blocked_at, expires_at, offense_count, auto_blocked) VALUES (?, ?, ?, ?, ?, ?)`, "192.0.2.10", "request flood", now.Add(-2*time.Hour).Unix(), now.Add(-time.Hour).Unix(), 1, true); err != nil {
+		t.Fatalf("insert expired block: %v", err)
+	}
+	if err := CleanupExpiredIPBlocks(context.Background(), conn, manager, now); err != nil {
+		t.Fatalf("CleanupExpiredIPBlocks: %v", err)
+	}
+
+	if err := persistTemporaryIPBlock(context.Background(), conn, "192.0.2.11", now.Add(time.Hour), 1); err != nil {
+		t.Fatalf("insert active block: %v", err)
+	}
+	allowlist := NewAllowlistLookup([]AllowlistEntry{{CIDR: "192.0.2.11/32", Description: "trusted operator"}})
+	handler := AbuseMiddleware(conn, AbusePolicy{}, nil, allowlist, manager, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "192.0.2.11:1234"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	manager.Close()
+
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("allowlisted request status = %d, want %d", response.Code, http.StatusNoContent)
+	}
+	data, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatalf("read audit.log: %v", err)
+	}
+	for _, expected := range []string{
+		`"event":"security.ip_unblocked"`,
+		`"source":"scheduler"`,
+		`"source":"config_file"`,
+		`"ip":"192.0.2.10"`,
+		`"ip":"192.0.2.11"`,
+		`"reason":"expired"`,
+		`"reason":"allowlisted"`,
+		`"actor":{"type":"system"}`,
+	} {
+		if !strings.Contains(string(data), expected) {
+			t.Errorf("audit log missing %q: %s", expected, data)
+		}
+	}
+}
+
 func TestConfiguredPolicyBlockNotifiesOncePerIP(t *testing.T) {
 	srv := &Server{}
 	alerts := 0
@@ -121,7 +177,7 @@ func TestConfiguredIPBlockDedupIsConcurrencySafe(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			srv.notifyConfiguredIPBlocked("198.51.100.12", "configured_policy", "permanent")
+			srv.notifyConfiguredIPBlocked(nil, "198.51.100.12", "configured_policy", "permanent")
 		}()
 	}
 	wg.Wait()
@@ -134,11 +190,11 @@ func TestConfiguredIPBlockDedupExpiresAndIsBounded(t *testing.T) {
 	srv := &Server{}
 	alerts := 0
 	srv.SetIPBlockedAlertHandler(func(string) { alerts++ })
-	srv.notifyConfiguredIPBlocked("198.51.100.12", "configured_policy", "permanent")
+	srv.notifyConfiguredIPBlocked(nil, "198.51.100.12", "configured_policy", "permanent")
 	srv.ipBlockedAlertMu.Lock()
 	srv.ipBlockedAlerts["198.51.100.12"] = time.Now().Add(-ipBlockedAlertTTL)
 	srv.ipBlockedAlertMu.Unlock()
-	srv.notifyConfiguredIPBlocked("198.51.100.12", "configured_policy", "permanent")
+	srv.notifyConfiguredIPBlocked(nil, "198.51.100.12", "configured_policy", "permanent")
 	if alerts != 2 {
 		t.Fatalf("expired configured IP block alerts = %d, want one new alert after TTL", alerts)
 	}
@@ -151,7 +207,7 @@ func TestConfiguredIPBlockDedupExpiresAndIsBounded(t *testing.T) {
 	for i := range ipBlockedAlertCapacity {
 		full.ipBlockedAlerts[strconv.Itoa(i)] = now
 	}
-	full.notifyConfiguredIPBlocked("203.0.113.12", "configured_policy", "permanent")
+	full.notifyConfiguredIPBlocked(nil, "203.0.113.12", "configured_policy", "permanent")
 	if alerts != 2 || len(full.ipBlockedAlerts) != ipBlockedAlertCapacity {
 		t.Fatalf("full dedup cache dispatched or grew: alerts=%d size=%d", alerts, len(full.ipBlockedAlerts))
 	}

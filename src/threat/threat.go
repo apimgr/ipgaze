@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
@@ -191,7 +192,7 @@ func downloadContext(ctx context.Context, client *http.Client, id, url, dest str
 		return err
 	}
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	resp, err := client.Do(request)
+	resp, err := httpretry.Do(ctx, client, request, 3, time.Second, true)
 	if err != nil {
 		return err
 	}

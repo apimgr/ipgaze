@@ -1,11 +1,32 @@
 package banner
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
 	common "github.com/apimgr/ipgaze/src/common/banner"
 )
+
+type startupBannerWriter struct {
+	err error
+	n   int
+}
+
+func (writer startupBannerWriter) Write(data []byte) (int, error) {
+	return writer.n, writer.err
+}
+
+func TestWriteStartupConsoleReturnsOutputErrors(t *testing.T) {
+	wantErr := errors.New("console unavailable")
+	if err := writeStartupConsole(startupBannerWriter{err: wantErr}, "startup\n"); !errors.Is(err, wantErr) {
+		t.Fatalf("writeStartupConsole() error = %v, want %v", err, wantErr)
+	}
+	if err := writeStartupConsole(startupBannerWriter{n: 2}, "startup\n"); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("writeStartupConsole() short-write error = %v, want %v", err, io.ErrShortWrite)
+	}
+}
 
 func TestServerBannerUsesRequiredLineOrderAndOneGroup(t *testing.T) {
 	banner := serverBanner(ServerBannerInfo{

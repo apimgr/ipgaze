@@ -619,12 +619,16 @@ func (s *Server) auditMCPToolCall(origin *http.Request, req *mcp.CallToolRequest
 	if status >= http.StatusBadRequest {
 		result, severity = "failure", "warn"
 	}
-	s.logManager.WriteAudit(applog.AuditEvent{
+	userAgent := ""
+	if origin != nil {
+		userAgent = origin.UserAgent()
+	}
+	s.logManager.WriteRequestAudit(applog.AuditEvent{
 		Event:    "api.request",
 		Source:   "mcp",
 		Category: "api",
 		Severity: severity,
-		Actor:    applog.AuditActor{IP: ip},
+		Actor:    applog.AuditActor{Type: "anonymous", IP: ip},
 		Details: map[string]any{
 			"tool":   tool,
 			"method": method,
@@ -632,7 +636,7 @@ func (s *Server) auditMCPToolCall(origin *http.Request, req *mcp.CallToolRequest
 			"status": status,
 		},
 		Result: result,
-	})
+	}, userAgent)
 }
 
 type responseRecorder struct {

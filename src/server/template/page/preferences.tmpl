@@ -86,17 +86,17 @@
   <div class="form-actions">
     <button type="submit" class="btn btn-primary" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.save"}}</button>
     <a class="btn btn-secondary" href="{{.CancelURL}}">{{t .Lang "common.cancel"}}</a>
-    <button type="button" class="btn btn-danger" data-confirm-dialog="preferences-reset-dialog">{{t .Lang "preferences.reset"}}</button>
+    <button type="button" class="btn btn-danger" popovertarget="preferences-reset-popover">{{t .Lang "preferences.reset"}}</button>
   </div>
   </form>
-  <dialog id="preferences-reset-dialog" class="modal" aria-labelledby="preferences-reset-title">
+  <section id="preferences-reset-popover" popover aria-labelledby="preferences-reset-title">
     <h2 id="preferences-reset-title">{{t .Lang "preferences.reset_title"}}</h2>
     <p>{{t .Lang "preferences.reset_warning"}}</p>
     <div class="modal-actions">
-      <form method="dialog"><button type="submit" class="btn btn-secondary">{{t .Lang "common.cancel"}}</button></form>
+      <button type="button" class="btn btn-secondary" popovertarget="preferences-reset-popover" popovertargetaction="hide">{{t .Lang "common.cancel"}}</button>
       <button type="submit" form="preferences-form" class="btn btn-danger" name="action" value="reset" data-loading-text="{{t .Lang "common.loading"}}">{{t .Lang "preferences.erase_everything"}}</button>
     </div>
-  </dialog>
+  </section>
 <section class="section-card" aria-labelledby="more-preferences">
   <h2 id="more-preferences">{{t .Lang "preferences.more_heading"}}</h2>
   <ul class="hub-list">

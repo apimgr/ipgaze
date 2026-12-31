@@ -9,6 +9,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/apimgr/ipgaze/src/config"
 	dbstore "github.com/apimgr/ipgaze/src/db"
+	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
 
@@ -579,6 +582,49 @@ func TestRateLimitMiddlewareBlocks(t *testing.T) {
 	}
 	if rec2.Header().Get("Retry-After") == "" {
 		t.Error("expected Retry-After header on rate-limited response")
+	}
+}
+
+func TestRateLimitMiddlewareWritesAuditEvent(t *testing.T) {
+	logDir := t.TempDir()
+	logger, err := applog.NewManager(logDir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	cfg := RateLimitConfig{Read: RateLimitBucket{Limit: 1, Window: time.Hour, Burst: 1}}
+	rl := NewRateLimiter(cfg, netutil.NewTrustResolver(config.TrustedProxiesConfig{}, ""))
+	rl.SetIdentitySecret(bytes.Repeat([]byte{0x41}, 32))
+	rl.logManager = logger
+	defer rl.Stop()
+	handler := RateLimitMiddleware(rl)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for index := 0; index < 2; index++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/ip?token=never-log", nil)
+		req.RemoteAddr = "192.0.2.99:9999"
+		req.Header.Set("User-Agent", "rate-limit-test-agent")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+	}
+	logger.Close()
+	content, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatalf("read audit.log: %v", err)
+	}
+	for _, expected := range []string{
+		`"event":"security.rate_limit_exceeded"`,
+		`"source":"api"`,
+		`"ip":"192.0.2.99"`,
+		`"user_agent":"rate-limit-test-agent"`,
+		`"endpoint":"/api/v1/ip"`,
+		`"limit":1`,
+	} {
+		if !strings.Contains(string(content), expected) {
+			t.Errorf("audit log missing %q: %s", expected, content)
+		}
+	}
+	if strings.Contains(string(content), "never-log") {
+		t.Errorf("audit log retained sensitive query data: %s", content)
 	}
 }
 

@@ -187,6 +187,38 @@ docker:
 		--build-arg COMMIT_ID="$(COMMIT_ID)" \
 		--build-arg BUILD_EPOCH="$(BUILD_EPOCH)" \
 		--build-arg OFFICIAL_SITE="$(OFFICIAL_SITE)" \
+		--label "maintainer=apimgr <apimgr@casjay.pro>" \
+		--label "org.opencontainers.image.vendor=$(PROJECT_ORG)" \
+		--label "org.opencontainers.image.authors=$(PROJECT_ORG)" \
+		--label "org.opencontainers.image.title=$(PROJECT_NAME)" \
+		--label "org.opencontainers.image.base.name=$(PROJECT_NAME)" \
+		--label "org.opencontainers.image.description=$(PROJECT_NAME) - self-hosted IP lookup service with GeoIP information" \
+		--label "org.opencontainers.image.licenses=GPL-3.0-or-later" \
+		--label "org.opencontainers.image.created=$(BUILD_DATE)" \
+		--label "org.opencontainers.image.version=$(VERSION)" \
+		--label "org.opencontainers.image.schema-version=$(VERSION)" \
+		--label "org.opencontainers.image.revision=$(COMMIT_ID)" \
+		--label "org.opencontainers.image.url=https://github.com/apimgr/ipgaze" \
+		--label "org.opencontainers.image.source=https://github.com/apimgr/ipgaze" \
+		--label "org.opencontainers.image.documentation=https://github.com/apimgr/ipgaze/tree/main/docs" \
+		--label "org.opencontainers.image.vcs-type=Git" \
+		--label "com.github.containers.toolbox=false" \
+		--annotation "manifest:maintainer=apimgr <apimgr@casjay.pro>" \
+		--annotation "manifest:org.opencontainers.image.vendor=$(PROJECT_ORG)" \
+		--annotation "manifest:org.opencontainers.image.authors=$(PROJECT_ORG)" \
+		--annotation "manifest:org.opencontainers.image.title=$(PROJECT_NAME)" \
+		--annotation "manifest:org.opencontainers.image.base.name=$(PROJECT_NAME)" \
+		--annotation "manifest:org.opencontainers.image.description=$(PROJECT_NAME) - self-hosted IP lookup service with GeoIP information" \
+		--annotation "manifest:org.opencontainers.image.licenses=GPL-3.0-or-later" \
+		--annotation "manifest:org.opencontainers.image.created=$(BUILD_DATE)" \
+		--annotation "manifest:org.opencontainers.image.version=$(VERSION)" \
+		--annotation "manifest:org.opencontainers.image.schema-version=$(VERSION)" \
+		--annotation "manifest:org.opencontainers.image.revision=$(COMMIT_ID)" \
+		--annotation "manifest:org.opencontainers.image.url=https://github.com/apimgr/ipgaze" \
+		--annotation "manifest:org.opencontainers.image.source=https://github.com/apimgr/ipgaze" \
+		--annotation "manifest:org.opencontainers.image.documentation=https://github.com/apimgr/ipgaze/tree/main/docs" \
+		--annotation "manifest:org.opencontainers.image.vcs-type=Git" \
+		--annotation "manifest:com.github.containers.toolbox=false" \
 		-t $(REGISTRY):$(VERSION) \
 		-t $(REGISTRY):latest \
 		.

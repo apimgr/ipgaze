@@ -2,11 +2,13 @@ package svcmgr
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +24,12 @@ const (
 	appName = "ipgaze"
 	orgName = "apimgr"
 )
+
+// ErrServiceNotInstalled reports that no service definition is installed.
+var ErrServiceNotInstalled = errors.New("no service is installed")
+
+// ErrServiceReloadOutput reports that a reload notice could not be written.
+var ErrServiceReloadOutput = errors.New("write service reload notice")
 
 func windowsServiceBinaryPath(path string) string { return `"` + path + `"` }
 
@@ -86,79 +94,88 @@ func StartCommand() string {
 	}
 }
 
-// DetectServiceManager detects init systems before classifying system containers as application containers.
-func DetectServiceManager() ServiceType {
-	ppid := os.Getppid()
-	if runtime.GOOS == "linux" {
-		if os.Getenv("INVOCATION_ID") != "" {
-			return ServiceSystemd
-		}
-		if os.Getenv("RC_SVCNAME") != "" {
-			return ServiceOpenRC
-		}
-		// Incus and similar system containers run systemd as PID 1, but an
-		// `exec` command is a child of the init process rather than PID 1.
-		// The runtime directory confirms that systemd is the active manager.
-		if isStatOK("/run/systemd/system") {
-			return ServiceSystemd
-		}
-		if isStatOK("/run/openrc") {
-			return ServiceOpenRC
-		}
-		// Explicit runit and s6 supervision evidence wins over generic
-		// container markers, matching the host/container precedence contract.
-		if os.Getenv("SVDIR") != "" {
-			return ServiceRunit
-		}
-		if os.Getenv("S6_LOGGING") != "" {
-			return ServiceS6
-		}
-	}
+type linuxServiceSignals struct {
+	invocationID    string
+	rcServiceName   string
+	runitServiceDir string
+	s6Logging       string
+	pid1Comm        string
+	systemdRuntime  bool
+	openrcRuntime   bool
+	openrcRun       bool
+	runitDirectory  bool
+	svAvailable     bool
+	s6SvcAvailable  bool
+	s6Supervisor    bool
+	initDirectory   bool
+	updateRC        bool
+	chkconfig       bool
+	rcSubr          bool
+	container       bool
+}
 
-	if paths.IsRunningInContainer() {
+func detectLinuxServiceManager(signals linuxServiceSignals) ServiceType {
+	if signals.invocationID != "" || signals.systemdRuntime {
+		return ServiceSystemd
+	}
+	if signals.rcServiceName != "" || (signals.openrcRuntime && (signals.pid1Comm == "openrc-init" || signals.pid1Comm == "init")) {
+		return ServiceOpenRC
+	}
+	if signals.runitServiceDir != "" {
+		return ServiceRunit
+	}
+	if signals.s6Logging != "" && signals.s6SvcAvailable && signals.s6Supervisor {
+		return ServiceS6
+	}
+	if signals.container {
 		return ServiceContainer
 	}
+	if signals.openrcRun && signals.openrcRuntime {
+		return ServiceOpenRC
+	}
+	if signals.runitDirectory || signals.svAvailable {
+		return ServiceRunit
+	}
+	if signals.s6SvcAvailable && signals.s6Supervisor {
+		return ServiceS6
+	}
+	if signals.initDirectory && (signals.updateRC || signals.chkconfig) {
+		return ServiceSysVinit
+	}
+	if signals.rcSubr {
+		return ServiceBSDRC
+	}
+	return ServiceUnknown
+}
 
+// DetectServiceManager detects the active init before classifying system containers as application containers.
+func DetectServiceManager() ServiceType {
+	ppid := os.Getppid()
 	switch runtime.GOOS {
 	case "linux":
-		// systemd: PPID=1 with /run/systemd/system, or INVOCATION_ID env var
-		if (ppid == 1 && isStatOK("/run/systemd/system")) || os.Getenv("INVOCATION_ID") != "" {
-			return ServiceSystemd
+		pid1Comm := processComm(1)
+		signals := linuxServiceSignals{
+			invocationID:    os.Getenv("INVOCATION_ID"),
+			rcServiceName:   os.Getenv("RC_SVCNAME"),
+			runitServiceDir: os.Getenv("SVDIR"),
+			s6Logging:       os.Getenv("S6_LOGGING"),
+			pid1Comm:        pid1Comm,
+			systemdRuntime:  isStatOK("/run/systemd/system"),
+			openrcRuntime:   isStatOK("/run/openrc"),
+			openrcRun:       isStatOK("/sbin/openrc-run"),
+			runitDirectory:  isStatOK("/etc/runit"),
+			initDirectory:   isStatOK("/etc/init.d"),
+			updateRC:        commandAvailable("update-rc.d"),
+			chkconfig:       commandAvailable("chkconfig"),
+			rcSubr:          isStatOK("/etc/rc.subr"),
+			container:       paths.IsRunningInContainer(),
 		}
-		// Fallback systemd: /etc/systemd directory present
-		if _, err := os.Stat("/etc/systemd"); err == nil {
-			return ServiceSystemd
-		}
-		// runit: check for run directory
-		if _, err := os.Stat("/run/runit"); err == nil {
-			return ServiceRunit
-		}
-		// OpenRC: check for its init binary
-		if _, err := os.Stat("/sbin/openrc-run"); err == nil {
-			return ServiceOpenRC
-		}
-		// SysVinit: PPID=1 + /etc/init.d without systemd
-		if ppid == 1 {
-			if _, err := os.Stat("/etc/init.d"); err == nil {
-				if _, err2 := os.Stat("/run/systemd/system"); os.IsNotExist(err2) {
-					return ServiceSysVinit
-				}
-			}
-			// Fallback SysV via update-rc.d or chkconfig
-			if _, err := os.Stat("/etc/init.d"); err == nil {
-				if _, err2 := exec.LookPath("update-rc.d"); err2 == nil {
-					return ServiceSysVinit
-				}
-				if _, err2 := exec.LookPath("chkconfig"); err2 == nil {
-					return ServiceSysVinit
-				}
-			}
-		}
-		// rc.d (BSD file sometimes present on Linux-based BSD-like systems)
-		if _, err := os.Stat("/etc/rc.subr"); err == nil {
-			return ServiceBSDRC
-		}
-		return ServiceUnknown
+		_, err := exec.LookPath("sv")
+		signals.svAvailable = err == nil
+		_, err = exec.LookPath("s6-svc")
+		signals.s6SvcAvailable = err == nil
+		signals.s6Supervisor = processNameRunning("s6-svscan")
+		return detectLinuxServiceManager(signals)
 
 	case "darwin":
 		// launchd: macOS with PPID=1
@@ -180,6 +197,46 @@ func DetectServiceManager() ServiceType {
 	default:
 		return ServiceUnknown
 	}
+}
+
+func commandAvailable(name string) bool {
+	_, err := exec.LookPath(name)
+	return err == nil
+}
+
+func processComm(pid int) string {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func processNameRunning(name string) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		if processCommPath(filepath.Join("/proc", entry.Name(), "comm")) == name {
+			return true
+		}
+	}
+	return false
+}
+
+func processCommPath(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 // IsUserServiceManager reports whether this process is running under a
@@ -666,9 +723,7 @@ func (s *Service) Restart() error {
 		if shouldUseUserLaunchAgent() {
 			return restartLaunchAgent()
 		}
-		// Stop errors are non-fatal; best-effort before restart.
-		s.Stop() //nolint:errcheck
-		return s.Start()
+		return restartLaunchd(s.Stop, s.Start)
 	case ServiceWindows:
 		return restartWindowsService()
 	case ServiceBSDRC:
@@ -681,29 +736,39 @@ func (s *Service) Restart() error {
 // Reload reloads service configuration without a full restart.
 func (s *Service) Reload() error {
 	serviceType := DetectServiceManager()
+	installed := serviceInstalledFor(serviceType, isStatOK, func() bool {
+		return runtime.GOOS == "windows" && exec.Command("sc.exe", "query", appName).Run() == nil
+	})
+	return reloadService(serviceType, shouldUseUserSystemd(), installed, s.language,
+		func(command string, args ...string) error {
+			return exec.Command(command, args...).Run()
+		}, func(key string) error {
+			_, err := fmt.Fprintln(os.Stdout, serviceText(s.language, key))
+			if err != nil {
+				return errors.Join(ErrServiceReloadOutput, err)
+			}
+			return nil
+		})
+}
 
+func reloadService(serviceType ServiceType, userSystemd, installed bool, language string, runCommand func(string, ...string) error, writeNotice func(string) error) error {
+	if !installed {
+		return ErrServiceNotInstalled
+	}
 	switch serviceType {
 	case ServiceSystemd:
-		if shouldUseUserSystemd() {
-			if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
-				return err
-			}
-			return exec.Command("systemctl", "--user", "reload-or-restart", appName).Run()
+		if userSystemd {
+			return runCommand("systemctl", "--user", "daemon-reload")
 		}
-		return exec.Command("systemctl", "reload-or-restart", appName).Run()
-	case ServiceOpenRC:
-		return exec.Command("rc-service", appName, "reload").Run()
-	case ServiceRunit:
-		return exec.Command("sv", "hup", runitServiceLinkPath()).Run()
-	case ServiceS6:
-		return s.Restart()
+		return runCommand("systemctl", "daemon-reload")
+	case ServiceOpenRC, ServiceSysVinit, ServiceRunit, ServiceS6, ServiceBSDRC:
+		return writeNotice("cli.service_reload_noop")
 	case ServiceLaunchd:
-		if shouldUseUserLaunchAgent() {
-			return restartLaunchAgent()
-		}
-		return s.Restart()
+		return writeNotice("cli.service_reload_launchd")
+	case ServiceWindows:
+		return writeNotice("cli.service_reload_windows")
 	default:
-		return s.Restart()
+		return fmt.Errorf("unsupported service manager")
 	}
 }
 
@@ -766,46 +831,71 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 
 	switch serviceType {
 	case ServiceSystemd:
-		if shouldUseUserSystemd() {
-			unitPath := systemdUserUnitPath()
-			installed = isStatOK(unitPath)
-			if out, err := exec.Command("systemctl", "--user", "is-active", appName).Output(); err == nil && strings.TrimSpace(string(out)) == "active" {
-				state = "running"
-			}
-			if out, err := exec.Command("systemctl", "--user", "is-enabled", appName).Output(); err == nil && strings.TrimSpace(string(out)) == "enabled" {
-				autostart = "enabled"
-			}
-			if out, err := exec.Command("systemctl", "--user", "show", appName, "--property=MainPID", "--value").Output(); err == nil {
-				if p := strings.TrimSpace(string(out)); p != "" && p != "0" {
-					pid = p
-				}
-			}
+		userMode := shouldUseUserSystemd()
+		unitPath := fmt.Sprintf("/etc/systemd/system/%s.service", appName)
+		prefix := []string(nil)
+		if userMode {
+			unitPath = systemdUserUnitPath()
+			prefix = []string{"--user"}
+		}
+		installed = isStatOK(unitPath)
+		if !installed {
 			break
 		}
-		installed = isStatOK(fmt.Sprintf("/etc/systemd/system/%s.service", appName))
-		if out, err := exec.Command("systemctl", "is-active", appName).Output(); err == nil && strings.TrimSpace(string(out)) == "active" {
+		activeArgs := append(append([]string(nil), prefix...), "is-active", appName)
+		active, err := serviceStatusQuery(activeArgs, "inactive")
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if strings.TrimSpace(string(active)) == "active" {
 			state = "running"
 		}
-		if out, err := exec.Command("systemctl", "is-enabled", appName).Output(); err == nil && strings.TrimSpace(string(out)) == "enabled" {
+		enabledArgs := append(append([]string(nil), prefix...), "is-enabled", appName)
+		enabled, err := serviceStatusQuery(enabledArgs, "disabled")
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if strings.TrimSpace(string(enabled)) == "enabled" {
 			autostart = "enabled"
 		}
-		if out, err := exec.Command("systemctl", "show", appName, "--property=MainPID", "--value").Output(); err == nil {
-			if p := strings.TrimSpace(string(out)); p != "" && p != "0" {
-				pid = p
-			}
+		pidArgs := append(append([]string(nil), prefix...), "show", appName, "--property=MainPID", "--value")
+		pidOutput, err := serviceStatusQuery(pidArgs)
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if value := strings.TrimSpace(string(pidOutput)); value != "" && value != "0" {
+			pid = value
 		}
 	case ServiceOpenRC:
 		installed = isStatOK(fmt.Sprintf("/etc/init.d/%s", appName))
-		if exec.Command("rc-service", appName, "status").Run() == nil {
+		if !installed {
+			break
+		}
+		statusOutput, err := serviceStatusQuery([]string{"rc-service", appName, "status"}, "stopped", "inactive")
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if status := strings.ToLower(string(statusOutput)); !strings.Contains(status, "stopped") && !strings.Contains(status, "inactive") {
 			state = "running"
 		}
-		if out, err := exec.Command("rc-update", "show", "default").Output(); err == nil && strings.Contains(string(out), appName) {
+		out, err := serviceStatusQuery([]string{"rc-update", "show", "default"})
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if strings.Contains(string(out), appName) {
 			autostart = "enabled"
 		}
 		pid = readPIDFile(fmt.Sprintf("/var/run/%s/%s/%s.pid", orgName, appName, appName))
 	case ServiceSysVinit:
 		installed = isStatOK(fmt.Sprintf("/etc/init.d/%s", appName))
-		if exec.Command("service", appName, "status").Run() == nil {
+		if !installed {
+			break
+		}
+		out, err := serviceStatusQuery([]string{"service", appName, "status"}, "is stopped", "not running")
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if !strings.Contains(strings.ToLower(string(out)), "stopped") && !strings.Contains(strings.ToLower(string(out)), "not running") {
 			state = "running"
 		}
 		if _, err := exec.LookPath("update-rc.d"); err == nil {
@@ -818,7 +908,14 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 	case ServiceRunit:
 		svDir := fmt.Sprintf("/etc/sv/%s", appName)
 		installed = isStatOK(svDir)
-		if out, err := exec.Command("sv", "status", runitServiceLinkPath()).Output(); err == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "run:") {
+		if !installed {
+			break
+		}
+		out, err := serviceStatusQuery([]string{"sv", "status", runitServiceLinkPath()}, "down:")
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if strings.HasPrefix(strings.TrimSpace(string(out)), "run:") {
 			state = "running"
 		}
 		if isStatOK(runitServiceLinkPath()) {
@@ -826,12 +923,17 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		}
 	case ServiceS6:
 		installed = isStatOK(s6ServiceDir())
+		if !installed {
+			break
+		}
 		servicePath := filepath.Join(s6ScanDirectory(), appName)
-		if out, err := exec.Command("s6-svstat", servicePath).Output(); err == nil {
-			status := strings.ToLower(string(out))
-			if strings.Contains(status, " up ") || strings.Contains(status, " (pid ") {
-				state = "running"
-			}
+		out, err := serviceStatusQuery([]string{"s6-svstat", servicePath})
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		status := strings.ToLower(string(out))
+		if strings.Contains(status, " up ") || strings.Contains(status, " (pid ") {
+			state = "running"
 		}
 		if s6ServiceEnabled(servicePath) {
 			autostart = "enabled"
@@ -840,34 +942,71 @@ func (s *Service) StatusDetails() (StatusInfo, error) {
 		if shouldUseUserLaunchAgent() {
 			plistPath := launchAgentPlistPath()
 			installed = isStatOK(plistPath)
-			if out, err := exec.Command("launchctl", "print", launchAgentDomain()+"/"+launchdLabel()).Output(); err == nil {
-				state, pid = launchAgentProcessStatus(string(out))
+			if !installed {
+				break
 			}
-			if out, err := exec.Command("launchctl", "print-disabled", launchAgentDomain()).Output(); err == nil && launchAgentEnabled(string(out), launchdLabel()) {
+			out, err := serviceStatusQuery([]string{"launchctl", "print", launchAgentDomain() + "/" + launchdLabel()}, "could not find service", "service not found")
+			if err != nil {
+				return StatusInfo{}, err
+			}
+			state, pid = launchAgentProcessStatus(string(out))
+			out, err = serviceStatusQuery([]string{"launchctl", "print-disabled", launchAgentDomain()})
+			if err != nil {
+				return StatusInfo{}, err
+			}
+			if launchAgentEnabled(string(out), launchdLabel()) {
 				autostart = "enabled"
 			}
 			break
 		}
 		installed = isStatOK(launchdPlistPath())
-		if out, err := exec.Command("launchctl", "list", launchdLabel()).Output(); err == nil {
+		if !installed {
+			break
+		}
+		out, err := serviceStatusQuery([]string{"launchctl", "list", launchdLabel()}, "could not find service", "service not found")
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if strings.TrimSpace(string(out)) != "" {
 			state, pid = launchdProcessStatus(string(out))
 			autostart = "enabled"
 		}
 	case ServiceWindows:
-		out, err := exec.Command("sc.exe", "query", appName).Output()
-		installed = err == nil
-		if err == nil && strings.Contains(string(out), "RUNNING") {
+		out, err := serviceStatusQuery([]string{"sc.exe", "query", appName}, "1060")
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		installed = !strings.Contains(string(out), "1060")
+		if !installed {
+			break
+		}
+		if strings.Contains(string(out), "RUNNING") {
 			state = "running"
 		}
-		if cfgOut, err := exec.Command("sc.exe", "qc", appName).Output(); err == nil && strings.Contains(string(cfgOut), "AUTO_START") {
+		cfgOut, err := serviceStatusQuery([]string{"sc.exe", "qc", appName})
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if strings.Contains(string(cfgOut), "AUTO_START") {
 			autostart = "enabled"
 		}
 	case ServiceBSDRC:
 		installed = isStatOK(fmt.Sprintf("/usr/local/etc/rc.d/%s", appName))
-		if exec.Command("service", appName, "status").Run() == nil {
+		if !installed {
+			break
+		}
+		out, err := serviceStatusQuery([]string{"service", appName, "status"}, "not running", "is stopped")
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if !strings.Contains(strings.ToLower(string(out)), "not running") && !strings.Contains(strings.ToLower(string(out)), "stopped") {
 			state = "running"
 		}
-		if out, err := exec.Command("sysrc", "-n", appName+"_enable").Output(); err == nil && strings.EqualFold(strings.TrimSpace(string(out)), "yes") {
+		out, err = serviceStatusQuery([]string{"sysrc", "-n", appName + "_enable"})
+		if err != nil {
+			return StatusInfo{}, err
+		}
+		if strings.EqualFold(strings.TrimSpace(string(out)), "yes") {
 			autostart = "enabled"
 		}
 		pid = readPIDFile(fmt.Sprintf("/var/run/%s/%s/%s.pid", orgName, appName, appName))
@@ -1624,7 +1763,7 @@ WantedBy=multi-user.target
 	`, appName,
 		commonversion.DocsURL,
 		binaryPath,
-		systemdEscape("HOME=" + dataDir),
+		systemdEscape("HOME="+dataDir),
 		orgName, appName,
 		orgName, appName,
 		orgName, appName,
@@ -1804,11 +1943,10 @@ func installSysVinit(language string) error {
 		}
 	}
 
-	// Enable via Debian-style or RHEL-style; chkconfig is the fallback if update-rc.d is absent.
-	if err := exec.Command("update-rc.d", appName, "defaults").Run(); err != nil {
-		// chkconfig errors are non-fatal; service enable is best-effort across distros.
-		exec.Command("chkconfig", "--add", appName).Run() //nolint:errcheck
-		exec.Command("chkconfig", appName, "on").Run()    //nolint:errcheck
+	if err := enableSysVinitServiceWith(func(args ...string) error {
+		return exec.Command(args[0], args[1:]...).Run()
+	}); err != nil {
+		return fmt.Errorf("failed to enable service: %w", err)
 	}
 	// Per spec: --install installs, enables, AND starts the service.
 	if err := exec.Command("service", appName, "start").Run(); err != nil {
@@ -1816,6 +1954,23 @@ func installSysVinit(language string) error {
 	}
 
 	fmt.Println(serviceText(language, "cli.service_installed", "path", initPath))
+	return nil
+}
+
+func enableSysVinitServiceWith(run func(...string) error) error {
+	if err := run("update-rc.d", appName, "defaults"); err == nil {
+		return nil
+	} else {
+		updateErr := err
+		addErr := run("chkconfig", "--add", appName)
+		if err := run("chkconfig", appName, "on"); err != nil {
+			failure := errors.Join(fmt.Errorf("update-rc.d: %w", updateErr), fmt.Errorf("chkconfig enable: %w", err))
+			if addErr != nil {
+				failure = errors.Join(failure, fmt.Errorf("chkconfig add: %w", addErr))
+			}
+			return failure
+		}
+	}
 	return nil
 }
 

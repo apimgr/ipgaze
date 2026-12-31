@@ -103,7 +103,7 @@
     {{if .ContactReviewMessage}}<p class="alert alert-error" role="alert">{{.ContactReviewMessage}}</p>{{end}}
     <p><strong>{{.ContactForm.Email}}</strong></p>
     <p><strong>{{t .Lang "contact.type_label"}}:</strong> {{t .Lang (printf "contact.type_%s" .ContactForm.Type)}}</p>
-    <p><strong>{{t .Lang "contact.subject"}}:</strong> {{.ContactForm.Subject}}</p>
+    <p><strong>{{t .Lang "contact.subject"}}:</strong> {{if .ContactForm.Subject}}{{.ContactForm.Subject}}{{else}}{{.ContactForm.Summary}}{{end}}</p>
     <form method="POST" action="{{path "/server/contact"}}">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
       <input type="hidden" name="form_token" value="{{.ContactFormToken}}">

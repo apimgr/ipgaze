@@ -288,11 +288,15 @@ func TestRequiredServerPageContracts(t *testing.T) {
 		"document.querySelector('#main-content')",
 		"main.replaceChildren()",
 		"main.appendChild(content)",
-		"var appVersion = appScript ? new URL(appScript.src, window.location.href).searchParams.get('v') : '';",
-		"var offlineStringsCache = 'ipgaze-offline-strings-' + (appVersion || 'current');",
+		"var offlineStringsCache = 'ipgaze-offline-strings-' + (APP_BUILD_STAMP || 'current');",
+		"if (navigator.onLine === false) { showOfflineIndicator(); }",
+		"storeOfflineStrings();",
 		"caches.open(offlineStringsCache)",
 		"cache.put(appURL('/offline-strings.json'",
 		"navigator.serviceWorker.register(appURL('/sw.js')",
+		"await removeServiceWorkers();",
+		"return registration.scope === scopeURL;",
+		"return name.startsWith('ipgaze-');",
 	} {
 		if !strings.Contains(string(appJS), required) {
 			t.Errorf("browser asset behavior is missing %q", required)

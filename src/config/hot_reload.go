@@ -5,7 +5,6 @@ package config
 import (
 	"fmt"
 	"log"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -279,11 +278,15 @@ func outputPreferenceFromEnvironment(name string, fallback *bool) *bool {
 	if !exists || strings.TrimSpace(raw) == "" {
 		return fallback
 	}
-	value, err := ParseBool(raw, false)
-	if err != nil {
-		slog.Warn("invalid output preference environment value; using configuration", "variable", name)
+	defaultValue := false
+	if fallback != nil {
+		defaultValue = *fallback
+	}
+	if !IsTruthy(raw) && !IsFalsy(raw) {
+		ParseBoolOrDefault(name, raw, defaultValue)
 		return fallback
 	}
+	value := ParseBoolOrDefault(name, raw, defaultValue)
 	return &value
 }
 

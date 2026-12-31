@@ -55,6 +55,7 @@ __usage() {
 Usage: tests/e2e.sh [options]
 
 Runs the three-tier browser E2E suite (AI.md PART 28) inside Docker.
+Failed-run artifacts are preserved under the project temp run directory.
 
 Options:
   -h, --help        Show this help and exit
@@ -79,7 +80,7 @@ EOF
 }
 
 # __cleanup removes every container this script started. It runs on success,
-# on failure and on interrupt, so nothing is ever left behind.
+# on failure and on interrupt, so no container is ever left behind.
 __cleanup() {
   local status=$?
   local cleanup_status=0
@@ -89,12 +90,10 @@ __cleanup() {
     for container in "$IPGAZE_E2E_BUILD_CONTAINER" "$IPGAZE_E2E_TEST_CONTAINER"; do
       if docker container inspect "$container" >/dev/null 2>&1; then
         docker stop --time 10 "$container" >/dev/null 2>&1 || {
-          printf 'ERROR: failed to stop E2E container %s\n' "$container" >&2
-          cleanup_status=1
-        }
-        docker rm -v "$container" >/dev/null 2>&1 || {
-          printf 'ERROR: failed to remove E2E container %s\n' "$container" >&2
-          cleanup_status=1
+          if docker container inspect "$container" >/dev/null 2>&1; then
+            printf 'ERROR: failed to stop E2E container %s\n' "$container" >&2
+            cleanup_status=1
+          fi
         }
       fi
     done
@@ -107,16 +106,19 @@ __cleanup() {
       }
     fi
     docker stop --time 10 "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || {
-      printf 'ERROR: failed to stop Chromium sidecar %s\n' "$IPGAZE_E2E_BROWSER_CONTAINER" >&2
-      cleanup_status=1
-    }
-    docker rm -v "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1 || {
-      printf 'ERROR: failed to remove Chromium sidecar %s\n' "$IPGAZE_E2E_BROWSER_CONTAINER" >&2
-      cleanup_status=1
+      if docker inspect "$IPGAZE_E2E_BROWSER_CONTAINER" >/dev/null 2>&1; then
+        printf 'ERROR: failed to stop Chromium sidecar %s\n' "$IPGAZE_E2E_BROWSER_CONTAINER" >&2
+        cleanup_status=1
+      fi
     }
     __log "Removed Chromium sidecar ${IPGAZE_E2E_BROWSER_CONTAINER}"
   fi
-  if [ -n "$IPGAZE_E2E_ARTIFACTS" ] && [ -d "$IPGAZE_E2E_ARTIFACTS" ] && [ ! -L "$IPGAZE_E2E_ARTIFACTS" ]; then
+  if [ "$status" -eq 0 ] && [ "$cleanup_status" -ne 0 ]; then status=$cleanup_status; fi
+  __log "E2E cleanup status: ${status} (resource cleanup: ${cleanup_status})"
+  if [ "$status" -ne 0 ] && [ -n "$IPGAZE_E2E_ARTIFACTS" ] && [ -d "$IPGAZE_E2E_ARTIFACTS" ]; then
+    __log "Preserved E2E failure artifacts at ${IPGAZE_E2E_ARTIFACTS}"
+  fi
+  if [ "$status" -eq 0 ] && [ -n "$IPGAZE_E2E_ARTIFACTS" ] && [ -d "$IPGAZE_E2E_ARTIFACTS" ] && [ ! -L "$IPGAZE_E2E_ARTIFACTS" ]; then
     case "$IPGAZE_E2E_ARTIFACTS" in
       "$IPGAZE_E2E_PROJECT_TMP/runs/${IPGAZE_E2E_INTERNAL}-"*)
         rm -r -- "$IPGAZE_E2E_ARTIFACTS" || cleanup_status=1

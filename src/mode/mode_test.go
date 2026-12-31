@@ -117,3 +117,76 @@ func TestAppModeString(t *testing.T) {
 		}
 	}
 }
+
+func TestModeStateHonorsDebugPrecedence(t *testing.T) {
+	previousMode := GetCurrentAppMode()
+	previousDebug := IsDebugEnabled()
+	previousExplicit := state.debugExplicit
+	t.Cleanup(func() {
+		state.Lock()
+		state.appMode = previousMode
+		state.debugEnabled = previousDebug
+		state.debugExplicit = previousExplicit
+		state.Unlock()
+	})
+
+	SetAppMode("debug")
+	if !IsDebugEnabled() {
+		t.Fatal("debug mode should enable debugging by default")
+	}
+	SetDebugEnabled(false)
+	SetAppMode("debug")
+	if IsDebugEnabled() {
+		t.Fatal("explicit debug=false should override the debug mode default")
+	}
+	if got := GetAppModeString(); got != "debug" {
+		t.Fatalf("GetAppModeString() = %q, want debug", got)
+	}
+	if !IsAppModeDev() || IsAppModeProd() {
+		t.Fatal("debug mode should behave as development mode")
+	}
+}
+
+func TestFromEnvSetsModeAndDebugState(t *testing.T) {
+	previousMode := GetCurrentAppMode()
+	previousDebug := IsDebugEnabled()
+	previousExplicit := state.debugExplicit
+	t.Cleanup(func() {
+		state.Lock()
+		state.appMode = previousMode
+		state.debugEnabled = previousDebug
+		state.debugExplicit = previousExplicit
+		state.Unlock()
+	})
+	t.Setenv("MODE", "debug")
+	t.Setenv("DEBUG", "false")
+	FromEnv()
+	if GetCurrentAppMode() != AppModeDebug || IsDebugEnabled() {
+		t.Fatalf("FromEnv() mode/debug = %q/%t, want debug/false", GetCurrentAppMode(), IsDebugEnabled())
+	}
+	t.Setenv("MODE", "development")
+	t.Setenv("DEBUG", "yes")
+	FromEnv()
+	if GetCurrentAppMode() != AppModeDevelopment || !IsDebugEnabled() {
+		t.Fatalf("FromEnv() mode/debug = %q/%t, want development/true", GetCurrentAppMode(), IsDebugEnabled())
+	}
+}
+
+func TestFromEnvInvalidDebugUsesModeDefault(t *testing.T) {
+	previousMode := GetCurrentAppMode()
+	previousDebug := IsDebugEnabled()
+	previousExplicit := state.debugExplicit
+	t.Cleanup(func() {
+		state.Lock()
+		state.appMode = previousMode
+		state.debugEnabled = previousDebug
+		state.debugExplicit = previousExplicit
+		state.Unlock()
+	})
+	t.Setenv("MODE", "debug")
+	t.Setenv("DEBUG", "not-a-boolean")
+	FromEnv()
+	if GetCurrentAppMode() != AppModeDebug || !IsDebugEnabled() {
+		t.Fatalf("FromEnv() mode/debug = %q/%t, want debug/true after invalid DEBUG is ignored", GetCurrentAppMode(), IsDebugEnabled())
+	}
+}

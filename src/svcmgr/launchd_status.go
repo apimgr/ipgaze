@@ -30,3 +30,10 @@ func launchdProcessStatus(output string) (string, string) {
 func shouldUnloadLaunchd(status StatusInfo) bool {
 	return status.AutoStart == "enabled"
 }
+
+func restartLaunchd(stop, start func() error) error {
+	if err := stop(); err != nil {
+		return err
+	}
+	return start()
+}

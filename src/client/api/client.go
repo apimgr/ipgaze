@@ -81,6 +81,21 @@ type APIError struct {
 	Body       string
 }
 
+// ResponseMessage returns the API's localized message field when Body is a
+// standard JSON response envelope.
+func (e *APIError) ResponseMessage() string {
+	if e == nil {
+		return ""
+	}
+	var response struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(e.Body), &response); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(response.Message)
+}
+
 // Error implements the error interface.
 func (e *APIError) Error() string {
 	if e.Body == "" {

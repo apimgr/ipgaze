@@ -3,6 +3,7 @@
 package run
 
 import (
+	"errors"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -12,6 +13,30 @@ import (
 	"syscall"
 	"testing"
 )
+
+func TestRunSystemAccountCommandsRollsBackCreatedResources(t *testing.T) {
+	commandErr := errors.New("user setup failed")
+	commands := []systemAccountCommand{
+		{args: []string{"groupadd", "ipgaze"}, rollback: []string{"groupdel", "ipgaze"}},
+		{args: []string{"useradd", "ipgaze"}, rollback: []string{"userdel", "ipgaze"}},
+		{args: []string{"set-shell", "ipgaze"}},
+	}
+	var calls []string
+	err := runSystemAccountCommandsWith(commands, func(args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if len(calls) == 3 {
+			return []byte("provider failure"), commandErr
+		}
+		return nil, nil
+	})
+	if !errors.Is(err, commandErr) {
+		t.Fatalf("runSystemAccountCommandsWith() error = %v, want %v", err, commandErr)
+	}
+	want := []string{"groupadd ipgaze", "useradd ipgaze", "set-shell ipgaze", "userdel ipgaze", "groupdel ipgaze"}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("account command sequence = %v, want %v", calls, want)
+	}
+}
 
 func TestIsElevated_MatchesGeteuid(t *testing.T) {
 	want := os.Geteuid() == 0
@@ -205,10 +230,10 @@ func TestEnsureSystemUser_ExistingUserPreservesIDs(t *testing.T) {
 
 func TestValidateExistingServiceAccount(t *testing.T) {
 	tests := []struct {
-		name string
-		uid  int
-		gid  int
-		shell string
+		name    string
+		uid     int
+		gid     int
+		shell   string
 		wantErr bool
 	}{
 		{name: "different system IDs are preserved", uid: 200, gid: 201, shell: "/usr/sbin/nologin"},

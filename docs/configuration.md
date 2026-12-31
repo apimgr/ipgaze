@@ -39,8 +39,11 @@ Mappings merge recursively; a scalar or list replaces the lower-layer value,
 and lists are never appended. Hidden files, backups (`*.bak`, `*~`, `*.orig`),
 other extensions, and subdirectories are ignored. A drop-in symlink may point
 to any regular file and is read through as a read-only source; changes to a
-setting supplied by it are refused, and its target is never chmodded or
-replaced. `server.yml`, `secrets.yml`, `server.d/`, and other app-owned paths
+setting supplied by it are refused, and its target is never replaced. Startup
+still enforces the required private mode on the target: it repairs the mode to
+`0600` when possible, accepts an already-private mode with one warning when it
+cannot be changed, and rejects a group- or world-accessible target that cannot
+be secured. `server.yml`, `secrets.yml`, `server.d/`, and other app-owned paths
 may also point to targets outside the configuration directory. The server
 repairs modes on app-owned targets, creates dangling targets when it creates
 the corresponding file or directory, and preserves the links when writing.
@@ -257,12 +260,14 @@ first run and are ignored on later starts; see the table below.
 
 ## Environment Variables
 
-The server reads only the variables listed here. Every-start variables override
-file settings and are never saved. Init-only variables seed the configuration
-on the first run and are ignored afterward. Command-scoped variables are read
-only by the named command. There is no generic `{PROJECT_NAME}_*` override;
-`${NAME}` references inside configured connection strings are the documented
-exception.
+The configuration override, first-run seed, and command-scoped variables are
+listed here. Operational detection and platform path variables are read only
+for the purposes described by their features; they do not override settings or
+appear as configuration sources. Every-start variables override file settings
+and are never saved. Init-only variables seed the configuration on the first
+run and are ignored afterward. Command-scoped variables are read only by the
+named command. There is no generic `{PROJECT_NAME}_*` override; `${NAME}`
+references inside configured string values are the documented exception.
 
 ### Every-Start Variables
 
@@ -271,12 +276,15 @@ exception.
 | `NO_COLOR` | Disable ANSI color output when set and non-empty |
 | `TERM` | Terminal type; `TERM=dumb` disables ANSI color/control sequences and forces CLI mode |
 | `DOMAIN` | FQDN override for hostname resolution |
+| `HOSTNAME` | Operating-system or container hostname fallback after `os.Hostname()`; never stored |
 | `PORT` | Listener port; precedence is `--port`, `PORT`, merged config, then default |
 | `LISTEN` | Listener address; precedence is `--address`, `LISTEN`, merged config, then `[::]` |
 | `MODE` | `production` (default; `prod`), `development` (`dev`, `devel`), or explicit `debug` |
 | `DEBUG` | Truthy value enables the debug flag; `--debug` takes precedence |
 | `PID_FILE` | PID file path; `--pid` takes precedence |
 | `TZ` | Server timezone; defaults to `America/New_York` |
+| `IPGAZE_OUTPUT_COLOR` | Every binary's terminal color preference; loaded as `output.color` |
+| `IPGAZE_OUTPUT_EMOJI` | Every binary's terminal emoji preference; loaded as `output.emoji` |
 
 ### Directory Variables
 
@@ -292,7 +300,7 @@ is not used to locate `server.yml`; `--config` and `CONFIG_DIR` do that.
 | `LOG_DIR` | `--log` | Log directory |
 | `DATABASE_DIR` | None | SQLite database directory |
 | `BACKUP_DIR` | `--backup` | Backup directory |
-| `CACHE_DIR` | None | Cache directory |
+| `CACHE_DIR` | `--cache` | Cache directory |
 
 ### Command-Scoped Variables
 
@@ -300,11 +308,25 @@ These are not read by the running server and are never saved:
 
 | Variable | Read by | Description |
 |----------|---------|-------------|
-| `IPGAZE_OUTPUT_COLOR` | Every binary | Color preference for that binary's terminal output |
-| `IPGAZE_OUTPUT_EMOJI` | Every binary | Emoji preference for that binary's terminal output |
 | `IPGAZE_BACKUP_PASSWORD` | `--maintenance restore`, `--maintenance backup test` | Archive password; never logged |
 | `IPGAZE_BACKUP_PASSWORD_NEW` | `--maintenance restore` | New scheduled-backup password for encrypted restores; never logged |
 | `IPGAZE_UPDATE_ATTEMPT` | Re-executed update candidate only | Internal self-update marker, not an operator setting |
+
+### Operational Detection and Platform Paths
+
+These variables are read only for session, service-manager, container, locale,
+or default-path detection. They do not override configuration keys or appear
+as configuration sources:
+
+| Purpose | Variables |
+|---------|-----------|
+| Display and privilege detection | `DISPLAY`, `WAYLAND_DISPLAY` |
+| Container and service-manager detection | `container`, `KUBERNETES_SERVICE_HOST`, `INVOCATION_ID`, `RC_SVCNAME`, `SVDIR`, `S6_LOGGING` |
+| Remote session and terminal multiplexers | `SSH_CLIENT`, `SSH_TTY`, `SSH_CONNECTION`, `MOSH`, `TMUX`, `STY` |
+| macOS and Windows session detection | `__CFBundleIdentifier`, `SESSIONNAME` |
+| Completion shell, CLI locale, and terminal Unicode | `SHELL`; `LANG`, `LC_ALL`, `LC_CTYPE` |
+| Terminal system-theme detection | `COLORFGBG` |
+| Platform paths and temporary directory | `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `TMPDIR` |
 
 ### Init-Only Variables (First Run Only)
 
@@ -316,7 +338,7 @@ saved to `secrets.yml`:
 | `APPLICATION_NAME` | `branding.title` |
 | `APPLICATION_TAGLINE` | `branding.tagline` |
 | `DATABASE_URL` | Database connection string; credential-bearing URLs are saved in `secrets.yml` |
-| `DB_TYPE`, `DB_HOST`, `DB_TOKEN` | Separate database driver, host/file URL, and libSQL token when `DATABASE_URL` is unset; the token is saved to `secrets.yml` |
+| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database driver, host/file URL, port, database, user, password, and libSQL token when `DATABASE_URL` is unset; credentials are saved to `secrets.yml` |
 | `DATABASE_DRIVER` | Deprecated alias for `DB_TYPE` |
 | `CACHE_URL` | Cache connection string; credential-bearing URLs are saved in `secrets.yml` |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset; the password is saved to `secrets.yml` |

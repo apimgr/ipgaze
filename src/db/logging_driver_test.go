@@ -1,8 +1,11 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"log/slog"
+	"strings"
 	"testing"
 )
 
@@ -58,6 +61,43 @@ func TestLoggingDriver_ExecQueryContext(t *testing.T) {
 		}
 	}
 	SetQueryLogging(false)
+}
+
+func TestLoggingDriver_LogsAffectedRowsForWritesOnly(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	SetQueryLogging(true)
+	defer SetQueryLogging(false)
+	db := openLoggingMemDB(t)
+	if _, err := db.Exec(`CREATE TABLE affected_rows (id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO affected_rows (id) VALUES (1), (2)`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(`SELECT id FROM affected_rows`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := output.String()
+	insertLogFound := false
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, "INSERT INTO affected_rows") && strings.Contains(line, "rows_affected=2") {
+			insertLogFound = true
+		}
+		if strings.Contains(line, "SELECT id FROM affected_rows") && strings.Contains(line, "rows_affected=") {
+			t.Fatalf("result-set query log unexpectedly contains row count: %s", line)
+		}
+	}
+	if !insertLogFound {
+		t.Fatalf("write log missing affected row count: %s", logs)
+	}
 }
 
 func TestLoggingDriver_PrepareStmtExecQuery(t *testing.T) {

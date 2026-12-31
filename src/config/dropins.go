@@ -584,17 +584,21 @@ func normalizeConfigBooleanNodes(node *yaml.Node, valueType reflect.Type, defaul
 		if defaults.IsValid() && defaults.Kind() == reflect.Bool {
 			defaultValue = defaults.Bool()
 		}
-		raw := ""
-		if node.Kind == yaml.ScalarNode {
-			raw = node.Value
+		raw := node.Value
+		if node.Kind != yaml.ScalarNode {
+			raw = fmt.Sprintf("invalid YAML node kind %d", node.Kind)
+			invalid[prefix] = true
+		} else if strings.TrimSpace(raw) == "" || !IsTruthy(raw) && !IsFalsy(raw) {
+			invalid[prefix] = true
 		}
-		parsed := defaultValue
-		if node.Kind != yaml.ScalarNode || strings.TrimSpace(raw) == "" {
-			invalid[prefix] = true
-		} else if value, err := ParseBool(raw, defaultValue); err != nil {
-			invalid[prefix] = true
-		} else {
-			parsed = value
+		source := winners[prefix]
+		if source == "" {
+			source = configPath
+		}
+		setting := fmt.Sprintf("%s:%d %s", source, node.Line, prefix)
+		parsed := parseBoolOrDefault(prefix, setting, raw, defaultValue)
+		if invalid[prefix] {
+			parsed = defaultValue
 		}
 		node.Kind = yaml.ScalarNode
 		node.Tag = "!!bool"
@@ -1082,7 +1086,22 @@ func configValueUsesEnvironmentReference(configFile, key string) bool {
 			return true
 		}
 		value := findConfigNode(document.Content[0], key)
-		if value != nil && value.Kind == yaml.ScalarNode && strings.Contains(value.Value, "${") {
+		if configNodeUsesEnvironmentReference(value) {
+			return true
+		}
+	}
+	return false
+}
+
+func configNodeUsesEnvironmentReference(node *yaml.Node) bool {
+	if node == nil {
+		return false
+	}
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" && strings.Contains(node.Value, "${") {
+		return true
+	}
+	for _, child := range node.Content {
+		if configNodeUsesEnvironmentReference(child) {
 			return true
 		}
 	}
@@ -1384,7 +1403,6 @@ func mergeYAMLForConfigFileWithOverrides(path string, data []byte, shadowed map[
 				delete(locations, key)
 			}
 			changed = true
-			log.Printf("config: %s:%d: invalid boolean configuration value for %s; falling through to lower layer", current.file, current.line, key)
 		}
 		if !changed {
 			break

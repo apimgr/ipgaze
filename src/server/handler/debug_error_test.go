@@ -6,11 +6,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	appmode "github.com/apimgr/ipgaze/src/mode"
 )
 
 func TestSendAPIResponseErrorDebugDetailsAreOptIn(t *testing.T) {
 	t.Run("production omits debug", func(t *testing.T) {
 		t.Setenv("DEBUG", "false")
+		appmode.FromEnv()
 		response := httptest.NewRecorder()
 		writeAPIError(response, http.StatusBadRequest, "BAD_REQUEST", "Invalid request", nil)
 		if strings.Contains(response.Body.String(), `"details"`) {
@@ -26,6 +29,7 @@ func TestSendAPIResponseErrorDebugDetailsAreOptIn(t *testing.T) {
 
 	t.Run("debug includes safe request context", func(t *testing.T) {
 		t.Setenv("DEBUG", "true")
+		appmode.FromEnv()
 		response := httptest.NewRecorder()
 		response.Header().Set("X-Request-ID", "request-debug-123")
 		writeAPIError(response, http.StatusBadRequest, "BAD_REQUEST", "Invalid request", nil)

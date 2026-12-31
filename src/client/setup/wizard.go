@@ -20,6 +20,7 @@ import (
 	"github.com/apimgr/ipgaze/src/client/gui"
 	"github.com/apimgr/ipgaze/src/client/paths"
 	"github.com/apimgr/ipgaze/src/common/display"
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/terminal"
 	"github.com/apimgr/ipgaze/src/common/theme"
@@ -350,7 +351,7 @@ func testConnection(url, token, lang string) tea.Cmd {
 		}
 
 		client := &http.Client{Timeout: 10 * time.Second}
-		resp, err := client.Do(req)
+		resp, err := httpretry.Do(context.Background(), client, req, 3, time.Second, true)
 		if err != nil {
 			return testResultMsg{err: setupError(lang, "errors.server_error", err)}
 		}
@@ -375,7 +376,7 @@ func testConnection(url, token, lang string) tea.Cmd {
 			checkReq.Header.Set("Authorization", "Bearer "+token)
 			checkReq.Header.Set("User-Agent", commonversion.UserAgent())
 			checkReq.Header.Set("Accept-Language", lang)
-			checkResp, checkErr := client.Do(checkReq)
+			checkResp, checkErr := httpretry.Do(context.Background(), client, checkReq, 3, time.Second, true)
 			if checkErr != nil {
 				return testResultMsg{err: setupError(lang, "errors.server_error", checkErr)}
 			}

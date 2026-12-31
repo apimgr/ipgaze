@@ -47,12 +47,12 @@ func TestClientShellInitIsHarmlessForPOSIXShells(t *testing.T) {
 }
 
 func TestPersistCLIFlags_NilConfig_NoPanic(t *testing.T) {
-	persistCLIFlags(nil, "https://example.com", "tok", paths.ConfigFile())
+	persistCLIFlags(nil, "https://example.com", "tok", paths.ConfigFile(), "", time.Second)
 }
 
 func TestPersistCLIFlags_NoFlags_NoChange(t *testing.T) {
 	cfg := &setup.CLIConfig{}
-	persistCLIFlags(cfg, "", "", paths.ConfigFile())
+	persistCLIFlags(cfg, "", "", paths.ConfigFile(), "", time.Second)
 	if cfg.Server.Primary != "" || cfg.Auth.Token != "" {
 		t.Errorf("expected no change, got %+v", cfg)
 	}
@@ -62,7 +62,8 @@ func TestPersistCLIFlags_EmptyCurrent_FlagSaved(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	cfg := &setup.CLIConfig{}
-	persistCLIFlags(cfg, "https://example.com", "mytoken", paths.ConfigFile())
+	server := newTokenCheckServer(t, map[string]int{"mytoken": http.StatusOK})
+	persistCLIFlags(cfg, "https://example.com", "mytoken", paths.ConfigFile(), server.URL, time.Second)
 	if cfg.Server.Primary != "https://example.com" {
 		t.Errorf("Server.Primary = %q, want %q", cfg.Server.Primary, "https://example.com")
 	}
@@ -78,7 +79,8 @@ func TestPersistCLIFlags_ValidCurrent_NotOverwritten(t *testing.T) {
 		Server: setup.ServerConfig{Primary: "https://existing.example.com"},
 		Auth:   setup.AuthConfig{Token: "existing-token"},
 	}
-	persistCLIFlags(cfg, "https://flag.example.com", "flag-token", paths.ConfigFile())
+	server := newTokenCheckServer(t, map[string]int{"existing-token": http.StatusOK})
+	persistCLIFlags(cfg, "https://flag.example.com", "flag-token", paths.ConfigFile(), server.URL, time.Second)
 	if cfg.Server.Primary != "https://existing.example.com" {
 		t.Errorf("Server.Primary was overwritten: got %q", cfg.Server.Primary)
 	}
@@ -93,7 +95,7 @@ func TestPersistCLIFlags_InvalidCurrent_FlagReplacesIt(t *testing.T) {
 	cfg := &setup.CLIConfig{
 		Server: setup.ServerConfig{Primary: "not-a-url"},
 	}
-	persistCLIFlags(cfg, "https://flag.example.com", "", paths.ConfigFile())
+	persistCLIFlags(cfg, "https://flag.example.com", "", paths.ConfigFile(), "", time.Second)
 	if cfg.Server.Primary != "https://flag.example.com" {
 		t.Errorf("Server.Primary = %q, want %q", cfg.Server.Primary, "https://flag.example.com")
 	}
@@ -103,7 +105,7 @@ func TestPersistCLIFlags_InvalidFlag_NotSaved(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	cfg := &setup.CLIConfig{}
-	persistCLIFlags(cfg, "not-a-valid-url", "", paths.ConfigFile())
+	persistCLIFlags(cfg, "not-a-valid-url", "", paths.ConfigFile(), "", time.Second)
 	if cfg.Server.Primary != "" {
 		t.Errorf("expected invalid flag not saved, got %q", cfg.Server.Primary)
 	}
@@ -114,10 +116,69 @@ func TestPersistCLIFlags_WritesToExplicitConfigPath(t *testing.T) {
 	t.Setenv("HOME", dir)
 	target := filepath.Join(paths.ConfigDir(), "work.yml")
 	cfg := &setup.CLIConfig{}
-	persistCLIFlags(cfg, "https://example.com", "", target)
+	persistCLIFlags(cfg, "https://example.com", "", target, "", time.Second)
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("expected config written to %s: %v", target, err)
 	}
+}
+
+func TestPersistCLIFlagsReplacesConfiguredTokenOnlyAfterUnauthorizedCheck(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	cfg := &setup.CLIConfig{Auth: setup.AuthConfig{Token: "expired-token"}}
+	server := newTokenCheckServer(t, map[string]int{
+		"expired-token": http.StatusUnauthorized,
+		"replacement":   http.StatusOK,
+	})
+	persistCLIFlags(cfg, "", "replacement", paths.ConfigFile(), server.URL, time.Second)
+	if cfg.Auth.Token != "replacement" {
+		t.Fatalf("Auth.Token = %q, want the confirmed-valid replacement", cfg.Auth.Token)
+	}
+}
+
+func TestPersistCLIFlagsKeepsConfiguredTokenWhenValidityIsIndeterminate(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	cfg := &setup.CLIConfig{Auth: setup.AuthConfig{Token: "current-token"}}
+	server := newTokenCheckServer(t, map[string]int{"current-token": http.StatusServiceUnavailable})
+	persistCLIFlags(cfg, "", "replacement", paths.ConfigFile(), server.URL, time.Second)
+	if cfg.Auth.Token != "current-token" {
+		t.Fatalf("Auth.Token = %q, want unchanged token after an indeterminate check", cfg.Auth.Token)
+	}
+}
+
+func TestPersistCLIFlagsDoesNotSaveUnconfirmedToken(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	cfg := &setup.CLIConfig{}
+	server := newTokenCheckServer(t, map[string]int{"candidate": http.StatusUnauthorized})
+	persistCLIFlags(cfg, "", "candidate", paths.ConfigFile(), server.URL, time.Second)
+	if cfg.Auth.Token != "" {
+		t.Fatalf("Auth.Token = %q, want empty when candidate token is unauthorized", cfg.Auth.Token)
+	}
+}
+
+func newTokenCheckServer(t *testing.T, statuses map[string]int) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/autodiscover" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"api_version":"v1"}`)
+			return
+		}
+		if r.URL.Path != "/api/v1/server/auth/check" {
+			http.NotFound(w, r)
+			return
+		}
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		status, ok := statuses[token]
+		if !ok {
+			status = http.StatusUnauthorized
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(server.Close)
+	return server
 }
 
 func TestExitCodeForError(t *testing.T) {
@@ -266,6 +327,27 @@ func TestResolveTimeout_EnvOverridesConfig(t *testing.T) {
 	t.Setenv("IPGAZE_SERVER_TIMEOUT", "nonsense")
 	if got := resolveTimeout(cfg); got != 45*time.Second {
 		t.Errorf("invalid env must fall back to config, got %v", got)
+	}
+}
+
+func TestResolveDebug_ParsesEnvironmentBooleanAndFallsBackWhenInvalid(t *testing.T) {
+	cases := []struct {
+		name   string
+		config bool
+		env    string
+		want   bool
+	}{
+		{name: "truthy spelling", config: false, env: "yes", want: true},
+		{name: "falsey spelling", config: true, env: "no", want: false},
+		{name: "invalid keeps config", config: true, env: "maybe", want: true},
+		{name: "unset keeps config", config: false, env: "", want: false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := resolveDebug(test.config, test.env); got != test.want {
+				t.Errorf("resolveDebug(%t, %q) = %t, want %t", test.config, test.env, got, test.want)
+			}
+		})
 	}
 }
 
@@ -421,6 +503,45 @@ func TestPrintVersionAlwaysWritesServerFormat(t *testing.T) {
 	}
 }
 
+func TestEnforceVersionPolicyReportsAvailableUpdateInNonInteractiveMode(t *testing.T) {
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/autodiscover" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"ipgaze","version":"1.2.0","api":{"current_version":"v1"},"cli_versions":{"`+platform+`":{"version":"1.2.0","sha256":"fixture"}}}}`)
+	}))
+	defer server.Close()
+
+	input, inputWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create non-interactive stdin: %v", err)
+	}
+	if err := inputWriter.Close(); err != nil {
+		t.Fatalf("close non-interactive stdin writer: %v", err)
+	}
+	originalStdin := os.Stdin
+	os.Stdin = input
+	t.Cleanup(func() {
+		os.Stdin = originalStdin
+		_ = input.Close()
+	})
+
+	originalVersion := Version
+	Version = "1.0.0"
+	t.Cleanup(func() { Version = originalVersion })
+
+	client := api.NewAPIClient(server.URL, "", "ipgaze-test/1", "en")
+	contents := captureClientVersionOutput(t, func() {
+		enforceVersionPolicy(context.Background(), client, &setup.CLIConfig{}, "en", nil)
+	})
+	if !strings.Contains(contents, "Update available: 1.0.0 to 1.2.0") {
+		t.Fatalf("non-interactive startup did not report the available update: %q", contents)
+	}
+}
+
 func TestPrintVersionAppendsReachableServerDetails(t *testing.T) {
 	originalArgs := os.Args
 	os.Args = []string{"renamed-ipgaze-cli"}
@@ -550,10 +671,14 @@ func TestClientTranslationsExistForEveryLocale(t *testing.T) {
 	for _, locale := range i18n.SupportedLocales {
 		for _, key := range []string{"client.format_flag", "client.screen_reader_help", "client.err_headless", "client.err_invalid_color", "client.warn_create_dirs", "client.warn_file_permissions", "client.warn_save_config", "client.shell_init_no_completion",
 			"client.warn_version_major_mismatch", "client.prefix_ok", "client.prefix_error", "client.prefix_warning", "client.prefix_info",
-			"client.example_port_check", "client.err_port_usage", "client.err_invalid_port", "client.port_ip_label", "client.port_number_label", "client.port_status_label", "client.port_reachable", "client.port_unreachable"} {
+			"client.example_port_check", "client.err_port_usage", "client.err_invalid_port", "client.err_stdout_write", "client.port_ip_label", "client.port_number_label", "client.port_status_label", "client.port_reachable", "client.port_unreachable"} {
 			if got := i18n.Translate(locale, key); got == key {
 				t.Errorf("locale %q has no translation for %s", locale, key)
 			}
+		}
+		translated := i18n.TranslateFormat(locale, "client.err_stdout_write", "reason", "reason-marker")
+		if !strings.Contains(translated, "reason-marker") || strings.Contains(translated, "{reason}") {
+			t.Errorf("locale %q stdout-write message does not substitute reason: %q", locale, translated)
 		}
 	}
 }
@@ -588,6 +713,79 @@ func TestRunCLIPortCheck(t *testing.T) {
 	}
 }
 
+func TestRunCLIOutputWriteFailureUsesIOExitCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/autodiscover" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"name":"ipgaze","version":"1.2.3","api":{"current_version":"v1"}}}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/ip":
+			_, _ = io.WriteString(w, "203.0.113.4\n")
+		case "/api/v1/port/443":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"data":{"ip":"203.0.113.4","port":443,"reachable":true}}`)
+		case "/json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ip":"203.0.113.4"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := api.NewAPIClient(server.URL, "", "test/1", "en")
+	for _, test := range []struct {
+		name   string
+		args   []string
+		format string
+		field  string
+	}{
+		{name: "port check", args: []string{"port-check", "443"}, format: "plain"},
+		{name: "field", field: "ip"},
+		{name: "record", format: "json"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("create stdout pipe: %v", err)
+			}
+			if err := reader.Close(); err != nil {
+				t.Fatalf("close stdout pipe reader: %v", err)
+			}
+			stderr, err := os.CreateTemp(t.TempDir(), "stderr-*.txt")
+			if err != nil {
+				t.Fatalf("create stderr capture: %v", err)
+			}
+			originalStdout, originalStderr := os.Stdout, os.Stderr
+			os.Stdout, os.Stderr = writer, stderr
+			output := cliout.NewOutput("never", "en")
+			code := runCLI(context.Background(), client, output, test.args, test.format, test.field, "en")
+			os.Stdout, os.Stderr = originalStdout, originalStderr
+			if err := writer.Close(); err != nil {
+				t.Fatalf("close stdout pipe writer: %v", err)
+			}
+			if code != exitIOErr {
+				t.Fatalf("runCLI output-write exit code = %d, want %d", code, exitIOErr)
+			}
+			if _, err := stderr.Seek(0, 0); err != nil {
+				t.Fatalf("rewind stderr capture: %v", err)
+			}
+			contents, err := io.ReadAll(stderr)
+			if err != nil {
+				t.Fatalf("read stderr capture: %v", err)
+			}
+			messageStart := strings.Index(string(contents), "cannot write to standard output:")
+			if messageStart < 0 || strings.TrimSpace(string(contents)[messageStart+len("cannot write to standard output:"):]) == "" {
+				t.Fatalf("stderr = %q, want required message and underlying reason", contents)
+			}
+			_ = stderr.Close()
+			_ = reader.Close()
+		})
+	}
+}
+
 func TestClientHelpUsesCanonicalFormatFlag(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "client-help-*.txt")
 	if err != nil {
@@ -606,11 +804,15 @@ func TestClientHelpUsesCanonicalFormatFlag(t *testing.T) {
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(contents), "--format FORMAT") || !strings.Contains(string(contents), "port-check PORT") || !strings.Contains(string(contents), "Screen-reader access: use the CLI commands and options") || strings.Contains(string(contents), "--output") {
+	if !strings.Contains(string(contents), "--format FORMAT") || !strings.Contains(string(contents), "port-check PORT") ||
+		!strings.Contains(string(contents), "--shell completions [SHELL]") || !strings.Contains(string(contents), "--shell init [SHELL]") ||
+		!strings.Contains(string(contents), "--update [check|yes]") ||
+		!strings.Contains(string(contents), "Screen-reader access: use the CLI commands and options") || strings.Contains(string(contents), "--output") {
 		t.Fatalf("client help does not use the canonical --format flag:\n%s", contents)
 	}
 	if !strings.Contains(string(contents), "Exit Codes (0 success, 1 error, 2 usage):") ||
 		!strings.Contains(string(contents), "65  invalid input data") ||
+		!strings.Contains(string(contents), "74  I/O error") ||
 		!strings.Contains(string(contents), "78  configuration cannot be used") {
 		t.Fatalf("client help does not document its exit codes:\n%s", contents)
 	}
@@ -636,12 +838,12 @@ func TestClientCompletionsUseCanonicalFormatFlag(t *testing.T) {
 }
 
 func TestValidClientColorMode(t *testing.T) {
-	for _, value := range []string{"auto", "yes", "no", "on", "off", "true", "false", "enabled", "disabled", "never"} {
+	for _, value := range []string{"auto", "yes", "no", "on", "off", "true", "false", "enabled", "disabled", "never", "always"} {
 		if !validClientColorMode(value) {
 			t.Errorf("validClientColorMode(%q) = false", value)
 		}
 	}
-	for _, value := range []string{"always", "", "invalid"} {
+	for _, value := range []string{"", "invalid"} {
 		if validClientColorMode(value) {
 			t.Errorf("validClientColorMode(%q) = true", value)
 		}

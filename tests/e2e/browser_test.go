@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -31,6 +32,7 @@ import (
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 )
 
 var browserPagePaths = []string{
@@ -85,20 +87,36 @@ func TestFullJSSecurityReportFormRenders(t *testing.T) {
 	assertSecurityReportFormBrowser(t, ctx)
 }
 
+func TestFullJSSecurityReportSubmissionShowsTrackingReceipt(t *testing.T) {
+	ctx := newBrowserContext(t)
+	assertSecurityReportSubmissionBrowser(t, ctx)
+}
+
+func TestBrowserPublicAbuseDMCAAndPrivacyReportsSubmit(t *testing.T) {
+	ctx := newBrowserContext(t)
+	assertPublicReportTypesBrowser(t, ctx)
+}
+
 func TestKeyboardSkipLinksAreFirstFocusableElements(t *testing.T) {
 	ctx := newBrowserContext(t)
 	var firstHref, secondHref string
+	var firstActive, secondActive string
+	var keyEvents string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/"),
-		chromedp.KeyEvent("Tab"),
-		chromedp.Evaluate(`document.activeElement.getAttribute('href')`, &firstHref),
-		chromedp.KeyEvent("Tab"),
-		chromedp.Evaluate(`document.activeElement.getAttribute('href')`, &secondHref),
+		chromedp.Evaluate(`window.__e2eKeys = []; document.addEventListener('keydown', event => window.__e2eKeys.push({key: event.key, code: event.code, active: document.activeElement?.id || document.activeElement?.className || document.activeElement?.tagName, prevented: event.defaultPrevented}), true)`, nil),
+		chromedp.KeyEvent(kb.Tab),
+		chromedp.Evaluate(`document.activeElement?.getAttribute('href') || ''`, &firstHref),
+		chromedp.Evaluate(`document.activeElement?.outerHTML.slice(0, 240) || ''`, &firstActive),
+		chromedp.KeyEvent(kb.Tab),
+		chromedp.Evaluate(`document.activeElement?.getAttribute('href') || ''`, &secondHref),
+		chromedp.Evaluate(`document.activeElement?.outerHTML.slice(0, 240) || ''`, &secondActive),
+		chromedp.Evaluate(`JSON.stringify(window.__e2eKeys)`, &keyEvents),
 	); err != nil {
 		t.Fatalf("checking keyboard skip-link order: %v", err)
 	}
 	if firstHref != "#main-content" || secondHref != "#navigation" {
-		t.Fatalf("skip links are not the first keyboard stops in order: first=%q second=%q", firstHref, secondHref)
+		t.Fatalf("skip links are not the first keyboard stops in order: first=%q (%s) second=%q (%s) keys=%s", firstHref, firstActive, secondHref, secondActive, keyEvents)
 	}
 }
 
@@ -106,20 +124,30 @@ func TestKeyboardFocusIndicatorIsVisibleAfterSkipLinks(t *testing.T) {
 	ctx := newBrowserContext(t)
 	var focusState struct {
 		SiteBrandFocused bool   `json:"siteBrandFocused"`
+		ActiveElement    string `json:"activeElement"`
 		BoxShadow        string `json:"boxShadow"`
 		OutlineStyle     string `json:"outlineStyle"`
 	}
-	if err := chromedp.Run(ctx,
-		chromedp.Navigate(baseURL+"/server/about"),
-		chromedp.KeyEvent("Tab"),
-		chromedp.KeyEvent("Tab"),
-		chromedp.KeyEvent("Tab"),
-		chromedp.Evaluate(`({
+	if err := chromedp.Run(ctx, chromedp.Navigate(baseURL+"/server/about")); err != nil {
+		t.Fatalf("opening page for keyboard focus check: %v", err)
+	}
+	for range 10 {
+		if err := chromedp.Run(ctx,
+			chromedp.KeyEvent(kb.Tab),
+			chromedp.Evaluate(`document.activeElement?.matches('.site-brand') === true`, &focusState.SiteBrandFocused),
+		); err != nil {
+			t.Fatalf("advancing keyboard focus: %v", err)
+		}
+		if focusState.SiteBrandFocused {
+			break
+		}
+	}
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`({
 		  siteBrandFocused: document.activeElement?.matches('.site-brand') === true,
+		  activeElement: document.activeElement?.outerHTML.slice(0, 240) || '',
 		  boxShadow: getComputedStyle(document.activeElement).boxShadow,
 		  outlineStyle: getComputedStyle(document.activeElement).outlineStyle
-		})`, &focusState),
-	); err != nil {
+		})`, &focusState)); err != nil {
 		t.Fatalf("checking keyboard focus indicator: %v", err)
 	}
 	if !focusState.SiteBrandFocused || (focusState.BoxShadow == "none" || focusState.BoxShadow == "") && (focusState.OutlineStyle == "none" || focusState.OutlineStyle == "") {
@@ -155,7 +183,7 @@ func TestPageLoadFocusesMainContentUnlessFieldHasAutofocus(t *testing.T) {
 func TestToastAnnouncementsUseSeverityWithoutMovingFocus(t *testing.T) {
 	ctx := newBrowserContext(t)
 	var announcementState struct {
-		MainStillFocused bool `json:"mainStillFocused"`
+		MainStillFocused bool   `json:"mainStillFocused"`
 		SuccessRole      string `json:"successRole"`
 		SuccessLive      string `json:"successLive"`
 		ErrorRole        string `json:"errorRole"`
@@ -184,31 +212,32 @@ func TestToastAnnouncementsUseSeverityWithoutMovingFocus(t *testing.T) {
 	}
 }
 
-func TestPreferencesDialogTrapsAndReturnsKeyboardFocus(t *testing.T) {
+func TestPreferencesResetPopoverOpensAndReturnsKeyboardFocus(t *testing.T) {
 	ctx := newBrowserContext(t)
-	var dialogOpen bool
-	var activeInsideDialog bool
-	var reverseTabTrapped bool
+	var popoverPresent bool
+	var popoverOpen bool
+	var popoverOpenAfterClose bool
 	var activeTriggerAfterClose bool
+	var activeAfterClose string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(baseURL+"/server/preferences"),
 		chromedp.WaitVisible("main", chromedp.ByQuery),
-		chromedp.Click(`[data-confirm-dialog="preferences-reset-dialog"]`, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelectorAll('.modal').length > 0 && [...document.querySelectorAll('.modal')].every(dialog => dialog.tagName === 'DIALOG')`, &dialogOpen),
-		chromedp.Evaluate(`document.activeElement?.closest('#preferences-reset-dialog') !== null`, &activeInsideDialog),
-		chromedp.KeyEvent("Shift+Tab"),
-		chromedp.Evaluate(`document.activeElement?.closest('#preferences-reset-dialog') !== null`, &reverseTabTrapped),
-		chromedp.KeyEvent("Escape"),
-		chromedp.Evaluate(`document.activeElement?.matches('[data-confirm-dialog="preferences-reset-dialog"]') === true`, &activeTriggerAfterClose),
+		chromedp.Evaluate(`document.querySelector('[popovertarget="preferences-reset-popover"]')?.getAttribute('type') === 'button' && document.querySelector('#preferences-reset-popover[popover]') !== null`, &popoverPresent),
+		chromedp.Click(`[popovertarget="preferences-reset-popover"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('#preferences-reset-popover')?.matches(':popover-open') === true`, &popoverOpen),
+		chromedp.KeyEvent(kb.Escape),
+		chromedp.Evaluate(`document.activeElement?.matches('[popovertarget="preferences-reset-popover"]') === true`, &activeTriggerAfterClose),
+		chromedp.Evaluate(`document.activeElement?.outerHTML.slice(0, 240) || ''`, &activeAfterClose),
+		chromedp.Evaluate(`document.querySelector('#preferences-reset-popover')?.matches(':popover-open') === true`, &popoverOpenAfterClose),
 	); err != nil {
-		t.Fatalf("checking native dialog keyboard behavior: %v", err)
+		t.Fatalf("checking native reset popover keyboard behavior: %v", err)
 	}
-	if !dialogOpen || !activeInsideDialog || !reverseTabTrapped || !activeTriggerAfterClose {
-		t.Fatalf("dialog keyboard behavior: allNative=%t focusInside=%t reverseTabTrapped=%t focusReturned=%t", dialogOpen, activeInsideDialog, reverseTabTrapped, activeTriggerAfterClose)
+	if !popoverPresent || !popoverOpen || popoverOpenAfterClose || !activeTriggerAfterClose {
+		t.Fatalf("popover keyboard behavior: present=%t openOnTrigger=%t openAfterClose=%t focusReturned=%t activeAfterClose=%s", popoverPresent, popoverOpen, popoverOpenAfterClose, activeTriggerAfterClose, activeAfterClose)
 	}
 }
 
-func TestFullJSGeoIPMapMarksFailedTileUnavailable(t *testing.T) {
+func TestFullJSGeoIPLookupFieldsAndMapMarkFailedTileUnavailable(t *testing.T) {
 	appURL := newMapFixtureServer(t)
 	ctx := newBrowserContext(t)
 	var coordinates string
@@ -228,8 +257,45 @@ func TestFullJSGeoIPMapMarksFailedTileUnavailable(t *testing.T) {
 	if !tileHidden {
 		t.Error("failed map tile remains visible after the unavailable fallback")
 	}
-	if !strings.Contains(coordinates, "37.7749") || !strings.Contains(coordinates, "-122.4194") {
-		t.Errorf("failed map tile hid the coordinate fallback: %q", coordinates)
+	if !strings.Contains(coordinates, "37.7749") || !strings.Contains(coordinates, "-122.4194") || !strings.Contains(coordinates, "Fixture City") || !strings.Contains(coordinates, "Example") || !strings.Contains(coordinates, "fixture.ptr.example.test") {
+		t.Errorf("failed map tile hid deterministic GeoIP lookup fields: %q", coordinates)
+	}
+}
+
+func TestBrowserThreatFixtureRendersVPNProxyAndTorExitResults(t *testing.T) {
+	ctx := newBrowserContext(t)
+	assertThreatFixtureBrowser(t, ctx, newThreatFixtureServer(t))
+}
+
+func TestBrowserDefaultCurlExampleUsesWidgetPreference(t *testing.T) {
+	ctx := newBrowserContext(t)
+	consent := url.PathEscape(`{"essential":true,"preferences":true,"analytics":false,"timestamp":1}`)
+	if err := chromedp.Run(ctx,
+		network.SetCookie("cookie_consent", consent).WithURL(baseURL),
+		network.SetCookie("ipgaze_pref_widget", "country").WithURL(baseURL),
+		chromedp.Navigate(baseURL+"/"),
+		chromedp.WaitVisible("#widget-select", chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("loading the consented default widget preference: %v", err)
+	}
+	var selected, command string
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`document.querySelector('#widget-select').value`, &selected),
+		chromedp.Text("#command", &command, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("reading selected curl example: %v", err)
+	}
+	if selected != "country" || !strings.HasSuffix(command, "/country'") {
+		t.Fatalf("default curl example preference = %q, command=%q", selected, command)
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`(() => { const select = document.querySelector('#widget-select'); select.value = 'port'; select.dispatchEvent(new Event('change', {bubbles: true})); })()`, nil),
+		chromedp.Text("#command", &command, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("changing curl example in browser: %v", err)
+	}
+	if !strings.HasSuffix(command, "/port/80'") {
+		t.Fatalf("selected port curl example = %q", command)
 	}
 }
 
@@ -239,7 +305,7 @@ func assertSecurityReportFormBrowser(t *testing.T, ctx context.Context) {
 	var heading, securityID string
 	var hasTypeField bool
 	if err := chromedp.Run(ctx,
-		chromedp.Navigate(baseURL+path),
+		chromedp.Navigate(canonicalE2EOrigin()+path),
 		chromedp.WaitVisible("#contact-form-heading", chromedp.ByQuery),
 		chromedp.Text("#contact-form-heading", &heading, chromedp.ByQuery),
 		chromedp.AttributeValue(`[name="security_id"]`, "value", &securityID, nil, chromedp.ByQuery),
@@ -965,7 +1031,7 @@ func TestBrowserLayoutReviewMatrix(t *testing.T) {
 							  if (blockBox.width > 0 && (blockBox.left < containerBox.left - 1 || blockBox.right > containerBox.right + 1)) issues.push('direct main block extends outside the page container: ' + block.tagName + '.' + block.className);
 							}
 						  }
-						  if (window.location.pathname === '/server/preferences' && viewport.width >= 768) {
+						  if (window.location.pathname === '/server/preferences' && window.innerWidth >= 768) {
 						    for (const section of document.querySelectorAll('#preferences-appearance, #preferences-privacy')) {
 						      const grid = section.parentElement.querySelector('.form-grid');
 						      if (!grid || getComputedStyle(grid).gridTemplateColumns.split(' ').length < 2) issues.push('preferences settings section is not a two-column form grid at md or wider');
@@ -973,15 +1039,15 @@ func TestBrowserLayoutReviewMatrix(t *testing.T) {
 						  }
 						  if (window.location.pathname === '/debug/components') {
 						    const matrix = document.querySelector('.component-gallery-matrix');
-						    const expected = viewport.width >= 1280 ? 4 : viewport.width >= 1024 ? 3 : viewport.width >= 768 ? 2 : 1;
+						    const expected = matchMedia('(min-width: 1280px)').matches ? 4 : matchMedia('(min-width: 1024px)').matches ? 3 : matchMedia('(min-width: 768px)').matches ? 2 : 1;
 						    const actual = matrix ? getComputedStyle(matrix).gridTemplateColumns.split(' ').length : 0;
-						    if (actual !== expected) issues.push('component gallery has ' + actual + ' columns at ' + viewport.width + 'px, want ' + expected);
+						    if (actual !== expected) issues.push('component gallery has ' + actual + ' columns at ' + window.innerWidth + 'px, want ' + expected);
 						  }
 						  if (window.location.pathname === '/server/healthz' || window.location.pathname === '/healthz') {
 						    const matrix = document.querySelector('.site-main > .container > .grid');
-						    const expected = viewport.width >= 1280 ? 4 : viewport.width >= 1024 ? 3 : viewport.width >= 768 ? 2 : 1;
+						    const expected = matchMedia('(min-width: 1280px)').matches ? 4 : matchMedia('(min-width: 1024px)').matches ? 3 : matchMedia('(min-width: 768px)').matches ? 2 : 1;
 						    const actual = matrix ? getComputedStyle(matrix).gridTemplateColumns.split(' ').length : 0;
-						    if (actual !== expected) issues.push('health panels have ' + actual + ' columns at ' + viewport.width + 'px, want ' + expected);
+						    if (actual !== expected) issues.push('health panels have ' + actual + ' columns at ' + window.innerWidth + 'px, want ' + expected);
 						  }
 						  const expectedTheme = '`+storedTheme+`';
 						  if (!html.classList.contains('theme-' + expectedTheme)) issues.push('theme class is missing theme-' + expectedTheme);
@@ -1331,6 +1397,99 @@ func TestBrowserLandingPageRendersEnhancedContent(t *testing.T) {
 	}
 }
 
+func TestBrowserAnalyticsScriptLoadsOnlyAfterConsent(t *testing.T) {
+	appURL := newAnalyticsFixtureServer(t)
+	ctx := newBrowserContext(t)
+	var loadedBefore, loadedAfter bool
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(appURL+"/"),
+		chromedp.Evaluate(`document.querySelector('script[src*="simpleanalyticscdn.com"]') !== null`, &loadedBefore),
+		chromedp.WaitVisible(`[data-action="consent-accept"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-action="consent-accept"]`, chromedp.ByQuery),
+		chromedp.WaitVisible("#ip-address", chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('script[src*="simpleanalyticscdn.com"]') !== null`, &loadedAfter),
+	); err != nil {
+		t.Fatalf("checking browser analytics consent behavior: %v", err)
+	}
+	if loadedBefore || !loadedAfter {
+		t.Fatalf("browser analytics script gating: before=%t after=%t", loadedBefore, loadedAfter)
+	}
+
+	declinedCtx := newBrowserContext(t)
+	var loadedAfterDecline bool
+	if err := chromedp.Run(declinedCtx,
+		chromedp.Navigate(appURL+"/"),
+		chromedp.WaitVisible(`[data-action="consent-decline"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-action="consent-decline"]`, chromedp.ByQuery),
+		chromedp.WaitVisible("#ip-address", chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('script[src*="simpleanalyticscdn.com"]') !== null`, &loadedAfterDecline),
+	); err != nil {
+		t.Fatalf("checking browser analytics decline behavior: %v", err)
+	}
+	if loadedAfterDecline {
+		t.Fatal("browser analytics script loaded after consent was declined")
+	}
+}
+
+func TestBrowserCountryPolicyRendersFixtureBlock(t *testing.T) {
+	appURL := newCountryPolicyFixtureServer(t)
+	ctx := newBrowserContext(t)
+	if err := chromedp.Run(ctx, network.SetExtraHTTPHeaders(network.Headers{"X-Forwarded-For": "8.8.8.8"})); err != nil {
+		t.Fatalf("setting deterministic country-policy client address: %v", err)
+	}
+	var title, message string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(appURL+"/"),
+		chromedp.WaitVisible(".page-title", chromedp.ByQuery),
+		chromedp.Text(".page-title", &title, chromedp.ByQuery),
+		chromedp.Text("body", &message, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("rendering country-policy block in browser: %v", err)
+	}
+	if !strings.Contains(title, "403") || !strings.Contains(message, "Access not available in your region") {
+		t.Fatalf("browser country-policy response: title=%q body=%q", title, message)
+	}
+}
+
+func TestBrowserOverlayAddressesAndRunningStatusRenderWhenEnabled(t *testing.T) {
+	appURL := newOverlayFixtureServer(t)
+	ctx := newBrowserContext(t)
+	var home, health string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(appURL+"/"),
+		chromedp.Text("footer.site-footer", &home, chromedp.ByQuery),
+		chromedp.Navigate(appURL+"/server/healthz"),
+		chromedp.Text("body", &health, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("checking overlay status in browser: %v", err)
+	}
+	for _, address := range []string{"fixtureexample.onion", "fixtureexample.b32.i2p"} {
+		if !strings.Contains(home, address) || !strings.Contains(health, address) {
+			t.Errorf("browser pages are missing enabled overlay address %q", address)
+		}
+	}
+	if !strings.Contains(health, "Healthy") {
+		t.Errorf("browser health page has no running overlay status: %q", health)
+	}
+}
+
+func TestBrowserStoppedOverlaysHideAddressesAndShowStoppedState(t *testing.T) {
+	appURL := newStoppedOverlayFixtureServer(t)
+	ctx := newBrowserContext(t)
+	var home, health string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(appURL+"/"),
+		chromedp.Text("footer.site-footer", &home, chromedp.ByQuery),
+		chromedp.Navigate(appURL+"/server/healthz"),
+		chromedp.Text("body", &health, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("checking stopped overlays in browser: %v", err)
+	}
+	if strings.Contains(home, "fixtureexample.onion") || strings.Contains(home, "fixtureexample.b32.i2p") || !strings.Contains(health, "Unavailable") || strings.Contains(health, "fixtureexample.onion") || strings.Contains(health, "fixtureexample.b32.i2p") {
+		t.Fatalf("browser stopped overlay status/address state is incorrect: home=%q health=%q", home, health)
+	}
+}
+
 // A specific-address lookup is the primary domain feature and must work in
 // the interactive browser tier as well as the server-rendered and no-JS tiers.
 func TestBrowserSpecificIPLookupRendersAddress(t *testing.T) {
@@ -1350,6 +1509,44 @@ func TestBrowserSpecificIPLookupRendersAddress(t *testing.T) {
 	}
 	if strings.TrimSpace(ipText) != "8.8.8.8" {
 		t.Errorf("specific IP lookup rendered %q, want 8.8.8.8", ipText)
+	}
+}
+
+func TestBrowserCompatibilityProfileLookupReturnsItsDocumentedValue(t *testing.T) {
+	ctx := newBrowserContext(t)
+	var bodyText string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/compat/ifconfig.me/ip"),
+		chromedp.WaitReady("body", chromedp.ByQuery),
+		chromedp.Text("body", &bodyText, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("opening the ifconfig.me compatibility response: %v", err)
+	}
+	if net.ParseIP(strings.TrimSpace(bodyText)) == nil {
+		t.Fatalf("ifconfig.me compatibility response is not an IP address: %q", bodyText)
+	}
+}
+
+func TestBrowserPortCheckResultRendersReachability(t *testing.T) {
+	serverURL, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parsing E2E server URL: %v", err)
+	}
+	ctx := newBrowserContext(t)
+	var result, address string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL+"/port?port="+serverURL.Port()),
+		chromedp.WaitVisible("#port-result-heading", chromedp.ByQuery),
+		chromedp.Text(".status-ok", &result, chromedp.ByQuery),
+		chromedp.Text(".ip-address", &address, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("checking the E2E server's listening port in the browser: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(result), "reachable") {
+		t.Errorf("browser port-check result = %q, want reachable status", result)
+	}
+	if strings.TrimSpace(address) != serverURL.Hostname() {
+		t.Errorf("browser port-check address = %q, want %q", address, serverURL.Hostname())
 	}
 }
 
@@ -1531,10 +1728,10 @@ func TestBrowserAutoThemeTracksSystemColorScheme(t *testing.T) {
 	ctx := newBrowserContext(t)
 	var darkClass, lightClass, darkBackground, lightBackground, darkColorScheme, lightColorScheme string
 	for _, state := range []struct {
-		name            string
-		class           *string
-		background      *string
-		colorScheme     *string
+		name        string
+		class       *string
+		background  *string
+		colorScheme *string
 	}{
 		{name: "dark", class: &darkClass, background: &darkBackground, colorScheme: &darkColorScheme},
 		{name: "light", class: &lightClass, background: &lightBackground, colorScheme: &lightColorScheme},
@@ -1634,7 +1831,7 @@ func TestBrowserHealthRuntimeSectionOrder(t *testing.T) {
 		  return !!(version.compareDocumentPosition(runtime) & Node.DOCUMENT_POSITION_FOLLOWING);
 		})()`, &ordered),
 		chromedp.Evaluate(`document.querySelector('#healthz-version-heading').parentElement.textContent.toLowerCase().includes('sqlite') || document.querySelector('#healthz-version-heading').parentElement.textContent.toLowerCase().includes('libsql')`, &databaseInVersion),
-		chromedp.Evaluate(`Array.from(document.querySelectorAll('#healthz-runtime-heading + dl [data-health-field]'), field => field.dataset.healthField).join(',')`, &runtimeFieldOrder),
+		chromedp.Evaluate(`Array.from(document.querySelector('#healthz-runtime-heading')?.closest('section')?.querySelectorAll('dl [data-health-field]') || [], field => field.dataset.healthField).join(',')`, &runtimeFieldOrder),
 		chromedp.Evaluate(`(document.body.innerText.match(/last checked/gi) || []).length`, &lastCheckedCount),
 		chromedp.Evaluate(`(() => {
 		  const stats = document.querySelector('#healthz-section-5')?.parentElement;

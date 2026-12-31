@@ -181,6 +181,44 @@ func TestRunServesHealthRouteAndShutsDownOnContextCancellation(t *testing.T) {
 	}
 }
 
+func TestRunMarksShuttingDownBeforeShutdownCallbacks(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen on loopback: %v", err)
+	}
+	var order []string
+	runtime := &serverRuntime{
+		httpServer: &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})},
+		markShuttingDown: func() {
+			order = append(order, "mark")
+		},
+		onShutdown: func(error) {
+			order = append(order, "shutdown")
+		},
+		cleanup: func(context.Context) error {
+			order = append(order, "cleanup")
+			return nil
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runtime.onReady = cancel
+	result := make(chan error, 1)
+	go func() {
+		result <- run(ctx, &Config{Listener: listener, runtime: runtime})
+	}()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("run after readiness cancellation: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not stop after readiness cancellation")
+	}
+	if len(order) != 3 || order[0] != "mark" || order[1] != "shutdown" || order[2] != "cleanup" {
+		t.Fatalf("shutdown callback order = %v, want [mark shutdown cleanup]", order)
+	}
+}
+
 func TestWaitForUpdateReadinessUsesLocalHTTPAndHTTPSListeners(t *testing.T) {
 	for _, test := range []struct {
 		name   string

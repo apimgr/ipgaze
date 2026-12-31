@@ -5,11 +5,10 @@ package handler
 import (
 	"log"
 	"net/http"
-	"os"
 
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	"github.com/apimgr/ipgaze/src/common/publicjson"
-	"github.com/apimgr/ipgaze/src/config"
+	appmode "github.com/apimgr/ipgaze/src/mode"
 )
 
 // APIResponse is the canonical JSON envelope for all API responses per AI.md PART 9 and PART 14.
@@ -36,7 +35,7 @@ type APIResponse struct {
 // DebugErrorContext returns request diagnostics for error envelopes only when
 // the operator explicitly enabled debug mode. It never copies request data.
 func DebugErrorContext(w http.ResponseWriter, status int) map[string]any {
-	if !config.IsTruthy(os.Getenv("DEBUG")) {
+	if !appmode.IsDebugEnabled() {
 		return nil
 	}
 	debug := map[string]any{"http_status": status}
@@ -105,7 +104,7 @@ func sendAPIResponse(w http.ResponseWriter, status int, resp *APIResponse) {
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	w.WriteHeader(status)
-	b, err := publicjson.Marshal(resp, config.IsTruthy(os.Getenv("DEBUG")))
+	b, err := publicjson.Marshal(resp, appmode.IsDebugEnabled())
 	if err != nil {
 		log.Printf("ERROR: api_error_encode_failed request_id=%q http_status=%d", w.Header().Get("X-Request-ID"), status)
 		// Fallback: write a minimal error body; headers already sent so status is fixed.

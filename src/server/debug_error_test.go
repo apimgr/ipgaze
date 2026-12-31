@@ -6,11 +6,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	appmode "github.com/apimgr/ipgaze/src/mode"
 )
 
 func TestAppHandlerErrorDebugDetailsAreOptIn(t *testing.T) {
 	t.Run("production strips debug details", func(t *testing.T) {
 		t.Setenv("DEBUG", "false")
+		appmode.FromEnv()
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest("GET", "/api/v1/debug-test", nil)
 		appHandler(func(w http.ResponseWriter, _ *http.Request) *appError {
@@ -24,6 +27,7 @@ func TestAppHandlerErrorDebugDetailsAreOptIn(t *testing.T) {
 
 	t.Run("debug adds safe context without error chain", func(t *testing.T) {
 		t.Setenv("DEBUG", "true")
+		appmode.FromEnv()
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest("GET", "/api/v1/debug-test", nil)
 		appHandler(func(w http.ResponseWriter, _ *http.Request) *appError {

@@ -19,6 +19,8 @@ import (
 	"golang.org/x/text/language"
 )
 
+// localeFS embeds the project locale catalogues from their specified location.
+//
 //go:embed locales/*.json
 var localeFS embed.FS
 
@@ -243,9 +245,8 @@ func IsSupported(code string) bool {
 }
 
 // LanguageOption describes one selectable locale for the language selector
-// rendered in the site header (AI.md PART 30 "Language Selection via Query
-// Parameter"). NativeName is the locale's own "meta.native_name" value, so
-// each option reads in its own language rather than in the active one.
+// rendered on the preferences page. NativeName is the locale's own
+// "meta.native_name" value, so each option reads in its own language.
 type LanguageOption struct {
 	Code       string
 	NativeName string
@@ -475,6 +476,13 @@ func TranslatePlural(locale, key string, count int) string {
 // from the integer used to select its CLDR category.
 func TranslatePluralValue(locale, key string, count int, value string) string {
 	m := getDefaultManager()
+	if count == 0 {
+		for _, candidate := range []string{locale, "en"} {
+			if translated := m.T(candidate, key+".zero"); translated != key+".zero" {
+				return strings.ReplaceAll(translated, "{count}", value)
+			}
+		}
+	}
 	form := pluralForm(locale, count)
 
 	for _, try := range []struct{ l, f string }{

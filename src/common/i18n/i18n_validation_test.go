@@ -209,6 +209,25 @@ func TestWebInterfaceMessagesDoNotFallBackToEnglish(t *testing.T) {
 	}
 }
 
+func TestDBIPAttributionTextRemainsUntranslated(t *testing.T) {
+	const want = "IP Geolocation by DB-IP"
+	locales := []string{"en", "es", "fr", "de", "it", "zh", "ar", "ja"}
+	for _, locale := range locales {
+		data, err := localeFS.ReadFile("locales/" + locale + ".json")
+		if err != nil {
+			t.Fatalf("read embedded %s locale: %v", locale, err)
+		}
+		var nested map[string]any
+		if err := json.Unmarshal(data, &nested); err != nil {
+			t.Fatalf("decode embedded %s locale: %v", locale, err)
+		}
+		translations := flattenJSON("", nested)
+		if got, ok := translations["about.dbip_attribution"].(string); !ok || got != want {
+			t.Errorf("%s DB-IP attribution = %q, want %q", locale, got, want)
+		}
+	}
+}
+
 func camelKeyToKebab(value string) string {
 	var builder strings.Builder
 	for index, current := range value {

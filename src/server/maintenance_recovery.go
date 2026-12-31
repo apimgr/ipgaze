@@ -22,6 +22,13 @@ func (s *Server) maintenanceExhaustedPath() string {
 	return filepath.Join(s.DataDir, ".maintenance-exhausted")
 }
 
+func maintenanceAdminRecipient(cfg *config.AppConfig) string {
+	if cfg == nil || strings.TrimSpace(cfg.Server.Contact.Admin.Email) == "" {
+		return ""
+	}
+	return config.ResolveContactRoleForFQDN(cfg, "admin", netutil.GetFQDN()).Email
+}
+
 func (s *Server) hasMaintenanceExhaustionMarker() bool {
 	path := s.maintenanceExhaustedPath()
 	if path == "" {
@@ -107,7 +114,7 @@ func (s *Server) sendMaintenanceRecoveredEmail(cause string) bool {
 	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || s.config == nil {
 		return true
 	}
-	recipient := config.ResolveContactRoleForFQDN(s.config, "admin", netutil.GetFQDN()).Email
+	recipient := maintenanceAdminRecipient(s.config)
 	if recipient == "" {
 		return true
 	}
@@ -139,7 +146,7 @@ func (s *Server) notifyMaintenanceTemplate(templateName string, vars map[string]
 	if s.emailMgr == nil || !s.emailMgr.IsEnabled() || s.config == nil {
 		return
 	}
-	recipient := config.ResolveContactRoleForFQDN(s.config, "admin", netutil.GetFQDN()).Email
+	recipient := maintenanceAdminRecipient(s.config)
 	if recipient == "" {
 		return
 	}

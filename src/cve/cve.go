@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
 	"github.com/apimgr/ipgaze/src/tor"
@@ -406,7 +407,7 @@ func (m *CVEManager) fetchPage(ctx context.Context, start, end time.Time, startI
 	if m.apiKey != "" {
 		req.Header.Set("apiKey", m.apiKey)
 	}
-	resp, err := m.client.Do(req)
+	resp, err := httpretry.Do(ctx, m.client, req, 3, time.Second, true)
 	if err != nil {
 		return nil, fmt.Errorf("cve: download feed: %w", err)
 	}

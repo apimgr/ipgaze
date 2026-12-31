@@ -7,11 +7,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/apimgr/ipgaze/src/config"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
+	applog "github.com/apimgr/ipgaze/src/log"
 	"github.com/apimgr/ipgaze/src/netutil"
 )
 
@@ -93,6 +96,43 @@ func TestGeoIPMiddlewareDenyCountry(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("status = %d, want 403 for denied country", rec.Code)
+	}
+}
+
+func TestGeoIPMiddlewareAuditsCountryBlock(t *testing.T) {
+	logDir := t.TempDir()
+	manager, err := applog.NewManager(logDir, applog.DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	gr := &testDb{}
+	handler := GeoIPMiddleware(gr, []string{"EB"}, nil, "", "", (*netutil.TrustResolver)(nil), manager)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("blocked request reached the next handler")
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/ip", nil)
+	request.RemoteAddr = "8.8.8.8:1234"
+	request.Header.Set("User-Agent", "geoip-test-agent")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	manager.Close()
+
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", response.Code)
+	}
+	data, err := os.ReadFile(filepath.Join(logDir, "audit.log"))
+	if err != nil {
+		t.Fatalf("read audit.log: %v", err)
+	}
+	for _, want := range []string{
+		`"event":"security.country_blocked"`,
+		`"source":"api"`,
+		`"ip":"8.8.8.8"`,
+		`"user_agent":"geoip-test-agent"`,
+		`"country_code":"EB"`,
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("audit log missing %q: %s", want, data)
+		}
 	}
 }
 
@@ -198,6 +238,25 @@ func TestGeoIPMiddlewareEmptyReader(t *testing.T) {
 	if !called {
 		t.Error("expected next handler to be called when geo reader is empty")
 	}
+}
+
+func TestGeoIPMiddlewareWarnsWhenConfiguredCountryPolicyHasNoDatabase(t *testing.T) {
+	var logOutput bytes.Buffer
+	previousLogger := log.Writer()
+	log.SetOutput(&logOutput)
+	defer log.SetOutput(previousLogger)
+
+	handler := GeoIPMiddleware(countryUnavailableGeoReader{}, []string{"CN"}, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	if !strings.Contains(logOutput.String(), "country database unavailable") || !strings.Contains(logOutput.String(), "fail-open") {
+		t.Fatalf("missing country database warning = %q", logOutput.String())
+	}
+
+	logOutput.Reset()
+	_ = GeoIPMiddleware(countryUnavailableGeoReader{}, nil, nil, "allow", "block")
+	if logOutput.Len() != 0 {
+		t.Fatalf("Tor-only policy logged a country database warning: %q", logOutput.String())
+	}
+	_ = handler
 }
 
 type countryUnavailableGeoReader struct{}

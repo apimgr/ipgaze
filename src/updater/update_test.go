@@ -673,6 +673,19 @@ func TestMatchesBranch(t *testing.T) {
 }
 
 func TestSelectUpdateReleaseUsesSpecOrdering(t *testing.T) {
+	t.Run("missing current timestamp-beta metadata uses build epoch", func(t *testing.T) {
+		buildEpoch := time.Date(2026, time.January, 20, 0, 0, 0, 0, time.UTC).Unix()
+		currentVersion := "20260101120000-beta"
+		olderCandidate := Release{TagName: "v2.0.0-beta", Prerelease: true, PublishedAt: "2026-01-10T00:00:00Z"}
+		if releaseIsNewer(olderCandidate, currentVersion, []Release{olderCandidate}, buildEpoch) {
+			t.Fatal("candidate published before build epoch was considered newer without current release metadata")
+		}
+		newerCandidate := Release{TagName: "v2.0.0-beta", Prerelease: true, PublishedAt: "2026-01-22T00:00:00Z"}
+		if !releaseIsNewer(newerCandidate, currentVersion, []Release{newerCandidate}, buildEpoch) {
+			t.Fatal("candidate published after build epoch was not considered newer without current release metadata")
+		}
+	})
+
 	t.Run("stable uses SemVer instead of response order", func(t *testing.T) {
 		releases := []Release{
 			{TagName: "v1.10.0", PublishedAt: "2025-01-01T00:00:00Z"},
@@ -709,6 +722,7 @@ func TestSelectUpdateReleaseUsesSpecOrdering(t *testing.T) {
 
 	t.Run("beta prefers later publication across beta formats", func(t *testing.T) {
 		releases := []Release{
+			{TagName: "20251231120000-beta", Prerelease: true, PublishedAt: "2025-12-31T12:00:00Z"},
 			{TagName: "20260101120000-beta", Prerelease: true, PublishedAt: "2026-01-01T12:00:00Z"},
 			{TagName: "v9.0.0-beta", Prerelease: true, PublishedAt: "2026-01-02T12:00:00Z"},
 		}
@@ -869,25 +883,36 @@ func TestCheckForUpdateBeta_UpToDate(t *testing.T) {
 }
 
 func TestCheckForUpdateNotFound(t *testing.T) {
-	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(status)
-			}))
-			defer srv.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
 
-			origAll := githubReleasesAll
-			githubReleasesAll = srv.URL
-			defer func() { githubReleasesAll = origAll }()
+	origAll := githubReleasesAll
+	githubReleasesAll = srv.URL
+	defer func() { githubReleasesAll = origAll }()
 
-			got, err := CheckForUpdate(context.Background(), "1.0.0", "stable", 0)
-			if err != nil {
-				t.Fatalf("CheckForUpdate error: %v", err)
-			}
-			if got != nil {
-				t.Errorf("expected nil on %d, got %+v", status, got)
-			}
-		})
+	got, err := CheckForUpdate(context.Background(), "1.0.0", "stable", 0)
+	if err != nil {
+		t.Fatalf("CheckForUpdate error: %v", err)
+	}
+	if got != nil {
+		t.Errorf("expected nil for HTTP 404, got %+v", got)
+	}
+}
+
+func TestCheckForUpdateGoneIsFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer srv.Close()
+
+	origAll := githubReleasesAll
+	githubReleasesAll = srv.URL
+	defer func() { githubReleasesAll = origAll }()
+
+	if _, err := CheckForUpdate(context.Background(), "1.0.0", "stable", 0); err == nil {
+		t.Fatal("CheckForUpdate accepted HTTP 410 as current")
 	}
 }
 

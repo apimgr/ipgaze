@@ -65,13 +65,14 @@ func TestPrivacySignalMiddlewareAuditsSignalWithoutHeaderValues(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/server/preferences", nil)
 	r.RemoteAddr = "192.0.2.9:1234"
 	r.Header.Set("Sec-GPC", "1")
+	r.Header.Set("User-Agent", "privacy-test-agent")
 	PrivacySignalMiddleware(true, false, logger, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), r)
 	logger.Close()
 	content, err := os.ReadFile(filepath.Join(dir, "audit.log"))
 	if err != nil {
 		t.Fatalf("ReadFile audit log: %v", err)
 	}
-	if !strings.Contains(string(content), `"event":"compliance.gpc_honored"`) || !strings.Contains(string(content), `"signal":"gpc"`) {
+	if !strings.Contains(string(content), `"event":"compliance.gpc_honored"`) || !strings.Contains(string(content), `"signal":"gpc"`) || !strings.Contains(string(content), `"user_agent":"privacy-test-agent"`) {
 		t.Fatalf("audit log does not identify the GPC signal: %s", content)
 	}
 	if strings.Contains(string(content), `"header"`) || strings.Contains(string(content), `"value":"1"`) {

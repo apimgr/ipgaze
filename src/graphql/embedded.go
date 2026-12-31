@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+// schemaSnapshotFS embeds the committed schema from its specified location.
+//
 //go:embed schema.graphql
 var schemaSnapshotFS embed.FS
 

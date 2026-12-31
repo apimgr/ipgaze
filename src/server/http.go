@@ -38,6 +38,7 @@ import (
 	"github.com/apimgr/ipgaze/src/email"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
 	applog "github.com/apimgr/ipgaze/src/log"
+	appmode "github.com/apimgr/ipgaze/src/mode"
 	"github.com/apimgr/ipgaze/src/netutil"
 	"github.com/apimgr/ipgaze/src/pgp"
 	"github.com/apimgr/ipgaze/src/scheduler"
@@ -603,10 +604,10 @@ func (s *Server) auditRejectedCLIToken(r *http.Request, rawToken string) {
 		hash := sha256.Sum256([]byte(rawToken))
 		details["token_fingerprint"] = hex.EncodeToString(hash[:6])
 	}
-	s.logManager.WriteAudit(applog.AuditEvent{
+	s.logManager.WriteRequestAudit(applog.AuditEvent{
 		Event: "cli.token_rejected", Source: "cli", Category: "cli", Severity: "warn", Result: "failure",
-		Actor: applog.AuditActor{Type: "cli", IP: s.authClientIP(r)}, Details: details,
-	})
+		Actor: applog.AuditActor{Type: "anonymous", IP: s.authClientIP(r)}, Details: details,
+	}, r.UserAgent())
 }
 
 // SetAllowlist configures the IP allowlist. Allowlisted IPs bypass blocklist,
@@ -681,7 +682,7 @@ func (s *Server) SetIPBlockedAlertHandler(handler func(string)) {
 	s.ipBlockedAlertHandler = handler
 }
 
-func (s *Server) notifyConfiguredIPBlocked(ip, reason, duration string) {
+func (s *Server) notifyConfiguredIPBlocked(r *http.Request, ip, reason, duration string) {
 	if s == nil || ip == "" {
 		return
 	}
@@ -711,7 +712,11 @@ func (s *Server) notifyConfiguredIPBlocked(ip, reason, duration string) {
 	s.ipBlockedAlerts[ip] = now
 	s.ipBlockedAlertMu.Unlock()
 	if s.logManager != nil {
-		s.logManager.WriteAnonymousAuditEvent("security.ip_blocked", "security", "warn", "blocked", ip, map[string]any{
+		userAgent := ""
+		if r != nil {
+			userAgent = r.UserAgent()
+		}
+		s.logManager.WriteAnonymousRequestAuditEvent("security.ip_blocked", "security", "warn", "failure", ip, userAgent, map[string]any{
 			"reason": reason, "duration": duration,
 		})
 	}
@@ -1075,6 +1080,18 @@ func (s *Server) PortHandler(w http.ResponseWriter, r *http.Request) *appError {
 	return nil
 }
 
+func defaultWidgetURL(baseURL, widget string) string {
+	baseURL = strings.TrimRight(baseURL, "/")
+	switch widget {
+	case "", "ip":
+		return baseURL
+	case "port":
+		return baseURL + "/port/80"
+	default:
+		return baseURL + "/" + strings.TrimLeft(widget, "/")
+	}
+}
+
 // DefaultHandler renders the landing page as HTML. Client-type dispatch happens
 // before it, in rootHandler and ipLookupNegotiated.
 func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appError {
@@ -1142,7 +1159,7 @@ func (s *Server) DefaultHandler(w http.ResponseWriter, r *http.Request) *appErro
 		response,
 		homepage,
 		string(jsonBytes),
-		"curl -q -LSsf -4 " + shellQuote(pd.BaseURL),
+		"curl -q -LSsf -4 " + shellQuote(defaultWidgetURL(pd.BaseURL, pd.DefaultWidget)),
 		s.LookupPort != nil,
 	}
 	if s.config != nil && s.config.ThirdParty.Maps.Enabled && response.CoordinatesAvailable {
@@ -1446,7 +1463,7 @@ func (s *Server) buildHandler() http.Handler {
 	r.Use(RecoverMiddleware(s.logManager))
 	r.Use(BuildStampMiddleware(s.AssetStamp()))
 	r.Use(RequestIDMiddleware)
-	r.Use(LoggingMiddleware(s.getTrust(), s.logManager, s.config != nil && s.config.IsDebug()))
+	r.Use(LoggingMiddleware(s.getTrust(), s.logManager, appmode.IsDebugEnabled()))
 	r.Use(URLNormalizeMiddleware)
 	r.Use(PathSecurityMiddleware)
 	r.Use(StripI2PHeadersMiddleware)
@@ -1464,7 +1481,7 @@ func (s *Server) buildHandler() http.Handler {
 	}
 	headerConfig := SecurityHeaderConfigFromApp(s.config)
 	headerConfig.Trust = s.getTrust()
-	r.Use(SecurityHeadersMiddleware(headerConfig, s.SSLEnabled, s.config != nil && s.config.IsDebug()))
+	r.Use(SecurityHeadersMiddleware(headerConfig, s.SSLEnabled, appmode.IsDebugEnabled()))
 	r.Use(OnionLocationMiddleware(s.resolveOnionAddress))
 	r.Use(ClientIPMiddleware(s.getTrust()))
 	honorGPC := s.config != nil && s.config.Web.Headers.HonorSecGPC
@@ -1494,7 +1511,7 @@ func (s *Server) buildHandler() http.Handler {
 	if s.config != nil {
 		unknownBehavior, torBehavior = s.config.GeoIP.UnknownBehavior, s.config.GeoIP.TorBehavior
 	}
-	r.Use(GeoIPMiddleware(s.gr, s.geoipDenyCountries, s.geoipAllowCountries, unknownBehavior, torBehavior, s.getTrust()))
+	r.Use(GeoIPMiddleware(s.gr, s.geoipDenyCountries, s.geoipAllowCountries, unknownBehavior, torBehavior, s.getTrust(), s.logManager))
 	r.Use(s.debugBodyLoggingMiddleware)
 	r.Use(s.metricsMiddleware)
 	r.Use(LangMiddleware)
@@ -1504,7 +1521,7 @@ func (s *Server) buildHandler() http.Handler {
 		csrfCfg = csrfConfigFrom(s.config.Web.CSRF)
 		csrfCfg.SecFetchValidation = s.config.Web.Headers.SecFetchValidation
 	}
-	csrfCfg.FrameAncestorsNone = cspForbidsFraming(headerConfig.CSP, headerConfig.AppMode, s.config != nil && s.config.IsDebug())
+	csrfCfg.FrameAncestorsNone = cspForbidsFraming(headerConfig.CSP, headerConfig.AppMode, appmode.IsDebugEnabled())
 	csrfCfg.IsCompatibilityRequest = func(r *http.Request) bool {
 		_, _, ok := s.compatibilityRequest(r)
 		return ok
@@ -1529,7 +1546,7 @@ func (s *Server) buildHandler() http.Handler {
 	if s.config != nil {
 		r.Use(CompressionMiddleware(s.config.Server.Compression))
 	}
-	r.Use(PublicJSONSanitizationMiddleware(s.config != nil && s.config.IsDebug()))
+	r.Use(PublicJSONSanitizationMiddleware(appmode.IsDebugEnabled()))
 	r.Use(FormSubmissionGuard(s.logManager))
 	r.Use(s.compatibilityRouteMiddleware)
 
@@ -1721,10 +1738,25 @@ func (s *Server) buildHandler() http.Handler {
 			s.logManager.WriteSecurity(message, ip)
 		}
 	}
-	s.PagesHandler.TokenAuditLogger = func(event, source, ownerID, prefix string) {
+	s.PagesHandler.SecurityAuditLogger = func(r *http.Request, event, severity, result string, details map[string]any) {
+		if s.logManager == nil {
+			return
+		}
+		clientIP, userAgent := "", ""
+		if r != nil {
+			clientIP = s.authClientIP(r)
+			userAgent = r.UserAgent()
+		}
+		s.logManager.WriteRequestAudit(applog.AuditEvent{
+			Event: event, Source: "web", Category: "security", Severity: severity, Result: result,
+			Actor: applog.AuditActor{Type: "anonymous", IP: clientIP}, Details: details,
+		}, userAgent)
+	}
+	s.PagesHandler.TokenAuditLogger = func(r *http.Request, event, source, ownerID, prefix string) {
 		if s.logManager != nil {
 			audit := applog.AuditEvent{
 				Event: event, Source: source, Category: "auth", Severity: "info", Result: "success",
+				Actor:   applog.AuditActor{Type: "owner", ID: ownerID, IP: s.authClientIP(r)},
 				Target:  &applog.AuditTarget{Type: "owner", ID: ownerID},
 				Details: map[string]any{"token_prefix": prefix, "source": source},
 			}
@@ -1733,9 +1765,9 @@ func (s *Server) buildHandler() http.Handler {
 				if strings.HasPrefix(prefix, "own_") {
 					actorID += ":" + prefix
 				}
-				audit.Actor = applog.AuditActor{Type: "operator", ID: actorID}
+				audit.Actor = applog.AuditActor{Type: "operator", ID: actorID, IP: s.authClientIP(r)}
 			}
-			s.logManager.WriteAudit(audit)
+			s.logManager.WriteRequestAudit(audit, r.UserAgent())
 		}
 	}
 	s.PagesHandler.TokenLookupInvalidator = func(tokenHash string) {
@@ -1748,21 +1780,26 @@ func (s *Server) buildHandler() http.Handler {
 			log.Printf("WARN: owner token lookup cache invalidation failed")
 		}
 	}
-	s.PagesHandler.ConsentAuditLogger = func(actorType, actorID, actorIP string, details map[string]any) {
+	s.PagesHandler.ConsentAuditLogger = func(r *http.Request, actorType, actorID, actorIP string, details map[string]any) {
 		if s.logManager != nil {
-			s.logManager.WriteAudit(applog.AuditEvent{
+			s.logManager.WriteRequestAudit(applog.AuditEvent{
 				Event: "compliance.consent_updated", Source: "web", Category: "compliance", Severity: "info", Result: "success",
 				Actor: applog.AuditActor{Type: actorType, ID: actorID, IP: actorIP}, Details: details,
-			})
+			}, r.UserAgent())
 		}
 	}
-	s.PagesHandler.TokenOwnerRevokeLogger = func(source, ownerID, prefix string, tokens, resources int64) {
+	s.PagesHandler.TokenOwnerRevokeLogger = func(r *http.Request, source, ownerID, prefix string, tokens, resources int64) {
 		if s.logManager != nil {
-			s.logManager.WriteAudit(applog.AuditEvent{
+			actor := applog.AuditActor{Type: "owner", ID: ownerID, IP: s.authClientIP(r)}
+			if ownerID == "system" {
+				actor = applog.AuditActor{Type: "operator", ID: "operator", IP: s.authClientIP(r)}
+			}
+			s.logManager.WriteRequestAudit(applog.AuditEvent{
 				Event: "token.revoked", Source: source, Category: "auth", Severity: "info", Result: "success",
+				Actor:   actor,
 				Target:  &applog.AuditTarget{Type: "owner", ID: ownerID},
 				Details: map[string]any{"token_prefix": prefix, "source": source, "scope": "owner", "tokens": tokens, "resources": resources},
-			})
+			}, r.UserAgent())
 		}
 	}
 	s.PagesHandler.TokenRestoreFailed = func(r *http.Request) {
@@ -1891,6 +1928,14 @@ func (s *Server) buildHandler() http.Handler {
 	// IP lookup catch-all for /{ip} requests
 	// Handles IPv4 like /8.8.8.8 and IPv6 like /2001:4860:4860::8888
 	r.NotFound(s.ipLookupOrNotFound())
+	r.MethodNotAllowed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, apiPrefix) {
+			handler.SendAPIResponseErrorForRequest(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "errors.method_not_allowed", nil)
+			return
+		}
+		message := i18n.T(i18n.WithLang(r.Context(), i18n.DetectLocale(r)), "errors.method_not_allowed")
+		http.Error(w, message, http.StatusMethodNotAllowed)
+	}))
 
 	// Apply CORS middleware per AI.md spec
 	// Uses github.com/rs/cors with configuration from server.yml.
@@ -2439,12 +2484,12 @@ func (s *Server) cliBinaryDownloadHandler() http.HandlerFunc {
 			if versionData, readErr := os.ReadFile(filepath.Join(s.cliBinaryDir(), "version.txt")); readErr == nil {
 				version = strings.TrimSpace(strings.SplitN(string(versionData), "\n", 2)[0])
 			}
-			s.logManager.WriteAudit(applog.AuditEvent{
+			s.logManager.WriteRequestAudit(applog.AuditEvent{
 				Event: "cli.update_started", Source: "cli", Category: "cli", Severity: "info", Result: "success",
-				Actor:   applog.AuditActor{Type: "client", IP: clientIP},
+				Actor:   applog.AuditActor{Type: "anonymous", IP: clientIP},
 				Target:  &applog.AuditTarget{Type: "cli_binary", ID: filename},
 				Details: map[string]any{"os_arch": platform, "version": version, "client_ip": clientIP},
-			})
+			}, r.UserAgent())
 		}
 	}
 }
@@ -2602,12 +2647,24 @@ func (s *Server) reportsHandler(reportType string) http.HandlerFunc {
 			for _, report := range reports {
 				if blockedURI, directive, ok := cspReportFields(report); ok {
 					s.logManager.WriteSecurity("security.csp_violation blocked_uri="+blockedURI+" violated_directive="+directive, loggedIP)
+					s.logManager.WriteRequestAudit(applog.AuditEvent{
+						Event: "security.csp_violation", Source: "api", Category: "security", Severity: "warn", Result: "failure",
+						Actor:   applog.AuditActor{Type: "anonymous", IP: clientIP},
+						Details: map[string]any{"blocked_uri": blockedURI, "violated_directive": directive},
+					}, r.UserAgent())
 					continue
 				}
 				nonCSPCount++
 			}
 			if nonCSPCount > 0 {
 				s.logManager.WriteSecurity(fmt.Sprintf("security.browser_report route=%s media_type=%s report_count=%d", currentReportType, mediaType, nonCSPCount), loggedIP)
+				s.logManager.WriteRequestAudit(applog.AuditEvent{
+					Event: "security.browser_report", Source: "api", Category: "security", Severity: "info", Result: "success",
+					Actor: applog.AuditActor{Type: "anonymous", IP: clientIP},
+					Details: map[string]any{
+						"route": currentReportType, "media_type": mediaType, "report_count": nonCSPCount,
+					},
+				}, r.UserAgent())
 			}
 		}
 

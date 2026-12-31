@@ -1,6 +1,7 @@
 package banner
 
 import (
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -111,12 +112,12 @@ func serverBanner(info ServerBannerInfo) common.Banner {
 }
 
 // PrintServerStartupBanner writes the resolved server banner once through the shared renderer.
-func PrintServerStartupBanner(info ServerBannerInfo) {
-	PrintServerStartupConsole(info, nil, nil)
+func PrintServerStartupBanner(info ServerBannerInfo) error {
+	return PrintServerStartupConsole(info, nil, nil)
 }
 
 // PrintServerStartupConsole writes startup events and the banner as one ordered console block.
-func PrintServerStartupConsole(info ServerBannerInfo, before, after []string) {
+func PrintServerStartupConsole(info ServerBannerInfo, before, after []string) error {
 	var output strings.Builder
 	for _, line := range before {
 		output.WriteString(line)
@@ -127,7 +128,18 @@ func PrintServerStartupConsole(info ServerBannerInfo, before, after []string) {
 		output.WriteString(line)
 		output.WriteByte('\n')
 	}
+	return writeStartupConsole(os.Stdout, output.String())
+}
+
+func writeStartupConsole(writer io.Writer, output string) error {
 	applog.ConsoleMu.Lock()
 	defer applog.ConsoleMu.Unlock()
-	_, _ = os.Stdout.Write([]byte(output.String()))
+	written, err := writer.Write([]byte(output))
+	if err != nil {
+		return err
+	}
+	if written != len(output) {
+		return io.ErrShortWrite
+	}
+	return nil
 }

@@ -164,6 +164,18 @@ func TestMaintenanceNotificationsUseDedicatedTemplates(t *testing.T) {
 	}
 }
 
+func TestMaintenanceAdminRecipientDoesNotUseFallback(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Server.Contact.Admin.Email = ""
+	if got := maintenanceAdminRecipient(cfg); got != "" {
+		t.Fatalf("maintenanceAdminRecipient() = %q, want empty for an unset admin address", got)
+	}
+	cfg.Server.Contact.Admin.Email = "admin@example.test"
+	if got := maintenanceAdminRecipient(cfg); got != "admin@example.test" {
+		t.Fatalf("maintenanceAdminRecipient() = %q, want configured admin address", got)
+	}
+}
+
 func serveMaintenanceTestSMTP(listener net.Listener, messages chan<- string) {
 	conn, err := listener.Accept()
 	if err != nil {

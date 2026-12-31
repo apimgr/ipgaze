@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/tor"
 )
@@ -240,7 +241,7 @@ func fetchRemoteImage(ctx context.Context, rawURL string, cfg FetchRemoteImageCo
 	req.Header.Set("User-Agent", commonversion.ServerUserAgent())
 	req.Header.Set("Accept", strings.Join(cfg.AllowedTypes, ", "))
 
-	resp, err := client.Do(req)
+	resp, err := httpretry.Do(ctx, client, req, 3, time.Second, true)
 	if err != nil {
 		return nil, "", fmt.Errorf("fetching URL: %w", err)
 	}

@@ -1005,6 +1005,12 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	h.DB = conn
 	h.Config = cfg
 	h.EmailMgr = email.NewEmailManager(email.SMTPConfig{Enabled: true, Host: host, Port: port, From: "noreply@example.com", TLS: "none"}, "")
+	var auditEvent string
+	var auditSeverity, auditResult string
+	var auditDetails map[string]any
+	h.SecurityAuditLogger = func(_ *http.Request, event, severity, result string, details map[string]any) {
+		auditEvent, auditSeverity, auditResult, auditDetails = event, severity, result, details
+	}
 	req := ContactRequest{
 		Name: "Reporter Name", Email: "reporter@example.net", SecurityID: securityID,
 		FormToken:         h.newContactFormToken(now.Add(-4 * time.Second)),
@@ -1013,7 +1019,9 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 		CreditPreference: "real_name", CoordinatedAgreement: true,
 		CaptchaAnswer: strconv.Itoa(answer), CaptchaID: captchaToken,
 	}
-	trackingID, acknowledgmentSent, err := h.submitSecurityReport(httptest.NewRequest(http.MethodPost, "https://example.test/api/v1/server/contact", nil), req)
+	submissionRequest := httptest.NewRequest(http.MethodPost, "https://example.test/api/v1/server/contact", nil)
+	submissionRequest.Header.Set("User-Agent", "security-report-test-agent")
+	trackingID, acknowledgmentSent, err := h.submitSecurityReport(submissionRequest, req)
 	if err != nil {
 		t.Fatalf("submitSecurityReport: %v", err)
 	}
@@ -1038,6 +1046,15 @@ func TestSubmitSecurityReportEncryptedAndNotifies(t *testing.T) {
 	}
 	if creditName != "Reporter Name" {
 		t.Fatalf("stored researcher credit = %q, want plaintext name", creditName)
+	}
+	if auditEvent != "security.report_received" || auditSeverity != "info" || auditResult != "success" {
+		t.Errorf("security report audit = %q/%q/%q, want security.report_received/info/success", auditEvent, auditSeverity, auditResult)
+	}
+	if auditDetails["tracking_id"] != trackingID || auditDetails["notified"] != true || auditDetails["severity"] != "high" || auditDetails["component"] != "API" {
+		t.Errorf("security report audit details = %#v", auditDetails)
+	}
+	if strings.Contains(fmt.Sprint(auditDetails), "Private vulnerability details") || strings.Contains(fmt.Sprint(auditDetails), "reporter@example.net") {
+		t.Errorf("security report audit contains report content or researcher PII: %#v", auditDetails)
 	}
 	firstMessage, secondMessage := <-messages, <-messages
 	firstMessage = strings.ReplaceAll(firstMessage, "=\r\n", "")
@@ -1064,6 +1081,28 @@ func TestSecurityReportSuccessMessageReflectsAcknowledgmentDelivery(t *testing.T
 	withEmail := securityReportSuccessMessage("en", true, trackingID)
 	if !strings.Contains(withEmail, trackingID) || !strings.Contains(strings.ToLower(withEmail), "email") {
 		t.Fatalf("message with acknowledgment = %q; want tracking ID and email confirmation", withEmail)
+	}
+}
+
+func TestInvalidSecurityIDWritesSanitizedAuditEvent(t *testing.T) {
+	h := newTestPagesHandler()
+	const supplied = "untrusted-security-id"
+	var event, severity, result, userAgent string
+	var details map[string]any
+	h.SecurityAuditLogger = func(r *http.Request, gotEvent, gotSeverity, gotResult string, gotDetails map[string]any) {
+		event, severity, result, userAgent, details = gotEvent, gotSeverity, gotResult, r.UserAgent(), gotDetails
+	}
+	request := httptest.NewRequest(http.MethodGet, "/server/contact?security_id="+url.QueryEscape(supplied), nil)
+	request.Header.Set("User-Agent", "security-id-test-agent")
+	h.logInvalidSecurityID(request, supplied)
+	if event != "security.security_id_invalid" || severity != "warn" || result != "failure" {
+		t.Fatalf("audit event = %q/%q/%q, want security.security_id_invalid/warn/failure", event, severity, result)
+	}
+	if userAgent != "security-id-test-agent" {
+		t.Errorf("audit actor user_agent = %q", userAgent)
+	}
+	if _, ok := details["security_id_sha256_prefix"].(string); !ok || strings.Contains(fmt.Sprint(details), supplied) {
+		t.Errorf("audit details = %#v, want only a hash prefix and no raw id", details)
 	}
 }
 
@@ -2079,7 +2118,7 @@ func TestConsentHandler_Accept(t *testing.T) {
 	h := newTestPagesHandler()
 	var actorType, actorID, actorIP string
 	var details map[string]any
-	h.ConsentAuditLogger = func(gotType, gotID, gotIP string, gotDetails map[string]any) {
+	h.ConsentAuditLogger = func(_ *http.Request, gotType, gotID, gotIP string, gotDetails map[string]any) {
 		actorType, actorID, actorIP, details = gotType, gotID, gotIP, gotDetails
 	}
 	req := httptest.NewRequest(http.MethodPost, "/consent", strings.NewReader("choice=accept"))
@@ -2708,7 +2747,7 @@ func TestServerPreferencesSyncTextNegotiation(t *testing.T) {
 func TestServerPreferencesUpdateHandler_IgnoresSyncCodeAndWritesConsent(t *testing.T) {
 	h := newTestPagesHandler()
 	auditEvents := 0
-	h.ConsentAuditLogger = func(actorType, actorID, actorIP string, details map[string]any) {
+	h.ConsentAuditLogger = func(_ *http.Request, actorType, actorID, actorIP string, details map[string]any) {
 		auditEvents++
 		if actorType != "anonymous" || actorID != "" || details["policy_version"] != "1" {
 			t.Errorf("consent audit identity/version = %q/%q/%#v", actorType, actorID, details)

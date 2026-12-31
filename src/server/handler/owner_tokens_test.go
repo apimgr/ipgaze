@@ -674,6 +674,19 @@ func TestPrimaryTokenBearerDistinguishesLinkedFromInvalidTokens(t *testing.T) {
 	}
 }
 
+func TestOwnerDeletionContextHasFiveMinuteDeadline(t *testing.T) {
+	ctx, cancel := ownerDeletionContext(context.Background())
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("owner deletion context has no deadline")
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 4*time.Minute+59*time.Second || remaining > 5*time.Minute {
+		t.Fatalf("owner deletion deadline has %s remaining, want close to five minutes", remaining)
+	}
+}
+
 func TestPrimaryTokenRevokeRequiresConfirmationAndDeletesOwner(t *testing.T) {
 	database, err := db.OpenSQLite(":memory:")
 	if err != nil {
@@ -713,7 +726,7 @@ func TestPrimaryTokenRevokeRequiresConfirmationAndDeletesOwner(t *testing.T) {
 		tokens, resources       int64
 	}
 	var audits []revokeAudit
-	handler.TokenOwnerRevokeLogger = func(source, ownerID, prefix string, tokens, resources int64) {
+	handler.TokenOwnerRevokeLogger = func(_ *http.Request, source, ownerID, prefix string, tokens, resources int64) {
 		audits = append(audits, revokeAudit{source: source, ownerID: ownerID, prefix: prefix, tokens: tokens, resources: resources})
 	}
 	identity, primaryToken, err := handler.createPrimaryToken(context.Background())

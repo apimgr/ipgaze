@@ -18,7 +18,7 @@
   <noscript><p>{{t .Lang "swagger.ui.javascript_required"}} <a href="{{.SwaggerSpecURL}}">{{t .Lang "swagger.ui.openapi_json"}}</a></p></noscript>
   <section aria-labelledby="swagger-operations-heading">
   <h3 id="swagger-operations-heading">{{t .Lang "swagger.ui.operations"}}</h3>
-  <div class="table-wrapper">
+  <div class="table-wrapper" tabindex="0">
     <table class="data-table">
       <thead><tr><th scope="col">{{t .Lang "common.method"}}</th><th scope="col">{{t .Lang "common.path"}}</th><th scope="col">{{t .Lang "common.details"}}</th></tr></thead>
       <tbody>{{range .SwaggerOperations}}<tr><td><code>{{.Method}}</code></td><td><code>{{.Path}}</code></td><td>{{.Summary}}</td></tr>{{else}}<tr><td colspan="3">{{t .Lang "swagger.ui.no_operations"}}</td></tr>{{end}}</tbody>
@@ -28,7 +28,7 @@
   {{else}}
   <p><a href="{{.SwaggerSpecURL}}">{{t .Lang "swagger.ui.openapi_json"}}</a></p>
   <h3>{{t .Lang "swagger.ui.operations"}}</h3>
-  <div class="table-wrapper">
+  <div class="table-wrapper" tabindex="0">
     <table class="data-table">
       <thead><tr><th scope="col">{{t .Lang "common.method"}}</th><th scope="col">{{t .Lang "common.path"}}</th><th scope="col">{{t .Lang "common.details"}}</th></tr></thead>
       <tbody>{{range .SwaggerOperations}}<tr><td><code>{{.Method}}</code></td><td><code>{{.Path}}</code></td><td>{{.Summary}}</td></tr>{{else}}<tr><td colspan="3">{{t .Lang "swagger.ui.no_operations"}}</td></tr>{{end}}</tbody>

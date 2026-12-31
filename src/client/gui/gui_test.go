@@ -3,9 +3,53 @@
 package gui
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/apimgr/ipgaze/src/client/api"
+	"github.com/gogpu/ui/core/button"
+	"github.com/gogpu/ui/event"
+	"github.com/gogpu/ui/widget"
 )
+
+type portCheckerFunc func(context.Context, uint64) (*api.PortCheckResponse, error)
+
+func (fn portCheckerFunc) CheckPort(ctx context.Context, port uint64) (*api.PortCheckResponse, error) {
+	return fn(ctx, port)
+}
+
+func TestGUIViewInventoryIncludesLookupAndPortCheckInHelpOrder(t *testing.T) {
+	got := ViewInventory()
+	want := []string{"lookup", "port-check"}
+	if len(got) != len(want) {
+		t.Fatalf("view inventory = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Errorf("view inventory[%d] = %q, want %q", index, got[index], want[index])
+		}
+	}
+}
+
+type testOverlayManager struct {
+	widget  widget.Widget
+	dismiss func()
+}
+
+func (m *testOverlayManager) PushOverlay(w widget.Widget, onDismiss func()) {
+	m.widget = w
+	m.dismiss = onDismiss
+}
+
+func (m *testOverlayManager) PopOverlay() {}
+
+func (m *testOverlayManager) RemoveOverlay(widget.Widget) {
+	m.widget = nil
+	m.dismiss = nil
+}
 
 func TestSetupControlLabels(t *testing.T) {
 	if got := defaultLabel("en", true); got != "[x] Set as default server" {
@@ -47,5 +91,118 @@ func TestNewLocalizedRequestSetsLanguageOnEveryProbe(t *testing.T) {
 		if got := req.Header.Get("Authorization"); got != "Bearer secret" {
 			t.Errorf("%s Authorization = %q, want supplied bearer", path, got)
 		}
+	}
+}
+
+func TestParsePortInput(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  uint64
+		ok    bool
+	}{
+		{name: "minimum", value: "1", want: 1, ok: true},
+		{name: "maximum", value: "65535", want: 65535, ok: true},
+		{name: "trimmed", value: " 443 ", want: 443, ok: true},
+		{name: "zero", value: "0"},
+		{name: "too large", value: "65536"},
+		{name: "fraction", value: "80.5"},
+		{name: "text", value: "https"},
+		{name: "empty", value: ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, ok := parsePortInput(test.value)
+			if got != test.want || ok != test.ok {
+				t.Errorf("parsePortInput(%q) = (%d, %v), want (%d, %v)", test.value, got, ok, test.want, test.ok)
+			}
+		})
+	}
+}
+
+func TestCheckPortRequestValidatesAndCallsAPIClient(t *testing.T) {
+	var gotPort uint64
+	checker := portCheckerFunc(func(_ context.Context, port uint64) (*api.PortCheckResponse, error) {
+		gotPort = port
+		return &api.PortCheckResponse{IP: "203.0.113.8", Port: port, Reachable: true}, nil
+	})
+	response, err := checkPortRequest(context.Background(), checker, " 8443 ")
+	if err != nil {
+		t.Fatalf("checkPortRequest(valid): %v", err)
+	}
+	if gotPort != 8443 || response == nil || response.Port != 8443 || !response.Reachable {
+		t.Fatalf("checkPortRequest result = port %d, response %#v; want forwarded 8443 and reachable result", gotPort, response)
+	}
+
+	called := false
+	invalidChecker := portCheckerFunc(func(context.Context, uint64) (*api.PortCheckResponse, error) {
+		called = true
+		return nil, errors.New("unexpected API call")
+	})
+	if _, err := checkPortRequest(context.Background(), invalidChecker, "65536"); err == nil {
+		t.Fatal("checkPortRequest(invalid) succeeded, want range error")
+	}
+	if called {
+		t.Fatal("invalid port reached the API client")
+	}
+}
+
+func TestFormatPortResult(t *testing.T) {
+	reachable := formatPortResult("en", &api.PortCheckResponse{IP: "203.0.113.8", Port: 443, Reachable: true})
+	for _, want := range []string{"203.0.113.8", "443", "Reachable"} {
+		if !strings.Contains(reachable, want) {
+			t.Errorf("reachable result %q does not contain %q", reachable, want)
+		}
+	}
+	unreachable := formatPortResult("en", &api.PortCheckResponse{IP: "203.0.113.8", Port: 443})
+	if !strings.Contains(unreachable, "Not reachable") {
+		t.Errorf("unreachable result = %q, want explicit not-reachable status", unreachable)
+	}
+}
+
+func TestGUIErrorMessageUsesAPIMessageAndTransportFallback(t *testing.T) {
+	apiErr := &api.APIError{
+		StatusCode: http.StatusUnprocessableEntity,
+		Body:       `{"ok":false,"message":"Port is outside the allowed range","error":"VALIDATION_FAILED"}`,
+	}
+	if got := guiErrorMessage(apiErr); got != "Port is outside the allowed range" {
+		t.Fatalf("guiErrorMessage(APIError) = %q, want only the API message", got)
+	}
+
+	transportErr := errors.New("cannot connect to server: connection refused")
+	if got := guiErrorMessage(transportErr); got != transportErr.Error() {
+		t.Fatalf("guiErrorMessage(transport error) = %q, want %q", got, transportErr.Error())
+	}
+}
+
+func TestGUIErrorDialogIsModalClosesOnEscapeAndRestoresFocus(t *testing.T) {
+	ctx := widget.NewContext()
+	manager := &testOverlayManager{}
+	ctx.SetOverlayManager(manager)
+	trigger := button.New()
+	ctx.RequestFocus(trigger)
+
+	d := showGUIErrorDialog(ctx, "en", "Port is outside the allowed range", trigger)
+	if !d.IsOpen() {
+		t.Fatal("error dialog is not open")
+	}
+	modal, ok := manager.widget.(interface{ Modal() bool })
+	if !ok || !modal.Modal() {
+		t.Fatal("error dialog overlay is not modal")
+	}
+	if manager.widget.Event(ctx, event.NewKeyEvent(event.KeyPress, event.KeyA, 'a', event.ModNone)) != true {
+		t.Fatal("modal dialog did not consume keyboard input")
+	}
+
+	other := button.New()
+	ctx.RequestFocus(other)
+	if !manager.widget.Event(ctx, event.NewKeyEvent(event.KeyPress, event.KeyEscape, 0, event.ModNone)) {
+		t.Fatal("Escape was not consumed by the dialog")
+	}
+	if d.IsOpen() {
+		t.Fatal("Escape did not close the error dialog")
+	}
+	if ctx.FocusedWidget() != trigger {
+		t.Fatal("closing the error dialog did not restore focus to its triggering control")
 	}
 }

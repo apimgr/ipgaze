@@ -4,17 +4,20 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/apimgr/ipgaze/src/client/api"
 	"github.com/apimgr/ipgaze/src/common/display"
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	"github.com/apimgr/ipgaze/src/common/i18n"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/gogpu/gg"
@@ -23,6 +26,7 @@ import (
 	"github.com/gogpu/gogpu"
 	"github.com/gogpu/ui/app"
 	"github.com/gogpu/ui/core/button"
+	"github.com/gogpu/ui/core/dialog"
 	"github.com/gogpu/ui/core/textfield"
 	"github.com/gogpu/ui/primitives"
 	"github.com/gogpu/ui/render"
@@ -36,6 +40,12 @@ import (
 func IsGUIAvailable() bool {
 	env := display.DetectDisplayEnv()
 	return env.HasDisplay && !env.IsSSH && !env.IsMosh
+}
+
+// ViewInventory lists the server-facing commands represented by GUI screens,
+// in the same order as the CLI help output.
+func ViewInventory() []string {
+	return []string{"lookup", "port-check"}
 }
 
 func clientIdentityTitle(binaryName, version, serverURL, locale string) (string, string, string) {
@@ -84,6 +94,25 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 	lastDark := mode == "dark" || (mode == "auto" && window.DarkMode())
 	status := state.NewSignal(translate(locale, "gui.ready"))
 	result := state.NewSignal(translate(locale, "gui.empty"))
+	portInputValue := "443"
+	portStatus := state.NewSignal(translate(locale, "gui.port_ready"))
+	portResult := state.NewSignal(translate(locale, "gui.port_empty"))
+	showPortCheck := false
+	var runPortCheck func(string, widget.Widget)
+	type guiErrorRequest struct {
+		message string
+		focus   widget.Widget
+	}
+	var errorMu sync.Mutex
+	var pendingError *guiErrorRequest
+	queueError := func(message string, focus widget.Widget) {
+		errorMu.Lock()
+		pendingError = &guiErrorRequest{message: message, focus: focus}
+		errorMu.Unlock()
+	}
+	queueRequestError := func(err error, focus widget.Widget) {
+		queueError(guiErrorMessage(err), focus)
+	}
 	field := textfield.New(
 		textfield.Placeholder(translate(locale, "gui.ip_placeholder")),
 		textfield.A11yLabel(translate(locale, "gui.lookup_label")),
@@ -95,6 +124,26 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 		}),
 		textfield.OnChange(func(value string) { inputValue = strings.TrimSpace(value) }),
 	)
+	var portField *textfield.Widget
+	portField = textfield.New(
+		textfield.Placeholder(translate(locale, "gui.port_placeholder")),
+		textfield.InitialValue(portInputValue),
+		textfield.InputTypeOpt(textfield.TypeNumber),
+		textfield.MaxLength(5),
+		textfield.A11yLabel(translate(locale, "gui.port_label")),
+		textfield.Validation(func(value string) string {
+			if _, ok := parsePortInput(value); !ok {
+				return translate(locale, "gui.invalid_port")
+			}
+			return ""
+		}),
+		textfield.OnSubmit(func(value string) {
+			if runPortCheck != nil {
+				runPortCheck(value, portField)
+			}
+		}),
+		textfield.OnChange(func(value string) { portInputValue = strings.TrimSpace(value) }),
+	)
 	var background [4]float64
 	var renderWindow func()
 	setTheme := func(next string) {
@@ -102,10 +151,11 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 		lastDark = mode == "dark" || (mode == "auto" && window.DarkMode())
 		renderWindow()
 	}
-	lookup := func(ownIP bool) {
+	lookup := func(ownIP bool, restoreFocus widget.Widget) {
 		ip := inputValue
 		if !ownIP {
 			if net.ParseIP(ip) == nil {
+				queueError(translate(locale, "gui.invalid_ip"), restoreFocus)
 				status.Set(translate(locale, "gui.invalid_ip"))
 				result.Set(translate(locale, "gui.validation_hint"))
 				return
@@ -122,12 +172,34 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 				response, err = client.GetIPJSON(context.Background(), ip)
 			}
 			if err != nil {
+				queueRequestError(err, restoreFocus)
 				status.Set(translate(locale, "gui.failed"))
-				result.Set(fmt.Sprintf("%s\n%s", translate(locale, "gui.error_detail"), err.Error()))
+				result.Set(guiErrorMessage(err))
 				return
 			}
 			status.Set(translate(locale, "gui.success"))
 			result.Set(formatResponse(locale, response))
+		}()
+	}
+	runPortCheck = func(rawPort string, restoreFocus widget.Widget) {
+		if _, ok := parsePortInput(rawPort); !ok {
+			queueError(translate(locale, "gui.invalid_port"), restoreFocus)
+			portStatus.Set(translate(locale, "gui.invalid_port"))
+			portResult.Set(translate(locale, "gui.port_validation_hint"))
+			return
+		}
+		portStatus.Set(translate(locale, "gui.port_loading"))
+		portResult.Set(translate(locale, "gui.port_loading_detail"))
+		go func() {
+			response, err := checkPortRequest(context.Background(), client, rawPort)
+			if err != nil {
+				queueRequestError(err, restoreFocus)
+				portStatus.Set(translate(locale, "gui.port_failed"))
+				portResult.Set(guiErrorMessage(err))
+				return
+			}
+			portStatus.Set(translate(locale, "gui.port_success"))
+			portResult.Set(formatPortResult(locale, response))
 		}()
 	}
 	renderWindow = func() {
@@ -138,30 +210,65 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 		}
 		red, green, blue, alpha := m3.Colors.Background.RGBA8()
 		background = [4]float64{float64(red) / 255, float64(green) / 255, float64(blue) / 255, float64(alpha) / 255}
-		root := primitives.Box(
-			primitives.Text(identityLine).FontSize(20).Bold(),
-			primitives.Text(serverLine).FontSize(14),
-			primitives.Text(translate(locale, "gui.subtitle")).FontSize(15),
-			primitives.Text(translate(locale, "gui.lookup_label")).FontSize(15).Bold(),
-			field,
-			primitives.HBox(
-				button.New(button.TextOpt(translate(locale, "gui.lookup_button")), button.OnClick(func() { lookup(false) }), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
-				button.New(button.TextOpt(translate(locale, "gui.my_ip_button")), button.OnClick(func() { lookup(true) }), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
-				button.New(button.TextOpt(themeLabel(locale, mode)), button.OnClick(func() {
-					switch mode {
-					case "dark":
-						setTheme("light")
-					case "light":
-						setTheme("auto")
-					default:
-						setTheme("dark")
-					}
-				}), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
-			).Gap(12),
-			primitives.Text("").ContentSignal(status).FontSize(14).Bold(),
-			primitives.Text("").ContentSignal(result).FontSize(15).FontFamily("monospace"),
-			primitives.Text(translate(locale, "gui.keyboard_hint")).FontSize(12),
-		).Padding(32).Gap(16)
+		var root *primitives.BoxWidget
+		if showPortCheck {
+			var portCheckButton *button.Widget
+			portCheckButton = button.New(button.TextOpt(translate(locale, "gui.port_check_button")), button.OnClick(func() { runPortCheck(portInputValue, portCheckButton) }), button.PainterOpt(material3.ButtonPainter{Theme: m3}))
+			root = primitives.Box(
+				primitives.Text(identityLine).FontSize(20).Bold(),
+				primitives.Text(serverLine).FontSize(14),
+				primitives.Text(translate(locale, "gui.port_title")).FontSize(17).Bold(),
+				primitives.Text(translate(locale, "gui.port_label")).FontSize(15).Bold(),
+				portField,
+				primitives.HBox(
+					portCheckButton,
+					button.New(button.TextOpt(translate(locale, "gui.lookup_screen_button")), button.OnClick(func() { showPortCheck = false; renderWindow() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(themeLabel(locale, mode)), button.OnClick(func() {
+						switch mode {
+						case "dark":
+							setTheme("light")
+						case "light":
+							setTheme("auto")
+						default:
+							setTheme("dark")
+						}
+					}), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				).Gap(12),
+				primitives.Text("").ContentSignal(portStatus).FontSize(14).Bold(),
+				primitives.Text("").ContentSignal(portResult).FontSize(15).FontFamily("monospace"),
+				primitives.Text(translate(locale, "gui.keyboard_hint")).FontSize(12),
+			).Padding(32).Gap(16)
+		} else {
+			var lookupButton *button.Widget
+			var myIPButton *button.Widget
+			lookupButton = button.New(button.TextOpt(translate(locale, "gui.lookup_button")), button.OnClick(func() { lookup(false, lookupButton) }), button.PainterOpt(material3.ButtonPainter{Theme: m3}))
+			myIPButton = button.New(button.TextOpt(translate(locale, "gui.my_ip_button")), button.OnClick(func() { lookup(true, myIPButton) }), button.PainterOpt(material3.ButtonPainter{Theme: m3}))
+			root = primitives.Box(
+				primitives.Text(identityLine).FontSize(20).Bold(),
+				primitives.Text(serverLine).FontSize(14),
+				primitives.Text(translate(locale, "gui.subtitle")).FontSize(15),
+				primitives.Text(translate(locale, "gui.lookup_label")).FontSize(15).Bold(),
+				field,
+				primitives.HBox(
+					lookupButton,
+					myIPButton,
+					button.New(button.TextOpt(translate(locale, "gui.port_screen_button")), button.OnClick(func() { showPortCheck = true; renderWindow() }), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+					button.New(button.TextOpt(themeLabel(locale, mode)), button.OnClick(func() {
+						switch mode {
+						case "dark":
+							setTheme("light")
+						case "light":
+							setTheme("auto")
+						default:
+							setTheme("dark")
+						}
+					}), button.VariantOpt(button.Outlined), button.PainterOpt(material3.ButtonPainter{Theme: m3})),
+				).Gap(12),
+				primitives.Text("").ContentSignal(status).FontSize(14).Bold(),
+				primitives.Text("").ContentSignal(result).FontSize(15).FontFamily("monospace"),
+				primitives.Text(translate(locale, "gui.keyboard_hint")).FontSize(12),
+			).Padding(32).Gap(16)
+		}
 		ui.SetRoot(root)
 	}
 	renderWindow()
@@ -175,6 +282,13 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 		width, height := dc.Width(), dc.Height()
 		if width <= 0 || height <= 0 {
 			return
+		}
+		errorMu.Lock()
+		request := pendingError
+		pendingError = nil
+		errorMu.Unlock()
+		if request != nil {
+			showGUIErrorDialog(ui.Window().Context(), locale, request.message, request.focus)
 		}
 		if canvas == nil {
 			provider := window.GPUContextProvider()
@@ -210,6 +324,64 @@ func LaunchGUI(client *api.APIClient, binaryName, version, serverURL, locale, co
 	})
 	window.OnClose(func() { gg.CloseAccelerator() })
 	return window.Run()
+}
+
+func parsePortInput(value string) (uint64, bool) {
+	port, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
+	return port, err == nil && port >= 1 && port <= 65535
+}
+
+type portChecker interface {
+	CheckPort(context.Context, uint64) (*api.PortCheckResponse, error)
+}
+
+func checkPortRequest(ctx context.Context, client portChecker, value string) (*api.PortCheckResponse, error) {
+	port, ok := parsePortInput(value)
+	if !ok {
+		return nil, fmt.Errorf("port must be between 1 and 65535")
+	}
+	return client.CheckPort(ctx, port)
+}
+
+func formatPortResult(locale string, response *api.PortCheckResponse) string {
+	status := translate(locale, "gui.port_unreachable")
+	if response.Reachable {
+		status = translate(locale, "gui.port_reachable")
+	}
+	return fmt.Sprintf("%s: %s\n%s: %d\n%s: %s",
+		translate(locale, "gui.field_ip"), response.IP,
+		translate(locale, "gui.port_label"), response.Port,
+		translate(locale, "gui.port_status_label"), status)
+}
+
+func guiErrorMessage(err error) string {
+	var apiErr *api.APIError
+	if errors.As(err, &apiErr) {
+		if message := apiErr.ResponseMessage(); message != "" {
+			return message
+		}
+	}
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func showGUIErrorDialog(ctx widget.Context, locale, message string, restoreFocus widget.Widget) *dialog.Widget {
+	modal := dialog.New(
+		dialog.Title(translate(locale, "gui.error_title")),
+		dialog.Content(primitives.Text(message)),
+		dialog.Actions(dialog.Action{Label: translate(locale, "gui.dismiss"), Default: true}),
+		dialog.DismissibleOpt(false),
+		dialog.EscapeToCloseOpt(true),
+		dialog.OnClose(func() {
+			if restoreFocus != nil {
+				ctx.RequestFocus(restoreFocus)
+			}
+		}),
+	)
+	modal.Show(ctx)
+	return modal
 }
 
 // LaunchSetupWizard presents the first-run connection form. The caller saves
@@ -290,7 +462,7 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 						}
 						if err == nil {
 							req.Header.Set("Accept", "application/json")
-							response, requestErr := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+							response, requestErr := httpretry.Do(context.Background(), &http.Client{Timeout: 10 * time.Second}, req, 3, time.Second, true)
 							if requestErr != nil {
 								err = requestErr
 							} else {
@@ -303,7 +475,7 @@ func LaunchSetupWizard(locale, _ string, defaultServer string) (string, string, 
 						if err == nil && tokenSnapshot != "" {
 							checkReq, checkErr := newLocalizedRequest(http.MethodGet, base+api.VersionedAPIPath(apiVersion, "server/auth/check"), locale, commonversion.UserAgent(), tokenSnapshot)
 							if checkErr == nil {
-								checkResponse, requestErr := (&http.Client{Timeout: 10 * time.Second}).Do(checkReq)
+								checkResponse, requestErr := httpretry.Do(context.Background(), &http.Client{Timeout: 10 * time.Second}, checkReq, 3, time.Second, true)
 								if requestErr != nil {
 									checkErr = requestErr
 								} else {

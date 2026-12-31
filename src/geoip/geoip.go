@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apimgr/ipgaze/src/common/httpretry"
 	commonversion "github.com/apimgr/ipgaze/src/common/version"
 	"github.com/apimgr/ipgaze/src/iputil/geo"
 	"github.com/apimgr/ipgaze/src/sourcehealth"
@@ -426,8 +427,9 @@ func (m *GeoIPManager) downloadFile(url, localPath string) (resultErr error) {
 
 func (m *GeoIPManager) downloadFileContext(ctx context.Context, url, localPath string) (resultErr error) {
 	healthID := databaseHealthID(localPath)
+	permanentFailure := false
 	defer func() {
-		if resultErr != nil {
+		if resultErr != nil && !permanentFailure {
 			sourcehealth.MarkDegraded(healthID)
 		}
 	}()
@@ -438,14 +440,14 @@ func (m *GeoIPManager) downloadFileContext(ctx context.Context, url, localPath s
 		return err
 	}
 	request.Header.Set("User-Agent", commonversion.ServerUserAgent())
-	resp, err := client.Do(request)
+	resp, err := httpretry.Do(ctx, client, request, 3, time.Second, true)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		sourcehealth.MarkGone(healthID, url, resp.StatusCode, "degraded")
+		permanentFailure = sourcehealth.MarkGone(healthID, url, resp.StatusCode, "error")
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status)
 	}
 	// Download to a temp file in the same directory, then atomically rename

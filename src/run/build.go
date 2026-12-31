@@ -2,10 +2,10 @@ package run
 
 import (
 	"context"
-	"io"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -44,15 +44,15 @@ var (
 // needed by the server lifecycle. A nil Listener means the production bind
 // address is used; tests can inject a listener on 127.0.0.1:0.
 type Config struct {
-	App          *config.AppConfig
-	Version      string
-	CommitID     string
-	BuildDate    string
-	BuildEpoch   string
-	OfficialSite string
-	Listener     net.Listener
-	Ready        chan struct{}
-	runtime      *serverRuntime
+	App                *config.AppConfig
+	Version            string
+	CommitID           string
+	BuildDate          string
+	BuildEpoch         string
+	OfficialSite       string
+	Listener           net.Listener
+	Ready              chan struct{}
+	runtime            *serverRuntime
 	deferStartupConfig bool
 	startup            *startupState
 }
@@ -688,11 +688,11 @@ func run(ctx context.Context, cfg *Config) error {
 	}
 
 	shutdown := func(cause error) error {
-		if runtime.onShutdown != nil {
-			runtime.onShutdown(cause)
-		}
 		if runtime.markShuttingDown != nil {
 			runtime.markShuttingDown()
+		}
+		if runtime.onShutdown != nil {
+			runtime.onShutdown(cause)
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

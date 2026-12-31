@@ -8,10 +8,10 @@ package e2e
 
 import (
 	"context"
-	_ "embed"
 	"crypto/sha256"
-	"encoding/json"
+	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand"
@@ -31,6 +31,7 @@ import (
 	"github.com/apimgr/ipgaze/src/iputil/geo"
 	"github.com/apimgr/ipgaze/src/security"
 	"github.com/apimgr/ipgaze/src/server"
+	"github.com/apimgr/ipgaze/src/threat"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
@@ -88,6 +89,18 @@ func (e2eMapGeoReader) IsEmpty() bool { return false }
 
 func (e2eMapGeoReader) HasCountryDatabase() bool { return true }
 
+func newStatelessFixtureServer(t *testing.T, svc *server.Server) string {
+	t.Helper()
+	handler := svc.Handler()
+	svc.HealthHandler.DBRequired = false
+	svc.HealthHandler.DiskRequired = false
+	svc.HealthHandler.SchedulerRequired = false
+	svc.HealthHandler.RefreshCoreChecks()
+	appServer := httptest.NewServer(handler)
+	t.Cleanup(appServer.Close)
+	return appServer.URL
+}
+
 func newMapFixtureServer(t *testing.T) string {
 	t.Helper()
 	tileServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -101,10 +114,123 @@ func newMapFixtureServer(t *testing.T) string {
 	cfg.ThirdParty.Maps.TileURL = tileServer.URL + "/{z}/{x}/{y}.png"
 	cfg.ThirdParty.Maps.Attribution = "Deterministic E2E tile fixture"
 	svc := server.NewHTTPServer(e2eMapGeoReader{}, server.NewCache(16))
+	svc.LookupAddr = func(net.IP) (string, error) { return "fixture.ptr.example.test", nil }
 	svc.SetConfig(cfg)
-	appServer := httptest.NewServer(svc.Handler())
-	t.Cleanup(appServer.Close)
-	return appServer.URL
+	return newStatelessFixtureServer(t, svc)
+}
+
+func newAnalyticsFixtureServer(t *testing.T) string {
+	t.Helper()
+	cfg := config.DefaultConfig()
+	cfg.Tracking.Type = "simple"
+	svc := server.NewHTTPServer(e2eMapGeoReader{}, server.NewCache(16))
+	svc.SetConfig(cfg)
+	return newStatelessFixtureServer(t, svc)
+}
+
+func newCountryPolicyFixtureServer(t *testing.T) string {
+	t.Helper()
+	cfg := config.DefaultConfig()
+	cfg.GeoIP.AllowCountries = []string{"US"}
+	cfg.Proxy.Trusted = []string{"127.0.0.1/32"}
+	svc := server.NewHTTPServer(e2eMapGeoReader{}, server.NewCache(16))
+	svc.SetConfig(cfg)
+	svc.SetGeoIPCountries(cfg.GeoIP.ResolvedDenyCountries(), cfg.GeoIP.ResolvedAllowCountries())
+	return newStatelessFixtureServer(t, svc)
+}
+
+type e2eOverlayStatusProvider struct {
+	available bool
+	running   bool
+	status    string
+	hostname  string
+}
+
+func (p e2eOverlayStatusProvider) IsAvailable() bool { return p.available }
+func (p e2eOverlayStatusProvider) IsRunning() bool   { return p.running }
+func (p e2eOverlayStatusProvider) Status() string    { return p.status }
+func (p e2eOverlayStatusProvider) GetHostname() string {
+	return p.hostname
+}
+
+func newOverlayFixtureServer(t *testing.T) string {
+	t.Helper()
+	cfg := config.DefaultConfig()
+	cfg.Server.Tor.Enabled = true
+	cfg.Server.Tor.Expose = true
+	cfg.Server.I2P.Enabled = true
+	cfg.Server.I2P.Expose = true
+	svc := server.NewHTTPServer(e2eMapGeoReader{}, server.NewCache(16))
+	svc.SetConfig(cfg)
+	svc.SetTorStatus(e2eOverlayStatusProvider{available: true, running: true, status: "running", hostname: "fixtureexample.onion"})
+	svc.SetI2PStatus(e2eOverlayStatusProvider{available: true, running: true, status: "running", hostname: "fixtureexample.b32.i2p"})
+	return newStatelessFixtureServer(t, svc)
+}
+
+func newStoppedOverlayFixtureServer(t *testing.T) string {
+	t.Helper()
+	cfg := config.DefaultConfig()
+	cfg.Server.Tor.Enabled = true
+	cfg.Server.Tor.Expose = true
+	cfg.Server.I2P.Enabled = true
+	cfg.Server.I2P.Expose = true
+	svc := server.NewHTTPServer(e2eMapGeoReader{}, server.NewCache(16))
+	svc.SetConfig(cfg)
+	svc.SetTorStatus(e2eOverlayStatusProvider{available: true, status: "stopped", hostname: "fixtureexample.onion"})
+	svc.SetI2PStatus(e2eOverlayStatusProvider{available: true, status: "stopped", hostname: "fixtureexample.b32.i2p"})
+	return newStatelessFixtureServer(t, svc)
+}
+
+func newThreatFixtureServer(t *testing.T) string {
+	t.Helper()
+	fixtureDir := filepath.Join(e2eDataDir, "threat-e2e")
+	if err := os.MkdirAll(fixtureDir, 0o700); err != nil {
+		t.Fatalf("creating local threat fixture: %v", err)
+	}
+	files := map[string]string{
+		"tor.txt":   "8.8.4.4\n",
+		"vpn.txt":   "8.8.8.8\n",
+		"proxy.txt": "1.1.1.1\n",
+	}
+	for name, contents := range files {
+		if err := os.WriteFile(filepath.Join(fixtureDir, name), []byte(contents), 0o600); err != nil {
+			t.Fatalf("writing local threat fixture %s: %v", name, err)
+		}
+	}
+	lookup := &threat.Lookup{}
+	sources := []threat.Source{
+		{Name: "e2e-tor", File: "tor.txt", Kind: "tor"},
+		{Name: "e2e-vpn", File: "vpn.txt", Kind: "vpn"},
+		{Name: "e2e-proxy", File: "proxy.txt", Kind: "proxy"},
+	}
+	if err := lookup.LoadDir(fixtureDir, sources); err != nil {
+		t.Fatalf("loading local threat fixture: %v", err)
+	}
+	cfg := config.DefaultConfig()
+	svc := server.NewHTTPServer(e2eMapGeoReader{}, server.NewCache(16))
+	svc.SetConfig(cfg)
+	svc.SetThreatLookup(lookup)
+	return newStatelessFixtureServer(t, svc)
+}
+
+func getCountryPolicyFixturePage(t *testing.T, appURL string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, appURL+"/", nil)
+	if err != nil {
+		t.Fatalf("building country-policy request: %v", err)
+	}
+	req.Header.Set("User-Agent", browserUserAgent)
+	req.Header.Set("X-Forwarded-For", "8.8.8.8")
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("requesting country-policy fixture: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("reading country-policy fixture: %v", err)
+	}
+	return response.StatusCode, string(body)
 }
 
 func getMapFixturePage(t *testing.T, appURL string) (int, string) {
@@ -210,7 +336,7 @@ func suiteTempRoot() (string, error) {
 	if projectTempRoot == "" {
 		base := os.Getenv("TMPDIR")
 		if base == "" {
-		home, err := os.UserHomeDir()
+			home, err := os.UserHomeDir()
 			if err != nil {
 				return "", fmt.Errorf("resolve home directory for E2E temp root: %w", err)
 			}
@@ -437,7 +563,7 @@ func writeE2EServerConfig(configDir string) error {
 	if err := os.MkdirAll(dropInDir, 0o700); err != nil {
 		return fmt.Errorf("create E2E config drop-in directory: %w", err)
 	}
-	content := []byte(fmt.Sprintf("server:\n  token: %s\n  debug:\n    runtime_endpoints: true\n  healthz:\n    root:\n      enabled: true\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    write:\n      requests: 10000\n      window: 60\n    health:\n      requests: 10000\n      window: 60\n    strict:\n      requests: 10000\n      window: 60\n    auth_failures:\n      requests: 10000\n      window: 60\n      prefix_requests: 10000\n      global_requests: 10000\n    global_burst: 20000\nmetrics:\n  enabled: true\n  prometheus:\n    token: %s\n  grafana:\n    token: %s\n  loki:\n    token:\n      pull: %s\n", e2eOperatorToken, e2ePrometheusToken, e2eGrafanaToken, e2eLokiToken))
+	content := []byte(fmt.Sprintf("server:\n  token: %s\n  debug:\n    runtime_endpoints: true\n  healthz:\n    root:\n      enabled: true\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    write:\n      requests: 10000\n      window: 60\n    health:\n      requests: 10000\n      window: 60\n    strict:\n      requests: 10000\n      window: 60\n    auth_failures:\n      requests: 10000\n      window: 60\n      prefix_requests: 10000\n      global_requests: 10000\n    global_burst: 20000\ncontact:\n  antispam:\n    per_ip: 100\n    per_email: 100\n    global: 1000\nweb:\n  reports:\n    rate_limit_per_minute: 1000\n    rate_limit_per_ip_burst: 100\nproxy:\n  trusted: [127.0.0.1/32]\nmetrics:\n  enabled: true\n  prometheus:\n    token: %s\n  grafana:\n    token: %s\n  loki:\n    token:\n      pull: %s\n", e2eOperatorToken, e2ePrometheusToken, e2eGrafanaToken, e2eLokiToken))
 	if err := os.WriteFile(filepath.Join(dropInDir, "e2e.yml"), content, 0o600); err != nil {
 		return fmt.Errorf("write E2E server config: %w", err)
 	}

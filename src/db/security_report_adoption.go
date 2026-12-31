@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -74,9 +76,6 @@ func AdoptLegacySecurityReports(ctx context.Context, store *Store, decodeCredit 
 	if err != nil {
 		return err
 	}
-	if err := rejectUnsupportedAdoptionForeignKeys(driver, foreignKeys); err != nil {
-		return err
-	}
 	tempName := DatabaseObjectName(driver, "security_reports_adoption")
 	canonicalName := canonicalSecurityReportTable(driver)
 	adoptedName := oldName + "_adopted"
@@ -88,8 +87,12 @@ func AdoptLegacySecurityReports(ctx context.Context, store *Store, decodeCredit 
 		return errors.New("db: a previous adoption table exists; inspect it manually before retrying")
 	}
 	cleanup := false
+	var stagedMySQLForeignKeys []adoptionForeignKey
 	defer func() {
 		if cleanup {
+			for _, key := range stagedMySQLForeignKeys {
+				_ = dropMySQLAdoptionForeignKey(context.Background(), store, key, temporaryAdoptionConstraintName(key))
+			}
 			_, _ = store.writeDB.ExecContext(context.Background(), `DROP TABLE IF EXISTS `+tempName)
 		}
 	}()
@@ -122,8 +125,18 @@ func AdoptLegacySecurityReports(ctx context.Context, store *Store, decodeCredit 
 		if err := verifyAdoptionForeignKeys(ctx, store, foreignKeys, tempName); err != nil {
 			return err
 		}
+		for _, key := range foreignKeys {
+			if err := addMySQLAdoptionForeignKey(ctx, store, key, tempName, temporaryAdoptionConstraintName(key)); err != nil {
+				return err
+			}
+			stagedMySQLForeignKeys = append(stagedMySQLForeignKeys, key)
+		}
 		if err := adoptionSwap(ctx, store, driver, oldName, tempName, canonicalName, adoptedName); err != nil {
 			return fmt.Errorf("db: swap adopted security reports: %w", err)
+		}
+		cleanup = false
+		if err := rewireMySQLAdoptionForeignKeys(ctx, store, foreignKeys, canonicalName); err != nil {
+			return fmt.Errorf("db: restore adopted security report foreign keys: %w", err)
 		}
 	} else if err := adoptionTransaction(ctx, store, driver, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, create); err != nil {
@@ -143,6 +156,9 @@ func AdoptLegacySecurityReports(ctx context.Context, store *Store, decodeCredit 
 		if err := verifyAdoptionForeignKeysTx(ctx, tx, driver, foreignKeys, tempName); err != nil {
 			return err
 		}
+		if err := dropAdoptionForeignKeys(ctx, tx, driver, foreignKeys); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DROP TABLE `+adoptionTableSQL(driver, oldName)); err != nil {
 			return err
 		}
@@ -153,6 +169,11 @@ func AdoptLegacySecurityReports(ctx context.Context, store *Store, decodeCredit 
 			}
 		} else if _, err := tx.ExecContext(ctx, `ALTER TABLE `+tempName+` RENAME TO `+adoptionTableSQL(driver, canonicalName)); err != nil {
 			return err
+		}
+		if driver != "sqlite" && driver != "libsql" {
+			if err := createAdoptionForeignKeys(ctx, tx, driver, foreignKeys, canonicalName); err != nil {
+				return err
+			}
 		}
 		indexStatement := `CREATE INDEX IF NOT EXISTS ` + indexName + ` ON ` + adoptionTableSQL(driver, canonicalName) + `(status, created_at)`
 		if driver == "mssql" {
@@ -180,13 +201,6 @@ func AdoptLegacySecurityReports(ctx context.Context, store *Store, decodeCredit 
 		return fmt.Errorf("db: transactional security report adoption: %w", err)
 	}
 	cleanup = false
-	return nil
-}
-
-func rejectUnsupportedAdoptionForeignKeys(driver string, keys []adoptionForeignKey) error {
-	if len(keys) != 0 && driver != "sqlite" && driver != "libsql" {
-		return errors.New("db: security_reports has an unexpected incoming foreign key; refusing adoption before mutation")
-	}
 	return nil
 }
 
@@ -297,8 +311,11 @@ func adoptionTableExists(ctx context.Context, store *Store, table string) (bool,
 }
 
 type adoptionForeignKey struct {
-	table  string
-	column string
+	table      string
+	column     string
+	constraint string
+	onUpdate   string
+	onDelete   string
 }
 
 func adoptionTableSQL(driver, table string) string {
@@ -431,11 +448,11 @@ func adoptionIncomingForeignKeys(ctx context.Context, store *Store) ([]adoptionF
 		}
 		return found, nil
 	case "postgres":
-		query = `SELECT tc.table_schema || '.' || tc.table_name, kcu.column_name FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.constraint_schema = kcu.constraint_schema JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name AND ccu.constraint_schema = tc.constraint_schema WHERE tc.constraint_type = 'FOREIGN KEY' AND ccu.table_schema = current_schema() AND ccu.table_name IN ('security_reports', 'srv_security_reports')`
+		query = `SELECT tc.table_schema || '.' || tc.table_name, kcu.column_name, tc.constraint_name, rc.update_rule, rc.delete_rule FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_catalog = kcu.constraint_catalog AND tc.constraint_schema = kcu.constraint_schema AND tc.constraint_name = kcu.constraint_name JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_catalog = tc.constraint_catalog AND ccu.constraint_schema = tc.constraint_schema AND ccu.constraint_name = tc.constraint_name JOIN information_schema.referential_constraints rc ON rc.constraint_catalog = tc.constraint_catalog AND rc.constraint_schema = tc.constraint_schema AND rc.constraint_name = tc.constraint_name WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = current_schema() AND ccu.table_schema = current_schema() AND ccu.table_name IN ('security_reports', 'srv_security_reports') ORDER BY tc.constraint_name, kcu.ordinal_position`
 	case "mysql":
-		query = `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IN ('security_reports', 'srv_security_reports')`
+		query = `SELECT kcu.TABLE_NAME, kcu.COLUMN_NAME, kcu.CONSTRAINT_NAME, rc.UPDATE_RULE, rc.DELETE_RULE FROM information_schema.KEY_COLUMN_USAGE kcu JOIN information_schema.REFERENTIAL_CONSTRAINTS rc ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA AND rc.TABLE_NAME = kcu.TABLE_NAME AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME WHERE kcu.TABLE_SCHEMA = DATABASE() AND kcu.REFERENCED_TABLE_SCHEMA = DATABASE() AND kcu.REFERENCED_TABLE_NAME IN ('security_reports', 'srv_security_reports') ORDER BY kcu.CONSTRAINT_NAME, kcu.ORDINAL_POSITION`
 	case "mssql":
-		query = `SELECT OBJECT_SCHEMA_NAME(fkc.parent_object_id) + '.' + OBJECT_NAME(fkc.parent_object_id), COL_NAME(fkc.parent_object_id, fkc.parent_column_id) FROM sys.foreign_key_columns fkc WHERE fkc.referenced_object_id IN (SELECT t.object_id FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = 'dbo' AND t.name IN ('security_reports', 'srv_security_reports'))`
+		query = `SELECT OBJECT_SCHEMA_NAME(fkc.parent_object_id) + '.' + OBJECT_NAME(fkc.parent_object_id), COL_NAME(fkc.parent_object_id, fkc.parent_column_id), fk.name, fk.update_referential_action_desc, fk.delete_referential_action_desc FROM sys.foreign_key_columns fkc JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id WHERE fkc.referenced_object_id IN (SELECT t.object_id FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = 'dbo' AND t.name IN ('security_reports', 'srv_security_reports')) ORDER BY fk.name, fkc.constraint_column_id`
 	}
 	rows, err := store.QueryContext(ctx, query)
 	if err != nil {
@@ -445,12 +462,22 @@ func adoptionIncomingForeignKeys(ctx context.Context, store *Store) ([]adoptionF
 	var found []adoptionForeignKey
 	for rows.Next() {
 		var key adoptionForeignKey
-		if err := rows.Scan(&key.table, &key.column); err != nil {
+		if err := rows.Scan(&key.table, &key.column, &key.constraint, &key.onUpdate, &key.onDelete); err != nil {
 			return nil, err
 		}
 		found = append(found, key)
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if store.driver != "sqlite" && store.driver != "libsql" {
+		for i := 1; i < len(found); i++ {
+			if found[i].constraint == found[i-1].constraint && strings.EqualFold(found[i].table, found[i-1].table) {
+				return nil, fmt.Errorf("db: composite incoming foreign key %q requires manual schema review", found[i].constraint)
+			}
+		}
+	}
+	return found, nil
 }
 
 func adoptionCreateTable(driver, name string) string {
@@ -458,6 +485,88 @@ func adoptionCreateTable(driver, name string) string {
 		return `CREATE TABLE ` + name + ` (tracking_id VARCHAR(32) NOT NULL PRIMARY KEY, id_window BIGINT NOT NULL, severity VARCHAR(16) NOT NULL, component VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'received', body_enc VARBINARY(MAX) NOT NULL, body_alg VARCHAR(16) NOT NULL, contact_enc VARBINARY(MAX) NULL, researcher_language VARCHAR(255) NOT NULL DEFAULT 'en', credit_pref VARCHAR(8) NOT NULL DEFAULT 'no', credit_name VARCHAR(100) NULL, researcher_comment VARCHAR(MAX) NOT NULL DEFAULT '', disclosure_date DATE NULL, cve_requested BIT NOT NULL DEFAULT 0, cve_id VARCHAR(32) NULL, token_hash VARCHAR(64) NOT NULL, token_last_used DATE NULL, created_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), closed_at DATETIME2 NULL)`
 	}
 	return `CREATE TABLE ` + name + ` (tracking_id VARCHAR(32) PRIMARY KEY, id_window BIGINT NOT NULL, severity VARCHAR(16) NOT NULL, component VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'received', body_enc BLOB NOT NULL, body_alg VARCHAR(16) NOT NULL, contact_enc BLOB, researcher_language VARCHAR(255) NOT NULL DEFAULT 'en', credit_pref VARCHAR(8) NOT NULL DEFAULT 'no', credit_name VARCHAR(100), researcher_comment TEXT NOT NULL DEFAULT '', disclosure_date DATE, cve_requested BOOLEAN NOT NULL DEFAULT FALSE, cve_id VARCHAR(32), token_hash VARCHAR(64) NOT NULL, token_last_used DATE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at TIMESTAMP)`
+}
+
+func dropAdoptionForeignKeys(ctx context.Context, tx *sql.Tx, driver string, keys []adoptionForeignKey) error {
+	if driver == "sqlite" || driver == "libsql" || driver == "mysql" {
+		return nil
+	}
+	for _, key := range keys {
+		statement := `ALTER TABLE ` + quoteAdoptionTableIdentifier(driver, key.table) + ` DROP CONSTRAINT ` + quoteAdoptionIdentifier(driver, key.constraint)
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("drop incoming foreign key %s on %s: %w", key.constraint, key.table, err)
+		}
+	}
+	return nil
+}
+
+func createAdoptionForeignKeys(ctx context.Context, tx *sql.Tx, driver string, keys []adoptionForeignKey, parent string) error {
+	for _, key := range keys {
+		statement, err := adoptionForeignKeyStatement(driver, key, parent, key.constraint)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("create incoming foreign key %s on %s: %w", key.constraint, key.table, err)
+		}
+	}
+	return nil
+}
+
+func adoptionForeignKeyStatement(driver string, key adoptionForeignKey, parent, constraint string) (string, error) {
+	update, err := adoptionForeignKeyAction(key.onUpdate)
+	if err != nil {
+		return "", err
+	}
+	remove, err := adoptionForeignKeyAction(key.onDelete)
+	if err != nil {
+		return "", err
+	}
+	statement := `ALTER TABLE ` + quoteAdoptionTableIdentifier(driver, key.table) + ` ADD CONSTRAINT ` + quoteAdoptionIdentifier(driver, constraint) + ` FOREIGN KEY (` + quoteAdoptionIdentifier(driver, key.column) + `) REFERENCES ` + quoteAdoptionTableIdentifier(driver, parent) + `(` + quoteAdoptionIdentifier(driver, "tracking_id") + `)`
+	if update != "" {
+		statement += ` ON UPDATE ` + update
+	}
+	if remove != "" {
+		statement += ` ON DELETE ` + remove
+	}
+	return statement, nil
+}
+
+func adoptionForeignKeyAction(action string) (string, error) {
+	if action == "" {
+		return "", nil
+	}
+	action = strings.ToUpper(strings.ReplaceAll(action, "_", " "))
+	switch action {
+	case "NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT":
+		return action, nil
+	default:
+		return "", fmt.Errorf("db: unsupported incoming foreign key action %q", action)
+	}
+}
+
+func temporaryAdoptionConstraintName(key adoptionForeignKey) string {
+	digest := sha256.Sum256([]byte(key.table + "\x00" + key.constraint))
+	return "ipgaze_adopt_" + hex.EncodeToString(digest[:16])
+}
+
+func dropMySQLAdoptionForeignKey(ctx context.Context, store *Store, key adoptionForeignKey, constraint string) error {
+	statement := `ALTER TABLE ` + quoteAdoptionTableIdentifier("mysql", key.table) + ` DROP FOREIGN KEY ` + quoteAdoptionIdentifier("mysql", constraint)
+	if _, err := store.writeDB.ExecContext(ctx, statement); err != nil {
+		return fmt.Errorf("drop incoming foreign key %s on %s: %w", constraint, key.table, err)
+	}
+	return nil
+}
+
+func addMySQLAdoptionForeignKey(ctx context.Context, store *Store, key adoptionForeignKey, parent, constraint string) error {
+	statement, err := adoptionForeignKeyStatement("mysql", key, parent, constraint)
+	if err != nil {
+		return err
+	}
+	if _, err := store.writeDB.ExecContext(ctx, statement); err != nil {
+		return fmt.Errorf("create incoming foreign key %s on %s: %w", constraint, key.table, err)
+	}
+	return nil
 }
 
 func adoptionCopyRows(ctx context.Context, store *Store, tx *sql.Tx, oldName, tempName string, columns map[string]bool, decodeCredit func(string) (string, error)) error {
@@ -804,6 +913,9 @@ func verifyAdoptionForeignKeysTx(ctx context.Context, tx *sql.Tx, driver string,
 }
 
 func quoteAdoptionIdentifier(driver, identifier string) string {
+	if driver == "mysql" {
+		return "`" + strings.ReplaceAll(identifier, "`", "``") + "`"
+	}
 	identifier = strings.ReplaceAll(identifier, `"`, `""`)
 	if driver == "mssql" {
 		return "[" + strings.ReplaceAll(identifier, "]", "]]") + "]"
@@ -817,4 +929,19 @@ func adoptionSwap(ctx context.Context, store *Store, driver, oldName, tempName, 
 	}
 	_, err := store.writeDB.ExecContext(ctx, `RENAME TABLE `+adoptionTableSQL(driver, oldName)+` TO `+adoptionTableSQL(driver, adoptedName)+`, `+tempName+` TO `+adoptionTableSQL(driver, canonicalName))
 	return err
+}
+
+func rewireMySQLAdoptionForeignKeys(ctx context.Context, store *Store, foreignKeys []adoptionForeignKey, canonicalName string) error {
+	for _, key := range foreignKeys {
+		if err := dropMySQLAdoptionForeignKey(ctx, store, key, key.constraint); err != nil {
+			return err
+		}
+		if err := addMySQLAdoptionForeignKey(ctx, store, key, canonicalName, key.constraint); err != nil {
+			return err
+		}
+		if err := dropMySQLAdoptionForeignKey(ctx, store, key, temporaryAdoptionConstraintName(key)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

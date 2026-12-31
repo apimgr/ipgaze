@@ -256,7 +256,7 @@ func (s *Server) recordMaintenanceFailure() {
 		return
 	}
 	if s.logManager != nil {
-		s.logManager.WriteAuditEvent("server.self_healing_exhausted", "server.self_healing_exhausted", "server", "error", "failed", "", map[string]any{"reason": exhaustionReason, "attempts": attempts})
+		s.logManager.WriteAuditEvent("server.self_healing_exhausted", "server.self_healing_exhausted", "server", "error", "failure", "", map[string]any{"reason": exhaustionReason, "attempts": attempts})
 	}
 	s.markMaintenanceExhausted(attempts, maintenanceSince)
 	s.notifyMaintenanceTemplate("self_healing_exhausted", map[string]string{
@@ -473,8 +473,8 @@ func writeMaintenanceRejection(w http.ResponseWriter, r *http.Request, code stri
 	}
 	w.Header().Set("Content-Type", jsonMediaType)
 	response := map[string]any{
-		"ok": false,
-		"error": "MAINTENANCE",
+		"ok":      false,
+		"error":   "MAINTENANCE",
 		"message": i18n.T(r.Context(), "errors.maintenance_mode"),
 	}
 	if code != "" {
